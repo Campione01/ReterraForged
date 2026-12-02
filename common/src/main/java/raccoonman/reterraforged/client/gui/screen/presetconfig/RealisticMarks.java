@@ -9,11 +9,11 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 
 /**
- * What a preview frame adds on top of the generated tile when a REALISTIC result is drawn: water wherever the read layer finds a
- * channel or lake in a pixel's footprint (one pixel covers many blocks at most zooms, and a sample at one point misses narrow
- * rivers), and the outline of the computed islands. Computed with the frame, off the client thread.
+ * What a preview frame adds on top of the generated tile when a REALISTIC result is drawn: water, as the share of the water colour
+ * each pixel gets (PreviewWaterShade: narrow channels fade as one pixel covers more blocks, wide ones stay and draw wider), and the
+ * outline of the computed islands. Computed with the frame, off the client thread.
  */
-record RealisticMarks(int size, boolean[] water, boolean[] owned) {
+record RealisticMarks(int size, float[] water, boolean[] owned) {
 	// At maximum Fit span, a 256-block pixel can visit at most 2*37^2 lattice nodes and 10^2 index cells
 	// per island at spacing 8. Allow that for five islands over the whole frame, plus segment references.
 	private static final long FRAME_WORK = 1L << 30;
@@ -44,7 +44,7 @@ record RealisticMarks(int size, boolean[] water, boolean[] owned) {
 		}
 		Work work = new Work(budget);
 		FluvialResult.PreviewWater query = result.previewWater(checkCurrent, work::spend);
-		boolean[] water = new boolean[size * size];
+		float[] water = new float[size * size];
 		boolean[] owned = new boolean[size * size];
 		for (int z = 0; z < size; z++) {
 			float z0 = originZ + z * step;
@@ -56,7 +56,7 @@ record RealisticMarks(int size, boolean[] water, boolean[] owned) {
 				owned[index] = overlay.owns(x0 + step * 0.5F, z0 + step * 0.5F);
 				int minX = (int) Math.floor(x0), minZ = (int) Math.floor(z0);
 				int maxX = Math.max(minX, (int) Math.ceil(x0 + step) - 1), maxZ = Math.max(minZ, (int) Math.ceil(z0 + step) - 1);
-				water[index] = query.water(step, minX, minZ, maxX, maxZ);
+				water[index] = query.shade(step, minX, minZ, maxX, maxZ);
 			}
 		}
 		checkCurrent.run();
@@ -77,7 +77,25 @@ record RealisticMarks(int size, boolean[] water, boolean[] owned) {
 	}
 
 	boolean water(int x, int z) {
+		return this.water[z * this.size + x] > 0.0F;
+	}
+
+	/** The share of the water colour the pixel gets, from 0 to 1. */
+	float waterShade(int x, int z) {
 		return this.water[z * this.size + x];
+	}
+
+	/** {@code color} with {@code shade} of the water colour mixed in, both as the preview textures store them (ABGR). */
+	static int blendWater(int color, float shade) {
+		if (!(shade > 0.0F)) return color;
+		int water = RenderMode.waterColor();
+		if (shade >= 1.0F) return water;
+		int out = color & 0xFF000000;
+		for (int shift = 0; shift < 24; shift += 8) {
+			int a = (color >>> shift) & 0xFF, b = (water >>> shift) & 0xFF;
+			out |= Math.round(a + (b - a) * shade) << shift;
+		}
+		return out;
 	}
 
 	/** Whether a computed island owns the pixel; elsewhere RTF's own terrain shows and the previews mark it uncomputed. */

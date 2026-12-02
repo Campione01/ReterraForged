@@ -48,6 +48,7 @@ class FluvialPreparationHooksTest {
 		assertFalse(service.isRunning());
 		// Review A M3: the geometry refusal reads the free heap once more, after the shared admission collection, then stands.
 		assertEquals(List.of(Stage.DOMAIN, Stage.DOMAIN), reads, "geometry admission refuses before allocating a solve lattice");
+		reads.clear();
 		heap.set(2L << 30);
 		var reachedReady = new AtomicBoolean();
 		var ready = service.prepare(request, () -> false, event -> {
@@ -58,7 +59,7 @@ class FluvialPreparationHooksTest {
 		assertEquals(request.inputFingerprint(), ready.inputFingerprint());
 		assertTrue(reachedReady.get());
 		assertFalse(service.isRunning());
-		assertEquals(List.of(Stage.DOMAIN, Stage.DOMAIN, Stage.DOMAIN, Stage.LATTICE), reads, "an admitted run checks both geometry and lattice heap");
+		assertEquals(List.of(Stage.DOMAIN, Stage.LATTICE), reads, "one geometry allowance and an independent lattice allowance");
 	}
 
 	@Test

@@ -400,6 +400,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private record FrameBudget(ClientFrameTelemetry telemetry, boolean integrated) { }
 
 	private final IdleGenerationGate idleGate = new IdleGenerationGate();
+	private final @Nullable IdleGateLog idleGateLog = IdleGateLog.create();
 	private volatile @Nullable FrameBudget idleFrames;
 	private volatile int idleWorkerCap;
 	private volatile long idleTickTargetNanos = 50_000_000L;
@@ -604,6 +605,14 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		this.idleTickObservedAt = observedAt;
 		this.idleGate.completedTick(tick, observedAt, tickNanos);
 		this.scheduler.refreshIdle();
+		if (this.idleGateLog != null) {
+			IdleGateLog.log(this.idleGateLog, observedAt, () -> {
+				var frames = this.idleFrames;
+				var observation = frames == null ? ClientFrameTelemetry.FrameDiagnostics.MISSING : frames.telemetry().frameDiagnostics(observedAt);
+				return new IdleGateLog.Sample(observation, this.scheduler.admittedIdleWorkers(), this.idleWorkerCap,
+					this.idleDecision(observedAt).reason());
+			});
+		}
 	}
 
 	public void idleGamePaused(boolean paused) {

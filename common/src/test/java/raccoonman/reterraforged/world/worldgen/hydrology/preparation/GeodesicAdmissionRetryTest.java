@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -32,11 +33,15 @@ class GeodesicAdmissionRetryTest {
 
 	@Test
 	void resolveIsAdmittedWhenTheCollectionFreesEnough() {
-		var calls = new AtomicInteger();
+		var collectionsAtRead = new ArrayList<Long>();
 		var watch = new AdmissionWatch();
-		var preparation = preparation(() -> calls.getAndIncrement() == 0 ? SHORT : AMPLE, watch);
+		var preparation = preparation(() -> {
+			long collections = watch.collections();
+			collectionsAtRead.add(collections);
+			return collections == 0 ? SHORT : AMPLE;
+		}, watch);
 		assertInstanceOf(LandmassPreparation.Resolved.class, resolve(preparation));
-		assertEquals(2, calls.get(), "the free heap is read once more, after the collection");
+		assertEquals(List.of(0L, 1L), collectionsAtRead, "the original geometry allowance and one fresh reading after collection");
 		assertEquals(1, watch.collections());
 		assertEquals(List.of(), watch.violations(), "the collection waits until the region build lock is released");
 	}

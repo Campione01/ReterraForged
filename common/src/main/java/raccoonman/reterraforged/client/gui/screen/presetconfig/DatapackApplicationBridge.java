@@ -28,4 +28,7 @@ public interface DatapackApplicationBridge {
 
     /** Presses Create again, as a passed check does. */
     void reterraforged$create();
+
+    /** The preset editor's REALISTIC state for this screen, made when Customize first opens it after the last one closed. */
+    PresetEditorSession reterraforged$editorSession();
 }

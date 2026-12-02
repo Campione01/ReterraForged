@@ -157,9 +157,9 @@ public final class LandmassPreparation {
 	}
 
 	/**
-	 * One geometry allowance per scope, read when the scope opens. The check runs inside the region build lock, so it only
-	 * refuses; {@link #admitted} catches the refusal once that lock is released, asks the shared collector, reads free heap
-	 * again and retries the attempt once when the fresh figure covers it.
+	 * One geometry allowance per scope, read when the scope opens. Reservation growth also checks the shared account's
+	 * current heap projection. Inside the region build lock these checks only refuse; {@link #admitted} catches the refusal
+	 * after that lock is released, asks the shared collector and retries once when the fresh figure covers it.
 	 */
 	final class GeometryScope {
 		private final CanonicalLandmassResolver.Scope scope;
@@ -169,8 +169,8 @@ public final class LandmassPreparation {
 		private HeapReservations.Snapshot baseline;
 
 		private GeometryScope(IslandDomainResolver.Request request) {
-			this.available = Math.max(0L, LandmassPreparation.this.availableHeap.getAsLong());
 			this.retained = LandmassPreparation.this.topology.retainedBytes();
+			this.available = this.readHeap();
 			this.scope = new CanonicalLandmassResolver().scope(request, LandmassPreparation.this.topology, this::require);
 		}
 
@@ -181,16 +181,19 @@ public final class LandmassPreparation {
 				return this.reservedAttempt(attempt);
 			} catch (HeapRefusal refused) {
 				if (refused.settled) throw refused;
-				this.available = LandmassPreparation.this.admission.reread(LandmassPreparation.this.availableHeap, refused.required);
+				this.available = LandmassPreparation.this.admission.reread(this::readHeap, refused.required);
 				if (refused.required > this.available) throw refused.settledWith(this.available);
 				return this.reservedAttempt(attempt);
 			}
 		}
 
+		private long readHeap() {
+			this.baseline = LandmassPreparation.this.reservations.snapshot();
+			return Math.max(0L, LandmassPreparation.this.availableHeap.getAsLong());
+		}
+
 		private <T> T reservedAttempt(Supplier<T> attempt) {
-			var leases = LandmassPreparation.this.reservations;
-			this.baseline = leases.snapshot();
-			try (var held = leases.open()) {
+			try (var held = LandmassPreparation.this.reservations.open()) {
 				this.reservation = held;
 				return attempt.get();
 			}
@@ -201,7 +204,7 @@ public final class LandmassPreparation {
 			long required = HEADROOM + GEOMETRY_HEADROOM + workspace;
 			if (required > this.available) throw this.refusal(required, this.available);
 			try {
-				this.reservation.admit(required, workspace, LandmassPreparation.this.availableHeap.getAsLong(), this.baseline);
+				this.reservation.admit(required, workspace, this.available, this.baseline);
 			} catch (HeapReservations.Shortage shortage) {
 				throw this.refusal(required, Math.min(this.available, shortage.available()));
 			}

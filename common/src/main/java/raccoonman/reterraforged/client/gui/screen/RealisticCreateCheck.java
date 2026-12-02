@@ -93,6 +93,7 @@ public final class RealisticCreateCheck {
 		private volatile int landmasses;
 		private volatile int landmassesDone;
 		private volatile long payloadBytes;
+		private volatile long bytesVerified;
 		private volatile long bytesRead;
 
 		Job(Key key, long pressedNanos) {
@@ -123,7 +124,12 @@ public final class RealisticCreateCheck {
 		}
 
 		@Override
-		public void bytes(long read) {
+		public void bytes(long verified) {
+			this.bytesVerified = verified;
+		}
+
+		@Override
+		public void bytesRead(long read) {
 			this.bytesRead = read;
 		}
 
@@ -152,10 +158,10 @@ public final class RealisticCreateCheck {
 			return this.landmassesDone;
 		}
 
-		/** The share of the payload bytes read so far, from 0 to 1. */
+		/** The share of the payload bytes verified so far, from 0 to 1; bytes the check reads again do not move it. */
 		public float fraction() {
 			long total = this.payloadBytes;
-			return total <= 0 ? 0.0F : (float) Math.min(1.0, (double) this.bytesRead / total);
+			return total <= 0 ? 0.0F : (float) Math.min(1.0, (double) this.bytesVerified / total);
 		}
 
 		long elapsedMillis() {
@@ -164,7 +170,7 @@ public final class RealisticCreateCheck {
 
 		String summary() {
 			return "checks without payloads " + this.cheapMillis + " ms; " + this.outlineFilesDone + "/" + this.outlineFiles + " outline files, " + this.landmassesDone + "/" + this.landmasses
-				+ " landmasses, " + this.bytesRead + " of " + this.payloadBytes + " payload bytes";
+				+ " landmasses, " + this.bytesVerified + " of " + this.payloadBytes + " payload bytes verified, " + this.bytesRead + " bytes read";
 		}
 	}
 

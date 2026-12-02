@@ -4,6 +4,8 @@ import java.io.FileNotFoundException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -13,12 +15,13 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -146,7 +149,14 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 
 		default void landmasses(int done) {}
 
-		default void bytes(long read) {}
+		/**
+		 * The payload bytes verified so far, the header's payloadBytes once every file was read: each file counts once, however often the check
+		 * reads it again (outline pages are read again for the pages of later outlines).
+		 */
+		default void bytes(long verified) {}
+
+		/** Every byte the check has read so far, re-reads included. */
+		default void bytesRead(long read) {}
 
 		default boolean cancelled() {
 			return false;
@@ -159,7 +169,8 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 	 */
 	public synchronized BundleHeader verifyBundleHeader(FluvialOverlayRequest request) throws FluvialOverlayUnavailableException {
 		Path root = requestRoot(request);
-		return this.readHeader(request, root, importIdentity(request, root)).header();
+		var identity = importIdentity(request, root);
+		return readHeader(this.bundles.apply(request), root, identity).header();
 	}
 
 	/**
@@ -173,7 +184,8 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 	/** {@link #verifyBundle(FluvialOverlayRequest)}, reported to {@code progress}; it throws CancellationException once that is cancelled. */
 	public synchronized void verifyBundle(FluvialOverlayRequest request, BundleCheckProgress progress) throws FluvialOverlayUnavailableException {
 		Path root = requestRoot(request);
-		this.validateBundle(request, root, importIdentity(request, root), progress);
+		var identity = importIdentity(request, root);
+		validateBundle(this.bundles.apply(request), root, identity, progress);
 	}
 
 	private static Path requestRoot(FluvialOverlayRequest request) throws FluvialOverlayUnavailableException {
@@ -198,13 +210,12 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
-	private record VerifiedBundle(BundleSource source, SelectedBinding binding, WorldFluvialBundleVerifier.VerifiedV4 metadata,
+	private record VerifiedBundle(SelectedBinding binding, WorldFluvialBundleVerifier.VerifiedV4 metadata,
 		WorldRecord.Seal seal, List<LandmassStore.VerifiedSeed> seeds) {}
 
-	private record Header(BundleSource source, SelectedBinding binding, WorldFluvialBundleVerifier.VerifiedV4 metadata, BundleHeader header) {}
+	private record Header(SelectedBinding binding, WorldFluvialBundleVerifier.VerifiedV4 metadata, BundleHeader header) {}
 
-	private Header readHeader(FluvialOverlayRequest request, Path root, ImportIdentity identity) throws FluvialOverlayUnavailableException {
-		BundleSource source = this.bundles.apply(request);
+	private static Header readHeader(BundleSource source, Path root, ImportIdentity identity) throws FluvialOverlayUnavailableException {
 		SelectedBinding selected = readBinding(source, root);
 		FluvialTransportIdentities.requireMatch(selected.binding().transportIdentity(), identity.transport());
 		try {
@@ -216,7 +227,7 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 			for (var island : verified.manifest().islands()) {
 				payload += 2L * ArtifactStreams.HEADER_BYTES + island.raster().encodedBytes() + island.vectors().encodedBytes();
 			}
-			return new Header(source, selected, verified, new BundleHeader(ArtifactFingerprint.hash(selected.encoded()),
+			return new Header(selected, verified, new BundleHeader(ArtifactFingerprint.hash(selected.encoded()),
 				verified.canonical().geometry().size(), verified.manifest().islands().size(), payload));
 		} catch (UnsupportedArtifactVersionException version) {
 			throw unsupportedBundle(version);
@@ -225,11 +236,11 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
-	private VerifiedBundle validateBundle(FluvialOverlayRequest request, Path root, ImportIdentity identity, BundleCheckProgress progress)
+	private static VerifiedBundle validateBundle(BundleSource bundle, Path root, ImportIdentity identity, BundleCheckProgress progress)
 		throws FluvialOverlayUnavailableException {
-		Header header = this.readHeader(request, root, identity);
+		Header header = readHeader(bundle, root, identity);
 		progress.started(header.header());
-		BundleSource source = new ProgressSource(header.source(), progress, new AtomicLong());
+		BundleSource source = new ProgressSource(bundle, progress);
 		SelectedBinding selected = header.binding();
 		var verified = header.metadata();
 		try {
@@ -239,15 +250,11 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 			var coverage = LandmassStore.seedValidation(identity.repository(), identity.initialNodeBudget(), seal);
 			var geometry = new WorldFluvialBundleVerifier.GeometryReferences(prepared);
 			var geometryFrames = verified.canonical().geometry();
-			GeodesicOwnershipStore.VerifiedGeometrySource frames = key -> {
-				var ref = geometryFrames.get(key);
-				return WorldFluvialBundleVerifier.readGeometry(source::open, key, identity.transport().seed(),
-					identity.domain(), codecs, WorldFluvialBundleVerifier.bound(ref, LandmassStore.LIMITS), ref);
-			};
-			var geometryPages = new GeodesicOwnershipStore.BundleValidation(coverage.identityKey(), frames);
+			var geometryPages = new GeodesicOwnershipStore.BundleValidation();
 			int outlines = 0;
-			for (var key : geometryFrames.keySet()) {
-				var owned = frames.read(key);
+			for (var ref : geometryFrames.values()) {
+				var owned = WorldFluvialBundleVerifier.readGeometry(source::open, ref.key(), identity.transport().seed(),
+					identity.domain(), codecs, WorldFluvialBundleVerifier.bound(ref, LandmassStore.LIMITS), ref);
 				geometry.verify(owned);
 				geometryPages.add(owned);
 				progress.outlineFiles(++outlines);
@@ -263,7 +270,7 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 				}
 				progress.landmasses(seeds.size());
 			}
-			return new VerifiedBundle(header.source(), selected, verified, seal, List.copyOf(seeds));
+			return new VerifiedBundle(selected, verified, seal, List.copyOf(seeds));
 		} catch (UnsupportedArtifactVersionException version) {
 			stopIfCancelled(progress);
 			throw unsupportedBundle(version);
@@ -280,17 +287,34 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
-	/** The bundle's payload streams, counted for {@code progress} and stopped once it is cancelled. */
-	private record ProgressSource(BundleSource source, BundleCheckProgress progress, AtomicLong read) implements BundleSource {
+	/**
+	 * The bundle's payload streams, counted for {@code progress} and stopped once it is cancelled. A file's bytes count toward
+	 * the verified total once, up to the furthest position any stream of that file reached.
+	 */
+	static final class ProgressSource implements BundleSource {
+		private final BundleSource source;
+		private final BundleCheckProgress progress;
+		private final Map<String, Long> reached = new HashMap<>();
+		private long read;
+		private long verified;
+
+		ProgressSource(BundleSource source, BundleCheckProgress progress) {
+			this.source = source;
+			this.progress = progress;
+		}
+
 		@Override
 		public InputStream open(String fileName) throws IOException {
 			stopIfCancelled(this.progress);
 			return new FilterInputStream(this.source.open(fileName)) {
+				private long position;
+				private long marked;
+
 				@Override
 				public int read() throws IOException {
 					stopIfCancelled(ProgressSource.this.progress);
 					int value = super.read();
-					if (value >= 0) ProgressSource.this.count(1);
+					if (value >= 0) this.advance(1);
 					return value;
 				}
 
@@ -298,7 +322,7 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 				public int read(byte[] buffer, int offset, int length) throws IOException {
 					stopIfCancelled(ProgressSource.this.progress);
 					int count = super.read(buffer, offset, length);
-					if (count > 0) ProgressSource.this.count(count);
+					if (count > 0) this.advance(count);
 					return count;
 				}
 
@@ -306,8 +330,25 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 				public long skip(long count) throws IOException {
 					stopIfCancelled(ProgressSource.this.progress);
 					long skipped = super.skip(count);
-					if (skipped > 0) ProgressSource.this.count(skipped);
+					if (skipped > 0) this.advance(skipped);
 					return skipped;
+				}
+
+				@Override
+				public synchronized void mark(int limit) {
+					super.mark(limit);
+					this.marked = this.position;
+				}
+
+				@Override
+				public synchronized void reset() throws IOException {
+					super.reset();
+					this.position = this.marked;
+				}
+
+				private void advance(long count) {
+					this.position += count;
+					ProgressSource.this.count(fileName, this.position, count);
 				}
 			};
 		}
@@ -317,8 +358,20 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 			return this.source.names();
 		}
 
-		private void count(long bytes) {
-			this.progress.bytes(this.read.addAndGet(bytes));
+		private void count(String fileName, long position, long count) {
+			long read, verified;
+			synchronized (this) {
+				this.read += count;
+				long before = this.reached.getOrDefault(fileName, 0L);
+				if (position > before) {
+					this.reached.put(fileName, position);
+					this.verified += position - before;
+				}
+				read = this.read;
+				verified = this.verified;
+			}
+			this.progress.bytesRead(read);
+			this.progress.bytes(verified);
 		}
 	}
 
@@ -405,7 +458,10 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		if (committed && !Files.isDirectory(LandmassStore.directory(root), LinkOption.NOFOLLOW_LINKS)) throw otherLayout(root);
 		if (!committed && WorldInitializationReceipt.exists(root)) throw damaged(root, "the initialized landscape store is missing", null);
 		var identity = importIdentity(request, root);
-		if (!committed) this.importSnapshot(root, identity, this.validateBundle(request, root, identity, BundleCheckProgress.NONE));
+		if (!committed) {
+			var source = new VerifiedBundleSource(this.bundles.apply(request));
+			this.importSnapshot(root, identity, source, validateBundle(source, root, identity, BundleCheckProgress.NONE));
+		}
 		try {
 			var store = LandmassStore.openSealed(root, identity.repository(), identity.domain(), identity.transport(), this.warn);
 			WorldInitializationReceipt.require(root, store.world());
@@ -418,8 +474,8 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
-	private void importSnapshot(Path root, ImportIdentity identity, VerifiedBundle bundle) throws FluvialOverlayUnavailableException {
-		var source = bundle.source();
+	private void importSnapshot(Path root, ImportIdentity identity, VerifiedBundleSource source, VerifiedBundle bundle)
+		throws FluvialOverlayUnavailableException {
 		var selected = bundle.binding();
 		var verified = bundle.metadata();
 		Path staging = null;
@@ -428,26 +484,31 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 			Files.createDirectories(root.getParent());
 			staging = Files.createTempDirectory(root.getParent(), "." + root.getFileName() + ".import-");
 			var creation = LandmassStore.createSealed(staging, identity.repository(), identity.initialNodeBudget(), bundle.seal());
-			var artifacts = creation.artifacts();
-			// The second reads match the verified proof digests. No decoded raster or geometry needs to survive the read-only pass.
+			// Large frames are copied with the exact first-pass digest, one private file at a time.
 			try (var geometryStore = creation.geometryStore(identity.domain())) {
 				for (var ref : verified.canonical().geometry().values()) {
-					var geometry = WorldFluvialBundleVerifier.readGeometry(source::open, ref.key(), identity.transport().seed(), identity.domain(),
+					String name = ref.key().fileName();
+					Path frame = staging.resolve(name);
+					copyVerifiedFrame(source, name, frame);
+					var geometry = WorldFluvialBundleVerifier.readGeometry(ignored -> Files.newInputStream(frame),
+						ref.key(), identity.transport().seed(), identity.domain(),
 						codecs, WorldFluvialBundleVerifier.bound(ref, LandmassStore.LIMITS), ref);
-					geometryStore.publish(geometry);
+					geometryStore.publishVerifiedFrame(geometry, frame);
 				}
 			}
 			int ordinal = 0;
 			for (var island : verified.manifest().islands()) {
-				importArtifact(source, artifacts, island.raster());
-				importArtifact(source, artifacts, island.vectors());
+				String raster = island.raster().key().fileName(), vectors = island.vectors().key().fileName();
+				copyVerifiedFrame(source, raster, creation.directory().resolve(raster));
+				copyVerifiedFrame(source, vectors, creation.directory().resolve(vectors));
 				creation.seed(bundle.seeds().get(ordinal++));
 			}
 			creation.finish();
 			Path proof = Files.createDirectory(staging.resolve(IMPORT_PROOF));
 			Files.write(proof.resolve(WorldFluvialBinding.FILE_NAME), selected.encoded(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-			copyMetadata(source, selected.binding().manifestKey().fileName(), proof, verified.manifestBytes());
-			copyMetadata(source, CanonicalLandmassFile.FILE_NAME, proof, verified.canonicalBytes());
+			String manifest = selected.binding().manifestKey().fileName();
+			copyVerifiedFrame(source, manifest, proof.resolve(manifest));
+			copyVerifiedFrame(source, CanonicalLandmassFile.FILE_NAME, proof.resolve(CanonicalLandmassFile.FILE_NAME));
 			if (verified.dispatch() != null) {
 				Files.write(proof.resolve(PreparationDispatchFile.FILE_NAME), verified.dispatch().bytes(),
 					StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
@@ -458,6 +519,8 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 			Files.move(staging, root, StandardCopyOption.ATOMIC_MOVE);
 			LandmassStore.settle(root);
 			WorldInitializationReceipt.publish(root, staged.world());
+		} catch (VerifiedBundleSource.Changed changed) {
+			throw damaged(root, "the selected REALISTIC datapack is invalid: " + changed.getMessage(), changed);
 		} catch (UnsupportedArtifactVersionException version) {
 			throw unsupportedBundle(version);
 		} catch (AtomicMoveNotSupportedException unsupported) {
@@ -469,28 +532,11 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
-	private static void importArtifact(BundleSource source, HydrologyArtifactStore store, WorldFluvialManifestV4.EnvelopeRef ref) throws IOException {
-		try (var input = source.open(ref.key().fileName())) {
-			var bounded = new ArtifactStreams.BoundedInput(input, ArtifactStreams.HEADER_BYTES + ref.encodedBytes());
-			store.importRequired(ref.key(), bounded);
-			if (bounded.remaining() != 0 || input.read() != -1) {
-				throw new IOException("The referenced artifact frame has a different transport length: " + ref.key().fileName());
-			}
-		}
-		WorldFluvialBundleVerifier.requireEnvelope(ref, store.verifyRequired(ref.key(), null));
-	}
-
-	private static void copyMetadata(BundleSource source, String name, Path target, long maximum) throws IOException {
-		try (var input = source.open(name);
-			var output = Files.newOutputStream(target.resolve(name), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-			byte[] buffer = new byte[8192];
-			long total = 0;
-			int count;
-			while ((count = input.read(buffer)) != -1) {
-				total += count;
-				if (total > maximum) throw new IOException("Import proof exceeds its size limit: " + name);
-				output.write(buffer, 0, count);
-			}
+	private static void copyVerifiedFrame(VerifiedBundleSource source, String name, Path target) throws IOException {
+		try (var input = source.openVerified(name);
+			var output = FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+			input.transferTo(Channels.newOutputStream(output));
+			output.force(true);
 		}
 	}
 

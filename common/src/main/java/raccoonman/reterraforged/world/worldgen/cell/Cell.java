@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.cell;
 
+import net.minecraft.world.level.biome.Biome;
 import raccoonman.reterraforged.concurrent.Resource;
 import raccoonman.reterraforged.concurrent.SimpleResource;
 import raccoonman.reterraforged.concurrent.pool.ThreadLocalPool;
@@ -73,6 +74,8 @@ public class Cell {
     public boolean fluvialGorgeWall;
     // A lake cell far enough inside its lake to take the river climate (FluvialMarks.afterClimate).
     public boolean fluvialRiverClimate;
+    // Land biome of a lake, sampled before its optional river climate is applied.
+    public Biome fluvialLakeLandBiome;
 
     public Cell() {
         this.regionMoisture = 0.5F;
@@ -124,6 +127,7 @@ public class Cell {
         this.fluvialTerraceLevel = other.fluvialTerraceLevel;
         this.fluvialGorgeWall = other.fluvialGorgeWall;
         this.fluvialRiverClimate = other.fluvialRiverClimate;
+        this.fluvialLakeLandBiome = other.fluvialLakeLandBiome;
     }
 
     public Cell reset() {

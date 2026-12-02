@@ -75,7 +75,7 @@ public final class ArtifactFingerprint {
 		return this.value();
 	}
 
-	static MessageDigest sha256() {
+	public static MessageDigest sha256() {
 		try {
 			return MessageDigest.getInstance("SHA-256");
 		} catch (NoSuchAlgorithmException impossible) {

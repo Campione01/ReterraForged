@@ -5,11 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,7 +28,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.zip.CRC32C;
 import java.util.zip.ZipFile;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -199,6 +203,52 @@ class SealedWorldImportTest {
 	}
 
 	@Test
+	void freshImportRejectsAChangedGeometryFrameWithTheSameDecodedPayload(@TempDir Path directory) throws Exception {
+		var request = request(directory.resolve("world"));
+		var bundle = export(directory, request, FluvialTransportIdentities.active(request), OWNED_BOX);
+		var ref = readBundleMetadata(bundle).canonical().geometry().values().iterator().next();
+		String geometry = ref.key().fileName();
+		byte[] original = Files.readAllBytes(bundle.directory().resolve(geometry));
+		assertEquals(CompressionCodec.DEFLATE, ref.codec());
+		byte[] alternate = withAlternateDeflateLevel(original);
+		assertEquals(original.length, alternate.length);
+		assertNotEquals(ArtifactFingerprint.hash(original), ArtifactFingerprint.hash(alternate));
+
+		var header = ArtifactStreams.verify(new ByteArrayInputStream(alternate), ref.key(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS);
+		assertEquals(ref, WorldFluvialManifestV4.EnvelopeRef.of(header), "the alternate must satisfy the same lengths and decoded digest");
+		WorldFluvialRepositoryLoader.BundleSource disk = name -> Files.newInputStream(bundle.directory().resolve(name));
+		var stableAlternate = loader(name -> name.equals(geometry) ? new ByteArrayInputStream(alternate) : disk.open(name));
+		assertDoesNotThrow(() -> loader(disk).verifyBundle(request), "preflight must accept the original frame");
+		assertDoesNotThrow(() -> stableAlternate.verifyBundle(request), "preflight must accept the alternate frame");
+
+		var stableRequest = new FluvialOverlayRequest(directory.resolve("stable-world"), null, DIMENSION, SEED, request.preset());
+		stableAlternate.verify(stableRequest);
+		assertArrayEquals(alternate, Files.readAllBytes(LandmassStore.directory(storeRoot(stableRequest)).resolve(geometry)),
+			"install must preserve a stable alternate frame byte for byte");
+
+		Path root = storeRoot(request);
+		var geometryOpens = new AtomicInteger();
+		var switching = loader(name -> {
+			if (!name.equals(geometry) || geometryOpens.incrementAndGet() == 1) {
+				return disk.open(name);
+			}
+			assertTrue(Files.isDirectory(root.getParent()), "the second geometry open must occur during installation");
+			assertFalse(Files.exists(root), "the second geometry open must precede store publication");
+			assertFalse(Files.exists(WorldInitializationReceipt.path(root)), "the second geometry open must precede receipt publication");
+			Files.write(bundle.directory().resolve(name), alternate);
+			return disk.open(name);
+		});
+		var failure = assertThrows(FluvialOverlayUnavailableException.class, () -> switching.verify(request),
+			"fresh import must refuse a different serialized geometry frame with the same decoded payload");
+		assertEquals(Reason.CORRUPT, failure.reason(), failure::getMessage);
+		String detail = "The serialized bundle file changed after verification: " + geometry;
+		assertTrue(failure.getMessage().contains("the selected REALISTIC datapack is invalid: " + detail), failure::getMessage);
+		assertEquals(2, geometryOpens.get());
+		assertArrayEquals(alternate, Files.readAllBytes(bundle.directory().resolve(geometry)));
+		assertUninitialized(request);
+	}
+
+	@Test
 	void bundlePreflightAcceptsTheSameValidBundleAsFreshImport(@TempDir Path directory) throws Exception {
 		var preflight = request(directory.resolve("preflight-world"));
 		var identity = FluvialTransportIdentities.active(preflight);
@@ -219,6 +269,67 @@ class SealedWorldImportTest {
 		}
 		assertEquals(packBeforeImport, snapshot(directory.resolve("pack")), "fresh import must preserve the selected pack");
 		assertFalse(Files.exists(preflight.worldRoot()), "fresh import must leave the preflight target untouched");
+	}
+
+	@Test
+	void bundlePreflightReadsEachFrameOnceAcrossOverlappingGeometryWindows(@TempDir Path directory) throws Exception {
+		var request = request(directory.resolve("preflight-world"));
+		int length = 10 * GeodesicOwnershipStore.PAGE_BLOCKS;
+		var scope = new CanonicalLandmassResolver().scope(IslandDomainResolver.Request.create(SEED, IslandDomainFingerprint.from(request.preset()),
+			0, 0, (x, z, sample) -> {
+				int land = x >= 0 && x <= length && (z == 0 || z == 32) ? 1 : 0;
+				sample.set(land, land, 0.5F, 0.5F, 0, 0);
+			}));
+		// A sourced region and its detached fine-only strip share an owner and more than eight guard pages.
+		var descriptor = scope.resolveContaining(0, 0).orElseThrow();
+		var first = scope.ownershipAt(0, 0).orElseThrow();
+		var second = scope.ownershipAt(0, 32).orElseThrow();
+		var bundle = export(directory, FluvialTransportIdentities.active(request), OWNED_BOX, List.of(
+			new CanonicalRepositoryFiles.Geometry(descriptor, first), new CanonicalRepositoryFiles.Geometry(descriptor, second)));
+		var metadata = readBundleMetadata(bundle);
+		assertEquals(Set.of(first.key(), second.key()), metadata.canonical().geometry().keySet());
+		var island = metadata.manifest().islands().getFirst();
+		long payloadBytes = 0;
+		for (var key : List.of(first.key(), second.key(), island.raster().key(), island.vectors().key())) {
+			payloadBytes += Files.size(bundle.directory().resolve(key.fileName()));
+		}
+		class Progress implements WorldFluvialRepositoryLoader.BundleCheckProgress {
+			long total;
+			long verified;
+			long read;
+
+			@Override
+			public void started(WorldFluvialRepositoryLoader.BundleHeader header) {
+				this.total = header.payloadBytes();
+			}
+
+			@Override
+			public void bytes(long verified) {
+				assertTrue(verified >= this.verified && verified <= this.total, "progress must stay within the payload budget");
+				assertEquals(this.read, verified, "every payload byte counts on its single read");
+				this.verified = verified;
+			}
+
+			@Override
+			public void bytesRead(long read) {
+				this.read = read;
+			}
+		}
+		var progress = new Progress();
+		var opens = new HashMap<String, Integer>();
+		var before = snapshot(directory);
+		loader(name -> {
+			opens.merge(name, 1, Integer::sum);
+			return Files.newInputStream(bundle.directory().resolve(name));
+		}).verifyBundle(request, progress);
+		assertEquals(Set.of(WorldFluvialBinding.FILE_NAME, metadata.manifest().key().fileName(), CanonicalLandmassFile.FILE_NAME,
+			first.key().fileName(), second.key().fileName(), metadata.manifest().islands().getFirst().raster().key().fileName(),
+			metadata.manifest().islands().getFirst().vectors().key().fileName()), opens.keySet());
+		assertTrue(opens.values().stream().allMatch(count -> count == 1), "each bundle frame must be opened once by preflight: " + opens);
+		assertEquals(payloadBytes, progress.total);
+		assertEquals(payloadBytes, progress.verified, "single-read preflight must fill the progress bar");
+		assertEquals(payloadBytes, progress.read, "single-read preflight must read exactly the payload budget");
+		assertEquals(before, snapshot(directory), "preflight must not write files");
 	}
 
 	@Test
@@ -642,12 +753,27 @@ class SealedWorldImportTest {
 		}
 	}
 
-	private static WorldFluvialRepositoryLoader loader(Bundle bundle) {
-		return loader(bundle.directory());
+	private static byte[] withAlternateDeflateLevel(byte[] original) {
+		byte[] alternate = original.clone();
+		int payloadStart = ArtifactStreams.HEADER_BYTES;
+		int cmf = Byte.toUnsignedInt(alternate[payloadStart]);
+		// Flip an advisory FLEVEL bit and recompute FCHECK. The DEFLATE blocks and Adler-32 stay the same.
+		int flags = (Byte.toUnsignedInt(alternate[payloadStart + 1]) ^ 0x40) & 0xe0;
+		int check = Math.floorMod(-((cmf << Byte.SIZE) | flags), 31);
+		alternate[payloadStart + 1] = (byte) (flags | check);
+
+		var checksum = new CRC32C();
+		checksum.update(alternate, payloadStart, alternate.length - payloadStart);
+		ByteBuffer.wrap(alternate).putInt(payloadStart - Integer.BYTES, (int) checksum.getValue());
+		return alternate;
 	}
 
-	private static WorldFluvialRepositoryLoader loader(Path bundle) {
-		return new WorldFluvialRepositoryLoader(request -> name -> Files.newInputStream(bundle.resolve(name)), 2, ignored -> {}, ignored -> {});
+	private static WorldFluvialRepositoryLoader loader(Bundle bundle) {
+		return loader(name -> Files.newInputStream(bundle.directory().resolve(name)));
+	}
+
+	private static WorldFluvialRepositoryLoader loader(WorldFluvialRepositoryLoader.BundleSource source) {
+		return new WorldFluvialRepositoryLoader(request -> source, 2, ignored -> {}, ignored -> {});
 	}
 
 	private static WorldFluvialRepositoryLoader bindingOnly(Bundle bundle, List<String> opens) {

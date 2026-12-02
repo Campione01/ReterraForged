@@ -12,7 +12,9 @@ import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 
 import com.google.gson.JsonParser;
 
@@ -42,6 +44,26 @@ class PortalArrivalHookShapeTest {
 			var choices = JsonParser.parseReader(new InputStreamReader(resource, StandardCharsets.UTF_8)).getAsJsonObject();
 			assertTrue(choices.getAsJsonArray("mixins").asList().stream().anyMatch(name -> name.getAsString().equals("MixinPortalProcessor")));
 		}
+	}
+
+	@Test
+	void netherPortalWaitsForFullChunksBeforeReleasingVanilla() throws Exception {
+		var arrivals = read("raccoonman/reterraforged/server/hydrology/WorldArrivals");
+		var portal = method(arrivals, "portalReady", "(");
+		int poll = calls(portal).stream().filter(call -> call.name.equals("readyForTransfer"))
+			.mapToInt(portal.instructions::indexOf).findFirst().orElse(-1);
+		int permit = -1;
+		for (var instruction : portal.instructions) {
+			if (instruction instanceof FieldInsnNode field && field.getOpcode() == Opcodes.PUTFIELD
+				&& field.name.equals("beforeNativeTransfer")) {
+				permit = portal.instructions.indexOf(field);
+				break;
+			}
+		}
+		assertTrue(poll >= 0 && poll < permit, "Poll the landing chunks before allowing native portal resolution");
+		assertTrue(calls(method(arrivals, "tick", "(")).stream().anyMatch(call -> call.name.equals("releaseTicket")));
+		assertTrue(calls(method(arrivals, "cancel", "(Lnet/minecraft/server/level/ServerPlayer;")).stream()
+			.anyMatch(call -> call.name.equals("releaseTicket")));
 	}
 
 	@Test

@@ -1,0 +1,305 @@
+package raccoonman.reterraforged.world.worldgen.surface.fluvial;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Lifecycle;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+
+class FluvialFreezePolicyTest {
+	private static final Levels LEVELS = new Levels(256, 63);
+	private static final BlockPos ALPINE_WATER = new BlockPos(0, 192, 0);
+	private static final BlockPos BELOW_SNOW_LINE = new BlockPos(0, 120, 0);
+	private static HolderGetter<Biome> biomes;
+
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+		biomes = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME);
+	}
+
+	@Test
+	void channelNeedsASnowyBiomeEvenWhereAltitudeWouldFreezeARegularTaiga() {
+		Holder<Biome> taiga = biomes.getOrThrow(Biomes.TAIGA);
+		assertTrue(taiga.value().coldEnoughToSnow(ALPINE_WATER), "temperature-only mutant freezes this witness");
+		assertEquals(Biome.Precipitation.SNOW, taiga.value().getPrecipitationAt(ALPINE_WATER.above()));
+		assertFalse(iceAtTop(FluvialLandform.CHANNEL, taiga, null, ALPINE_WATER));
+		assertTrue(iceAtTop(FluvialLandform.CHANNEL, biomes.getOrThrow(Biomes.FROZEN_RIVER), null, ALPINE_WATER),
+			"never-freeze-channel mutant removes ordinary ice from still sources in a snowy river");
+	}
+
+	@Test
+	void lakeFollowsLandSnowLineEvenWhenItsInteriorBiomeIsFrozenRiver() {
+		Holder<Biome> frozenRiver = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		Biome taiga = biome(Biomes.TAIGA);
+		assertEquals(Biome.Precipitation.SNOW, frozenRiver.value().getPrecipitationAt(BELOW_SNOW_LINE.above()));
+		assertEquals(Biome.Precipitation.RAIN, taiga.getPrecipitationAt(BELOW_SNOW_LINE.above()));
+		assertFalse(iceAtTop(FluvialLandform.LAKE, frozenRiver, taiga, BELOW_SNOW_LINE),
+			"ignore-surrounding-land mutant freezes a lake beside green taiga");
+		assertTrue(iceAtTop(FluvialLandform.LAKE, frozenRiver, taiga, ALPINE_WATER),
+			"base-temperature-only lake mutant loses the snowy alpine lake");
+		assertTrue(iceAtTop(FluvialLandform.LAKE, biomes.getOrThrow(Biomes.TAIGA), taiga, ALPINE_WATER),
+			"alpine lakes can freeze where the exposed biome itself is an altitude-snowy taiga");
+		assertFalse(iceAtTop(FluvialLandform.LAKE, biomes.getOrThrow(Biomes.PLAINS), taiga, ALPINE_WATER),
+			"a lake needs a snowy exposed biome too");
+	}
+
+	@Test
+	void coldAndDryDoesNotCountAsSnow() {
+		Biome snow = biome(Biomes.SNOWY_PLAINS);
+		Biome dry = new Biome.BiomeBuilder().hasPrecipitation(false).temperature(0.0F).downfall(0.0F)
+			.specialEffects(snow.getSpecialEffects()).mobSpawnSettings(snow.getMobSettings()).generationSettings(snow.getGenerationSettings()).build();
+		assertTrue(dry.coldEnoughToSnow(ALPINE_WATER));
+		assertEquals(Biome.Precipitation.NONE, dry.getPrecipitationAt(ALPINE_WATER.above()));
+		assertFalse(iceAtTop(FluvialLandform.CHANNEL, Holder.direct(dry), null, ALPINE_WATER));
+		assertFalse(iceAtTop(FluvialLandform.LAKE, biomes.getOrThrow(Biomes.SNOWY_PLAINS), dry, ALPINE_WATER),
+			"temperature-only land mutant treats cold dry land as snowy");
+	}
+
+	@Test
+	void landBiomeIsKeptAcrossCellCopiesBeforeTheLakeGetsRiverClimate() {
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 0, TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT, null);
+		try {
+			var heightmap = context.generator.getHeightmap();
+			float lakeTop = (BELOW_SNOW_LINE.getY() + 0.5F) / context.levels.worldHeight;
+			Climate.ParameterPoint point = Climate.parameters(0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F);
+			var source = MultiNoiseBiomeSource.createFromList(new Climate.ParameterList<>(List.of(Pair.of(point, biomes.getOrThrow(Biomes.TAIGA)))));
+			for (boolean interior : new boolean[] { true, false }) {
+				var cell = new Cell();
+				FluvialMarks.lake(cell, interior, lakeTop);
+				FluvialMarks.afterClimate(cell, heightmap, FluvialLandTemperature.of(source));
+				assertSame(biome(Biomes.TAIGA), cell.fluvialLakeLandBiome);
+				assertEquals(interior, cell.fluvialRiverClimate);
+				var copy = new Cell();
+				copy.copyFrom(cell);
+				assertSame(cell.fluvialLakeLandBiome, copy.fluvialLakeLandBiome);
+				assertNull(copy.reset().fluvialLakeLandBiome);
+			}
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
+	void onlyTheOriginalGeneratedSurfaceWaterRetainsItsWeatherVeto() {
+		Holder<Biome> taiga = biomes.getOrThrow(Biomes.TAIGA);
+		BiomeManager manager = new BiomeManager((x, y, z) -> taiga, 0L);
+		WaterPlan plan = levelPlan(FluvialLandform.CHANNEL, null, ALPINE_WATER, 3, FluvialWaterPlacement.freezer(manager));
+		var chunk = newFreezeChunk(new ChunkPos(0, 0));
+		var source = Blocks.WATER.defaultBlockState();
+		var field = chunk.reader();
+		chunk.setBlockState(ALPINE_WATER, source, false);
+		assertTrue(taiga.value().shouldFreeze(field, ALPINE_WATER, false), "vanilla can freeze ordinary water at this elevation");
+		FluvialWaterPlacement.apply(chunk, manager, plan, Blocks.STONE.defaultBlockState());
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(field, ALPINE_WATER));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(field, ALPINE_WATER.below()), "only the generated top is protected");
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(field, ALPINE_WATER.above()), "new water above the top is ordinary");
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(field, ALPINE_WATER.east(16)), "adjacent chunk is unmarked");
+		assertFalse(FluvialFreezeProtection.contains(chunk, ALPINE_WATER.east(16)), "a local-coordinate alias cannot match");
+		chunk.setBlockState(ALPINE_WATER, source.setValue(LiquidBlock.LEVEL, 1), false);
+		chunk.setBlockState(ALPINE_WATER, source, false);
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(field, ALPINE_WATER), "level changes of the same water keep provenance");
+		chunk.setBlockState(ALPINE_WATER, Blocks.AIR.defaultBlockState(), false);
+		chunk.setBlockState(ALPINE_WATER, source, false);
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(field, ALPINE_WATER), "replacement water can freeze at the identical XYZ");
+
+		Holder<Biome> snowy = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		BiomeManager snowyManager = new BiomeManager((x, y, z) -> snowy, 0L);
+		var snowyChunk = newFreezeChunk(new ChunkPos(0, 0));
+		FluvialWaterPlacement.apply(snowyChunk, snowyManager,
+			levelPlan(FluvialLandform.CHANNEL, null, ALPINE_WATER, 3, FluvialWaterPlacement.freezer(snowyManager)), Blocks.STONE.defaultBlockState());
+		assertTrue(snowyChunk.getBlockState(ALPINE_WATER).is(Blocks.ICE));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(snowyChunk.reader(), ALPINE_WATER));
+	}
+
+	@Test
+	void provenanceSurvivesPromotionAndChunkNbtWithExactSignedCoordinates() throws Exception {
+		ChunkPos origin = new ChunkPos(-1, 1);
+		BlockPos water = new BlockPos(origin.getBlockX(15), -1, origin.getBlockZ(4));
+		var source = Blocks.WATER.defaultBlockState();
+		var proto = newFreezeChunk(origin);
+		proto.setBlockState(water, source, false);
+		FluvialFreezeProtection.add(proto, water);
+		var promoted = newFreezeChunk(origin);
+		promoted.setBlockState(water, source, false);
+		FluvialFreezeProtection.copy(proto, promoted);
+		proto.setBlockState(water, Blocks.AIR.defaultBlockState(), false);
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(proto.reader(), water));
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(promoted.reader(), water), "promotion copies before proto mutation");
+
+		var tag = new CompoundTag();
+		FluvialFreezeProtection.write(promoted, tag);
+		var bytes = new ByteArrayOutputStream();
+		NbtIo.write(tag, new DataOutputStream(bytes));
+		CompoundTag persisted = NbtIo.read(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+		var reloaded = newFreezeChunk(origin);
+		reloaded.setBlockState(water, source, false);
+		FluvialFreezeProtection.read(reloaded, persisted);
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(reloaded.reader(), water));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(reloaded.reader(), water.above()));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(reloaded.reader(), water.below()));
+
+		var neighbor = newFreezeChunk(new ChunkPos(origin.x + 1, origin.z));
+		neighbor.setBlockState(water.east(16), source, false);
+		FluvialFreezeProtection.read(neighbor, persisted);
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(neighbor.reader(), water.east(16)), "metadata cannot protect a relocated chunk");
+		var stale = newFreezeChunk(origin);
+		FluvialFreezeProtection.read(stale, persisted);
+		stale.setBlockState(water, source, false);
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(stale.reader(), water), "a saved marker needs the water it describes");
+
+		int exact = persisted.getIntArray(FluvialFreezeProtection.NBT_KEY)[2];
+		for (int[] malformed : List.of(new int[] { origin.x, origin.z, exact, exact },
+				new int[] { origin.x, origin.z, exact + (1 << 20) }, new int[WaterPlan.COLUMNS + 3])) {
+			var invalid = newFreezeChunk(origin);
+			invalid.setBlockState(water, source, false);
+			var badTag = new CompoundTag();
+			badTag.putIntArray(FluvialFreezeProtection.NBT_KEY, malformed);
+			FluvialFreezeProtection.read(invalid, badTag);
+			assertNull(invalid.reterraforged$freezeProtection(), "malformed data cannot leave partially loaded markers");
+		}
+	}
+
+	private static FreezeTestChunk newFreezeChunk(ChunkPos pos) {
+		return new FreezeTestChunk(pos, biomes.getOrThrow(Biomes.PLAINS));
+	}
+
+	@Test
+	void onlyTheIceCapChangesInTheNativeBlocksAndTerrainPlan() {
+		var taiga = biomes.getOrThrow(Biomes.TAIGA);
+		var frozenRiver = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		assertCapWitness("alpine regular-taiga river", FluvialLandform.CHANNEL, taiga, null, ALPINE_WATER, Blocks.WATER.defaultBlockState());
+		assertCapWitness("frozen river", FluvialLandform.CHANNEL, frozenRiver, null, ALPINE_WATER, Blocks.ICE.defaultBlockState());
+		assertCapWitness("lake beside green taiga", FluvialLandform.LAKE, frozenRiver, taiga.value(), BELOW_SNOW_LINE, Blocks.WATER.defaultBlockState());
+		assertCapWitness("lake above the taiga snow line", FluvialLandform.LAKE, taiga, taiga.value(), ALPINE_WATER, Blocks.ICE.defaultBlockState());
+
+		// Shallow still water immediately upstream of a step relies on the original plan's bed deepening.
+		var manager = new BiomeManager((x, y, z) -> taiga, 0L);
+		var production = FluvialWaterPlacement.freezer(manager);
+		Cell sample = new Cell();
+		FluvialWaterPlanner.ColumnSampler step = (x, z) -> {
+			int top = x < 8 ? 192 : 190;
+			sample.height = (top - 0.5F) / LEVELS.worldHeight;
+			sample.fluvialWaterLevel = (top + 0.5F) / LEVELS.worldHeight;
+			sample.fluvialLandform = FluvialLandform.CHANNEL;
+			return sample;
+		};
+		WaterPlan before = FluvialWaterPlanner.plan(LEVELS, step, 0, 0, production::freezes);
+		WaterPlan after = FluvialWaterPlanner.plan(LEVELS, step, 0, 0, production);
+		assertTrue(before.hasWater(WaterPlan.column(6, 0)));
+		assertEquals(190, before.bed(WaterPlan.column(6, 0)), "legacy shallow feeder bed is one block deeper");
+		assertSameGeometry(before, after);
+	}
+
+	private static void assertCapWitness(String name, byte landform, Holder<Biome> exposed, Biome land, BlockPos pos, BlockState expected) {
+		BiomeManager manager = new BiomeManager((x, y, z) -> exposed, 0L);
+		var production = FluvialWaterPlacement.freezer(manager);
+		WaterPlan before = levelPlan(landform, land, pos, 1, production::freezes);
+		WaterPlan after = levelPlan(landform, land, pos, 1, production);
+		assertSameGeometry(before, after);
+		ProtoChunk oldChunk = writeNativeBlocks(manager, before);
+		ProtoChunk newChunk = writeNativeBlocks(manager, after);
+		assertSame(Blocks.ICE.defaultBlockState(), oldChunk.getBlockState(pos), name + " baseline");
+		assertSame(expected, newChunk.getBlockState(pos), name + " candidate");
+		assertSame(Blocks.STONE.defaultBlockState(), oldChunk.getBlockState(pos.below()), name + " baseline bed");
+		assertSame(oldChunk.getBlockState(pos.below()), newChunk.getBlockState(pos.below()), name + " candidate bed");
+		System.out.printf("[freeze] %s at %s: %s -> %s, bed stays %s%n", name, pos,
+			oldChunk.getBlockState(pos), newChunk.getBlockState(pos), newChunk.getBlockState(pos.below()));
+	}
+
+	private static void assertSameGeometry(WaterPlan before, WaterPlan after) {
+		for (int column = 0; column < WaterPlan.COLUMNS; column++) {
+			assertEquals(before.bed(column), after.bed(column), "bed");
+			assertEquals(before.surface(column), after.surface(column), "surface");
+			assertEquals(before.waterTop(column), after.waterTop(column), "placed top");
+			assertEquals(before.type(column), after.type(column), "column type");
+			assertEquals(before.sealBottom(column), after.sealBottom(column), "seal bottom");
+			assertEquals(before.sealTop(column), after.sealTop(column), "seal top");
+		}
+	}
+
+	private static ProtoChunk writeNativeBlocks(BiomeManager manager, WaterPlan plan) {
+		var registry = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
+		registry.register(Biomes.PLAINS, biome(Biomes.PLAINS), RegistrationInfo.BUILT_IN);
+		var chunk = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(0, 256), registry.freeze(), null);
+		var stone = Blocks.STONE.defaultBlockState();
+		var pos = new BlockPos.MutableBlockPos();
+		for (int z = 0; z < 16; z++) {
+			for (int x = 0; x < 16; x++) {
+				int bed = plan.bed(WaterPlan.column(x, z));
+				chunk.setBlockState(pos.set(x, bed - 1, z), stone, false);
+				chunk.setBlockState(pos.set(x, bed, z), stone, false);
+			}
+		}
+		FluvialWaterPlacement.apply(chunk, manager, plan, stone);
+		return chunk;
+	}
+
+	private static Biome biome(ResourceKey<Biome> key) {
+		return biomes.getOrThrow(key).value();
+	}
+
+	/** Deep still source profile extending through the complete halo. */
+	private static boolean iceAtTop(byte landform, Holder<Biome> exposed, Biome land, BlockPos water) {
+		var manager = new BiomeManager((x, y, z) -> exposed, 0L);
+		WaterPlan plan = levelPlan(landform, land, water, 5, FluvialWaterPlacement.freezer(manager));
+		int column = WaterPlan.column(0, 0);
+		assertEquals(water.getY(), plan.waterTop(column));
+		byte[] profile = plan.profile(column);
+		for (int y = 0; y < profile.length - 1; y++) {
+			assertEquals(0, WaterPlan.level(profile[y]), "the lower water stays a source");
+		}
+		return profile[profile.length - 1] == WaterPlan.ICE;
+	}
+
+	private static WaterPlan levelPlan(byte landform, Biome land, BlockPos water, int depth, FluvialWaterPlanner.Freezer freezer) {
+		Cell sample = new Cell();
+		sample.height = (water.getY() - depth + 0.5F) / LEVELS.worldHeight;
+		sample.fluvialLandform = landform;
+		sample.fluvialLakeLandBiome = land;
+		sample.fluvialWaterLevel = (water.getY() + 0.5F) / LEVELS.worldHeight;
+		return FluvialWaterPlanner.plan(LEVELS, (x, z) -> sample, 0, 0, freezer);
+	}
+}

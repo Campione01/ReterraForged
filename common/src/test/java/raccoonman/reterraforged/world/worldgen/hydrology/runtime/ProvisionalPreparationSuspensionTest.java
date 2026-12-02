@@ -26,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 
@@ -97,8 +98,8 @@ class ProvisionalPreparationSuspensionTest {
             assertNull(urgentFailure.get(), () -> "urgent work failed: " + urgentFailure.get());
             assertEquals(1, probe.bodyCalls.get());
             assertEquals(1, probe.job.runs());
-            assertTrue(probe.inlineSamplingAfterResume.get() > 2,
-                "sampling did not run bands on the one-worker coordinator; a final progress callback alone is insufficient");
+            assertTrue(probe.resumedSamplingBands.get() > 2,
+                "resumed sampling must finish real bands with one shared worker");
 
             LandmassSource.Computed computed = assertInstanceOf(LandmassSource.Computed.class, probe.outcome.get());
             assertTrue(computed.enclosed());
@@ -107,7 +108,7 @@ class ProvisionalPreparationSuspensionTest {
                 "the bounded islet fixture unexpectedly became a large landmass");
             FluvialReader reader = new FluvialReader(computed.stored().header, computed.stored().source(), computed.stored().vectors);
             assertTrue(reader.owned(-3584, 7936));
-            probe.assertWorkersEnded();
+            probe.assertSharedLeavesDrained();
             ProvisionalLandmassSourceTest.assertNoScratch(work);
         }
     }
@@ -132,7 +133,7 @@ class ProvisionalPreparationSuspensionTest {
             assertNull(probe.outcome.get());
             assertEquals(0, probe.scheduler.running());
             assertEquals(0, probe.scheduler.suspended());
-            probe.assertWorkersEnded();
+            probe.assertSharedLeavesDrained();
             ProvisionalLandmassSourceTest.assertNoScratch(work);
         }
     }
@@ -143,7 +144,7 @@ class ProvisionalPreparationSuspensionTest {
         final CountDownLatch urgentFinish = new CountDownLatch(1), resumed = new CountDownLatch(1);
         final AtomicBoolean pauseRequested = new AtomicBoolean(), callbackActive = new AtomicBoolean();
         final AtomicInteger bodyCalls = new AtomicInteger(), failures = new AtomicInteger(), resumeWorkers = new AtomicInteger();
-        final AtomicInteger inlineSamplingAfterResume = new AtomicInteger();
+        final AtomicInteger resumedSamplingBands = new AtomicInteger();
         final AtomicReference<Thread> coordinator = new AtomicReference<>(), resumedOn = new AtomicReference<>();
         final AtomicReference<LandmassSource.Outcome> outcome = new AtomicReference<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -206,15 +207,19 @@ class ProvisionalPreparationSuspensionTest {
                     run.progress(stage, fraction);
                     if (!stage.equals("SAMPLING")) return;
                     Thread current = Thread.currentThread();
-                    if (current == coordinator.get()) {
-                        if (resumed.getCount() == 0L) inlineSamplingAfterResume.incrementAndGet();
-                        return;
-                    }
+                    if (current == coordinator.get()) return;
                     workers.add(current);
-                    assertEquals("RTF-Fluvial-Preparation-Sampling", current.getName(), "the pause must originate in actual terrain sampling");
+                    assertTrue(HydrologyWorkers.isWorker(), "sampling must use the shared CPU pool");
                     assertEquals(JAVA_PRIORITY, current.getPriority());
                     assertTrue(current.isDaemon());
+                    if (resumed.getCount() == 0L) {
+                        assertEquals(1, run.workers(), "resumed sampling must observe the smaller worker allowance");
+                        resumedSamplingBands.incrementAndGet();
+                    }
                     if (pauseRequested.compareAndSet(false, true)) {
+                        boolean samplingStack = StackWalker.getInstance().walk(frames -> frames.anyMatch(frame ->
+                            frame.getClassName().equals("raccoonman.reterraforged.world.worldgen.hydrology.preparation.LatticeSampler")));
+                        assertTrue(samplingStack, "the pause must originate in actual terrain sampling");
                         callbackActive.set(true);
                         try {
                             scheduler.limits(true, 2, 4);
@@ -248,9 +253,11 @@ class ProvisionalPreparationSuspensionTest {
             assertFalse(thread.isAlive(), "the scheduler's preparation body survived completion");
         }
 
-        void assertWorkersEnded() {
-            assertFalse(workers.isEmpty(), "the real sampling never used an owned worker");
-            for (Thread worker : workers) assertFalse(worker.isAlive(), "preparation worker survived cleanup: " + worker.getName());
+        void assertSharedLeavesDrained() {
+            assertFalse(workers.isEmpty(), "the real sampling never used a shared worker");
+            assertFalse(callbackActive.get(), "a sampling callback survived cleanup");
+            for (Thread worker : workers) assertEquals(Thread.NORM_PRIORITY, worker.getPriority(),
+                "the shared worker did not restore its priority after the solve: " + worker.getName());
         }
 
         @Override

@@ -296,8 +296,8 @@ class WorldLandmassLoaderTest {
 		String geometry = fixtureGeometry.ownership().key().fileName();
 		String manifest = bundleProof.manifest().key().fileName();
 		String canonical = CanonicalLandmassFile.FILE_NAME, binding = WorldFluvialBinding.FILE_NAME;
-		// Proof and manifest admission precede geometry and the raster pair.
-		assertEquals(List.of(binding, manifest, canonical, geometry, raster, vectors, manifest, canonical), world.opened());
+		// The first six opens verify the bundle. Installation makes two bounded rereads for geometry and raster.
+		assertEquals(List.of(binding, manifest, canonical, geometry, raster, vectors, geometry, raster), world.opened());
 		Map<String, String> store = tree(world.store());
 		String layout = world.layout().getFileName() + java.io.File.separator;
 		String proof = world.proof().getFileName() + java.io.File.separator;

@@ -42,6 +42,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainResolver.OceanGuardBandException;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Kind;
@@ -206,7 +207,7 @@ class PreparationSamplingRefusalsTest {
 
 	private static void assertEmptyStore(Path directory) throws IOException {
 		try (var paths = Files.walk(directory)) {
-			assertEquals(List.of(directory, directory.resolve("v1")), paths.toList(), "refusal leaves no staging or published files");
+			assertEquals(List.of(directory, directory.resolve("v" + HydrologyArtifactStore.STORE_VERSION)), paths.toList(), "refusal leaves no staging or published files");
 		}
 	}
 

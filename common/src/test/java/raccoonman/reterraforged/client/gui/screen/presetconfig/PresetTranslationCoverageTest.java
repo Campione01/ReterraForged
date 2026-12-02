@@ -39,7 +39,8 @@ class PresetTranslationCoverageTest {
 	private static final Set<String> PREFIXES = Set.of("GUI_LABEL_FLUVIAL_GROUP_PREFIX", "GUI_FLUVIAL_QUALITY_PREFIX", "GUI_VALUE_CAVE_COMPATIBILITY_MODE");
 	// Love's list of buttons that act on the list or are values, not preset settings, so they carry no help.
 	private static final Set<String> NOT_SETTINGS = Set.of("GUI_BUTTON_TRUE", "GUI_BUTTON_FALSE", "GUI_BUTTON_CREATE", "GUI_BUTTON_COPY", "GUI_BUTTON_DELETE",
-		"GUI_BUTTON_OPEN_PRESET_FOLDER", "GUI_BUTTON_OPEN_EXPORT_FOLDER", "GUI_BUTTON_EXPORT_AS_DATAPACK", "GUI_BUTTON_EXPORT_SUCCESS");
+		"GUI_BUTTON_OPEN_PRESET_FOLDER", "GUI_BUTTON_OPEN_EXPORT_FOLDER", "GUI_BUTTON_EXPORT_AS_DATAPACK", "GUI_BUTTON_EXPORT_SUCCESS",
+		"GUI_BUTTON_EXPORT_PROGRESS");
 
 	@Test
 	void everyDeclaredEditorKeyIsInEnglishAndChinese() throws Exception {

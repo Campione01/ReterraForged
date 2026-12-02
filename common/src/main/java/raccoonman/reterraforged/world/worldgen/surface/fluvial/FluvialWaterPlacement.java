@@ -4,6 +4,7 @@ import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -257,11 +258,23 @@ public final class FluvialWaterPlacement {
 	}
 
 	/**
-	 * Where the game freezes an exposed source: its freeze feature reads the biome at the block above the water's heightmap top and
-	 * freezes the water when that biome is cold enough to snow at the water's own position.
+	 * Reads the exposed biome from above the water's heightmap top, as the game's freeze feature does. The original temperature
+	 * test still settles the terrain supports. The REALISTIC snow policy decides whether each settled cap is placed as ice.
 	 */
 	public static FluvialWaterPlanner.Freezer freezer(BiomeManager biomes) {
-		return (x, y, z) -> biomes.getBiome(new BlockPos(x, y + 1, z)).value().coldEnoughToSnow(new BlockPos(x, y, z));
+		return new FluvialWaterPlanner.Freezer() {
+			@Override
+			public boolean freezes(int x, int y, int z) {
+				BlockPos water = new BlockPos(x, y, z);
+				return biomes.getBiome(water.above()).value().coldEnoughToSnow(water);
+			}
+
+			@Override
+			public boolean keepsIce(int x, int y, int z, byte landform, @Nullable Biome lakeLandBiome) {
+				BlockPos water = new BlockPos(x, y, z);
+				return FluvialFreezePolicy.canFreeze(landform, biomes.getBiome(water.above()).value(), lakeLandBiome, water);
+			}
+		};
 	}
 
 	/** The plan of the chunk at (minBlockX, minBlockZ) where nothing freezes. */
@@ -284,8 +297,8 @@ public final class FluvialWaterPlacement {
 	 * bed (source, flowing or falling water at the planned level, ice where the game would freeze the exposed source) whatever the
 	 * noise stage left there; only bedrock is never replaced. Nothing else can be in the way yet, as this runs before features and
 	 * structures. Then gravel on each wetted bed whose block below is solid, so the gravel cannot fall. Every water block written is
-	 * marked for post-processing, which gives it one fluid tick when the chunk is promoted; the plan is a fixed point, so that tick
-	 * changes nothing.
+	 * marked for post-processing, which gives it one fluid tick when the chunk is promoted. Sources restored in place of
+	 * ineligible ice are free to flow when that tick runs.
 	 *
 	 * @return whether a block changed
 	 */
@@ -334,10 +347,14 @@ public final class FluvialWaterPlacement {
 				}
 				if (level >= 0) {
 					chunk.markPosForPostprocessing(pos);
+					if (k == blocks.length - 1 && plan.keepsLiquid(column)) {
+						FluvialFreezeProtection.add(chunk, pos);
+					}
 				}
 			}
 			int bed = plan.bed(column);
-			if (bed - 1 >= minY && bed + 1 <= maxY && chunk.getBlockState(pos.set(x, bed, z)) == stone
+			boolean restoresShallowSource = blocks.length == 1 && blocks[0] == WaterPlan.SOURCE_OVER_UNCHANGED_BED;
+			if (!restoresShallowSource && bed - 1 >= minY && bed + 1 <= maxY && chunk.getBlockState(pos.set(x, bed, z)) == stone
 				&& chunk.getBlockState(pos.set(x, bed + 1, z)).is(Blocks.WATER) && isSolid(chunk.getBlockState(pos.set(x, bed - 1, z)))) {
 				chunk.setBlockState(pos.set(x, bed, z), gravel, false);
 				changed = true;

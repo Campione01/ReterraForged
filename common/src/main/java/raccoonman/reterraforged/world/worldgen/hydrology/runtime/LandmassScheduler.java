@@ -456,6 +456,12 @@ final class LandmassScheduler {
 		}
 	}
 
+	int admittedIdleWorkers() {
+		synchronized (this.lock) {
+			return this.admittedIdleWorkers;
+		}
+	}
+
 	boolean hasRunningSolves() {
 		return this.runningSolves;
 	}

@@ -18,11 +18,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.WaterFootprint;
 
 public final class Stage15PreviewCoverageBaseline {
 	private static final double BASE = 100.0;
 	private static final float LAKE_LEVEL = 78.0F;
 	private static final int MIN_X = 1, MAX_X = 2, MIN_Z = 4, MAX_Z = 8;
+	private static final int SPACING = 8;
 
 	private Stage15PreviewCoverageBaseline() {
 	}
@@ -50,8 +52,12 @@ public final class Stage15PreviewCoverageBaseline {
 
 	private static void checkExact(Fixture fixture, Frame frame, String label, int requiredEdges, boolean needsDry, boolean needsLake) {
 		RealisticMarks marks = frame.marks(fixture.result());
-		int dry = 0, lakeOnly = 0, centreMisses = 0, channelEdges = 0;
+		// Pixels wider than the lattice spacing generalise: a channel shows by its width against the pixel (step 13, Love's
+		// item 4), so the one-block channel leaves them, and lakes keep the footprint's answer on islands without raster tiles.
+		boolean coarse = frame.step() > SPACING;
+		int dry = 0, lakeOnly = 0, centreMisses = 0, channelEdges = 0, hidden = 0;
 		BlockSample sample = new BlockSample();
+		WaterFootprint footprint = new WaterFootprint();
 		for (int z = 0; z < frame.size(); z++) {
 			for (int x = 0; x < frame.size(); x++) {
 				int minX = frame.firstX() + x * frame.step(), minZ = frame.firstZ() + z * frame.step();
@@ -70,8 +76,14 @@ public final class Stage15PreviewCoverageBaseline {
 						}
 					}
 				}
-				require(marks.water(x, z) == (channel || lake), label + " step " + frame.step() + " pixel " + x + "," + z
-					+ " bounds [" + minX + "," + minZ + " .. " + maxX + "," + maxZ + "] expected water=" + (channel || lake));
+				boolean expected = channel || lake;
+				if (coarse) {
+					fixture.reader().footprint(minX, minZ, maxX, maxZ, footprint);
+					expected = footprint.lake;
+					if (channel && !lake && !footprint.lake) hidden++;
+				}
+				require(marks.water(x, z) == expected, label + " step " + frame.step() + " pixel " + x + "," + z
+					+ " bounds [" + minX + "," + minZ + " .. " + maxX + "," + maxZ + "] expected water=" + expected);
 				if (!channel && !lake) dry++;
 				if (lake && !channel) lakeOnly++;
 				if (channel && !lake) {
@@ -85,8 +97,9 @@ public final class Stage15PreviewCoverageBaseline {
 		require(!needsLake || lakeOnly > 0, "fixture must exercise lake pixels without a channel");
 		require((channelEdges & requiredEdges) == requiredEdges, "fixture lost its edge-only channel witnesses: " + label + " step " + frame.step());
 		require(requiredEdges == 0 || frame.step() == 1 || centreMisses > 0, "fixture must catch narrow channels missed by the centre");
-		System.out.printf("K15 %s step %d: %d pixels, %d dry, %d lake-only, %d channels missed by centre%n",
-			label, frame.step(), frame.size() * frame.size(), dry, lakeOnly, centreMisses);
+		require(!coarse || hidden > 0, "coarse pixels must leave the one-block channel out: " + label + " step " + frame.step());
+		System.out.printf("K15 %s step %d: %d pixels, %d dry, %d lake-only, %d channels missed by centre, %d narrow channel pixels left out%n",
+			label, frame.step(), frame.size() * frame.size(), dry, lakeOnly, centreMisses, hidden);
 	}
 
 	private static void checkLakeWitnesses(Fixture fixture) {

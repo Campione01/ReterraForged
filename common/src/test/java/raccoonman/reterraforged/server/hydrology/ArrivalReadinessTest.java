@@ -29,6 +29,50 @@ class ArrivalReadinessTest {
 	private static final Target REPLACEMENT = new Target("overworld", 42, -96, 2);
 
 	@Test
+	void aConnectedActorCanWaitLongerThanAContinentSolveWithoutBlockingTheTick() throws Exception {
+		AtomicLong clock = new AtomicLong();
+		HeldPreparation preparation = new HeldPreparation();
+		try (var readiness = new ArrivalReadiness<Integer, Target>(clock::get)) {
+			try {
+				assertTrue(readiness.admit(1, TARGET, 0, preparation::prepare));
+				await(preparation.entered);
+				for (int minute = 1; minute <= 25; minute++) {
+					clock.set(TimeUnit.MINUTES.toNanos(minute));
+					readiness.tick();
+					assertEquals(new Snapshot<>(TARGET, State.WARMING), readiness.snapshot(1),
+						"live cold travel survives the old fifteen-minute deadline");
+					assertFalse(readiness.tryTransfer(1, TARGET, () -> fail("The server tick cannot move before readiness")));
+				}
+				preparation.finish.countDown();
+				awaitState(readiness, 1, TARGET, State.READY);
+				assertTrue(readiness.tryTransfer(1, TARGET, () -> assertEquals(0, preparation.lease.closes.get())));
+				assertEquals(1, preparation.lease.closes.get());
+			} finally {
+				preparation.finish.countDown();
+			}
+		}
+	}
+
+	@Test
+	void disconnectRevokesAnUnlimitedArrivalEvenIfItsLeaseFinishesLate() throws Exception {
+		HeldPreparation preparation = new HeldPreparation();
+		try (var readiness = new ArrivalReadiness<Integer, Target>()) {
+			try {
+				assertTrue(readiness.admit(1, TARGET, 0, preparation::prepare));
+				await(preparation.entered);
+				assertTrue(readiness.cancel(1));
+				await(preparation.interrupted);
+				preparation.finish.countDown();
+				await(preparation.lease.closed);
+				assertEquals(new Snapshot<>(TARGET, State.CANCELLED), readiness.snapshot(1));
+				assertFalse(readiness.tryTransfer(1, TARGET, () -> fail("No transfer after the player disconnects")));
+			} finally {
+				preparation.finish.countDown();
+			}
+		}
+	}
+
+	@Test
 	void readyLeaseIsRequiredAndConsumedOnce() throws Exception {
 		HeldPreparation prep = new HeldPreparation();
 		try (var readiness = new ArrivalReadiness<Integer, Target>()) {

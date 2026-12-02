@@ -14,14 +14,29 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Blocks;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SolvedLandmasses.Land;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFreezePolicy;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFreezeProtection;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlacement;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FreezeTestChunk;
 
 class BoundedOverlayResidencyTest {
 	@Test
@@ -86,6 +101,60 @@ class BoundedOverlayResidencyTest {
 			assertTrue(reopened.owns(second.landX, second.landZ));
 			assertTrue(reopened.owns(third.landX, third.landZ));
 			assertEquals(3, world.computes(), "cold READY entries must be recalled from the store");
+		}
+	}
+
+	@Test
+	void weatherKeepsGeneratedTaigaWaterLiquidWhenItsOwningPageIsEvicted(@TempDir(cleanup = CleanupMode.NEVER) Path directory) throws Exception {
+		TestContexts.bootstrapMinecraft();
+		StoreLandmasses.createEmptyStore(directory);
+		var store = LandmassStore.open(directory, StoreLandmasses.identity(), ignored -> { });
+		var world = new SolvedLandmasses();
+		Land first = world.add(0), second = world.add(1);
+		ChunkPos pos = new ChunkPos(first.landX >> 4, first.landZ >> 4);
+		BlockPos water = new BlockPos(pos.getBlockX(8), 280, pos.getBlockZ(8));
+		int x = water.getX(), z = water.getZ();
+		var biomes = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME);
+		var taiga = biomes.getOrThrow(Biomes.TAIGA);
+		var plains = biomes.getOrThrow(Biomes.PLAINS);
+		var manager = new BiomeManager((qx, qy, qz) -> taiga, 0L);
+		var chunk = new FreezeTestChunk(pos, plains);
+		var stone = Blocks.STONE.defaultBlockState();
+		var saved = new CompoundTag();
+		try (var overlay = overlay(store, world)) {
+			try (var lease = overlay.retain(x, z, x, z)) {
+				assertTrue(overlay.owns(x, z));
+				assertTrue(FluvialOverlay.ready(overlay, x, z, x, z));
+				// Fix the shape and alpine elevation on the resident landmass so the weather witness is stable.
+				var levels = new Levels(384, 63);
+				var sample = new Cell();
+				var plan = FluvialWaterPlanner.plan(levels, (bx, bz) -> {
+					sample.reset();
+					sample.height = 277.5F / levels.worldHeight;
+					if (bz >= z) {
+						sample.fluvialLandform = FluvialLandform.CHANNEL;
+						sample.fluvialWaterLevel = 280.5F / levels.worldHeight;
+					}
+					return sample;
+				}, pos.getMinBlockX(), pos.getMinBlockZ(), FluvialWaterPlacement.freezer(manager));
+				FluvialWaterPlacement.apply(chunk, manager, plan, stone);
+				assertSame(Blocks.WATER.defaultBlockState(), chunk.getBlockState(water));
+				assertSame(stone, chunk.getBlockState(water.north()), "dry sealed bank makes it a weather-freeze edge");
+				assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(chunk.reader(), water));
+				FluvialFreezeProtection.write(chunk, saved);
+			}
+			assertTrue(overlay.owns(second.landX, second.landZ));
+			assertFalse(overlay.owns(5_000_000, 0));
+			assertFalse(FluvialOverlay.ready(overlay, x, z, x, z), "a real expired page must take the cold side of the old check");
+			var reloaded = new FreezeTestChunk(pos, plains);
+			reloaded.setBlockState(water, chunk.getBlockState(water), false);
+			reloaded.setBlockState(water.north(), chunk.getBlockState(water.north()), false);
+			assertTrue(taiga.value().shouldFreeze(reloaded.reader(), water), "a residency-gated weather fallback freezes this vanilla edge");
+			assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(chunk.reader(), water), "residency-gated weather mutant refreezes the loaded taiga river");
+			FluvialFreezeProtection.read(reloaded, saved);
+			assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(reloaded.reader(), water), "the same veto survives chunk unload and load");
+			assertFalse(FluvialOverlay.ready(overlay, x, z, x, z), "weather must not reopen the page");
+			assertEquals(2, world.computes());
 		}
 	}
 

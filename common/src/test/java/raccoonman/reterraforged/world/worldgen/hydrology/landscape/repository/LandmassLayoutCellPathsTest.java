@@ -18,7 +18,9 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialTransportTestBootstrap;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBundleExporter;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader;
@@ -38,20 +40,23 @@ class LandmassLayoutCellPathsTest {
 
 	@Test
 	void bothCellPathsAndOwnershipAreTheInMemoryOverlaysBitForBit() throws Exception {
+		FluvialTransportTestBootstrap.bootstrap();
 		RealIslandFixture fixture = RealIslandFixture.get();
 		RepositoryFiles files = RepositoryFiles.write(fixture, this.temp.resolve("preview"));
 		// D9 upgrades only the temporary transport identity; both reader oracles still use the same stored core payload.
 		var canonical = CanonicalRepositoryFiles.rekey(files.store, files.manifest, files.identity, CanonicalRepositoryFiles.resolve(fixture),
 			this.temp.resolve("canonical-preview"), fixture.preset.fluvialErosion().quality.nodeBudget());
 		Path pack = this.temp.resolve("pack");
-		WorldFluvialBundleExporter.exportCanonical(pack, canonical.store(), canonical.manifest(), canonical.metadata());
-		Path bundle = pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
 		Path world = Files.createDirectories(this.temp.resolve("world"));
-		WorldFluvialRepositoryLoader loader = new WorldFluvialRepositoryLoader(request -> name -> Files.newInputStream(bundle.resolve(name)),
+		var request = new FluvialOverlayRequest(world, null, WorldFluvialBinding.DIMENSION_ID, RealIslandFixture.SEED, fixture.preset);
+		WorldFluvialBundleExporter.exportPreparedV4(pack, canonical.store(), canonical.manifest(), canonical.metadata(),
+			FluvialTransportIdentities.active(request));
+		Path bundle = pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
+		WorldFluvialRepositoryLoader loader = new WorldFluvialRepositoryLoader(ignored -> name -> Files.newInputStream(bundle.resolve(name)),
 			RasterTileCache.DEFAULT_CAPACITY, message -> {
 			}, message -> {
 			});
-		FluvialOverlay landmasses = loader.load(new FluvialOverlayRequest(world, null, WorldFluvialBinding.DIMENSION_ID, RealIslandFixture.SEED, fixture.preset));
+		FluvialOverlay landmasses = loader.load(request);
 		// The reader of the fixed set, which the editor's preview still uses, over the files the bundle was exported from.
 		FluvialOverlay fixedSet = FluvialRepository.open(files.storeRoot, files.manifest.key(), files.identity, RasterTileCache.DEFAULT_CAPACITY).overlay();
 

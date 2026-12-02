@@ -19,6 +19,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -37,6 +38,7 @@ import java.util.zip.InflaterInputStream;
 
 import org.jetbrains.annotations.Nullable;
 
+import it.unimi.dsi.fastutil.chars.CharOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
@@ -287,6 +289,19 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	 * Readers are not held up: they answer from the view as it was until the catalog is renamed, and from the new view after.
 	 */
 	public ArtifactKey publish(GeodesicOwnership ownership) throws IOException {
+		return this.publish(ownership, null);
+	}
+
+	/** Publishes the verified geometry frame from the parent of this import's private layout directory. */
+	public ArtifactKey publishVerifiedFrame(GeodesicOwnership ownership, Path frame) throws IOException {
+		Path source = frame.toAbsolutePath().normalize();
+		if (!source.equals(this.artifactDirectory.getParent().resolve(ownership.key().fileName()))) {
+			throw new IllegalArgumentException("The verified geometry frame must be in the import staging directory");
+		}
+		return this.publish(ownership, source);
+	}
+
+	private ArtifactKey publish(GeodesicOwnership ownership, @Nullable Path frame) throws IOException {
 		this.check();
 		this.requireWorld(ownership);
 		this.writeLock.lock();
@@ -295,6 +310,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			Catalog before = this.refreshCatalog();
 			ArtifactKey key = ownership.key();
 			if (before.entries.containsKey(key.fingerprint().value())) {
+				if (frame != null) throw new IOException("The import already published " + key.fileName());
 				this.geometryLocked(key);
 				return key;
 			}
@@ -310,7 +326,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 					this.probe.accept(Stage.INTENT_WRITTEN);
 				}
 				this.check();
-				this.writeGeometry(ownership);
+				if (frame == null) {
+					this.writeGeometry(ownership);
+				} else {
+					StoreFiles.move(frame, direct(this.artifactDirectory, key.fileName()));
+					this.geometryLocked(key);
+				}
 				if (this.checkpointed) {
 					// A READY receipt or the catalog may refer to the final geometry name after this checkpoint.
 					this.check();
@@ -357,46 +378,54 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		}
 	}
 
-	@FunctionalInterface
-	public interface VerifiedGeometrySource {
-		GeodesicOwnership read(ArtifactKey key) throws IOException;
-	}
-
-	/** Checks the empty store's page merge rules using pack streams and a bounded in-memory page cache. */
+	/** Checks the same coverage conflicts as publication without keeping full regions or replaying pack streams. */
 	public static final class BundleValidation {
-		private final ArtifactFingerprint worldIdentityKey;
-		private final VerifiedGeometrySource source;
-		private final List<CatalogEntry> accepted = new ArrayList<>();
-		private final java.util.LinkedHashMap<Long, Page> pages = new java.util.LinkedHashMap<>(16, 0.75F, true);
+		private final Long2ObjectOpenHashMap<ValidationPage> pages = new Long2ObjectOpenHashMap<>();
 
-		public BundleValidation(ArtifactFingerprint worldIdentityKey, VerifiedGeometrySource source) {
-			this.worldIdentityKey = worldIdentityKey;
-			this.source = source;
-		}
-
+		/** Called once per distinct geometry key. The codec has already checked each region's nodes and labels. */
 		public void add(GeodesicOwnership ownership) throws IOException {
 			var entry = CatalogEntry.of(ownership);
-			var projection = new Projection(ownership, this.worldIdentityKey);
-			Projection prior = null;
 			for (long pageKey : touched(entry)) {
 				GeodesicOwnershipCodec.check();
-				Page page = this.pages.get(pageKey);
-				if (page == null) {
-					page = new Page(this.worldIdentityKey);
-					for (var previous : this.accepted) {
-						if (!previous.covers(pageKey)) continue;
-						if (prior == null || !prior.ownership.key().equals(previous.key())) {
-							var restored = this.source.read(previous.key());
-							if (!CatalogEntry.of(restored).equals(previous)) throw new IOException("Geometry changed during bundle verification");
-							prior = new Projection(restored, this.worldIdentityKey);
-						}
-						page = merge(page, pageKey, prior, GeodesicOwnershipCodec::check);
-					}
-				}
-				this.pages.put(pageKey, merge(page, pageKey, projection, GeodesicOwnershipCodec::check));
-				if (this.pages.size() > PAGE_CACHE_SIZE) this.pages.pollFirstEntry();
+				var page = this.page(pageKey);
+				mergeCoarse(page.known, page.land, pageKey, ownership.coarseObservations());
 			}
-			this.accepted.add(entry);
+			var region = ownership.region();
+			for (int i = 0; i < region.nodeCount(); i++) {
+				if ((i & 1023) == 0) GeodesicOwnershipCodec.check();
+				long node = region.node(i);
+				var page = this.page(pack(Math.floorDiv(x(node), SIDE), Math.floorDiv(z(node), SIDE)));
+				if (!page.claim(Math.floorMod(z(node), SIDE) * SIDE + Math.floorMod(x(node), SIDE))) {
+					throw overlappingRegions();
+				}
+			}
+		}
+
+		private ValidationPage page(long key) {
+			return this.pages.computeIfAbsent(key, ignored -> new ValidationPage());
+		}
+	}
+
+	private static final class ValidationPage {
+		final long[] known = new long[4], land = new long[4];
+		private @Nullable CharOpenHashSet sparse;
+		private @Nullable BitSet dense;
+
+		boolean claim(int index) {
+			if (this.dense != null) {
+				if (this.dense.get(index)) return false;
+				this.dense.set(index);
+				return true;
+			}
+			// A page with a few fine samples should not need a full 8 KiB bitmap.
+			if (this.sparse == null) this.sparse = new CharOpenHashSet(4);
+			if (!this.sparse.add((char) index)) return false;
+			if (this.sparse.size() == 1024) {
+				this.dense = new BitSet(POINTS);
+				for (var points = this.sparse.iterator(); points.hasNext();) this.dense.set(points.nextChar());
+				this.sparse = null;
+			}
+			return true;
 		}
 	}
 
@@ -1001,19 +1030,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	private static Page merge(Page previous, long pageKey, Projection projection, MergeCheck control) throws IOException {
 		Page page = previous.copy();
 		GeodesicOwnership ownership = projection.ownership;
-		var observations = ownership.coarseObservations();
-		int baseX = Math.multiplyExact(x(pageKey), COARSE_SIDE), baseZ = Math.multiplyExact(z(pageKey), COARSE_SIDE);
-		int minX = Math.max(baseX, observations.minX()), minZ = Math.max(baseZ, observations.minZ());
-		int maxX = Math.min(baseX + COARSE_SIDE - 1, observations.minX() + observations.width() - 1);
-		int maxZ = Math.min(baseZ + COARSE_SIDE - 1, observations.minZ() + observations.height() - 1);
-		for (int z = minZ; z <= maxZ; z++) for (int x = minX; x <= maxX; x++) {
-			int index = (z - baseZ) * COARSE_SIDE + x - baseX, word = index >>> 6;
-			long bit = 1L << (index & 63);
-			boolean land = observations.sample(x, z) == 1;
-			if ((page.known[word] & bit) != 0 && ((page.land[word] & bit) != 0) != land) throw new IOException("Contradictory coarse LAND observations");
-			page.known[word] |= bit;
-			if (land) page.land[word] |= bit;
-		}
+		mergeCoarse(page.known, page.land, pageKey, ownership.coarseObservations());
 		IntArrayList indices = projection.nodes.get(pageKey);
 		if (indices == null) return page;
 		page.allocate();
@@ -1025,7 +1042,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			long node = region.node(n);
 			int index = Math.floorMod(z(node), SIDE) * SIDE + Math.floorMod(x(node), SIDE);
 			if (page.region[index] >= 0 && !page.regions.get(page.region[index]).equals(ownership.key())) {
-				throw new IOException("A fine LAND sample belongs to different completed geodesic regions");
+				throw overlappingRegions();
 			}
 			HydrologyDomainDescriptor descriptor = ownership.ownerAtNode(n);
 			int ownerOrdinal = descriptor == null ? -1 : page.ownerOrdinal(projection.ownerRef(descriptor));
@@ -1039,6 +1056,25 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			page.region[index] = regionOrdinal; page.owner[index] = ownerOrdinal; page.source[index] = source; page.distance[index] = distance;
 		}
 		return page;
+	}
+
+	private static void mergeCoarse(long[] known, long[] landBits, long pageKey, CoarseLandObservations observations) throws IOException {
+		int baseX = Math.multiplyExact(x(pageKey), COARSE_SIDE), baseZ = Math.multiplyExact(z(pageKey), COARSE_SIDE);
+		int minX = Math.max(baseX, observations.minX()), minZ = Math.max(baseZ, observations.minZ());
+		int maxX = Math.min(baseX + COARSE_SIDE - 1, observations.minX() + observations.width() - 1);
+		int maxZ = Math.min(baseZ + COARSE_SIDE - 1, observations.minZ() + observations.height() - 1);
+		for (int z = minZ; z <= maxZ; z++) for (int x = minX; x <= maxX; x++) {
+			int index = (z - baseZ) * COARSE_SIDE + x - baseX, word = index >>> 6;
+			long bit = 1L << (index & 63);
+			boolean land = observations.sample(x, z) == 1;
+			if ((known[word] & bit) != 0 && ((landBits[word] & bit) != 0) != land) throw new IOException("Contradictory coarse LAND observations");
+			known[word] |= bit;
+			if (land) landBits[word] |= bit;
+		}
+	}
+
+	private static IOException overlappingRegions() {
+		return new IOException("A fine LAND sample belongs to different completed geodesic regions");
 	}
 
 	private static boolean sameOwner(@Nullable OwnerRef a, @Nullable OwnerRef b) { return a == null ? b == null : b != null && a.fingerprint.equals(b.fingerprint); }

@@ -60,6 +60,7 @@ public final class RTFLanguageProvider {
 			this.add(RTFTranslationKeys.GUI_BUTTON_OPEN_EXPORT_FOLDER, "Open Export Folder");
 			this.add(RTFTranslationKeys.GUI_BUTTON_EXPORT_AS_DATAPACK, "Export As Datapack");
 			this.add(RTFTranslationKeys.GUI_BUTTON_EXPORT_SUCCESS, "Exported Preset");
+			this.add(RTFTranslationKeys.GUI_BUTTON_EXPORT_PROGRESS, "Exporting Preset…");
 			this.add(RTFTranslationKeys.GUI_UNSAVED_CHANGES_TITLE, "Save changes to %s?");
 			this.add(RTFTranslationKeys.GUI_UNSAVED_CHANGES_MESSAGE, "This preset has changes that are not saved. If you leave without saving, they will be lost.");
 			this.add(RTFTranslationKeys.GUI_UNSAVED_CHANGES_DISCARD_TITLE, "Discard changes to %s?");
@@ -522,7 +523,7 @@ public final class RTFLanguageProvider {
 			this.add("reterraforged.gui.slider.fluvial.densityTicks", "Channel Density");
 			this.add("reterraforged.gui.slider.fluvial.densityTicks.tooltip", "Adjusts the drainage-area threshold for active branches. Mouth ranking and spacing guide branch selection.");
 			this.add("reterraforged.gui.fluvial.pending", "%s (not active yet)");
-			this.add("reterraforged.gui.fluvial.pending.help", "Saved with the preset; the current computation does not use it yet.");
+			this.add("reterraforged.gui.fluvial.pending.help", "Not used yet: this setting arrives in a later build. Its value is saved with the preset.");
 			this.add("reterraforged.gui.fluvial.singleContinent", "%s (single continent)");
 			this.add("reterraforged.gui.realisticAdvanced.title", "Realistic Hydrology: Advanced");
 			this.add("reterraforged.gui.label.fluvial.group.evolution", "Landscape Evolution");
@@ -534,7 +535,7 @@ public final class RTFLanguageProvider {
 			this.add("reterraforged.gui.fluvial.prepare.time_budget.tooltip", "Checks elapsed time after an island completes before starting another neighbor.");
 			this.add("reterraforged.gui.fluvial.prepare.time_budget.unlimited", "Unlimited");
 			this.add("reterraforged.gui.fluvial.prepare.time_budget.seconds", "%s s");
-			this.add("reterraforged.gui.fluvial.pending.requestHelp", "Not saved with the preset; the current computation has no time limit yet.");
+			this.add("reterraforged.gui.fluvial.pending.requestHelp", "Not used yet: this setting arrives in a later build. Until then the computation has no time limit, and the value is not saved with the preset.");
 			this.add("reterraforged.gui.label.fluvial.group.worldCreation", "World Creation");
 			this.add("reterraforged.gui.label.fluvial.group.preparation", "Preparation");
 			this.add("reterraforged.gui.fluvial.cache.clear", "Clear Preview Cache");

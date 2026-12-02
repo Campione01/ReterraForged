@@ -12,18 +12,18 @@ class RealisticMarksOutlineTest {
 	void aFrameInsideAnIslandHasNoOutline() {
 		boolean[] owned = new boolean[9];
 		Arrays.fill(owned, true);
-		var marks = new RealisticMarks(3, new boolean[9], owned);
+		var marks = new RealisticMarks(3, new float[9], owned);
 		for (int z = 0; z < 3; z++) {
 			for (int x = 0; x < 3; x++) {
 				assertFalse(marks.outline(x, z), "frame edge is not an island edge");
 			}
 		}
-		assertFalse(new RealisticMarks(1, new boolean[1], new boolean[] {true}).outline(0, 0));
+		assertFalse(new RealisticMarks(1, new float[1], new boolean[] {true}).outline(0, 0));
 	}
 
 	@Test
 	void anInFrameUnownedNeighbourCanOutlineAnEdgePixel() {
-		var marks = new RealisticMarks(3, new boolean[9], new boolean[] {
+		var marks = new RealisticMarks(3, new float[9], new boolean[] {
 			true, false, true,
 			true, true, true,
 			true, true, true

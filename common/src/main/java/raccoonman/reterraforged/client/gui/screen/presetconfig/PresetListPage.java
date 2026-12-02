@@ -25,12 +25,12 @@ import net.minecraft.Util;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
+import raccoonman.reterraforged.client.gui.Tooltips;
 import raccoonman.reterraforged.client.gui.screen.page.BisectedPage;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
@@ -117,10 +117,9 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		this.exportAsDatapack = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_EXPORT_AS_DATAPACK, () -> {
 			PresetEntry preset = this.left.getSelected().getWidget();
 			Path path = EXPORT_PATH.resolve(preset.getName().getString() + ".zip");
-			this.screen.exportAsDatapack(path, preset);
-			this.rebuildPresets();
-			
-			Toasts.notify(RTFTranslationKeys.GUI_BUTTON_EXPORT_SUCCESS, Component.literal(path.toString()), SystemToastId.WORLD_BACKUP);
+			// The toast shows the outcome; the list is read again once the zip is written, as it was after the export before.
+			this.screen.exportInBackground(path, preset, () -> Toasts.tryOrToast(Tooltips.failTranslationKey(RTFTranslationKeys.GUI_BUTTON_EXPORT_AS_DATAPACK),
+				this::rebuildPresets));
 		});
 
 		this.right.addWidget(this.input);
@@ -160,6 +159,12 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		});
 	}
 	
+	// Export is greyed out while an export is being written.
+	@Override
+	public List<? extends AbstractWidget> lockedControls() {
+		return this.exportAsDatapack == null ? List.of() : List.of(this.exportAsDatapack);
+	}
+
 	@Override
 	public boolean onDone() {
 		Entry<PresetEntry> selected = this.left.getSelected();

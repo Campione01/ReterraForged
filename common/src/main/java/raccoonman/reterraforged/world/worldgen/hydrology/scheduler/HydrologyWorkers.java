@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedTransferQueue;
 import java.util.concurrent.Semaphore;
@@ -124,19 +125,26 @@ public final class HydrologyWorkers {
 		}
 	}
 
-	/** All outstanding leaves from one owner. Its limit covers queued as well as running work. */
+	/** The owner limit covers leaves handed to the shared executor, queued or running. */
 	public static final class WorkGroup {
 		private final int limit;
 		private final ThreadPoolExecutor executor;
 		private final ReentrantLock lock = new ReentrantLock();
 		private final Condition changed = this.lock.newCondition();
 		private final Set<Work> work = new LinkedHashSet<>();
-		private boolean closed;
+		private final OptionalBacklog backlog;
+		private volatile boolean closed;
 		private volatile Throwable failure;
 
 		public WorkGroup(int limit) {
-			if (limit < 1) throw new IllegalArgumentException("Hydrology worker allowance must be positive");
+			this(limit, 0);
+		}
+
+		/** Optional leaves can wait for an owner slot while already counting against the shared queue bound. */
+		public WorkGroup(int limit, int pendingOptional) {
+			if (limit < 1 || pendingOptional < 0) throw new IllegalArgumentException("Invalid hydrology worker allowance");
 			this.limit = Math.min(limit, CAPACITY);
+			this.backlog = pendingOptional == 0 ? null : new OptionalBacklog(pendingOptional);
 			// Warm before optional handoff, which may be called on a chunk or flood thread.
 			this.executor = Pool.EXECUTOR;
 		}
@@ -154,8 +162,9 @@ public final class HydrologyWorkers {
 			}
 		}
 
-		/** Optional work may be refused at contention or capacity. It never runs on the submitting thread. */
+		/** Optional work never waits for a worker or runs on the submitting thread. */
 		public boolean trySubmitOptional(int priority, String name, Runnable body, Runnable dropped) {
+			if (this.backlog != null) return this.bufferOptional(priority, name, body, dropped);
 			if (!this.lock.tryLock()) return false;
 			try {
 				return this.submit(priority, name, body, dropped) != null;
@@ -168,14 +177,56 @@ public final class HydrologyWorkers {
 			if (this.closed || this.work.size() >= this.limit) return null;
 			Work task = new Work(this, priority, name, Objects.requireNonNull(body), dropped, CPU_OBSERVER.get());
 			if (!Pool.QUEUE_SLOTS.tryAcquire()) return null;
+			this.submitReserved(task);
+			return task;
+		}
+
+		private void submitReserved(Work task) {
 			try {
 				this.work.add(task);
 				this.executor.execute(task);
-				return task;
 			} catch (RuntimeException | Error failure) {
 				this.work.remove(task);
 				Pool.QUEUE_SLOTS.release();
 				throw failure;
+			}
+		}
+
+		private boolean bufferOptional(int priority, String name, Runnable body, Runnable dropped) {
+			var backlog = this.backlog;
+			Objects.requireNonNull(body);
+			if (this.closed || !backlog.slots.tryAcquire()) return false;
+			// Reserve a shared queue slot now. A buffered tile can always be handed off when its owner slot opens.
+			if (!Pool.QUEUE_SLOTS.tryAcquire()) {
+				backlog.slots.release();
+				return false;
+			}
+			Work task = new Work(this, priority, name, body, dropped, CPU_OBSERVER.get());
+			backlog.tasks.add(task);
+			if (this.closed && backlog.tasks.remove(task)) {
+				backlog.slots.release();
+				Pool.QUEUE_SLOTS.release();
+				return false;
+			}
+			this.promoteOptional(backlog);
+			return true;
+		}
+
+		private void promoteOptional(OptionalBacklog backlog) {
+			// The producer can publish while a leaf owns the lock. Completion retries, and the owner of this loop
+			// checks again after unlocking to cover publication just after an empty poll.
+			while (!backlog.tasks.isEmpty() && this.lock.tryLock()) {
+				try {
+					if (this.closed) return;
+					while (this.work.size() < this.limit) {
+						Work task = backlog.poll();
+						if (task == null) break;
+						this.submitReserved(task);
+					}
+					if (this.work.size() >= this.limit) return;
+				} finally {
+					this.lock.unlock();
+				}
 			}
 		}
 
@@ -225,6 +276,13 @@ public final class HydrologyWorkers {
 					this.closed = true;
 					this.changed.signalAll();
 				}
+				if (this.backlog != null) {
+					for (Work task; (task = this.backlog.poll()) != null;) {
+						Pool.QUEUE_SLOTS.release();
+						// Keep dropped callbacks in the existing drain accounting until they return.
+						this.work.add(task);
+					}
+				}
 				return List.copyOf(this.work);
 			} finally {
 				this.lock.unlock();
@@ -240,6 +298,7 @@ public final class HydrologyWorkers {
 			} finally {
 				this.lock.unlock();
 			}
+			if (this.backlog != null) this.promoteOptional(this.backlog);
 		}
 
 		public Throwable failure() {
@@ -273,6 +332,21 @@ public final class HydrologyWorkers {
 				this.lock.unlock();
 				if (interrupted) Thread.currentThread().interrupt();
 			}
+		}
+	}
+
+	private static final class OptionalBacklog {
+		private final Semaphore slots;
+		private final ConcurrentLinkedQueue<Work> tasks = new ConcurrentLinkedQueue<>();
+
+		private OptionalBacklog(int capacity) {
+			this.slots = new Semaphore(capacity);
+		}
+
+		private Work poll() {
+			Work task = this.tasks.poll();
+			if (task != null) this.slots.release();
+			return task;
 		}
 	}
 

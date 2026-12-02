@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +11,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -22,11 +25,11 @@ class LandSamplersTest {
 	private static final int PRIORITY = Thread.NORM_PRIORITY - 1;
 
 	@Test
-	void lookAheadUsesSharedWorkersAndRefusesWhenItsAllowanceIsFull() throws Exception {
+	void lookAheadBuffersTheRingWithoutWaitingForBusySharedWorkers() {
 		int limit = Math.min(3, HydrologyWorkers.capacity());
 		var started = new CountDownLatch(limit);
 		var release = new CountDownLatch(1);
-		var finished = new CountDownLatch(limit);
+		var finished = new CountDownLatch(limit + LandSamplers.PENDING_TILES);
 		try (var samplers = new LandSamplers(limit, PRIORITY, NAME)) {
 			try {
 				for (int i = 0; i < limit; i++) {
@@ -41,11 +44,59 @@ class LandSamplersTest {
 					});
 				}
 				await(started);
+				for (int i = 0; i < LandSamplers.PENDING_TILES; i++) samplers.execute(finished::countDown);
 				assertThrows(RejectedExecutionException.class, () -> samplers.execute(() -> {}));
+				assertEquals(limit + LandSamplers.PENDING_TILES, finished.getCount(),
+					"pending tiles wait behind the source's worker allowance while the flood can keep submitting");
 			} finally {
 				release.countDown();
 			}
 			await(finished);
+		}
+	}
+
+	@Test
+	void aFloodCanPublishWhileASamplerHoldsTheDispatchLock() throws Exception {
+		var locked = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var returned = new CountDownLatch(1);
+		var sampled = new CountDownLatch(1);
+		var failure = new AtomicReference<Throwable>();
+		try (var samplers = new LandSamplers(1, PRIORITY, NAME)) {
+			var leaves = LandSamplers.class.getDeclaredField("leaves");
+			leaves.setAccessible(true);
+			var lockField = HydrologyWorkers.WorkGroup.class.getDeclaredField("lock");
+			lockField.setAccessible(true);
+			var lock = (ReentrantLock) lockField.get(leaves.get(samplers));
+			samplers.execute(() -> {
+				lock.lock();
+				try {
+					locked.countDown();
+					await(release);
+				} finally {
+					lock.unlock();
+				}
+			});
+			Thread flood = Thread.ofPlatform().daemon().unstarted(() -> {
+				try {
+					samplers.execute(sampled::countDown);
+				} catch (Throwable refused) {
+					failure.set(refused);
+				} finally {
+					returned.countDown();
+				}
+			});
+			try {
+				await(locked);
+				flood.start();
+				assertTrue(returned.await(5, TimeUnit.SECONDS), "publishing a tile must return while the sampler holds the lock");
+				assertNull(failure.get(), "a busy sampler must not drop an otherwise admissible tile");
+				assertTrue(lock.isLocked());
+			} finally {
+				release.countDown();
+				flood.join(TimeUnit.SECONDS.toMillis(10));
+			}
+			await(sampled);
 		}
 	}
 
@@ -100,14 +151,20 @@ class LandSamplersTest {
 				}));
 			}
 			await(started);
-			samplers.execute(new LandSamplers.Task() {
+			var tile = new LandSamplers.Task() {
 				@Override public void run() { ran.set(true); }
 				@Override public void dropped() { dropped.incrementAndGet(); }
-			});
+			};
+			for (int i = 0; i <= LandSamplers.PENDING_TILES; i++) samplers.execute(tile);
 			assertTrue(samplers.close(TimeUnit.SECONDS.toNanos(1)));
-			assertEquals(1, dropped.get());
+			assertEquals(LandSamplers.PENDING_TILES + 1, dropped.get(), "close drops the shared leaf and the source backlog");
 			assertFalse(ran.get());
 			assertEquals(capacity, occupied.outstanding());
+			try (var replacement = new LandSamplers(1, PRIORITY, NAME)) {
+				for (int i = 0; i <= LandSamplers.PENDING_TILES; i++) replacement.execute(tile);
+				assertTrue(replacement.close(TimeUnit.SECONDS.toNanos(1)));
+			}
+			assertEquals(2 * (LandSamplers.PENDING_TILES + 1), dropped.get(), "close restored the shared queue slots");
 		} finally {
 			release.countDown();
 			occupied.awaitDrained();

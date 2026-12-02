@@ -3,7 +3,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.world;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -22,8 +20,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealIslandFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RepositoryFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.CanonicalRepositoryFiles;
@@ -51,13 +50,15 @@ class ExploredLandscapeTest {
 
 	@BeforeAll
 	static void setUp() throws IOException {
+		FluvialTransportTestBootstrap.bootstrap();
 		fixture = RealIslandFixture.get();
 		RepositoryFiles legacy = RepositoryFiles.write(fixture, temp.resolve("preview"));
 		// D9 migrates transport identity only; zero-compute and bit-level reader assertions below remain the acceptance oracle.
 		files = CanonicalRepositoryFiles.rekey(legacy.store, legacy.manifest, legacy.identity, CanonicalRepositoryFiles.resolve(fixture),
 			temp.resolve("canonical-preview"), fixture.preset.fluvialErosion().quality.nodeBudget());
 		Path pack = temp.resolve("pack");
-		WorldFluvialBundleExporter.exportCanonical(pack, files.store(), files.manifest(), files.metadata());
+		WorldFluvialBundleExporter.exportPreparedV4(pack, files.store(), files.manifest(), files.metadata(),
+			FluvialTransportIdentities.active(request(temp, true)));
 		bundle = pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
 	}
 
@@ -132,7 +133,7 @@ class ExploredLandscapeTest {
 			assertSame(landscape.overlay(), overlay, "the level generates with another object than the session's");
 			assertTrue(overlay.landmasses().isEmpty(), "opening located or computed a landmass");
 			assertTrue(landscape.orphansAtOpen().isEmpty());
-			assertTrue(this.info.stream().anyMatch(line -> line.contains("imported into") && line.contains("computed when first needed")), this.info.toString());
+			assertEquals(FluvialWorldPolicy.FOLLOWS_EXPLORATION, landscape.policy());
 			assertEquals(1, landscape.store().seeded().size());
 		} finally {
 			landscape.close();
@@ -140,18 +141,24 @@ class ExploredLandscapeTest {
 		// Closed: an undecided cell fails at once instead of waiting.
 		assertThrows(LandmassUnavailableException.class, () -> loaded.overlay().owns(fixture.box[0] + 10, fixture.box[1] + 10));
 		assertTrue(this.info.stream().anyMatch(line -> line.contains("REALISTIC exploration of") && line.contains("closed in")), this.info.toString());
-		// Without the noise registry, the seeded landmasses alone and nothing to close; the store is the one just imported.
-		FluvialOverlaySource.Loaded tool = this.loader().open(request(world, false));
-		assertNull(tool.session());
-		assertFalse(tool.overlay() instanceof LazyFluvialOverlay);
-		int owned = 0;
-		for (int z = fixture.box[1]; z <= fixture.box[3]; z += 37) {
-			for (int x = fixture.box[0]; x <= fixture.box[2]; x += 37) {
-				assertEquals(fixture.overlay.owns(x, z), tool.overlay().owns(x, z), "ownership at " + x + "," + z);
-				owned += fixture.overlay.owns(x, z) ? 1 : 0;
+		// A tool without the noise registry opens the committed seeds and still owns a world session.
+		var reopened = new WorldFluvialRepositoryLoader(request -> name -> {
+			throw new AssertionError("A reopened world tried to read " + name);
+		}, 8, this.info::add, this.warn::add);
+		FluvialOverlaySource.Loaded tool = reopened.open(request(world, false));
+		try (var session = assertInstanceOf(FluvialWorldSession.class, tool.session())) {
+			assertEquals(FluvialWorldPolicy.FOLLOWS_EXPLORATION, session.policy());
+			assertEquals(1, session.store().seeded().size());
+			assertFalse(tool.overlay() instanceof LazyFluvialOverlay);
+			int owned = 0;
+			for (int z = fixture.box[1]; z <= fixture.box[3]; z += 37) {
+				for (int x = fixture.box[0]; x <= fixture.box[2]; x += 37) {
+					assertEquals(fixture.overlay.owns(x, z), tool.overlay().owns(x, z), "ownership at " + x + "," + z);
+					owned += fixture.overlay.owns(x, z) ? 1 : 0;
+				}
 			}
+			assertTrue(owned > 100);
 		}
-		assertTrue(owned > 100);
 		assertTrue(this.warn.isEmpty(), this.warn.toString());
 	}
 
@@ -159,9 +166,10 @@ class ExploredLandscapeTest {
 	void theSeededLandmassOpensFromTheStoreOnItsFirstTouchAndIsNeverComputed() throws Exception {
 		Path world = world();
 		// The first start imports the bundle: one seeded entry.
-		this.loader().load(request(world, false));
-		LandmassStore store = LandmassStore.open(WorldFluvialRepositoryLoader.storeRoot(world, WorldFluvialBinding.DIMENSION_ID),
-			FluvialRepository.Identity.of(fixture.preset, RealIslandFixture.SEED), this.warn::add);
+		var request = request(world, false);
+		this.loader().verify(request);
+		LandmassStore store = LandmassStore.openSealed(WorldFluvialRepositoryLoader.storeRoot(world, WorldFluvialBinding.DIMENSION_ID),
+			files.identity(), files.descriptor().presetFingerprint(), FluvialTransportIdentities.active(request), this.warn::add);
 		SeededSource source = new SeededSource();
 		ExploredLandscape landscape = new ExploredLandscape(store, source, source.bitmap(), store.identity().unitsPerNormalized(), fixture.preset.fluvialErosion().quality,
 			8, this.info::add, this.warn::add);

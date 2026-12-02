@@ -18,7 +18,16 @@ public final class ClientFrameTelemetry {
 	private static final long MILLIS_NANOS = 1_000_000L;
 
 	private final Map<Object, Sender> senders = new IdentityHashMap<>();
+	private final @Nullable Map<Object, FrameTimingV2> diagnosticFrames;
 	private volatile List<Observation> observations = List.of();
+
+	public ClientFrameTelemetry() {
+		this(IdleGateLog.ENABLED);
+	}
+
+	ClientFrameTelemetry(boolean diagnostics) {
+		this.diagnosticFrames = diagnostics ? new IdentityHashMap<>() : null;
+	}
 
 	public static boolean allowsSender(boolean dedicated, boolean current, boolean local, boolean owner, boolean operator) {
 		return current && (dedicated ? operator : local && owner);
@@ -36,6 +45,7 @@ public final class ClientFrameTelemetry {
 				this.senders.put(connection, new Sender(sender.latest(), sender.probe(), false));
 				this.publish();
 			}
+			if (this.diagnosticFrames != null) this.diagnosticFrames.remove(connection);
 			return false;
 		}
 
@@ -57,6 +67,7 @@ public final class ClientFrameTelemetry {
 			if (report.sampleCount() > 0) {
 				hasFrames = true;
 				newestFrame = nowNanos - sampleAge;
+				if (this.diagnosticFrames != null) this.diagnosticFrames.put(connection, report);
 			}
 			boolean backlogPressure = backlogGrowing || report.backlogKind() == BacklogKind.FLAG && report.backlogValue() == 1;
 			if (report.sampleCount() > 0 || hasFrames || report.paused() || backlogPressure) {
@@ -84,10 +95,12 @@ public final class ClientFrameTelemetry {
 			var entry = entries.next();
 			Sender sender = entry.getValue();
 			if (!stillConnected.test(entry.getKey())) {
+				if (this.diagnosticFrames != null) this.diagnosticFrames.remove(entry.getKey());
 				entries.remove();
 				changed = true;
 			} else if (sender.active() && !stillAuthorized.test(entry.getKey())) {
 				entry.setValue(new Sender(sender.latest(), sender.probe(), false));
+				if (this.diagnosticFrames != null) this.diagnosticFrames.remove(entry.getKey());
 				changed = true;
 			}
 		}
@@ -111,6 +124,32 @@ public final class ClientFrameTelemetry {
 	private void publish() {
 		this.observations = this.senders.values().stream().filter(Sender::active).map(Sender::latest)
 			.toList();
+	}
+
+	record FrameDiagnostics(int baselineP95, int baselineP99, int currentP95, int currentP99, Headroom state) {
+		static final FrameDiagnostics MISSING = new FrameDiagnostics(-1, -1, -1, -1, Headroom.UNOBSERVED);
+	}
+
+	synchronized FrameDiagnostics frameDiagnostics(long nowNanos) {
+		if (this.diagnosticFrames == null) return FrameDiagnostics.MISSING;
+		Headroom state = Headroom.UNOBSERVED;
+		Sender selected = null;
+		FrameTimingV2 frames = null;
+		for (var entry : this.senders.entrySet()) {
+			Sender sender = entry.getValue();
+			if (!sender.active()) continue;
+			Headroom sample = sender.latest().at(nowNanos);
+			if (sample.ordinal() < state.ordinal() || sample == state && sample != Headroom.UNOBSERVED
+					&& (selected == null || sender.latest().receivedAtNanos() - selected.latest().receivedAtNanos() > 0)) {
+				state = sample;
+				selected = sender;
+				frames = this.diagnosticFrames.get(entry.getKey());
+			}
+		}
+		if (selected == null) return FrameDiagnostics.MISSING;
+		boolean current = frames != null && selected.latest().hasFrames() && freshFrame(nowNanos, selected.latest().newestFrameAtNanos());
+		return new FrameDiagnostics(selected.probe().baselineP95(), selected.probe().baselineP99(),
+			current ? frames.p95Micros() : -1, current ? frames.p99Micros() : -1, state);
 	}
 
 	private static boolean freshFrame(long now, long sampled) {

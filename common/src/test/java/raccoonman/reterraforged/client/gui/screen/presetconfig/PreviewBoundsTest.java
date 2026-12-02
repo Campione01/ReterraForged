@@ -58,9 +58,9 @@ class PreviewBoundsTest {
 
 	@Test
 	void marksKnowWhichPixelsNoIslandOwns() {
-		RealisticMarks all = new RealisticMarks(2, new boolean[4], new boolean[] { true, true, true, true });
+		RealisticMarks all = new RealisticMarks(2, new float[4], new boolean[] { true, true, true, true });
 		assertFalse(all.anyUncomputed(), "an island fills the frame");
-		RealisticMarks edge = new RealisticMarks(2, new boolean[4], new boolean[] { true, false, true, true });
+		RealisticMarks edge = new RealisticMarks(2, new float[4], new boolean[] { true, false, true, true });
 		assertTrue(edge.anyUncomputed(), "the frame reaches past the island");
 		assertFalse(edge.owned(1, 0));
 		assertTrue(edge.owned(0, 1));

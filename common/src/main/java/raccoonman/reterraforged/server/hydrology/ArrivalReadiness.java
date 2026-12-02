@@ -51,13 +51,14 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 	 * Coalesces an equal live target without extending its deadline. A different target replaces the actor's old request.
 	 * The target key must be immutable and include any identity needed to invalidate an old transfer. A successful preparer
 	 * returns a lease that already covers the exact target footprint. A null result or an exception leaves the target unready.
+	 * A zero lifetime leaves cancellation to the owning session and actor lifecycle.
 	 */
 	public boolean admit(A actor, K target, long ttlNanos, Callable<ReadLease> prepare) {
 		Objects.requireNonNull(actor);
 		Objects.requireNonNull(target);
 		Objects.requireNonNull(prepare);
-		if (ttlNanos <= 0) {
-			throw new IllegalArgumentException("Arrival readiness requires a positive lifetime");
+		if (ttlNanos < 0) {
+			throw new IllegalArgumentException("Arrival readiness requires a nonnegative lifetime");
 		}
 		List<ReadLease> releases = new ArrayList<>();
 		try {
@@ -78,7 +79,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 				if (this.pending.size() >= MAX_PENDING_REQUESTS) {
 					return false;
 				}
-				Request request = new Request(actor, target, now + ttlNanos, prepare);
+				Request request = new Request(actor, target, now, ttlNanos, prepare);
 				this.terminal.remove(actor);
 				this.pending.put(actor, request);
 				this.coordinators.execute(request);
@@ -238,16 +239,18 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 	private final class Request implements Runnable {
 		private final A actor;
 		private final K target;
-		private final long deadline;
+		private final long started;
+		private final long ttlNanos;
 		private final Callable<ReadLease> prepare;
 		private State state = State.QUEUED;
 		private @Nullable Thread runner;
 		private @Nullable ReadLease lease;
 
-		private Request(A actor, K target, long deadline, Callable<ReadLease> prepare) {
+		private Request(A actor, K target, long started, long ttlNanos, Callable<ReadLease> prepare) {
 			this.actor = actor;
 			this.target = target;
-			this.deadline = deadline;
+			this.started = started;
+			this.ttlNanos = ttlNanos;
 			this.prepare = prepare;
 		}
 
@@ -280,7 +283,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 		}
 
 		private boolean expired(long now) {
-			return now - this.deadline >= 0;
+			return this.ttlNanos != 0 && now - this.started >= this.ttlNanos;
 		}
 	}
 }

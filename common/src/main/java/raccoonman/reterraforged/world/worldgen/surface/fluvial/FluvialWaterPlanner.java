@@ -9,12 +9,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
+import org.jetbrains.annotations.Nullable;
+
+import net.minecraft.world.level.biome.Biome;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 
 /**
- * Plans the fluvial water of one chunk so that it is a fixed point of the game's fluid rules: what placement writes is exactly what
- * the game keeps when it ticks, spreads or freezes that water later.
+ * Plans the fluvial water of one chunk using the game's fluid rules. Where the REALISTIC snow policy keeps a settled ice cap
+ * liquid, placement restores the source at that position and normal fluid ticks resume from it.
  *
  * The planned columns come from the overlay ({@link WaterSurfaceResolver}): a bed and a top water block per wetted column. A
  * column is STILL unless a 4-neighbour holds lower water; then it is EDGE for a one-block step and WATERFALL for more (the type
@@ -78,12 +81,16 @@ public final class FluvialWaterPlanner {
 		Cell sample(int blockX, int blockZ);
 	}
 
-	/** Whether the game freezes an exposed water source at a position (its freeze feature and its freezing ticks). */
+	/** Temperature-only settlement and the final eligibility of its ice caps. */
 	@FunctionalInterface
 	public interface Freezer {
 		Freezer NEVER = (x, y, z) -> false;
 
 		boolean freezes(int x, int y, int z);
+
+		default boolean keepsIce(int x, int y, int z, byte landform, @Nullable Biome lakeLandBiome) {
+			return true;
+		}
 	}
 
 	public static WaterPlan plan(Levels levels, ColumnSampler sampler, int minBlockX, int minBlockZ) {
@@ -173,6 +180,16 @@ public final class FluvialWaterPlanner {
 					byte[] profile = new byte[top - bed[index]];
 					for (int y = bed[index] + 1; y <= top; y++) {
 						profile[y - bed[index] - 1] = settler.get(index, y);
+					}
+					// Flowing water can later become a source, so keep the same weather decision at its generated top.
+					boolean iceCap = profile[profile.length - 1] == WaterPlan.ICE;
+					int blockX = minBlockX + x, blockZ = minBlockZ + z;
+					if ((iceCap || freezer.freezes(blockX, top, blockZ)) && !freezer.keepsIce(blockX, top, blockZ, landform[index],
+							columns.at(blockX, blockZ).lakeLandBiome())) {
+						plan.keepLiquid(column);
+						if (iceCap) {
+							profile[profile.length - 1] = profile.length == 1 ? WaterPlan.SOURCE_OVER_UNCHANGED_BED : WaterPlan.SOURCE;
+						}
 					}
 					int drop = lowestSurface == Integer.MAX_VALUE ? 0 : Math.max(0, surface[index] - lowestSurface);
 					WaterColumnType type = drop == 0 ? WaterColumnType.STILL : drop == 1 ? WaterColumnType.EDGE : WaterColumnType.WATERFALL;
@@ -484,14 +501,17 @@ public final class FluvialWaterPlanner {
 		return ((long) (x - minBlockX + 1024) << 42) | ((long) (z - minBlockZ + 1024) << 21) | (y + 1024);
 	}
 
+	private record Column(int top, int bed, byte landform, @Nullable Biome lakeLandBiome) {
+		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null);
+	}
+
 	/** The water columns the planner reads: the square of the halo read up front, any column beyond it when first asked for. */
 	static final class Columns {
 		final Levels levels;
 		final ColumnSampler sampler;
 		final int originX, originZ, size;
-		private final int[] top, bed;
-		private final byte[] landform;
-		private final Map<Long, int[]> beyond = new HashMap<>();
+		private final Column[] halo;
+		private final Map<Long, Column> beyond = new HashMap<>();
 		final boolean anyWater;
 
 		Columns(Levels levels, ColumnSampler sampler, int originX, int originZ, int size) {
@@ -500,49 +520,43 @@ public final class FluvialWaterPlanner {
 			this.originX = originX;
 			this.originZ = originZ;
 			this.size = size;
-			this.top = new int[size * size];
-			this.bed = new int[size * size];
-			this.landform = new byte[size * size];
+			this.halo = new Column[size * size];
 			boolean anyWater = false;
 			for (int z = 0; z < size; z++) {
 				for (int x = 0; x < size; x++) {
-					int[] read = this.read(originX + x, originZ + z);
-					int index = x + z * size;
-					this.top[index] = read[0];
-					this.bed[index] = read[1];
-					this.landform[index] = (byte) read[2];
-					anyWater |= read[0] != WaterSurfaceResolver.NO_WATER;
+					Column column = this.read(originX + x, originZ + z);
+					this.halo[x + z * size] = column;
+					anyWater |= column.top() != WaterSurfaceResolver.NO_WATER;
 				}
 			}
 			this.anyWater = anyWater;
 		}
 
-		private int[] read(int x, int z) {
+		private Column read(int x, int z) {
 			Cell cell = this.sampler.sample(x, z);
 			int top = WaterSurfaceResolver.surfaceY(cell, this.levels);
-			return top == WaterSurfaceResolver.NO_WATER ? new int[] { top, 0, 0 } : new int[] { top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform };
+			return top == WaterSurfaceResolver.NO_WATER ? Column.DRY
+				: new Column(top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform, cell.fluvialLakeLandBiome);
 		}
 
-		private int[] at(int x, int z) {
+		private Column at(int x, int z) {
 			int lx = x - this.originX, lz = z - this.originZ;
 			if (lx >= 0 && lz >= 0 && lx < this.size && lz < this.size) {
-				int index = lx + lz * this.size;
-				return new int[] { this.top[index], this.bed[index], this.landform[index] };
+				return this.halo[lx + lz * this.size];
 			}
 			return this.beyond.computeIfAbsent(((long) x << 32) | (z & 0xffffffffL), k -> this.read(x, z));
 		}
 
 		int top(int x, int z) {
-			int lx = x - this.originX, lz = z - this.originZ;
-			return lx >= 0 && lz >= 0 && lx < this.size && lz < this.size ? this.top[lx + lz * this.size] : this.at(x, z)[0];
+			return this.at(x, z).top();
 		}
 
 		int bed(int x, int z) {
-			return this.at(x, z)[1];
+			return this.at(x, z).bed();
 		}
 
 		byte landform(int x, int z) {
-			return (byte) this.at(x, z)[2];
+			return this.at(x, z).landform();
 		}
 
 		/** The lowest planned top among the water columns beside (x, z), or Integer.MAX_VALUE without one. */

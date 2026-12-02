@@ -29,6 +29,7 @@ import net.minecraft.client.gui.components.TabButton;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.components.tabs.TabNavigationBar;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
+import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
@@ -46,6 +47,7 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraftSource;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
@@ -63,6 +65,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	private int preview3DHeight;
 	private final FluvialPreviewCoordinator fluvialCoordinator;
 	private final RealisticPublication realisticPublication;
+	private final DatapackExport datapackExport;
 	private FluvialDraftSource draftSource = RealisticPreparation::draft;
 	private RealisticPreparation realisticPreparation;
 	private PreviewCacheClearing previewCacheClearing;
@@ -70,12 +73,18 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	private boolean resourcesClosed;
 	private boolean resizing;
 	private final PresetFiles presetFiles;
+	// The Create World screen's editor state, which outlives this screen; null for a screen that owns its own (tests).
+	@Nullable
+	private final PresetEditorSession session;
 
 	public PresetConfigScreen(CreateWorldScreen parent) {
-		this(new FluvialPreviewCoordinator((task) -> Minecraft.getInstance().execute(task), Util::getMillis),
-			Util.backgroundExecutor(), (task) -> Minecraft.getInstance().execute(task), null);
+		this(((DatapackApplicationBridge) parent).reterraforged$editorSession(), Util.backgroundExecutor(), (task) -> Minecraft.getInstance().execute(task));
 		this.parent = parent;
 		this.currentPage = new PresetListPage(this);
+	}
+
+	private PresetConfigScreen(PresetEditorSession session, Executor background, Executor client) {
+		this(session.coordinator(), background, client, null, new PresetFiles(PresetListPage::presetDirectory, PresetFiles.DISK), session);
 	}
 
 	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page) {
@@ -83,10 +92,17 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	}
 
 	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles) {
+		this(fluvialCoordinator, background, client, page, presetFiles, null);
+	}
+
+	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles,
+		@Nullable PresetEditorSession session) {
 		this.fluvialCoordinator = fluvialCoordinator;
 		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision));
+		this.datapackExport = new DatapackExport(background, client);
 		this.currentPage = page;
 		this.presetFiles = presetFiles;
+		this.session = session;
 	}
 
 	@Override
@@ -107,23 +123,28 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	// Escape, Cancel and every other close. Done closes through closeAfterDone.
 	@Override
 	public void onClose() {
-		if (this.realisticPublication.busy()) {
+		if (this.writing()) {
 			return;
 		}
 		this.leave(PresetExitGuard.Exit.CLOSE, this::closeNow);
 	}
 
 	private void closeNow() {
-		if (this.realisticPublication.busy()) {
+		if (this.writing()) {
 			return;
 		}
 		this.realisticPublication.transaction().clearFailure();
 		super.onClose();
 		if (!this.resourcesClosed) {
 			this.resourcesClosed = true;
-			this.fluvialCoordinator.close();
-			if (this.realisticPreparation != null) {
-				this.realisticPreparation.close();
+			if (this.session != null) {
+				// The result stays with Create World for the next editor and for Export on the preset list.
+				this.session.editorClosed();
+			} else {
+				this.fluvialCoordinator.close();
+				if (this.realisticPreparation != null) {
+					this.realisticPreparation.close();
+				}
 			}
 		}
 
@@ -138,7 +159,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 
 	// Done saves the preset it applied or published without asking; the editor closes as it did before, even when the save failed.
 	void commitAndClose(@Nullable PresetEntry entry, @Nullable Preset preset) {
-		if (this.realisticPublication.busy()) {
+		if (this.writing()) {
 			return;
 		}
 		if (entry != null && preset != null
@@ -234,7 +255,16 @@ public class PresetConfigScreen extends LinkedPageScreen {
 
 	@Override
 	protected boolean interactionLocked() {
-		return this.realisticPublication.busy();
+		return this.writing();
+	}
+
+	// Done's publication or the Export button's zip is being written off the client thread from this screen's result.
+	private boolean writing() {
+		return this.realisticPublication.busy() || this.datapackExport.busy();
+	}
+
+	DatapackExport datapackExport() {
+		return this.datapackExport;
 	}
 
 	RealisticPublication publication() {
@@ -274,6 +304,9 @@ public class PresetConfigScreen extends LinkedPageScreen {
 
 	// One preview store, service and executor for the editor, made when REALISTIC is first started.
 	RealisticPreparation realisticPreparation() {
+		if (this.session != null) {
+			return this.session.preparation();
+		}
 		if (this.realisticPreparation == null) {
 			this.realisticPreparation = new RealisticPreparation(RealisticPreparation.previewRoot(Minecraft.getInstance().gameDirectory.toPath()));
 		}
@@ -369,26 +402,50 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		}
 	}
 	
-	// The Export button and applyPreset; with REALISTIC on the zip carries the current result's bundle, or nothing is written.
+	// applyPreset: the datapack written now, on the client thread, before Create World applies it.
 	public void exportAsDatapack(Path outputPath, PresetEntry presetEntry) throws IOException {
-		if (presetEntry.getPreset().rivers().hydrologyMode == HydrologyMode.REALISTIC) {
-			this.exportRealistic(outputPath, presetEntry);
-			return;
-		}
-		this.exportPresetDatapack(outputPath, presetEntry);
+		this.datapackWriter(outputPath, presetEntry).write();
 	}
 
-	private void exportRealistic(Path outputPath, PresetEntry presetEntry) throws IOException {
-		long seed = this.getSettings().options().seed();
+	/**
+	 * The Export button: the same datapack, written off the client thread under one toast whose text changes when it is written
+	 * (DatapackExport); the screen cannot be left meanwhile. A REALISTIC preset without its result fails here, before anything starts.
+	 */
+	void exportInBackground(Path outputPath, PresetEntry presetEntry, Runnable written) throws IOException {
+		// The lock gives the footer and Export back before the list is read again, so what the list then sets for no selection stays.
+		this.datapackExport.start(outputPath, this.datapackWriter(outputPath, presetEntry), this.exportNotice(), () -> {
+			this.updateFooter();
+			written.run();
+		});
+	}
+
+	DatapackExport.Notice exportNotice() {
+		ToastComponent toasts = this.minecraft.getToasts();
+		return ExportToast.notice(toasts);
+	}
+
+	// Writes the preset's datapack to the path, with all it needs from this screen taken now. With REALISTIC on, the zip carries the
+	// current result's bundle; without one nothing is written.
+	DatapackExport.Writer datapackWriter(Path outputPath, PresetEntry presetEntry) throws IOException {
 		Preset frozen = presetEntry.getPreset().copy();
-		FluvialResult result = this.fluvialCoordinator.readyResult(this.draftSource.draft(frozen, seed));
+		String name = presetEntry.getName().getString();
+		RegistryAccess registryAccess = this.getSettings().worldgenLoadContext();
+		if (frozen.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
+			return () -> writePresetDatapack(outputPath, frozen, name, registryAccess);
+		}
+		FluvialResult result = this.exportableResult(frozen, this.seed());
 		if (result == null) {
 			throw new IOException(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT).getString());
 		}
-		PublicationHost host = new PublicationHost(presetEntry, frozen, presetEntry.getName().getString(), this.getSettings().worldgenLoadContext());
+		PublicationHost host = new PublicationHost(presetEntry, frozen, name, registryAccess);
+		FluvialBundle bundle = result.bundle();
+		return () -> writeRealistic(host, bundle, outputPath);
+	}
+
+	private static void writeRealistic(RealisticPublication.Host host, FluvialBundle bundle, Path outputPath) throws IOException {
 		Path staged = DatapackZipPublication.stagedPath(outputPath);
 		try {
-			RealisticPublication.writeZip(host, result.bundle(), staged);
+			RealisticPublication.writeZip(host, bundle, staged);
 			DatapackZipPublication.commit(DatapackZipPublication.install(staged, outputPath));
 		} finally {
 			DatapackZipPublication.deleteIfExists(staged);
@@ -396,16 +453,24 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		RTFCommon.LOGGER.info("Exported REALISTIC datapack to {}", outputPath);
 	}
 
-	private void exportPresetDatapack(Path outputPath, PresetEntry presetEntry) throws IOException {
+	/**
+	 * The result Export writes for this preset: the one computed for exactly it, whether the editor was left by Escape, Cancel,
+	 * Done or "<<" since, and whatever the editor drew last. Null once Create World closed, or for settings never computed.
+	 */
+	@Nullable
+	FluvialResult exportableResult(Preset preset, long seed) {
+		return this.fluvialCoordinator.resultFor(this.draftSource.draft(preset, seed));
+	}
+
+	long seed() {
+		return this.getSettings().options().seed();
+	}
+
+	private static void writePresetDatapack(Path outputPath, Preset preset, String presetName, RegistryAccess registryAccess) throws IOException {
 		Path datagenPath = Files.createTempDirectory("datagen-target-");
 		Path datagenOutputPath = datagenPath.resolve("output");
 		
-		RegistryAccess registryAccess = this.getSettings().worldgenLoadContext();
-
-		Preset preset = presetEntry.getPreset();
-		Component presetName = presetEntry.getName();
-		
-		DataGenerator dataGenerator = Datapacks.makePreset(preset, registryAccess, datagenPath, datagenOutputPath, presetName.getString());
+		DataGenerator dataGenerator = Datapacks.makePreset(preset, registryAccess, datagenPath, datagenOutputPath, presetName);
 		dataGenerator.run();
 		copyToZip(datagenOutputPath, outputPath);
 		PathUtils.deleteDirectory(datagenPath);

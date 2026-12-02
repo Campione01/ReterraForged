@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import java.util.Arrays;
+import java.util.BitSet;
 
 /**
  * The surface-stage plan for the 16 x 16 columns of one chunk: where water goes, how it is placed, and which air must become
@@ -10,6 +11,8 @@ public final class WaterPlan {
 	public static final int CHUNK_SIZE = 16;
 	public static final int COLUMNS = CHUNK_SIZE * CHUNK_SIZE;
 	private static final WaterColumnType[] TYPES = WaterColumnType.values();
+	// An ineligible one-block ice cap becomes a source and retains the original stone bed.
+	static final byte SOURCE_OVER_UNCHANGED_BED = 13;
 
 	private final int minBlockX, minBlockZ;
 	private final byte[] type = new byte[COLUMNS];
@@ -19,6 +22,7 @@ public final class WaterPlan {
 	private final int[] sealBottom = new int[COLUMNS];
 	private final int[] sealTop = new int[COLUMNS];
 	private final byte[][] profile = new byte[COLUMNS][];
+	private final BitSet keepLiquid = new BitSet();
 	private boolean empty = true;
 
 	WaterPlan(int minBlockX, int minBlockZ) {
@@ -37,6 +41,14 @@ public final class WaterPlan {
 
 	void setProfile(int column, byte[] blocks) {
 		this.profile[column] = blocks;
+	}
+
+	void keepLiquid(int column) {
+		this.keepLiquid.set(column);
+	}
+
+	boolean keepsLiquid(int column) {
+		return this.keepLiquid.get(column);
 	}
 
 	void setSeal(int column, int bottom, int top) {
@@ -82,7 +94,8 @@ public final class WaterPlan {
 
 	/**
 	 * The settled blocks of a water column from the block above its bed upwards: {@link #SOURCE}, {@link #FALLING}, {@link #ICE} or
-	 * flowing water of amount 1..7 (codes 2..8, block level 8 - amount). A copy.
+	 * flowing water of amount 1..7 (codes 2..8, block level 8 - amount). Use {@link #level} to include sources with preserved
+	 * stone beds. A copy.
 	 */
 	public byte[] profile(int column) {
 		return this.profile[column] == null ? new byte[0] : this.profile[column].clone();
@@ -97,7 +110,7 @@ public final class WaterPlan {
 
 	/** The block level of a settled water code (0 for a source, 8 for falling water), or -1 for ice. */
 	public static int level(byte code) {
-		return code == SOURCE ? 0 : code == FALLING ? 8 : code == ICE ? -1 : 8 - FluvialWaterSettler.amount(code);
+		return code == SOURCE || code == SOURCE_OVER_UNCHANGED_BED ? 0 : code == FALLING ? 8 : code == ICE ? -1 : 8 - FluvialWaterSettler.amount(code);
 	}
 
 	/** The FluvialLandform of a water column. */
@@ -123,7 +136,7 @@ public final class WaterPlan {
 		return other instanceof WaterPlan plan && plan.minBlockX == this.minBlockX && plan.minBlockZ == this.minBlockZ
 			&& Arrays.equals(plan.type, this.type) && Arrays.equals(plan.landform, this.landform) && Arrays.equals(plan.bed, this.bed)
 			&& Arrays.equals(plan.surface, this.surface) && Arrays.equals(plan.sealBottom, this.sealBottom)
-			&& Arrays.equals(plan.sealTop, this.sealTop) && Arrays.deepEquals(plan.profile, this.profile);
+			&& Arrays.equals(plan.sealTop, this.sealTop) && Arrays.deepEquals(plan.profile, this.profile) && plan.keepLiquid.equals(this.keepLiquid);
 	}
 
 	@Override

@@ -46,6 +46,14 @@ final class IdleFrameProbe {
 		return this.limit;
 	}
 
+	int baselineP95() {
+		return this.baselineCount == 0 ? -1 : this.baselineP95;
+	}
+
+	int baselineP99() {
+		return this.baselineCount == 0 ? -1 : this.baselineP99;
+	}
+
 	/**
 	 * The caller serializes fresh, disjoint client reports and gives both timestamps in the same monotonic clock domain.
 	 * {@code idleActive} covers running or committing idle work. {@code idleCpuNanos} is a cumulative counter.

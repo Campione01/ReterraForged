@@ -204,12 +204,12 @@ class Round6ControlsTest {
 	void thePendingNotesSayWhatHappensWithoutADeltaNumber() throws Exception {
 		JsonObject english = TranslationCoverageTest.lang("en_us");
 		JsonObject chinese = TranslationCoverageTest.lang("zh_cn");
-		assertEquals("Saved with the preset; the current computation does not use it yet.",
+		assertEquals("Not used yet: this setting arrives in a later build. Its value is saved with the preset.",
 			english.get(RTFTranslationKeys.GUI_FLUVIAL_PENDING_HELP).getAsString());
-		assertEquals("该数值会随预设保存，但目前的计算还不会使用它。", chinese.get(RTFTranslationKeys.GUI_FLUVIAL_PENDING_HELP).getAsString());
-		assertEquals("Not saved with the preset; the current computation has no time limit yet.",
+		assertEquals("尚未生效：此设置将在后续版本中启用。数值会随预设保存。", chinese.get(RTFTranslationKeys.GUI_FLUVIAL_PENDING_HELP).getAsString());
+		assertEquals("Not used yet: this setting arrives in a later build. Until then the computation has no time limit, and the value is not saved with the preset.",
 			english.get(RTFTranslationKeys.GUI_FLUVIAL_PENDING_REQUEST_HELP).getAsString());
-		assertEquals("该数值不随预设保存；目前的计算还不设时限。", chinese.get(RTFTranslationKeys.GUI_FLUVIAL_PENDING_REQUEST_HELP).getAsString());
+		assertEquals("尚未生效：此设置将在后续版本中启用；在此之前计算不设时限，数值也不随预设保存。", chinese.get(RTFTranslationKeys.GUI_FLUVIAL_PENDING_REQUEST_HELP).getAsString());
 		for (JsonObject language : List.of(english, chinese)) {
 			for (String key : language.keySet()) {
 				if (key.startsWith("reterraforged.gui.fluvial.") || key.startsWith("reterraforged.gui.slider.fluvial.")) {

@@ -176,7 +176,7 @@ public final class WorldFluvialBundleVerifier {
 		verifyStoredArtifacts(manifest, source, codecs, limits);
 	}
 
-	record VerifiedV4(WorldFluvialManifestV4 manifest, CanonicalLandmassFile.V4 canonical, long manifestBytes, long canonicalBytes,
+	record VerifiedV4(WorldFluvialManifestV4 manifest, CanonicalLandmassFile.V4 canonical,
 		@Nullable PreparationDispatchFile.Checked dispatch) {}
 
 	/** Bind the exact resource set and sum its declared lengths before opening any island payload. */
@@ -234,7 +234,7 @@ public final class WorldFluvialBundleVerifier {
 		if (decodedBytes > MAXIMUM_DECODED_BYTES) {
 			throw new HydrologyDatapackExport.Refusal(ExportResult.Limit.DECODED_BYTES, decodedBytes, MAXIMUM_DECODED_BYTES);
 		}
-		return new VerifiedV4(manifest, canonical, manifestBytes, metadataBytes, dispatch);
+		return new VerifiedV4(manifest, canonical, dispatch);
 	}
 
 	static ArtifactLimits bound(WorldFluvialManifestV4.EnvelopeRef ref, ArtifactLimits limits) throws IOException {

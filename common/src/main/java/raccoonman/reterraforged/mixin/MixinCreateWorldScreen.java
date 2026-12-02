@@ -27,6 +27,7 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import raccoonman.reterraforged.client.gui.screen.RealisticCreateCheck;
 import raccoonman.reterraforged.client.gui.screen.RealisticCreatePreflight;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.DatapackApplicationBridge;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetEditorSession;
 
 @Mixin(CreateWorldScreen.class)
 abstract class MixinCreateWorldScreen implements DatapackApplicationBridge {
@@ -40,6 +41,9 @@ abstract class MixinCreateWorldScreen implements DatapackApplicationBridge {
 	private Consumer<Throwable> reterraforged$datapackApplicationListener;
 	@Unique
 	private RealisticCreateCheck.State reterraforged$createCheck = new RealisticCreateCheck.State();
+	@Unique
+	@Nullable
+	private PresetEditorSession reterraforged$editorSession;
 
 	@Shadow
 	private void onCreate() {
@@ -90,6 +94,24 @@ abstract class MixinCreateWorldScreen implements DatapackApplicationBridge {
 	@Override
 	public void reterraforged$create() {
 		this.onCreate();
+	}
+
+	@Override
+	public PresetEditorSession reterraforged$editorSession() {
+		if (this.reterraforged$editorSession == null || this.reterraforged$editorSession.closed()) {
+			this.reterraforged$editorSession = PresetEditorSession.create();
+		}
+		return this.reterraforged$editorSession;
+	}
+
+	// Create World ends through here both ways: popScreen (Cancel or Escape) and createNewWorld, after the world took the packs.
+	@Inject(method = "removeTempDataPackDir", at = @At("HEAD"))
+	private void reterraforged$closeEditorSession(CallbackInfo info) {
+		PresetEditorSession session = this.reterraforged$editorSession;
+		this.reterraforged$editorSession = null;
+		if (session != null) {
+			session.close();
+		}
 	}
 
 	// Leaving Create World stops its check before vanilla removes the temporary datapacks that the check reads.

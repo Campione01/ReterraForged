@@ -56,6 +56,33 @@ class HeapReservationsTest {
 	}
 
 	@Test
+	void geometryGrowthRechecksTheProjectionAndSameSizeSettlesWithoutReadingHeap() {
+		long initialFree = 1000 * MIB;
+		var free = new AtomicLong(initialFree);
+		var projectionReads = new AtomicInteger();
+		var reservations = new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {}), System::nanoTime,
+			initialFree, () -> {
+				projectionReads.incrementAndGet();
+				return free.get();
+			});
+		try (var geometry = reservations.open()) {
+			geometry.admit(120 * MIB, 100 * MIB, initialFree, NOTHING);
+			assertEquals(0, reservations.settled(), "the new workspace is not allocated yet");
+			free.set(250 * MIB);
+			geometry.admit(120 * MIB, 100 * MIB, initialFree, NOTHING);
+			assertEquals(100 * MIB, reservations.settled());
+			assertEquals(1, projectionReads.get(), "the existing reservation already covers the workspace");
+			assertThrows(HeapReservations.Shortage.class, () -> geometry.admit(170 * MIB, 150 * MIB, initialFree, NOTHING));
+			assertEquals(100 * MIB, geometry.bytes(), "a refused growth keeps the admitted workspace");
+			assertEquals(2, projectionReads.get());
+			free.set(300 * MIB);
+			geometry.admit(170 * MIB, 150 * MIB, initialFree, NOTHING);
+			assertEquals(150 * MIB, geometry.bytes());
+			assertEquals(3, projectionReads.get(), "recovery is tested against the current projection");
+		}
+	}
+
+	@Test
 	void aSecondWorkspaceThatFitsOnlyAloneIsRefusedUntilTheFirstHasEnded() {
 		var clock = new AtomicLong();
 		var reads = new AtomicInteger();

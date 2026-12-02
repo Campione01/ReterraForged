@@ -42,6 +42,11 @@ public interface FluvialResult {
 	@FunctionalInterface
 	interface PreviewWater {
 		boolean water(float step, int minX, int minZ, int maxX, int maxZ);
+
+		/** How much of the water colour the pixel gets, from 0 to 1; a query that only knows water or not gives 0 or 1. */
+		default float shade(float step, int minX, int minZ, int maxX, int maxZ) {
+			return this.water(step, minX, minZ, maxX, maxZ) ? 1.0F : 0.0F;
+		}
 	}
 
 	/** The owned box of island 0 (minX, minZ, maxX, maxZ), for fitting the preview to it; null when unknown. */

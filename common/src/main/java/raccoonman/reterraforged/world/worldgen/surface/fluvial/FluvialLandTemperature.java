@@ -2,7 +2,9 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import org.jetbrains.annotations.Nullable;
 
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 
@@ -18,7 +20,17 @@ public final class FluvialLandTemperature {
 	@Nullable
 	public static LandTemperature of(@Nullable BiomeSource source) {
 		if (source instanceof MultiNoiseBiomeSource multiNoise) {
-			return target -> multiNoise.getNoiseBiome(target).value().getBaseTemperature();
+			return new LandTemperature() {
+				@Override
+				public float baseTemperature(Climate.TargetPoint target) {
+					return this.biome(target).getBaseTemperature();
+				}
+
+				@Override
+				public Biome biome(Climate.TargetPoint target) {
+					return multiNoise.getNoiseBiome(target).value();
+				}
+			};
 		}
 		return null;
 	}

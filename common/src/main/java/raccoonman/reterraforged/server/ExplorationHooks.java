@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.server;
 
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.apache.logging.log4j.LogManager;
@@ -76,6 +77,10 @@ public final class ExplorationHooks {
 			this.teleport(player, target, position.x(), position.z());
 		}
 
+		default boolean holdTeleport(ServerPlayer player, ServerLevel target, Vec3 position, boolean replaceWarm, BooleanSupplier move) {
+			return false;
+		}
+
 		default boolean portalArrival(ServerPlayer player, ServerLevel source, PortalProcessor portal) {
 			return true;
 		}
@@ -139,6 +144,12 @@ public final class ExplorationHooks {
 	public static int queueTravel(ServerPlayer player, ServerLevel level, Vec3 target) {
 		Listener current = listener;
 		return current == null ? -1 : current.queueTravel(player, level, target);
+	}
+
+	/** An intercepted move runs on the server tick after its exact destination is ready. */
+	public static boolean holdTeleport(ServerPlayer player, ServerLevel target, double x, double y, double z, boolean replaceWarm, BooleanSupplier move) {
+		Listener current = listener;
+		return current != null && current.holdTeleport(player, target, new Vec3(x, y, z), replaceWarm, move);
 	}
 
 	public static int cancelTravel(ServerPlayer player) {

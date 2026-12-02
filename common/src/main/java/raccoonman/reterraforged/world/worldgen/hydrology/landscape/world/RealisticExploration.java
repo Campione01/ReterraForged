@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.jetbrains.annotations.Nullable;
@@ -300,6 +301,13 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	public int queueTravel(ServerPlayer player, ServerLevel destination, Vec3 point) {
 		Session session = this.sessionOf(destination);
 		return session == null || session.arrivals == null ? -1 : session.arrivals.enqueue(player, destination, point);
+	}
+
+	@Override
+	public boolean holdTeleport(ServerPlayer player, ServerLevel destination, Vec3 position, boolean replaceWarm, BooleanSupplier move) {
+		if (!destination.getServer().isSameThread()) return false;
+		Session session = this.sessionOf(destination);
+		return session != null && session.arrivals != null && session.arrivals.holdTeleport(player, destination, position, replaceWarm, move);
 	}
 
 	@Override

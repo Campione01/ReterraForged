@@ -98,7 +98,7 @@ class RealisticSpawnTest {
 		world.lookup = new StrongholdRingLookup(world);
 		try {
 			BlockPos center = preset.world().properties.spawnType.getSearchCenter(world);
-			var island = new SpawnIsland(TerrainSurfaceSampler.heightmap(world.generator.getHeightmap()), center, source);
+			var island = SpawnIsland.of(world, WITNESS, center);
 			BlockPos origin = SpawnFinderFix.penaltyOrigin(preset, center);
 			var spawn = new SpawnFinderFix(center, origin, climate(world), island).result.location();
 			assertEquals(0, computed.get(), "the spawn search asked for a landmass on the server thread");

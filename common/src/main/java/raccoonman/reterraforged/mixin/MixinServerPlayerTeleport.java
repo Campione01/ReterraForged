@@ -17,7 +17,29 @@ import raccoonman.reterraforged.server.ExplorationHooks;
 
 @Mixin(ServerPlayer.class)
 class MixinServerPlayerTeleport {
-	// Both commands reach this call with settled coordinates. Cross-level moves take the dimension transition path.
+	// Programmatic calls reach this entry before the native ticket, dismount and wake-up.
+	@Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z", require = 0,
+		at = @At("HEAD"), cancellable = true)
+	private void reterraforged$holdTeleport(ServerLevel target, double x, double y, double z, Set<RelativeMovement> relatives, float yaw, float pitch,
+			CallbackInfoReturnable<Boolean> callback) {
+		ServerPlayer player = (ServerPlayer) (Object) this;
+		Set<RelativeMovement> flags = Set.copyOf(relatives);
+		if (ExplorationHooks.holdTeleport(player, target, x, y, z, true, () -> player.teleportTo(target, x, y, z, flags, yaw, pitch))) {
+			callback.setReturnValue(false);
+		}
+	}
+
+	@Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDFF)V", require = 0,
+		at = @At("HEAD"), cancellable = true)
+	private void reterraforged$holdLevelTeleport(ServerLevel target, double x, double y, double z, float yaw, float pitch, CallbackInfo callback) {
+		ServerPlayer player = (ServerPlayer) (Object) this;
+		if (ExplorationHooks.holdTeleport(player, target, x, y, z, true, () -> {
+			player.teleportTo(target, x, y, z, yaw, pitch);
+			return true;
+		})) callback.cancel();
+	}
+
+	// Keep the locality hint for moves that run immediately on either loader.
 	@Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z", require = 0,
 		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerGamePacketListenerImpl;teleport(DDDFFLjava/util/Set;)V"))
 	private void reterraforged$exploreTeleport(ServerLevel target, double x, double y, double z, Set<RelativeMovement> relatives, float yaw, float pitch,
@@ -36,5 +58,15 @@ class MixinServerPlayerTeleport {
 		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerPlayer;serverLevel()Lnet/minecraft/server/level/ServerLevel;"))
 	private void reterraforged$exploreTransfer(DimensionTransition transition, CallbackInfoReturnable<Entity> callback) {
 		ExplorationHooks.acceptedDimensionTransfer((ServerPlayer) (Object) this, transition);
+	}
+
+	// Defer before dispatch so other mods' travel handlers run once, when the transition can take effect.
+	@Inject(method = "changeDimension(Lnet/minecraft/world/level/portal/DimensionTransition;)Lnet/minecraft/world/entity/Entity;", require = 0,
+		at = @At("HEAD"), cancellable = true)
+	private void reterraforged$holdDimensionTransfer(DimensionTransition transition, CallbackInfoReturnable<Entity> callback) {
+		ServerPlayer player = (ServerPlayer) (Object) this;
+		var position = transition.pos();
+		if (ExplorationHooks.holdTeleport(player, transition.newLevel(), position.x(), position.y(), position.z(), true,
+				() -> player.changeDimension(transition) != null)) callback.setReturnValue(null);
 	}
 }

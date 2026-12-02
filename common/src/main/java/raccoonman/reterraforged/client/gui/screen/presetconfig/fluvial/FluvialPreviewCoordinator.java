@@ -190,6 +190,18 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		return this.result.result;
 	}
 
+	/**
+	 * The held result when it was computed for exactly this draft, whatever the editor shows now. Export on the preset list asks
+	 * for a saved preset, which the editor's current draft need not be, and the list has no REALISTIC page to make it current.
+	 */
+	@Nullable
+	public synchronized FluvialResult resultFor(@Nullable FluvialDraft draft) {
+		if (this.closed || this.result == null || draft == null || !matches(this.result.result, draft)) {
+			return null;
+		}
+		return this.result.result;
+	}
+
 	/** REALISTIC on and nothing current to show: the REALISTIC page masks its previews. */
 	public synchronized boolean masksPreview() {
 		return this.realisticEnabled && this.state != FluvialPreviewState.READY;

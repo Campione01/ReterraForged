@@ -64,9 +64,9 @@ public final class HydrologyCommands {
 					IntegerArgumentType.getInteger(context, "busy"), IntegerArgumentType.getInteger(context, "idle"))))));
 		var startAhead = writable("startahead").then(Commands.argument("blocks", IntegerArgumentType.integer(0, HydrologyLimits.MAX_START_AHEAD))
 			.executes(context -> control(context.getSource(), new HydrologyControlRequest.SetStartAhead(IntegerArgumentType.getInteger(context, "blocks")))));
-		var travel = writable("travel")
+		var travel = Commands.literal("travel")
 			.then(Commands.literal("cancel").executes(context -> ExplorationHooks.cancelTravel(context.getSource().getPlayerOrException())))
-			.then(Commands.argument("dimension", DimensionArgument.dimension())
+			.then(Commands.argument("dimension", DimensionArgument.dimension()).requires(ExplorationHooks::hydrologyCanControl)
 				.then(Commands.argument("position", Vec3Argument.vec3()).executes(HydrologyCommands::travel)));
 		dispatcher.register(Commands.literal("rtf").then(Commands.literal("hydrology")
 			.then(status).then(pregenerate).then(workers).then(startAhead).then(quality).then(travel)

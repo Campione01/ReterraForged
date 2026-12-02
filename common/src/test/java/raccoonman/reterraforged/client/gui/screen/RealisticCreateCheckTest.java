@@ -168,12 +168,16 @@ class RealisticCreateCheckTest {
 		job.outlineFiles(3);
 		job.landmasses(2);
 		job.bytes(250);
+		job.bytesRead(250);
 		assertEquals(3, job.outlineFilesDone());
 		assertEquals(6, job.outlineFilesTotal());
 		assertEquals(2, job.landmassesDone());
 		assertEquals(0.25F, job.fraction());
-		job.bytes(5000);
-		assertEquals(1.0F, job.fraction(), "re-read pages never fill the bar past its end");
+		job.bytesRead(4000);
+		assertEquals(0.25F, job.fraction(), "bytes read again do not move the bar");
+		job.bytes(1000);
+		assertEquals(1.0F, job.fraction(), "every payload byte verified fills it");
+		assertTrue(job.summary().endsWith("1000 of 1000 payload bytes verified, 4000 bytes read"), job.summary());
 	}
 
 	private static void pass(RealisticCreateCheck.State state, RealisticCreateCheck.Key key, RealisticCreateCheck.FullCheck check, FakeHost host) {

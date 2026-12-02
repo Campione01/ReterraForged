@@ -876,7 +876,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	                : renderMode.getColor(cell, levels);
 	            if (marks != null && x >= stroke && z >= stroke && x < width - stroke && z < width - stroke) {
 	            	if (!marks.owned(x, z)) color = UncomputedShade.apply(color, x, z);
-	            	if (marks.water(x, z)) color = RenderMode.waterColor();
+	            	color = RealisticMarks.blendWater(color, marks.waterShade(x, z));
 	            	if (marks.outline(x, z)) color = ISLAND_OUTLINE;
 	            }
 	            pixels.setPixelRGBA(x, z, color);
@@ -1362,7 +1362,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 					int baseColor = mode.getColor(cell, this.frame.levels());
 					if (this.marks != null && this.marks.size() == tileSize) {
 						if (!this.marks.owned(x, z)) baseColor = UncomputedShade.apply(baseColor, x, z);
-						if (this.marks.water(x, z)) baseColor = RenderMode.waterColor();
+						baseColor = RealisticMarks.blendWater(baseColor, this.marks.waterShade(x, z));
 						if (this.marks.outline(x, z)) baseColor = ISLAND_OUTLINE;
 					}
 					int shadedColor = this.jitterColor(baseColor, x, z);

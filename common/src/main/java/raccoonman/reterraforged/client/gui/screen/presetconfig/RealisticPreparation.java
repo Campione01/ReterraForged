@@ -272,7 +272,7 @@ final class RealisticPreparation implements AutoCloseable {
 		@Override
 		public PreviewWater previewWater(Runnable checkCurrent, LongConsumer spend) {
 			// Cache release leaves the readers usable. Each frame keeps its own scratch instead of waiting for another frame's lock.
-			return new PreviewWaterQuery(this.opened.overlay().islands(), checkCurrent, spend);
+			return new PreviewWaterShade(this.opened.overlay().islands(), checkCurrent, spend);
 		}
 
 		@Override
@@ -345,95 +345,5 @@ final class RealisticPreparation implements AutoCloseable {
 
 	private static boolean overlaps(RealisticFluvialOverlay.Island island, int minX, int minZ, int maxX, int maxZ) {
 		return maxX >= island.minX() && minX <= island.maxX() && maxZ >= island.minZ() && minZ <= island.maxZ();
-	}
-
-	private static final class PreviewWaterQuery implements FluvialResult.PreviewWater {
-		private final List<RealisticFluvialOverlay.Island> islands;
-		private final Runnable checkCurrent;
-		private final LongConsumer spend;
-		private final WaterFootprint footprint = new WaterFootprint();
-		private final BlockSample sample = new BlockSample();
-
-		private PreviewWaterQuery(List<RealisticFluvialOverlay.Island> islands, Runnable checkCurrent, LongConsumer spend) {
-			this.islands = islands;
-			this.checkCurrent = checkCurrent;
-			this.spend = spend;
-		}
-
-		@Override
-		public boolean water(float step, int minX, int minZ, int maxX, int maxZ) {
-			for (int i = 0; i < this.islands.size(); i++) {
-				this.checkCurrent.run();
-				var island = this.islands.get(i);
-				if (!overlaps(island, minX, minZ, maxX, maxZ)) continue;
-				FluvialReader reader = island.reader();
-				if (step <= reader.header().spacing) {
-					if (this.exact(i, reader, Math.max(minX, island.minX()), Math.max(minZ, island.minZ()),
-						Math.min(maxX, island.maxX()), Math.min(maxZ, island.maxZ()))) return true;
-				} else {
-					this.chargeFootprint(reader, minX, minZ, maxX, maxZ);
-					this.checkCurrent.run();
-					reader.footprint(minX, minZ, maxX, maxZ, this.footprint);
-					if (this.footprint.channel || this.footprint.lake) return true;
-				}
-			}
-			return false;
-		}
-
-		private boolean exact(int islandIndex, FluvialReader reader, int minX, int minZ, int maxX, int maxZ) {
-			for (long z = minZ; z <= maxZ; z++) {
-				for (long x = minX; x <= maxX; x++) {
-					this.checkCurrent.run();
-					int bx = (int) x, bz = (int) z;
-					this.spend.accept(1L + indexedSegments(reader.vectors(), bx, bz));
-					// Inland water is decided before the reader's base-dependent bank/sea classification.
-					reader.sample(bx, bz, reader.header().seaLevel, this.sample);
-					if (FluvialLandform.holdsWater(RealisticFluvialOverlay.landform(this.sample))
-						&& !this.earlierOwner(islandIndex, bx, bz)) return true;
-				}
-			}
-			return false;
-		}
-
-		private boolean earlierOwner(int islandIndex, int x, int z) {
-			for (int i = 0; i < islandIndex; i++) {
-				var earlier = this.islands.get(i);
-				if (x >= earlier.minX() && x <= earlier.maxX() && z >= earlier.minZ() && z <= earlier.maxZ()) {
-					this.checkCurrent.run();
-					this.spend.accept(1);
-					if (earlier.reader().owned(x, z)) return true;
-				}
-			}
-			return false;
-		}
-
-		private void chargeFootprint(FluvialReader reader, int minX, int minZ, int maxX, int maxZ) {
-			var h = reader.header();
-			long columns = Math.min(h.width, (long) Math.ceil(((long) maxX - minX) / h.spacing) + 4);
-			long rows = Math.min(h.height, (long) Math.ceil(((long) maxZ - minZ) / h.spacing) + 4);
-			this.spend.accept(2 * columns * rows); // ownership lattice and the lake search including its halo
-			ChannelVectors vectors = reader.vectors();
-			int x0 = Math.max(0, indexCell(minX, vectors.indexOriginX));
-			int z0 = Math.max(0, indexCell(minZ, vectors.indexOriginZ));
-			int x1 = Math.min(vectors.cellsX - 1, indexCell(maxX, vectors.indexOriginX));
-			int z1 = Math.min(vectors.cellsZ - 1, indexCell(maxZ, vectors.indexOriginZ));
-			if (x0 > x1) return;
-			for (int z = z0; z <= z1; z++) {
-				this.checkCurrent.run();
-				int row = z * vectors.cellsX;
-				this.spend.accept((long) x1 - x0 + 1 + vectors.cellStart[row + x1 + 1] - vectors.cellStart[row + x0]);
-			}
-		}
-
-		private static int indexedSegments(ChannelVectors vectors, int x, int z) {
-			int i = indexCell(x, vectors.indexOriginX), j = indexCell(z, vectors.indexOriginZ);
-			if (i < 0 || i >= vectors.cellsX || j < 0 || j >= vectors.cellsZ) return 0;
-			int cell = j * vectors.cellsX + i;
-			return vectors.cellStart[cell + 1] - vectors.cellStart[cell];
-		}
-
-		private static int indexCell(int block, double origin) {
-			return (int) Math.floor((block - origin) / ChannelVectors.INDEX_CELL);
-		}
 	}
 }

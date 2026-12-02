@@ -37,11 +37,10 @@ public final class FluvialMarks {
 	private FluvialMarks() {
 	}
 
-	/** Whether the land biome of the cell's climate (depth 0, the surface) freezes water at the cell's lake top block. */
-	static boolean landFreezes(Cell cell, Heightmap heightmap, LandTemperature land) {
-		Climate.TargetPoint target = Climate.target(CellSampler.Field.TEMPERATURE.read(cell, heightmap), CellSampler.Field.MOISTURE.read(cell, heightmap),
+	/** The climate point of the land before the lake can take a river biome, at depth 0 (the surface). */
+	private static Climate.TargetPoint landClimate(Cell cell, Heightmap heightmap) {
+		return Climate.target(CellSampler.Field.TEMPERATURE.read(cell, heightmap), CellSampler.Field.MOISTURE.read(cell, heightmap),
 			CellSampler.Field.CONTINENT.read(cell, heightmap), CellSampler.Field.EROSION.read(cell, heightmap), 0.0F, CellSampler.Field.WEIRDNESS.read(cell, heightmap));
-		return freezes(land.baseTemperature(target), WaterSurfaceResolver.topBlock(cell.fluvialWaterLevel, heightmap.levels()));
 	}
 
 	/**
@@ -125,14 +124,22 @@ public final class FluvialMarks {
 	/**
 	 * Runs on owned cells right after climate in both cell paths: a river channel gets the climate of a legacy river, and so does the
 	 * interior of a lake unless the land biome it has without this rule is cold enough to freeze water at the lake's top block
-	 * ({@link #freezes}); such a lake keeps the land's biome and freezes over, and its flag is cleared. Only lake interiors ask
-	 * the land's temperature (one table lookup); a lake cell's climate fields do not depend on its height (lake terrain is never fake
+	 * ({@link #freezes}); such a lake keeps the land's biome and its flag is cleared. The land biome is recorded for the ice
+	 * policy, including at the shore where biome zoom can select river climate from a neighboring quart. A lake cell's climate
+	 * fields do not depend on its height (lake terrain is never fake
 	 * water or beach), so both cell paths ask with the same point. With land null every interior takes the river climate.
 	 */
 	public static void afterClimate(Cell cell, Heightmap heightmap, LandTemperature land) {
-		if (cell.fluvialLandform == FluvialLandform.LAKE && cell.fluvialRiverClimate && land != null && landFreezes(cell, heightmap, land)) {
-			cell.fluvialRiverClimate = false;
-			return;
+		if (cell.fluvialLandform == FluvialLandform.LAKE && land != null) {
+			Climate.TargetPoint target = landClimate(cell, heightmap);
+			cell.fluvialLakeLandBiome = land.biome(target);
+			if (cell.fluvialRiverClimate) {
+				float baseTemperature = cell.fluvialLakeLandBiome == null ? land.baseTemperature(target) : cell.fluvialLakeLandBiome.getBaseTemperature();
+				if (freezes(baseTemperature, WaterSurfaceResolver.topBlock(cell.fluvialWaterLevel, heightmap.levels()))) {
+					cell.fluvialRiverClimate = false;
+					return;
+				}
+			}
 		}
 		if (cell.fluvialLandform == FluvialLandform.CHANNEL && cell.terrain.isRiver() || cell.fluvialLandform == FluvialLandform.LAKE && cell.fluvialRiverClimate) {
 			cell.erosion = RIVER_EROSION;

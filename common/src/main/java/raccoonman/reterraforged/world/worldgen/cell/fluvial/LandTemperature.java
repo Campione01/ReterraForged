@@ -1,5 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.cell.fluvial;
 
+import org.jetbrains.annotations.Nullable;
+
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Climate;
 
 /**
@@ -9,4 +12,10 @@ import net.minecraft.world.level.biome.Climate;
 @FunctionalInterface
 public interface LandTemperature {
 	float baseTemperature(Climate.TargetPoint target);
+
+	/** The land biome when the source supplies one, for its exact precipitation at the lake's elevation. */
+	@Nullable
+	default Biome biome(Climate.TargetPoint target) {
+		return null;
+	}
 }
