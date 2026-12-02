@@ -29,7 +29,7 @@ public class FakeWaterBiomeResolver {
 			return FakeWaterBiomeTarget.RIVER;
 		}
 		if (this.settings.badlandsBelowSeaLevelOceanBiomes && isBadlands(terrain)) {
-			return FakeWaterBiomeTarget.RIVER;
+			return FakeWaterBiomeTarget.OCEAN;
 		}
 		return FakeWaterBiomeTarget.NONE;
 	}

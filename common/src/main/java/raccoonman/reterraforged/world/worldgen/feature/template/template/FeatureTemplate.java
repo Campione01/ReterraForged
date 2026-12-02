@@ -299,6 +299,21 @@ public class FeatureTemplate {
         }
     }
 
+    /**
+     * The columns (x, z offsets from the origin) of the template's full blocks at or below the origin's level: the trunk base, which
+     * the paste extends downwards through anything that does not occlude, water included.
+     */
+    public long[] baseColumns(Mirror mirror, Rotation rotation) {
+        BlockReader reader = new BlockReader();
+        java.util.Set<Long> columns = new java.util.LinkedHashSet<>();
+        for (BlockInfo block : this.template.get(mirror, rotation)) {
+            if (block.pos().getY() <= 0 && block.state().isCollisionShapeFullBlock(reader.setState(block.state()), BlockPos.ZERO)) {
+                columns.add(net.minecraft.world.level.ChunkPos.asLong(block.pos().getX(), block.pos().getZ()));
+            }
+        }
+        return columns.stream().mapToLong(Long::longValue).toArray();
+    }
+
     public static BlockPos transform(BlockPos pos, Mirror mirror, Rotation rotation) {
         return net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.transform(pos, mirror, rotation, BlockPos.ZERO);
     }

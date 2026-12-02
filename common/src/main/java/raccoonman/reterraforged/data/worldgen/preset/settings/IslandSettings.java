@@ -1,10 +1,25 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 public class IslandSettings {
-	public static final Codec<IslandSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+	public static final float DEFAULT_MUSHROOM_ISLAND_CHANCE = 0.05F;
+	private static final IslandGenerationMode DEFAULT_GENERATION_MODE = IslandGenerationMode.ENHANCED;
+
+	// Write only non-default values. In particular, a saved LEGACY selection must be explicit.
+	private static final MapCodec<Float> MUSHROOM_ISLAND_CHANCE = MapCodec.of(
+		Codec.floatRange(0.0F, 1.0F).optionalFieldOf("mushroomIslandChance", DEFAULT_MUSHROOM_ISLAND_CHANCE),
+		PresetCodecs.strictOptionalField(Codec.floatRange(0.0F, 1.0F), "mushroomIslandChance", DEFAULT_MUSHROOM_ISLAND_CHANCE)
+	);
+	private static final MapCodec<IslandGenerationMode> GENERATION_MODE = MapCodec.of(
+		IslandGenerationMode.CODEC.optionalFieldOf("generationMode", DEFAULT_GENERATION_MODE),
+		PresetCodecs.strictOptionalField(IslandGenerationMode.CODEC, "generationMode", DEFAULT_GENERATION_MODE)
+	);
+
+	// Preserve the original field group and its JSON field order.
+	private static final MapCodec<IslandSettings> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.BOOL.fieldOf("enableArchipelago").forGetter((o) -> o.enableArchipelago),
 		Codec.FLOAT.fieldOf("islandDensity").forGetter((o) -> o.islandDensity),
 		Codec.FLOAT.fieldOf("islandSize").forGetter((o) -> o.islandSize),
@@ -18,7 +33,17 @@ public class IslandSettings {
 		Codec.FLOAT.fieldOf("beachWidth").forGetter((o) -> o.beachWidth),
 		Codec.FLOAT.fieldOf("beachCoverage").forGetter((o) -> o.beachCoverage)
 	).apply(instance, IslandSettings::new));
-	
+
+	public static final Codec<IslandSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+		BASE_CODEC.forGetter(settings -> settings),
+		MUSHROOM_ISLAND_CHANCE.forGetter((o) -> o.mushroomIslandChance),
+		GENERATION_MODE.forGetter((o) -> o.generationMode)
+	).apply(instance, (settings, mushroomIslandChance, generationMode) -> {
+		settings.mushroomIslandChance = mushroomIslandChance;
+		settings.generationMode = generationMode;
+		return settings;
+	}));
+
 	public boolean enableArchipelago;
 	public float islandDensity;
 	public float islandSize;
@@ -31,8 +56,19 @@ public class IslandSettings {
 	public float offshoreDepth;
 	public float beachWidth;
 	public float beachCoverage;
-	
+	/** ENHANCED only: about this share of island-sized patches turns its island interiors into mushroom fields. */
+	public float mushroomIslandChance;
+	public IslandGenerationMode generationMode;
+
 	public IslandSettings(boolean enableArchipelago, float islandDensity, float islandSize, float islandHeight, float islandBaseScale, float islandVerticalScale, float islandHorizontalScale, float mountainChance, float volcanoChance, float offshoreDepth, float beachWidth, float beachCoverage) {
+		this(enableArchipelago, islandDensity, islandSize, islandHeight, islandBaseScale, islandVerticalScale, islandHorizontalScale, mountainChance, volcanoChance, offshoreDepth, beachWidth, beachCoverage, DEFAULT_MUSHROOM_ISLAND_CHANCE, DEFAULT_GENERATION_MODE);
+	}
+
+	public IslandSettings(boolean enableArchipelago, float islandDensity, float islandSize, float islandHeight, float islandBaseScale, float islandVerticalScale, float islandHorizontalScale, float mountainChance, float volcanoChance, float offshoreDepth, float beachWidth, float beachCoverage, IslandGenerationMode generationMode) {
+		this(enableArchipelago, islandDensity, islandSize, islandHeight, islandBaseScale, islandVerticalScale, islandHorizontalScale, mountainChance, volcanoChance, offshoreDepth, beachWidth, beachCoverage, DEFAULT_MUSHROOM_ISLAND_CHANCE, generationMode);
+	}
+
+	public IslandSettings(boolean enableArchipelago, float islandDensity, float islandSize, float islandHeight, float islandBaseScale, float islandVerticalScale, float islandHorizontalScale, float mountainChance, float volcanoChance, float offshoreDepth, float beachWidth, float beachCoverage, float mushroomIslandChance, IslandGenerationMode generationMode) {
 		this.enableArchipelago = enableArchipelago;
 		this.islandDensity = islandDensity;
 		this.islandSize = islandSize;
@@ -45,10 +81,12 @@ public class IslandSettings {
 		this.offshoreDepth = offshoreDepth;
 		this.beachWidth = beachWidth;
 		this.beachCoverage = beachCoverage;
+		this.mushroomIslandChance = mushroomIslandChance;
+		this.generationMode = generationMode;
 	}
-	
+
 	public IslandSettings copy() {
-		return new IslandSettings(this.enableArchipelago, this.islandDensity, this.islandSize, this.islandHeight, this.islandBaseScale, this.islandVerticalScale, this.islandHorizontalScale, this.mountainChance, this.volcanoChance, this.offshoreDepth, this.beachWidth, this.beachCoverage);
+		return new IslandSettings(this.enableArchipelago, this.islandDensity, this.islandSize, this.islandHeight, this.islandBaseScale, this.islandVerticalScale, this.islandHorizontalScale, this.mountainChance, this.volcanoChance, this.offshoreDepth, this.beachWidth, this.beachCoverage, this.mushroomIslandChance, this.generationMode);
 	}
 	
 	public static IslandSettings makeDefault() {

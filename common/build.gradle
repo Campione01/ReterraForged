@@ -10,6 +10,10 @@ dependencies {
     modImplementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
     modImplementation "com.github.glitchfiend:TerraBlender-neoforge:${rootProject.minecraft_version}-${rootProject.terrablender_version}"
 	compileOnly "com.electronwill.night-config:toml:3.6.7"
+	// MixinExtras (WrapOperation in MixinWaterPlantFeature) ships with both loaders at runtime: Fabric Loader 0.16.3 bundles 0.4.1,
+	// NeoForge 21.1 bundles 0.5.x. Compile against the older; its processor adds the wrap's target to the refmap.
+	compileOnly "io.github.llamalad7:mixinextras-fabric:0.4.1"
+	annotationProcessor "io.github.llamalad7:mixinextras-fabric:0.4.1"
 	testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 	//compileOnly "lithostitched-forge:1.0.0"
@@ -25,4 +29,65 @@ remapJar {
 
 test {
 	useJUnitPlatform()
+	// -Drtf.gate.update=true on the Gradle command line rewrites the REALISTIC-off gate goldens (raccoonman.reterraforged.gate).
+	systemProperty 'rtf.gate.update', System.getProperty('rtf.gate.update', 'false')
+	// EnclosedIslandIdentityTest prepares a 2,866,105-node DRAFT island through the legacy service with a fake 6 GiB available heap,
+	// so only this JVM bounds it. The algorithm-9 estimate is 995 MiB (32 MiB + 352 bytes per node, rounded up).
+	// Allow for Minecraft and earlier tests in the same JVM. The 512 MiB full-cap entry keeps its own task.
+	maxHeapSize = '1280m'
+	filter {
+		excludeTestsMatching 'raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.FineOnlyStoreTest.fourMillionSparseNodes*'
+	}
 }
+
+tasks.register("fullCapEntryHeapTest", Test) {
+	group = "verification"
+	description = "Runs the full-cap landmass entry round trip with at most 512 MiB of heap"
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform()
+	maxHeapSize = '512m'
+	filter {
+		includeTestsMatching 'raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.FineOnlyStoreTest.fourMillionSparseNodes*'
+	}
+}
+
+check.dependsOn fullCapEntryHeapTest
+
+tasks.register("checkStage15PreviewCoverage", JavaExec) {
+	group = "verification"
+	description = "Checks K15 footprint-aware preview projection for narrow READY channels"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.client.gui.screen.presetconfig.Stage15PreviewCoverageBaseline"
+	dependsOn testClasses
+}
+
+tasks.register("checkStage15DatapackPublication", JavaExec) {
+	group = "verification"
+	description = "Checks K15 READY, stale, export, pack selection, reload failure, and success publication states"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.client.gui.screen.presetconfig.Stage15DatapackPublicationBaseline"
+	dependsOn testClasses
+}
+
+check.dependsOn checkStage15PreviewCoverage, checkStage15DatapackPublication
+
+tasks.register("checkStage3HydrologyArtifacts", JavaExec) {
+	group = "verification"
+	description = "Checks layered Domain and Flow artifacts, DEFLATE interoperability, corruption limits, fallback, and single-flight"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.world.worldgen.hydrology.artifact.Stage3HydrologyArtifactBaseline"
+	dependsOn testClasses
+}
+
+check.dependsOn checkStage3HydrologyArtifacts
+
+tasks.register("checkStage5PreviewHydrologyBackpressure", JavaExec) {
+	group = "verification"
+	description = "Checks rapid hydrology slider changes retain only the latest queued preview request"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.client.gui.screen.presetconfig.Stage5PreviewHydrologyBackpressureBaseline"
+	dependsOn testClasses
+}
+
+check.dependsOn checkStage5PreviewHydrologyBackpressure

@@ -18,6 +18,11 @@ record TreePlacement() implements TemplatePlacement<TreeContext> {
     }
 
     @Override
+    public boolean plantsTrunk() {
+        return true;
+    }
+
+    @Override
     public boolean canReplaceAt(LevelAccessor world, BlockPos pos) {
         return BlockUtils.canTreeReplace(world, pos);
     }

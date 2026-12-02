@@ -17,6 +17,7 @@ import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseData;
+import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.registries.RTFRegistries;
@@ -38,6 +39,7 @@ class IslandBeachLookupTest {
         for (int seed : new int[] {42, -987654321}) {
             Preset preset = Presets.makeRTFDefault();
             preset.island().enableArchipelago = true;
+            preset.island().generationMode = IslandGenerationMode.LEGACY;
             var heightmap = GeneratorContext.makeUncached(preset, noise(preset), seed, 1, 1, 1)
                     .generator.getHeightmap();
             Sample shore = null;

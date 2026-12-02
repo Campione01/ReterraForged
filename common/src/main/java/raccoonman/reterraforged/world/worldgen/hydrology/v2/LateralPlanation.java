@@ -1,0 +1,352 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.v2;
+
+/**
+ * Stage 4. Large, gentle, graded channel nodes plane their surroundings: breadth-first rings out to the floodplain
+ * half-width {@code Wf = factor * w * (1 +- variation)}, only through nodes not higher than the channel plus
+ * {@code reachHeight}, then a bluff ramp beyond the floor edge; each reached node is lowered by at most
+ * {@code lateralPerStep} toward its target. A channel counts as graded when this step's incision at it stayed below
+ * {@code gradedDrop}: lateral planation only wins where vertical incision has nearly stopped, so a passing knickpoint leaves
+ * a gorge. The rings of each stack chunk are traced as one task with a task-local visited set; their targets are merged in
+ * chunk order by minimum before anything is lowered, so the result does not depend on the thread count.
+ */
+public final class LateralPlanation {
+    public static final class Report {
+        public int sources;
+        public int reached;
+        public int lowered;
+        public int knobsFilled;
+        public double loweredVolume;
+    }
+
+    private static final int BLOCKED = NodeFlags.FIXED | NodeFlags.LAKE_OUTLET;
+    private static final int KNOB_PASSES = 2;
+    private static final int KNOB_NEIGHBOURS = 5;
+    /** Width modulation wavelength in nodes. */
+    private static final double WIDTH_CELL = 24.0;
+
+    private final Lattice lattice;
+    private final float[] target;
+    /** 1 where some river reached the node inside its floor radius (not only on the bluff ramp). */
+    private final byte[] floor;
+    private final int[] stamp;
+    private int stampId;
+    private final int[] touched;
+    private int touchedCount;
+    private int[] knobNodes = new int[1024];
+    /** 5b: each touched node's height before the merge loop lowered it, for the parallel sediment booking. */
+    private float[] before = new float[1024];
+    private float[] knobTargets = new float[1024];
+
+    private final int[][] outNodes = new int[FlowRouting.CHUNKS][];
+    private final float[][] outTargets = new float[FlowRouting.CHUNKS][];
+    private final byte[][] outFloor = new byte[FlowRouting.CHUNKS][];
+    private final int[] outLength = new int[FlowRouting.CHUNKS];
+    /** Optional offsets of each source's first entry, whose node is the source itself. */
+    private final int[][] outStarts;
+    private int[] knobSources;
+    private final ThreadLocal<Workspace> workspace = ThreadLocal.withInitial(Workspace::new);
+
+    /** Per-thread ring tracing buffers and a visited set that clears in O(1). */
+    private static final class Workspace {
+        int[] queue = new int[4096];
+        int[] queueDx = new int[4096];
+        int[] queueDz = new int[4096];
+        int[] keys = new int[1 << 16];
+        int[] generation = new int[1 << 16];
+        int current = 1;
+        int size;
+
+        void clear() {
+            current++;
+            size = 0;
+        }
+
+        /** Adds the node, returns false when it was already present. */
+        boolean add(int node) {
+            if (2 * (size + 1) > keys.length) grow();
+            int mask = keys.length - 1;
+            int slot = (node * 0x9E3779B1) >>> (32 - Integer.numberOfTrailingZeros(keys.length));
+            while (generation[slot] == current) {
+                if (keys[slot] == node) return false;
+                slot = (slot + 1) & mask;
+            }
+            generation[slot] = current;
+            keys[slot] = node;
+            size++;
+            return true;
+        }
+
+        private void grow() {
+            int[] oldKeys = keys;
+            int[] oldGen = generation;
+            int old = current;
+            keys = new int[oldKeys.length * 2];
+            generation = new int[oldKeys.length * 2];
+            current = 1;
+            size = 0;
+            for (int q = 0; q < oldKeys.length; q++) if (oldGen[q] == old) add(oldKeys[q]);
+        }
+
+        void growQueue() {
+            int n = queue.length * 2;
+            queue = java.util.Arrays.copyOf(queue, n);
+            queueDx = java.util.Arrays.copyOf(queueDx, n);
+            queueDz = java.util.Arrays.copyOf(queueDz, n);
+        }
+    }
+
+    public LateralPlanation(Lattice lattice) {
+        this(lattice, false);
+    }
+
+    LateralPlanation(Lattice lattice, boolean recordSources) {
+        this.lattice = lattice;
+        outStarts = recordSources ? new int[FlowRouting.CHUNKS][] : null;
+        knobSources = recordSources ? new int[1024] : null;
+        this.target = new float[lattice.size];
+        this.floor = new byte[lattice.size];
+        this.stamp = new int[lattice.size];
+        this.touched = new int[lattice.size];
+        java.util.Arrays.fill(target, Float.POSITIVE_INFINITY);
+    }
+
+    public Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel) {
+        return apply(st, routing, p, report, parallel, 1);
+    }
+
+    Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel, int stepNumber) {
+        float[] z = st.z;
+        FloorRecord record = outStarts == null ? null : st.floorRecord;
+        byte[] flags = st.flags;
+        int[] off = lattice.offset;
+        int chunks = routing.chunkCount;
+        int[] sources = new int[chunks];
+        parallel.forTasks(chunks, c -> sources[c] = traceChunk(st, routing, p, c));
+        for (int c = 0; c < chunks; c++) {
+            report.sources += sources[c];
+            int[] nodes = outNodes[c];
+            float[] targets = outTargets[c];
+            byte[] floorBits = outFloor[c];
+            int[] starts = outStarts == null ? null : outStarts[c];
+            int source = -1, nextSource = 0;
+            for (int q = 0, e = outLength[c]; q < e; q++) {
+                if (starts != null) {
+                    if (nextSource < sources[c] && q == starts[nextSource]) {
+                        source = nodes[q];
+                        nextSource++;
+                    }
+                    // Only untouched cells use stamp as a visitation tag during knob passes.
+                    int node = nodes[q];
+                    float proposed = targets[q];
+                    if (proposed < target[node] || proposed == target[node] && source < stamp[node]) stamp[node] = source;
+                }
+                mark(nodes[q], targets[q]);
+                if (floorBits[q] != 0) floor[nodes[q]] = 1;
+            }
+        }
+        report.knobsFilled += fillKnobs(flags, off);
+
+        double step = p.lateralPerStep;
+        double volume = 0.0;
+        int lowered = 0;
+        boolean book = st.supply != null;
+        if (book && before.length < touchedCount) before = new float[Math.max(touchedCount, 2 * before.length)];
+        for (int t = 0; t < touchedCount; t++) {
+            int m = touched[t];
+            float tz = target[m];
+            target[m] = Float.POSITIVE_INFINITY;
+            float zm = z[m];
+            if (book) before[t] = zm;
+            if (zm > tz) {
+                float zNew = st.floorAt(m, (float) Math.max(tz, zm - step), zm);
+                volume += zm - zNew;
+                z[m] = zNew;
+                lowered++;
+            }
+            if (floor[m] != 0 && z[m] <= tz + 1.0f) {
+                flags[m] |= NodeFlags.FLOODPLAIN;
+                if (record != null) record.put(m, z[m], stamp[m], stepNumber);
+            }
+            if (outStarts != null) stamp[m] = 0;
+            floor[m] = 0;
+        }
+        if (book) {
+            // Each touched node once, so the bookings write disjoint nodes: in parallel, the same values as in the loop.
+            int count = touchedCount;
+            float[] was = before;
+            float[] supply = st.supply;
+            parallel.forTasks(64, c -> {
+                for (int t = (int) ((long) count * c / 64), e = (int) ((long) count * (c + 1) / 64); t < e; t++) {
+                    int m = touched[t];
+                    float zm = was[t];
+                    float zNew = z[m];
+                    if (zNew < zm) {
+                        supply[m] += zm - zNew;
+                        st.takeAlluvium(m, (double) zm - zNew);
+                    }
+                }
+            });
+        }
+        report.reached += touchedCount;
+        report.lowered += lowered;
+        report.loweredVolume += volume * lattice.cellArea();
+        touchedCount = 0;
+        return report;
+    }
+
+    /** Traces the rings of every planing source in one stack chunk into the chunk's output lists. Reads z only. */
+    private int traceChunk(ErosionState st, FlowRouting routing, ErosionParameters p, int chunk) {
+        Workspace ws = workspace.get();
+        float[] z = st.z;
+        byte[] flags = st.flags;
+        float[] area = routing.area;
+        float[] lastDrop = st.lastDrop;
+        int[] recv = routing.receiver;
+        byte[] dir = routing.direction;
+        double s = lattice.spacing;
+        int[] off = lattice.offset;
+        int w = lattice.width;
+        int[] nodes = outNodes[chunk] == null ? new int[256] : outNodes[chunk];
+        float[] targets = outTargets[chunk] == null ? new float[256] : outTargets[chunk];
+        byte[] floorBits = outFloor[chunk] == null ? new byte[256] : outFloor[chunk];
+        int len = 0;
+        int sources = 0;
+        int[] starts = outStarts == null ? null : outStarts[chunk] == null ? new int[64] : outStarts[chunk];
+        double rampAllowance = p.bluffSlope * p.bluffMarginNodes * s;
+
+        for (int q = routing.chunkStart[chunk], e = routing.chunkStart[chunk + 1]; q < e; q++) {
+            int c = routing.stack[q];
+            if ((flags[c] & BLOCKED) != 0 || area[c] < p.areaFloodplain || lastDrop[c] >= p.gradedDrop) continue;
+            double slope = (z[c] - z[recv[c]]) * lattice.inverseDistance[dir[c]];
+            if (slope >= p.alluvialSlope) continue;
+            double variation = 2.0 * ValueNoise.at(p.seed + 17, (c % w) / WIDTH_CELL, (c / w) / WIDTH_CELL) - 1.0;
+            double halfWidth = p.floodplainWidthFactor * p.channelWidth(area[c]) * (1.0 + p.floodplainWidthVariation * variation);
+            double radius = halfWidth / s;
+            double outer = radius + p.bluffMarginNodes;
+            double outer2 = outer * outer;
+            float zc = z[c];
+            double ceiling = zc + p.reachHeight;
+            if (starts != null) {
+                if (sources == starts.length) starts = java.util.Arrays.copyOf(starts, starts.length * 2);
+                starts[sources] = len;
+            }
+            sources++;
+            ws.clear();
+            ws.add(c);
+            if (len + 1 > nodes.length) {
+                nodes = java.util.Arrays.copyOf(nodes, nodes.length * 2);
+                targets = java.util.Arrays.copyOf(targets, nodes.length);
+                floorBits = java.util.Arrays.copyOf(floorBits, nodes.length);
+            }
+            nodes[len] = c;
+            targets[len] = zc;
+            floorBits[len] = 1;
+            len++;
+            int head = 0;
+            int tail = 0;
+            ws.queue[tail] = c;
+            ws.queueDx[tail] = 0;
+            ws.queueDz[tail] = 0;
+            tail++;
+            while (head < tail) {
+                int j = ws.queue[head];
+                int jdx = ws.queueDx[head];
+                int jdz = ws.queueDz[head];
+                head++;
+                for (int k = 0; k < 8; k++) {
+                    int m = j + off[k];
+                    if (!ws.add(m)) continue;
+                    if ((flags[m] & BLOCKED) != 0 || z[m] > ceiling + rampAllowance) continue;
+                    int mdx = jdx + Lattice.DX[k];
+                    int mdz = jdz + Lattice.DZ[k];
+                    double r2 = (double) mdx * mdx + (double) mdz * mdz;
+                    if (r2 > outer2) continue;
+                    double r = Math.sqrt(r2);
+                    double beyond = Math.max(0.0, r - radius) * s;
+                    // Beyond the floor edge the target rises at the bluff gradient and taller nodes may still be reached.
+                    if (z[m] > ceiling + p.bluffSlope * beyond) continue;
+                    if (len + 1 > nodes.length) {
+                        nodes = java.util.Arrays.copyOf(nodes, nodes.length * 2);
+                        targets = java.util.Arrays.copyOf(targets, nodes.length);
+                        floorBits = java.util.Arrays.copyOf(floorBits, nodes.length);
+                    }
+                    nodes[len] = m;
+                    targets[len] = (float) (zc + p.floodplainRise * s * Math.min(r, radius) + p.bluffSlope * beyond);
+                    floorBits[len] = (byte) (beyond == 0.0 ? 1 : 0);
+                    len++;
+                    if (tail == ws.queue.length) ws.growQueue();
+                    ws.queue[tail] = m;
+                    ws.queueDx[tail] = mdx;
+                    ws.queueDz[tail] = mdz;
+                    tail++;
+                }
+            }
+        }
+        outNodes[chunk] = nodes;
+        outTargets[chunk] = targets;
+        outFloor[chunk] = floorBits;
+        outLength[chunk] = len;
+        if (outStarts != null) outStarts[chunk] = starts;
+        return sources;
+    }
+
+    /**
+     * Untouched nodes with at least {@code KNOB_NEIGHBOURS} planed neighbours (knobs left inside a floor because they stood
+     * above the reach ceiling) get the mean target of those neighbours. Candidates are collected before any is marked.
+     */
+    private int fillKnobs(byte[] flags, int[] off) {
+        int filled = 0;
+        for (int pass = 0; pass < KNOB_PASSES; pass++) {
+            int id = ++stampId;
+            int count = 0;
+            int before = touchedCount;
+            for (int t = 0; t < before; t++) {
+                int m = touched[t];
+                for (int k = 0; k < 8; k++) {
+                    int j = m + off[k];
+                    if (stamp[j] == id || target[j] != Float.POSITIVE_INFINITY || (flags[j] & BLOCKED) != 0) continue;
+                    stamp[j] = id;
+                    int planed = 0;
+                    double sum = 0.0;
+                    int source = -1;
+                    float lowest = Float.POSITIVE_INFINITY;
+                    for (int k2 = 0; k2 < 8; k2++) {
+                        int neighbour = j + off[k2];
+                        float tj = target[neighbour];
+                        if (tj != Float.POSITIVE_INFINITY) {
+                            planed++;
+                            sum += tj;
+                            if (knobSources != null && (tj < lowest || tj == lowest && stamp[neighbour] < source)) {
+                                lowest = tj;
+                                source = stamp[neighbour];
+                            }
+                        }
+                    }
+                    if (planed < KNOB_NEIGHBOURS) continue;
+                    if (count == knobNodes.length) {
+                        knobNodes = java.util.Arrays.copyOf(knobNodes, count * 2);
+                        knobTargets = java.util.Arrays.copyOf(knobTargets, count * 2);
+                        if (knobSources != null) knobSources = java.util.Arrays.copyOf(knobSources, count * 2);
+                    }
+                    if (knobSources != null) knobSources[count] = source;
+                    knobNodes[count] = j;
+                    knobTargets[count] = (float) (sum / planed);
+                    count++;
+                }
+            }
+            for (int q = 0; q < count; q++) {
+                mark(knobNodes[q], knobTargets[q]);
+                if (knobSources != null) stamp[knobNodes[q]] = knobSources[q];
+                floor[knobNodes[q]] = 1;
+            }
+            filled += count;
+            if (count == 0) break;
+        }
+        return filled;
+    }
+
+    private void mark(int m, float zt) {
+        if (target[m] == Float.POSITIVE_INFINITY) touched[touchedCount++] = m;
+        if (zt < target[m]) target[m] = zt;
+    }
+}

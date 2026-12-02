@@ -21,7 +21,7 @@ public class IslandBlender implements CellPopulator {
 	public void apply(Cell cell, float x, float z) {
 		this.baseTerrain.apply(cell, x, z);
 		
-		if (cell.terrain != null && cell.terrain.isOverground() && !cell.terrain.isCoast()) {
+		if (!this.archipelago.isEnhanced() && cell.terrain != null && cell.terrain.isOverground() && !cell.terrain.isCoast()) {
 			return;
 		}
 		

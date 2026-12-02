@@ -12,21 +12,41 @@
 		"MixinUtil",
 		"MixinBiomeGenerationSettings",
 		"MixinSurfaceSystem",
+		"MixinChunkStatusTasks",
+		"CarvingMaskAccessor",
+		"MixinConfiguredFeature",
+		"MixinWaterPlantFeature",
+		"MixinChunkAccess",
 		"MixinStrataSurfaceContext",
 		"MixinStrataBiomeManager",
 		"MixinStructure",
 		"MixinStructureCheck",
 		"MixinMinecraftServer",
 		"MixinRegistrySetBuilder$EmptyTagLookup",
+		"MixinRegistryDataLoader",
+		"MixinWorldLoader",
 		"MixinSpawnFinder",
 		"MixinClimateSampler",
+		"MixinExplorationServer",
+		"MixinNetherPortalBlock",
+		"MixinPortalProcessor",
+		"MixinEndPortalBlock",
+		"MixinServerPlayerTeleport",
+		"MixinChunkGeneratorStructureState",
 		"terrablender.MixinParameterList",
 		"terrablender.MixinClimateSampler",
 		"terrablender.MixinTargetPoint",
 		"terrablender.MixinNoiseChunk"
   	],
   	"client": [
-		"ScreenInvoker"
+		"ScreenInvoker",
+		"MixinCreateWorldScreen",
+		"MixinMinecraftWorldLoad",
+		"MixinMinecraftFrameTiming",
+		"MixinIntegratedServer"
+  	],
+  	"server": [
+		"MixinServerWatchdog"
   	],
   	"injectors": {
 		"defaultRequire": 1

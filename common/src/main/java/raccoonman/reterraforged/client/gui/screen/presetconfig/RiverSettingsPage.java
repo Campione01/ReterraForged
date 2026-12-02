@@ -230,12 +230,12 @@ class RiverSettingsPage extends PresetEditorPage {
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new TerrainSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.RIVER);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new FilterSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.RIVER);
 	}
 
 }

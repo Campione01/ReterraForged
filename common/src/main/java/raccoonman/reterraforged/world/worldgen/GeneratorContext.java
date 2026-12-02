@@ -7,6 +7,9 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.concurrent.ThreadPools;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegistry;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
@@ -26,35 +29,83 @@ public class GeneratorContext {
     public TileCache cache;
     public WorldLookup lookup;
     
+    // The constructor and factories without an overlay parameter generate with the overlay a server level of this process registered
+    // for an equal preset and seed (FluvialOverlayRegistry), so add-ons get the world's REALISTIC terrain unchanged; with REALISTIC off
+    // they never look. The overloads with the parameter use exactly what they are given: null there means no overlay.
     public GeneratorContext(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int tileBorder, int batchCount, @Nullable TileCache cache) {
+        this(preset, noiseLookup, seed, tileSize, tileBorder, batchCount, cache, registered(preset, seed));
+    }
+
+    public GeneratorContext(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int tileBorder, int batchCount, @Nullable TileCache cache, @Nullable FluvialOverlay overlay) {
+        this(preset, noiseLookup, seed, tileSize, tileBorder, batchCount, cache, overlay, false);
+    }
+
+    private GeneratorContext(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int tileBorder, int batchCount, @Nullable TileCache cache,
+            @Nullable FluvialOverlay overlay, boolean farView) {
         this.preset = preset;
         this.noiseLookup = noiseLookup;
         this.seed = new Seed(seed);
         this.levels = new Levels(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel);
-        this.generator = new TileGenerator(Heightmap.make(this), new WorldFilters(this), tileSize, tileBorder, batchCount);
+        this.generator = new TileGenerator(Heightmap.make(this), new WorldFilters(this), tileSize, tileBorder, batchCount, overlay, farView);
         this.cache = cache;
         this.lookup = new WorldLookup(this);
     }
 
     public static GeneratorContext makeCached(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int batchCount, boolean queue) {
-    	GeneratorContext ctx = makeUncached(preset, noiseLookup, seed, tileSize, Math.min(2, Math.max(1, preset.filters().erosion.dropletLifetime / 16)), batchCount);
-    	ctx.cache = new TileCache(tileSize, queue, ctx.generator);
-    	ctx.lookup = new WorldLookup(ctx);
-    	return ctx;
+    	return makeCached(preset, noiseLookup, seed, tileSize, batchCount, queue, registered(preset, seed));
+    }
+
+    public static GeneratorContext makeCached(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int batchCount, boolean queue, @Nullable FluvialOverlay overlay) {
+        return makeCached(preset, noiseLookup, seed, tileSize, batchCount, queue, overlay, false);
+    }
+
+    private static GeneratorContext makeCached(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int batchCount, boolean queue,
+            @Nullable FluvialOverlay overlay, boolean farView) {
+        int tileBorder = Math.min(2, Math.max(1, preset.filters().erosion.dropletLifetime / 16));
+        GeneratorContext ctx = new GeneratorContext(preset, noiseLookup, seed, tileSize, tileBorder, batchCount, null, overlay, farView);
+        try {
+            ctx.cache = new TileCache(tileSize, queue, ctx.generator);
+            ctx.lookup = new WorldLookup(ctx);
+            return ctx;
+        } catch (RuntimeException | Error failure) {
+            closeQuietly(ctx);
+            throw failure;
+        }
     }
     
     public static GeneratorContext makeUncached(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int tileBorder, int batchCount) {
-    	return new GeneratorContext(preset, noiseLookup, seed, tileSize, tileBorder, batchCount, null);
+    	return makeUncached(preset, noiseLookup, seed, tileSize, tileBorder, batchCount, registered(preset, seed));
     }
 
-    // For contexts that only predict terrain: the same tiles, generated on the background pool so they never queue ahead of world generation.
+    public static GeneratorContext makeUncached(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int tileBorder, int batchCount, @Nullable FluvialOverlay overlay) {
+    	return new GeneratorContext(preset, noiseLookup, seed, tileSize, tileBorder, batchCount, null, overlay);
+    }
+
+    // Prediction uses the background pool and can abandon an interrupted REALISTIC terrain query.
     public static GeneratorContext makeBackground(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int batchCount, boolean queue) {
-    	GeneratorContext ctx = makeCached(preset, noiseLookup, seed, tileSize, batchCount, queue);
+    	return makeBackground(preset, noiseLookup, seed, tileSize, batchCount, queue, registered(preset, seed));
+    }
+
+    public static GeneratorContext makeBackground(Preset preset, HolderGetter<Noise> noiseLookup, int seed, int tileSize, int batchCount, boolean queue, @Nullable FluvialOverlay overlay) {
+        GeneratorContext ctx = makeCached(preset, noiseLookup, seed, tileSize, batchCount, queue, overlay, true);
     	ctx.generator.setExecutor(ThreadPools.BACKGROUND);
     	return ctx;
     }
 
-    // Ends the cache polls and frees the tiles, river maps and erosion tables. The context keeps answering lookups afterwards:
+    // The registry is not even loaded with REALISTIC off.
+    @Nullable
+    private static FluvialOverlay registered(Preset preset, int seed) {
+    	return preset.rivers().hydrologyMode == HydrologyMode.REALISTIC ? FluvialOverlayRegistry.global().lookup(preset, seed) : null;
+    }
+
+    // The REALISTIC overlay this context generates with; null when REALISTIC is off.
+    @Nullable
+    public FluvialOverlay fluvialOverlay() {
+    	return this.generator.getFluvialOverlay();
+    }
+
+    // Ends the cache polls and frees the tiles, river maps and erosion tables, and lets the fluvial overlay drop its caches.
+    // The context keeps answering lookups afterwards:
     // it then keeps nothing for good, and callers that ask for one tile again and again share one tile.
     public void close() {
     	try {

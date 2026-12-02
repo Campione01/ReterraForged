@@ -30,27 +30,32 @@ public class RegionModule implements CellPopulator {
     
     @Override
     public void apply(Cell cell, float x, float z) {
+        this.apply(cell, x, z, null);
+    }
+
+    void apply(Cell cell, float x, float z, RegionCrossFade.Sample sample) {
         float ox = this.warp.getOffsetX(x, z, 0);
         float oz = this.warp.getOffsetZ(x, z, 0);
         float px = x + ox;
         float py = z + oz;
         px *= this.frequency;
         py *= this.frequency;
-        int cellX = 0;
-        int cellY = 0;
         int xi = NoiseUtil.floor(px);
         int yi = NoiseUtil.floor(py);
+        if (sample != null) {
+            this.locateForBlend(cell, px, py, xi, yi, sample);
+            return;
+        }
+
+        int cellX = 0;
+        int cellY = 0;
         float edgeDistance = Float.MAX_VALUE;
         float edgeDistance2 = Float.MAX_VALUE;
-        DistanceFunction dist = DistanceFunction.NATURAL;
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
                 int cx = xi + dx;
                 int cy = yi + dy;
-                Vec2f vec = NoiseUtil.cell(this.seed, cx, cy);
-                float vecX = cx + vec.x() * 0.7F;
-                float vecY = cy + vec.y() * 0.7F;
-                float distance = dist.apply(vecX - px, vecY - py);
+                float distance = this.distanceTo(px, py, cx, cy);
                 if (distance < edgeDistance) {
                     edgeDistance2 = edgeDistance;
                     edgeDistance = distance;
@@ -62,9 +67,84 @@ public class RegionModule implements CellPopulator {
                 }
             }
         }
-        cell.terrainRegionId = this.cellValue(this.seed, cellX, cellY);
+        this.applySite(cell, cellX, cellY);
         cell.terrainRegionEdge = this.edgeValue(edgeDistance, edgeDistance2);
-        
+    }
+
+    private void locateForBlend(Cell cell, float px, float pz, int xi, int zi, RegionCrossFade.Sample sample) {
+        if (!sample.innerSitesReady || sample.xi != xi || sample.zi != zi) {
+            sample.xi = xi;
+            sample.zi = zi;
+            for (int row = 1; row < RegionCrossFade.Sample.GRID - 1; ++row) {
+                for (int column = 1; column < RegionCrossFade.Sample.GRID - 1; ++column) {
+                    this.prepareSite(sample, row, column);
+                }
+            }
+            sample.innerSitesReady = true;
+            sample.outerSitesReady = false;
+        }
+
+        float closest = Float.MAX_VALUE;
+        float second = Float.MAX_VALUE;
+        int nearest = -1;
+        for (int row = 1; row < RegionCrossFade.Sample.GRID - 1; ++row) {
+            for (int column = 1; column < RegionCrossFade.Sample.GRID - 1; ++column) {
+                int index = RegionCrossFade.Sample.index(row, column);
+                float distance = sample.measure(index, px, pz);
+                if (distance < closest) {
+                    second = closest;
+                    closest = distance;
+                    nearest = index;
+                }
+                else if (distance < second) {
+                    second = distance;
+                }
+            }
+        }
+
+        if (nearest < 0) {
+            this.applySite(cell, 0, 0);
+        } else {
+            sample.applySite(cell, nearest);
+        }
+        cell.terrainRegionEdge = this.edgeValue(closest, second);
+        sample.set(cell, px, pz, nearest, closest, second);
+    }
+
+    void prepareOuterSites(RegionCrossFade.Sample sample) {
+        if (!sample.outerSitesReady) {
+            int last = RegionCrossFade.Sample.GRID - 1;
+            for (int offset = 0; offset <= last; ++offset) {
+                this.prepareSite(sample, 0, offset);
+                this.prepareSite(sample, last, offset);
+            }
+            for (int row = 1; row < last; ++row) {
+                this.prepareSite(sample, row, 0);
+                this.prepareSite(sample, row, last);
+            }
+            sample.outerSitesReady = true;
+        }
+    }
+
+    private void prepareSite(RegionCrossFade.Sample sample, int row, int column) {
+        int cellX = sample.xi + (column - RegionCrossFade.Sample.CENTER);
+        int cellZ = sample.zi + (row - RegionCrossFade.Sample.CENTER);
+        Vec2f vec = NoiseUtil.cell(this.seed, cellX, cellZ);
+        float siteX = cellX + vec.x() * 0.7F;
+        float siteZ = cellZ + vec.y() * 0.7F;
+        sample.putSite(RegionCrossFade.Sample.index(row, column), siteX, siteZ,
+                this.cellValue(this.seed, cellX, cellZ), siteX / this.frequency, siteZ / this.frequency);
+    }
+
+    float distanceTo(float px, float py, int cellX, int cellY) {
+        Vec2f vec = NoiseUtil.cell(this.seed, cellX, cellY);
+        float vecX = cellX + vec.x() * 0.7F;
+        float vecY = cellY + vec.y() * 0.7F;
+        return DistanceFunction.NATURAL.apply(vecX - px, vecY - py);
+    }
+
+    void applySite(Cell cell, int cellX, int cellY) {
+        cell.terrainRegionId = this.cellValue(this.seed, cellX, cellY);
         Vec2f winningVec = NoiseUtil.cell(this.seed, cellX, cellY);
         cell.terrainRegionCenterX = (cellX + winningVec.x() * 0.7F) / this.frequency;
         cell.terrainRegionCenterZ = (cellY + winningVec.y() * 0.7F) / this.frequency;

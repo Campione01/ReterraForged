@@ -24,13 +24,19 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 	).apply(instance, Erosion::new));
 
 	public Erosion(Noise input, int seed, int octaves, float strength, float gridSize, float amplitude, float lacunarity, float distanceFallOff, BlendMode blendMode) {
-		this(input, seed, octaves, strength, gridSize, amplitude, lacunarity, distanceFallOff, blendMode, ThreadLocal.withInitial(() -> new float[5 * 5]));
+		this(input, seed, octaves, strength, gridSize, amplitude, lacunarity, distanceFallOff, blendMode, new Heights());
 	}
 
 	@Override
 	public float compute(float x, float z, int seed) {
-		float value = this.input.compute(x, z, seed);
-		float erosion = this.getErosionValue(x, z, this.cache.get());
+		// The input memo stays on this thread for the initial read and every stencil read.
+		ErosionInputCache memo = this.input instanceof ErosionInputCache cached ? cached : null;
+		ErosionInputCache.State inputState = memo == null ? null : memo.threadState();
+		float value = this.computeInput(inputState, x, z, seed);
+		float[] heights = this.cache.get();
+		Stencil[] stencils = memo != null && this.cache instanceof Heights && this.octaves == 2
+			&& heights != null && heights.length == 25 ? memo.threadStencils() : null;
+		float erosion = this.getErosionValue(x, z, heights, inputState, stencils);
 		return NoiseUtil.lerp(erosion, value, this.blendMode.blend(value, erosion, this.strength));
 	}
 
@@ -59,13 +65,17 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 		return o instanceof Erosion other && other.input.equals(this.input) && other.seed == this.seed && other.octaves == this.octaves && other.strength == this.strength && other.gridSize == this.gridSize && other.amplitude == this.amplitude && other.lacunarity == this.lacunarity && other.distanceFallOff == this.distanceFallOff && other.blendMode.equals(this.blendMode);
 	}
 	
-	private float getErosionValue(float x, float y, float[] cache) {
+	private float computeInput(ErosionInputCache.State state, float x, float z, int seed) {
+		return state == null ? this.input.compute(x, z, seed) : ((ErosionInputCache) this.input).compute(state, x, z, seed);
+	}
+
+	private float getErosionValue(float x, float y, float[] cache, ErosionInputCache.State inputState, Stencil[] stencils) {
 		float sum = 0.0F;
 		float max = 0.0F;
 		float gain = 1.0F;
 		float distance = this.gridSize;
 		for (int i = 0; i < this.octaves; ++i) {
-			float value = this.getSingleErosionValue(x, y, distance, cache);
+			float value = this.getSingleErosionValue(x, y, distance, cache, inputState, stencils == null ? null : stencils[i]);
 			value *= gain;
 			sum += value;
 			max += gain;
@@ -77,10 +87,21 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 		return sum / max;
 	}
 
-	private float getSingleErosionValue(float x, float y, float gridSize, float[] cache) {
-		Arrays.fill(cache, -1.0F);
+	private float getSingleErosionValue(float x, float y, float gridSize, float[] cache, ErosionInputCache.State inputState, Stencil stencil) {
 		int pix = NoiseUtil.floor(x / gridSize);
 		int piy = NoiseUtil.floor(y / gridSize);
+		long center = 0;
+		long definition = 0;
+		int segment = 0;
+		if (stencil != null) {
+			center = ((long) pix << 32) | Integer.toUnsignedLong(piy);
+			definition = ((long) this.seed << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(gridSize));
+			if (stencil.valid && stencil.center == center && stencil.definition == definition) {
+				return stencil.distance(x, y, gridSize);
+			}
+			stencil.valid = false;
+		}
+		Arrays.fill(cache, -1.0F);
 		float minHeight2 = Float.MAX_VALUE;
 		for (int dy1 = -1; dy1 <= 1; ++dy1) {
 			for (int dx1 = -1; dx1 <= 1; ++dx1) {
@@ -99,7 +120,7 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 						Vec2f vec2 = (pbx == pax && pby == pay) ? vec1 : NoiseUtil.cell(this.seed, pbx, pby);
 						float candidateX = (pbx + vec2.x()) * gridSize;
 						float candidateY = (pby + vec2.y()) * gridSize;
-						float height = getNoiseValue(dx1 + dx2, dy1 + dy2, candidateX, candidateY, this.input, cache);
+						float height = this.getNoiseValue(dx1 + dx2, dy1 + dy2, candidateX, candidateY, cache, inputState);
 						if (height < lowestNeighbour) {
 							lowestNeighbour = height;
 							bx = candidateX;
@@ -107,20 +128,31 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 						}
 					}
 				}
+				if (stencil != null) {
+					stencil.endpoints[segment++] = ax;
+					stencil.endpoints[segment++] = ay;
+					stencil.endpoints[segment++] = bx;
+					stencil.endpoints[segment++] = by;
+				}
 				float height2 = sd(x, y, ax, ay, bx, by);
 				if (height2 < minHeight2) {
 					minHeight2 = height2;
 				}
 			}
 		}
+		if (stencil != null) {
+			stencil.center = center;
+			stencil.definition = definition;
+			stencil.valid = true;
+		}
 		return NoiseUtil.clamp(sqrt(minHeight2) / gridSize, 0.0F, 1.0F);
 	}
 
-	private static float getNoiseValue(int dx, int dy, float px, float py, Noise module, float[] cache) {
+	private float getNoiseValue(int dx, int dy, float px, float py, float[] cache, ErosionInputCache.State inputState) {
 		int index = (dy + 2) * 5 + (dx + 2);
 		float value = cache[index];
 		if (value == -1.0F) {
-			value = module.compute(px, py, 0);
+			value = this.computeInput(inputState, px, py, 0);
 			cache[index] = value;
 		}
 		return value;
@@ -147,6 +179,33 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 
 	private static float sqrt(float value) {
 		return (float) Math.sqrt(value);
+	}
+
+	private static final class Heights extends ThreadLocal<float[]> {
+		@Override
+		protected float[] initialValue() {
+			return new float[5 * 5];
+		}
+	}
+
+	// For a fixed grid cell, the immutable input chooses the same nine segments at every sample.
+	// Preserve their order and compute the original point-to-segment distances at the requested point.
+	static final class Stencil {
+		private final float[] endpoints = new float[9 * 4];
+		private long center;
+		private long definition;
+		private boolean valid;
+
+		private float distance(float x, float y, float gridSize) {
+			float minHeight2 = Float.MAX_VALUE;
+			for (int i = 0; i < this.endpoints.length; i += 4) {
+				float height2 = sd(x, y, this.endpoints[i], this.endpoints[i + 1], this.endpoints[i + 2], this.endpoints[i + 3]);
+				if (height2 < minHeight2) {
+					minHeight2 = height2;
+				}
+			}
+			return NoiseUtil.clamp(sqrt(minHeight2) / gridSize, 0.0F, 1.0F);
+		}
 	}
 
 	public enum BlendMode implements StringRepresentable {

@@ -1,0 +1,56 @@
+package raccoonman.reterraforged.mixin;
+
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature;
+import net.minecraft.world.level.levelgen.feature.BlockBlobFeature;
+import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.IcebergFeature;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
+import net.minecraft.world.level.levelgen.feature.UnderwaterMagmaFeature;
+import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.RTFRandomState;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
+
+@Mixin(ConfiguredFeature.class)
+class MixinConfiguredFeature {
+	@Shadow
+	@Final
+	private Feature<?> feature;
+	@Shadow
+	@Final
+	private FeatureConfiguration config;
+
+	// REALISTIC: the game's trees, huge mushrooms, forest rocks, underwater magma and icebergs are not placed in river water (FluvialFeatureGuard). Every other
+	// feature passes the first type test untouched; without a fluvial overlay the covered ones pass a null check.
+	@Inject(
+		method = "place",
+		at = @At("HEAD"),
+		cancellable = true
+	)
+	private void reterraforged$keepTrunksAndRocksOutOfRivers(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin, CallbackInfoReturnable<Boolean> callback) {
+		Feature<?> feature = this.feature;
+		if(feature instanceof TreeFeature || feature instanceof AbstractHugeMushroomFeature || feature instanceof BlockBlobFeature || feature instanceof UnderwaterMagmaFeature
+			|| feature instanceof IcebergFeature) {
+			RandomState randomState = level.getLevel().getChunkSource().randomState();
+			if((Object) randomState instanceof RTFRandomState rtfRandomState) {
+				GeneratorContext generatorContext = rtfRandomState.generatorContext();
+				if(generatorContext != null && generatorContext.fluvialOverlay() != null && FluvialFeatureGuard.refuses(generatorContext, feature, this.config, origin)) {
+					callback.setReturnValue(false);
+				}
+			}
+		}
+	}
+}

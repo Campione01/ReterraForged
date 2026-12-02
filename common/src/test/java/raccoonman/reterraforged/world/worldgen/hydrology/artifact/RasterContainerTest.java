@@ -1,0 +1,553 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.CRC32C;
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.InflaterInputStream;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer.Header;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer.ReadParameter;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer.TileMetadata;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.NamedArray;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.Vectors;
+
+class RasterContainerTest {
+	private static final ArtifactCompressionRegistry CODECS = HydrologyArtifactCodecs.production();
+	private static final ArtifactLimits LIMITS = ArtifactLimits.TEST;
+	private static final String DOMAIN = "1234567890abcdef1234567890abcdef";
+	private static final ArtifactKey RASTER = new ArtifactKey(ArtifactKind.RASTER, 1, ArtifactFingerprint.hashUtf8("raster fixture"));
+	private static final ArtifactKey VECTORS = new ArtifactKey(ArtifactKind.VECTORS, 1, ArtifactFingerprint.hashUtf8("vectors fixture"));
+	private static final int ENVELOPE = 88;
+	private static final int INDEX_ENTRY = 18;
+	private static final int EDGE = 133;
+	private static final int NODES = EDGE * EDGE;
+	private static final int[] PRESENT = {0, 1, 5};
+	private static final int LAST = PRESENT[PRESENT.length - 1];
+	private static final Header HEADER = new Header(2, 2, DOMAIN, -192.25, 384.5, 12.0, 257, 129, 63.5,
+		List.of(new ReadParameter("waterSearch", 16.0), new ReadParameter("edgeDepth__", -0.0)),
+		192, 128, 2, 3, 3, 2, ArtifactFingerprint.hashUtf8("stored"), ArtifactFingerprint.hashUtf8("input"));
+
+	@TempDir
+	Path directory;
+
+	@Test
+	void rasterMatchesWireLayoutAndRewritesByteForByte() throws IOException {
+		Fixture fixture = fixture();
+		byte[] header = referenceHeader();
+		assertArrayEquals(header, Arrays.copyOf(fixture.payload(), header.length));
+		ByteArrayInputStream input = new ByteArrayInputStream(fixture.payload());
+		assertEquals(HEADER, RasterContainer.readHeader(input));
+		assertEquals(header.length, fixture.payload().length - input.available());
+		assertTrue(header.length <= RasterContainer.MAXIMUM_HEADER_BYTES);
+		assertEquals(CompressionCodec.NONE, assertEnvelopeAccepted(fixture.envelope(), RASTER, fixture.payload()));
+
+		try (RasterContainer raster = open(fixture.path())) {
+			assertEquals(HEADER, raster.header());
+			long offset = header.length + 6 * INDEX_ENTRY;
+			for (int i = 0; i < fixture.tiles().length; i++) {
+				TileMetadata entry = metadata(raster, i);
+				Tile expected = fixture.tiles()[i];
+				if (expected == null) {
+					assertFalse(entry.present());
+					assertEquals(new TileMetadata(0, 0, 0, 0), entry);
+					assertNull(readTile(raster, i));
+					continue;
+				}
+				assertTrue(entry.present());
+				assertEquals(offset, entry.offset());
+				byte[] blob = frame(fixture.payload(), entry);
+				byte[] raw = referenceTile(expected);
+				assertEquals(crc(blob), entry.crc32c());
+				assertArrayEquals(raw, inflate(blob));
+				assertArrayEquals(deflate(raw), blob);
+				assertTileEquals(expected, readTile(raster, i));
+				offset += blob.length;
+			}
+			assertEquals(fixture.payload().length, offset);
+			assertEquals(RasterContainer.ALL_OWNED | RasterContainer.HAS_FLOOR, metadata(raster, 0).flags());
+			assertEquals(RasterContainer.ALL_OCEAN, metadata(raster, 1).flags());
+			assertEquals(RasterContainer.ALL_OWNED | RasterContainer.HAS_WATER | RasterContainer.HAS_FLOOR, metadata(raster, LAST).flags());
+			assertTrue(metadata(raster, LAST).allOwned());
+			assertThrows(IndexOutOfBoundsException.class, () -> raster.readTile(3, 0));
+			assertThrows(IndexOutOfBoundsException.class, () -> raster.tileMetadata(-1, 0));
+			Path rewrite = this.directory.resolve("rewrite.raster");
+			RasterContainer.write(rewrite, RASTER, raster.header(), raster::readTile, LIMITS);
+			assertArrayEquals(fixture.envelope(), Files.readAllBytes(rewrite));
+		}
+	}
+
+	@Test
+	void concurrentReadsUseIndependentPositionsAndDecodedArrays() throws Exception {
+		Fixture fixture = fixture();
+		try (RasterContainer raster = open(fixture.path()); var threads = Executors.newFixedThreadPool(8)) {
+			List<Callable<Void>> copies = new ArrayList<>();
+			for (int worker = 0; worker < 16; worker++) {
+				int shift = worker;
+				copies.add(() -> {
+					for (int turn = 0; turn < 18; turn++) {
+						int tile = (turn + shift) % fixture.tiles().length;
+						Tile decoded = readTile(raster, tile);
+						if (fixture.tiles()[tile] == null) {
+							assertNull(decoded);
+						} else {
+							assertTileEquals(fixture.tiles()[tile], decoded);
+							decoded.dz()[91] ^= 1;
+						}
+					}
+					return null;
+				});
+			}
+			for (var completed : threads.invokeAll(copies, 30, TimeUnit.SECONDS)) completed.get();
+		}
+	}
+
+	@Test
+	void rejectsEnvelopeHeaderKindVersionFingerprintTruncationAndTrailingData() throws IOException {
+		Fixture fixture = fixture();
+		byte[] envelope = fixture.envelope();
+		for (int offset : new int[] {0, 11, 12}) {
+			assertOuterRasterRejected(flip(envelope, offset));
+		}
+		byte[] wrongKind = envelope.clone();
+		wrongKind[6] = (byte) ArtifactKind.VECTORS.id();
+		assertOuterRasterRejected(wrongKind);
+		for (int length : new int[] {0, ENVELOPE - 1, ENVELOPE + 4, ENVELOPE + fixture.indexStart() + 3, envelope.length - 1}) {
+			assertOuterRasterRejected(Arrays.copyOf(envelope, length));
+		}
+		assertOuterRasterRejected(Arrays.copyOf(envelope, envelope.length + 1));
+		// DEFLATE is a valid generic envelope but cannot provide stable raster offsets.
+		byte[] deflated = encode(RASTER, fixture.payload(), CompressionCodec.DEFLATE);
+		assertEquals(CompressionCodec.DEFLATE, assertEnvelopeAccepted(deflated, RASTER, fixture.payload()));
+		assertRasterOpenRejected(deflated, "must use NONE");
+	}
+
+	@Test
+	void rejectsCorruptContainerHeaderWithRepairedEnvelope() throws IOException {
+		byte[] payload = fixture().payload();
+		assertInnerOpenRejected(flip(payload, 0), "magic");
+		assertInnerOpenRejected(withInt(payload, 4, 2), "version 2 is unsupported");
+		assertInnerOpenRejected(flip(payload, 18, 0x7f), "identity");
+		assertInnerOpenRejected(withLong(payload, 66, Double.doubleToRawLongBits(Double.POSITIVE_INFINITY)), "geometry");
+		assertInnerOpenRejected(withInt(payload, 74, Integer.MAX_VALUE), "geometry");
+		assertInnerOpenRejected(withInt(payload, 90, Integer.MAX_VALUE), "parameter count");
+		int firstParameterValue = 94 + 2 + HEADER.readParameters().getFirst().name().length();
+		assertInnerOpenRejected(withLong(payload, firstParameterValue, Double.doubleToRawLongBits(Double.NaN)), "read parameter");
+		byte[] duplicate = payload.clone();
+		System.arraycopy(duplicate, 96, duplicate, firstParameterValue + 10, 11);
+		assertInnerOpenRejected(duplicate, "duplicate raster read parameter");
+		assertInnerOpenRejected(Arrays.copyOf(payload, 33), "header is truncated");
+	}
+
+	@Test
+	void rejectsIndexGapOverlapBoundsUnknownFlagsAndTrailingDataWithRepairedEnvelope() throws IOException {
+		Fixture fixture = fixture();
+		byte[] payload = fixture.payload();
+		int index = fixture.indexStart();
+		long tileStart = ByteBuffer.wrap(payload).getLong(index);
+		assertInnerOpenRejected(flip(payload, index + 7), "gap, overlap or out-of-bounds");
+		assertInnerOpenRejected(withLong(payload, index, tileStart - 1), "gap, overlap or out-of-bounds");
+		assertInnerOpenRejected(withLong(payload, index, Long.MAX_VALUE), "gap, overlap or out-of-bounds");
+		assertInnerOpenRejected(withInt(payload, index + 8, -1), "gap, overlap or out-of-bounds");
+		assertInnerOpenRejected(withInt(payload, fixture.entry(LAST) + 8, payload.length), "gap, overlap or out-of-bounds");
+		assertInnerOpenRejected(flip(payload, index + 16), "unknown flags");
+		assertInnerOpenRejected(flip(payload, fixture.entry(2) + 11), "gap, overlap or out-of-bounds");
+		assertInnerOpenRejected(flip(payload, fixture.entry(2) + 7), "Absent raster tile");
+		assertInnerOpenRejected(Arrays.copyOf(payload, index + 5 * INDEX_ENTRY), "index exceeds");
+		assertInnerOpenRejected(Arrays.copyOf(payload, payload.length + 1), "trailing data");
+	}
+
+	@Test
+	void rejectsEachOfThreeDamagedTilesOnlyWhenReadAfterOuterRepair() throws IOException {
+		Fixture fixture = fixture();
+		for (int tile : PRESENT) {
+			int position = (int) ByteBuffer.wrap(fixture.payload()).getLong(fixture.entry(tile));
+			assertOuterRasterRejected(flip(fixture.envelope(), ENVELOPE + position));
+			byte[] payload = flip(fixture.payload(), position);
+			try (RasterContainer raster = openRepaired(payload)) {
+				assertTrue(metadata(raster, tile).present());
+				for (int neighbor : PRESENT) {
+					if (neighbor != tile) assertTileEquals(fixture.tiles()[neighbor], readTile(raster, neighbor));
+				}
+				assertTileRejected(raster, tile, "CRC32C");
+			}
+		}
+	}
+
+	@Test
+	void rejectsFalseTileChecksumWithValidFrame() throws IOException {
+		Fixture fixture = fixture();
+		byte[] payload = flip(fixture.payload(), fixture.entry(LAST) + 12);
+		try (RasterContainer raster = openRepaired(payload)) {
+			assertArrayEquals(referenceTile(fixture.tiles()[LAST]), inflate(frame(payload, metadata(raster, LAST))));
+			assertTileRejected(raster, LAST, "CRC32C");
+		}
+	}
+
+	@Test
+	void rejectsCompleteFrameWithShortInflatedTile() throws IOException {
+		Fixture fixture = fixture();
+		byte[] raw = referenceTile(fixture.tiles()[LAST]);
+		assertEquals(0, raw[raw.length - 1]);
+		byte[] blob = deflate(Arrays.copyOf(raw, raw.length - 1));
+		assertEquals(raw.length - 1, inflate(blob).length);
+		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, blob))) {
+			assertTileRejected(raster, LAST, "inflated length");
+		}
+	}
+
+	@Test
+	void rejectsCompleteFrameWithLongInflatedTile() throws IOException {
+		Fixture fixture = fixture();
+		byte[] raw = referenceTile(fixture.tiles()[LAST]);
+		byte[] blob = deflate(Arrays.copyOf(raw, raw.length + 1));
+		assertEquals(raw.length + 1, inflate(blob).length);
+		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, blob))) {
+			assertTileRejected(raster, LAST, "inflated length");
+		}
+	}
+
+	@Test
+	void rejectsTileFrameTrailingDataLayerMaskAndInconsistentFlags() throws IOException {
+		Fixture fixture = fixture();
+		byte[] raw = referenceTile(fixture.tiles()[LAST]);
+		byte[] blob = deflate(raw);
+		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, Arrays.copyOf(blob, blob.length + 1)))) {
+			assertTileRejected(raster, LAST, "frame is incomplete or has trailing data");
+		}
+		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, deflate(flip(raw, 0, 64))))) {
+			assertTileRejected(raster, LAST, "unknown layer flags");
+		}
+		byte[] absentLake = Arrays.copyOf(raw, raw.length - 2 * NODES);
+		absentLake[0] &= ~2;
+		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, deflate(absentLake)))) {
+			assertTileRejected(raster, LAST, "missing a required layer");
+		}
+		int f = fixture.entry(LAST) + 17;
+		try (RasterContainer raster = openRepaired(flip(fixture.payload(), f, RasterContainer.ALL_OWNED))) {
+			assertTileRejected(raster, LAST, "flags do not match the index");
+		}
+	}
+
+	@Test
+	void failedWritePreservesTargetAndRemovesItsTemporaryFile() throws IOException {
+		Fixture fixture = fixture();
+		IOException failure = assertThrows(IOException.class, () -> RasterContainer.write(fixture.path(), RASTER, HEADER, (x, z) -> {
+			if (x == 1) throw new IOException("injected tile source failure");
+			return fixture.tiles()[0];
+		}, LIMITS));
+		assertEquals("injected tile source failure", failure.getMessage());
+		assertArrayEquals(fixture.envelope(), Files.readAllBytes(fixture.path()));
+		try (var files = Files.list(this.directory)) {
+			assertEquals(List.of(fixture.path()), files.toList());
+		}
+	}
+
+	@Test
+	void vectorsRoundTripAllTypesInOrderWithRawBitsAndStableEnvelope() throws IOException {
+		VectorsArtifactSerializer serializer = new VectorsArtifactSerializer();
+		Vectors source = vectors();
+		var store = new HydrologyArtifactStore(this.directory, LIMITS, CODECS, CompressionCodec.NONE);
+		assertEquals(CompressionCodec.DEFLATE, store.write(VECTORS, source, serializer, CompressionCodec.DEFLATE));
+		Path path = store.directory().resolve(VECTORS.fileName());
+		byte[] envelope = Files.readAllBytes(path);
+		byte[] payload = serializer.serialize(source);
+		assertEquals(CompressionCodec.DEFLATE, assertEnvelopeAccepted(envelope, VECTORS, payload));
+		assertArrayEquals(referenceVectors(), payload);
+		var prefix = new ByteArrayInputStream(payload);
+		var header = VectorsArtifactSerializer.readHeader(prefix);
+		assertEquals(DOMAIN, header.domainId());
+		assertEquals(RASTER.fingerprint(), header.rasterFingerprint());
+		assertEquals(VectorsArtifactSerializer.MAXIMUM_HEADER_BYTES, payload.length - prefix.available());
+
+		Vectors read = store.readRequired(VECTORS, serializer);
+		assertEquals(source.domainId(), read.domainId());
+		assertEquals(source.rasterFingerprint(), read.rasterFingerprint());
+		assertEquals(source.arrays().stream().map(NamedArray::name).toList(), read.arrays().stream().map(NamedArray::name).toList());
+		float[] floats = (float[]) read.arrays().get(1).values();
+		assertEquals(0x7fc01234, Float.floatToRawIntBits(floats[0]));
+		assertEquals(0x80000000, Float.floatToRawIntBits(floats[1]));
+		double[] doubles = (double[]) read.arrays().get(2).values();
+		assertEquals(0xfff8000000001234L, Double.doubleToRawLongBits(doubles[0]));
+		assertEquals(0x8000000000000000L, Double.doubleToRawLongBits(doubles[1]));
+		assertArrayEquals(payload, serializer.serialize(read));
+		store.write(VECTORS, read, serializer, CompressionCodec.DEFLATE);
+		assertArrayEquals(envelope, Files.readAllBytes(path));
+	}
+
+	@Test
+	void vectorsRejectCorruptEnvelopeAndMalformedNamedArraysWithValidEnvelopes() throws IOException {
+		byte[] payload = referenceVectors();
+		byte[] envelope = encode(VECTORS, payload, CompressionCodec.DEFLATE);
+		assertEnvelopeRejected(flip(envelope, ENVELOPE), VECTORS);
+		assertVectorsRejected(flip(payload, 0), "magic");
+		assertVectorsRejected(withInt(payload, 4, 2), "version 2 is unsupported");
+		assertVectorsRejected(withInt(payload, 74, -1), "array count");
+		assertVectorsRejected(flip(payload, 80, 0x7f), "array name");
+		assertVectorsRejected(flip(payload, 81, 0x7f), "array type");
+		assertVectorsRejected(withInt(payload, 82, -1), "array length");
+		assertVectorsRejected(withInt(payload, 82, Integer.MAX_VALUE), "array length");
+		assertVectorsRejected(flip(payload, 100, 'f' ^ 'i'), "duplicate vectors array name");
+		assertVectorsRejected(Arrays.copyOf(payload, payload.length - 3), "array length");
+		assertVectorsRejected(Arrays.copyOf(payload, payload.length + 1), "trailing data");
+		assertThrows(IllegalArgumentException.class, () -> new NamedArray("booleanFlag", new boolean[] {true}));
+	}
+
+	private Fixture fixture() throws IOException {
+		Tile[] tiles = new Tile[6];
+		short[] dz = new short[NODES];
+		Random random = new Random(31415);
+		for (int i = 0; i < dz.length; i++) dz[i] = (short) random.nextInt();
+		byte[] owned = new byte[NODES];
+		for (int z = 2; z < 130; z++) Arrays.fill(owned, z * EDGE + 2, z * EDGE + 130, (byte) 1);
+		owned[50 * EDGE + 50] |= 4;
+		short[] floor = dz.clone();
+		tiles[0] = new Tile(dz, owned, floor, null);
+		byte[] ocean = new byte[NODES];
+		for (int z = 2; z < 130; z++) Arrays.fill(ocean, z * EDGE + 2, z * EDGE + 130, (byte) 64);
+		ocean[2 * EDGE + 2] |= 1;
+		tiles[1] = new Tile(new short[NODES], ocean, null, null);
+		byte[] lakeFlags = new byte[NODES];
+		lakeFlags[2 * EDGE + 2] = 3;
+		short[] lake = new short[NODES];
+		lake[2 * EDGE + 2] = 4;
+		tiles[LAST] = new Tile(new short[NODES], lakeFlags, new short[NODES], lake);
+		Path path = this.directory.resolve("fixture.raster");
+		RasterContainer.write(path, RASTER, HEADER, (x, z) -> tiles[z * 3 + x], LIMITS);
+		byte[] envelope = Files.readAllBytes(path);
+		return new Fixture(path, envelope, ArtifactEnvelope.decode(envelope, RASTER, CODECS, LIMITS), tiles, referenceHeader().length);
+	}
+
+	private static byte[] referenceHeader() throws IOException {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		try (DataOutputStream out = new DataOutputStream(bytes)) {
+			out.writeInt(0x52544652);
+			out.writeInt(1);
+			out.writeInt(2);
+			out.writeInt(2);
+			out.writeUTF(DOMAIN);
+			out.writeDouble(-192.25);
+			out.writeDouble(384.5);
+			out.writeDouble(12.0);
+			out.writeInt(257);
+			out.writeInt(129);
+			out.writeDouble(63.5);
+			out.writeInt(2);
+			out.writeUTF("waterSearch");
+			out.writeDouble(16.0);
+			out.writeUTF("edgeDepth__");
+			out.writeDouble(-0.0);
+			for (int n : new int[] {192, 128, 2, 3, 3, 2}) out.writeInt(n);
+			out.write(HEADER.storedFormHash().bytes());
+			out.write(HEADER.inputContentHash().bytes());
+		}
+		return bytes.toByteArray();
+	}
+
+	private static byte[] referenceTile(Tile tile) throws IOException {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		try (DataOutputStream out = new DataOutputStream(bytes)) {
+			out.writeByte((tile.zFinal() == null ? 0 : 1) | (tile.lake() == null ? 0 : 2));
+			for (short value : tile.dz()) out.writeShort(value);
+			out.write(tile.flags());
+			if (tile.zFinal() != null) for (short value : tile.zFinal()) out.writeShort(value);
+			if (tile.lake() != null) for (short value : tile.lake()) out.writeShort(value);
+		}
+		return bytes.toByteArray();
+	}
+
+	private static Vectors vectors() {
+		return new Vectors(DOMAIN, RASTER.fingerprint(), List.of(
+			new NamedArray("i", new int[] {Integer.MIN_VALUE, 5, Integer.MAX_VALUE}),
+			new NamedArray("f", new float[] {Float.intBitsToFloat(0x7fc01234), -0.0f}),
+			new NamedArray("d", new double[] {Double.longBitsToDouble(0xfff8000000001234L), -0.0}),
+			new NamedArray("s", new short[] {Short.MIN_VALUE, Short.MAX_VALUE}),
+			new NamedArray("b", new byte[0]),
+			new NamedArray("l", new long[] {Long.MIN_VALUE, Long.MAX_VALUE})));
+	}
+
+	private static byte[] referenceVectors() throws IOException {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		try (DataOutputStream out = new DataOutputStream(bytes)) {
+			out.writeInt(0x52544656);
+			out.writeInt(1);
+			out.writeUTF(DOMAIN);
+			out.write(RASTER.fingerprint().bytes());
+			out.writeInt(6);
+			out.writeUTF("i"); out.writeByte(1); out.writeInt(3);
+			out.writeInt(Integer.MIN_VALUE); out.writeInt(5); out.writeInt(Integer.MAX_VALUE);
+			out.writeUTF("f"); out.writeByte(2); out.writeInt(2);
+			out.writeInt(0x7fc01234); out.writeInt(0x80000000);
+			out.writeUTF("d"); out.writeByte(3); out.writeInt(2);
+			out.writeLong(0xfff8000000001234L); out.writeLong(0x8000000000000000L);
+			out.writeUTF("s"); out.writeByte(4); out.writeInt(2);
+			out.writeShort(Short.MIN_VALUE); out.writeShort(Short.MAX_VALUE);
+			out.writeUTF("b"); out.writeByte(5); out.writeInt(0);
+			out.writeUTF("l"); out.writeByte(6); out.writeInt(2);
+			out.writeLong(Long.MIN_VALUE); out.writeLong(Long.MAX_VALUE);
+		}
+		return bytes.toByteArray();
+	}
+
+	private void assertOuterRasterRejected(byte[] envelope) throws IOException {
+		assertEnvelopeRejected(envelope, RASTER);
+		assertRasterOpenRejected(envelope, "");
+	}
+
+	private void assertInnerOpenRejected(byte[] payload, String reason) throws IOException {
+		byte[] envelope = encode(RASTER, payload, CompressionCodec.NONE);
+		assertEnvelopeAccepted(envelope, RASTER, payload);
+		assertRasterOpenRejected(envelope, reason);
+	}
+
+	private void assertRasterOpenRejected(byte[] envelope, String reason) throws IOException {
+		Path path = Files.write(this.directory.resolve("mutated.raster"), envelope);
+		var failure = assertThrows(ArtifactRejectedException.class, () -> {
+			try (RasterContainer ignored = open(path)) { }
+		}, reason);
+		assertTrue(failure.getMessage().contains(reason), failure::getMessage);
+	}
+
+	private RasterContainer openRepaired(byte[] payload) throws IOException {
+		byte[] envelope = encode(RASTER, payload, CompressionCodec.NONE);
+		assertEnvelopeAccepted(envelope, RASTER, payload);
+		return open(Files.write(this.directory.resolve("repaired.raster"), envelope));
+	}
+
+	private static void assertVectorsRejected(byte[] payload, String reason) throws IOException {
+		byte[] envelope = encode(VECTORS, payload, CompressionCodec.DEFLATE);
+		assertEnvelopeAccepted(envelope, VECTORS, payload);
+		var failure = assertThrows(ArtifactRejectedException.class, () -> new VectorsArtifactSerializer().deserialize(payload), reason);
+		assertTrue(failure.getMessage().contains(reason), failure::getMessage);
+	}
+
+	private static CompressionCodec assertEnvelopeAccepted(byte[] envelope, ArtifactKey key, byte[] payload) throws IOException {
+		ByteArrayOutputStream streamed = new ByteArrayOutputStream();
+		var header = ArtifactStreams.verify(new ByteArrayInputStream(envelope), key, CODECS, LIMITS, streamed);
+		assertArrayEquals(payload, ArtifactEnvelope.decode(envelope, key, CODECS, LIMITS));
+		assertArrayEquals(payload, streamed.toByteArray());
+		assertEquals(ArtifactFingerprint.hash(payload), header.payloadHash());
+		return header.codec();
+	}
+
+	private static void assertEnvelopeRejected(byte[] envelope, ArtifactKey key) {
+		assertThrows(ArtifactRejectedException.class, () -> ArtifactEnvelope.decode(envelope, key, CODECS, LIMITS));
+		assertThrows(ArtifactRejectedException.class, () -> ArtifactStreams.verify(new ByteArrayInputStream(envelope), key, CODECS, LIMITS));
+	}
+
+	private static void assertTileRejected(RasterContainer raster, int index, String reason) {
+		var failure = assertThrows(ArtifactRejectedException.class, () -> readTile(raster, index), reason);
+		assertTrue(failure.getMessage().contains(reason), failure::getMessage);
+	}
+
+	private static void assertTileEquals(Tile expected, Tile actual) {
+		assertArrayEquals(expected.dz(), actual.dz());
+		assertArrayEquals(expected.flags(), actual.flags());
+		assertArrayEquals(expected.zFinal(), actual.zFinal());
+		assertArrayEquals(expected.lake(), actual.lake());
+	}
+
+	private static RasterContainer open(Path path) throws IOException {
+		return RasterContainer.open(path, RASTER, CODECS, LIMITS);
+	}
+
+	private static TileMetadata metadata(RasterContainer raster, int index) {
+		return raster.tileMetadata(index % 3, index / 3);
+	}
+
+	private static Tile readTile(RasterContainer raster, int index) throws IOException {
+		return raster.readTile(index % 3, index / 3);
+	}
+
+	private static byte[] encode(ArtifactKey key, byte[] payload, CompressionCodec codec) throws IOException {
+		return ArtifactEnvelope.encode(key, payload, CODECS.require(codec), LIMITS);
+	}
+
+	private static byte[] frame(byte[] payload, TileMetadata entry) {
+		return Arrays.copyOfRange(payload, (int) entry.offset(), (int) entry.offset() + entry.length());
+	}
+
+	private static byte[] inflate(byte[] blob) throws IOException {
+		try (var input = new InflaterInputStream(new ByteArrayInputStream(blob))) {
+			return input.readAllBytes();
+		}
+	}
+
+	private static byte[] deflate(byte[] raw) throws IOException {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		Deflater deflater = new Deflater(1);
+		try (var output = new DeflaterOutputStream(bytes, deflater)) {
+			output.write(raw);
+		} finally {
+			deflater.end();
+		}
+		return bytes.toByteArray();
+	}
+
+	private static int crc(byte[] bytes) {
+		CRC32C value = new CRC32C();
+		value.update(bytes);
+		return (int) value.getValue();
+	}
+
+	private static byte[] replaceLastFrame(Fixture fixture, byte[] blob) {
+		int entry = fixture.entry(LAST);
+		int offset = (int) ByteBuffer.wrap(fixture.payload()).getLong(entry);
+		byte[] payload = Arrays.copyOf(fixture.payload(), offset + blob.length);
+		System.arraycopy(blob, 0, payload, offset, blob.length);
+		ByteBuffer.wrap(payload).putInt(entry + 8, blob.length).putInt(entry + 12, crc(blob));
+		return payload;
+	}
+
+	private static byte[] flip(byte[] bytes, int position) {
+		return flip(bytes, position, 1);
+	}
+
+	private static byte[] flip(byte[] bytes, int position, int mask) {
+		byte[] result = bytes.clone();
+		result[position] ^= mask;
+		return result;
+	}
+
+	private static byte[] withInt(byte[] bytes, int position, int n) {
+		byte[] result = bytes.clone();
+		ByteBuffer.wrap(result).putInt(position, n);
+		return result;
+	}
+
+	private static byte[] withLong(byte[] bytes, int position, long n) {
+		byte[] result = bytes.clone();
+		ByteBuffer.wrap(result).putLong(position, n);
+		return result;
+	}
+
+	private record Fixture(Path path, byte[] envelope, byte[] payload, Tile[] tiles, int indexStart) {
+		int entry(int i) {
+			return this.indexStart + i * INDEX_ENTRY;
+		}
+	}
+}

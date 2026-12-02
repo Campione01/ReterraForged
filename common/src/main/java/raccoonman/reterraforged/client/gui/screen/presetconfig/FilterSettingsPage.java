@@ -96,12 +96,12 @@ class FilterSettingsPage extends PresetEditorPage {
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new RiverSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.FILTER);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new StructureSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.FILTER);
 	}
 
 }

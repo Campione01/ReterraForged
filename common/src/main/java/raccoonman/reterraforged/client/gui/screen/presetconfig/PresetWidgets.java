@@ -8,10 +8,12 @@ import java.util.function.Function;
 
 import com.google.common.collect.ImmutableList;
 
+import net.minecraft.client.OptionInstance;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
@@ -55,7 +57,19 @@ final class PresetWidgets {
 	}
 	
 	public static <T extends Enum<T>> CycleButton<T> createCycle(T[] values, T initial, String text, CycleButton.OnValueChange<T> callback) {
-		return createCycle(ImmutableList.copyOf(values), initial, text, callback, T::name);
+		return createEnumCycle(ImmutableList.copyOf(values), initial, Optional.of(text), callback);
+	}
+
+	public static <T extends Enum<T>> CycleButton<T> createEnumCycle(Collection<T> values, T initial, String text, CycleButton.OnValueChange<T> callback) {
+		return createEnumCycle(values, initial, Optional.of(text), callback);
+	}
+
+	public static <T extends Enum<T>> CycleButton<T> createEnumCycle(Collection<T> values, T initial, Optional<String> text, CycleButton.OnValueChange<T> callback) {
+		CycleButton.Builder<T> builder = CycleButton.<T>builder((value) -> Component.translatable(RTFTranslationKeys.enumValue(value))).withValues(values).withInitialValue(initial);
+		if (text.isEmpty()) {
+			builder = builder.displayOnlyValue();
+		}
+		return builder.withTooltip(tooltip(text)).create(-1, -1, -1, -1, text.map(Component::translatable).orElse(null), callback);
 	}
 
 	public static <T> CycleButton<T> createCycle(Collection<T> values, T initial, String text, CycleButton.OnValueChange<T> callback, Function<T, String> name) {
@@ -65,23 +79,23 @@ final class PresetWidgets {
 	public static <T> CycleButton<T> createCycle(Collection<T> values, T initial, Optional<String> text, CycleButton.OnValueChange<T> callback, Function<T, String> name) {
 		CycleButton.Builder<T> builder = CycleButton.<T>builder((e) -> {
 			return Component.literal(name.apply(e));
-		}).withInitialValue(initial).withValues(values);
+		}).withValues(values).withInitialValue(initial);
 		if(text.isEmpty()) {
 			builder = builder.displayOnlyValue();
 		}
-		CycleButton<T> button = builder.create(-1, -1, -1, -1, text.map(Component::translatable).orElse(null), callback);
-		text.ifPresent((key) -> {
-			button.setTooltip(Tooltips.create(Tooltips.translationKey(key)));
-		});
-		return button;
+		return builder.withTooltip(tooltip(text)).create(-1, -1, -1, -1, text.map(Component::translatable).orElse(null), callback);
 	}
 	
 	public static CycleButton<Boolean> createToggle(boolean initial, String text, CycleButton.OnValueChange<Boolean> callback) {
-		CycleButton<Boolean> button = CycleButton.booleanBuilder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_TRUE), Component.translatable(RTFTranslationKeys.GUI_BUTTON_FALSE)).withInitialValue(initial).create(-1, -1, -1, -1, Component.translatable(text), callback);
-		button.setTooltip(Tooltips.create(Tooltips.translationKey(text)));
-		return button;
+		return CycleButton.booleanBuilder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_TRUE), Component.translatable(RTFTranslationKeys.GUI_BUTTON_FALSE)).withInitialValue(initial).withTooltip(tooltip(Optional.of(text))).create(-1, -1, -1, -1, Component.translatable(text), callback);
 	}
 	
+	// A cycle button replaces its tooltip with the supplier's on every click, so a tooltip set after create would vanish.
+	private static <T> OptionInstance.TooltipSupplier<T> tooltip(Optional<String> text) {
+		Tooltip tooltip = text.map((key) -> Tooltips.create(Tooltips.translationKey(key))).orElse(null);
+		return (value) -> tooltip;
+	}
+
 	public static Button createThrowingButton(String text, Toasts.ThrowingRunnable run) {
 		return Button.builder(Component.translatable(text), (b) -> {
 			Toasts.tryOrToast(Tooltips.failTranslationKey(text), run);

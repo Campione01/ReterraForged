@@ -65,7 +65,7 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 	public static class Cache2d {
 		private long lastPos = Long.MAX_VALUE;
 		private Object lastLookupIdentity;
-		private Cell cell = new Cell();
+		private final Cell cell = new Cell.BiomeSample();
 		
 		public Cell getAndUpdate(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate) {
 			blockX = QuartPos.toBlock(QuartPos.fromBlock(blockX));
@@ -74,7 +74,7 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			long packedPos = PosUtil.pack(blockX, blockZ);
 			Object lookupIdentity = lookup.cacheIdentity();
 			if(this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity) {
-				lookup.applyCell(this.cell.reset(), blockX, blockZ, false, sampleClimate);
+				lookup.applyCell(this.cell.reset(), blockX, blockZ, this.loadsTiles(), sampleClimate);
 				lookup.getHeightmap().fakeWaterBiomeResolver().apply(this.cell);
 				this.lastPos = packedPos;
 				this.lastLookupIdentity = lookupIdentity;
@@ -93,6 +93,11 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 				}
 			}
 			return this.cell;
+		}
+
+		/** Whether a cell's tile is generated when it is not cached; the world's samplers read the uncached path instead. */
+		protected boolean loadsTiles() {
+			return false;
 		}
 	}
 	

@@ -9,6 +9,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.mojang.datafixers.DataFixer;
 
 import net.minecraft.server.level.ChunkMap;
@@ -23,7 +25,6 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.storage.DimensionDataStorage;
 import net.minecraft.world.level.storage.LevelStorageSource;
-import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.surface.StrataModeReporter;
 
@@ -50,8 +51,21 @@ public class MixinChunkMap {
 		method = "close"
 	)
 	public void close(CallbackInfo callback) {
-		if((Object) this.randomState instanceof RTFRandomState rtfRandomState) {
-			GeneratorContext.closeQuietly(rtfRandomState.generatorContext());
+		if ((Object) this.randomState instanceof RTFRandomState rtfRandomState) {
+			rtfRandomState.closeGeneratorContext();
+		}
+	}
+
+	@WrapMethod(method = "close")
+	private void reterraforged$closeGeneratorContext(Operation<Void> original) {
+		boolean completed = false;
+		try {
+			original.call();
+			completed = true;
+		} finally {
+			if (!completed && (Object) this.randomState instanceof RTFRandomState rtfRandomState) {
+				rtfRandomState.closeGeneratorContext();
+			}
 		}
 	}
 }

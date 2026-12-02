@@ -71,6 +71,7 @@ public class Noises {
 		
 		register("legacy_temperature", LegacyTemperature.CODEC);
 		register("legacy_moisture", LegacyMoisture.CODEC);
+		register("erosion_input_cache", ErosionInputCache.CODEC);
 	}
 
 	public static Noise constant(float value) {
@@ -398,6 +399,22 @@ public class Noises {
 	
 	public static Noise warp(Noise input, Domain domain) {
 		return new Warp(input, domain);
+	}
+
+	/** Reuses exact child samples at the native fancy-terrain erosion stencil sites. */
+	public static Noise cacheErosionInput(Noise input) {
+		return ErosionInputCache.create(input);
+	}
+
+	/** Read-only metadata check for the package-private domain implementation; not a general noise purity test. */
+	public static boolean isTerrainSelectorWarp(Noise x, Noise z, Noise mappedX, Noise mappedZ, Noise distance) {
+		return isTerrainSelectorAxis(x, mappedX) && isTerrainSelectorAxis(z, mappedZ) && distance instanceof Constant;
+	}
+
+	private static boolean isTerrainSelectorAxis(Noise axis, Noise mapped) {
+		return axis instanceof Perlin && mapped instanceof Map map && map.alpha() == axis
+			&& map.from() instanceof Constant from && from.value() == -0.5F
+			&& map.to() instanceof Constant to && to.value() == 0.5F;
 	}
 
 	@Deprecated

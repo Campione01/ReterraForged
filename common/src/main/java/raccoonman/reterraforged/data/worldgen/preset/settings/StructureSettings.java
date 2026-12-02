@@ -1,6 +1,6 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 
@@ -19,8 +19,9 @@ public class StructureSettings {
 	
 	public Map<ResourceKey<StructureSet>, StructureSetEntry> entries;
 	
+	// ResourceKey hashes by identity, so a hash map would save the structures in a different order on every run.
 	public StructureSettings(Map<ResourceKey<StructureSet>, StructureSetEntry> entries) {
-		this.entries = new HashMap<>(entries);
+		this.entries = new LinkedHashMap<>(entries);
 	}
 	
 	public StructureSettings() {
@@ -28,7 +29,7 @@ public class StructureSettings {
 	}
 	
 	public StructureSettings copy() {
-		Map<ResourceKey<StructureSet>, StructureSetEntry> entries = new HashMap<>();
+		Map<ResourceKey<StructureSet>, StructureSetEntry> entries = new LinkedHashMap<>();
 		for(Entry<ResourceKey<StructureSet>, StructureSetEntry> entry : this.entries.entrySet()) {
 			entries.put(entry.getKey(), entry.getValue().copy());
 		}

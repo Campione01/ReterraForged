@@ -30,6 +30,10 @@ public class Populators {
 	}
 	
 	public static CellPopulator makeDeepOcean(@Deprecated int seed, float seaLevel, int oceanDepth) {
+		return makeDeepOcean(seed, seaLevel, oceanDepth, 0.0F);
+	}
+
+	public static OceanPopulator makeDeepOcean(@Deprecated int seed, float seaLevel, int oceanDepth, float seabedLimit) {
 		Noise hills = Noises.perlin(++seed, 150, 3);
 		hills = Noises.mul(hills, seaLevel * 0.7F);
 
@@ -57,7 +61,7 @@ public class Populators {
 		if (depthScale != 1.0F) {
 			height = Noises.add(Noises.mul(height, depthScale), seaLevel * (1.0F - depthScale));
 		}
-		return new OceanPopulator(TerrainType.DEEP_OCEAN, height);
+		return new OceanPopulator(TerrainType.DEEP_OCEAN, height, seabedLimit);
 	}
     
 	public static CellPopulator makeShallowOcean(Levels levels) {
@@ -375,6 +379,7 @@ public class Populators {
 			Noises.perlin(seed.next(), 10, 1),
 			Noises.constant(2.0F)
 		);
+		input = Noises.cacheErosionInput(input);
 		Noise erosion = Noises.erosion(input, seed.next(), 2, 0.65F, 128.0F, 0.15F, 3.1F, 0.8F, BlendMode.CONSTANT);
 		erosion = Noises.warp(erosion, domain);
 		return erosion;

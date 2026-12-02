@@ -1,0 +1,168 @@
+package raccoonman.reterraforged.mixin;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.AnnotationNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
+
+import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+
+/**
+ * The shape of the feature hook in MixinConfiguredFeature, read from its class file: one cancellable HEAD inject into
+ * ConfiguredFeature.place with its parameters and a CallbackInfoReturnable; every feature is first tested against the four covered
+ * classes before anything else is read; FluvialFeatureGuard is reached only past a null check of the context's fluvial overlay; the
+ * shadows name the record's real fields.
+ */
+class FluvialFeatureHookShapeTest {
+	static final String GUARD = "raccoonman/reterraforged/world/worldgen/surface/fluvial/FluvialFeatureGuard";
+
+	@Test
+	void theInjectIsACancellableHeadOfPlaceGuardedByTheFeatureTypeAndTheOverlay() throws Exception {
+		ClassNode mixin = FluvialCarverHookShapeTest.read("/raccoonman/reterraforged/mixin/MixinConfiguredFeature.class");
+		List<MethodNode> hooks = new ArrayList<>();
+		AnnotationNode inject = null;
+		for (MethodNode method : mixin.methods) {
+			for (AnnotationNode annotation : method.visibleAnnotations == null ? List.<AnnotationNode>of() : method.visibleAnnotations) {
+				if (annotation.desc.equals("Lorg/spongepowered/asm/mixin/injection/Inject;")) {
+					hooks.add(method);
+					inject = annotation;
+				}
+			}
+		}
+		assertEquals(1, hooks.size(), "one inject");
+		MethodNode hook = hooks.get(0);
+		assertEquals(List.of("place"), FluvialCarverHookShapeTest.value(inject, "method"));
+		assertEquals(Boolean.TRUE, FluvialCarverHookShapeTest.value(inject, "cancellable"));
+		AnnotationNode at = (AnnotationNode) ((List<?>) FluvialCarverHookShapeTest.value(inject, "at")).get(0);
+		assertEquals("HEAD", FluvialCarverHookShapeTest.value(at, "value"));
+
+		Method place = Arrays.stream(ConfiguredFeature.class.getDeclaredMethods()).filter(m -> m.getName().equals("place")).findFirst().orElseThrow();
+		Type[] arguments = Type.getArgumentTypes(hook.desc);
+		Type[] expected = Type.getArgumentTypes(Type.getMethodDescriptor(place));
+		assertEquals(expected.length + 1, arguments.length, "place parameters plus CallbackInfoReturnable");
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], arguments[i], "parameter " + i);
+		}
+		assertEquals("Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;", arguments[expected.length].getDescriptor());
+
+		int firstTypeTest = -1, firstCall = -1, overlay = -1, guard = -1, refuse = -1;
+		List<String> typesBeforeAnyCall = new ArrayList<>();
+		AbstractInsnNode[] code = hook.instructions.toArray();
+		for (int i = 0; i < code.length; i++) {
+			if (code[i] instanceof TypeInsnNode type && type.getOpcode() == Opcodes.INSTANCEOF && firstTypeTest < 0) {
+				firstTypeTest = i;
+			}
+			if (firstCall < 0 && code[i] instanceof TypeInsnNode type && type.getOpcode() == Opcodes.INSTANCEOF) {
+				typesBeforeAnyCall.add(type.desc);
+			}
+			if (code[i] instanceof MethodInsnNode call) {
+				firstCall = firstCall < 0 ? i : firstCall;
+				if (call.name.equals("fluvialOverlay")) {
+					overlay = i;
+				}
+				if (call.owner.equals(GUARD) && call.name.equals("refuses")) {
+					refuse = i;
+				}
+			}
+			if (overlay >= 0 && guard < 0 && code[i] instanceof JumpInsnNode jump && jump.getOpcode() == Opcodes.IFNULL) {
+				guard = i;
+			}
+		}
+		assertTrue(firstTypeTest >= 0 && firstTypeTest < firstCall, "the feature's type is tested before any call");
+		// The five covered feature classes, each tested before any call (the guard never runs in the game for a class left out).
+		assertEquals(List.of(Type.getInternalName(net.minecraft.world.level.levelgen.feature.TreeFeature.class),
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature.class),
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.BlockBlobFeature.class),
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.UnderwaterMagmaFeature.class),
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.IcebergFeature.class)), typesBeforeAnyCall);
+		assertTrue(overlay >= 0 && guard > overlay && refuse > guard, "FluvialFeatureGuard is reached only past the overlay null check");
+		for (String field : List.of("feature", "config")) {
+			assertNotNull(ConfiguredFeature.class.getDeclaredField(field), "the record has the shadowed field " + field);
+			assertTrue(mixin.fields.stream().anyMatch(f -> f.name.equals(field)), "shadow " + field);
+		}
+		try (InputStream input = FluvialFeatureHookShapeTest.class.getResourceAsStream("/reterraforged-common.mixins.json")) {
+			assertTrue(new String(input.readAllBytes(), StandardCharsets.UTF_8).contains("\"MixinConfiguredFeature\""));
+		}
+	}
+
+	// The water plants' hook: one wrap (MixinExtras WrapOperation, which chains with other mods' wraps where a redirect would conflict)
+	// of WorldGenLevel.getBlockState in place, on SeagrassFeature and KelpFeature; its handler takes the call's receiver and argument
+	// and the Operation, calls the operation first, and reaches the guard only past a block test and a null check of the overlay.
+	@Test
+	void theWaterPlantWrapIsGuardedByABlockTestAndTheOverlay() throws Exception {
+		ClassNode mixin = FluvialCarverHookShapeTest.read("/raccoonman/reterraforged/mixin/MixinWaterPlantFeature.class");
+		AnnotationNode targets = mixin.invisibleAnnotations.stream().filter(a -> a.desc.equals("Lorg/spongepowered/asm/mixin/Mixin;")).findFirst().orElseThrow();
+		assertEquals(List.of(Type.getType(net.minecraft.world.level.levelgen.feature.SeagrassFeature.class), Type.getType(net.minecraft.world.level.levelgen.feature.KelpFeature.class)),
+			FluvialCarverHookShapeTest.value(targets, "value"));
+		List<MethodNode> hooks = new ArrayList<>();
+		AnnotationNode wrap = null;
+		for (MethodNode method : mixin.methods) {
+			for (AnnotationNode annotation : method.visibleAnnotations == null ? List.<AnnotationNode>of() : method.visibleAnnotations) {
+				assertTrue(!annotation.desc.equals("Lorg/spongepowered/asm/mixin/injection/Redirect;"), "no redirect");
+				if (annotation.desc.equals("Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;")) {
+					hooks.add(method);
+					wrap = annotation;
+				}
+			}
+		}
+		assertEquals(1, hooks.size(), "one wrap");
+		assertEquals(List.of("place"), FluvialCarverHookShapeTest.value(wrap, "method"));
+		List<?> ats = (List<?>) FluvialCarverHookShapeTest.value(wrap, "at");
+		assertEquals(1, ats.size());
+		AnnotationNode at = (AnnotationNode) ats.get(0);
+		assertEquals("INVOKE", FluvialCarverHookShapeTest.value(at, "value"));
+		assertEquals("Lnet/minecraft/world/level/WorldGenLevel;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;",
+			FluvialCarverHookShapeTest.value(at, "target"));
+		assertEquals("(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/core/BlockPos;Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)"
+			+ "Lnet/minecraft/world/level/block/state/BlockState;", hooks.get(0).desc);
+		int overlay = -1, guard = -1, call = -1, firstJump = -1, firstRandomState = -1, original = -1;
+		AbstractInsnNode[] code = hooks.get(0).instructions.toArray();
+		for (int i = 0; i < code.length; i++) {
+			if (code[i] instanceof MethodInsnNode invoke) {
+				if (original < 0 && invoke.owner.equals("com/llamalad7/mixinextras/injector/wrapoperation/Operation") && invoke.name.equals("call")) {
+					original = i;
+				}
+				if (invoke.name.equals("randomState") && firstRandomState < 0) {
+					firstRandomState = i;
+				}
+				if (invoke.name.equals("fluvialOverlay")) {
+					overlay = i;
+				}
+				if (invoke.owner.equals(GUARD) && invoke.name.equals("hidesFlowingWater")) {
+					call = i;
+				}
+			}
+			if (firstJump < 0 && code[i] instanceof JumpInsnNode) {
+				firstJump = i;
+			}
+			if (overlay >= 0 && guard < 0 && code[i] instanceof JumpInsnNode jump && jump.getOpcode() == Opcodes.IFNULL) {
+				guard = i;
+			}
+		}
+		assertTrue(original >= 0 && original < firstJump, "the wrapped call runs first, once, before any test");
+		assertEquals(1, Arrays.stream(code).filter(i -> i instanceof MethodInsnNode m && m.name.equals("call")).count(), "the wrapped call runs once");
+		assertTrue(firstJump >= 0 && firstJump < firstRandomState, "the block test comes before the chunk source is asked");
+		assertTrue(overlay >= 0 && guard > overlay && call > guard, "FluvialFeatureGuard is reached only past the overlay null check");
+		try (InputStream input = FluvialFeatureHookShapeTest.class.getResourceAsStream("/reterraforged-common.mixins.json")) {
+			String config = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+			assertTrue(config.contains("\"MixinWaterPlantFeature\"") && config.contains("\"MixinChunkAccess\""));
+		}
+	}
+}

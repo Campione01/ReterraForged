@@ -1,0 +1,40 @@
+package raccoonman.reterraforged.mixin;
+
+import java.util.Set;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.RelativeMovement;
+import net.minecraft.world.level.portal.DimensionTransition;
+import raccoonman.reterraforged.server.ExplorationHooks;
+
+@Mixin(ServerPlayer.class)
+class MixinServerPlayerTeleport {
+	// Both commands reach this call with settled coordinates. Cross-level moves take the dimension transition path.
+	@Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z", require = 0,
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerGamePacketListenerImpl;teleport(DDDFFLjava/util/Set;)V"))
+	private void reterraforged$exploreTeleport(ServerLevel target, double x, double y, double z, Set<RelativeMovement> relatives, float yaw, float pitch,
+		CallbackInfoReturnable<Boolean> callback) {
+		ExplorationHooks.teleport((ServerPlayer) (Object) this, target, x, z);
+	}
+
+	@Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDFF)V", require = 0,
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerGamePacketListenerImpl;teleport(DDDFF)V"))
+	private void reterraforged$exploreTeleportToLevel(ServerLevel target, double x, double y, double z, float yaw, float pitch, CallbackInfo callback) {
+		ExplorationHooks.teleport((ServerPlayer) (Object) this, target, x, z);
+	}
+
+	// The transfer has passed NeoForge's travel event and the removed-player check. Portals carry their resolved destination here.
+	@Inject(method = "changeDimension(Lnet/minecraft/world/level/portal/DimensionTransition;)Lnet/minecraft/world/entity/Entity;", require = 0,
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerPlayer;serverLevel()Lnet/minecraft/server/level/ServerLevel;"))
+	private void reterraforged$exploreTransfer(DimensionTransition transition, CallbackInfoReturnable<Entity> callback) {
+		ExplorationHooks.acceptedDimensionTransfer((ServerPlayer) (Object) this, transition);
+	}
+}

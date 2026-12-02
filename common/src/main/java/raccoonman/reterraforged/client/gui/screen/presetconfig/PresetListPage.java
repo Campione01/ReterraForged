@@ -2,7 +2,6 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,7 +15,6 @@ import org.jetbrains.annotations.Nullable;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
-import com.google.gson.stream.JsonWriter;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.DataResult.Error;
 import com.mojang.serialization.JsonOps;
@@ -30,7 +28,6 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
-import net.minecraft.util.GsonHelper;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
@@ -46,6 +43,7 @@ import raccoonman.reterraforged.platform.ConfigUtil;
 
 class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, AbstractWidget> {
 	private static final Path PRESET_PATH = ConfigUtil.rtf("presets");
+	private static final PresetFiles USER_PRESETS = new PresetFiles(() -> PRESET_PATH, PresetFiles.DISK);
 	private static final Path EXPORT_PATH = ConfigUtil.rtf("exports");
 	private static final Path LEGACY_PRESET_PATH = ConfigUtil.legacy("presets");
 	
@@ -87,7 +85,7 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 			this.input.setTextColor(isValid ? white : red);
 		}, Component.translatable(RTFTranslationKeys.GUI_INPUT_PROMPT).withStyle(ChatFormatting.DARK_GRAY));
 		this.createPreset = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_CREATE, () -> {
-			new PresetEntry(Component.literal(this.input.getValue()), Presets.makeLegacyDefault(), false, this).save();
+			new PresetEntry(Component.literal(this.input.getValue()), Presets.makeNewPreset(), false, this).save();
 			this.rebuildPresets();
 			this.input.setValue(StringUtil.EMPTY_STRING);
 		});
@@ -147,6 +145,10 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		return Optional.empty();
 	}
 
+	static Path presetDirectory() {
+		return PRESET_PATH;
+	}
+
 	@Override
 	public Optional<Page> next() {
 		return Optional.ofNullable(this.left).map(WidgetList::getSelected).map((e) -> {
@@ -159,17 +161,12 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 	}
 	
 	@Override
-	public void onDone() {
-		super.onDone();
-		
+	public boolean onDone() {
 		Entry<PresetEntry> selected = this.left.getSelected();
 		if(selected != null) {
-			try {
-				this.screen.applyPreset(selected.getWidget());
-			} catch (IOException e) {
-				e.printStackTrace();
-			}
+			return this.screen.done(selected.getWidget());
 		}
+		return true;
 	}
 	
 	private void selectPreset(@Nullable PresetEntry entry) {
@@ -189,12 +186,7 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		entries.addAll(this.listPresets(PRESET_PATH));
 		entries.addAll(this.listPresets(LEGACY_PRESET_PATH));
 
-		entries.add(new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_PRESET_NAME).withStyle(ChatFormatting.GRAY), Presets.makeRTFDefault(), true, this));
-		entries.add(new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_LEGACY_PRESET_NAME).withStyle(ChatFormatting.GRAY), Presets.makeLegacyDefault(), true, this));
-		entries.add(new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_BEAUTIFUL_PRESET_NAME).withStyle(ChatFormatting.GRAY), Presets.makeLegacyBeautiful(), true, this));
-		entries.add(new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_HUGE_BIOMES_PRESET_NAME).withStyle(ChatFormatting.GRAY), Presets.makeLegacyHugeBiomes(), true, this));
-		entries.add(new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_LITE_PRESET_NAME).withStyle(ChatFormatting.GRAY), Presets.makeLegacyLite(), true, this));
-		entries.add(new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_VANILLAISH_PRESET_NAME).withStyle(ChatFormatting.GRAY), Presets.makeLegacyVanillaish(), true, this));
+		entries.addAll(PresetEntry.builtins(this));
 		this.left.replaceEntries(entries.stream().map(WidgetList.Entry::new).toList());
 	}
 	
@@ -213,6 +205,7 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		if(Files.exists(path)) {
 			for(Path presetPath : Files.list(path)
 				.filter(Files::isRegularFile)
+				.filter((file) -> !PresetFiles.isTemporary(file))
 				.toList()
 			) {
 				try(Reader reader = Files.newBufferedReader(presetPath)) {
@@ -231,25 +224,67 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		return presets;
 	}
 	
+	/**
+	 * The kinds of preset the list shows: the presets RTF ships in light grey (#AAAAAA, chosen over Love's darker
+	 * built-in grey, which read too dim), the player's own in Love's User gold. Love's Modern and Community kinds have no preset here.
+	 */
+	enum PresetCategory {
+		BUILT_IN(ChatFormatting.GRAY),
+		USER(ChatFormatting.GOLD);
+
+		private final ChatFormatting color;
+
+		PresetCategory(ChatFormatting color) {
+			this.color = color;
+		}
+
+		static PresetCategory of(boolean builtin) {
+			return builtin ? BUILT_IN : USER;
+		}
+
+		ChatFormatting color() {
+			return this.color;
+		}
+
+		Component style(Component name) {
+			return name.copy().withStyle(this.color);
+		}
+	}
+
 	public static class PresetEntry extends Label {
 		private Component name;
 		private Preset preset;
 		private boolean builtin;
+		// The codec form of the preset as it was last read or written; null when it could not be encoded.
+		@Nullable
+		private JsonElement saved;
 		
 		public PresetEntry(Component name, Preset preset, boolean builtin, OnPress onPress) {
-			super(-1, -1, -1, -1, onPress, name);
+			super(-1, -1, -1, -1, onPress, PresetCategory.of(builtin).style(name));
 			
-			this.name = name;
+			this.name = PresetCategory.of(builtin).style(name);
 			this.preset = preset;
 			this.builtin = builtin;
+			this.saved = encodeOrNull(preset);
 		}
 		
-		public PresetEntry(Component name, Preset preset, boolean builtin, PresetListPage page) {
+		public PresetEntry(Component name, Preset preset, boolean builtin, @Nullable PresetListPage page) {
 			this(name, preset, builtin, (b) -> {
-				if(b instanceof PresetEntry entry) {
+				if(page != null && b instanceof PresetEntry entry) {
 					page.selectPreset(entry);
 				}
 			});
+		}
+
+		/** The presets RTF ships, in list order. */
+		static List<PresetEntry> builtins(@Nullable PresetListPage page) {
+			return List.of(
+				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_PRESET_NAME), Presets.makeRTFDefault(), true, page),
+				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_LEGACY_PRESET_NAME), Presets.makeLegacyDefault(), true, page),
+				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_BEAUTIFUL_PRESET_NAME), Presets.makeLegacyBeautiful(), true, page),
+				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_HUGE_BIOMES_PRESET_NAME), Presets.makeLegacyHugeBiomes(), true, page),
+				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_LITE_PRESET_NAME), Presets.makeLegacyLite(), true, page),
+				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_VANILLAISH_PRESET_NAME), Presets.makeLegacyVanillaish(), true, page));
 		}
 
 		public Component getName() {
@@ -263,23 +298,52 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		public boolean isBuiltin() {
 			return this.builtin;
 		}
-		
-		public Path getPath() {
-			return PRESET_PATH.resolve(this.name.getString() + ".json");
+
+		PresetCategory category() {
+			return PresetCategory.of(this.builtin);
 		}
 		
+		public Path getPath() {
+			return USER_PRESETS.path(this);
+		}
+
+		/** Whether the edited preset differs from the copy last read or written, by codec form. */
+		public boolean isDirty() {
+			return this.differsFromSaved(this.preset);
+		}
+
+		boolean differsFromSaved(Preset preset) {
+			JsonElement current = encodeOrNull(preset);
+			return current == null || this.saved == null || !this.saved.equals(current);
+		}
+
+		void markSaved(JsonElement form) {
+			this.saved = form;
+		}
+
 		//FIXME delete old pack before save
 		public void save() throws IOException {
 			if(!this.builtin) {
-				try(
-					Writer writer = Files.newBufferedWriter(this.getPath());
-					JsonWriter jsonWriter = new JsonWriter(writer);
-				) {
-					JsonElement element = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, this.preset).result().orElseThrow();
-					jsonWriter.setSerializeNulls(false);
-					jsonWriter.setIndent("  ");
-					GsonHelper.writeValue(jsonWriter, element, null);
-				}
+				USER_PRESETS.save(this, this.preset);
+			}
+		}
+
+		static JsonElement encode(Preset preset) throws IOException {
+			DataResult<JsonElement> result = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset);
+			Optional<JsonElement> form = result.result();
+			if (form.isEmpty()) {
+				throw new IOException(result.error().map(Error::message).orElse("The preset could not be encoded"));
+			}
+			return form.get();
+		}
+
+		@Nullable
+		private static JsonElement encodeOrNull(Preset preset) {
+			try {
+				return encode(preset);
+			} catch (IOException unencodable) {
+				RTFCommon.LOGGER.error("Could not encode preset: {}", unencodable.getMessage());
+				return null;
 			}
 		}
 	}

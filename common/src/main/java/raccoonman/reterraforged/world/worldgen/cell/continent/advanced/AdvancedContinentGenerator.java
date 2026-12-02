@@ -1,9 +1,11 @@
 package raccoonman.reterraforged.world.worldgen.cell.continent.advanced;
 
 import raccoonman.reterraforged.concurrent.Resource;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.cell.continent.SimpleContinent;
 import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -24,10 +26,15 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
     protected Domain warp;
     protected Noise cliffNoise;
     protected Noise bayNoise;
+    private final boolean recordContinentCell;
     
+    private final boolean continuousCoast;
+
     public AdvancedContinentGenerator(Seed seed, GeneratorContext context) {
         super(seed, context);
         WorldSettings settings = context.preset.world();
+        this.continuousCoast = IslandGenerationPolicy.isEnhanced(context.preset.island());
+        this.recordContinentCell = context.preset.rivers().hydrologyMode == HydrologyMode.REALISTIC;
         int tectonicScale = settings.continent.continentScale * 4;
         this.frequency = 1.0F / tectonicScale;
         this.varianceSeed = seed.next();
@@ -98,11 +105,16 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
         cell.continentDistance = NoiseUtil.sqrt(nearest);
         cell.continentX = this.getCorrectedContinentCenter(cellPointX, sumX / 8.0F);
         cell.continentZ = this.getCorrectedContinentCenter(cellPointY, sumY / 8.0F);
+        if (this.recordContinentCell) {
+            cell.continentCellX = cellX;
+            cell.continentCellZ = cellY;
+        }
         if (this.shouldSkip(cellX, cellY)) {
             return;
         }
         cell.continentId = AbstractContinent.getCellValue(this.seed, cellX, cellY);
-        cell.continentEdge = this.getDistanceValue(x, y, cellX, cellY, nearest);
+        cell.continentEdgeBeforeBay = this.getUnshapedDistanceValue(cellX, cellY, nearest);
+        cell.continentEdge = this.remapCoast(x, y, cell.continentEdgeBeforeBay);
     }
     
     @Override
@@ -128,6 +140,40 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
         return this.riverCache.getRivers(x, z);
     }
     
+    @Override
+    protected boolean isSkippedCenter(int centerX, int centerZ) {
+        int xi = NoiseUtil.floor(centerX * this.frequency);
+        int yi = NoiseUtil.floor(centerZ * this.frequency);
+        int radius = (int)Math.ceil(Math.abs(this.jitter)) + 1;
+        for (int cy = yi - radius; cy <= yi + radius; ++cy) {
+            for (int cx = xi - radius; cx <= xi + radius; ++cx) {
+                if (this.isCenterOf(cx, cy, centerX, centerZ)) {
+                    return this.shouldSkip(cx, cy);
+                }
+            }
+        }
+        return false;
+    }
+
+    // The centre of a cell depends on the cell alone, with the same arithmetic as in apply, so the cell can be found from its centre.
+    private boolean isCenterOf(int cellX, int cellY, int centerX, int centerZ) {
+        Vec2f vec = NoiseUtil.cell(this.seed, cellX, cellY);
+        float cellPointX = cellX + vec.x() * this.jitter;
+        float cellPointY = cellY + vec.y() * this.jitter;
+        float sumX = 0.0F;
+        float sumY = 0.0F;
+        for (int cy = cellY - 1; cy <= cellY + 1; ++cy) {
+            for (int cx = cellX - 1; cx <= cellX + 1; ++cx) {
+                if (cx != cellX || cy != cellY) {
+                    Vec2f neighbour = NoiseUtil.cell(this.seed, cx, cy);
+                    sumX += cx + neighbour.x() * this.jitter;
+                    sumY += cy + neighbour.y() * this.jitter;
+                }
+            }
+        }
+        return this.getCorrectedContinentCenter(cellPointX, sumX / 8.0F) == centerX && this.getCorrectedContinentCenter(cellPointY, sumY / 8.0F) == centerZ;
+    }
+
     protected Domain createWarp(Seed seed, int tectonicScale, WorldSettings.Continent continent) {
         int warpScale = NoiseUtil.round(tectonicScale * 0.225F);
         float strength = NoiseUtil.round(tectonicScale * 0.33F);
@@ -139,9 +185,19 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
     }
     
     protected float getDistanceValue(float x, float y, int cellX, int cellY, float distance) {
-        distance = this.getVariedDistanceValue(cellX, cellY, distance);
-        distance = NoiseUtil.sqrt(distance);
-        distance = NoiseUtil.map(distance, 0.05F, 0.25F, 0.2F);
+        return this.remapCoast(x, y, this.getUnshapedDistanceValue(cellX, cellY, distance));
+    }
+
+    private float getUnshapedDistanceValue(int cellX, int cellY, float distance) {
+        float varied = this.getVariedDistanceValue(cellX, cellY, distance);
+        return NoiseUtil.map(NoiseUtil.sqrt(varied), 0.05F, 0.25F, 0.2F);
+    }
+
+    private float remapCoast(float x, float y, float distance) {
+        // Land and island relief retain the accepted D207 ramp. The wet shelf reads the unshaped coordinate.
+        if (this.continuousCoast) {
+            return this.getContinuousCoastalDistanceValue(x, y, distance);
+        }
         distance = this.getCoastalDistanceValue(x, y, distance);
         if (distance < this.controlPoints.inland && distance >= this.controlPoints.shallowOcean) {
             distance = this.getCoastalDistanceValue(x, y, distance);
@@ -158,6 +214,27 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
         return distance;
     }
     
+    private float getContinuousCoastalDistanceValue(float x, float y, float distance) {
+        float shallow = this.controlPoints.shallowOcean;
+        float inland = this.controlPoints.inland;
+        if (distance <= shallow || distance >= inland) {
+            return distance;
+        }
+        float cliff = this.cliffNoise.compute(x, y, 0);
+        float nativeCoast = this.cliffDistance(this.cliffDistance(distance, cliff), cliff);
+        float offset = distance - shallow;
+        float range = inland - shallow;
+        float shore = shallow + offset * NoiseUtil.lerp(cliff, 1.0F, offset / range);
+        // Recover the drowned shore with a fraction of the inland relief. Above the
+        // join, the original two passes retain the native land interpolation.
+        float joinEnd = shallow + range * 0.25F;
+        return Math.max(nativeCoast, Math.min(shore, joinEnd));
+    }
+
+    private float cliffDistance(float distance, float cliff) {
+        return NoiseUtil.lerp(distance * cliff, distance, distance / this.controlPoints.inland);
+    }
+
     protected float getCoastalDistanceValue(float x, float y, float distance) {
         if (distance > this.controlPoints.shallowOcean && distance < this.controlPoints.inland) {
             float alpha = distance / this.controlPoints.inland;

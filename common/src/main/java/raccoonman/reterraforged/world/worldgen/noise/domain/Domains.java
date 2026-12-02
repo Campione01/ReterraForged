@@ -38,6 +38,12 @@ public class Domains {
 		return new DomainWarp(x, z, distance);
 	}
 	
+	/** Checks the actual mapped fields as well as their source axes, without evaluating a noise node. */
+	public static boolean isTerrainSelectorWarp(Domain domain) {
+		return domain instanceof DomainWarp warp
+			&& Noises.isTerrainSelectorWarp(warp.x(), warp.z(), warp.mappedX(), warp.mappedZ(), warp.distance());
+	}
+	
 	public static Domain direction(Noise direction, Noise distance) {
 		return new DirectionWarp(direction, distance);
 	}

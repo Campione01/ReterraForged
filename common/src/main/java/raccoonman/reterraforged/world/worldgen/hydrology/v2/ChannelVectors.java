@@ -1,0 +1,416 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.v2;
+
+/**
+ * Channel and lake vectors of the stored form with their spatial index; loaded whole by the reader.
+ * <p>
+ * Streams: vertices {@code start[s] .. start[s + 1] - 1}, upstream to downstream, in block coordinates; water level and
+ * centre depth in blocks; width = wetted width in blocks. Levels never rise downstream. A segment is the pair of vertices
+ * (q, q + 1) of one stream and is named by q.
+ * <p>
+ * Index: a grid of {@code INDEX_CELL}-block cells from the lattice origin; cell c lists, in stream and vertex order, every
+ * segment whose bounding box grown by its reach overlaps the cell. The reach covers both the bank and water search
+ * and the lake strip beyond the wetted half-width.
+ * <p>
+ * Thinning: the network's dense polylines are stored without the vertices that the chord between their kept neighbours
+ * reproduces: position within THIN_POSITION of the chord, level, depth and width within THIN_LEVEL, THIN_DEPTH and THIN_WIDTH
+ * of the chord's linear value at the vertex's projection, chords at most THIN_MAX_LENGTH long. The vertex a tributary joins
+ * is always kept, so a tributary still ends on a vertex of its receiving stream at that vertex's level.
+ */
+public final class ChannelVectors {
+    public static final int INDEX_CELL = 32;
+    public static final byte END_JOIN = 0;
+    public static final byte END_OCEAN = 1;
+    public static final byte END_LAKE = 2;
+    /** Revision 5c: a relict reach plugged at its downstream end (no receiving water). */
+    public static final byte END_CLOSED = 3;
+    /** Revision 5c, stream kinds. Relict reaches are streams with one level on all their vertices, listed after the active
+     * streams. An OPEN_BRANCH ends on a vertex of its parent at that vertex's level (receiving = parent, end = END_JOIN);
+     * the others are closed (receiving -1, END_CLOSED). A WETLAND with depth 0 and a PALEOCHANNEL carry no water. */
+    public static final byte KIND_ACTIVE = 0;
+    public static final byte KIND_OPEN_BRANCH = 1;
+    public static final byte KIND_OXBOW = 2;
+    public static final byte KIND_WETLAND = 3;
+    public static final byte KIND_PALEOCHANNEL = 4;
+
+    public final int streamCount;
+    public final int[] start;
+    public final float[] x;
+    public final float[] z;
+    public final float[] water;
+    public final float[] depth;
+    public final float[] width;
+    public final int[] order;
+    /** Stream this one joins, -1 at an ocean or lake mouth. */
+    public final int[] receiving;
+    public final byte[] end;
+    /** Revision 5c, per stream, all three null when the form has no relict reach: kind (KIND_*), the active stream a
+     * relict was cut from (-1 for active streams), its age as a share of the planform run (0 for active streams). */
+    public final byte[] kind;
+    public final int[] parent;
+    public final float[] age;
+    /** 5d, per kept vertex. NaN outside entrenched windows; null when there are none. */
+    public final float[] shoulder;
+
+    public final int lakeCount;
+    /** Lake level in blocks (NaN for lakes that drained during the solve). */
+    public final float[] lakeLevel;
+    public final int[] lakeNodes;
+
+    public final double indexOriginX;
+    public final double indexOriginZ;
+    public final int cellsX;
+    public final int cellsZ;
+    public final int[] cellStart;
+    public final int[] cellSegment;
+
+    ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order, int[] receiving,
+                   byte[] end, float[] lakeLevel, int[] lakeNodes, double originX, double originZ, int cellsX, int cellsZ,
+                   int[] cellStart, int[] cellSegment) {
+        this(start, x, z, water, depth, width, order, receiving, end, null, null, null, lakeLevel, lakeNodes, originX, originZ, cellsX,
+            cellsZ, cellStart, cellSegment);
+    }
+
+    ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order, int[] receiving,
+                   byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes, double originX,
+                   double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment) {
+        this(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel, lakeNodes,
+            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, null);
+    }
+
+    ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order, int[] receiving,
+                   byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes, double originX,
+                   double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder) {
+        if (shoulder != null && shoulder.length != x.length) throw new IllegalArgumentException("gorge shoulder shape");
+        this.shoulder = shoulder;
+        this.kind = kind;
+        this.parent = parent;
+        this.age = age;
+        this.streamCount = order.length;
+        this.start = start;
+        this.x = x;
+        this.z = z;
+        this.water = water;
+        this.depth = depth;
+        this.width = width;
+        this.order = order;
+        this.receiving = receiving;
+        this.end = end;
+        this.lakeCount = lakeLevel.length;
+        this.lakeLevel = lakeLevel;
+        this.lakeNodes = lakeNodes;
+        this.indexOriginX = originX;
+        this.indexOriginZ = originZ;
+        this.cellsX = cellsX;
+        this.cellsZ = cellsZ;
+        this.cellStart = cellStart;
+        this.cellSegment = cellSegment;
+    }
+
+    /**
+     * Rebuilds vectors from their stored arrays (for example decoded from a file). The arrays are taken as they are, not
+     * copied; lengths are checked: start has streamCount + 1 entries from 0 to the vertex count, the five vertex arrays the
+     * vertex count, order, receiving and end streamCount, lakeLevel and lakeNodes one per lake, cellStart cellsX * cellsZ + 1
+     * entries ending at cellSegment.length, and every cellSegment entry names a segment start (a vertex followed by one of
+     * its own stream).
+     */
+    public static ChannelVectors of(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
+                                    int[] receiving, byte[] end, float[] lakeLevel, int[] lakeNodes, double indexOriginX,
+                                    double indexOriginZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment) {
+        return of(start, x, z, water, depth, width, order, receiving, end, null, null, null, lakeLevel, lakeNodes, indexOriginX,
+            indexOriginZ, cellsX, cellsZ, cellStart, cellSegment);
+    }
+
+    /**
+     * As above with the relict arrays of revision 5c (all three null, or all three one entry per stream): kinds 0 .. 4, the
+     * active streams first; a relict names an active stream as its parent and has one level on all its vertices; an
+     * OPEN_BRANCH has receiving = parent and END_JOIN and ends on a parent vertex at its stored level.
+     * Every other relict has receiving -1 and END_CLOSED. Active streams use END_JOIN, END_OCEAN or END_LAKE.
+     */
+    public static ChannelVectors of(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
+                                    int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel,
+                                    int[] lakeNodes, double indexOriginX, double indexOriginZ, int cellsX, int cellsZ,
+                                    int[] cellStart, int[] cellSegment) {
+        int streams = order.length;
+        int vertices = x.length;
+        if (start.length != streams + 1 || start[0] != 0 || start[streams] != vertices) throw new IllegalArgumentException("start");
+        for (int s = 0; s < streams; s++) if (start[s + 1] < start[s]) throw new IllegalArgumentException("start not ascending");
+        if (z.length != vertices || water.length != vertices || depth.length != vertices || width.length != vertices) {
+            throw new IllegalArgumentException("vertex arrays");
+        }
+        if (receiving.length != streams || end.length != streams) throw new IllegalArgumentException("stream arrays");
+        if ((kind == null) != (parent == null) || (kind == null) != (age == null)
+            || (kind != null && (kind.length != streams || parent.length != streams || age.length != streams))) {
+            throw new IllegalArgumentException("relict arrays");
+        }
+        boolean relicts = false;
+        for (int s = 0; s < streams; s++) {
+            if (kind == null || kind[s] == KIND_ACTIVE) {
+                if (relicts || (parent != null && parent[s] != -1)) throw new IllegalArgumentException("active stream " + s);
+                if (end[s] < END_JOIN || end[s] > END_LAKE) throw new IllegalArgumentException("active end " + s);
+                continue;
+            }
+            relicts = true;
+            int p = parent[s];
+            if (kind[s] < KIND_ACTIVE || kind[s] > KIND_PALEOCHANNEL || p < 0 || p >= streams || kind[p] != KIND_ACTIVE) {
+                throw new IllegalArgumentException("relict " + s);
+            }
+            boolean open = kind[s] == KIND_OPEN_BRANCH;
+            if (receiving[s] != (open ? p : -1) || end[s] != (open ? END_JOIN : END_CLOSED)) {
+                throw new IllegalArgumentException("relict end " + s);
+            }
+            for (int q = start[s] + 1; q < start[s + 1]; q++) {
+                if (water[q] != water[start[s]]) throw new IllegalArgumentException("relict level " + s);
+            }
+            if (open && !endsOnParent(start, x, z, water, s, p)) {
+                throw new IllegalArgumentException("open branch endpoint " + s);
+            }
+        }
+        if (lakeNodes.length != lakeLevel.length) throw new IllegalArgumentException("lake arrays");
+        if (cellsX < 1 || cellsZ < 1 || cellStart.length != cellsX * cellsZ + 1 || cellStart[0] != 0
+            || cellStart[cellsX * cellsZ] != cellSegment.length) {
+            throw new IllegalArgumentException("index");
+        }
+        ChannelVectors v = new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel,
+            lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment);
+        for (int q : cellSegment) {
+            if (q < 0 || q + 1 >= vertices || v.start[v.streamOf(q) + 1] <= q + 1) throw new IllegalArgumentException("segment " + q);
+        }
+        return v;
+    }
+
+    private static boolean endsOnParent(int[] start, float[] x, float[] z, float[] water, int s, int parent) {
+        if (start[s + 1] - start[s] < 2 || start[parent + 1] - start[parent] < 2) return false;
+        int last = start[s + 1] - 1;
+        if (!Float.isFinite(x[last]) || !Float.isFinite(z[last]) || !Float.isFinite(water[last])) return false;
+        for (int q = start[parent]; q < start[parent + 1]; q++) {
+            if (x[q] == x[last] && z[q] == z[last] && water[q] == water[last]) return true;
+        }
+        return false;
+    }
+
+    /** Stream of vertex q (binary search over start). */
+    public int streamOf(int q) {
+        int lo = 0;
+        int hi = streamCount - 1;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) >>> 1;
+            if (start[mid] <= q) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo;
+    }
+
+    /** Bytes of all arrays. */
+    public long bytes() {
+        return 4L * (start.length + x.length * 5L + order.length * 2L + lakeLevel.length + lakeNodes.length + cellStart.length
+            + cellSegment.length) + end.length + (kind == null ? 0L : kind.length * 9L)
+            + (shoulder == null ? 0L : 4L * shoulder.length);
+    }
+
+    /** Largest distance of a dropped vertex from the chord of its kept neighbours, blocks (revision 4: 0.15, was 0.05;
+     * depth 0.05, was 0.01; width 0.1, was 0.02). */
+    static final double THIN_POSITION = 0.15;
+    /** Largest level difference at a dropped vertex, blocks (1/1024: far below the 1/16 block of the stored final elevation). */
+    static final double THIN_LEVEL = 1.0 / 1024.0;
+    static final double THIN_DEPTH = 0.05;
+    static final double THIN_WIDTH = 0.1;
+    /** Longest kept segment, blocks: long segments would list their bounding box in many index cells they do not reach. */
+    static final double THIN_MAX_LENGTH = 64.0;
+
+    static double reach(ReadParameters rp, double w) {
+        double halfWidth = Math.max(0.5 * w, rp.minHalfWidth);
+        double reach = bankReach(rp, w, halfWidth);
+        return rp.lakeStrip > 0.0 ? Math.max(reach, halfWidth + rp.lakeStrip) : reach;
+    }
+
+    static double bankReach(ReadParameters rp, double w, double halfWidth) {
+        return halfWidth + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks) + rp.waterSearch + 1.0;
+    }
+
+    static ChannelVectors build(ChannelNetwork net, ErosionState st, ReadParameters rp, double originX, double originZ) {
+        int active = net.streams.size();
+        int streams = active + net.relicts.size();
+        int[] fullStart = new int[streams + 1];
+        for (int s = 0; s < active; s++) fullStart[s + 1] = fullStart[s] + net.streams.get(s).x.length;
+        for (int s = active; s < streams; s++) fullStart[s + 1] = fullStart[s] + net.relicts.get(s - active).x.length;
+        int full = fullStart[streams];
+        float[] fx = new float[full];
+        float[] fz = new float[full];
+        float[] fwater = new float[full];
+        float[] fdepth = new float[full];
+        float[] fwidth = new float[full];
+        float[] fshoulder = null;
+        int[] order = new int[streams];
+        int[] receiving = new int[streams];
+        byte[] end = new byte[streams];
+        byte[] kind = streams > active ? new byte[streams] : null;
+        int[] parent = streams > active ? new int[streams] : null;
+        float[] age = streams > active ? new float[streams] : null;
+        if (parent != null) java.util.Arrays.fill(parent, 0, active, -1);
+        // Relict reaches (revision 5c): one level on every vertex; an open branch ends on its parent's vertex, at the level
+        // that vertex is stored with.
+        for (int s = active; s < streams; s++) {
+            Planform.Relict rel = net.relicts.get(s - active);
+            ChannelNetwork.Stream of = net.streams.get(rel.stream);
+            boolean open = rel.kind == Planform.OPEN_BRANCH;
+            kind[s] = rel.kind;
+            parent[s] = rel.stream;
+            age[s] = (float) rel.age;
+            order[s] = of.order;
+            receiving[s] = open ? rel.stream : -1;
+            end[s] = open ? END_JOIN : END_CLOSED;
+            float level = (float) rel.level;
+            if (open) {
+                // The parent's level at the join vertex as the parent stores it (the running minimum of its float levels).
+                float prev = Float.POSITIVE_INFINITY;
+                for (int q = 0; q <= rel.joinVertex; q++) prev = Math.min((float) of.water[q], prev);
+                level = prev;
+            }
+            int m = rel.x.length;
+            for (int q = 0; q < m; q++) {
+                int g = fullStart[s] + q;
+                boolean join = open && q == m - 1;
+                fx[g] = (float) (join ? of.x[rel.joinVertex] : rel.x[q]);
+                fz[g] = (float) (join ? of.z[rel.joinVertex] : rel.z[q]);
+                fwater[g] = level;
+                fdepth[g] = (float) rel.depth[q];
+                fwidth[g] = (float) rel.width[q];
+            }
+        }
+        for (int s = 0; s < active; s++) {
+            ChannelNetwork.Stream sm = net.streams.get(s);
+            if (sm.shoulder != null) {
+                if (fshoulder == null) {
+                    fshoulder = new float[full];
+                    java.util.Arrays.fill(fshoulder, Float.NaN);
+                }
+                System.arraycopy(sm.shoulder, 0, fshoulder, fullStart[s], sm.shoulder.length);
+            }
+            ChannelNetwork.Reach last = net.reaches.get(sm.reaches[sm.reaches.length - 1]);
+            order[s] = sm.order;
+            receiving[s] = sm.receivingStream;
+            end[s] = last.oceanMouth ? END_OCEAN : last.lakeMouth ? END_LAKE : END_JOIN;
+            float prev = Float.POSITIVE_INFINITY;
+            for (int q = 0; q < sm.x.length; q++) {
+                int g = fullStart[s] + q;
+                fx[g] = (float) sm.x[q];
+                fz[g] = (float) sm.z[q];
+                // Rounding to float must not make a level rise downstream.
+                float wl = Math.min((float) sm.water[q], prev);
+                fwater[g] = wl;
+                prev = wl;
+                fdepth[g] = (float) (sm.water[q] - sm.bed[q]);
+                fwidth[g] = (float) sm.width[q];
+            }
+        }
+        // Vertices a tributary ends on stay (the tributary's last vertex is a copy of one of its receiver's vertices).
+        boolean[] pinned = new boolean[full];
+        if (fshoulder != null) {
+            for (int q = 0; q < full; q++) if (Float.isFinite(fshoulder[q])) {
+                pinned[q] = true;
+                if (q > 0) pinned[q - 1] = true;
+                if (q + 1 < full) pinned[q + 1] = true;
+            }
+        }
+        for (int s = 0; s < streams; s++) {
+            int r = receiving[s];
+            if (r < 0) continue;
+            int lastQ = fullStart[s + 1] - 1;
+            for (int q = fullStart[r]; q < fullStart[r + 1]; q++) {
+                if (fx[q] == fx[lastQ] && fz[q] == fz[lastQ]) pinned[q] = true;
+            }
+        }
+        boolean[] keep = new boolean[full];
+        int[] start = new int[streams + 1];
+        for (int s = 0; s < streams; s++) {
+            int a = fullStart[s];
+            int b = fullStart[s + 1] - 1;
+            keep[a] = true;
+            keep[b] = true;
+            int i = a;
+            while (i < b) {
+                int k = i + 1;
+                while (k < b && !pinned[k] && chordFits(fx, fz, fwater, fdepth, fwidth, i, k + 1)) k++;
+                keep[k] = true;
+                i = k;
+            }
+            int kept = 0;
+            for (int q = a; q <= b; q++) if (keep[q]) kept++;
+            start[s + 1] = start[s] + kept;
+        }
+        int total = start[streams];
+        float[] x = new float[total];
+        float[] z = new float[total];
+        float[] water = new float[total];
+        float[] depth = new float[total];
+        float[] width = new float[total];
+        float[] shoulder = fshoulder == null ? null : new float[total];
+        for (int q = 0, g = 0; q < full; q++) {
+            if (!keep[q]) continue;
+            x[g] = fx[q];
+            z[g] = fz[q];
+            water[g] = fwater[q];
+            depth[g] = fdepth[q];
+            width[g] = fwidth[q];
+            if (shoulder != null) shoulder[g] = fshoulder[q];
+            g++;
+        }
+        float[] lakeLevel = new float[st.lakeCount];
+        int[] lakeNodes = new int[st.lakeCount];
+        for (int k = 0; k < st.lakeCount; k++) lakeLevel[k] = st.lakeLevel[k];
+        for (int i = 0; i < st.lattice.size; i++) if (st.lakeId[i] >= 0) lakeNodes[st.lakeId[i]]++;
+
+        Lattice lat = st.lattice;
+        int cellsX = (int) Math.ceil((lat.width - 1) * lat.spacing / INDEX_CELL) + 1;
+        int cellsZ = (int) Math.ceil((lat.height - 1) * lat.spacing / INDEX_CELL) + 1;
+        int[] count = new int[cellsX * cellsZ + 1];
+        for (int pass = 0; pass < 2; pass++) {
+            int[] fill = pass == 1 ? new int[cellsX * cellsZ] : null;
+            int[] seg = pass == 1 ? new int[count[cellsX * cellsZ]] : null;
+            for (int s = 0; s < streams; s++) {
+                for (int q = start[s]; q + 1 < start[s + 1]; q++) {
+                    double r = reach(rp, Math.max(width[q], width[q + 1]));
+                    int ax = Math.max(0, (int) Math.floor((Math.min(x[q], x[q + 1]) - r - originX) / INDEX_CELL));
+                    int bx = Math.min(cellsX - 1, (int) Math.floor((Math.max(x[q], x[q + 1]) + r - originX) / INDEX_CELL));
+                    int az = Math.max(0, (int) Math.floor((Math.min(z[q], z[q + 1]) - r - originZ) / INDEX_CELL));
+                    int bz = Math.min(cellsZ - 1, (int) Math.floor((Math.max(z[q], z[q + 1]) + r - originZ) / INDEX_CELL));
+                    for (int cz = az; cz <= bz; cz++) {
+                        for (int cx = ax; cx <= bx; cx++) {
+                            int c = cz * cellsX + cx;
+                            if (pass == 0) count[c + 1]++;
+                            else seg[count[c] + fill[c]++] = q;
+                        }
+                    }
+                }
+            }
+            if (pass == 0) {
+                for (int c = 0; c < cellsX * cellsZ; c++) count[c + 1] += count[c];
+            } else {
+                return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel,
+                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder);
+            }
+        }
+        throw new IllegalStateException();
+    }
+
+    /** True when the chord from vertex i to vertex j reproduces every vertex between them within the thinning tolerances. */
+    private static boolean chordFits(float[] x, float[] z, float[] water, float[] depth, float[] width, int i, int j) {
+        double ex = x[j] - x[i];
+        double ez = z[j] - z[i];
+        double len2 = ex * ex + ez * ez;
+        if (len2 == 0.0 || len2 > THIN_MAX_LENGTH * THIN_MAX_LENGTH) return false;
+        for (int m = i + 1; m < j; m++) {
+            double px = x[m] - x[i];
+            double pz = z[m] - z[i];
+            double t = (px * ex + pz * ez) / len2;
+            if (t < 0.0 || t > 1.0) return false;
+            double dx = px - t * ex;
+            double dz = pz - t * ez;
+            if (dx * dx + dz * dz > THIN_POSITION * THIN_POSITION) return false;
+            if (Math.abs(water[i] + t * (water[j] - water[i]) - water[m]) > THIN_LEVEL) return false;
+            if (Math.abs(depth[i] + t * (depth[j] - depth[i]) - depth[m]) > THIN_DEPTH) return false;
+            if (Math.abs(width[i] + t * (width[j] - width[i]) - width[m]) > THIN_WIDTH) return false;
+        }
+        return true;
+    }
+}

@@ -96,6 +96,28 @@ public enum RenderMode {
             return rgba(cell.macroBiomeId, saturation, brightness);
         }
     },
+    HYPSOMETRIC {
+
+        @Override
+        public int getColor(Cell cell, Levels levels, float scale, float bias) {
+            float elevation = NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F);
+            float hue = NoiseUtil.lerp(0.34F, 0.0F, elevation);
+            float brightness = NoiseUtil.lerp(0.55F, 0.95F, elevation);
+            return rgba(hue, 0.75F, brightness);
+        }
+    },
+    TOPOGRAPHIC {
+
+        @Override
+        public int getColor(Cell cell, Levels levels, float scale, float bias) {
+            float elevation = NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F);
+            float contour = Math.abs((elevation * 24.0F) - (float) Math.floor(elevation * 24.0F) - 0.5F);
+            if (contour > 0.44F) {
+                return rgba(55, 48, 38);
+            }
+            return rgba(0.29F, 0.55F, NoiseUtil.lerp(0.45F, 0.9F, elevation));
+        }
+    },
     TERRAIN_REGION {
     	
         @Override
@@ -123,6 +145,11 @@ public enum RenderMode {
 
     public boolean handlesWater() {
         return false;
+    }
+
+    // The colour of water in every mode; the previews paint narrow REALISTIC channels with it.
+    public static int waterColor() {
+        return getWaterColor();
     }
 
     private static int getWaterColor() {

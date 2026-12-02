@@ -11,6 +11,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.continent.Continent;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
@@ -45,7 +46,9 @@ public record Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDi
 		WorldSettings worldSettings = preset.world();
 		ClimateSettings climateSettings = preset.climate();
 		
-		ClimateModule biomeNoise = new ClimateModule(context.seed, continent, worldSettings.controlPoints, climateSettings, context.levels);
+		ClimateModule biomeNoise = IslandGenerationPolicy.isEnhanced(preset.island())
+			? new EnhancedIslandClimateModule(context.seed, continent, worldSettings.controlPoints, climateSettings, context.levels)
+			: new ClimateModule(context.seed, continent, worldSettings.controlPoints, climateSettings, context.levels);
 		Levels levels = context.levels;
 		int randSeed = context.seed.next();
 		

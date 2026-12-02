@@ -1,0 +1,166 @@
+package raccoonman.reterraforged.world.worldgen.feature;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import com.mojang.serialization.Lifecycle;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
+import raccoonman.reterraforged.world.worldgen.util.PosUtil;
+
+/**
+ * RTF's desert crust and REALISTIC water, on a ProtoChunk: a sand bed at 100 under water 101..118 in a lake column of the water
+ * fixture, with a cell steep enough (gradient 0.35) and high enough for the crust. The water is left as it is; a dry column of the
+ * same overlay and the same column without an overlay get the crust, the latter without any cell lookup.
+ */
+class ErodeFeatureDesertTest {
+	static final int SEED = 0, MIN_Y = 0, HEIGHT = 256, BED = 100, TOP = 118;
+	static Preset preset;
+	static Levels levels;
+	static WaterFixtureOverlay fixture;
+	static MappedRegistry<Biome> biomes;
+	static int[] lake, dry;
+	static final List<GeneratorContext> CONTEXTS = new ArrayList<>();
+
+	@BeforeAll
+	static void setUp() {
+		TestContexts.bootstrapMinecraft();
+		preset = TestContexts.preset();
+		GeneratorContext probe = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), SEED, TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT);
+		levels = probe.levels;
+		Heightmap heightmap = probe.generator.getHeightmap();
+		long centre = heightmap.continent().getNearestCenter(0, 0);
+		int[] site = WaterFixtureOverlay.findSite(heightmap, levels, 16 << TestContexts.TILE_SIZE, PosUtil.unpackLeft(centre), PosUtil.unpackRight(centre));
+		fixture = new WaterFixtureOverlay(heightmap, levels, site[0], site[1]);
+		probe.close();
+		var vanilla = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME);
+		biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
+		biomes.register(Biomes.PLAINS, vanilla.getOrThrow(Biomes.PLAINS).value(), RegistrationInfo.BUILT_IN);
+		biomes.register(Biomes.DESERT, vanilla.getOrThrow(Biomes.DESERT).value(), RegistrationInfo.BUILT_IN);
+		biomes.freeze();
+		lake = new int[] { fixture.originX() + (int) WaterFixtureOverlay.LAKE_X, fixture.originZ() + (int) WaterFixtureOverlay.LAKE_Z };
+		GeneratorContext context = context(fixture);
+		Cell cell = new Cell();
+		context.lookup.applyCell(cell.reset(), lake[0], lake[1], false, false);
+		assertEquals(FluvialLandform.LAKE, cell.fluvialLandform, "the fixture's lake column");
+		assertTrue(WaterSurfaceResolver.surfaceY(cell, levels) != WaterSurfaceResolver.NO_WATER, "the lake column is wetted");
+		for (int d = 1; d < 200 && dry == null; d++) {
+			int x = lake[0], z = lake[1] + d;
+			context.lookup.applyCell(cell.reset(), x, z, false, false);
+			if (fixture.owns(x, z) && WaterSurfaceResolver.surfaceY(cell, levels) == WaterSurfaceResolver.NO_WATER && cell.fluvialLandform != FluvialLandform.BANK) {
+				dry = new int[] { x, z };
+			}
+		}
+		assertNotNull(dry, "a dry owned column south of the lake");
+		CONTEXTS.forEach(GeneratorContext::close);
+		CONTEXTS.clear();
+	}
+
+	@AfterEach
+	void closeContexts() {
+		CONTEXTS.forEach(GeneratorContext::close);
+		CONTEXTS.clear();
+	}
+
+	static GeneratorContext context(FluvialOverlay overlay) {
+		GeneratorContext context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), SEED, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		CONTEXTS.add(context);
+		return context;
+	}
+
+	static final class CountingLookup extends WorldLookup {
+		long calls;
+
+		CountingLookup(GeneratorContext context) {
+			super(context);
+		}
+
+		@Override
+		public boolean applyCell(Cell cell, int x, int z, boolean load, boolean applyClimate) {
+			this.calls++;
+			return super.applyCell(cell, x, z, load, applyClimate);
+		}
+	}
+
+	/** Runs the desert crust on a column of sand at BED under water BED+1..TOP and returns the column from BED to TOP. */
+	static BlockState[] erode(GeneratorContext context, int[] column) {
+		ChunkPos chunkPos = new ChunkPos(column[0] >> 4, column[1] >> 4);
+		ProtoChunk chunk = new ProtoChunk(chunkPos, UpgradeData.EMPTY, LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		chunk.setBlockState(pos.set(column[0], BED, column[1]), Blocks.SAND.defaultBlockState(), false);
+		for (int y = BED + 1; y <= TOP; y++) {
+			chunk.setBlockState(pos.set(column[0], y, column[1]), Blocks.WATER.defaultBlockState(), false);
+		}
+		Cell cell = new Cell();
+		context.lookup.applyCell(cell, column[0], column[1], false, false);
+		cell.gradient = 0.35F;
+		cell.height = levels.ground(20);
+		ErodeFeature.erodeDesert(ErodeFeature.fluvialContext(context, chunkPos), new Cell(), Noises.zero(), levels, chunk, cell, pos.set(column[0], TOP, column[1]), TOP);
+		BlockState[] states = new BlockState[TOP - BED + 1];
+		for (int y = BED; y <= TOP; y++) {
+			states[y - BED] = chunk.getBlockState(pos.set(column[0], y, column[1]));
+		}
+		return states;
+	}
+
+	@Test
+	void theCrustLeavesTheWaterOfAWettedColumnAlone() {
+		BlockState[] column = erode(context(fixture), lake);
+		assertSame(Blocks.SAND, column[0].getBlock(), "the bed");
+		for (int y = BED + 1; y <= TOP; y++) {
+			assertSame(Blocks.WATER, column[y - BED].getBlock(), "y " + y);
+		}
+	}
+
+	@Test
+	void aDryColumnAndAWorldWithoutAnOverlayStillGetTheCrust() {
+		BlockState[] owned = erode(context(fixture), dry);
+		GeneratorContext off = context(null);
+		CountingLookup lookups = new CountingLookup(off);
+		off.lookup = lookups;
+		assertNull(ErodeFeature.fluvialContext(off, new ChunkPos(lake[0] >> 4, lake[1] >> 4)), "no overlay");
+		long before = lookups.calls;
+		BlockState[] without = erode(off, lake);
+		assertEquals(before + 1, lookups.calls, "only the test's own cell lookup without an overlay");
+		for (BlockState[] column : List.of(owned, without)) {
+			for (int y = TOP - 3; y <= TOP; y++) {
+				assertSame(Blocks.SMOOTH_SANDSTONE, column[y - BED].getBlock(), "crust at y " + y);
+			}
+			assertSame(Blocks.WATER, column[TOP - 4 - BED].getBlock(), "water under the crust");
+		}
+	}
+}

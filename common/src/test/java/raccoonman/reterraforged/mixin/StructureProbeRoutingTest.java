@@ -22,6 +22,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.structure.StructureProbe;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
@@ -162,6 +163,8 @@ class StructureProbeRoutingTest {
 		set(Cache.class, cache, "map", new StampedBoundLongMap<>(16));
 		set(TileCache.class, tiles, "cache", cache);
 		set(TileCache.class, tiles, "tileSize", 3);
+		// The production cache consults the generator's prediction origin before joining an existing tile.
+		set(TileCache.class, tiles, "generator", allocate(TileGenerator.class));
 		return tiles;
 	}
 

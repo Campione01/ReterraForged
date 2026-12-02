@@ -1,0 +1,108 @@
+{
+  "world": {
+    "noiseEngine": "legacy",
+    "continent": {
+      "continentNoiseLacunarity": 4.3316584,
+      "continentSkipping": 0.38065326,
+      "continentSizeVariance": 0.5232412,
+      "continentType": "MULTI_IMPROVED",
+      "continentShape": "NATURAL",
+      "continentScale": 10000,
+      "continentJitter": 0.7
+    },
+    "controlPoints": {
+      "shallowOcean": 0.358,
+      "beach": 0.366,
+      "coast": 0.375,
+      "inland": 0.535,
+      "islandCoast": 0.16917923,
+      "deepOcean": 0.337
+    },
+    "properties": {
+      "seaLevel": 63,
+      "oceanDepth": 90,
+      "lavaLevel": -45,
+      "spawnType": "CONTINENT_CENTER",
+      "worldHeight": 1024,
+      "worldDepth": 80,
+      "shoreDepth": 0
+    }
+  },
+  "terrain": {
+    "torridonian": {
+      "weight": 5.2061853,
+      "baseScale": 1.6,
+      "verticalScale": 2.9948454,
+      "horizontalScale": 10.0
+    },
+    "mountains": {
+      "weight": 3.0824742,
+      "baseScale": 2.0,
+      "verticalScale": 6.4690723,
+      "horizontalScale": 5.5756016
+    },
+    "volcano": {
+      "weight": 0.29896906,
+      "baseScale": 2.0,
+      "verticalScale": 9.005155,
+      "horizontalScale": 3.1658292
+    },
+    "plateau": {
+      "weight": 1.5034364,
+      "baseScale": 0.7594502,
+      "verticalScale": 0.91065294,
+      "horizontalScale": 4.5446734
+    },
+    "badlands": {
+      "weight": 9.015464,
+      "baseScale": 0.28006873,
+      "verticalScale": 1.3316151,
+      "horizontalScale": 0.0
+    },
+    "plains": {
+      "weight": 4.046392,
+      "baseScale": 0.9755245,
+      "verticalScale": 1.0,
+      "horizontalScale": 4.19244
+    },
+    "hills": {
+      "weight": 3.5223367,
+      "baseScale": 1.5979382,
+      "verticalScale": 4.7027974,
+      "horizontalScale": 7.09622
+    },
+    "dales": {
+      "weight": 1.5567011,
+      "baseScale": 1.0104895,
+      "verticalScale": 3.9347079,
+      "horizontalScale": 5.24055
+    },
+    "general": {
+      "globalHorizontalScale": 5.0,
+      "fancyMountains": true,
+      "terrainSeedOffset": 0,
+      "terrainRegionSize": 3442,
+      "globalVerticalScale": 1.0
+    },
+    "steppe": {
+      "weight": 3.1443298,
+      "baseScale": 0.68041235,
+      "verticalScale": 1.3917526,
+      "horizontalScale": 0.077319585
+    }
+  },
+  "island": {
+    "offshoreDepth": 0.5,
+    "beachWidth": 0.13103147,
+    "beachCoverage": 0.50174826,
+    "islandHorizontalScale": 1.3066434,
+    "mountainChance": 0.50174826,
+    "volcanoChance": 0.5043706,
+    "islandHeight": 0.8395105,
+    "islandBaseScale": 0.60821676,
+    "islandVerticalScale": 1.7122377,
+    "enableArchipelago": true,
+    "islandDensity": 0.3103147,
+    "islandSize": 210.48952
+  }
+}

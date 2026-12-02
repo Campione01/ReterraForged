@@ -1,7 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction.tile;
 
 import java.lang.ref.SoftReference;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -10,6 +12,8 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.concurrent.cache.Cache;
 import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.cache.CacheManager;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
@@ -18,6 +22,8 @@ public class TileCache implements TileFactory {
 	private boolean queue;
 	private Cache<CacheEntry<Entry>> cache;
 	private TileGenerator generator;
+	@Nullable
+	private final MirrorFluvialOverlay mirror;
 	private volatile boolean closed;
 	// A failed tile fails at once for this long, then the next request generates it again.
 	long failureRetryMillis = 5000L;
@@ -30,6 +36,7 @@ public class TileCache implements TileFactory {
 		this.queue = queue;
 		this.cache = CacheManager.createCache(256, 60L, 20L, TimeUnit.SECONDS);
 		this.generator = generator;
+		this.mirror = generator.getFluvialOverlay() instanceof MirrorFluvialOverlay mirror ? mirror : null;
 	}
 
 	public TileGenerator getGenerator() {
@@ -38,9 +45,14 @@ public class TileCache implements TileFactory {
 
 	@Nullable
 	public Tile provideIfPresent(int tileX, int tileZ) {
-		@Nullable
-		CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
-		return entry != null && !failed(entry) ? entry.get().tile : null;
+		try (var scope = this.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
+			if (scope != null) FluvialQueryOrigin.checkInterrupted();
+			this.requireLiveOwner();
+			CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
+			Tile tile = entry != null && !failed(entry) ? this.read(entry).tile : null;
+			if (scope != null) FluvialQueryOrigin.checkInterrupted();
+			return tile;
+		}
 	}
 
 	@Nullable
@@ -50,13 +62,18 @@ public class TileCache implements TileFactory {
 
 	@Override
 	public Tile provide(int tileX, int tileZ) {
-		return this.computeEntry(tileX, tileZ).get().tile;
+		try (var scope = this.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
+			if (scope != null) FluvialQueryOrigin.checkInterrupted();
+			this.requireLiveOwner();
+			return this.read(this.computeEntry(tileX, tileZ)).tile;
+		}
 	}
 
 	@Override
 	public void queue(int tileX, int tileZ) {
 		// Nobody waits for a queued tile, so a closed cache does not start one.
 		if(this.queue && !this.closed) {
+			this.requireLiveOwner();
 			this.computeEntry(tileX, tileZ);
 		}
 	}
@@ -66,7 +83,7 @@ public class TileCache implements TileFactory {
 		long packedTilePos = PosUtil.pack(tileX, tileZ);
 		//TODO i dont think get should be able to return null here
 		CacheEntry<Entry> entry = this.cache.get(packedTilePos);
-		if(entry != null && !failed(entry) && entry.get().drop()) {
+		if(entry != null && !failed(entry) && this.read(entry).drop()) {
 			this.cache.remove(packedTilePos);
 		}
 	}
@@ -85,6 +102,16 @@ public class TileCache implements TileFactory {
 		}
 		this.cache.clear();
 		CacheManager.remove(this.cache);
+	}
+
+	private void requireLiveOwner() {
+		if (this.mirror != null) {
+			this.mirror.requireLiveOwner();
+		}
+	}
+
+	private Entry read(CacheEntry<Entry> entry) {
+		return this.generator.isFarView() ? entry.getInterruptibly() : entry.get();
 	}
 
 	private CacheEntry<Entry> computeEntry(int tileX, int tileZ) {
@@ -157,6 +184,16 @@ public class TileCache implements TileFactory {
 	private void fail(Pending entry, Throwable failure) {
 		long now = System.currentTimeMillis();
 		entry.settled = now;
+		if (this.generator.isFarView()) {
+			Throwable cause = failure;
+			while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+			if (cause instanceof CancellationException cancelled) {
+				entry.retryAt = 1L;
+				entry.result.completeExceptionally(cancelled);
+				this.cache.removeEntry(entry);
+				return;
+			}
+		}
 		entry.retryAt = Math.max(1L, now + this.failureRetryMillis);
 		entry.result.completeExceptionally(failure);
 	}

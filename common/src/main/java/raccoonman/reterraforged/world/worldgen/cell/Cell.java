@@ -9,6 +9,11 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.fakewater.FakeWaterBiomeTarget;
 
 public class Cell {
+    /** Only height and terrain classification are consumed for the coastal profile's original surface. */
+    public static final class GeometrySample extends Cell {}
+
+    /** Keeps island shoreline terrain available to the biome sampler. */
+    public static final class BiomeSample extends Cell {}
     private static final Cell DEFAULTS = new Cell();
     private static final Cell EMPTY = new Cell() {
 
@@ -22,6 +27,10 @@ public class Cell {
         return new SimpleResource<>(new Cell(), Cell::reset);
     });
     public float height;
+    // Raw negative deep floor, held out of the tile height filters.
+    public float seabedHeight;
+    // Positive ENHANCED relief on the continental shelf, kept when reshaping the underlying bed.
+    public float coastalIslandRelief;
     public float heightErosion;
     public float sediment;
     public float gradient;
@@ -29,6 +38,8 @@ public class Cell {
     public float regionTemperature;
     public float continentId;
     public float continentEdge;
+    // The advanced continent selector before the bay remap. Other continent types use continentEdge.
+    public float continentEdgeBeforeBay = Float.NaN;
     public float continentDistance;
     public float terrainRegionId;
     public float terrainRegionEdge;
@@ -40,6 +51,8 @@ public class Cell {
     public float riverMask;
     public int continentX;
     public int continentZ;
+    public int continentCellX;
+    public int continentCellZ;
     public boolean erosionMask;
     public Terrain terrain;
     public BiomeType biome;
@@ -51,6 +64,15 @@ public class Cell {
     
     @Deprecated(forRemoval = true)
     public float beachNoise;
+
+    // REALISTIC hydrology, written only by a FluvialOverlay. The landform is a FluvialLandform value; the water level is in
+    // the units of height (0 = no water surface).
+    public byte fluvialLandform;
+    public float fluvialWaterLevel;
+    public byte fluvialTerraceLevel;
+    public boolean fluvialGorgeWall;
+    // A lake cell far enough inside its lake to take the river climate (FluvialMarks.afterClimate).
+    public boolean fluvialRiverClimate;
 
     public Cell() {
         this.regionMoisture = 0.5F;
@@ -65,6 +87,8 @@ public class Cell {
     
     public void copyFrom(Cell other) {
         this.height = other.height;
+        this.seabedHeight = other.seabedHeight;
+        this.coastalIslandRelief = other.coastalIslandRelief;
         this.heightErosion = other.heightErosion;
         this.sediment = other.sediment;
         this.gradient = other.gradient;
@@ -72,6 +96,7 @@ public class Cell {
         this.regionTemperature = other.regionTemperature;
         this.continentId = other.continentId;
         this.continentEdge = other.continentEdge;
+        this.continentEdgeBeforeBay = other.continentEdgeBeforeBay;
         this.continentDistance = other.continentDistance;
         this.terrainRegionId = other.terrainRegionId;
         this.terrainRegionEdge = other.terrainRegionEdge;
@@ -83,6 +108,8 @@ public class Cell {
         this.riverMask = other.riverMask;
         this.continentX = other.continentX;
         this.continentZ = other.continentZ;
+        this.continentCellX = other.continentCellX;
+        this.continentCellZ = other.continentCellZ;
         this.erosionMask = other.erosionMask;
         this.terrain = other.terrain;
         this.biome = other.biome;
@@ -92,6 +119,11 @@ public class Cell {
         this.moisture = other.moisture;
         this.fakeWaterBiome = other.fakeWaterBiome;
         this.beachNoise = other.beachNoise;
+        this.fluvialLandform = other.fluvialLandform;
+        this.fluvialWaterLevel = other.fluvialWaterLevel;
+        this.fluvialTerraceLevel = other.fluvialTerraceLevel;
+        this.fluvialGorgeWall = other.fluvialGorgeWall;
+        this.fluvialRiverClimate = other.fluvialRiverClimate;
     }
 
     public Cell reset() {

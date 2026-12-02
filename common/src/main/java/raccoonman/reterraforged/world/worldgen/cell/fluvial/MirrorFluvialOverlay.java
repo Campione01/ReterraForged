@@ -1,0 +1,108 @@
+package raccoonman.reterraforged.world.worldgen.cell.fluvial;
+
+import java.util.function.IntPredicate;
+
+import org.jetbrains.annotations.Nullable;
+
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavailableException;
+
+/** A level's read-only view of the exact Overworld landscape it borrowed. */
+public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverlay.Lazy {
+	private final FluvialOverlayRegistry.OwnerBorrow borrow;
+	private final String dimension;
+
+	MirrorFluvialOverlay(FluvialOverlayRegistry.OwnerBorrow borrow, String dimension) {
+		this.borrow = borrow;
+		this.dimension = dimension;
+	}
+
+	public boolean isLiveMirrorOf(FluvialOverlay overlay) {
+		return overlay != null && this.borrow.overlay() == overlay;
+	}
+
+	/** Checks the borrow even when the caller can answer from its own cached cells. */
+	public void requireLiveOwner() {
+		this.owner();
+	}
+
+	private FluvialOverlay owner() {
+		FluvialOverlay overlay = this.borrow.overlay();
+		if (overlay == null) {
+			throw new LandmassUnavailableException("The Overworld REALISTIC landscape borrowed by " + this.dimension + " has closed");
+		}
+		return overlay;
+	}
+
+	@Override
+	public ReadLease retain(float minX, float minZ, float maxX, float maxZ) {
+		return this.owner().retain(minX, minZ, maxX, maxZ);
+	}
+
+	@Override
+	public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
+		return this.owner().intersects(minX, minZ, maxX, maxZ);
+	}
+
+	@Override
+	public boolean owns(float x, float z) {
+		return this.owner().owns(x, z);
+	}
+
+	@Override
+	public boolean suppressesLegacyRivers(Cell cell, float x, float z) {
+		return this.owner().suppressesLegacyRivers(cell, x, z);
+	}
+
+	@Override
+	public void mark(Cell cell, float x, float z) {
+		this.owner().mark(cell, x, z);
+	}
+
+	@Override
+	public boolean compose(Cell cell, float x, float z) {
+		return this.owner().compose(cell, x, z);
+	}
+
+	@Override
+	public Object newScratch() {
+		return this.owner().newScratch();
+	}
+
+	@Override
+	public void mark(Cell cell, float x, float z, Object scratch) {
+		this.owner().mark(cell, x, z, scratch);
+	}
+
+	@Override
+	public boolean compose(Cell cell, float x, float z, Object scratch) {
+		return this.owner().compose(cell, x, z, scratch);
+	}
+
+	@Override
+	@Nullable
+	public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
+		return this.owner().hardFaceLayers(x, z, gorge);
+	}
+
+	@Override
+	public boolean keepsSurface(int x, int z, Object scratch) {
+		return this.owner().keepsSurface(x, z, scratch);
+	}
+
+	@Override
+	@Nullable
+	public LandTemperature landTemperature() {
+		return this.owner().landTemperature();
+	}
+
+	@Override
+	public boolean ready(int minX, int minZ, int maxX, int maxZ) {
+		return FluvialOverlay.ready(this.owner(), minX, minZ, maxX, maxZ);
+	}
+
+	@Override
+	public void request(int minX, int minZ, int maxX, int maxZ, Priority priority) {
+		FluvialOverlay.request(this.owner(), minX, minZ, maxX, maxZ, priority);
+	}
+}

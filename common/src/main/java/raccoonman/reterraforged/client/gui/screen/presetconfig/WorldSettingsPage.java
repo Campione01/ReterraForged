@@ -1,9 +1,11 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import java.util.ArrayList;
 import java.util.Optional;
 
 import com.google.common.collect.ImmutableList;
 
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -11,8 +13,11 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.widget.Slider;
+import raccoonman.reterraforged.client.gui.widget.WidgetList;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
@@ -62,7 +67,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 		WorldSettings.ControlPoints controlPoints = world.controlPoints;
 		WorldSettings.Properties properties = world.properties;
 		
-		this.continentType = PresetWidgets.createCycle(
+		this.continentType = PresetWidgets.createEnumCycle(
 			ImmutableList.of(
 				ContinentType.MULTI,
 				ContinentType.SINGLE,
@@ -73,8 +78,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 				continent.continentType = value;
 				this.applyContinentType(value);
 				this.regenerate();
-			}, 
-			ContinentType::name
+			}
 		);
 		this.continentShape = PresetWidgets.createCycle(DistanceFunction.values(), continent.continentShape, RTFTranslationKeys.GUI_BUTTON_CONTINENT_SHAPE, (button, value) -> {
 			continent.continentShape = value;
@@ -100,11 +104,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.continentNoiseOctaves = PresetWidgets.createIntSlider(continent.continentNoiseOctaves, 1, 5, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_OCTAVES, (slider, value) -> {
-			continent.continentNoiseOctaves = (int) slider.scaleValue(value);
-			this.regenerate();
-			return value;
-		});
+		this.continentNoiseOctaves = continentNoiseOctavesSlider(continent, this::regenerate);
 		this.continentNoiseGain = PresetWidgets.createFloatSlider(continent.continentNoiseGain, 0.0F, 0.5F, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_GAIN, (slider, value) -> {
 			continent.continentNoiseGain = (float) slider.scaleValue(value);
 			this.regenerate();
@@ -172,7 +172,9 @@ public class WorldSettingsPage extends PresetEditorPage {
 		});
 		this.worldDepth = PresetWidgets.createIntSlider(properties.worldDepth, 0, 1024, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH, (slider, value) -> {
 			int nearestMultiple = getNearestMultiple(slider, (float) value, 16);
+			boolean changesFloor = properties.seabedMode == SeabedMode.UNCLAMPED && properties.worldDepth != nearestMultiple;
 			properties.worldDepth = nearestMultiple;
+			if (changesFloor) this.regenerate();
 			return slider.getSliderValue(nearestMultiple);
 		});
 		this.seaLevel = PresetWidgets.createIntSlider(properties.seaLevel, 0, 255, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL, (slider, value) -> {
@@ -184,6 +186,21 @@ public class WorldSettingsPage extends PresetEditorPage {
 			properties.oceanDepth = (int) slider.scaleValue(value);
 			this.regenerate();
 			return value;
+		});
+		CycleButton<SeabedMode> seabedMode = PresetWidgets.createCycle(SeabedMode.values(), properties.seabedMode, RTFTranslationKeys.GUI_BUTTON_SEABED_MODE, (button, value) -> {
+			properties.seabedMode = value;
+			this.regenerate();
+		});
+		Slider shoreDepth = PresetWidgets.createIntSlider(properties.shoreDepth, 0, 32, RTFTranslationKeys.GUI_SLIDER_SHORE_DEPTH, (slider, value) -> {
+			properties.shoreDepth = (int) slider.scaleValue(value);
+			this.regenerate();
+			return value;
+		});
+		WidgetList.Entry<AbstractWidget> shoreDepthRow = new WidgetList.Entry<>(shoreDepth);
+		CycleButton<ShoreProfileMode> shoreProfile = PresetWidgets.createCycle(ShoreProfileMode.values(), properties.shoreProfile, RTFTranslationKeys.GUI_BUTTON_SHORE_PROFILE, (button, value) -> {
+			properties.shoreProfile = value;
+			this.updateShoreDepthRow(shoreDepthRow, value);
+			this.regenerate();
 		});
 		this.lavaLevel = PresetWidgets.createIntSlider(properties.lavaLevel, -1024, 128, RTFTranslationKeys.GUI_SLIDER_LAVA_LEVEL, (slider, value) -> {
 			properties.lavaLevel = (int) slider.scaleValue(value);
@@ -216,17 +233,35 @@ public class WorldSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.worldDepth);
 		this.left.addWidget(this.seaLevel);
 		this.left.addWidget(this.oceanDepth);
+		this.left.addWidget(seabedMode);
+		this.left.addWidget(shoreProfile);
 		this.left.addWidget(this.lavaLevel);
+		this.updateShoreDepthRow(shoreDepthRow, properties.shoreProfile);
+	}
+
+	private void updateShoreDepthRow(WidgetList.Entry<AbstractWidget> shoreDepthRow, ShoreProfileMode mode) {
+		boolean show = mode == ShoreProfileMode.LEGACY_DEPTH;
+		if (this.left.children().contains(shoreDepthRow) == show) return;
+
+		var rows = new ArrayList<>(this.left.children());
+		if (show) {
+			// The Lava Level row follows the shore controls.
+			rows.add(rows.size() - 1, shoreDepthRow);
+		} else {
+			rows.remove(shoreDepthRow);
+		}
+		this.left.replaceEntries(rows);
+		this.left.setScrollAmount(this.left.getScrollAmount());
 	}
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new PresetListPage(this.screen));
+		return this.previous(PresetEditorRoute.WORLD);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new SurfaceSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.WORLD);
 	}
 	
 	private void applyContinentType(ContinentType type) {
@@ -240,6 +275,14 @@ public class WorldSettingsPage extends PresetEditorPage {
 		this.continentNoiseLacunarity.active = isMultiImproved;
 	}
 	
+	static Slider continentNoiseOctavesSlider(WorldSettings.Continent continent, Runnable regenerate) {
+		return PresetWidgets.createIntSlider(continent.continentNoiseOctaves, 1, 6, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_OCTAVES, (slider, value) -> {
+			continent.continentNoiseOctaves = (int) slider.scaleValue(value);
+			regenerate.run();
+			return value;
+		});
+	}
+
 	private static int getNearestMultiple(Slider slider, float value, int multiple)  {
 		int lerpedValue = (int) slider.lerpValue(value);
 		int lerpedMultiple = (int) slider.lerpValue((float) slider.getSliderValue(multiple));

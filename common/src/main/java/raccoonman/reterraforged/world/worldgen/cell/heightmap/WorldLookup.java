@@ -1,8 +1,15 @@
 package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 
@@ -14,20 +21,30 @@ public class WorldLookup {
 	private TileCache cache;
 	private Heightmap heightmap;
 	private Levels levels;
+	@Nullable
+	private final FluvialOverlay overlay;
+	@Nullable
+	private final MirrorFluvialOverlay mirror;
+	private final boolean farView;
 	
 	public WorldLookup(GeneratorContext context) {
 		this.cache = context.cache;
 		this.heightmap = context.generator.getHeightmap();
+		this.overlay = context.generator.getFluvialOverlay();
+		this.mirror = this.overlay instanceof MirrorFluvialOverlay mirror ? mirror : null;
+		this.farView = context.generator.isFarView();
 		this.waterLevel = context.levels.water;
 		this.beachLevel = context.levels.water(5);
 		this.levels = context.levels;
 	}
 	
 	public Heightmap getHeightmap() {
+		this.requireLiveOwner();
 		return this.heightmap;
 	}
 
 	public final Object cacheIdentity() {
+		this.requireLiveOwner();
 		return this.cacheIdentity;
 	}
 
@@ -36,6 +53,19 @@ public class WorldLookup {
 	}
 
 	public boolean applyCell(Cell cell, int x, int z, boolean load, boolean applyClimate) {
+		if (this.farView) {
+			try (var scope = FluvialQueryOrigin.farView()) {
+				FluvialQueryOrigin.checkInterrupted();
+				boolean cached = this.sample(cell, x, z, load, applyClimate);
+				FluvialQueryOrigin.checkInterrupted();
+				return cached;
+			}
+		}
+		return this.sample(cell, x, z, load, applyClimate);
+	}
+
+	private boolean sample(Cell cell, int x, int z, boolean load, boolean applyClimate) {
+		this.requireLiveOwner();
 		if (load && this.computeAccurate(cell, x, z)) {
 			return true;
 		}
@@ -43,6 +73,12 @@ public class WorldLookup {
 			return true;
 		}
 		return this.compute(cell, x, z, applyClimate);
+	}
+
+	private void requireLiveOwner() {
+		if (this.mirror != null) {
+			this.mirror.requireLiveOwner();
+		}
 	}
 
 	private boolean computeAccurate(Cell cell, int x, int z) {
@@ -53,9 +89,7 @@ public class WorldLookup {
 		if (c != null) {
 			cell.copyFrom(c);
 		}
-		if (cell.terrain != null && cell.terrain == TerrainType.ISLAND_BEACH && cell.height > this.waterLevel && cell.height <= this.beachLevel) {
-			cell.terrain = TerrainType.BEACH;
-		}
+		this.classifyIslandBeach(cell);
 		return cell.terrain != null;
 	}
 
@@ -68,22 +102,52 @@ public class WorldLookup {
 			if (c != null) {
 				cell.copyFrom(c);
 			}
-			if (cell.terrain != null && cell.terrain == TerrainType.ISLAND_BEACH && cell.height > this.waterLevel && cell.height <= this.beachLevel) {
-				cell.terrain = TerrainType.BEACH;
-			}
+			this.classifyIslandBeach(cell);
 			return cell.terrain != null;
 		}
 		return false;
 	}
 
 	private boolean compute(Cell cell, int x, int z, boolean applyClimate) {
-		this.heightmap.apply(cell, x, z, applyClimate);
+		FluvialOverlay overlay = this.overlay;
+		if (overlay == null) {
+			this.heightmap.apply(cell, x, z, applyClimate);
+		} else {
+			this.applyWithOverlay(overlay, cell, x, z, applyClimate);
+		}
 		if (cell.terrain == TerrainType.COAST && cell.height > this.waterLevel && cell.height <= this.beachLevel) {
 			cell.terrain = TerrainType.BEACH;
 		}
-		if (cell.terrain == TerrainType.ISLAND_BEACH && cell.height > this.waterLevel && cell.height <= this.beachLevel) {
+		this.classifyIslandBeach(cell);
+		return false;
+	}
+
+	private void classifyIslandBeach(Cell cell) {
+		if (cell.terrain == TerrainType.ISLAND_BEACH && cell.height > this.waterLevel && cell.height <= this.beachLevel
+				&& !(cell instanceof Cell.BiomeSample)) {
 			cell.terrain = TerrainType.BEACH;
 		}
-		return false;
+	}
+
+	// Heightmap.apply with the overlay, in the order of the Tile path (TileGenerator.fillWithOverlay, then composeWithOverlay);
+	// this path has no tile filters, so compose follows climate directly.
+	private void applyWithOverlay(FluvialOverlay overlay, Cell cell, int x, int z, boolean applyClimate) {
+		this.heightmap.applyTerrainForFilters(cell, x, z);
+		boolean owned = overlay.owns(x, z);
+		Object scratch = owned ? overlay.newScratch() : null;
+		if (owned) {
+			FluvialMarks.mark(overlay, this.heightmap, cell, x, z, scratch);
+			VolcanoPopulator.modifyVolcanoType(cell, this.heightmap.levels());
+		} else if (overlay.suppressesLegacyRivers(cell, x, z)) {
+			VolcanoPopulator.modifyVolcanoType(cell, this.heightmap.levels());
+		} else {
+			this.heightmap.applyRivers(cell, x, z, this.heightmap.continent().getRivermap(cell));
+		}
+		this.heightmap.finishTerrain(cell, x, z);
+		this.heightmap.applyClimate(cell, x, z, applyClimate);
+		if (owned) {
+			FluvialMarks.afterClimate(cell, this.heightmap, overlay.landTemperature());
+			overlay.compose(cell, x, z, scratch);
+		}
 	}
 }
