@@ -17,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
@@ -49,8 +50,8 @@ final class RevisionThreeLandscapeTest {
 		assertEquals("World fluvial binding", failure.format());
 		assertEquals("stored form", failure.layer());
 		assertEquals(3, failure.foundVersion());
-		assertEquals(5, failure.supportedVersion());
-		assertEquals(5, StoredFormFiles.STORED_FORM_VERSION);
+		assertEquals(StoredFormFiles.STORED_FORM_VERSION, failure.supportedVersion());
+		assertEquals(StoredForm.VERSION, StoredFormFiles.STORED_FORM_VERSION);
 	}
 
 	@Test

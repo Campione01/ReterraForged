@@ -13,6 +13,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMo
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /**
@@ -91,6 +92,7 @@ class IslandModeFingerprintTest {
 	}
 
 	private static void assertFingerprints(Preset preset, boolean archipelago, String... expected) {
+		preset.fluvialErosion().runoffProfile = FluvialRunoffProfile.LEGACY;
 		preset.island().enableArchipelago = archipelago;
 		Preset explicit = preset.copy();
 		explicit.island().generationMode = IslandGenerationMode.LEGACY;
@@ -102,6 +104,7 @@ class IslandModeFingerprintTest {
 		}
 		// The save codec now omits ENHANCED where the previous codec omitted LEGACY.
 		assertEquals(expected[2], PresetFingerprints.whole(preset));
+		assertEquals(expected[2], PresetFingerprints.forAdmission(preset));
 		assertNotEquals(expected[2], PresetFingerprints.whole(explicit));
 		if (archipelago) {
 			assertNotEquals(FluvialInputFingerprint.from(explicit), FluvialInputFingerprint.from(preset));

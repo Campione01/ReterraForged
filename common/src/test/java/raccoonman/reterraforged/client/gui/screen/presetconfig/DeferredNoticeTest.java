@@ -39,6 +39,29 @@ class DeferredNoticeTest {
 		assertArrayEquals(new Object[] { 2, 2 }, contents.getArgs());
 	}
 
+	// The neighbour search can stop at one of its caps; the strip then says the result holds only the islands it found.
+	@Test
+	void aSearchThatStoppedAtItsLimitSaysSo() {
+		Component notice = PresetEditorPage.searchStoppedNotice(new FluvialPreparationDispatch(3, 3, 0, StopReason.COMPLETED, List.of(), false));
+		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_SEARCH_STOPPED, ((TranslatableContents) notice.getContents()).getKey());
+		assertNull(PresetEditorPage.searchStoppedNotice(new FluvialPreparationDispatch(3, 3, 0, StopReason.COMPLETED, List.of(), true)));
+		assertNull(PresetEditorPage.searchStoppedNotice(null), "a result without a receipt");
+	}
+
+	// Beside another notice it follows as the next sentence: English with a space, Chinese without.
+	@Test
+	void twoNoticesJoinAsTheLanguageJoinsSentences() throws Exception {
+		Component first = Component.literal("a"), second = Component.literal("b");
+		assertNull(PresetEditorPage.joinedNotices(null, null));
+		assertEquals(first, PresetEditorPage.joinedNotices(first, null));
+		assertEquals(second, PresetEditorPage.joinedNotices(null, second));
+		TranslatableContents both = (TranslatableContents) PresetEditorPage.joinedNotices(first, second).getContents();
+		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_NOTICES, both.getKey());
+		assertArrayEquals(new Object[] { first, second }, both.getArgs());
+		assertEquals("%s %s", TranslationCoverageTest.lang("en_us").get(RTFTranslationKeys.GUI_FLUVIAL_NOTICES).getAsString());
+		assertEquals("%s%s", TranslationCoverageTest.lang("zh_cn").get(RTFTranslationKeys.GUI_FLUVIAL_NOTICES).getAsString());
+	}
+
 	@Test
 	void aCompleteOrUnknownStartNeedsNoNotice() {
 		assertNull(PresetEditorPage.deferredNotice(new FluvialPreparationDispatch(1, 1, 0, StopReason.COMPLETED, List.of())));

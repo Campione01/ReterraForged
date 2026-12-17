@@ -87,14 +87,12 @@ public final class FineLandComponents {
 		/** Empty means no coarse LAND within 768 blocks of any component sample. */
 		public Optional<CoarseMatch> nearestMatch() { return Optional.ofNullable(this.nearest); }
 		public Disposition disposition() {
-			if (this.nearest != null) return Disposition.ATTACHED;
-			return this.areaBlocksSquared() >= AREA_THRESHOLD ? Disposition.FINE_ONLY : Disposition.UNOWNED;
+			return Disposition.FINE_ONLY;
 		}
 	}
 
 	private final TerrainSurfaceSampler sampler;
 	private final TerrainSurfaceSampler.Sample sample = new TerrainSurfaceSampler.Sample();
-	private final NearestCoarseLand coarse;
 	private final BooleanSupplier cancelled;
 	private final CanonicalLandmassResolver.Limits limits;
 	private final Long2ObjectOpenHashMap<Outcome> memo = new Long2ObjectOpenHashMap<>();
@@ -114,7 +112,6 @@ public final class FineLandComponents {
 		Objects.requireNonNull(sampler);
 		this.sampler = sampler instanceof TerrainSampleMemo ? sampler : new TerrainSampleMemo(sampler, IslandDomainResolver.DEFAULT_MEMO_CAPACITY);
 		this.cancelled = Objects.requireNonNull(cancelled);
-		this.coarse = new NearestCoarseLand(COARSE_SPACING, this.sampler, this::isCancelled);
 		this.limits = Objects.requireNonNull(limits);
 		this.memoLimit = memoLimit;
 	}
@@ -137,44 +134,11 @@ public final class FineLandComponents {
 		return outcome;
 	}
 
-	/** Land nodes from which a source-free component is owned whatever its attachment: ceil(AREA_THRESHOLD / 16^2). */
-	static final int OWNED_AREA_NODES = (int) Math.ceilDiv(AREA_THRESHOLD, (long) FINE_SPACING * FINE_SPACING);
-
-	/**
-	 * Whether a 16-grid LAND sample has an owner under the geodesic and D7 rules, with bounded work and without building its
-	 * region: land reaching a coarse-grid node is owned by that region's sources; a source-free component of at least
-	 * {@link #OWNED_AREA_NODES} nodes is owned (attached or fine-only); a smaller closed one is owned only when attached. Land
-	 * whose identity a fixed limit refuses counts as owned, as it does for a lookup that stops on it. Sea answers false.
-	 */
+	/** Every represented LAND sample is part of an owned region, even when its full identity exceeds a limit. */
 	public boolean hasOwner(int blockX, int blockZ) {
 		if (blockX % FINE_SPACING != 0 || blockZ % FINE_SPACING != 0) throw new IllegalArgumentException("Fine LAND sample is not aligned");
 		checkCancelled();
-		long start = pack(blockX / FINE_SPACING, blockZ / FINE_SPACING);
-		Outcome cached = this.memo.get(start);
-		if (cached == ConnectedToCoarse.INSTANCE) return true;
-		if (cached instanceof ClosedIslet closed) return closed.disposition() != Disposition.UNOWNED;
-		if (!land(start)) return false;
-		if (onCoarseGrid(start)) return true;
-		var seen = new LongOpenHashSet();
-		var queue = new LongArrayFIFOQueue();
-		var nodes = new it.unimi.dsi.fastutil.longs.LongArrayList();
-		seen.add(start);
-		queue.enqueue(start);
-		nodes.add(start);
-		while (!queue.isEmpty()) {
-			checkCancelled();
-			long from = queue.dequeueLong();
-			for (int[] step : NEIGHBORS) {
-				int nx = x(from) + step[0], nz = z(from) + step[1];
-				if (nx < MIN_GRID || nx > MAX_GRID || nz < MIN_GRID || nz > MAX_GRID) continue;
-				long to = pack(nx, nz);
-				if (!seen.add(to) || !land(to)) continue;
-				if (onCoarseGrid(to) || nodes.size() + 1 >= OWNED_AREA_NODES) return true;
-				nodes.add(to);
-				queue.enqueue(to);
-			}
-		}
-		return nearest(nodes.toLongArray()) != null;
+		return land(pack(blockX / FINE_SPACING, blockZ / FINE_SPACING));
 	}
 
 	private final class Search {
@@ -228,7 +192,7 @@ public final class FineLandComponents {
 			LongArrays.quickSort(nodes, NearestCoarseLand::compareSigned);
 			var bounds = new HydrologyBounds(this.minX * FINE_SPACING, this.minZ * FINE_SPACING,
 				this.maxX * FINE_SPACING, this.maxZ * FINE_SPACING);
-			var result = new ClosedIslet(nodes, bounds, nearest(nodes));
+			var result = new ClosedIslet(nodes, bounds, null);
 			checkCancelled();
 			// Charge the array and its indexes together; a cached key must not pin an unbudgeted large component.
 			if (2L * nodes.length <= memoLimit - memoWeight) {
@@ -239,20 +203,6 @@ public final class FineLandComponents {
 		}
 	}
 
-	private CoarseMatch nearest(long[] nodes) {
-		CoarseMatch best = null;
-		for (long node : nodes) {
-			checkCancelled();
-			int x = x(node) * FINE_SPACING, z = z(node) * FINE_SPACING;
-			var candidate = this.coarse.nearestWithin(x, z, ATTACHMENT_RADIUS);
-			if (candidate.isEmpty()) continue;
-			long site = candidate.getAsLong();
-			long dx = (long) x(site) * COARSE_SPACING - x, dz = (long) z(site) * COARSE_SPACING - z;
-			long squared = dx * dx + dz * dz;
-			if (nearer(site, squared, best)) best = new CoarseMatch(site, squared);
-		}
-		return best;
-	}
 
 	/**
 	 * D7's attachment order, the one rule both the islet catalogue and the geodesic ownership use: the smaller squared distance,

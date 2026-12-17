@@ -30,6 +30,7 @@ import raccoonman.reterraforged.concurrent.cache.CacheManager;
 import raccoonman.reterraforged.concurrent.cache.ExpiringEntry;
 import raccoonman.reterraforged.concurrent.cache.map.LongMap;
 import raccoonman.reterraforged.concurrent.cache.map.StampedBoundLongMap;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCacheFixtures.HeldInsertMap;
@@ -62,6 +63,35 @@ class TileSingleFlightTest {
 	}
 
 	@Test
+	void aContendedSearchReadDefersUntilTheSameEntryIsAvailable() throws Exception {
+		var map = new StampedBoundLongMap<String>(4);
+		var locked = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var unavailable = new IllegalStateException("tile cache busy");
+		var write = threads.submit(() -> map.computeIfAbsent(7L, key -> {
+			locked.countDown();
+			try {
+				release.await();
+			} catch (InterruptedException interrupted) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException(interrupted);
+			}
+			return "ready";
+		}));
+		try {
+			assertTrue(locked.await(5, TimeUnit.SECONDS));
+			var read = threads.submit(() -> assertThrows(IllegalStateException.class,
+				() -> map.getIfAvailable(7L, () -> unavailable)));
+			assertSame(unavailable, read.get(5, TimeUnit.SECONDS));
+		} finally {
+			release.countDown();
+		}
+		assertEquals("ready", write.get(5, TimeUnit.SECONDS));
+		assertEquals("ready", map.getIfAvailable(7L, () -> unavailable));
+		assertNull(map.getIfAvailable(8L, () -> unavailable));
+	}
+
+	@Test
 	void manyThreadsAskingForOneTileGenerateItOnce() throws Exception {
 		CompletableFuture<Tile> gate = new CompletableFuture<>();
 		Scripted generator = new Scripted(source, (x, z) -> gate);
@@ -77,7 +107,7 @@ class TileSingleFlightTest {
 		LongMap<CacheEntry<?>> held = new HeldInsertMap<>(new StampedBoundLongMap<>(256), () -> {
 			arrived.countDown();
 			try {
-				proceed.await(60, TimeUnit.SECONDS);
+				assertTrue(TestDeadlines.await(proceed, 60, TimeUnit.SECONDS), "test did not release the held inserts");
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
@@ -88,11 +118,11 @@ class TileSingleFlightTest {
 			for (int n = 0; n < callers; n++) {
 				lookups.add(threads.submit(() -> tiles.provide(9, 9)));
 			}
-			assertTrue(arrived.await(60, TimeUnit.SECONDS), "every caller reached the insert");
+			assertTrue(TestDeadlines.await(arrived, 60, TimeUnit.SECONDS), "every caller reached the insert");
 			proceed.countDown();
 			gate.complete(tile);
 			for (Future<Tile> lookup : lookups) {
-				assertSame(tile, lookup.get(60, TimeUnit.SECONDS));
+				assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS));
 			}
 			assertEquals(1, generator.calls.get(), "sixteen callers, one generation");
 			assertEquals(1, held.size());
@@ -109,16 +139,30 @@ class TileSingleFlightTest {
 		Scripted generator = new Scripted(source, (x, z) -> gate);
 		TileCache tiles = new TileCache(TestContexts.TILE_SIZE, true, generator);
 		tiles.failureRetryMillis = TimeUnit.MINUTES.toMillis(10);
+		int callers = 8;
+		CountDownLatch waiting = new CountDownLatch(callers);
+		Cache<?> original = TileCacheFixtures.cacheOf(tiles);
+		original.close();
+		CacheManager.remove(original);
+		Cache<CacheEntry<?>> tracked = new Cache<>(256, 60L, 20L, TimeUnit.SECONDS, StampedBoundLongMap::new) {
+			@Override
+			public CacheEntry<?> get(long key) {
+				CacheEntry<?> entry = super.get(key);
+				if (entry != null && !entry.isDone()) waiting.countDown();
+				return entry;
+			}
+		};
+		TileCacheFixtures.replaceCache(tiles, tracked);
 		try {
+			tiles.queue(1, 1);
 			List<Future<Tile>> waiters = new ArrayList<>();
-			for (int n = 0; n < 8; n++) {
+			for (int n = 0; n < callers; n++) {
 				waiters.add(threads.submit(() -> tiles.provide(1, 1)));
 			}
-			TileCacheFixtures.await(() -> generator.calls.get() >= 1, "the tile was not requested");
-			Thread.sleep(200);
+			assertTrue(TestDeadlines.await(waiting, 60, TimeUnit.SECONDS), "every caller found the pending tile");
 			gate.completeExceptionally(new IllegalStateException("generation fails"));
 			for (Future<Tile> waiter : waiters) {
-				ExecutionException failure = assertThrows(ExecutionException.class, () -> waiter.get(60, TimeUnit.SECONDS));
+				ExecutionException failure = assertThrows(ExecutionException.class, () -> TestDeadlines.get(waiter, 60, TimeUnit.SECONDS));
 				assertInstanceOf(IllegalStateException.class, failure.getCause());
 				assertEquals("generation fails", failure.getCause().getMessage());
 			}
@@ -150,7 +194,7 @@ class TileSingleFlightTest {
 
 			long ready = System.currentTimeMillis();
 			gate.complete(tile);
-			assertSame(tile, lookup.get(60, TimeUnit.SECONDS));
+			assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS));
 			ExpiringEntry entry = TileCacheFixtures.entryAt(tiles, 5, 6);
 			assertNotNull(entry);
 			assertTrue(entry.getTimestamp() >= ready, "a finished tile counts from the moment it was ready");
@@ -175,7 +219,7 @@ class TileSingleFlightTest {
 			}
 			assertNull(TileCacheFixtures.entryAt(tiles, 1000, 1000), "the oldest entry made room");
 			gate.complete(tile);
-			assertSame(tile, lookup.get(60, TimeUnit.SECONDS), "its waiter still gets the tile");
+			assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS), "its waiter still gets the tile");
 			assertNull(TileCacheFixtures.entryAt(tiles, 1000, 1000), "an evicted tile does not come back");
 			assertEquals(256, TileCacheFixtures.entries(tiles));
 		} finally {
@@ -192,7 +236,7 @@ class TileSingleFlightTest {
 			if (x == 1) {
 				entered.countDown();
 				try {
-					leave.await(120, TimeUnit.SECONDS);
+					assertTrue(TestDeadlines.await(leave, 120, TimeUnit.SECONDS), "test did not release the slow submission");
 				} catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
 				}
@@ -202,11 +246,11 @@ class TileSingleFlightTest {
 		TileCache tiles = new TileCache(TestContexts.TILE_SIZE, true, generator);
 		try {
 			Future<Tile> slow = threads.submit(() -> tiles.provide(1, 1));
-			assertTrue(entered.await(60, TimeUnit.SECONDS), "the slow tile is being submitted");
+			assertTrue(TestDeadlines.await(entered, 60, TimeUnit.SECONDS), "the slow tile is being submitted");
 			Future<Tile> other = threads.submit(() -> tiles.provide(2, 2));
-			assertSame(tile, other.get(30, TimeUnit.SECONDS), "a lookup of another tile does not wait for the submission");
+			assertSame(tile, TestDeadlines.get(other, 30, TimeUnit.SECONDS), "a lookup of another tile does not wait for the submission");
 			leave.countDown();
-			assertSame(tile, slow.get(60, TimeUnit.SECONDS));
+			assertSame(tile, TestDeadlines.get(slow, 60, TimeUnit.SECONDS));
 		} finally {
 			leave.countDown();
 			tiles.close();
@@ -226,7 +270,7 @@ class TileSingleFlightTest {
 			context.generator.setExecutor(ThreadPools.WORLD_GEN);
 			Thread.sleep(20);
 			Future<Tile> retry = threads.submit(() -> context.cache.provideAtChunk(CHUNK_X, CHUNK_Z));
-			assertNotNull(retry.get(60, TimeUnit.SECONDS), "the tile is generated once the pool takes work again");
+			assertNotNull(TestDeadlines.get(retry, 60, TimeUnit.SECONDS), "the tile is generated once the pool takes work again");
 		} finally {
 			context.close();
 		}

@@ -197,7 +197,7 @@ public final class FixtureHydrologyScreenHook implements HydrologyScreenHook {
 			case HydrologyControlRequest.PregenerateLandmass pregenerate -> {
 				result = LANDMASSES.stream().filter(row -> row.id().equals(pregenerate.id())).findFirst()
 					.map(row -> switch (row.state()) {
-						case READY -> Result.ALREADY_COMMITTED;
+						case READY, QUICK_HYDROLOGY -> Result.ALREADY_COMMITTED;
 						case COMPUTING, QUEUED -> Result.ALREADY_QUEUED;
 						case UNCOMPUTED -> Result.QUEUED;
 						case DAMAGED, REFUSED, TEMPORARILY_UNAVAILABLE -> Result.UNAVAILABLE;
@@ -209,6 +209,7 @@ public final class FixtureHydrologyScreenHook implements HydrologyScreenHook {
 			case HydrologyControlRequest.SetStartAhead ignored -> { }
 			case HydrologyControlRequest.SetWorkers ignored -> { }
 			case HydrologyControlRequest.SetQuality ignored -> { }
+			case HydrologyControlRequest.SetFastMode ignored -> { }
 		}
 		return new ControlResult(request.requestId(), result, key, affected);
 	}

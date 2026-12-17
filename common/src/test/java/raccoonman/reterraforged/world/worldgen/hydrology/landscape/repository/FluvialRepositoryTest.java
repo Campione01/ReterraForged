@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -12,8 +13,12 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -23,15 +28,21 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository.Part;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreMemoryFaults;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -157,7 +168,7 @@ class FluvialRepositoryTest {
 		RasterTileCache tiles = cache(bounded);
 		int points = 4096;
 		int[] xs = new int[points], zs = new int[points];
-		float[] base = new float[points], height = new float[points], level = new float[points];
+		float[] base = new float[points], beachNoise = new float[points], height = new float[points], level = new float[points];
 		byte[] landform = new byte[points];
 		SplittableRandom random = new SplittableRandom(7);
 		Cell cell = new Cell();
@@ -166,6 +177,7 @@ class FluvialRepositoryTest {
 			zs[i] = random.nextInt(fixture.box[1], fixture.box[3] + 1);
 			fixture.heightmap.applyTerrain(cell.reset(), xs[i], zs[i]);
 			base[i] = cell.height;
+			beachNoise[i] = cell.beachNoise;
 			fixture.overlay.compose(cell, xs[i], zs[i]);
 			height[i] = cell.height;
 			level[i] = cell.fluvialWaterLevel;
@@ -190,6 +202,7 @@ class FluvialRepositoryTest {
 						RealisticFluvialOverlay overlay = (n & 1) == 0 ? bounded : unbounded;
 						c.reset();
 						c.height = base[i];
+						c.beachNoise = beachNoise[i];
 						overlay.compose(c, xs[i], zs[i], scratch);
 						if (Float.floatToRawIntBits(c.height) != Float.floatToRawIntBits(height[i]) || c.fluvialLandform != landform[i]
 							|| Float.floatToRawIntBits(c.fluvialWaterLevel) != Float.floatToRawIntBits(level[i])) {
@@ -230,14 +243,61 @@ class FluvialRepositoryTest {
 			maximum.get(), capacity, tiles.loads(), releases.get() / 64);
 	}
 
+	@ParameterizedTest
+	@EnumSource(Part.class)
+	void aMemoryRefusalAtEachReadLeavesTheStoreIntact(Part part) throws Exception {
+		Path copy = copyStore("memory-" + part);
+		var before = storeState(copy);
+		Throwable direct = part == Part.RASTER ? new OutOfMemoryError("simulated read failure") : StoreMemoryFaults.refused();
+		for (Throwable fault : List.of(direct, StoreMemoryFaults.wrapped(StoreMemoryFaults.shortage()))) {
+			String at = part + " / " + fault.getClass().getSimpleName();
+			var failure = assertThrows(FluvialOverlayUnavailableException.class,
+				() -> FluvialRepository.load(copy, files.manifest.key(), files.identity, 1, true, failRead(part, fault)), at);
+			assertEquals(Reason.NOT_ENOUGH_MEMORY, failure.reason(), at);
+			assertSame(fault, failure.getCause(), at);
+			assertEquals(before, storeState(copy), at);
+		}
+	}
+
+	private static FluvialRepository.Reader failRead(Part target, Throwable fault) {
+		return new FluvialRepository.Reader() {
+			@Override
+			<T> T read(Part part, ArtifactKey key, String island, FluvialRepository.Read<T> source) throws FluvialOverlayUnavailableException {
+				return super.read(part, key, island, () -> {
+					T result = source.run();
+					if (part != target) return result;
+					if (fault instanceof IOException checked) throw checked;
+					if (fault instanceof RuntimeException unchecked) throw unchecked;
+					throw (OutOfMemoryError) fault;
+				});
+			}
+		};
+	}
+
+	private record StoreFile(Object key, FileTime modified, ArtifactFingerprint bytes) {}
+
+	private static Map<Path, StoreFile> storeState(Path root) throws IOException {
+		Map<Path, StoreFile> state = new HashMap<>();
+		try (var paths = Files.walk(root)) {
+			for (Path path : paths.toList()) {
+				BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
+				state.put(root.relativize(path), new StoreFile(attributes.fileKey(), attributes.lastModifiedTime(),
+					attributes.isRegularFile() ? ArtifactFingerprint.hash(Files.readAllBytes(path)) : null));
+			}
+		}
+		return state;
+	}
+
 	@Test
 	void openVerifiesEveryFileSoAFlippedTileByteFailsBeforeAnyTileIsRead() throws Exception {
 		Path copy = copyStore("flipped-at-open");
 		long position = tileBlobPosition(copy);
 		flip(copy.resolve(STORE_DIRECTORY).resolve(files.written.raster().fileName()), position);
+		var before = storeState(copy);
 		FluvialOverlayUnavailableException failure = assertThrows(FluvialOverlayUnavailableException.class,
 			() -> FluvialRepository.open(copy, files.manifest.key(), files.identity, 8));
 		assertEquals(Reason.CORRUPT, failure.reason());
+		assertEquals(before, storeState(copy));
 		System.out.println("[repository] flipped tile byte at open: " + failure.getMessage());
 	}
 

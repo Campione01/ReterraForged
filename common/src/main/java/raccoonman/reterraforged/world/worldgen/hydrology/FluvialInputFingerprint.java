@@ -2,30 +2,43 @@ package raccoonman.reterraforged.world.worldgen.hydrology;
 
 import com.google.gson.JsonObject;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 
 public final class FluvialInputFingerprint {
 	public static final int INPUT_VERSION = 2;
 	/** 2: the number of islands computed before the world starts left the identity; it only says how many entries are seeded. */
 	public static final int SETTINGS_VERSION = 2;
-	public static final int PUBLIC_PARAMETERS_VERSION = 2;
+	public static final int PUBLIC_PARAMETERS_VERSION = PublicSettings.MAPPING_VERSION;
 
 	private FluvialInputFingerprint() {
 	}
 
 	public static ArtifactFingerprint from(Preset preset) {
+		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset));
+	}
+
+	/** Identity of the terrain and climate inputs sampled by the native runoff producer. */
+	public static ArtifactFingerprint climateRunoff(Preset preset) {
+		var terrain = terrainProjection(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset));
+		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(terrain));
+	}
+
+	private static int inputVersion(Preset preset) {
 		var properties = preset.world().properties;
-		// The exact old terrain still has its old identity when both legacy settings select it.
+		// Both legacy terrain settings select the version-1 terrain projection.
 		boolean legacy = properties.seabedMode == SeabedMode.LEGACY_ZERO && properties.shoreProfile != ShoreProfileMode.COASTAL
 			&& !IslandGenerationPolicy.isEnhanced(preset.island());
-		return from(preset, legacy ? 1 : INPUT_VERSION, false, PresetFingerprinting.effectiveIslandMode(preset));
+		return legacy ? 1 : INPUT_VERSION;
 	}
 
 	/** The A7 input projection using the selected mode. */
@@ -39,6 +52,22 @@ public final class FluvialInputFingerprint {
 	}
 
 	private static ArtifactFingerprint from(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode) {
+		JsonObject relevant = terrainProjection(preset, version, legacyProjection, islandMode);
+		if (usesClimateRunoff(preset)) {
+			String runoffPreset = legacyProjection ? climateRunoff(preset).value() : PresetFingerprinting.sha256(relevant);
+			relevant.addProperty("runoffProfile", preset.fluvialErosion().runoffProfile.getSerializedName());
+			relevant.addProperty("runoffPreset", runoffPreset);
+		}
+		relevant.addProperty("hydrologyMode", preset.rivers().hydrologyMode.getSerializedName());
+		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
+	}
+
+	static boolean usesClimateRunoff(Preset preset) {
+		return preset.rivers().hydrologyMode == HydrologyMode.REALISTIC
+			&& preset.fluvialErosion().runoffProfile != FluvialRunoffProfile.LEGACY;
+	}
+
+	private static JsonObject terrainProjection(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode) {
 		JsonObject encoded = PresetFingerprinting.encode(preset);
 		JsonObject relevant = new JsonObject();
 		relevant.addProperty("inputFingerprintVersion", version);
@@ -59,8 +88,7 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("enhancedCoastRevision", 1);
 		}
 		PresetFingerprinting.copy(encoded, relevant, "climate");
-		relevant.addProperty("hydrologyMode", preset.rivers().hydrologyMode.getSerializedName());
-		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
+		return relevant;
 	}
 
 	/** Production's settings fingerprint (forcing {@link ErosionForcing#PRODUCTION}). */
@@ -79,15 +107,29 @@ public final class FluvialInputFingerprint {
 		});
 		JsonObject relevant = new JsonObject();
 		relevant.addProperty("settingsVersion", SETTINGS_VERSION);
-		relevant.addProperty("publicParametersVersion", PUBLIC_PARAMETERS_VERSION);
+		relevant.addProperty("publicParametersVersion", publicParametersVersion(forcing));
 		relevant.addProperty("nodeBudget", settings.quality.nodeBudget());
 		relevant.addProperty("erosionStrength", settings.erosionStrength);
 		relevant.addProperty("valleyWidth", settings.valleyWidth);
 		relevant.addProperty("lakeAmount", settings.lakeAmount);
 		relevant.addProperty("evolutionSeed", settings.evolutionSeed);
+		if (forcing == ErosionForcing.PRODUCTION) {
+			relevant.addProperty("landscapeAge", settings.landscapeAge);
+			relevant.addProperty("sedimentTicks", settings.sedimentTicks);
+			relevant.addProperty("meanderTicks", settings.meanderTicks);
+			relevant.addProperty("historyTicks", settings.historyTicks);
+			relevant.addProperty("densityTicks", settings.densityTicks);
+		}
 		if (forcing != ErosionForcing.PRODUCTION) relevant.addProperty("erosionForcing", forcing.name());
+		if (settings.runoffProfile != FluvialRunoffProfile.LEGACY) {
+			relevant.addProperty("runoffProfile", settings.runoffProfile.getSerializedName());
+		}
 		overrides.values().forEach(relevant::addProperty);
 		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
+	}
+
+	public static int publicParametersVersion(ErosionForcing forcing) {
+		return forcing == ErosionForcing.PRODUCTION ? PUBLIC_PARAMETERS_VERSION : PublicSettings.LEGACY_MAPPING_VERSION;
 	}
 
 	public static int solverSeed(long worldSeed, int evolutionSeed) {

@@ -20,11 +20,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class HydrologyWorkersTest {
 	@Test
 	void leavesReserveAtLeastAQuarterAndAlwaysLeaveTwoWhenPossible() {
@@ -109,10 +112,12 @@ class HydrologyWorkersTest {
 				await(entered);
 				caller.interrupt();
 				await(requested);
-				assertFalse(returned.await(100, TimeUnit.MILLISECONDS), "the body still owns state after it is interrupted");
+				TestDeadlines.await(() -> caller.getState() == Thread.State.WAITING || returned.getCount() == 0,
+					10, TimeUnit.SECONDS, "the interrupted coordinator drains the body or returns prematurely");
+				assertEquals(1L, returned.getCount(), "the body still owns state after it is interrupted");
 			} finally {
 				release.countDown();
-				caller.join(TimeUnit.SECONDS.toMillis(10));
+				TestDeadlines.join(caller, 10, TimeUnit.SECONDS);
 			}
 			assertInstanceOf(CancellationException.class, failure.get());
 			assertTrue(bodyLeft.get());
@@ -149,14 +154,14 @@ class HydrologyWorkersTest {
 			}
 			assertNotNull(work);
 			allowNested.countDown();
-			assertTrue(work.awaitDrained(10_000L));
+			assertTrue(work.awaitDrained(TimeUnit.NANOSECONDS.toMillis(TestDeadlines.nanos(10, TimeUnit.SECONDS))));
 			assertNull(work.failure());
 			assertEquals(List.of(0, 1, 2, 3), visits);
 			long charged = nanos.get();
 			assertTrue(charged > 0);
 			var unrelated = outer.trySubmit(Thread.NORM_PRIORITY, () -> {});
 			assertNotNull(unrelated);
-			assertTrue(unrelated.awaitDrained(10_000L));
+			assertTrue(unrelated.awaitDrained(TimeUnit.NANOSECONDS.toMillis(TestDeadlines.nanos(10, TimeUnit.SECONDS))));
 			assertEquals(charged, nanos.get(), "observer leaked into another scope");
 		} finally {
 			allowNested.countDown();
@@ -193,7 +198,7 @@ class HydrologyWorkersTest {
 
 	private static void await(CountDownLatch latch) {
 		try {
-			assertTrue(latch.await(10, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(latch, 10, TimeUnit.SECONDS));
 		} catch (InterruptedException stopped) {
 			Thread.currentThread().interrupt();
 			throw new AssertionError(stopped);

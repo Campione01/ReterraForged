@@ -36,6 +36,11 @@ final class NodeKindBuilder {
 		return Math.min(InputRules.OWN_RING, Math.max(2, Math.ceilDiv(96, spacing)));
 	}
 
+	// An owned block rounds to its nearest node, but the reader samples floor(u)-1 through floor(u)+2.
+	static int clearanceNodes(int spacing) {
+		return ringNodes(spacing) + 2;
+	}
+
 	/** Reduces land candidates in place, then delegates the meanings of kinds and the ocean ring to the core. */
 	static Result build(PreparationLattice lattice, float[] elevation, byte[] candidates, long[] riverMaps,
 		long[] coarseLand, int coarseSpacing, int anchorX, int anchorZ, float seaLevel, BooleanSupplier cancelled,
@@ -69,6 +74,9 @@ final class NodeKindBuilder {
 		Arrays.sort(riverContinents);
 		LatticeSampler.checkCancelled(cancelled);
 		byte[] kind = InputRules.nodeKinds(elevation, candidates, seaLevel);
+		if (geometry != null && geometry.independentIslet()) {
+			requireFineTerminals(lattice, kind, geometry, cancelled);
+		}
 		LatticeSampler.checkCancelled(cancelled);
 		byte[] owned = InputRules.ownership(kind, lattice.width(), lattice.height(), ringNodes(lattice.spacing()));
 		for (int n = 0; n < owned.length; n++) {
@@ -82,6 +90,29 @@ final class NodeKindBuilder {
 		}
 		LatticeSampler.checkCancelled(cancelled);
 		return new Result(kind, owned, riverContinents, landNodes);
+	}
+
+	/** Drainage terminals remain wet input even when a different landmass owns the marine write. */
+	private static void requireFineTerminals(PreparationLattice lattice, byte[] kind, LandmassOwnership geometry,
+		BooleanSupplier cancelled) throws FluvialPreparationRefusedException {
+		int width = lattice.width(), height = lattice.height();
+		boolean found = false;
+		for (int n = 0; n < kind.length; n++) {
+			if ((n & CHECK_MASK) == 0) LatticeSampler.checkCancelled(cancelled);
+			if (kind[n] != HydrologyInput.OCEAN) continue;
+			int x = n % width, z = n / width;
+			boolean nearLand = false;
+			for (int j = Math.max(0, z - 1); j <= Math.min(height - 1, z + 1) && !nearLand; j++) {
+				for (int i = Math.max(0, x - 1); i <= Math.min(width - 1, x + 1); i++) {
+					if (kind[j * width + i] == HydrologyInput.LAND) { nearLand = true; break; }
+				}
+			}
+			if (!nearLand) continue;
+			if (geometry.guardedOutlet(lattice.blockX(x), lattice.blockZ(z), lattice.spacing())) found = true;
+			else kind[n] = HydrologyInput.UNOWNED_LAND;
+		}
+		if (!found) throw new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.NO_COASTAL_BASIN,
+			"No guarded wet outlet reaches the independent islet's solve lattice");
 	}
 
 	/**
@@ -217,7 +248,7 @@ final class NodeKindBuilder {
 		private final int[] extentX = {Integer.MAX_VALUE, Integer.MIN_VALUE, 0, 0};
 		private final int[] extentZ = {0, 0, Integer.MAX_VALUE, Integer.MIN_VALUE};
 
-		private void include(int i, int j) {
+		void include(int i, int j) {
 			if (i < this.extentX[WEST]) this.setExtent(WEST, i, j);
 			if (i > this.extentX[EAST]) this.setExtent(EAST, i, j);
 			if (j < this.extentZ[NORTH]) this.setExtent(NORTH, i, j);

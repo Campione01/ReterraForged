@@ -22,7 +22,9 @@ public final class FluvialPreparationRefusedException extends IOException {
 		OCEAN_GUARD_BAND_UNPROVED,
 		ISLAND_NOT_ENCLOSED,
 		SPAWN_NOT_ON_LAND,
-		SPAWN_NOT_ON_ISLAND
+		SPAWN_NOT_ON_ISLAND,
+		FULL_MODE_TOO_LARGE,
+		ADAPTIVE_SUPPORT_UNCERTIFIED
 	}
 
 	public enum Scope { WORLD, MACHINE_OR_SESSION }
@@ -40,6 +42,10 @@ public final class FluvialPreparationRefusedException extends IOException {
 	public record SpawnIsland(int anchorX, int anchorZ) implements java.io.Serializable {
 	}
 
+	/** Total heap allocations, distinct from a solver refusal's free-space comparison. */
+	public record Forecast(long requiredMiB, long maximumMiB, boolean lowerBound) implements java.io.Serializable {}
+
+	private final @Nullable Forecast forecast;
 	private final Kind kind;
 	private final @Nullable Memory memory;
 	private final int excludedNodes;
@@ -64,7 +70,14 @@ public final class FluvialPreparationRefusedException extends IOException {
 
 	private FluvialPreparationRefusedException(Kind kind, String message, @Nullable Memory memory, int excludedNodes,
 		@Nullable String coreReason, @Nullable Border border, @Nullable SpawnIsland spawnIsland, @Nullable LandmassPreparation.Refused canonicalRefusal) {
+		this(kind, message, memory, excludedNodes, coreReason, border, spawnIsland, canonicalRefusal, null);
+	}
+
+	private FluvialPreparationRefusedException(Kind kind, String message, @Nullable Memory memory, int excludedNodes,
+		@Nullable String coreReason, @Nullable Border border, @Nullable SpawnIsland spawnIsland,
+		@Nullable LandmassPreparation.Refused canonicalRefusal, @Nullable Forecast forecast) {
 		super(message);
+		this.forecast = forecast;
 		this.kind = kind;
 		this.memory = memory;
 		this.excludedNodes = excludedNodes;
@@ -74,12 +87,28 @@ public final class FluvialPreparationRefusedException extends IOException {
 		this.canonicalRefusal = canonicalRefusal;
 	}
 
+	public static FluvialPreparationRefusedException previewMemory(Throwable failure) {
+		var refusal = new FluvialPreparationRefusedException(Kind.NOT_ENOUGH_MEMORY,
+			"Not enough memory to verify the cached REALISTIC landscape");
+		refusal.initCause(failure);
+		return refusal;
+	}
+
+	static FluvialPreparationRefusedException memoryForecast(long minimumHeapBytes, long maxHeapBytes, boolean lowerBound) {
+		var allocation = new Forecast(Math.ceilDiv(minimumHeapBytes, 512L << 20) * 512, maxHeapBytes >> 20, lowerBound);
+		return new FluvialPreparationRefusedException(Kind.NOT_ENOUGH_MEMORY,
+			"Full-mode forecast needs at least " + allocation.requiredMiB() + " MiB of heap, configured " + allocation.maximumMiB() + " MiB",
+			null, 0, null, null, null, null, allocation);
+	}
+
+	public @Nullable Forecast forecast() { return this.forecast; }
 	public Kind kind() { return this.kind; }
 	/** A machine/session refusal is not a durable fact about the world and must not be stored. */
 	public Scope scope() {
 		if (this.canonicalRefusal != null) return this.canonicalRefusal.scope();
 		return switch (this.kind) {
-			case NOT_ENOUGH_MEMORY, UNSUPPORTED_TERRAIN_TYPES -> Scope.MACHINE_OR_SESSION;
+			case NOT_ENOUGH_MEMORY, UNSUPPORTED_TERRAIN_TYPES, FULL_MODE_TOO_LARGE,
+				ADAPTIVE_SUPPORT_UNCERTIFIED -> Scope.MACHINE_OR_SESSION;
 			default -> Scope.WORLD;
 		};
 	}
@@ -104,6 +133,11 @@ public final class FluvialPreparationRefusedException extends IOException {
 			if (cause instanceof FluvialPreparationRefusedException refusal) return refusal;
 		}
 		return null;
+	}
+
+	static FluvialPreparationRefusedException fullModeTooLarge() {
+		return new FluvialPreparationRefusedException(Kind.FULL_MODE_TOO_LARGE,
+			"This continent is too large for full mode. Turn on Quick Hydrology or reduce Continent Scale.");
 	}
 
 	static FluvialPreparationRefusedException noCoastalBasin(String coreReason) {
@@ -156,6 +190,10 @@ public final class FluvialPreparationRefusedException extends IOException {
 		}
 		if (failure.kind() == LandmassPreparation.FailureKind.NOT_ENOUGH_MEMORY) {
 			var memory = failure.memory();
+			if (memory.shortage() != null && memory.shortage().binding != null) {
+				var reading = memory.shortage().binding;
+				return memoryForecast(reading.minimumHeap(FluvialPreparationRequest.Origin.EDITOR), reading.maxHeap(), true);
+			}
 			return new FluvialPreparationRefusedException(Kind.NOT_ENOUGH_MEMORY, failure.message(),
 				new Memory(requested, Math.ceilDiv(memory.requiredBytes(), 1L << 20), memory.availableBytes() / (1L << 20), null),
 				0, null, null, null, failure);

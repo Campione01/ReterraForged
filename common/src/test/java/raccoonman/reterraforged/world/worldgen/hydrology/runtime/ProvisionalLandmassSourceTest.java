@@ -271,6 +271,7 @@ class ProvisionalLandmassSourceTest {
 	void heapAndTheSessionsTerrainTableAreNotRefusalsOfTheWorld() {
 		assertFalse(ProvisionalLandmassSource.ofTheWorld(Kind.NOT_ENOUGH_MEMORY));
 		assertFalse(ProvisionalLandmassSource.ofTheWorld(Kind.UNSUPPORTED_TERRAIN_TYPES));
+		assertFalse(ProvisionalLandmassSource.ofTheWorld(Kind.ADAPTIVE_SUPPORT_UNCERTIFIED));
 		for (Kind kind : new Kind[] { Kind.NO_COASTAL_BASIN, Kind.LAND_EXCLUDED, Kind.TOO_MANY_RIVER_MAPS, Kind.OCEAN_GUARD_BAND_UNPROVED, Kind.ISLAND_NOT_ENCLOSED }) {
 			assertTrue(ProvisionalLandmassSource.ofTheWorld(kind), kind.name());
 		}

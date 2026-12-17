@@ -21,8 +21,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -31,7 +33,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 
 /** The existing real 47,089-node islet fixture, with one real preparation alive at a time under the 512 MiB test heap. */
-@Timeout(value = 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 300 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class ProvisionalPreparationSuspensionTest {
     private static final int JAVA_PRIORITY = 2;
 
@@ -73,13 +76,13 @@ class ProvisionalPreparationSuspensionTest {
             assertEquals(1L, urgentEntered.getCount());
 
             probe.releaseCallback.countDown();
-            assertTrue(urgentEntered.await(30L, TimeUnit.SECONDS), "the drained sampling did not yield to BLOCKING");
+            assertTrue(TestDeadlines.await(urgentEntered, 30L, TimeUnit.SECONDS), "the drained sampling did not yield to BLOCKING");
             assertSame(LandmassScheduler.State.SUSPENDED, probe.job.state());
             assertFalse(probe.callbackActive.get());
             assertFalse(probe.job.cancelled());
             assertEquals(1, probe.scheduler.running());
             assertEquals(1, probe.scheduler.suspended());
-            assertFalse(probe.scheduler.awaitQuiet(20L), "a suspended preparation was considered finished");
+            assertFalse(probe.scheduler.awaitQuiet(20L * TestDeadlines.WATCHDOG_MULTIPLIER), "a suspended preparation was considered finished");
             assertEquals("SAMPLING", probe.job.stage());
             double fraction = probe.job.fraction();
             assertTrue(fraction > 0.0);
@@ -89,10 +92,10 @@ class ProvisionalPreparationSuspensionTest {
             assertSame(LandmassScheduler.State.SUSPENDED, probe.job.state(), "the preparation ran beside BLOCKING");
             assertEquals(fraction, probe.job.fraction());
             probe.urgentFinish.countDown();
-            assertTrue(probe.resumed.await(30L, TimeUnit.SECONDS), "the original coordinator did not resume");
+            assertTrue(TestDeadlines.await(probe.resumed, 30L, TimeUnit.SECONDS), "the original coordinator did not resume");
             assertEquals(1, probe.resumeWorkers.get());
             assertSame(probe.coordinator.get(), probe.resumedOn.get());
-            assertTrue(probe.scheduler.awaitQuiet(120000L), "the resumed real preparation did not finish");
+            assertTrue(probe.scheduler.awaitQuiet(120000L * TestDeadlines.WATCHDOG_MULTIPLIER), "the resumed real preparation did not finish");
             probe.joinCoordinator();
             assertNull(probe.failure.get(), () -> "real preparation failed: " + probe.failure.get());
             assertNull(urgentFailure.get(), () -> "urgent work failed: " + urgentFailure.get());
@@ -118,10 +121,10 @@ class ProvisionalPreparationSuspensionTest {
             probe.awaitSamplingPause();
             probe.releaseCallback.countDown();
             await(() -> probe.job.state() == LandmassScheduler.State.SUSPENDED, "the real sampling coordinator parks");
-            assertFalse(probe.scheduler.awaitQuiet(20L));
+            assertFalse(probe.scheduler.awaitQuiet(20L * TestDeadlines.WATCHDOG_MULTIPLIER));
             assertNull(probe.outcome.get());
             probe.scheduler.close();
-            assertTrue(probe.scheduler.awaitQuiet(30000L), "close did not drain and clean up the suspended preparation");
+            assertTrue(probe.scheduler.awaitQuiet(30000L * TestDeadlines.WATCHDOG_MULTIPLIER), "close did not drain and clean up the suspended preparation");
             probe.joinCoordinator();
             assertInstanceOf(LandmassUnavailableException.class, probe.failure.get());
             assertEquals(1, probe.failures.get());
@@ -225,7 +228,7 @@ class ProvisionalPreparationSuspensionTest {
                             scheduler.limits(true, 2, 4);
                             samplingPaused.countDown();
                             // This real band stays admitted until the test has checked that no urgent job took its slot.
-                            assertTrue(releaseCallback.await(30L, TimeUnit.SECONDS), "the sampling boundary was not released");
+                            assertTrue(TestDeadlines.await(releaseCallback, 30L, TimeUnit.SECONDS), "the sampling boundary was not released");
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                             throw new CancellationException("sampling callback interrupted");
@@ -238,18 +241,16 @@ class ProvisionalPreparationSuspensionTest {
         }
 
         void awaitSamplingPause() throws InterruptedException {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90L);
-            while (!samplingPaused.await(100L, TimeUnit.MILLISECONDS)) {
-                assertTrue(job.state() != LandmassScheduler.State.DONE,
-                    () -> "real preparation ended before worker sampling: " + failure.get() + "; outcome=" + outcome.get());
-                assertTrue(System.nanoTime() < deadline, "the real preparation never reached worker sampling");
-            }
+            TestDeadlines.await(() -> samplingPaused.getCount() == 0 || job.state() == LandmassScheduler.State.DONE,
+                90, TimeUnit.SECONDS, "the real preparation never reached worker sampling");
+            assertEquals(0L, samplingPaused.getCount(),
+                () -> "real preparation ended before worker sampling: " + failure.get() + "; outcome=" + outcome.get());
         }
 
         void joinCoordinator() throws InterruptedException {
             Thread thread = coordinator.get();
             assertNotNull(thread);
-            thread.join(10000L);
+            TestDeadlines.join(thread, 10, TimeUnit.SECONDS);
             assertFalse(thread.isAlive(), "the scheduler's preparation body survived completion");
         }
 
@@ -265,7 +266,7 @@ class ProvisionalPreparationSuspensionTest {
             releaseCallback.countDown();
             urgentFinish.countDown();
             scheduler.close();
-            assertTrue(scheduler.awaitQuiet(30000L), "the test left a real preparation running");
+            assertTrue(scheduler.awaitQuiet(30000L * TestDeadlines.WATCHDOG_MULTIPLIER), "the test left a real preparation running");
             if (coordinator.get() != null) joinCoordinator();
         }
     }

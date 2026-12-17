@@ -1,10 +1,12 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial;
 
 import java.util.function.LongConsumer;
+import java.util.function.BooleanSupplier;
 
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 
 /** A computed REALISTIC result as the editor holds it. The coordinator owns it from the moment the computation hands it over. */
 public interface FluvialResult {
@@ -17,6 +19,9 @@ public interface FluvialResult {
 	default boolean acceptsSpawn(FluvialDraft draft) {
 		return this.ownsAnchor(draft.anchorX(), draft.anchorZ());
 	}
+
+	/** A successful editor preflight selected this canonical primary for the new automatic spawn rule. */
+	default void confirmAutomaticSpawn(FluvialDraft draft, String primary) {}
 
 	/** The overlay previews generate with; it must keep answering after its contexts release it. */
 	@Nullable
@@ -37,6 +42,11 @@ public interface FluvialResult {
 			spend.accept(1);
 			return this.waterInFootprint(minX, minZ, maxX, maxZ);
 		};
+	}
+
+	@Nullable
+	default PreviewProjection.Frame previewFacts(PreviewProjection.Identity identity, BooleanSupplier current) {
+		return null;
 	}
 
 	@FunctionalInterface

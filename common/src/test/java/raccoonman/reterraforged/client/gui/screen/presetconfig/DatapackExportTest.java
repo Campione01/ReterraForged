@@ -17,6 +17,7 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
@@ -25,7 +26,9 @@ import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.TestFonts;
 import raccoonman.reterraforged.client.gui.Tooltips;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
@@ -38,6 +41,8 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
  */
 class DatapackExportTest {
 	private static final Path OUTPUT = Path.of("exports", "Mine.zip");
+	private static final Path LONG_OUTPUT = Path.of("C:/Users/Player/AppData/Roaming/.minecraft/versions/1.21.1-NeoForge/config/reterraforged",
+		"exports", "A preset whose name runs well past the screen.zip");
 
 	private final Deque<Runnable> background = new ArrayDeque<>();
 	private final Deque<Runnable> client = new ArrayDeque<>();
@@ -134,6 +139,50 @@ class DatapackExportTest {
 		assertEquals(Toast.Visibility.HIDE, toast.visibility(100L + 2 * ExportToast.DISPLAY_MILLIS, 2.0));
 	}
 
+	// The owner's 4K screen at GUI scale 6 and a 1080p one at scale 3 are both 640 wide. An export's path too wide for one line
+	// there wraps under the title as a failure's message does, from the first frame to the outcome; a path that fits stays on one
+	// line. Either way it is the hydrology line's notice, running while the export is written and ready once it is.
+	@Test
+	void aPathTooWideForTheScreenWrapsInsideItAndOneThatFitsStaysOnOneLine() {
+		Font font = TestFonts.fixedWidth();
+		List<Toast> added = new ArrayList<>();
+		List<ExportToast.Face> faces = new ArrayList<>();
+		var notice = new ExportToast.Notice(added::add, (title, message) -> {
+			ExportToast.Face face = ExportToast.face(font, 640, title, message);
+			faces.add(face);
+			return face;
+		}, (key, reason) -> this.events.add(key + ": " + reason.getString()));
+		int pathWidth = font.width(LONG_OUTPUT.toString());
+		assertTrue(30 + pathWidth > 640, "the path is too wide for one line at 640: " + pathWidth);
+		notice.exporting(LONG_OUTPUT);
+		ExportToast toast = (ExportToast) added.getFirst();
+		assertTrue(toast.width() <= 640, "the toast is inside the screen: " + toast.width());
+		int height = toast.height();
+		assertTrue(height > 32 && height <= 5 * 32, "the path takes several lines, inside vanilla's five toast slots: " + height);
+		notice.exported(LONG_OUTPUT);
+		assertEquals(1, faces.size(), "the outcome is written on the toast already up");
+		assertTrue(toast.width() <= 640, "the outcome is inside the screen: " + toast.width());
+		assertEquals(height, toast.height(), "in the slots the toast was shown in");
+		ExportToast.Face fits = ExportToast.face(font, 640, Component.literal("Exported Preset"), Component.literal(OUTPUT.toString()));
+		assertEquals(32, fits.height(), "a path that fits takes one line under the title");
+		assertTrue(this.events.isEmpty());
+	}
+
+	@Test
+	void theNoticeRunsWhileTheExportIsWrittenAndIsReadyOnceItIs() {
+		List<Toast> added = new ArrayList<>();
+		List<Face> faces = new ArrayList<>();
+		var notice = new ExportToast.Notice(added::add, (title, message) -> {
+			Face face = new Face(title, message);
+			faces.add(face);
+			return face;
+		}, (key, reason) -> {});
+		notice.exporting(OUTPUT);
+		assertEquals(null, faces.getFirst().tone, "running: the notice starts in its computing look");
+		notice.exported(OUTPUT);
+		assertEquals(StatusTone.READY, faces.getFirst().tone, "the finished export turns the notice ready");
+	}
+
 	@Test
 	void aFailureTakesTheToastDownAndShowsTheReasonOnTheFailureToast() {
 		List<Toast> added = new ArrayList<>();
@@ -224,6 +273,8 @@ class DatapackExportTest {
 		Component title;
 		@Nullable
 		Component message;
+		@Nullable
+		StatusTone tone;
 
 		Face(Component title, @Nullable Component message) {
 			this.title = title;
@@ -242,6 +293,11 @@ class DatapackExportTest {
 
 		@Override
 		public void draw(GuiGraphics guiGraphics, ToastComponent toasts, long time) {
+		}
+
+		@Override
+		public void tone(StatusTone tone) {
+			this.tone = tone;
 		}
 
 		@Override

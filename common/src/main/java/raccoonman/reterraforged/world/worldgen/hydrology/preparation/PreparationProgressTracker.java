@@ -4,9 +4,11 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.MemoryDecision;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
 
 final class PreparationProgressTracker {
+	private static final long CHECKPOINT_INTERVAL_MILLIS = 1_000L;
 	private static final double FIRST_ISLAND = 0.03;
 	private static final double MANIFEST = 0.98;
 	private static final double SAMPLING_16 = 0.8925;
@@ -16,6 +18,7 @@ final class PreparationProgressTracker {
 	private final long started;
 	private final Consumer<FluvialPreparationProgress> sink;
 	private final SolveWeights solve;
+	private FullModeProgress full;
 	private double total;
 	private double completedWork;
 	private double totalWork;
@@ -24,9 +27,13 @@ final class PreparationProgressTracker {
 	private boolean sampling;
 	private double sampleFraction;
 	private double sampleMicros;
-	private long eta = FluvialPreparationProgress.ETA_ESTIMATING;
+	private boolean hasSamplingRate;
+	private boolean workChanged;
+	private long earliestDeadline = Long.MAX_VALUE;
 	private int index;
 	private int count;
+	private MemoryDecision memoryDecision = MemoryDecision.UNKNOWN;
+	private volatile FluvialPreparationProgress lastProgress;
 
 	PreparationProgressTracker(Consumer<FluvialPreparationProgress> sink, int workers) {
 		this(sink, workers, System::nanoTime);
@@ -46,11 +53,31 @@ final class PreparationProgressTracker {
 		this.totalWork = lattices.stream().mapToDouble(PreparationLattice::nodes).sum();
 	}
 
+	synchronized void fullMode(List<FullModePreparationEstimate.Schedule> plans, int budgetSeconds) {
+		this.full = new FullModeProgress(plans, budgetSeconds);
+	}
+
 	synchronized void island(int index, PreparationLattice lattice) {
+		if (this.full != null) this.full.island(index, this.elapsedMillis());
 		this.index = index + 1;
 		this.currentWork = lattice.nodes();
 		this.sampling = false;
 		this.sampleFraction = 0.0;
+		this.memoryDecision = MemoryDecision.UNKNOWN;
+		this.lastProgress = null;
+	}
+
+	/** Publish the decision even if no more work completes before the next long graph pass. */
+	synchronized void memoryDecision(MemoryDecision decision) {
+		if (decision == this.memoryDecision || this.memoryDecision == MemoryDecision.GUARANTEED) return;
+		this.memoryDecision = java.util.Objects.requireNonNull(decision);
+		if (this.lastProgress != null) this.publish(this.lastProgress.withMemoryDecision(decision));
+	}
+
+	/** Keep the dispatch clock and island numbering while relaying the local solver's decision. */
+	synchronized void relay(FluvialPreparationProgress event) {
+		if (this.memoryDecision != MemoryDecision.GUARANTEED) this.memoryDecision = event.memoryDecision();
+		this.update(event.stage(), event.stageProgress());
 	}
 
 	synchronized void finishIsland() {
@@ -58,6 +85,7 @@ final class PreparationProgressTracker {
 	}
 
 	synchronized void grown(PreparationLattice lattice) {
+		this.workChanged |= lattice.nodes() != this.currentWork;
 		this.totalWork += lattice.nodes() - this.currentWork;
 		this.currentWork = lattice.nodes();
 	}
@@ -74,16 +102,56 @@ final class PreparationProgressTracker {
 		return SolveWeights.forWorkers(16).erosionFraction();
 	}
 
+	/** The canonical service relays the progress of LandmassPreparation's one island coordinator. */
+	static double islandErosionFraction() {
+		return SolveWeights.ONE.erosionFraction();
+	}
+
+	boolean checkpoint() {
+		var previous = this.lastProgress;
+		if (previous == null) return false;
+		Stage stage = previous.stage();
+		if (stage == Stage.READY || this.full == null && stage != Stage.SAMPLING && stage != Stage.CENSUS
+			&& stage != Stage.CONDITIONING && stage != Stage.EVOLUTION && stage != Stage.STORED_FORM) return false;
+		long elapsed = this.elapsedMillis();
+		if (elapsed - previous.elapsedMillis() < CHECKPOINT_INTERVAL_MILLIS) return false;
+		synchronized (this) {
+			if (previous != this.lastProgress) return false;
+			if (this.full != null) {
+				if (stage == Stage.RECALCULATING) emitFull(stage, previous.stageProgress(), elapsed);
+				else publishFull(stage, previous.stageProgress(), elapsed);
+				return true;
+			}
+			long remaining = this.workChanged ? FluvialPreparationProgress.ETA_ESTIMATING : remainingAt(previous, elapsed);
+			this.publish(new FluvialPreparationProgress(previous.islandIndex(), previous.islandCount(), stage,
+				previous.stageProgress(), previous.totalProgress(), elapsed, remaining, 0L, this.memoryDecision));
+			return true;
+		}
+	}
+
 	synchronized void update(Stage stage, double fraction) {
 		long now = this.clock.getAsLong();
+		long elapsed = (now - this.started) / 1_000_000L;
+		if (this.full != null) {
+			if (stage == Stage.RECALCULATING) {
+				this.full.restart(elapsed, this.total);
+				stage = Stage.EXCLUSION;
+				fraction = 0;
+			}
+			if (stage == Stage.SAMPLING) fraction = this.sampleFraction = Math.max(this.sampleFraction, fraction);
+			if (stage == Stage.STORED_FORM) fraction = FullModeProgress.publicationFraction(fraction);
+			publishFull(stage, fraction, elapsed);
+			return;
+		}
 		if (stage == Stage.SAMPLING) {
 			if (!this.sampling) {
 				this.sampling = true;
 				this.samplingStarted = now;
 			}
-			if (this.currentWork > 0 && fraction >= 0.10 && fraction >= this.sampleFraction) {
+			// A relayed elapsed-only update does not represent additional sampled work.
+			if (this.currentWork > 0 && fraction >= 0.10 && fraction > this.sampleFraction) {
 				this.sampleMicros = Math.max(0.001, (now - this.samplingStarted) / (1000.0 * this.currentWork * fraction));
-				if (this.eta == FluvialPreparationProgress.ETA_ESTIMATING) this.eta = Long.MAX_VALUE;
+				this.hasSamplingRate = true;
 			}
 			this.sampleFraction = Math.max(this.sampleFraction, fraction);
 			fraction = this.sampleFraction;
@@ -92,6 +160,7 @@ final class PreparationProgressTracker {
 		double cost = this.sampleMicros + solveMicros + WRITE + VERIFY;
 		double part = switch (stage) {
 			case SAMPLING -> this.sampleMicros * fraction;
+			case CENSUS -> this.sampleMicros;
 			case EXCLUSION, CONDITIONING, EVOLUTION, NETWORK, STORED_FORM ->
 				this.sampleMicros + this.solve.progressMicros(stage, fraction);
 			case SERIALIZING -> this.sampleMicros + solveMicros + WRITE * fraction;
@@ -107,16 +176,55 @@ final class PreparationProgressTracker {
 			default -> this.totalWork <= 0 ? FIRST_ISLAND
 				: FIRST_ISLAND + (MANIFEST - FIRST_ISLAND) * (this.completedWork + this.currentWork * part / cost) / this.totalWork;
 		};
-		this.total = Math.max(this.total, Math.clamp(next, 0.0, stage == Stage.READY ? 1.0 : 0.99));
-		long elapsed = (now - this.started) / 1_000_000L;
+		double modeledTotal = Math.clamp(next, 0.0, stage == Stage.READY ? 1.0 : 0.99);
+		this.total = Math.max(this.total, modeledTotal);
+		var previous = this.lastProgress;
+		long remaining;
 		if (stage == Stage.READY) {
-			this.eta = 0;
-		} else if (this.eta > 0) {
-			// Discovering a growth strip must not move the visible countdown backwards; 0 is reserved for READY.
-			long estimate = Math.max(1L, Math.round(elapsed * (1.0 - this.total) / this.total));
-			this.eta = Math.min(this.eta, estimate);
+			remaining = 0L;
+		} else if (!this.workChanged && previous != null && stage == previous.stage() && fraction == previous.stageProgress()
+			&& this.total == previous.totalProgress()) {
+			remaining = remainingAt(previous, elapsed);
+		} else {
+			remaining = this.estimateRemainingMillis(elapsed, modeledTotal);
 		}
-		this.sink.accept(new FluvialPreparationProgress(this.index, this.count, stage, fraction, this.total, elapsed, this.eta));
+		this.workChanged = false;
+		this.publish(new FluvialPreparationProgress(this.index, this.count, stage, fraction, this.total, elapsed, remaining,
+			0L, this.memoryDecision));
+	}
+
+	private void publishFull(Stage stage, double fraction, long elapsed) {
+		this.total = Math.max(this.total, this.full.update(stage, fraction, elapsed));
+		if (this.full.retryFraction() >= 0 && stage != Stage.MANIFEST && stage != Stage.READY) {
+			emitFull(Stage.RECALCULATING, this.full.retryFraction(), elapsed);
+		} else {
+			emitFull(stage, fraction, elapsed);
+		}
+	}
+
+	private void emitFull(Stage stage, double fraction, long elapsed) {
+		var forecast = this.full.countdown(elapsed);
+		this.publish(new FluvialPreparationProgress(this.index, forecast.islands(), stage, fraction, this.total, elapsed,
+			forecast.remainingMillis(), forecast.suffixMillis(), this.memoryDecision));
+	}
+
+	private static long remainingAt(FluvialPreparationProgress previous, long elapsed) {
+		long remaining = previous.estimatedRemainingMillis() - (elapsed - previous.elapsedMillis());
+		return remaining > 0L ? remaining : FluvialPreparationProgress.ETA_ESTIMATING;
+	}
+
+	private long estimateRemainingMillis(long elapsed, double modeledTotal) {
+		if (!this.hasSamplingRate || modeledTotal <= 0.0) return FluvialPreparationProgress.ETA_ESTIMATING;
+		long estimate = Math.max(1L, Math.round(elapsed * (1.0 - modeledTotal) / modeledTotal));
+		// Keep the earliest published deadline even when the current estimate is unavailable.
+		if (estimate > this.earliestDeadline - elapsed) return FluvialPreparationProgress.ETA_ESTIMATING;
+		this.earliestDeadline = elapsed + estimate;
+		return estimate;
+	}
+
+	private void publish(FluvialPreparationProgress progress) {
+		this.lastProgress = progress;
+		this.sink.accept(progress);
 	}
 
 	private record SolveWeights(double exclusion, double conditioning, double erosionSteps, double finalRoutingAndSettle,

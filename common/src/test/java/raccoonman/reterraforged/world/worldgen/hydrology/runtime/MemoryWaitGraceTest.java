@@ -17,8 +17,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.server.LandmassWaitGrace;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
@@ -30,7 +32,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Explore
  * wait is a wait for land like the wait for a landmass: the overlay tells its listener, holding no lock, and on the server
  * thread of a dedicated server the watchdog leaves it out of the tick (and one line says what the thread waited for).
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class MemoryWaitGraceTest {
 	@TempDir
 	Path temp;
@@ -199,7 +202,7 @@ class MemoryWaitGraceTest {
 				try { discover(landscape.overlay(), 0, 0); } catch (Throwable thrown) { failure.set(thrown); }
 			}, "a-chunk-worker");
 			chunk.start();
-			chunk.join(TimeUnit.SECONDS.toMillis(30));
+			TestDeadlines.join(chunk, 30, TimeUnit.SECONDS);
 			assertFalse(chunk.isAlive());
 			assertEquals(null, failure.get());
 			assertEquals(1, source.waits.get());

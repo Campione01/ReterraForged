@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.server;
 
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -64,6 +65,10 @@ public final class ExplorationHooks {
 		}
 
 		default int hydrologyCommandControl(CommandSourceStack source, HydrologyControlRequest.Control control) {
+			return -1;
+		}
+
+		default int hydrologyCommandExport(CommandSourceStack source, boolean allReady, Set<String> ids) {
 			return -1;
 		}
 
@@ -254,6 +259,16 @@ public final class ExplorationHooks {
 	public static int hydrologyCommandControl(CommandSourceStack source, HydrologyControlRequest.Control control) {
 		Listener current = listener;
 		int result = current == null ? -1 : current.hydrologyCommandControl(source, control);
+		return result >= 0 ? result : unavailable(source);
+	}
+
+	public static int hydrologyCommandExport(CommandSourceStack source, boolean allReady, Set<String> ids) {
+		if (!hydrologyCanControl(source)) {
+			source.sendFailure(Component.literal("Hydrology DENIED"));
+			return 0;
+		}
+		Listener current = listener;
+		int result = current == null ? -1 : current.hydrologyCommandExport(source, allReady, ids);
 		return result >= 0 ? result : unavailable(source);
 	}
 

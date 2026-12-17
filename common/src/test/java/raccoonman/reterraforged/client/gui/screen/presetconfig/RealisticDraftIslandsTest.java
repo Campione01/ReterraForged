@@ -46,7 +46,8 @@ class RealisticDraftIslandsTest {
 		preset.fluvialErosion().maximumComputedIslands = 1;
 		FluvialDraft one = RealisticPreparation.draft(preset, 42);
 		assertEquals(1, one.islands());
-		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", one.seed(), one.inputFingerprint(), one.settingsFingerprint(), one.islands()));
+		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", one.seed(), one.inputFingerprint(), one.settingsFingerprint(),
+			one.islands(), one.policy(), one.fastMode(), one.rillsEnabled(), one.timeBudgetSeconds()));
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {
 			coordinator.updateDraft(true, one);

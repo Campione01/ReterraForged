@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,13 +14,19 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialCarverShield;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterPlan;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
 class RealisticFluvialRelictOverlayTest {
 	private static final int UNITS = 256;
@@ -88,6 +95,96 @@ class RealisticFluvialRelictOverlayTest {
 		assertTrue(RELICTS.keepsSurface(290, 480, wet));
 		assertTrue(Double.isNaN(wet.water), "carver shield overwrites its caller's water sample");
 		assertEquals(99.5, dry.height, "carver shield leaves the compose scratch alone");
+	}
+
+	@Test
+	void sparseRillUsesTheOwningIslandAndResolvesExactBedsAndWaterAcrossAChunkBorder() {
+		// 97 / 112 rounds down as a float. A one-block rill disappears if it loses a block when resolved.
+		Levels levels = new Levels(112, 41);
+		RealisticFluvialOverlay.Island base = RELICTS.islands().getFirst();
+		RillPlan rills = RillPlan.of(List.of(
+			new RillPlan.Column(206, 520, 99, 100), new RillPlan.Column(207, 520, 99, 100), new RillPlan.Column(208, 520, 96, 97),
+			new RillPlan.Column(500, 480, 81, 82), new RillPlan.Column(800, 550, 81, 82), new RillPlan.Column(-1, 520, 81, 82)));
+		RealisticFluvialOverlay.Island withRills = new RealisticFluvialOverlay.Island(base.reader(), -1, base.minZ(), base.maxX(), base.maxZ(),
+			base.riverContinents(), null, rills);
+		RealisticFluvialOverlay baseline = new RealisticFluvialOverlay(List.of(base), levels.worldHeight);
+		RealisticFluvialOverlay overlay = new RealisticFluvialOverlay(List.of(withRills), levels.worldHeight);
+		RealisticFluvialOverlay shadowed = new RealisticFluvialOverlay(List.of(base, withRills), levels.worldHeight);
+		RealisticFluvialOverlay legacy = new RealisticFluvialOverlay(List.of(base.withRills(RillPlan.legacyDecoration(rills.columns()))), levels.worldHeight);
+
+		Cell heightless = new Cell();
+		overlay.mark(heightless, 208, 520);
+		assertEquals(FluvialLandform.RILL, heightless.fluvialLandform, "the structure footprint reads the prepared mark without terrain");
+		assertTrue(FluvialLandform.holdsWater(heightless.fluvialLandform));
+		assertEquals(0.0F, heightless.height);
+		legacy.mark(heightless.reset(), 208, 520);
+		assertFalse(FluvialLandform.holdsWater(heightless.fluvialLandform), "experimental decoration bytes do not mark current wet geometry");
+		RealisticFluvialOverlayTest.assertSameCell(read(baseline, levels, 208, 520), read(legacy, levels, 208, 520),
+			"experimental decoration bytes do not alter current columns");
+
+		Cell rill = new Cell();
+		rill.height = levels.scale(101);
+		rill.terrain = TerrainType.FLATS;
+		overlay.mark(rill, 208.75F, 520.25F);
+		assertEquals(levels.scale(101), rill.height, "mark leaves the filter input height alone");
+		assertSame(TerrainType.FLATS, rill.terrain, "the rill keeps its land terrain");
+		Cell markedWithoutRill = new Cell();
+		markedWithoutRill.height = levels.scale(101);
+		markedWithoutRill.terrain = TerrainType.FLATS;
+		baseline.mark(markedWithoutRill, 208.75F, 520.25F);
+		assertBaselineInputs(markedWithoutRill, rill, "mark preserves the climate and filter inputs");
+		assertEquals(baseline.compose(markedWithoutRill, 208, 520), overlay.compose(rill, 208, 520));
+		assertEquals(new RillPlan.Column(208, 520, 96, 97), rill.fluvialRill);
+		assertEquals(96, WaterSurfaceResolver.floorY(rill, levels));
+		assertEquals(97, WaterSurfaceResolver.surfaceY(rill, levels));
+		assertEquals(levels.scale(96), WaterSurfaceResolver.floorHeight(rill, levels));
+		Cell copy = new Cell();
+		copy.copyFrom(rill);
+		assertSame(rill.fluvialRill, copy.fluvialRill);
+		assertNull(copy.reset().fluvialRill);
+		assertBaselineInputs(markedWithoutRill, rill, "compose preserves the coarse density input");
+
+		for (int[] pos : new int[][] { { 209, 520 }, { 500, 480 }, { 800, 550 }, { -1, 520 } }) {
+			Cell expected = read(baseline, levels, pos[0], pos[1]);
+			Cell actual = read(overlay, levels, pos[0], pos[1]);
+			RealisticFluvialOverlayTest.assertSameCell(expected, actual, "non-rill column " + pos[0] + "," + pos[1]);
+		}
+		RealisticFluvialOverlayTest.assertSameCell(read(baseline, levels, 208, 520), read(shadowed, levels, 208, 520), "first island owns the column");
+
+		assertEquals(new RillPlan.Column(207, 520, 99, 100), read(overlay, levels, 207, 520).fluvialRill);
+		assertEquals(new RillPlan.Column(208, 520, 96, 97), read(overlay, levels, 208, 520).fluvialRill);
+		FluvialWaterPlanner.ColumnSampler sampler = (x, z) -> read(overlay, levels, x, z);
+		WaterPlan west = FluvialWaterPlanner.plan(levels, sampler, 192, 512);
+		WaterPlan east = FluvialWaterPlanner.plan(levels, sampler, 208, 512);
+		assertEquals(100, west.waterTop(WaterPlan.column(15, 8)));
+		int fall = WaterPlan.column(0, 8);
+		assertEquals(96, east.bed(fall));
+		assertEquals(97, east.surface(fall));
+		assertEquals(100, east.waterTop(fall), "the existing river settle carries the fall across the chunk border");
+		FluvialCarverShield shield = FluvialCarverShield.plan(levels, sampler, 208, 512, (x, z) -> 101, overlay::owns,
+			FluvialCarverShield.surfaces(overlay));
+		assertEquals(96 - FluvialCarverShield.MARGIN, shield.bottom(fall), "the existing shield protects the authored bed");
+		assertEquals(96 - FluvialCarverShield.MARGIN, shield.bottom(WaterPlan.column(0, 7)), "the touching dry face shares the shield");
+		assertTrue(shield.test(0, 101, 7), "the carver cannot reopen the crest rim");
+	}
+
+	private static void assertBaselineInputs(Cell expected, Cell rill, String message) {
+		Cell cell = new Cell();
+		cell.copyFrom(rill);
+		cell.fluvialRill = null;
+		cell.fluvialLandform = expected.fluvialLandform;
+		cell.fluvialWaterLevel = expected.fluvialWaterLevel;
+		RealisticFluvialOverlayTest.assertSameCell(expected, cell, message);
+	}
+
+	private static Cell read(RealisticFluvialOverlay overlay, Levels levels, int x, int z) {
+		Cell cell = new Cell();
+		cell.height = levels.scale(101);
+		cell.terrain = TerrainType.FLATS;
+		Object scratch = overlay.newScratch();
+		overlay.mark(cell, x, z, scratch);
+		overlay.compose(cell, x, z, scratch);
+		return cell;
 	}
 
 	private static void assertColumn(RealisticFluvialOverlay overlay, int x, int z, double raw, double ground, double water,

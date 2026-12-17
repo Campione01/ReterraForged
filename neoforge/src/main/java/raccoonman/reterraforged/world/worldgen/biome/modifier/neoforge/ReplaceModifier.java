@@ -19,7 +19,6 @@ import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.neoforged.neoforge.common.world.BiomeModifier;
 import net.neoforged.neoforge.common.world.ModifiableBiomeInfo.BiomeInfo;
-import raccoonman.reterraforged.neoforge.mixin.MixinBiomeGenerationSettingsPlainsBuilder;
 
 record ReplaceModifier(GenerationStep.Decoration step, Optional<HolderSet<Biome>> biomes, Map<ResourceKey<PlacedFeature>, Holder<PlacedFeature>> replacements) implements ForgeBiomeModifier {
 	public static final MapCodec<ReplaceModifier> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
@@ -31,12 +30,12 @@ record ReplaceModifier(GenerationStep.Decoration step, Optional<HolderSet<Biome>
 	@Override
 	public void modify(Holder<Biome> biome, BiomeModifier.Phase phase, BiomeInfo.Builder builder) {
 		if(phase == BiomeModifier.Phase.AFTER_EVERYTHING) {
-			if(builder.getGenerationSettings() instanceof MixinBiomeGenerationSettingsPlainsBuilder builderAccessor) {
+			if(builder.getGenerationSettings() instanceof PlainBuilderFeaturesAccess builderAccessor) {
 				if(this.biomes.isPresent() && !this.biomes.get().contains(biome)) {
 					return;
 				}
 				
-				List<List<Holder<PlacedFeature>>> featureSteps = builderAccessor.getFeatures();
+				List<List<Holder<PlacedFeature>>> featureSteps = builderAccessor.reterraforged$getFeatures();
 				int index = this.step.ordinal();
 	
 				while (index >= featureSteps.size()) {

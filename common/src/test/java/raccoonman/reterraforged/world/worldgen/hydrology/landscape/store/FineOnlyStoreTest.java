@@ -24,9 +24,11 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
@@ -39,7 +41,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.NearestCoarseLan
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 
-@Timeout(120)
+@ExtendWith(TestDeadlines.class)
+@Timeout(120 * TestDeadlines.WATCHDOG_MULTIPLIER)
 public class FineOnlyStoreTest {
 	@TempDir Path root;
 	static PreparedLandmass solved;

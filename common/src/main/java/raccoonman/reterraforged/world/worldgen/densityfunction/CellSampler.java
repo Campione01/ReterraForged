@@ -31,10 +31,9 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) implements MarkerFunction.Mapped {
-	private static final ThreadLocal<Cache2d> CELL = ThreadLocal.withInitial(Cache2d::new);
-	
+	/** @deprecated Direct samples no longer keep a shared thread-local cell. */
+	@Deprecated
 	public static void clearThreadLocalCache() {
-		CELL.remove();
 	}
 	
 	@Override
@@ -43,7 +42,7 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		if(worldLookup == null) {
 			return 0.0D;
 		}
-		Cell cell = CELL.get().getAndUpdate(worldLookup, ctx.blockX(), ctx.blockZ(), true);
+		Cell cell = new Cache2d().getAndUpdate(worldLookup, ctx.blockX(), ctx.blockZ(), true);
 		return this.field.read(cell, worldLookup.getHeightmap());
 	}
 
@@ -74,10 +73,10 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			long packedPos = PosUtil.pack(blockX, blockZ);
 			Object lookupIdentity = lookup.cacheIdentity();
 			if(this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity) {
+				// A deferred search can unwind after resetting this shared cell.
+				this.lastLookupIdentity = null;
 				lookup.applyCell(this.cell.reset(), blockX, blockZ, this.loadsTiles(), sampleClimate);
 				lookup.getHeightmap().fakeWaterBiomeResolver().apply(this.cell);
-				this.lastPos = packedPos;
-				this.lastLookupIdentity = lookupIdentity;
 				if (this.cell.fakeWaterBiome.isRiver()) {
 					this.cell.erosion = Erosion.LEVEL_6.mid();
 					this.cell.weirdness = Weirdness.VALLEY.mid();
@@ -91,6 +90,8 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 					this.cell.temperature = Temperature.LEVEL_3.mid();
 					this.cell.moisture = Humidity.LEVEL_1.mid();
 				}
+				this.lastPos = packedPos;
+				this.lastLookupIdentity = lookupIdentity;
 			}
 			return this.cell;
 		}

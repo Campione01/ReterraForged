@@ -1,8 +1,10 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial;
 
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 import java.util.function.LongSupplier;
 
@@ -11,6 +13,8 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 
 /**
  * The REALISTIC state machine of PIPELINE-SPEC 4.2. It holds at most one published result and, while a run publishes, the new one;
@@ -32,6 +36,12 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	@Nullable
 	private FluvialDraft draft;
 	@Nullable
+	private FluvialEstimateSession.Placement placement;
+	@Nullable
+	private FluvialDraft startedDraft;
+	@Nullable
+	private FluvialEstimateSession.Placement startedPlacement;
+	@Nullable
 	private Held result;
 	@Nullable
 	private Held pending;
@@ -39,6 +49,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	private FluvialComputation.Job job;
 	private long generation;
 	private FluvialProgressSnapshot progress = FluvialProgressSnapshot.idle();
+	private FluvialProgressSnapshot timedProgress = this.progress;
+	private long startedAt;
+	private long reportedAt;
+	private long initialEstimate;
 	private String error = "";
 	@Nullable
 	private Throwable failure;
@@ -66,13 +80,18 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	}
 
 	/** Called on every setting change and preview regeneration with the current hydrology mode and draft. */
-	public synchronized void updateDraft(boolean realistic, @Nullable FluvialDraft draft) {
+	public void updateDraft(boolean realistic, @Nullable FluvialDraft draft) {
+		this.updateDraft(realistic, draft, null);
+	}
+
+	public synchronized void updateDraft(boolean realistic, @Nullable FluvialDraft draft, @Nullable FluvialEstimateSession.Placement placement) {
 		if (this.closed) {
 			return;
 		}
 		boolean wasEnabled = this.realisticEnabled;
 		this.realisticEnabled = realistic;
 		this.draft = draft;
+		this.placement = placement;
 		if (this.state.busy() || !realistic) {
 			return;
 		}
@@ -83,22 +102,64 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 	}
 
+	public synchronized boolean needsSpawnConfirmation() {
+		return this.realisticEnabled && this.state == FluvialPreviewState.STALE && this.result != null
+			&& this.draft != null && !this.draft.selectedSpawn() && this.draft.sameIdentity(this.result.result.identity());
+	}
+
+	/** An unproved automatic change is stale for both Done and Export while planning runs off the client thread. */
+	public synchronized @Nullable Consumer<String> spawnConfirmation(FluvialDraft request) {
+		if (!this.needsSpawnConfirmation() || !request.equals(this.draft)) return null;
+		Held held = this.result;
+		return primary -> this.callbacks.execute(() -> this.confirmSpawn(held, request, primary));
+	}
+
+	/** Runs on the thread the editor changes drafts and keys on, which is where a report must be checked against them. */
+	public void executeOnClient(Runnable task) {
+		this.callbacks.execute(task);
+	}
+
+	/** The same check for the draft now shown, for a primary island that arrives after the draft changed. */
+	public synchronized void confirmCurrentSpawn(String primary) {
+		var confirmation = this.draft == null ? null : this.spawnConfirmation(this.draft);
+		if (confirmation != null) confirmation.accept(primary);
+	}
+
+	private synchronized void confirmSpawn(Held held, FluvialDraft request, String primary) {
+		if (this.closed || !this.realisticEnabled || this.state != FluvialPreviewState.STALE
+			|| this.result != held || !request.equals(this.draft)) return;
+		String before = this.drawnIdentity();
+		held.result.confirmAutomaticSpawn(request, primary);
+		this.setState(this.evaluate());
+		this.notifyIfDrawnChanged(before);
+	}
+
 	public synchronized boolean canStart() {
 		return !this.closed && this.realisticEnabled && this.draft != null && !this.state.busy();
 	}
 
 	/** Start (or Recompute): freezes the current draft. The current result stays held as the previous one but is not drawn. */
 	public synchronized boolean start(FluvialComputation computation) {
+		return start(computation, null);
+	}
+
+	public synchronized boolean start(FluvialComputation computation, @Nullable FluvialEstimateSession.Forecast forecast) {
 		if (!this.canStart() || computation == null) {
 			return false;
 		}
 		long run = ++this.generation;
 		FluvialDraft frozen = this.draft;
+		this.startedDraft = frozen;
+		this.startedPlacement = this.placement;
 		this.setState(FluvialPreviewState.COMPUTING);
 		this.error = "";
 		this.failure = null;
 		this.cancellationOutcome = null;
 		this.progress = FluvialProgressSnapshot.idle();
+		this.timedProgress = this.progress;
+		this.startedAt = this.clock.getAsLong();
+		this.reportedAt = this.startedAt;
+		this.initialEstimate = forecast == null ? 0L : Math.round(forecast.seconds().unmeasuredSeconds() * 1000);
 		FluvialComputation.Job started;
 		try {
 			started = computation.start(frozen, (snapshot) -> this.callbacks.execute(() -> this.progressed(run, snapshot)));
@@ -231,6 +292,33 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		return this.progress;
 	}
 
+	/**
+	 * Start with the editor forecast during discovery. A new measured pace replaces the previous
+	 * forecast even when it predicts a later finish. Only the displayed clock advances between reports.
+	 */
+	public synchronized FluvialProgressSnapshot liveProgress() {
+		FluvialProgressSnapshot reported = this.progress;
+		if (!this.state.busy()) {
+			return reported;
+		}
+		long now = this.clock.getAsLong();
+		long remaining = this.timedProgress.estimatedRemainingMillis();
+		long suffix = this.timedProgress.suffixMillis();
+		if (remaining == FluvialProgressSnapshot.ETA_ESTIMATING && this.initialEstimate > 0L) {
+			remaining = this.initialEstimate;
+		}
+		if (remaining >= 0L) {
+			// Only the active phase can spend its estimate between reports.
+			long current = remaining - suffix;
+			long age = Math.max(0L, now - this.reportedAt);
+			long left = this.initialEstimate > 0L && age > current / 2
+				? Math.round(0.25 * current * current / age) : Math.max(0L, current - age);
+			remaining = Math.max(1_000L, suffix + left);
+		}
+		return new FluvialProgressSnapshot(reported.islandIndex(), reported.islandCount(), reported.stage(), reported.stageProgress(),
+			reported.totalProgress(), Math.max(reported.elapsedMillis(), now - this.startedAt), remaining, suffix, reported.memoryDecision());
+	}
+
 	/** The message of the last failed run or publication; empty when there is none. */
 	public synchronized String error() {
 		return this.error;
@@ -240,6 +328,23 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	@Nullable
 	public synchronized Throwable failure() {
 		return this.failure;
+	}
+
+	/**
+	 * One reading for the mask, the held-result strip and the toast. The diagnostic accessors retain the original failure.
+	 * {@code draftBound} marks a memory refusal, with or without a forecast: it explains only the draft and workspace it was
+	 * started for, and its toast only the editor visit it was queued in.
+	 */
+	public record Display(FluvialPreviewState state, String error, @Nullable Throwable failure, boolean draftBound) {}
+
+	public synchronized Display display() {
+		var refusal = FluvialPreparationRefusedException.find(this.failure);
+		boolean draftBound = refusal != null && refusal.kind() == FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY;
+		if (draftBound && (this.closed || !this.realisticEnabled || !Objects.equals(this.startedDraft, this.draft)
+			|| !Objects.equals(this.startedPlacement, this.placement))) {
+			return new Display(this.state == FluvialPreviewState.FAILED ? FluvialPreviewState.NO_RESULT : this.state, "", null, false);
+		}
+		return new Display(this.state, this.error, this.failure, draftBound);
 	}
 
 	/** Takes the completed cancellation once. A held result that has since gone stale is not shown. */
@@ -262,6 +367,22 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		Held drawn = this.drawn();
 		return drawn == null ? null : drawn.result;
 	}
+
+	/** Both preview panes bind to the generation that produced the held READY result. */
+	@Nullable
+	public synchronized ReadyFacts readyFacts() {
+		if (this.closed || !this.realisticEnabled || this.state != FluvialPreviewState.READY || this.result == null) return null;
+		var identity = this.result.result.identity();
+		return new ReadyFacts(this.result.result,
+			new PreviewProjection.Identity(identity.contentHash(), this.result.generation, identity.manifestKey()));
+	}
+
+	public synchronized boolean isReady(ReadyFacts facts) {
+		return !this.closed && this.realisticEnabled && this.state == FluvialPreviewState.READY && this.result != null
+			&& this.result.result == facts.result() && this.result.generation == facts.identity().generation();
+	}
+
+	public record ReadyFacts(FluvialResult result, PreviewProjection.Identity identity) {}
 
 	public synchronized boolean hasResult() {
 		return this.result != null;
@@ -295,6 +416,11 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			return;
 		}
 		this.progress = snapshot.monotonicAfter(this.progress);
+		// An untimed progress event does not restart or discard the last measured countdown.
+		if (snapshot.estimatedRemainingMillis() != FluvialProgressSnapshot.ETA_ESTIMATING) {
+			this.timedProgress = this.progress;
+			this.reportedAt = this.clock.getAsLong();
+		}
 	}
 
 	private synchronized void completed(long run, @Nullable FluvialResult value, @Nullable Throwable failure) {
@@ -329,7 +455,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			this.failure = cause;
 			this.finishWithoutResult(FluvialPreviewState.FAILED, cause == null ? "The computation returned no result" : messageOf(cause));
 		} else {
-			this.pending = new Held(value);
+			this.pending = new Held(value, this.generation);
 			this.frame2D = NO_OVERLAY;
 			this.frame3D = NO_OVERLAY;
 			this.publishingSince = this.clock.getAsLong();
@@ -402,12 +528,14 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	// caches on every pan, so the contexts get a delegate that ignores release; the real release comes with the result's.
 	private static final class Held {
 		final FluvialResult result;
+		final long generation;
 		@Nullable
 		final FluvialOverlay overlay;
 		private boolean released;
 
-		Held(FluvialResult result) {
+		Held(FluvialResult result, long generation) {
 			this.result = result;
+			this.generation = generation;
 			FluvialOverlay overlay = result.overlay();
 			this.overlay = overlay == null ? null : new RetainedOverlay(overlay);
 		}
@@ -430,6 +558,21 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		@Override
 		public ReadLease retain(float minX, float minZ, float maxX, float maxZ) {
 			return this.delegate.retain(minX, minZ, maxX, maxZ);
+		}
+
+		@Override
+		public ReadLease retainRange(int minX, int minZ, int maxX, int maxZ) {
+			return this.delegate.retainRange(minX, minZ, maxX, maxZ);
+		}
+
+		@Override
+		public RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
+			return this.delegate.classifyRange(minX, minZ, maxX, maxZ);
+		}
+
+		@Override
+		public FluvialOverlay searchOwner() {
+			return this.delegate.searchOwner();
 		}
 
 		@Override

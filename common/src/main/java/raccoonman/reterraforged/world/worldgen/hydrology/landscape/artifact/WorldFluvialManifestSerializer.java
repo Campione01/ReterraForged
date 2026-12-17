@@ -13,6 +13,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
@@ -121,7 +122,8 @@ public final class WorldFluvialManifestSerializer implements ArtifactSerializer<
 			+ ArtifactFingerprint.BYTE_LENGTH + 1;
 		private static final int MAXIMUM_ISLAND_BYTES = 1 + Short.BYTES + DOMAIN_HEX_LENGTH + 3 * ArtifactFingerprint.BYTE_LENGTH
 			+ 9 * Integer.BYTES + 1 + Short.BYTES + IslandEntryV3.MAXIMUM_RIVER_CONTINENTS * Long.BYTES;
-		public static final int MAXIMUM_PAYLOAD_BYTES = HEADER_BYTES + WorldFluvialManifest.V3.MAXIMUM_ISLANDS * MAXIMUM_ISLAND_BYTES + Long.BYTES;
+		public static final int MAXIMUM_PAYLOAD_BYTES = HEADER_BYTES + WorldFluvialManifest.V3.MAXIMUM_ISLANDS
+			* (MAXIMUM_ISLAND_BYTES + ArtifactFingerprint.BYTE_LENGTH) + Long.BYTES + Byte.BYTES;
 
 		private final ArtifactKey expectedKey;
 		private final long expectedWorldSeed;
@@ -175,6 +177,15 @@ public final class WorldFluvialManifestSerializer implements ArtifactSerializer<
 					for (long continent : continents) output.writeLong(continent);
 				}
 				output.writeLong(manifest.contentHash());
+				// Legacy manifests end at the content hash. A trailer names companions by island ordinal.
+				int rills = 0;
+				for (IslandEntryV3 island : manifest.islands()) if (island.rills() != null) rills |= 1 << island.selectionOrdinal();
+				if (rills != 0) {
+					output.writeByte(rills);
+					for (IslandEntryV3 island : manifest.islands()) {
+						if (island.rills() != null) output.write(island.rills().fingerprint().bytes());
+					}
+				}
 			}
 			return buffer.toByteArray();
 		}
@@ -201,6 +212,13 @@ public final class WorldFluvialManifestSerializer implements ArtifactSerializer<
 				IslandEntryV3[] islands = new IslandEntryV3[count];
 				for (int index = 0; index < count; index++) islands[index] = readIsland(input);
 				long contentHash = input.readLong();
+				int rills = input.read();
+				if (rills != -1) {
+					if (rills == 0 || (rills >>> count) != 0) throw new RequiredArtifactException("World fluvial manifest v3 rill references are invalid");
+					for (int index = 0; index < count; index++) {
+						if ((rills & (1 << index)) != 0) islands[index] = islands[index].withRills(RillPlanArtifact.key(readFingerprint(input)));
+					}
+				}
 				if (input.read() != -1) throw new RequiredArtifactException("World fluvial manifest v3 payload contains trailing data");
 				WorldFluvialManifest.V3 manifest = WorldFluvialManifest.V3.create(seed, this.expectedInputFingerprint, settings, islands);
 				if (manifest.contentHash() != contentHash) throw new RequiredArtifactException("World fluvial manifest v3 content hash does not match");

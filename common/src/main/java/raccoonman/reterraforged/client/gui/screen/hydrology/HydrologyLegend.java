@@ -8,6 +8,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
 import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 
@@ -60,6 +61,7 @@ final class HydrologyLegend {
 		return places.isEmpty() ? 0 : places.getLast()[1] + 1;
 	}
 
+	/** The legend on the map's chassis, whose solid floor is its ground, its labels without shadow. */
 	static void render(GuiGraphics graphics, Font font, HydrologyLayout.Rect area) {
 		List<Entry> entries = entries();
 		List<int[]> places = flow(entries, font::width, area.width());
@@ -68,7 +70,7 @@ final class HydrologyLegend {
 			int y = area.y() + places.get(i)[1] * HydrologyLayout.LINE;
 			swatch(graphics, x, y + 1, entries.get(i));
 			graphics.drawString(font, HydrologyRows.fit(font, entries.get(i).label(), area.right() - x - SWATCH - LABEL_GAP), x + SWATCH + LABEL_GAP, y,
-				HydrologyPalette.TEXT_DIM);
+				HydrologyPalette.TEXT_DIM, false);
 		}
 	}
 
@@ -89,6 +91,6 @@ final class HydrologyLegend {
 				graphics.fill(x + dx, y + dz, x + dx + 1, y + dz + 1, texel(entry, dx, dz));
 			}
 		}
-		graphics.renderOutline(x - 1, y - 1, SWATCH + 2, SWATCH + 2, HydrologyPalette.PANEL_EDGE);
+		graphics.renderOutline(x - 1, y - 1, SWATCH + 2, SWATCH + 2, FluvialUiPalette.EDGE_OUTER);
 	}
 }

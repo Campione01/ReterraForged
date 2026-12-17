@@ -145,7 +145,7 @@ public final class HydrologyArtifactStore {
 	}
 
 	/**
-	 * Publishes a run's already verified files, with one raster/vectors pair per island and the manifest last.
+	 * Publishes a run's already verified files, with a raster, vectors and optional rills per island and the manifest last.
 	 * The staging store is exclusively owned by the caller and consumed on publication or failure.
 	 */
 	public synchronized void publishVerified(HydrologyArtifactStore staging, List<ArtifactKey> artifactKeys, ArtifactKey manifestKey) throws IOException {
@@ -543,15 +543,24 @@ public final class HydrologyArtifactStore {
 	}
 
 	private static Set<String> publicationNames(List<ArtifactKey> keys, ArtifactKey manifestKey, List<ArtifactKey> identities) {
-		if (manifestKey == null || manifestKey.kind() != ArtifactKind.MANIFEST || keys.isEmpty() || keys.size() % 2 != 0) {
+		if (manifestKey == null || manifestKey.kind() != ArtifactKind.MANIFEST || keys.isEmpty()) {
 			throw new IllegalArgumentException("Publication requires raster/vectors pairs and a manifest");
 		}
 		Set<String> names = new HashSet<>();
 		names.add(manifestKey.fileName());
-		for (int i = 0; i < keys.size(); i++) {
-			ArtifactKey key = keys.get(i);
-			if (key.kind() != (i % 2 == 0 ? ArtifactKind.RASTER : ArtifactKind.VECTORS) || !names.add(key.fileName())) {
+		for (int i = 0; i < keys.size();) {
+			if (i + 1 >= keys.size()) throw new IllegalArgumentException("Publication requires raster/vectors pairs");
+			ArtifactKey raster = keys.get(i++);
+			ArtifactKey vectors = keys.get(i++);
+			if (raster.kind() != ArtifactKind.RASTER || vectors.kind() != ArtifactKind.VECTORS
+				|| !names.add(raster.fileName()) || !names.add(vectors.fileName())) {
 				throw new IllegalArgumentException("Publication artifact keys must be distinct raster/vectors pairs");
+			}
+			if (i < keys.size() && keys.get(i).kind() == ArtifactKind.RILLS) {
+				ArtifactKey rills = keys.get(i++);
+				if (!RillPlanArtifact.isKey(rills) || !names.add(rills.fileName())) {
+					throw new IllegalArgumentException("Publication rill references must be distinct");
+				}
 			}
 		}
 		for (ArtifactKey identity : identities) {

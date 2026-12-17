@@ -20,6 +20,9 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSet
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.IntegerChoices;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.IntegerRange;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Key;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Inactive;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.InactiveReason;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Layer;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Page;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Parameter;
@@ -84,10 +87,19 @@ class Round6SettingCatalogTest {
 			assertEquals(new Active(), FluvialSettingCatalog.status(key, Set.of(key)), key.name());
 		}
 		assertEquals(new Pending(12), FluvialSettingCatalog.status(Key.LANDSCAPE_AGE, Set.of(Key.SEDIMENT)));
-		// The editor's Start reads the world policy since the idle runtime; the neighbour budget waits for K14.
-		assertEquals(new Pending(13), FluvialSettingCatalog.status(Key.TIME_BUDGET_SECONDS, Set.of()));
-		assertEquals(new Pending(13), FluvialSettingCatalog.status(Key.TIME_BUDGET_SECONDS, Set.of(Key.TIME_BUDGET_SECONDS)));
-		for (Key key : List.of(Key.WORLD_POLICY, Key.HYDROLOGY_MODE, Key.QUALITY, Key.MAXIMUM_COMPUTED_ISLANDS, Key.EROSION_STRENGTH,
+		for (Key key : FluvialSettingCatalog.ROUND6_FIELDS) {
+			assertEquals(new Active(), FluvialSettingCatalog.status(key, Set.of(key), ComputationProfile.STANDARD, true));
+			assertEquals(new Inactive(InactiveReason.BYPASSED_IN_FAST),
+				FluvialSettingCatalog.status(key, Set.of(key), ComputationProfile.FAST, true));
+		}
+		for (var profile : List.of(ComputationProfile.STANDARD, ComputationProfile.FAST)) {
+			assertEquals(new Active(), FluvialSettingCatalog.status(Key.EROSION_STRENGTH, Set.of(), profile, true));
+			assertEquals(new Active(), FluvialSettingCatalog.status(Key.TIME_BUDGET_SECONDS, Set.of(), profile, true));
+			assertEquals(new Inactive(InactiveReason.NO_EAGER_NEIGHBORS),
+				FluvialSettingCatalog.status(Key.TIME_BUDGET_SECONDS, Set.of(), profile, false));
+		}
+		// Existing widgets check the neighbour budget's request policy when deciding whether it is usable.
+		for (Key key : List.of(Key.WORLD_POLICY, Key.TIME_BUDGET_SECONDS, Key.HYDROLOGY_MODE, Key.QUALITY, Key.MAXIMUM_COMPUTED_ISLANDS, Key.EROSION_STRENGTH,
 			Key.VALLEY_WIDTH, Key.LAKE_AMOUNT, Key.EVOLUTION_SEED)) {
 			assertEquals(new Active(), FluvialSettingCatalog.status(key, Set.of()), key.name());
 		}

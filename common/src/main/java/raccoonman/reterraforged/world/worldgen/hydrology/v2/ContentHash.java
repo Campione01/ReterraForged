@@ -7,7 +7,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Map;
 
 /** SHA-256 of a stored form: header, read parameters, every tile (present flag, then its arrays; the optional revision-5b
- * rasters tagged, only where present) and the vectors. */
+ * rasters tagged, only where present), the vectors and any final adaptive facts. */
 public final class ContentHash {
     // Domain and format marker for forms with effective optional read settings.
     private static final int READ_OPTIONS_V1 = 0x52505301;
@@ -103,6 +103,7 @@ public final class ContentHash {
             ints(md, c.oldOutlet);
             ints(md, c.newOutlet);
         }
+        s.adaptiveFacts().hash(md);
         StringBuilder sb = new StringBuilder();
         for (byte x : md.digest()) sb.append(Character.forDigit((x >> 4) & 15, 16)).append(Character.forDigit(x & 15, 16));
         return sb.toString();

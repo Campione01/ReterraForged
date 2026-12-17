@@ -5,40 +5,42 @@ import java.util.List;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 
 /**
- * The word of the status pill: the most active thing the service does now, computing before locating before queued before idle,
- * so the pill never says idle while a counter beside it shows work.
+ * The word of the status badge: the most active thing the service does now, computing before locating before queued before idle,
+ * so the badge never says idle while a counter beside it shows work.
  */
 enum HydrologyStatus {
-	WAITING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_WAITING, HydrologyPalette.TEXT_DIM),
-	PAUSED(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_PAUSED, HydrologyPalette.TEXT_NOTE),
-	COMPUTING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_COMPUTING, HydrologyPalette.TEXT_DONE),
+	WAITING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_WAITING, StatusTone.IDLE),
+	PAUSED(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_PAUSED, StatusTone.STALE),
+	COMPUTING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_COMPUTING, StatusTone.COMPUTING),
 	/** A pregeneration request's own scan locates the landmasses it covers. */
-	LOCATING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_LOCATING, HydrologyPalette.TEXT_DONE),
+	LOCATING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_LOCATING, StatusTone.COMPUTING),
 	/**
 	 * The overlay's locator works for the players themselves: the ring around them and the way ahead, an arrival, a far-view
 	 * tile. A screen request never waits there (it is located by its own scan), so this locating is never a request.
 	 */
-	EXPLORING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_EXPLORING, HydrologyPalette.TEXT_DONE),
-	QUEUED(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_QUEUED, HydrologyPalette.state(HydrologySnapshot.State.QUEUED)),
-	IDLE(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_IDLE, HydrologyPalette.TEXT_DIM);
+	EXPLORING(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_EXPLORING, StatusTone.COMPUTING),
+	QUEUED(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_QUEUED, StatusTone.QUEUED),
+	IDLE(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_IDLE, StatusTone.IDLE);
 
 	private final String key;
-	private final int color;
+	private final StatusTone tone;
 
-	HydrologyStatus(String key, int color) {
+	HydrologyStatus(String key, StatusTone tone) {
 		this.key = key;
-		this.color = color;
+		this.tone = tone;
 	}
 
 	String key() {
 		return this.key;
 	}
 
-	int color() {
-		return this.color;
+	/** The badge's state: its ground, accent and icon. */
+	StatusTone tone() {
+		return this.tone;
 	}
 
 	/**

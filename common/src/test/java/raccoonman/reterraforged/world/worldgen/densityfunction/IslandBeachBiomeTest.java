@@ -17,6 +17,7 @@ import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import net.minecraft.world.level.levelgen.DensityFunction.SinglePointContext;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
@@ -24,6 +25,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMo
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler.Field;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
@@ -69,6 +71,31 @@ class IslandBeachBiomeTest {
             assertEquals(Biomes.BEACH, selectBiome(context, x, z, chunk), "chunk-local island shore biome");
         } finally {
             CellSampler.clearThreadLocalCache();
+            context.close();
+        }
+    }
+
+    @Test
+    void directSamplerRefreshesTheSameQuartWhenItsTileIsPublished() {
+        var preset = TestContexts.preset();
+        preset.rivers().hydrologyMode = HydrologyMode.FLAT;
+        var context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42, 2, 1, false);
+        try {
+            WorldLookup lookup = new WorldLookup(context) {
+                @Override
+                public boolean applyCell(Cell cell, int x, int z, boolean load, boolean climate) {
+                    boolean ready = context.cache.provideAtChunkIfPresent(x >> 4, z >> 4) != null;
+                    cell.height = ready ? 0.75F : 0.25F;
+                    cell.terrain = TerrainType.ISLAND_BEACH;
+                    return ready;
+                }
+            };
+            var sampler = new CellSampler(() -> lookup, Field.HEIGHT);
+            var point = new SinglePointContext(32, 64, 32);
+            assertEquals(0.25D, sampler.compute(point));
+            context.cache.provideAtChunk(2, 2);
+            assertEquals(0.75D, sampler.compute(point));
+        } finally {
             context.close();
         }
     }

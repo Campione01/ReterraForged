@@ -3,8 +3,10 @@ package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,14 +16,17 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 
 /**
  * Publishing a completed region: its index entries are built outside the build lock (owner/30's 4.1 M nodes took 91 ms under
  * it), and two publications of the same region that overlap in time leave one region in the index.
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class GeodesicIndexPublicationTest {
 	private static GeodesicLandRegion flooded() {
 		return new GeodesicLandRegions().regionAt(0, 0, LandGridTest.TERRAIN, LandGridTest.TERRAIN, () -> false, Limits.PRODUCTION, ignored -> {}, ignored -> {})
@@ -54,8 +59,8 @@ class GeodesicIndexPublicationTest {
 	void aRegionPublishedWhileTheEntriesAreBuiltIsTheAnswerNotAnOverlap() throws Exception {
 		var regions = new GeodesicLandRegions();
 		GeodesicLandRegion a = flooded(), b = flooded();
-		var bPastAnchor = new java.util.concurrent.CountDownLatch(1);
-		var aPublished = new java.util.concurrent.CountDownLatch(1);
+		var bPastAnchor = new CountDownLatch(1);
+		var aPublished = new CountDownLatch(1);
 		var first = new AtomicBoolean(true);
 		ExecutorService pool = Executors.newFixedThreadPool(1);
 		try {
@@ -63,12 +68,17 @@ class GeodesicIndexPublicationTest {
 			var late = pool.submit(() -> regions.remember(b, () -> false, bytes -> {
 				if (!first.getAndSet(false)) return;
 				bPastAnchor.countDown();
-				try { aPublished.await(10, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+				try {
+					assertTrue(TestDeadlines.await(aPublished, 10, TimeUnit.SECONDS), "A published while B built its entries");
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw new AssertionError(interrupted);
+				}
 			}));
-			bPastAnchor.await(10, TimeUnit.SECONDS);
+			assertTrue(TestDeadlines.await(bPastAnchor, 10, TimeUnit.SECONDS), "B passed the anchor check before A published");
 			var held = regions.remember(a);
 			aPublished.countDown();
-			assertSame(held, late.get(30, TimeUnit.SECONDS));
+			assertSame(held, TestDeadlines.get(late, 30, TimeUnit.SECONDS));
 			assertEquals(1, regions.regions().size());
 		} finally {
 			aPublished.countDown();
@@ -84,14 +94,14 @@ class GeodesicIndexPublicationTest {
 		// They meet at every memory callback; the last one comes when the entries are complete, just before publishing.
 		var bothBuilt = new CyclicBarrier(2);
 		java.util.function.LongConsumer meet = bytes -> {
-			try { bothBuilt.await(30, TimeUnit.SECONDS); } catch (Exception broken) { throw new IllegalStateException(broken); }
+			try { TestDeadlines.await(bothBuilt, 30, TimeUnit.SECONDS); } catch (Exception broken) { throw new IllegalStateException(broken); }
 		};
 		ExecutorService pool = Executors.newFixedThreadPool(2);
 		try {
 			var first = pool.submit(() -> regions.remember(a, () -> false, meet));
 			var second = pool.submit(() -> regions.remember(b, () -> false, meet));
-			var held = first.get(30, TimeUnit.SECONDS);
-			assertSame(held, second.get(30, TimeUnit.SECONDS), "both publications answer with the one indexed region");
+			var held = TestDeadlines.get(first, 30, TimeUnit.SECONDS);
+			assertSame(held, TestDeadlines.get(second, 30, TimeUnit.SECONDS), "both publications answer with the one indexed region");
 			assertEquals(1, regions.regions().size());
 		} finally {
 			pool.shutdownNow();

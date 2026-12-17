@@ -26,7 +26,7 @@ import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
-import raccoonman.reterraforged.mixin.MixinRegistrySetBuilder$EmptyTagLookup;
+import raccoonman.reterraforged.platform.EmptyTagLookupAccess;
 import raccoonman.reterraforged.platform.RegistryUtil;
 
 public class DataGenUtilImpl {
@@ -63,8 +63,8 @@ public class DataGenUtilImpl {
 
 					private Optional<RegistryOps.RegistryInfo<Object>> createLookup(ResourceKey<? extends Registry<?>> resourceKey) {
 						return this.lookupProvider.lookup(resourceKey).map(l -> {
-							if (l instanceof MixinRegistrySetBuilder$EmptyTagLookup<?> e) {
-								return new RegistryOps.RegistryInfo(e.getOwner(), l, l.registryLifecycle());
+							if (l instanceof EmptyTagLookupAccess<?> e) {
+								return new RegistryOps.RegistryInfo(e.reterraforged$getOwner(), l, l.registryLifecycle());
 							} else {
 								return RegistryOps.RegistryInfo.fromRegistryLookup(l);
 							}

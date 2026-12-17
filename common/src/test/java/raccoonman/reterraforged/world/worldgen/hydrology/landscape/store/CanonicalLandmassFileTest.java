@@ -116,7 +116,7 @@ class CanonicalLandmassFileTest {
 		UnsupportedArtifactVersionException old = assertThrows(UnsupportedArtifactVersionException.class,
 			() -> CanonicalLandmassFile.parse(raw(oldManifest, legacy), oldManifest));
 		assertEquals(2, old.foundVersion());
-		assertEquals(LandmassKind.COARSE.identityVersion(), old.supportedVersion());
+		assertEquals(GeodesicOwnershipCodec.SEMANTIC_VERSION, old.supportedVersion());
 		var current = manifest(canonical);
 		UnsupportedArtifactVersionException older = assertThrows(UnsupportedArtifactVersionException.class,
 			() -> CanonicalLandmassFile.parse(raw(oldManifest, legacy, 1), oldManifest));
@@ -131,16 +131,16 @@ class CanonicalLandmassFileTest {
 	}
 
 	@Test
-	void decisionElevenMetadataTwoWithCurrentIdentitiesAndGeometryIsTypedOlder() throws Exception {
+	void metadataTwoWithCurrentIdentitiesAndGeometryIsTypedOlder() throws Exception {
 		var descriptor = FineOnlyStoreTest.descriptor(LandmassKind.COARSE, new long[] { node(1, 1) });
 		assertEquals(6, descriptor.algorithmVersion());
-		ArtifactKey geometry = geometry("D11 complete region");
-		assertEquals(6, geometry.semanticVersion());
+		ArtifactKey geometry = geometry("complete region");
+		assertEquals(GeodesicOwnershipCodec.SEMANTIC_VERSION, geometry.semanticVersion());
 		var manifest = manifest(descriptor);
 		var prepared = new CanonicalLandmassFile.Prepared(descriptor, 100, List.of(geometry));
 		byte[] old = CanonicalLandmassFile.serialize(manifest, Map.of(descriptor.id().value(), prepared));
 		assertEquals(prepared.geometryKeys(), CanonicalLandmassFile.parse(old, manifest).get(descriptor.id().value()).geometryKeys());
-		// Format 2 has exactly the same payload, including complete D11 geometry references.
+		// Format 2 has the same payload layout, including complete geometry references.
 		ByteBuffer.wrap(old).putInt(Integer.BYTES, 2);
 		rehash(old);
 		var failure = assertThrows(UnsupportedArtifactVersionException.class, () -> CanonicalLandmassFile.parse(old, manifest));
@@ -154,20 +154,23 @@ class CanonicalLandmassFileTest {
 		var coarse = FineOnlyStoreTest.descriptor(LandmassKind.COARSE, new long[] { node(1, 1) });
 		var fine = FineOnlyStoreTest.descriptor(LandmassKind.FINE_ONLY, new long[] { node(1, 1) });
 		assertEquals(6, coarse.algorithmVersion());
-		assertEquals(4, fine.algorithmVersion());
+		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), fine.algorithmVersion());
 		for (var descriptor : new HydrologyDomainDescriptor[] { coarse, fine }) {
 			var manifest = manifest(descriptor);
 			var decoded = CanonicalLandmassFile.parse(raw(manifest, descriptor), manifest).get(descriptor.id().value());
 			FineOnlyStoreTest.assertDescriptor(descriptor, decoded.descriptor());
 		}
-		for (int[] pair : new int[][] { { 3, 256 }, { 5, 256 }, { 7, 256 }, { 4, 256 }, { 6, 16 } }) {
+		int coarseVersion = LandmassKind.COARSE.identityVersion();
+		int fineVersion = LandmassKind.FINE_ONLY.identityVersion();
+		for (int[] pair : new int[][] { { 3, 256 }, { 5, 256 }, { 4, 16 }, { fineVersion + 1, 256 },
+			{ fineVersion, 256 }, { coarseVersion, 16 } }) {
 			var descriptor = FineOnlyStoreTest.reidentify(coarse, pair[0], pair[1]);
 			var manifest = manifest(descriptor);
 			IOException failure = assertThrows(IOException.class, () -> CanonicalLandmassFile.parse(raw(manifest, descriptor), manifest));
-			if (pair[0] == 3 || pair[0] == 5 || pair[0] == 7) {
+			if (pair[0] != coarseVersion && pair[0] != fineVersion) {
 				var unsupported = org.junit.jupiter.api.Assertions.assertInstanceOf(UnsupportedArtifactVersionException.class, failure);
 				assertEquals(pair[0], unsupported.foundVersion());
-				assertEquals(6, unsupported.supportedVersion());
+				assertEquals(LandmassKind.FINE_ONLY.identityVersion(), unsupported.supportedVersion());
 			} else {
 				assertFalse(failure instanceof UnsupportedArtifactVersionException, "a current version with the wrong spacing is corrupt, not old");
 			}

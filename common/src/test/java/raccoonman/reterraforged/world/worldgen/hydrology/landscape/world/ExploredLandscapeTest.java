@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.world;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,7 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -18,15 +21,20 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealIslandFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RepositoryFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.CanonicalRepositoryFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseLandBitmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseMask;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.ExplorationStatus;
@@ -39,7 +47,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOver
  * island of the default preset) is opened from the world's store on its first touch, through the path of every committed landmass,
  * and never computed.
  */
-@Timeout(value = 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 300 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ExploredLandscapeTest {
 	@TempDir
 	static Path temp;
@@ -135,6 +144,9 @@ class ExploredLandscapeTest {
 			assertTrue(landscape.orphansAtOpen().isEmpty());
 			assertEquals(FluvialWorldPolicy.FOLLOWS_EXPLORATION, landscape.policy());
 			assertEquals(1, landscape.store().seeded().size());
+			assertTrue(fixture.preset.rivers().rillsEnabled);
+			assertNull(landscape.store().seeded().getFirst().rills());
+			assertFalse(ExploredLandscape.authorsRills(landscape.store(), fixture.preset), "older worlds without a companion keep the core-only profile");
 		} finally {
 			landscape.close();
 		}
@@ -163,6 +175,52 @@ class ExploredLandscapeTest {
 	}
 
 	@Test
+	void anEmptySeededRillCompanionActivatesExplorationOnImportAndReopen(@TempDir Path directory) throws Exception {
+		Path world = world();
+		var request = request(world, true);
+		var source = files.manifest();
+		var island = source.island(0);
+		var key = RillPlanArtifact.write(files.store(), island.domainId(), island.storedFormHash(), RillPlan.EMPTY);
+		var manifest = WorldFluvialManifest.V3.create(source.worldSeed(), source.inputFingerprint(), source.settingsFingerprint(),
+			new WorldFluvialManifest.IslandEntryV3[] { island.withRills(key) });
+		WorldFluvialBundleExporter.exportPreparedV4(directory, files.store(), manifest, files.metadata(), FluvialTransportIdentities.active(request));
+		var bundleSource = WorldFluvialRepositoryLoaderTest.directory(directory.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY));
+		var loader = new WorldFluvialRepositoryLoader(ignored -> bundleSource, 8, this.info::add, this.warn::add);
+		try (var session = assertInstanceOf(ExploredLandscape.class, loader.open(request).session())) {
+			var seeded = session.store().seeded().getFirst();
+			assertEquals(key, seeded.rills());
+			assertSame(RillPlan.EMPTY, session.store().readRills(seeded));
+			assertTrue(ExploredLandscape.authorsRills(session.store(), request.preset()));
+			var disabled = request.preset().copy();
+			disabled.rivers().rillsEnabled = false;
+			assertFalse(ExploredLandscape.authorsRills(session.store(), disabled));
+			assertTrue(session.overlay().landmasses().isEmpty());
+		}
+		var reopened = new WorldFluvialRepositoryLoader(ignored -> name -> {
+			throw new AssertionError("A reopened authored world tried to read " + name);
+		}, 8, this.info::add, this.warn::add);
+		try (var session = assertInstanceOf(ExploredLandscape.class, reopened.open(request).session())) {
+			assertTrue(ExploredLandscape.authorsRills(session.store(), request.preset()));
+			assertTrue(session.overlay().landmasses().isEmpty());
+		}
+	}
+
+	// Every lookup of the verified seed hits this cache, so counting disk reads would miss a second lookup for logging.
+	private static AtomicInteger countSeededLookups(LandmassStore store) throws ReflectiveOperationException {
+		var slots = LandmassStore.class.getDeclaredField("seededSlots");
+		slots.setAccessible(true);
+		var lookups = new AtomicInteger();
+		slots.set(store, new HashMap<Object, Object>((Map<?, ?>) slots.get(store)) {
+			@Override
+			public Object get(Object key) {
+				lookups.incrementAndGet();
+				return super.get(key);
+			}
+		});
+		return lookups;
+	}
+
+	@Test
 	void theSeededLandmassOpensFromTheStoreOnItsFirstTouchAndIsNeverComputed() throws Exception {
 		Path world = world();
 		// The first start imports the bundle: one seeded entry.
@@ -174,6 +232,7 @@ class ExploredLandscapeTest {
 		ExploredLandscape landscape = new ExploredLandscape(store, source, source.bitmap(), store.identity().unitsPerNormalized(), fixture.preset.fluvialErosion().quality,
 			8, this.info::add, this.warn::add);
 		try {
+			AtomicInteger lookups = countSeededLookups(store);
 			LazyFluvialOverlay overlay = landscape.overlay();
 			Cell expected = new Cell(), actual = new Cell();
 			int compared = 0, owned = 0;
@@ -199,8 +258,10 @@ class ExploredLandscapeTest {
 			assertSame(ExplorationStatus.State.READY, entry.state());
 			assertTrue(entry.recalled(), "the seeded landmass was not taken from the store");
 			assertTrue(overlay.stats().flights().stream().allMatch(flight -> flight.result().equals("RECALLED")), overlay.stats().flights().toString());
-			assertEquals(1, this.info.stream().filter(line -> line.contains("REALISTIC landmass " + files.descriptor().id().value()) && line.contains("opened from the world's store (seeded")).count(),
-				this.info.toString());
+			assertEquals(1, lookups.get(), "logging a successful recall must not look up the entry again");
+			String opened = "REALISTIC landmass " + source.plan.id() + " at " + source.plan.startBlockX() + ", " + source.plan.startBlockZ()
+				+ " opened from the world's store (seeded, " + fixture.preset.fluvialErosion().quality.name() + ") in ";
+			assertEquals(1, this.info.stream().filter(line -> line.startsWith(opened) && line.substring(opened.length()).matches("[0-9]+ ms")).count(), this.info.toString());
 		} finally {
 			landscape.close();
 		}

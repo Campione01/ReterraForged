@@ -289,9 +289,11 @@ public final class HydrologyViewIndex implements AutoCloseable {
 		return kept.island().reader().vectors();
 	}
 
+	boolean hasWorkOrOutcome(String id) { return this.state(id) != State.UNCOMPUTED; }
+
 	private State state(String id) {
 		Row row = this.rows.get(id);
-		return row == null ? State.UNCOMPUTED : this.current(row).state();
+		return row == null ? State.UNCOMPUTED : this.current(row).mapState();
 	}
 
 	/** Visible rows report current flight progress even while the history scan is on another page. */
@@ -331,6 +333,7 @@ public final class HydrologyViewIndex implements AutoCloseable {
 			case DAMAGED -> Reason.DAMAGED_ENTRY;
 			case TEMPORARILY_UNAVAILABLE -> Reason.NOT_AVAILABLE;
 			case REFUSED -> refusal(entry.refusalKind());
+			case READY -> entry.profile().isFast() ? Reason.QUICK_HYDROLOGY : Reason.NONE;
 			default -> Reason.NONE;
 		};
 		row.savedRiverBounds = state == State.READY ? bounds(entry.lattice()) : null;
@@ -468,7 +471,11 @@ public final class HydrologyViewIndex implements AutoCloseable {
 
 	private static Reason refusal(String kind) {
 		return switch (kind) {
+			case "ADAPTIVE_SUPPORT_UNCERTIFIED" -> Reason.ADAPTIVE_SUPPORT_UNCERTIFIED;
+			case "FULL_MODE_TOO_LARGE" -> Reason.FULL_MODE_TOO_LARGE;
 			case "TOO_LARGE_FOR_BUDGET" -> Reason.OVER_NODE_BUDGET;
+			case "NOT_ENOUGH_MEMORY" -> Reason.NOT_ENOUGH_MEMORY;
+			case "IO_ERROR" -> Reason.IO_ERROR;
 			case "ISLAND_NOT_ENCLOSED", "OCEAN_GUARD_BAND_UNPROVED", "DOMAIN_UNRESOLVED" -> Reason.OPEN_DOMAIN;
 			case null, default -> Reason.WORLD_REFUSAL;
 		};

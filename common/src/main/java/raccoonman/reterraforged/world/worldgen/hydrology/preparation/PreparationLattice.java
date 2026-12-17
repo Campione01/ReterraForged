@@ -63,7 +63,7 @@ public record PreparationLattice(int originX, int originZ, int spacing, int widt
 		if (spacing < MIN_BUDGET_SPACING || spacing > MAX_BUDGET_SPACING || spacing % BUDGET_SPACING_STEP != 0) {
 			throw new IllegalArgumentException("Invalid coverage lattice spacing");
 		}
-		int padding = (NodeKindBuilder.ringNodes(spacing) + 2) * spacing;
+		int padding = NodeKindBuilder.clearanceNodes(spacing) * spacing;
 		try {
 			return budgetCandidate(landBounds.expand(padding), budget, spacing);
 		} catch (ArithmeticException unrepresentable) {

@@ -10,6 +10,16 @@ public final class PitCheck {
         public double maxFloodRaise;
     }
 
+    private static final int INITIAL_HEAP = 1 << 16;
+
+    // Each node enters the flood once. At a doubling one old column overlaps both new columns.
+    static long workspace(int nodes) {
+        long capacity = nodes <= INITIAL_HEAP ? INITIAL_HEAP : 2L * Integer.highestOneBit(nodes - 1);
+        long copy = capacity == INITIAL_HEAP ? 0L : AdaptiveLeaves.arrayBytes(2L * capacity);
+        return AdaptiveLeaves.arrayBytes(nodes) + AdaptiveLeaves.arrayBytes(4L * nodes)
+            + 2L * AdaptiveLeaves.arrayBytes(4L * capacity) + copy;
+    }
+
     private PitCheck() {
     }
 
@@ -33,7 +43,7 @@ public final class PitCheck {
         }
         byte[] closed = new byte[n];
         float[] level = new float[n];
-        NodeHeap heap = new NodeHeap(1 << 16);
+        NodeHeap heap = new NodeHeap(INITIAL_HEAP);
         for (int i = 0; i < n; i++) {
             if ((flags[i] & NodeFlags.BASE) == 0) continue;
             closed[i] = 1;
@@ -50,9 +60,29 @@ public final class PitCheck {
                 }
             }
         }
+        try {
+            flood(st, control, r, closed, level, heap);
+        } finally {
+            control.liveWorkspace(null);
+        }
+        return r;
+    }
+
+    private static void flood(ErosionState st, SolveControl control, Report r, byte[] closed, float[] level, NodeHeap heap) {
+        int w = st.lattice.width, h = st.lattice.height;
+        float[] z = st.z;
         int visited = 0;
         while (!heap.isEmpty()) {
-            if ((++visited & 0xFFFF) == 0) control.check();
+            if ((++visited & 0xFFFF) == 0) {
+                // Only the scheduler checkpoint borrows these columns. Drop its references
+                // before a push can grow the heap, so each copy overlaps just one old column.
+                try {
+                    heap.reportFloodWorkspace(control, closed, level);
+                    control.check();
+                } finally {
+                    control.liveWorkspace(null);
+                }
+            }
             int c = heap.pop();
             int cx = c % w;
             int cz = c / w;
@@ -73,6 +103,5 @@ public final class PitCheck {
                 heap.push(level[j], j);
             }
         }
-        return r;
     }
 }

@@ -36,6 +36,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseL
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLandFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 
 public final class WorldFluvialBundleExporter {
@@ -103,9 +104,9 @@ public final class WorldFluvialBundleExporter {
 			var box = new LandmassEntry.OwnedBox(island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ());
 			members.add(new WorldFluvialManifestV4.Island(island.domainId(), lattice, box, island.enclosed(),
 				java.util.Arrays.stream(island.riverContinents()).boxed().toList(), domain.nodeBudget(), island.storedFormHash(),
-				proof(store, island.rasterKey()), proof(store, island.vectorsKey())));
+				proof(store, island.rasterKey()), proof(store, island.vectorsKey()), island.rills() == null ? null : proof(store, island.rills())));
 		}
-		return exportV4(dataPackRoot, store, identity, WorldFluvialManifestV4.Source.EDITOR, members.size(), members, prepared, dispatch);
+		return exportV4(dataPackRoot, store, identity, WorldFluvialManifestV4.Source.EDITOR, members.size(), members, prepared, FastMode.PRESET, dispatch);
 	}
 
 	static WorldFluvialManifestV4.EnvelopeRef proof(HydrologyArtifactStore store, ArtifactKey key) throws IOException {
@@ -115,35 +116,64 @@ public final class WorldFluvialBundleExporter {
 	public static WorldFluvialBinding exportV4(Path dataPackRoot, HydrologyArtifactStore source, FluvialTransportIdentity identity,
 		WorldFluvialManifestV4.Source kind, int baseCount, List<WorldFluvialManifestV4.Island> islands,
 		Map<String, CanonicalLandmassFile.Prepared> prepared) throws IOException {
-		return exportV4(dataPackRoot, source, identity, kind, baseCount, islands, prepared, null);
+		return exportV4(dataPackRoot, source, identity, kind, baseCount, islands, prepared, FastMode.PRESET);
+	}
+
+	static WorldFluvialBinding exportV4(Path dataPackRoot, HydrologyArtifactStore source, FluvialTransportIdentity identity,
+		WorldFluvialManifestV4.Source kind, int baseCount, List<WorldFluvialManifestV4.Island> islands,
+		Map<String, CanonicalLandmassFile.Prepared> prepared, FastMode fastMode) throws IOException {
+		return exportV4(dataPackRoot, source, identity, kind, baseCount, islands, prepared, fastMode, null);
 	}
 
 	private static WorldFluvialBinding exportV4(Path dataPackRoot, HydrologyArtifactStore source, FluvialTransportIdentity identity,
 		WorldFluvialManifestV4.Source kind, int baseCount, List<WorldFluvialManifestV4.Island> islands,
-		Map<String, CanonicalLandmassFile.Prepared> prepared, @Nullable FluvialPreparationDispatch dispatch) throws IOException {
+		Map<String, CanonicalLandmassFile.Prepared> prepared, FastMode fastMode, @Nullable FluvialPreparationDispatch dispatch) throws IOException {
+		return exportV4(dataPackRoot, kind, new WorldExportSnapshot(identity, baseCount, islands, prepared, source, fastMode), dispatch);
+	}
+
+	static WorldFluvialBinding exportSnapshot(Path pack, WorldExportSnapshot snapshot) throws IOException {
+		return exportV4(pack, WorldFluvialManifestV4.Source.WORLD_SNAPSHOT, snapshot, null);
+	}
+
+	private static WorldFluvialBinding exportV4(Path dataPackRoot, WorldFluvialManifestV4.Source kind,
+		WorldExportSnapshot ready, @Nullable FluvialPreparationDispatch dispatch) throws IOException {
+		var source = ready.artifacts();
 		var codecs = HydrologyArtifactCodecs.production();
 		var limits = ArtifactLimits.PREVIEW;
 		return publish(dataPackRoot, codecs, limits, staging -> {
-			var references = new WorldFluvialBundleVerifier.GeometryReferences(prepared);
+			var references = new WorldFluvialBundleVerifier.GeometryReferences(ready.prepared());
 			var geometry = new LinkedHashMap<ArtifactKey, WorldFluvialManifestV4.EnvelopeRef>();
-			for (var key : references.keys()) geometry.put(key, proof(source, key));
+			var captured = ready.capturedGeometry();
+			if (!captured.isEmpty() && !captured.keySet().equals(references.keys())) {
+				throw new HydrologyDatapackExport.Refusal(ExportFailure.SNAPSHOT_INVALID, "The captured geometry references differ from the READY set");
+			}
+			for (var key : references.keys()) {
+				var actual = source.verifyRequired(key, null);
+				if (captured.isEmpty()) geometry.put(key, WorldFluvialManifestV4.EnvelopeRef.of(actual));
+				else {
+					var expected = captured.get(key);
+					WorldFluvialBundleVerifier.requireEnvelope(expected, actual);
+					geometry.put(key, expected);
+				}
+			}
 			WorldFluvialManifestV4 manifest;
 			try (var output = Files.newOutputStream(staging.resolve(CanonicalLandmassFile.FILE_NAME), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-				var hash = CanonicalLandmassFile.writeV4(output, identity, islands, prepared, geometry);
-				manifest = new WorldFluvialManifestV4(identity, kind, baseCount, hash, islands);
+				var hash = CanonicalLandmassFile.writeV4(output, ready.identity(), ready.islands(), ready.prepared(), geometry, ready.fastMode());
+				manifest = new WorldFluvialManifestV4(ready.identity(), kind, ready.baseCount(), hash, ready.islands());
 			}
 			var binding = WorldFluvialBinding.from(manifest);
 			var metadata = HydrologyArtifactStore.at(staging, limits, codecs, CompressionCodec.DEFLATE, HydrologyArtifactStore.Mode.PREVIEW);
 			metadata.write(manifest.key(), manifest, WorldFluvialManifestV4.serializer(manifest.key()));
 			WorldFluvialBundleVerifier.readV4(null, binding, name -> Files.newInputStream(staging.resolve(name)), codecs, limits);
 			if (dispatch != null) {
-				byte[] receipt = PreparationDispatchFile.encode(dispatch, PreparationDispatchFile.identity(binding, manifest, prepared));
+				byte[] receipt = PreparationDispatchFile.encode(dispatch, PreparationDispatchFile.identity(binding, manifest, ready.prepared()));
 				Files.write(staging.resolve(PreparationDispatchFile.FILE_NAME), receipt, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
 			}
 			var keys = new LinkedHashSet<ArtifactKey>();
-			for (var island : islands) {
+			for (var island : ready.islands()) {
 				keys.add(island.raster().key());
 				keys.add(island.vectors().key());
+				if (island.rills() != null) keys.add(island.rills().key());
 			}
 			keys.addAll(geometry.keySet());
 			for (var key : keys) copyRequired(source, key, staging);
@@ -158,6 +188,7 @@ public final class WorldFluvialBundleExporter {
 		byte[] coarseLandFile = coarseLand == null ? null : CoarseLandFile.serialize(manifest, coarseLand);
 		return publish(dataPackRoot, codecs, limits, staging -> {
 			Set<ArtifactKey> keys = new LinkedHashSet<>(binding.artifactKeys());
+			for (var island : manifest.islands()) if (island.rills() != null) keys.add(island.rills());
 			if (prepared != null) {
 				try (OutputStream stream = Files.newOutputStream(staging.resolve(CanonicalLandmassFile.FILE_NAME), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
 					CanonicalLandmassFile.write(stream, manifest, prepared);

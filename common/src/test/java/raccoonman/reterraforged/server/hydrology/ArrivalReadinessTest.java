@@ -17,12 +17,15 @@ import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.server.hydrology.ArrivalReadiness.Snapshot;
 import raccoonman.reterraforged.server.hydrology.ArrivalReadiness.State;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.ReadLease;
 
-@Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = TestDeadlines.WATCHDOG_MULTIPLIER * 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ArrivalReadinessTest {
 	private static final long TTL = TimeUnit.MINUTES.toNanos(1);
 	private static final Target TARGET = new Target("overworld", 42, -96, 1);
@@ -250,12 +253,12 @@ class ArrivalReadinessTest {
 	}
 
 	private static void await(CountDownLatch latch) throws InterruptedException {
-		assertTrue(latch.await(5, TimeUnit.SECONDS), "The preparation or lease did not reach its expected checkpoint");
+		assertTrue(TestDeadlines.await(latch, 5, TimeUnit.SECONDS), "The preparation or lease did not reach its expected checkpoint");
 	}
 
 	private static void awaitState(ArrivalReadiness<Integer, Target> readiness, int actor, Target target, State state) {
 		Snapshot<Target> expected = new Snapshot<>(target, state);
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		long deadline = System.nanoTime() + TestDeadlines.nanos(5, TimeUnit.SECONDS);
 		while (System.nanoTime() - deadline < 0) {
 			if (expected.equals(readiness.snapshot(actor))) {
 				return;

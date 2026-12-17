@@ -2,13 +2,14 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.store;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 
 /**
  * One landmass of a world cannot be delivered; the world and its other landmasses are unaffected. (What fails a whole world is a
  * FluvialOverlayUnavailableException.) The landmass keeps this answer: it is never recomputed over files that are already there,
- * because a recomputation by another build could differ from the terrain generated from them. Work of an older build is no such
- * failure (decision 19): the store discards it and the landmass is computed again.
+ * because a recomputation by another build could differ from the terrain generated from them. Older storage formats may be
+ * retired by decision 19. Earlier FAST computation profiles are refused without discarding their entry.
  */
 public final class StoredLandmassException extends Exception {
 	private static final long serialVersionUID = 1L;
@@ -25,7 +26,7 @@ public final class StoredLandmassException extends Exception {
 	}
 
 	/** The file the failure was found in. */
-	public enum Part { ENTRY, RASTER, VECTORS }
+	public enum Part { ENTRY, RASTER, VECTORS, RILLS }
 
 	private final String domainId;
 	private final Reason reason;
@@ -43,6 +44,11 @@ public final class StoredLandmassException extends Exception {
 		this.reason = reason;
 		this.part = part;
 		this.versionDirection = versionDirection;
+	}
+
+	static StoredLandmassException unsupportedProfile(String domainId, Part part, UnsupportedArtifactVersionException version) {
+		var direction = version.foundVersion() > version.supportedVersion() ? VersionDirection.NEWER : VersionDirection.OLDER;
+		return new StoredLandmassException(domainId, Reason.UNSUPPORTED_VERSION, part, version.getMessage(), direction, version);
 	}
 
 	public String domainId() {

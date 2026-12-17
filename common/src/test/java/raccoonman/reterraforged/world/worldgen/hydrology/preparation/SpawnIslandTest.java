@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -29,19 +30,15 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSa
 /**
  * The spawn landmass is the first landmass the preparation itself picks for the search centre, with or without snapping. The witness
  * moves off its islets to a landmass of at least 1 km2 in both modes; -7331514323601799245 moves off a 0.89 km2 island with LEGACY
- * islands and keeps its 6.9 km2 one with ENHANCED. With three islands, a world that moves computes its islands 2 and 3 around the
- * landmass it starts on: 5870628107439205617 (LEGACY) moves off a 0.06 km2 islet on the reference terrain and on K3.
+ * islands and keeps its 6.9 km2 one with ENHANCED. A three-island request searches the selected spawn's coast for up to two
+ * eligible neighbors. 5870628107439205617 (LEGACY) moves off a 0.06 km2 islet on the reference terrain and on K3.
  */
 class SpawnIslandTest {
 	private static final long WITNESS = -1371640137L;
 	private static final long BELOW_ONE_KM2 = -7331514323601799245L;
 	private static final long MOVES = 5870628107439205617L;
-	/**
-	 * The reference terrain's three islands for MOVES, LEGACY, from the moved landmass's anchor as the centre (d4dae8a's discovery from there), named
-	 * by the LEGACY island domain fingerprint, which leaves out the generation mode.
-	 */
-	private static final List<String> OWNER_MOVED = List.of("a21dce14a9f859377d90c1aeafb9f994", "dbc48be04b2bdb7be94e9f046f82a465",
-		"a609495999f663e7d7ebbfbd92b79e51");
+	// The reference terrain's cohort under bounded nearest-coast discovery.
+	private static final List<String> OWNER_MOVED = List.of("a21dce14a9f859377d90c1aeafb9f994");
 
 	@BeforeAll
 	static void bootstrapMinecraft() {
@@ -96,7 +93,7 @@ class SpawnIslandTest {
 		}
 	}
 
-	// The preparation's three islands for a world that moves, which must be those of a world whose centre lies on its landmass.
+	// Both entrances to the selected spawn landmass must produce the same bounded coastal search.
 	private static List<String> movedIslands(Preset preset, long seed) throws Exception {
 		var noises = TestContexts.noise(preset);
 		var context = GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null);
@@ -104,7 +101,8 @@ class SpawnIslandTest {
 			var sampler = TerrainSurfaceSampler.heightmap(context.generator.getHeightmap());
 			BlockPos center = preset.world().properties.spawnType.getSearchCenter(context);
 			var fingerprint = IslandDomainFingerprint.from(preset);
-			List<String> moved = islands(preset, context, seed, center);
+			var discovery = discover(preset, context, seed, center);
+			List<String> moved = ids(discovery);
 			var spawn = new SpawnIsland(sampler, seed, fingerprint, center);
 			assertEquals(spawn.islandId(), moved.getFirst(), "the first island is the one the world starts on");
 			SpawnIsland.Owners owners = SpawnIsland.resolving(new CanonicalLandmassResolver().scope(IslandDomainResolver.Request.create(seed, fingerprint,
@@ -117,8 +115,20 @@ class SpawnIslandTest {
 				today = owners.ofLand(at.getX(), at.getZ());
 			}
 			assertNotEquals(today, moved.getFirst(), "the world moves off its earlier first landmass");
-			assertEquals(3, moved.size());
-			assertEquals(islands(preset, context, seed, spawn.anchor()), moved, "islands 2 and 3 lie around the landmass the world starts on");
+			var centered = discover(preset, context, seed, spawn.anchor());
+			assertEquals(ids(centered), moved, "neighbors lie around the landmass the world starts on");
+			assertEquals(centered.neighborDiscoveryComplete(), discovery.neighborDiscoveryComplete());
+			assertTrue(moved.size() <= 3);
+			assertEquals(moved.size(), moved.stream().distinct().count());
+			var shore = new ShorelineIndex(discovery.plans().getFirst().descriptor().coastline());
+			long previous = -1;
+			for (var plan : discovery.plans().subList(1, discovery.plans().size())) {
+				var descriptor = plan.descriptor();
+				assertTrue(descriptor.hasGuardedOutlets());
+				long distance = shore.distanceSquared(descriptor.coastline(), Long.MAX_VALUE);
+				assertTrue(distance >= previous && distance <= 1024L * 1024L);
+				previous = distance;
+			}
 			return moved;
 		} finally {
 			context.close();
@@ -126,10 +136,17 @@ class SpawnIslandTest {
 	}
 
 	private static List<String> islands(Preset preset, GeneratorContext context, long seed, BlockPos center) throws Exception {
-		var heightmap = context.generator.getHeightmap();
-		var discovery = PreparationDomains.discoverCanonical(heightmap, TerrainSurfaceSampler.heightmap(heightmap), center, null, seed,
-			IslandDomainFingerprint.from(preset), new LandmassPreparation(preset, TestContexts.noise(preset), seed), preset.fluvialErosion().quality, 3, () -> false);
+		return ids(discover(preset, context, seed, center));
+	}
+
+	private static List<String> ids(PreparationDomains.CanonicalDiscovery discovery) {
 		return discovery.plans().stream().map(plan -> plan.descriptor().id().value()).toList();
+	}
+
+	private static PreparationDomains.CanonicalDiscovery discover(Preset preset, GeneratorContext context, long seed, BlockPos center) throws Exception {
+		var heightmap = context.generator.getHeightmap();
+		return PreparationDomains.discoverCanonical(heightmap, TerrainSurfaceSampler.heightmap(heightmap), center, null, seed,
+			IslandDomainFingerprint.from(preset), new LandmassPreparation(preset, TestContexts.noise(preset), seed), preset.fluvialErosion().quality, 3, () -> false);
 	}
 
 	// The K3 preset (gates/islands-d240-k3.json), REALISTIC.

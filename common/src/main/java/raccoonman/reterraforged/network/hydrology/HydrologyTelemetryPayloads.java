@@ -14,7 +14,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Stage;
 
 /** Optional hydrology play payloads with independent channel IDs. */
 public final class HydrologyTelemetryPayloads {
-	public static final String PROTOCOL_VERSION = "2";
+	public static final String PROTOCOL_VERSION = "4";
 	/** The producer has no measurement for this numeric field. Zero remains a measured value. */
 	public static final int UNKNOWN = -1;
 	public static final int MAX_FLIGHTS = 64;

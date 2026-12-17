@@ -6,6 +6,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /**
  * How a landform shows in a cell, for every overlay alike: overlays call these from {@link FluvialOverlay#mark}, and the generator
@@ -65,6 +66,13 @@ public final class FluvialMarks {
 		}
 	}
 
+	/** A narrow wetted column. Its authored bed leaves the input to climate, erosion and noise interpolation alone. */
+	public static void rill(Cell cell, RillPlan.Column column, float waterLevel) {
+		cell.fluvialLandform = FluvialLandform.RILL;
+		cell.fluvialRill = column;
+		cell.fluvialWaterLevel = waterLevel;
+	}
+
 	/** A cell of a lake inside its lake (see {@link #lake(Cell, boolean, float)}), its water level unknown. */
 	public static void lake(Cell cell) {
 		lake(cell, true, 0.0F);
@@ -96,7 +104,7 @@ public final class FluvialMarks {
 		cell.fluvialLandform = FluvialLandform.FILLED_BASIN;
 	}
 
-	/** A dry landform (anything but CHANNEL and LAKE): the class only, terrain and climate stay. */
+	/** A dry landform: the class only, terrain and climate stay. */
 	public static void dry(Cell cell, byte landform) {
 		if (FluvialLandform.holdsWater(landform)) {
 			throw new IllegalArgumentException("landform " + landform + " holds water");

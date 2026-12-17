@@ -55,6 +55,7 @@ public final class BlockSample {
     public int entrenched = -1;
     /** Whether the chosen valley side samples a hard bed of the banded profile. */
     public boolean cliffBand;
+    boolean softBankSupport;
     /** Dry height before the absolute floor (base + correction with floor damping and bank blend), NaN when wetted. */
     public double relative;
     /** Absolute floor applied to dry ground next to water (bank or shore), NaN when none. */
@@ -67,6 +68,15 @@ public final class BlockSample {
     public double sideCut;
     /** Revision 5b: alluvium thickness at the nearest lattice node, blocks (0 where the stored form has none). */
     public double alluvium;
+    /** Accepted world-column placement, or null for the ordinary reader path. */
+    public BlockFacts.Column exactColumn;
+
+    // Used only for the caller's detailed point query. Scalar placement keeps its existing outputs.
+    boolean pointDetail;
+    int geometrySegment;
+    double geometryParameter;
+    long depositSource;
+    double laidThickness;
 
     /** Last sparse-join window for this caller's reused sample. */
     DrainageTile joinTile;

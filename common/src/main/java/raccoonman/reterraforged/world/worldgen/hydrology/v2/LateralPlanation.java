@@ -100,14 +100,35 @@ public final class LateralPlanation {
     }
 
     LateralPlanation(Lattice lattice, boolean recordSources) {
+        this(lattice, recordSources, null);
+    }
+
+    LateralPlanation(Lattice lattice, boolean recordSources, LakeEvolution lakes) {
         this.lattice = lattice;
         outStarts = recordSources ? new int[FlowRouting.CHUNKS][] : null;
         knobSources = recordSources ? new int[1024] : null;
         this.target = new float[lattice.size];
-        this.floor = new byte[lattice.size];
+        this.floor = lakes == null ? new byte[lattice.size] : lakes.scratchMarks();
         this.stamp = new int[lattice.size];
-        this.touched = new int[lattice.size];
+        this.touched = lakes == null ? new int[lattice.size] : lakes.scratchNodes();
         java.util.Arrays.fill(target, Float.POSITIVE_INFINITY);
+    }
+
+    int sharedScratchBytesPerNode(LakeEvolution lakes) {
+        return (touched == lakes.scratchNodes() ? Integer.BYTES : 0) + (floor == lakes.scratchMarks() ? Byte.BYTES : 0);
+    }
+
+    /** Output buffers in addition to the four full lattice columns already charged at loop entry. */
+    long retainedOutputBytes() {
+        long slots = (long) knobNodes.length + before.length + knobTargets.length + (knobSources == null ? 0 : knobSources.length);
+        long flags = 0;
+        for (int c = 0; c < outNodes.length; c++) {
+            if (outNodes[c] != null) slots += outNodes[c].length;
+            if (outTargets[c] != null) slots += outTargets[c].length;
+            if (outFloor[c] != null) flags += outFloor[c].length;
+            if (outStarts != null && outStarts[c] != null) slots += outStarts[c].length;
+        }
+        return Integer.BYTES * slots + flags;
     }
 
     public Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel) {
@@ -144,7 +165,7 @@ public final class LateralPlanation {
                 if (floorBits[q] != 0) floor[nodes[q]] = 1;
             }
         }
-        report.knobsFilled += fillKnobs(flags, off);
+        report.knobsFilled += fillKnobs(st, flags, off);
 
         double step = p.lateralPerStep;
         double volume = 0.0;
@@ -205,7 +226,6 @@ public final class LateralPlanation {
         byte[] dir = routing.direction;
         double s = lattice.spacing;
         int[] off = lattice.offset;
-        int w = lattice.width;
         int[] nodes = outNodes[chunk] == null ? new int[256] : outNodes[chunk];
         float[] targets = outTargets[chunk] == null ? new float[256] : outTargets[chunk];
         byte[] floorBits = outFloor[chunk] == null ? new byte[256] : outFloor[chunk];
@@ -216,12 +236,11 @@ public final class LateralPlanation {
 
         for (int q = routing.chunkStart[chunk], e = routing.chunkStart[chunk + 1]; q < e; q++) {
             int c = routing.stack[q];
-            if ((flags[c] & BLOCKED) != 0 || area[c] < p.areaFloodplain || lastDrop[c] >= p.gradedDrop) continue;
+            if ((flags[c] & BLOCKED) != 0 || area[c] < p.areaFloodplain || lastDrop[c] >= p.gradedDrop
+                || !st.epochLandAllowed(c)) continue;
             double slope = (z[c] - z[recv[c]]) * lattice.inverseDistance[dir[c]];
             if (slope >= p.alluvialSlope) continue;
-            double variation = 2.0 * ValueNoise.at(p.seed + 17, (c % w) / WIDTH_CELL, (c / w) / WIDTH_CELL) - 1.0;
-            double halfWidth = p.floodplainWidthFactor * p.channelWidth(area[c]) * (1.0 + p.floodplainWidthVariation * variation);
-            double radius = halfWidth / s;
+            double radius = floorRadius(lattice, p, c, area[c]);
             double outer = radius + p.bluffMarginNodes;
             double outer2 = outer * outer;
             float zc = z[c];
@@ -256,7 +275,8 @@ public final class LateralPlanation {
                 for (int k = 0; k < 8; k++) {
                     int m = j + off[k];
                     if (!ws.add(m)) continue;
-                    if ((flags[m] & BLOCKED) != 0 || z[m] > ceiling + rampAllowance) continue;
+                    if ((flags[m] & BLOCKED) != 0 || z[m] > ceiling + rampAllowance
+                        || !st.epochLandAllowed(m) || !st.sameEpochBasin(c, m)) continue;
                     int mdx = jdx + Lattice.DX[k];
                     int mdz = jdz + Lattice.DZ[k];
                     double r2 = (double) mdx * mdx + (double) mdz * mdz;
@@ -294,7 +314,7 @@ public final class LateralPlanation {
      * Untouched nodes with at least {@code KNOB_NEIGHBOURS} planed neighbours (knobs left inside a floor because they stood
      * above the reach ceiling) get the mean target of those neighbours. Candidates are collected before any is marked.
      */
-    private int fillKnobs(byte[] flags, int[] off) {
+    private int fillKnobs(ErosionState st, byte[] flags, int[] off) {
         int filled = 0;
         for (int pass = 0; pass < KNOB_PASSES; pass++) {
             int id = ++stampId;
@@ -304,7 +324,8 @@ public final class LateralPlanation {
                 int m = touched[t];
                 for (int k = 0; k < 8; k++) {
                     int j = m + off[k];
-                    if (stamp[j] == id || target[j] != Float.POSITIVE_INFINITY || (flags[j] & BLOCKED) != 0) continue;
+                    if (stamp[j] == id || target[j] != Float.POSITIVE_INFINITY || (flags[j] & BLOCKED) != 0
+                        || !st.epochLandAllowed(j)) continue;
                     stamp[j] = id;
                     int planed = 0;
                     double sum = 0.0;
@@ -313,7 +334,7 @@ public final class LateralPlanation {
                     for (int k2 = 0; k2 < 8; k2++) {
                         int neighbour = j + off[k2];
                         float tj = target[neighbour];
-                        if (tj != Float.POSITIVE_INFINITY) {
+                        if (tj != Float.POSITIVE_INFINITY && st.sameEpochBasin(j, neighbour)) {
                             planed++;
                             sum += tj;
                             if (knobSources != null && (tj < lowest || tj == lowest && stamp[neighbour] < source)) {
@@ -345,8 +366,222 @@ public final class LateralPlanation {
         return filled;
     }
 
+    static double floorRadius(Lattice lattice, ErosionParameters p, int source, double area) {
+        int width = lattice.width;
+        double variation = 2.0 * ValueNoise.at(p.seed + 17, (source % width) / WIDTH_CELL, (source / width) / WIDTH_CELL) - 1.0;
+        double halfWidth = p.floodplainWidthFactor * p.channelWidth(area) * (1.0 + p.floodplainWidthVariation * variation);
+        return halfWidth / lattice.spacing;
+    }
+
     private void mark(int m, float zt) {
         if (target[m] == Float.POSITIVE_INFINITY) touched[touchedCount++] = m;
         if (zt < target[m]) target[m] = zt;
+    }
+
+    record RingTarget(int node, float floorTarget, float clearance) {}
+    record RingSource(long allowanceId, int node, double offeredCubicBlocks, RingTarget[] ring) {}
+    record RingCredit(int node, long source, float thickness, double cubicBlocks) {}
+    record RingRefund(int source, int receiver, double cubicBlocks) {}
+    record RingSettlement(double offered, double spent, double carried, java.util.List<RingCredit> credits,
+                          java.util.List<RingRefund> refunds) {}
+
+    /** Settle low-energy volume offered by transport against the normal planation ring targets. */
+    static RingSettlement settleRings(Round6Contracts.Proposal p, Lattice lattice, RingSource[] sources,
+            java.util.BitSet protectedCells, double riseLimit, double epsilon) {
+        if (p.stage() != Round6Contracts.Stage.SETTLEMENT || p.entryFlow().nodeCount() != lattice.size ||
+            !Double.isFinite(riseLimit) || riseLimit < 0 || !Double.isFinite(epsilon) || epsilon <= 0) {
+            throw new IllegalArgumentException("Invalid ring settlement context");
+        }
+        var flow = p.entryFlow();
+        RingSource[] ordered = sources.clone();
+        java.util.Arrays.sort(ordered, java.util.Comparator.comparingLong(s -> flow.nodeKey(s.node())));
+        var witnesses = new java.util.TreeMap<Integer, Candidate>();
+        var credits = new java.util.ArrayList<RingCredit>();
+        var refunds = new java.util.ArrayList<RingRefund>();
+        var held = new SourceLedger.Allowance[ordered.length];
+        double offered = 0, spent = 0, carry = 0;
+        int prior = -1;
+        for (int si = 0; si < ordered.length; si++) {
+            RingSource source = ordered[si];
+            int node = source.node();
+            if (node == prior || !flow.owned(node) || !p.writeAllowed(node) || protectedCells.get(node)) {
+                throw new IllegalArgumentException("Invalid aggrading source");
+            }
+            prior = node;
+            if (source.offeredCubicBlocks() > p.mobileCubicBlocks(node)) {
+                throw new IllegalArgumentException("Ring offer exceeds mobile supply");
+            }
+            var allowance = held[si] = SourceLedger.Allowance.reserve(
+                p, source.allowanceId(), node, source.offeredCubicBlocks());
+            if (allowance == null) {
+                if (source.offeredCubicBlocks() > 0) throw new IllegalStateException("Positive ring offer was refused by the ledger");
+                continue;
+            }
+            offered += source.offeredCubicBlocks();
+            double unassigned = source.offeredCubicBlocks();
+            RingTarget[] ring = source.ring().clone();
+            java.util.Arrays.sort(ring, java.util.Comparator
+                .comparingDouble((RingTarget t) -> ringDistanceSquared(flow, node, t.node()))
+                .thenComparingLong(t -> flow.nodeKey(t.node())));
+            int previous = -1;
+            for (RingTarget target : ring) {
+                if (!(unassigned > 0)) break;
+                int cell = target.node();
+                if (cell == previous) throw new IllegalArgumentException("Duplicate ring support");
+                previous = cell;
+                if (cell == node || !flow.owned(cell) || !p.writeAllowed(cell) || protectedCells.get(cell)
+                    || flow.basinKey(cell) != flow.basinKey(node) || flow.terminal(cell) != Round6Contracts.Terminal.NONE) continue;
+                double cap = ringCeiling(p, lattice, target, riseLimit, epsilon);
+                double area = flow.ownedArea(cell);
+                if (!(area > 0.0) || !Double.isFinite(area) || !(cap > p.ground(cell))) continue;
+                float was = p.cover(cell);
+                float after = SourceLedger.payableCover(was, p.bedrock(cell), area, unassigned, cap);
+                double volume = SourceLedger.coverDebit(was, after, area);
+                if (!(volume > 0.0)) continue;
+                unassigned = Math.max(0.0, unassigned - volume);
+                Candidate current = witnesses.get(cell);
+                // Traversal is in canonical source order, so a tie keeps the first source.
+                if (current == null || after > current.cover()) {
+                    witnesses.put(cell, new Candidate(si, after));
+                }
+            }
+        }
+        p.checkCancelled();
+        for (var winner : witnesses.entrySet()) {
+            int cell = winner.getKey();
+            Candidate choice = winner.getValue();
+            var allowance = held[choice.source()];
+            // Commit order can change the rounded remainder relative to the source's proposal order.
+            float before = p.cover(cell);
+            double area = flow.ownedArea(cell);
+            float after = SourceLedger.fitCover(before, choice.cover(), area, allowance.remaining());
+            double debit = SourceLedger.coverDebit(before, after, area);
+            if (!(debit > 0.0)) continue;
+            allowance.spend(Round6Contracts.MaterialTransfer.RING, cell, debit);
+            credits.add(new RingCredit(cell, flow.nodeKey(ordered[choice.source()].node()),
+                after - before, debit));
+            p.putLayers(cell, p.bedrock(cell), after);
+            spent += debit;
+        }
+        for (int i = 0; i < ordered.length; i++) {
+            var allowance = held[i];
+            if (allowance == null) continue;
+            double returned = allowance.settle();
+            if (!(returned > 0)) continue;
+            int source = ordered[i].node();
+            int receiver = flow.receiver(source);
+            if (receiver == Round6Contracts.NO_NODE || flow.basinKey(receiver) != flow.basinKey(source)) {
+                carry += returned;
+            } else {
+                p.adjustMobile(source, -returned);
+                refunds.add(new RingRefund(source, receiver, returned));
+            }
+        }
+        return new RingSettlement(offered, spent, carry, java.util.List.copyOf(credits), java.util.List.copyOf(refunds));
+    }
+
+    private record Candidate(int source, float cover) {}
+
+    private static double ringDistanceSquared(Round6Contracts.Topology flow, int from, int to) {
+        double dx = flow.x(from) - flow.x(to);
+        double dz = flow.z(from) - flow.z(to);
+        return dx * dx + dz * dz;
+    }
+
+    private static double ringCeiling(Round6Contracts.Proposal p, Lattice lattice, RingTarget target,
+            double riseLimit, double epsilon) {
+        var flow = p.entryFlow();
+        int cell = target.node();
+        int receiver = flow.receiver(cell);
+        if (receiver == Round6Contracts.NO_NODE || flow.basinKey(cell) != flow.basinKey(receiver) ||
+            !(p.ground(cell) > p.ground(receiver))) return Double.NEGATIVE_INFINITY;
+        double cap = Math.min(Math.min(target.floorTarget(), target.clearance()), p.ground(cell) + riseLimit);
+        int x = cell % lattice.width, z = cell / lattice.width;
+        for (int k = 0; k < 8; k++) {
+            int xx = x + Lattice.DX[k], zz = z + Lattice.DZ[k];
+            if (xx < 0 || zz < 0 || xx >= lattice.width || zz >= lattice.height) continue;
+            int other = cell + lattice.offset[k];
+            if (flow.receiver(other) == cell) cap = Math.min(cap, (double) p.ground(other) - epsilon);
+        }
+        return cap;
+    }
+
+    /** The d-13 ring geometry, staged before transport and owned by the individual aggrading sources. */
+    static final class RingOffers implements SedimentTransport.RingBudget {
+        private final java.util.Map<Integer, PendingRing> rings;
+        private boolean delivered;
+
+        RingOffers(java.util.Map<Integer, PendingRing> rings) { this.rings = java.util.Map.copyOf(rings); }
+
+        @Override public double hold(int source, double availableCubicBlocks) {
+            PendingRing ring = rings.get(source);
+            if (ring == null) return 0;
+            ring.held = Math.min(ring.capacity, availableCubicBlocks);
+            return ring.held;
+        }
+
+        /** Transfer the withheld flux into the settlement proposal once, before reserving its shares. */
+        RingSource[] deliver(Round6Contracts.Proposal p, java.util.function.LongUnaryOperator allowanceId) {
+            if (delivered || p.stage() != Round6Contracts.Stage.SETTLEMENT) {
+                throw new IllegalStateException("Ring offers must enter settlement exactly once");
+            }
+            delivered = true;
+            var flow = p.entryFlow();
+            var sources = new java.util.ArrayList<RingSource>();
+            for (var entry : new java.util.TreeMap<>(rings).entrySet()) {
+                int node = entry.getKey();
+                PendingRing ring = entry.getValue();
+                if (!(ring.held > 0)) continue;
+                p.adjustMobile(node, ring.held);
+                sources.add(new RingSource(allowanceId.applyAsLong(flow.nodeKey(node)), node, ring.held, ring.targets));
+            }
+            return sources.toArray(RingSource[]::new);
+        }
+    }
+
+    private static final class PendingRing {
+        final RingTarget[] targets;
+        final double capacity;
+        double held;
+
+        PendingRing(RingTarget[] targets, double capacity) {
+            this.targets = targets;
+            this.capacity = capacity;
+        }
+    }
+
+    RingOffers ringOffers(ErosionState st, FlowRouting routing, ErosionParameters params,
+            Round6Contracts.Proposal proposal, RowParallel parallel, java.util.BitSet protectedCells,
+            java.util.function.IntToDoubleFunction bankClearance, double riseLimit) {
+        if (outStarts == null || proposal.entryFlow().nodeCount() != lattice.size ||
+            proposal.stage() != Round6Contracts.Stage.TRANSPORT) throw new IllegalArgumentException("Missing source ring geometry");
+        var flow = proposal.entryFlow();
+        int chunks = routing.chunkCount;
+        int[] sources = new int[chunks];
+        parallel.forTasks(chunks, c -> sources[c] = traceChunk(st, routing, params, c));
+        var result = new java.util.HashMap<Integer, PendingRing>();
+        for (int c = 0; c < chunks; c++) {
+            for (int i = 0; i < sources[c]; i++) {
+                int first = outStarts[c][i];
+                int end = i + 1 == sources[c] ? outLength[c] : outStarts[c][i + 1];
+                int source = outNodes[c][first];
+                if (!flow.owned(source) || !proposal.writeAllowed(source) || protectedCells.get(source)) continue;
+                var targets = new java.util.ArrayList<RingTarget>();
+                double capacity = 0;
+                for (int at = first + 1; at < end; at++) {
+                    int node = outNodes[c][at];
+                    if (outFloor[c][at] == 0 || !flow.owned(node) || !proposal.writeAllowed(node) ||
+                        protectedCells.get(node) || flow.basinKey(source) != flow.basinKey(node)) continue;
+                    float target = outTargets[c][at];
+                    float clearance = (float) bankClearance.applyAsDouble(node);
+                    double rise = Math.min(riseLimit, Math.min(target, clearance) - proposal.ground(node));
+                    if (!(rise > 0)) continue;
+                    capacity += rise * flow.ownedArea(node);
+                    targets.add(new RingTarget(node, target, clearance));
+                }
+                if (capacity > 0) result.put(source, new PendingRing(targets.toArray(RingTarget[]::new), capacity));
+            }
+        }
+        return new RingOffers(result);
     }
 }

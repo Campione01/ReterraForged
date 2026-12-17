@@ -22,6 +22,7 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile.Chunk;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 
 public class TileGenerator {
 	private Heightmap heightmap;
@@ -78,6 +79,15 @@ public class TileGenerator {
 		return this.overlay;
 	}
 
+	/** The inclusive overlay bounds of a production tile, including the terrain filter border. */
+	public HydrologyBounds hydrologyFootprint(int tileX, int tileZ) {
+		int minX = this.overlayMinBlock(tileX * this.tileSizeBlocks.size());
+		int minZ = this.overlayMinBlock(tileZ * this.tileSizeBlocks.size());
+		// The overlay takes float coordinates in both the batch and the preflight, including near the world edge.
+		return new HydrologyBounds((int) (float) minX, (int) (float) minZ,
+			(int) (float) this.overlayMaxBlock(minX), (int) (float) this.overlayMaxBlock(minZ));
+	}
+
 	public boolean isFarView() {
 		return this.farView;
 	}
@@ -105,6 +115,43 @@ public class TileGenerator {
 	
 	public CompletableFuture<Tile> generate(int tileX, int tileZ) {
 		return this.generateTile(tileX, tileZ, false, 1.0F, 0.0F, 0.0F, true);
+	}
+
+	/**
+	 * Builds the canonical, unzoomed tile through the filters for a fixed placement view.
+	 * The supplied view must already cover the padded tile and must never resolve hydrology.
+	 */
+	public Tile generatePlacementBase(int tileX, int tileZ, FluvialOverlay placement, Runnable checkCancelled) {
+		Objects.requireNonNull(placement);
+		Objects.requireNonNull(checkCancelled);
+		if (this.overlay != null || placement instanceof FluvialOverlay.Lazy) {
+			throw new IllegalArgumentException("Placement needs a dedicated generator and a fixed overlay");
+		}
+		checkCancelled.run();
+		Tile tile = this.makeTile(tileX, tileZ);
+		boolean completed = false;
+		try {
+			int total = this.tileSizeChunks.total();
+			for (int chunkZ = 0; chunkZ < total; chunkZ += this.batchSize) {
+				for (int chunkX = 0; chunkX < total; chunkX += this.batchSize) {
+					checkCancelled.run();
+					try {
+						int maxX = Math.min(total, chunkX + this.batchSize);
+						int maxZ = Math.min(total, chunkZ + this.batchSize);
+						this.fillWithOverlay(tile, placement, chunkX, chunkZ, maxX, maxZ, false, 1.0F, 0.0F, 0.0F);
+					} finally {
+						CellSampler.clearThreadLocalCache();
+					}
+				}
+			}
+			checkCancelled.run();
+			this.applyFilters(tile, true, 1.0F, 0.0F, 0.0F);
+			checkCancelled.run();
+			completed = true;
+			return tile;
+		} finally {
+			if (!completed) tile.close();
+		}
 	}
 
 	public CompletableFuture<Tile> generateZoomed(float centerX, float centerZ, float zoom, boolean applyOptionalFilters) {
@@ -169,7 +216,7 @@ public class TileGenerator {
 					throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
 				}
 				if (this.farView) FluvialQueryOrigin.checkInterrupted();
-				this.filters.apply(tile, applyOptionalFilters, () -> this.finishTerrain(tile, zoom, translateX, translateZ));
+				this.applyFilters(tile, applyOptionalFilters, zoom, translateX, translateZ);
 				if (overlay != null) {
 					this.composeWithOverlay(tile, overlay, zoomed, zoom, translateX, translateZ);
 				}
@@ -228,10 +275,10 @@ public class TileGenerator {
 		if (overlay == null) {
 			return OverlayRead.NONE;
 		}
-		int minX = tile.getBlockX() - this.tileSizeBlocks.border();
-		int minZ = tile.getBlockZ() - this.tileSizeBlocks.border();
-		int maxX = minX + this.tileSizeBlocks.total() - 1;
-		int maxZ = minZ + this.tileSizeBlocks.total() - 1;
+		int minX = this.overlayMinBlock(tile.getBlockX());
+		int minZ = this.overlayMinBlock(tile.getBlockZ());
+		int maxX = this.overlayMaxBlock(minX);
+		int maxZ = this.overlayMaxBlock(minZ);
 		float x0 = zoomed ? minX * zoom + translateX : minX;
 		float z0 = zoomed ? minZ * zoom + translateZ : minZ;
 		float x1 = zoomed ? maxX * zoom + translateX : maxX;
@@ -247,6 +294,14 @@ public class TileGenerator {
 		} finally {
 			if (!retained) lease.close();
 		}
+	}
+
+	private int overlayMinBlock(int tileOrigin) {
+		return tileOrigin - this.tileSizeBlocks.border();
+	}
+
+	private int overlayMaxBlock(int minBlock) {
+		return minBlock + this.tileSizeBlocks.total() - 1;
 	}
 	
 	// The cell fill of one batch with an overlay: legacy rivers only where the overlay does not own the node. Coordinates are
@@ -286,6 +341,10 @@ public class TileGenerator {
 		}
 	}
 	
+	private void applyFilters(Tile tile, boolean applyOptionalFilters, float zoom, float translateX, float translateZ) {
+		this.filters.apply(tile, applyOptionalFilters, () -> this.finishTerrain(tile, zoom, translateX, translateZ));
+	}
+
 	private void finishTerrain(Tile tile, float zoom, float translateX, float translateZ) {
 		if (!this.heightmap.needsTerrainFinish()) return;
 		Cell[] cells = tile.getBacking();

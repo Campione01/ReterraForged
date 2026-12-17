@@ -16,6 +16,7 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.BlockPos;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.DomainNotEnclosedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
@@ -38,14 +39,15 @@ final class PreparationDomains {
 	static CanonicalDiscovery discoverCanonical(Heightmap heightmap, TerrainSurfaceSampler sampler, BlockPos center,
 		@Nullable BlockPos selectedSpawn, long seed, IslandDomainFingerprint fingerprint, LandmassPreparation preparation,
 		FluvialQuality quality, int maximum, BooleanSupplier cancelled) throws FluvialPreparationRefusedException {
-		return discoverCanonical(heightmap, sampler, center, selectedSpawn, seed, fingerprint, preparation, quality, maximum, cancelled, () -> {});
+		return discoverCanonical(heightmap, sampler, center, selectedSpawn, seed, fingerprint, preparation,
+			quality, ComputationProfile.STANDARD, maximum, cancelled, () -> {});
 	}
 
 	static CanonicalDiscovery discoverCanonical(Heightmap heightmap, TerrainSurfaceSampler sampler, BlockPos center,
 		@Nullable BlockPos selectedSpawn, long seed, IslandDomainFingerprint fingerprint, LandmassPreparation preparation,
-		FluvialQuality quality, int maximum, BooleanSupplier cancelled, Runnable checkpoint) throws FluvialPreparationRefusedException {
-		return discoverCanonical(FluvialNeighborAnchorSampler.nearestCenter((x, z) -> heightmap.continent().getNearestCenter(x, z)),
-			sampler, center, selectedSpawn, seed, fingerprint, preparation, quality, maximum, cancelled, checkpoint);
+		FluvialQuality quality, ComputationProfile profile, int maximum, BooleanSupplier cancelled, Runnable checkpoint)
+		throws FluvialPreparationRefusedException {
+		return discoverCanonical((FluvialNeighborAnchorSampler) null, sampler, center, selectedSpawn, seed, fingerprint, preparation, quality, profile, maximum, cancelled, checkpoint);
 	}
 
 	static CanonicalDiscovery discoverCanonical(FluvialNeighborAnchorSampler centers, TerrainSurfaceSampler sampler, BlockPos center,
@@ -54,29 +56,35 @@ final class PreparationDomains {
 		return discoverCanonical(centers, sampler, center, selectedSpawn, seed, fingerprint, preparation, quality, maximum, cancelled, () -> {});
 	}
 
-	/** cancelled is cancellation-only; checkpoint may await admission, but is never called from a shared-cache operation. */
 	static CanonicalDiscovery discoverCanonical(FluvialNeighborAnchorSampler centers, TerrainSurfaceSampler sampler, BlockPos center,
 		@Nullable BlockPos selectedSpawn, long seed, IslandDomainFingerprint fingerprint, LandmassPreparation preparation,
 		FluvialQuality quality, int maximum, BooleanSupplier cancelled, Runnable checkpoint) throws FluvialPreparationRefusedException {
+		return discoverCanonical(centers, sampler, center, selectedSpawn, seed, fingerprint, preparation,
+			quality, ComputationProfile.STANDARD, maximum, cancelled, checkpoint);
+	}
+
+	/** cancelled is cancellation-only; checkpoint may await admission, but is never called from a shared-cache operation. */
+	private static CanonicalDiscovery discoverCanonical(@Nullable FluvialNeighborAnchorSampler centers, TerrainSurfaceSampler sampler, BlockPos center,
+		@Nullable BlockPos selectedSpawn, long seed, IslandDomainFingerprint fingerprint, LandmassPreparation preparation,
+		FluvialQuality quality, ComputationProfile profile, int maximum, BooleanSupplier cancelled, Runnable checkpoint)
+		throws FluvialPreparationRefusedException {
 		Objects.requireNonNull(checkpoint);
 		outerCheckpoint(cancelled, checkpoint);
 		var costs = new DiscoveryCosts(preparation.topology());
 		LandmassPreparation.GeometryScope scope;
 		try {
 			scope = preparation.geometryScope(new IslandDomainResolver.Request(seed, fingerprint, center.getX(), center.getZ(), sampler, cancelled, ignored -> {}));
-		} catch (RuntimeException failure) {
-			var refused = LandmassPreparation.scopedRefusal(failure);
-			if (refused == null) throw failure;
-			throw FluvialPreparationRefusedException.canonical(refused, quality, center.getX(), center.getZ());
+		} catch (LandmassPreparation.HeapRefusal failure) {
+			throw failure.domainFailure(quality, center);
 		}
-		var first = canonicalAt(scope, center, quality, costs);
+		var first = canonicalAt(scope, center, quality, costs, true);
 		BlockPos firstAt = center;
 		outerCheckpoint(cancelled, checkpoint);
 		if (first instanceof CanonicalLandmassResolver.NotLand || selectedSpawn == null && first instanceof CanonicalLandmassResolver.Unowned) {
 			BlockPos snapped = anchor(center, sampler, CanonicalLandmassResolver.COARSE_SPACING, 64, cancelled);
 			outerCheckpoint(cancelled, checkpoint);
 			firstAt = snapped;
-			first = snapped == null ? CanonicalLandmassResolver.NotLand.INSTANCE : canonicalAt(scope, snapped, quality, costs);
+			first = snapped == null ? CanonicalLandmassResolver.NotLand.INSTANCE : canonicalAt(scope, snapped, quality, costs, true);
 			outerCheckpoint(cancelled, checkpoint);
 		}
 		HydrologyDomainDescriptor chosen = null;
@@ -87,7 +95,7 @@ final class PreparationDomains {
 			var choice = SpawnLandmassRule.choose(center.getX(), center.getZ(), today, sampler, (x, z) -> ownerAt(scope, x, z, quality, costs), cancelled);
 			outerCheckpoint(cancelled, checkpoint);
 			if (choice != null && (today == null || !choice.id().equals(today.id()))
-				&& canonicalAt(scope, new BlockPos(choice.x(), 0, choice.z()), quality, costs) instanceof CanonicalLandmassResolver.Owned owned) {
+				&& canonicalAt(scope, new BlockPos(choice.x(), 0, choice.z()), quality, costs, true) instanceof CanonicalLandmassResolver.Owned owned) {
 				chosen = owned.descriptor();
 			}
 			outerCheckpoint(cancelled, checkpoint);
@@ -101,7 +109,9 @@ final class PreparationDomains {
 		var primary = chosen != null ? chosen : spawn;
 		costs.primary(primary.id().value());
 		if (selectedSpawn != null) {
-			var selected = canonicalAt(scope, selectedSpawn, quality, costs);
+			// A user-selected column can itself be the resolved search centre.
+			var selected = firstAt.getX() == selectedSpawn.getX() && firstAt.getZ() == selectedSpawn.getZ()
+				? first : canonicalAt(scope, selectedSpawn, quality, costs, true);
 			outerCheckpoint(cancelled, checkpoint);
 			if (selected instanceof CanonicalLandmassResolver.NotLand) throw FluvialPreparationRefusedException.spawnNotOnLand();
 			if (!(selected instanceof CanonicalLandmassResolver.Owned owned) || !owned.descriptor().id().equals(spawn.id())) {
@@ -109,13 +119,21 @@ final class PreparationDomains {
 			}
 		}
 		var rule = new LandmassPreparation.Named(quality);
-		var initial = preparation.plan(primary, rule);
+		LandmassPreparation.Planning initial;
+		try {
+			initial = scope.plan(primary, rule, profile, true);
+		} catch (LandmassPreparation.HeapRefusal failure) {
+			throw failure.domainFailure(quality, new BlockPos(primary.canonicalAnchorX(), 0, primary.canonicalAnchorZ()));
+		}
 		outerCheckpoint(cancelled, checkpoint);
 		if (initial instanceof LandmassPreparation.Refused refused) {
 			throw FluvialPreparationRefusedException.canonical(refused, quality, primary.canonicalAnchorX(), primary.canonicalAnchorZ());
 		}
 		var firstPlan = (LandmassPreparation.Plan) initial;
 		if (maximum == 1) return new CanonicalDiscovery(List.of(firstPlan), List.of(), costs.snapshot());
+		if (centers == null) {
+			return discoverCoastal(sampler, seed, fingerprint, preparation, rule, profile, maximum, cancelled, checkpoint, firstPlan, costs, scope.scope().coastlineSamples());
+		}
 		var neighbors = new ArrayList<HydrologyDomainDescriptor>();
 		var plans = new HashMap<String, LandmassPreparation.Plan>();
 		plans.put(primary.id().value(), firstPlan);
@@ -130,14 +148,14 @@ final class PreparationDomains {
 			outerCheckpoint(cancelled, checkpoint);
 			BlockPos point = new BlockPos(value[0], 0, value[1]);
 			try {
-				var result = canonicalAt(scope, point, quality, costs);
+				var result = canonicalAt(scope, point, quality, costs, false);
 				if (result instanceof CanonicalLandmassResolver.NotLand) {
 					point = anchor(point, sampler, CanonicalLandmassResolver.COARSE_SPACING, 8, cancelled);
 					if (point == null) {
 						skipped.add(new SkippedCandidate(value[0], value[1], null, SkipReason.NO_LAND_NEAR_CENTER, "No land near its centre"));
 						continue;
 					}
-					result = canonicalAt(scope, point, quality, costs);
+					result = canonicalAt(scope, point, quality, costs, false);
 				}
 				if (result instanceof CanonicalLandmassResolver.Unowned unowned) {
 					skipped.add(new SkippedCandidate(point.getX(), point.getZ(), null, SkipReason.NO_OWNED_LAND,
@@ -148,11 +166,9 @@ final class PreparationDomains {
 				if (!(result instanceof CanonicalLandmassResolver.Owned owned)) throw new IllegalStateException("Snapped LAND is no longer LAND");
 				var descriptor = owned.descriptor();
 				if (!seen.add(descriptor.id().value())) continue;
-				var candidate = preparation.plan(descriptor, rule);
+				var candidate = scope.plan(descriptor, rule, profile, false);
 				if (candidate instanceof LandmassPreparation.Refused refused) {
-					skipped.add(new SkippedCandidate(descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), descriptor.id().value(),
-						refused.kind() == LandmassPreparation.FailureKind.TOO_LARGE ? SkipReason.TOO_LARGE : SkipReason.NEEDS_CUT_LATTICE,
-						refused.kind() + ": " + refused.message()));
+					skipped.add(skippedNeighbor(descriptor, refused));
 					continue;
 				}
 				neighbors.add(descriptor);
@@ -177,7 +193,8 @@ final class PreparationDomains {
 				outerCheckpoint(cancelled, checkpoint);
 			}
 		}
-		var ranked = FluvialIslandSelector.rank(primary, neighbors, maximum, cancelled);
+		var ranked = FluvialIslandSelector.rankOwned(primary, neighbors, maximum, cancelled,
+			owner -> scope.admitted(() -> scope.scope().ownershipForDescriptor(owner)));
 		int count = Math.min(maximum, ranked.size());
 		for (var candidate : ranked.subList(count, ranked.size())) {
 			var descriptor = candidate.domain();
@@ -187,10 +204,58 @@ final class PreparationDomains {
 		return new CanonicalDiscovery(ranked.subList(0, count).stream().map(candidate -> plans.get(candidate.domain().id().value())).toList(), skipped, costs.snapshot());
 	}
 
+	private static CanonicalDiscovery discoverCoastal(TerrainSurfaceSampler sampler, long seed, IslandDomainFingerprint fingerprint,
+		LandmassPreparation preparation, LandmassPreparation.Named rule, ComputationProfile profile, int maximum,
+		BooleanSupplier cancelled, Runnable checkpoint, LandmassPreparation.Plan primary, DiscoveryCosts costs, int primaryCoastSamples) {
+		var budget = new CoastalNeighborSearch.Budget(CoastalNeighborSearch.PRODUCTION, primaryCoastSamples);
+		var metered = budget.wrap(sampler);
+		var descriptor = primary.descriptor();
+		var scope = preparation.neighborScope(new IslandDomainResolver.Request(seed, fingerprint, descriptor.canonicalAnchorX(),
+			descriptor.canonicalAnchorZ(), metered, cancelled, ignored -> {}), budget);
+		var owner = scope.scope();
+		var plans = new HashMap<String, LandmassPreparation.Plan>();
+		var skips = new ArrayList<SkippedCandidate>();
+		var geometry = new CoastalNeighborSearch.Geometry() {
+			@Override public raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegion cached(int x, int z) {
+				return owner.cachedRegionAt(x, z);
+			}
+			@Override public java.util.Optional<raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership> close(int x, int z, Runnable onClosure) {
+				var result = owner.ownershipAt(x, z, onClosure);
+				costs.charge(result.map(value -> value.ownerAtFine(x / CanonicalLandmassResolver.CONNECTION_SPACING,
+					z / CanonicalLandmassResolver.CONNECTION_SPACING)).map(value -> value.id().value()).orElse(null));
+				return result;
+			}
+		};
+		var search = scope.search(() -> CoastalNeighborSearch.search(descriptor, maximum - 1, metered, geometry, budget, scope::searchWorkspace,
+			candidate -> {
+				if (!candidate.hasGuardedOutlets()) {
+					skips.add(new SkippedCandidate(candidate.canonicalAnchorX(), candidate.canonicalAnchorZ(), candidate.id().value(),
+						SkipReason.NO_COASTAL_BASIN, "No represented coastal outlet has a wet exterior guard"));
+					return false;
+				}
+				var planned = scope.plan(candidate, rule, profile, false);
+				if (planned instanceof LandmassPreparation.Plan plan) {
+					plans.put(candidate.id().value(), plan);
+					return true;
+				}
+				skips.add(skippedNeighbor(candidate, (LandmassPreparation.Refused) planned));
+				return false;
+			}, failure -> LandmassPreparation.scopedRefusal(failure) != null, cancelled, checkpoint));
+		var cohort = new ArrayList<LandmassPreparation.Plan>();
+		cohort.add(primary);
+		for (var candidate : search.candidates()) {
+			var domain = candidate.domain();
+			if (cohort.size() < maximum) cohort.add(plans.get(domain.id().value()));
+			else skips.add(new SkippedCandidate(domain.canonicalAnchorX(), domain.canonicalAnchorZ(), domain.id().value(),
+				SkipReason.REQUEST_LIMIT, "The requested limit of " + maximum + " islands was reached"));
+		}
+		return new CanonicalDiscovery(cohort, skips, costs.snapshot(), search);
+	}
+
 	// The canonical owner of LAND at a point for SpawnLandmassRule: an id, none, or null when a limit refused the land.
 	private static @Nullable String ownerAt(LandmassPreparation.GeometryScope scope, int x, int z, FluvialQuality quality, DiscoveryCosts costs) {
 		try {
-			return canonicalAt(scope, new BlockPos(x, 0, z), quality, costs) instanceof CanonicalLandmassResolver.Owned owned ? owned.descriptor().id().value() : SpawnIsland.Owners.NONE;
+			return canonicalAt(scope, new BlockPos(x, 0, z), quality, costs, false) instanceof CanonicalLandmassResolver.Owned owned ? owned.descriptor().id().value() : SpawnIsland.Owners.NONE;
 		} catch (FluvialPreparationRefusedException refused) {
 			return null;
 		}
@@ -208,13 +273,37 @@ final class PreparationDomains {
 		return true;
 	}
 
-	static String overLimitDetail(LandmassPreparation.Refused refused) {
+	static boolean canSkipAfterSolve(LandmassPreparation.Refused refused) {
+		return refused.reproducible() && switch (refused.kind()) {
+			case NO_COASTAL_BASIN, LAND_EXCLUDED, ISLAND_NOT_ENCLOSED, OCEAN_GUARD_BAND_UNPROVED,
+				TOO_LARGE_FOR_BUDGET, TOO_LARGE, ADAPTIVE_SUPPORT_UNCERTIFIED -> true;
+			default -> false;
+		};
+	}
+
+	static SkippedCandidate skippedNeighbor(HydrologyDomainDescriptor domain, LandmassPreparation.Refused refused) {
+		SkipReason reason = switch (refused.kind()) {
+			case TOO_LARGE_FOR_BUDGET -> SkipReason.NEEDS_CUT_LATTICE;
+			case FULL_MODE_TOO_LARGE -> SkipReason.FULL_MODE_TOO_LARGE;
+			case TOO_LARGE -> SkipReason.TOO_LARGE;
+			case NO_COASTAL_BASIN -> SkipReason.NO_COASTAL_BASIN;
+			case LAND_EXCLUDED -> SkipReason.NO_OWNED_LAND;
+			case ISLAND_NOT_ENCLOSED -> SkipReason.DOMAIN_NOT_ENCLOSED;
+			case OCEAN_GUARD_BAND_UNPROVED -> SkipReason.OCEAN_GUARD_BAND_UNPROVED;
+			case ADAPTIVE_SUPPORT_UNCERTIFIED -> SkipReason.ADAPTIVE_SUPPORT_UNCERTIFIED;
+			default -> SkipReason.DISCOVERY_FAILED;
+		};
+		return new SkippedCandidate(domain.canonicalAnchorX(), domain.canonicalAnchorZ(), domain.id().value(), reason,
+			reason == SkipReason.TOO_LARGE ? overLimitDetail(refused) : refused.kind() + ": " + refused.message());
+	}
+
+	private static String overLimitDetail(LandmassPreparation.Refused refused) {
 		var fine = refused.fineDiscovery();
 		return refused.kind() + ": " + refused.message() + (fine == null ? "" : " (fine discovery " + fine.reason() + " at " + fine.x() + ", " + fine.z() + ")");
 	}
 
 	private static CanonicalLandmassResolver.DetailedResult canonicalAt(LandmassPreparation.GeometryScope scope, BlockPos point,
-		FluvialQuality quality, DiscoveryCosts costs) throws FluvialPreparationRefusedException {
+		FluvialQuality quality, DiscoveryCosts costs, boolean required) throws FluvialPreparationRefusedException {
 		CanonicalLandmassResolver.DetailedResult result = null;
 		try {
 			result = scope.admitted(() -> scope.scope().resolveDetailed(point.getX(), point.getZ()));
@@ -226,10 +315,9 @@ final class PreparationDomains {
 			throw FluvialPreparationRefusedException.canonical(LandmassPreparation.Refused.of(incomplete), quality, point.getX(), point.getZ());
 		} catch (LandmassLimitException tooLarge) {
 			throw FluvialPreparationRefusedException.canonical(LandmassPreparation.Refused.of(tooLarge), quality, point.getX(), point.getZ());
-		} catch (RuntimeException failure) {
-			var refused = LandmassPreparation.scopedRefusal(failure);
-			if (refused == null) throw failure;
-			throw FluvialPreparationRefusedException.canonical(refused, quality, point.getX(), point.getZ());
+		} catch (LandmassPreparation.HeapRefusal failure) {
+			if (required) throw failure.domainFailure(quality, point);
+			throw FluvialPreparationRefusedException.canonical(failure.outcome(), quality, point.getX(), point.getZ());
 		} finally {
 			costs.charge(result instanceof CanonicalLandmassResolver.Owned owned ? owned.descriptor().id().value() : null);
 		}
@@ -237,9 +325,12 @@ final class PreparationDomains {
 
 	/** Serial resolve deltas, including resolved-but-unselected ids. No-id search/skip work is charged to the primary id. */
 	record CanonicalDiscovery(List<LandmassPreparation.Plan> plans, List<SkippedCandidate> skipped,
-		Map<String, LandmassPreparation.GeodesicCost> geodesicCosts) {
+		Map<String, LandmassPreparation.GeodesicCost> geodesicCosts, @Nullable CoastalNeighborSearch.Result neighborSearch) {
 		CanonicalDiscovery { plans = List.copyOf(plans); skipped = List.copyOf(skipped); geodesicCosts = Map.copyOf(geodesicCosts); }
+		CanonicalDiscovery(List<LandmassPreparation.Plan> plans, List<SkippedCandidate> skipped,
+			Map<String, LandmassPreparation.GeodesicCost> costs) { this(plans, skipped, costs, null); }
 		CanonicalDiscovery(List<LandmassPreparation.Plan> plans, List<SkippedCandidate> skipped) { this(plans, skipped, Map.of()); }
+		boolean neighborDiscoveryComplete() { return neighborSearch == null || neighborSearch.complete(); }
 		LandmassPreparation.GeodesicCost unselectedGeodesicCost() {
 			Set<String> selected = new HashSet<>();
 			for (var plan : this.plans) selected.add(plan.descriptor().id().value());

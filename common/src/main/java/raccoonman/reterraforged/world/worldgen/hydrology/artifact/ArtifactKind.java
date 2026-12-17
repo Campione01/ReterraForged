@@ -10,7 +10,8 @@ public enum ArtifactKind {
 	RASTER(7, "raster"),
 	VECTORS(8, "vectors"),
 	PREPARED_INPUT(9, "prepared-input"),
-	REQUEST_INDEX(10, "request");
+	REQUEST_INDEX(10, "request"),
+	RILLS(11, "rills");
 
 	private final int id;
 	private final String extension;

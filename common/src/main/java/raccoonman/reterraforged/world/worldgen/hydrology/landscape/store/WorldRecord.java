@@ -43,7 +43,7 @@ public final class WorldRecord {
 	/** Regular and migrated records share a version and distinguish their artifact directories explicitly. */
 	public static final int FLAT_VERSION = VERSION;
 	/** D12: bounded block-level ownership; coarse identity 6 and fine-only identity 4 remain valid. */
-	public static final int CANONICAL_WORLD_RULE_VERSION = 7;
+	public static final int CANONICAL_WORLD_RULE_VERSION = 8;
 	public static final int MAXIMUM_BYTES = 64 * 1024;
 	public static final int MAXIMUM_SEEDED = 64;
 	private static final int MAGIC = 0x52544657;

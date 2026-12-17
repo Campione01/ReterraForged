@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -12,8 +13,10 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 
@@ -26,7 +29,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegi
  * The islet lies between the nodes of the 256-block grid, so the flood starts off that grid and no coarse search runs before its
  * first claim; the cell's coarse checks enter the tiles -2 to 1 each way, the ring reaches tile 2.
  */
-@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceLookAheadTest {
 	private static final String FLOOD = "first-touch";
 	private static final int TILE = 32;
@@ -50,28 +54,30 @@ class CanonicalSourceLookAheadTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(FLOOD)) {
 					holding.countDown();
-					try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try {
+						assertTrue(TestDeadlines.await(release, 60, TimeUnit.SECONDS), "the first touch was never released");
+					} catch (InterruptedException interrupted) {
+						Thread.currentThread().interrupt();
+					}
 				}
 			});
 			var touch = flood.submit(() -> world.discover(8, 8));
-			assertTrue(holding.await(60, TimeUnit.SECONDS), "the first touch holds its first tile");
-			var bits = world.topology().landBits();
-			// The islet's nodes lie in tile (0, 0); the workers fill tiles -2 to 2 each way while the flood is held.
-			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-			int unknown = unknown(bits);
-			while (unknown > 0 && System.nanoTime() < deadline) {
-				Thread.yield();
-				unknown = unknown(bits);
+			try {
+				assertTrue(TestDeadlines.await(holding, 60, TimeUnit.SECONDS), "the first touch holds its first tile");
+				var bits = world.topology().landBits();
+				// The islet's nodes lie in tile (0, 0); the workers fill tiles -2 to 2 each way while the flood is held.
+				TestDeadlines.await(() -> unknown(bits) == 0, 60, TimeUnit.SECONDS,
+					"the sampling workers fill both rings around the held flood");
+				assertFalse(touch.isDone(), "the flood remained held while the workers sampled");
+				for (int gz = 0; gz < TILE; gz++) for (int gx = 0; gx < TILE; gx++) {
+					assertEquals(land(gx * 16, gz * 16) ? 1 : 0, bits.peek(gx, gz), "the workers stored a wrong bit at " + gx + ", " + gz);
+				}
+			} finally {
+				release.countDown();
 			}
-			assertEquals(0, unknown, "bits of the two rings of tiles around the held flood that no worker sampled ahead of it");
-			for (int gz = 0; gz < TILE; gz++) for (int gx = 0; gx < TILE; gx++) {
-				assertEquals(land(gx * 16, gz * 16) ? 1 : 0, bits.peek(gx, gz), "the workers stored a wrong bit at " + gx + ", " + gz);
-			}
-			release.countDown();
-			touch.get(60, TimeUnit.SECONDS);
+			TestDeadlines.get(touch, 60, TimeUnit.SECONDS);
 			assertEquals(1, world.source.geodesicBuilds(), "the islet's region was flooded once");
 		} finally {
-			release.countDown();
 			flood.shutdownNow();
 		}
 	}

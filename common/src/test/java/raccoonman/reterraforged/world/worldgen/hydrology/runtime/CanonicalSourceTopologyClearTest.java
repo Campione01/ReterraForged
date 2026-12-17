@@ -14,9 +14,11 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 
@@ -26,7 +28,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegi
  * topology (flooding, waiting for a flood) drops nothing: the clear waits until the last of them has left, and until the store
  * holds what they completed meanwhile; then it runs, with no further computation needed.
  */
-@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceTopologyClearTest {
 	private static final String FLOOD = "flood-of-A";
 
@@ -64,7 +67,7 @@ class CanonicalSourceTopologyClearTest {
 		java.util.function.LongSupplier storeHeap = () -> {
 			if (holdPublisher.get() && StoredFloodWorld.onPublisher() && publisherHeld.getCount() > 0) {
 				publisherHeld.countDown();
-				try { releasePublisher.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+				try { TestDeadlines.await(releasePublisher, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			}
 			return StoredFloodWorld.AMPLE;
 		};
@@ -76,14 +79,14 @@ class CanonicalSourceTopologyClearTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(FLOOD)) {
 					holding.countDown();
-					try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { TestDeadlines.await(release, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 			});
 			var flood = pool.submit(() -> world.discover(40_000 / 16, 0));
-			assertTrue(holding.await(60, TimeUnit.SECONDS), "A's flood holds its first tile");
+			assertTrue(TestDeadlines.await(holding, 60, TimeUnit.SECONDS), "A's flood holds its first tile");
 			holdPublisher.set(true);
 			assertEquals(1, world.discover(0, 40_000 / 16).plans().size());
-			assertTrue(publisherHeld.await(60, TimeUnit.SECONDS), "B's region is being written");
+			assertTrue(TestDeadlines.await(publisherHeld, 60, TimeUnit.SECONDS), "B's region is being written");
 			assertThrows(CancellationException.class, () -> world.source.compute(plan, STOPPED));
 			assertEquals(0, world.source.topologyClears());
 
@@ -93,7 +96,7 @@ class CanonicalSourceTopologyClearTest {
 			assertEquals(2, world.topology().ownerships().size(), "S and B stay in memory while A's flood is inside");
 
 			release.countDown();
-			assertEquals(1, flood.get(60, TimeUnit.SECONDS).plans().size());
+			assertEquals(1, TestDeadlines.get(flood, 60, TimeUnit.SECONDS).plans().size());
 			world.awaitPublications();
 			assertEquals(1, world.source.topologyClears(), "the clear the computation asked for never ran");
 			assertEquals(0, world.topology().ownerships().size());
@@ -115,7 +118,7 @@ class CanonicalSourceTopologyClearTest {
 		java.util.function.LongSupplier storeHeap = () -> {
 			if (holdPublisher.get() && StoredFloodWorld.onPublisher() && publisherHeld.getCount() > 0) {
 				publisherHeld.countDown();
-				try { releasePublisher.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+				try { TestDeadlines.await(releasePublisher, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			}
 			return StoredFloodWorld.AMPLE;
 		};
@@ -130,11 +133,11 @@ class CanonicalSourceTopologyClearTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(FLOOD)) {
 					holding.countDown();
-					try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { TestDeadlines.await(release, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 			});
 			var flood = pool.submit(() -> world.discover(40_000 / 16, 0));
-			assertTrue(holding.await(60, TimeUnit.SECONDS), "A's flood holds its first tile");
+			assertTrue(TestDeadlines.await(holding, 60, TimeUnit.SECONDS), "A's flood holds its first tile");
 			int held = world.topology().landTiles();
 			assertTrue(held > 0);
 
@@ -150,8 +153,8 @@ class CanonicalSourceTopologyClearTest {
 
 			holdPublisher.set(true);
 			release.countDown();
-			assertEquals(1, flood.get(60, TimeUnit.SECONDS).plans().size());
-			assertTrue(publisherHeld.await(60, TimeUnit.SECONDS), "A's region is being written");
+			assertEquals(1, TestDeadlines.get(flood, 60, TimeUnit.SECONDS).plans().size());
+			assertTrue(TestDeadlines.await(publisherHeld, 60, TimeUnit.SECONDS), "A's region is being written");
 			assertEquals(3, world.source.geodesicBuilds(), "S, B and A were each flooded once");
 			assertEquals(0, world.source.topologyClears(), "the topology was cleared before the store held A");
 			assertEquals(3, world.topology().ownerships().size());
@@ -184,17 +187,18 @@ class CanonicalSourceTopologyClearTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(FLOOD)) {
 					holding.countDown();
-					try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { TestDeadlines.await(release, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 			});
 			var flood = pool.submit(() -> world.discover(40_000 / 16, 0));
-			assertTrue(holding.await(60, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(holding, 60, TimeUnit.SECONDS));
 			assertThrows(CancellationException.class, () -> world.source.compute(plan, STOPPED));
 			assertEquals(0, world.source.topologyClears());
 
 			// The flood is stopped (its thread is interrupted, as a chunk task is when the server stops it) and publishes nothing.
 			flood.cancel(true);
-			while (world.source.activeLookups() != 0) Thread.onSpinWait();
+			pool.shutdown();
+			assertTrue(TestDeadlines.awaitTermination(pool, 60, TimeUnit.SECONDS));
 			assertEquals(1, world.source.geodesicBuilds());
 			assertEquals(1, world.source.topologyClears(), "the last lookup left: the clear a computation's end asked for is done");
 			assertEquals(0, world.topology().ownerships().size());
@@ -218,11 +222,11 @@ class CanonicalSourceTopologyClearTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(FLOOD)) {
 					holding.countDown();
-					try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { TestDeadlines.await(release, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 			});
 			var flood = pool.submit(() -> world.discover(40_000 / 16, 0));
-			assertTrue(holding.await(60, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(holding, 60, TimeUnit.SECONDS));
 			assertThrows(CancellationException.class, () -> world.source.compute(plan, STOPPED));
 
 			// A second computation of S, held where it first asks whether it was stopped.
@@ -234,23 +238,23 @@ class CanonicalSourceTopologyClearTest {
 				@Override public boolean cancelled() {
 					if (first.compareAndSet(true, false)) {
 						computing.countDown();
-						try { endComputation.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+						try { TestDeadlines.await(endComputation, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 					}
 					return true;
 				}
 			};
 			var computation = computer.submit(() -> world.source.compute(plan, held));
-			assertTrue(computing.await(60, TimeUnit.SECONDS), "the second computation runs");
+			assertTrue(TestDeadlines.await(computing, 60, TimeUnit.SECONDS), "the second computation runs");
 
 			// The flood is stopped and its lookup leaves the topology while that computation uses it.
 			flood.cancel(true);
 			pool.shutdown();
-			assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.awaitTermination(pool, 60, TimeUnit.SECONDS));
 			assertEquals(0, world.source.topologyClears(), "the topology was cleared under a running computation");
 			assertEquals(1, world.topology().ownerships().size());
 
 			endComputation.countDown();
-			var ended = assertThrows(java.util.concurrent.ExecutionException.class, () -> computation.get(60, TimeUnit.SECONDS));
+			var ended = assertThrows(java.util.concurrent.ExecutionException.class, () -> TestDeadlines.get(computation, 60, TimeUnit.SECONDS));
 			assertTrue(ended.getCause() instanceof CancellationException, String.valueOf(ended.getCause()));
 			assertEquals(1, world.source.topologyClears(), "the end of the last computation clears");
 			assertEquals(0, world.topology().ownerships().size());

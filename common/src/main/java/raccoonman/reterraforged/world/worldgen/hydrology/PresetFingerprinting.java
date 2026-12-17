@@ -18,16 +18,39 @@ import com.mojang.serialization.JsonOps;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
 final class PresetFingerprinting {
 	private PresetFingerprinting() {
 	}
 
 	static JsonObject encode(Preset preset) {
-		return Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset)
+		JsonObject encoded = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset)
 			.result()
 			.orElseThrow(() -> new IllegalStateException("Failed to encode preset for fingerprint"))
 			.getAsJsonObject();
+		// Keep the previous identity field convention independently of the preset's new omitted default.
+		var profile = preset.fluvialErosion().runoffProfile;
+		var settings = encoded.getAsJsonObject("fluvialErosion");
+		if (profile == FluvialRunoffProfile.LEGACY) {
+			if (settings != null) {
+				settings.remove("runoffProfile");
+				if (settings.equals(defaultFluvialFields())) encoded.remove("fluvialErosion");
+			}
+		} else {
+			if (settings == null) {
+				settings = defaultFluvialFields();
+				encoded.add("fluvialErosion", settings);
+			}
+			settings.addProperty("runoffProfile", profile.getSerializedName());
+		}
+		return encoded;
+	}
+
+	private static JsonObject defaultFluvialFields() {
+		return FluvialErosionSettings.CODEC.encodeStart(JsonOps.INSTANCE, FluvialErosionSettings.makeDefault())
+			.getOrThrow().getAsJsonObject();
 	}
 
 	static JsonObject domainWorld(JsonObject encoded) {

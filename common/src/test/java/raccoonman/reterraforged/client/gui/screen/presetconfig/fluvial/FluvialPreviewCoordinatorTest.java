@@ -21,7 +21,9 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.MemoryDecision;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.WallSeconds;
 
 /** The transition table of PIPELINE-SPEC 4.2, row by row, and the rule that a result that is not current is never drawn. */
 class FluvialPreviewCoordinatorTest {
@@ -204,12 +206,14 @@ class FluvialPreviewCoordinatorTest {
 		assertNull(this.coordinator.drawnResult());
 		assertEquals("changed settings failed", this.coordinator.error());
 		assertSame(failure, this.coordinator.failure());
+		assertFalse(this.coordinator.display().draftBound(), "An ordinary failure uses the regular toast");
 		assertEquals(0, previous.released.get());
 
 		this.coordinator.updateDraft(true, DRAFT);
 		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
 		assertEquals("changed settings failed", this.coordinator.error());
 		assertSame(failure, this.coordinator.failure());
+		assertSame(failure, this.coordinator.display().failure(), "Only a forecast is specific to a draft");
 		this.coordinator.updateDraft(true, OTHER_SETTINGS);
 		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
 		this.assertNextStartClearsFailure();
@@ -265,6 +269,120 @@ class FluvialPreviewCoordinatorTest {
 		this.coordinator.tick();
 		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state(), "30 s without both frames");
 		assertEquals(1, slow.released.get());
+	}
+
+	@Test
+	void fullModeKeepsTheForecastDuringDiscoveryAndAcceptsSlowerMeasurements() {
+		this.coordinator.updateDraft(true, DRAFT);
+		var forecast = new FluvialEstimateSession.Forecast(new WallSeconds(1800, 2100, 3000), 1);
+		this.now.set(0);
+		this.coordinator.start(this.computation, forecast);
+		FakeJob run = this.computation.last();
+		this.now.set(29_000);
+		run.progress.accept(new FluvialProgressSnapshot(0, 1, FluvialPreparationStage.DOMAIN, 0, 0.01, 29_000, -1));
+		assertEquals(2_743_000, this.coordinator.liveProgress().estimatedRemainingMillis());
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 1, 0.35, 29_000, 2_050_000));
+		this.now.set(330_000);
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.CONDITIONING, 0.45, 0.4, 330_000, 2_300_000));
+		assertEquals(2_300_000, this.coordinator.liveProgress().estimatedRemainingMillis());
+		this.now.addAndGet(2_300_000);
+		assertTrue(this.coordinator.liveProgress().estimatedRemainingMillis() > 0);
+	}
+
+	@Test
+	void theMemoryDecisionOfTheLatestReportIsInTheLiveProgress() {
+		this.coordinator.updateDraft(true, DRAFT);
+		this.coordinator.start(this.computation);
+		FakeJob run = this.computation.last();
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 0.5, 0.3, 10, 100));
+		assertEquals(MemoryDecision.UNKNOWN, this.coordinator.liveProgress().memoryDecision());
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.CONDITIONING, 0.1, 0.35, 20, 90, 0L, MemoryDecision.ON_DEMAND));
+		this.now.addAndGet(500);
+		assertEquals(MemoryDecision.ON_DEMAND, this.coordinator.liveProgress().memoryDecision());
+		assertEquals(MemoryDecision.ON_DEMAND, this.coordinator.progress().memoryDecision());
+		run.progress.accept(new FluvialProgressSnapshot(2, 2, FluvialPreparationStage.ANCHOR, 0.0, 0.36, 30, 80, 0L, MemoryDecision.UNKNOWN));
+		assertEquals(MemoryDecision.UNKNOWN, this.coordinator.liveProgress().memoryDecision(), "a new island starts without a decision");
+	}
+
+	@Test
+	void silenceSpendsOnlyTheActivePhaseAndKeepsTheSuffixWhenProgressIsClamped() {
+		this.coordinator.updateDraft(true, DRAFT);
+		var forecast = new FluvialEstimateSession.Forecast(new WallSeconds(500, 600, 800), 2);
+		this.coordinator.start(this.computation, forecast);
+		FakeJob run = this.computation.last();
+		run.progress.accept(new FluvialProgressSnapshot(1, 2, FluvialPreparationStage.NETWORK, 0.1, 0.5, 0, 610_000));
+		run.progress.accept(new FluvialProgressSnapshot(1, 2, FluvialPreparationStage.NETWORK, 0.2, 0.4, 0, 605_000, 600_000));
+		assertEquals(600_000, this.coordinator.progress().suffixMillis());
+		this.now.set(2_000);
+		assertEquals(603_000, this.coordinator.liveProgress().estimatedRemainingMillis());
+		assertEquals(600_000, this.coordinator.liveProgress().suffixMillis());
+		this.now.set(30_000);
+		assertEquals(600_208, this.coordinator.liveProgress().estimatedRemainingMillis());
+		this.now.set(3_600_000);
+		assertEquals(600_002, this.coordinator.liveProgress().estimatedRemainingMillis());
+	}
+
+	@Test
+	void theFinalSecondNeverReachesZeroBeforeEditorReady() {
+		this.coordinator.updateDraft(true, DRAFT);
+		for (boolean preflight : new boolean[] {true, false}) {
+			var forecast = preflight ? new FluvialEstimateSession.Forecast(new WallSeconds(10, 20, 30), 1) : null;
+			this.now.set(0L);
+			assertTrue(this.coordinator.start(this.computation, forecast));
+			FakeJob run = this.computation.last();
+			run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.MANIFEST, 0.5, 0.98, 0, 1_000));
+			for (long age : new long[] {0, 100, 500, 501, 1_000, 60_000}) {
+				this.now.set(age);
+				assertEquals(1_000, this.coordinator.liveProgress().estimatedRemainingMillis(), "preflight " + preflight + ", ms " + age);
+			}
+			run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.READY, 1, 1, 60_000, 0));
+			assertEquals(1_000, this.coordinator.liveProgress().estimatedRemainingMillis());
+			this.publish(run, "hash");
+			assertEquals(0, this.coordinator.liveProgress().estimatedRemainingMillis());
+		}
+	}
+
+	@Test
+	void theLiveClockAcceptsFreshReportsAfterAnUncalibratedEstimateRunsOut() {
+		this.now.set(1_000L);
+		this.coordinator.updateDraft(true, DRAFT);
+		this.coordinator.start(this.computation);
+		FakeJob run = this.computation.last();
+		this.now.set(4_000L);
+		FluvialProgressSnapshot before = this.coordinator.liveProgress();
+		assertEquals(3_000L, before.elapsedMillis(), "the clock runs from Start before the first report");
+		assertEquals(FluvialProgressSnapshot.ETA_ESTIMATING, before.estimatedRemainingMillis());
+
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 1.0D, 0.84D, 2_500L, 15_000L));
+		FluvialProgressSnapshot reported = this.coordinator.liveProgress();
+		assertEquals(3_000L, reported.elapsedMillis(), "a report that lags the clock does not set it back");
+		assertEquals(15_000L, reported.estimatedRemainingMillis());
+		this.now.set(14_000L);
+		FluvialProgressSnapshot silent = this.coordinator.liveProgress();
+		assertEquals(13_000L, silent.elapsedMillis(), "a stage that reports nothing does not stop the elapsed time");
+		assertEquals(5_000L, silent.estimatedRemainingMillis(), "the estimate counts down between reports");
+		assertEquals(0.84D, silent.totalProgress(), "the bar keeps the reported progress");
+		assertEquals(FluvialPreparationStage.SAMPLING, silent.stage());
+
+		this.now.set(19_000L);
+		assertEquals(1_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "the last second holds without a forecast");
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.EVOLUTION, 0.4D, 0.89D, 17_000L, FluvialProgressSnapshot.ETA_ESTIMATING));
+		assertEquals(1_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "an untimed event cannot restart the estimate");
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.EVOLUTION, 0.5D, 0.9D, 18_000L, 15_000L));
+		assertEquals(15_000L, this.coordinator.liveProgress().estimatedRemainingMillis(),
+			"new observations can move the expected finish later");
+		assertEquals(18_000L, this.coordinator.liveProgress().elapsedMillis());
+		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.READY, 1.0D, 1.0D, 18_500L, 0L));
+		assertEquals(1_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "the repository is still opening");
+
+		this.coordinator.cancel();
+		run.completion.completeExceptionally(new CancellationException());
+		assertTrue(this.coordinator.start(this.computation));
+		FakeJob next = this.computation.last();
+		this.now.set(20_000L);
+		next.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 0.5D, 0.3D, 1_000L, 9_000L));
+		assertEquals(9_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "each run starts its own countdown");
+		assertEquals(1_000L, this.coordinator.liveProgress().elapsedMillis(), "and its own clock");
 	}
 
 	@Test

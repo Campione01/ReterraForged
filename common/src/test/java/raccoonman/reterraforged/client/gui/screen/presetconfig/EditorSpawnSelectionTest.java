@@ -49,7 +49,8 @@ class EditorSpawnSelectionTest {
 		var preset = Presets.makeRTFDefault();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		var initial = RealisticPreparation.draft(preset, 42);
-		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", initial.seed(), initial.inputFingerprint(), initial.settingsFingerprint()));
+		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", initial.seed(), initial.inputFingerprint(), initial.settingsFingerprint(),
+			initial.islands(), initial.policy(), initial.fastMode(), initial.rillsEnabled(), initial.timeBudgetSeconds()));
 		var redraws = new AtomicInteger();
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {

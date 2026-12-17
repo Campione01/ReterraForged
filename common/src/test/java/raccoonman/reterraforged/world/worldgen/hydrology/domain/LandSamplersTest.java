@@ -16,10 +16,13 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LandSamplersTest {
 	private static final String NAME = "land-samplers-test";
 	private static final int PRIORITY = Thread.NORM_PRIORITY - 1;
@@ -89,12 +92,12 @@ class LandSamplersTest {
 			try {
 				await(locked);
 				flood.start();
-				assertTrue(returned.await(5, TimeUnit.SECONDS), "publishing a tile must return while the sampler holds the lock");
+				assertTrue(TestDeadlines.await(returned, 5, TimeUnit.SECONDS), "publishing a tile must return while the sampler holds the lock");
 				assertNull(failure.get(), "a busy sampler must not drop an otherwise admissible tile");
 				assertTrue(lock.isLocked());
 			} finally {
 				release.countDown();
-				flood.join(TimeUnit.SECONDS.toMillis(10));
+				TestDeadlines.join(flood, 10, TimeUnit.SECONDS);
 			}
 			await(sampled);
 		}
@@ -128,7 +131,7 @@ class LandSamplersTest {
 			assertThrows(RejectedExecutionException.class, () -> samplers.execute(() -> {}));
 		} finally {
 			release.countDown();
-			closer.join(TimeUnit.SECONDS.toMillis(10));
+			TestDeadlines.join(closer, 10, TimeUnit.SECONDS);
 			samplers.close();
 		}
 		assertFalse(closer.isAlive());
@@ -173,7 +176,7 @@ class LandSamplersTest {
 
 	private static void await(CountDownLatch latch) {
 		try {
-			assertTrue(latch.await(10, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(latch, 10, TimeUnit.SECONDS));
 		} catch (InterruptedException stopped) {
 			Thread.currentThread().interrupt();
 			throw new AssertionError(stopped);

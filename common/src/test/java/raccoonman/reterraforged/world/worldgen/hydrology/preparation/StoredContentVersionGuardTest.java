@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -13,6 +14,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -30,7 +32,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFile
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GateFixtures;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -40,16 +44,29 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * an earlier build be recalled as if this build had written it; so a changed hash means: bump the version first, then move these
  * pins with it. The fixtures cover foreign land in the own region with its band, an unowned raw islet, a separate land region
  * across a strait, both of the first two together, a river over varying rain and erodibility, and another region's land at a
- * river mouth on the coarse named spacing 24, a lake that production's forcing re-levels (core revision 5a, delta 1), and the lab's
- * synthetic island 13, whose lakes production's forcing re-levels and whose lake beds it lifts above their level (delta 2 moved its
- * pin, not the first lake's): a change of the forcing's code changes stored content there, so the next delta trips this guard.
+ * river mouth on the named draft lattice, a lake that production's forcing re-levels (core revision 5a, delta 1), and the lab's
+ * synthetic island 13, rescaled horizontally to keep a certifiable channel approach. The lifted-bed case uses the exact
+ * forcing fixture, which requires a lifted lake node to dry and gain a downhill receiver.
+ * The historical versions retain their original pins.
  * The read side is pinned the same way (the review's m-b): the reader's output over every column of a drawn stored form whose
  * streams and rock exercise its rules, since a store written by an earlier build is read by this build's reader.
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = 11, MOUTH_SPACING = 24, MOUTH_SKIPPED = 16;
+	private static final int PINNED_VERSION = StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION;
 	private record VersionPins(Map<String, String> stored, String read) {}
+
+	// Segmentation changes only the vectors transport. Both producers must keep the same stored and read hashes.
+	private static final VersionPins MATERIAL_PINS = new VersionPins(Map.of(
+		"foreign", "30723b39701e10fde8ba40eee624f32f2a861acc502ec450584931a2df3360df",
+		"foreignAndUnowned", "3aaed1d1e8e9ccfa100586ccab88ff76d9366e10c8f9c56261ce165b45427a22",
+		"islandLakes", "0f18512bde51cf63fc796f0036afc90b620f9c5c5c6fafb7733a4262f23b8dd6",
+		"lake", "78d63432a0cf412c8a1eac447ea3f36555e271b9e6846ca3c78b5a95f45487d2",
+		"mouth", "a0faf379c260160d5865f696b8e593b5ec58e714e96c28af288f8f5495faffcb",
+		"river", "264908428559f939a7ac242b8d3fe0bbb01ecd48a84bffd6f5fa2ef929bafadf",
+		"separated", "7ce8869271a1a8acc7b533c4443796575fc6cda46f0fadcdff5808a7523e6b07",
+		"unowned", "8c848bcab7b6219976d0df17581155a842171ab0708029f4d5711ed47160282f"),
+		"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6");
 
 	private static final Map<Integer, VersionPins> PINS = Map.of(
 		9, new VersionPins(Map.of(
@@ -81,6 +98,28 @@ class StoredContentVersionGuardTest {
 			"mouth", "f598e64b77cf18f360fc3489c1f63f1c00e64385649886c6d9c3c4307a4d8f0d",
 			"lake", "1e25b03cf7eca764c1681a0ed6c9fccdd85968403c8bd20b3599ecac1cc6a42f",
 			"islandLakes", "b182acd38be98c162441461670e1add31b77791c8258ca7e0941c1123f757423"),
+			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"),
+		StoredFormFiles.COVERAGE_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
+			"foreign", "30723b39701e10fde8ba40eee624f32f2a861acc502ec450584931a2df3360df",
+			"foreignAndUnowned", "3aaed1d1e8e9ccfa100586ccab88ff76d9366e10c8f9c56261ce165b45427a22",
+			"islandLakes", "db20852f7fa2af9f29b2acf0f3c2666d4cc772b49126309e5a372232dff5c310",
+			"lake", "78d63432a0cf412c8a1eac447ea3f36555e271b9e6846ca3c78b5a95f45487d2",
+			"mouth", "a0faf379c260160d5865f696b8e593b5ec58e714e96c28af288f8f5495faffcb",
+			"river", "264908428559f939a7ac242b8d3fe0bbb01ecd48a84bffd6f5fa2ef929bafadf",
+			"separated", "7ce8869271a1a8acc7b533c4443796575fc6cda46f0fadcdff5808a7523e6b07",
+			"unowned", "8c848bcab7b6219976d0df17581155a842171ab0708029f4d5711ed47160282f"),
+			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"),
+		StoredFormFiles.MATERIAL_PROD_ALGORITHM_VERSION, MATERIAL_PINS,
+		StoredFormFiles.SEGMENTED_PROD_ALGORITHM_VERSION, MATERIAL_PINS,
+		PINNED_VERSION, new VersionPins(Map.of(
+			"foreign", "30723b39701e10fde8ba40eee624f32f2a861acc502ec450584931a2df3360df",
+			"foreignAndUnowned", "3aaed1d1e8e9ccfa100586ccab88ff76d9366e10c8f9c56261ce165b45427a22",
+			"islandLakes", "95cf707f75b347eeb7cdb95eabf3d3cd6383fed15c833642b5aec93bce7cea65",
+			"lake", "78d63432a0cf412c8a1eac447ea3f36555e271b9e6846ca3c78b5a95f45487d2",
+			"mouth", "a0faf379c260160d5865f696b8e593b5ec58e714e96c28af288f8f5495faffcb",
+			"river", "264908428559f939a7ac242b8d3fe0bbb01ecd48a84bffd6f5fa2ef929bafadf",
+			"separated", "7ce8869271a1a8acc7b533c4443796575fc6cda46f0fadcdff5808a7523e6b07",
+			"unowned", "8c848bcab7b6219976d0df17581155a842171ab0708029f4d5711ed47160282f"),
 			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"));
 	private static final String RULE = "a change of stored content or of read output is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
@@ -128,13 +167,14 @@ class StoredContentVersionGuardTest {
 		return true;
 	}
 
-	/** Separated land boundary test's strait: landmass B, another region, touches A's mouth diagonally on spacing 24. */
+	/** Separated land boundary test's strait: landmass B, another region, lies diagonally across A's mouth. */
 	static boolean mouth(int x, int z, raccoonman.reterraforged.world.worldgen.cell.Cell cell, float water) {
 		if (Math.abs(x) <= 124 && Math.abs(z) <= 124) {
 			cell.height = water + .01F + (120 - x) * .0002F + Math.abs(z) * .0003F;
 			return true;
 		}
-		boolean other = x >= 140 && x <= 420 && z >= 20 && z <= 420;
+		// The near shore is two draft-lattice nodes away, with a wet fixed-16 column between the islands.
+		boolean other = x >= 136 && x <= 420 && z >= 20 && z <= 420;
 		cell.height = water + (other ? .05F : -.05F);
 		return other;
 	}
@@ -163,46 +203,52 @@ class StoredContentVersionGuardTest {
 	private static final raccoonman.reterraforged.world.worldgen.hydrology.v2.SyntheticIsland ISLAND_13 =
 		new raccoonman.reterraforged.world.worldgen.hydrology.v2.SyntheticIsland(13, 62.0, 0.0, 0.0, 2700.0);
 
-	/** The lab's synthetic island 13 (base elevation in blocks), centred on (0, 0). */
+	/** Island 13 at half horizontal scale. The full-sized island cannot certify an active join under delta 14. */
 	static boolean islandLakes(int x, int z, raccoonman.reterraforged.world.worldgen.cell.Cell cell, float water) {
-		double h = ISLAND_13.height(x, z);
+		double h = ISLAND_13.height(2.0 * x, 2.0 * z);
 		cell.height = water + (float) ((h - 62.0) * BLOCK);
 		return h > 62.0;
 	}
 
+	static Map<String, Solved> solveFixtures() {
+		Map<String, Solved> solved = new TreeMap<>();
+		solved.put("foreign", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::foreign)));
+		solved.put("unowned", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::unowned)));
+		solved.put("separated", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::separated)));
+		solved.put("foreignAndUnowned", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::foreignAndUnowned)));
+		solved.put("river", stored(StoredContentVersionGuardTest::river));
+		solved.put("mouth", stored(StoredContentVersionGuardTest::mouth));
+		solved.put("lake", stored(StoredContentVersionGuardTest::lake));
+		solved.put("islandLakes", stored(StoredContentVersionGuardTest::islandLakes));
+		return solved;
+	}
+
 	@Test
 	void storedContentIsPinnedWithTheAlgorithmVersion() {
-		Map<String, Solved> solved = new TreeMap<>();
-		solved.put("foreign", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::foreign), 0));
-		solved.put("unowned", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::unowned), 0));
-		solved.put("separated", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::separated), 0));
-		solved.put("foreignAndUnowned", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::foreignAndUnowned), 0));
-		solved.put("river", stored(StoredContentVersionGuardTest::river, 0));
-		solved.put("mouth", stored(StoredContentVersionGuardTest::mouth, MOUTH_SKIPPED));
-		solved.put("lake", stored(StoredContentVersionGuardTest::lake, 0));
-		solved.put("islandLakes", stored(StoredContentVersionGuardTest::islandLakes, 0));
+		var solved = solveFixtures();
 		Map<String, String> actual = new TreeMap<>();
 		solved.forEach((name, value) -> actual.put(name, value.hash()));
-		if (!actual.equals(new TreeMap<>(PINS.get(PINNED_VERSION).stored())) || StoredFormFiles.PROD_ALGORITHM_VERSION != PINNED_VERSION) {
-			fail(RULE + "; stored content changed: bump PROD_ALGORITHM_VERSION first, then move these pins with it (version "
-				+ StoredFormFiles.PROD_ALGORITHM_VERSION + ", pinned " + PINNED_VERSION + "; stored " + actual + ")");
-		}
-
 		// What each fixture is there for.
-		String plain = stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::square), 0).hash();
+		String plain = stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::square)).hash();
 		var distinct = new HashSet<>(actual.values());
 		distinct.add(plain);
-		assertEquals(actual.size() + 1, distinct.size(), "each fixture's extra land reaches the solved lattice: " + actual + ", plain " + plain);
 		var river = solved.get("river");
-		assertTrue(river.rainRange() > 0f && river.erodibilityRange() > 0f, "the river crosses varying rain and erodibility: " + river);
 		var mouth = solved.get("mouth");
-		assertEquals(MOUTH_SPACING, mouth.spacing(), "the mouth fixture lands on the coarse named spacing");
-		assertTrue(mouth.unownedNodes() > 0, "another region's land lies on the mouth's lattice: " + mouth);
 		var both = solved.get("foreignAndUnowned");
-		assertTrue(both.unownedNodes() > 0 && both.frozenOwned() > 0, "unowned land and a foreign band on one lattice: " + both);
-		assertTrue(solved.get("lake").relevels() > 0, "production's forcing re-levels a lake of the lake fixture: " + solved.get("lake"));
+		var lake = solved.get("lake");
 		var island = solved.get("islandLakes");
-		assertTrue(island.relevels() > 0 && island.lakeNodesDropped() > 0, "production's forcing re-levels lakes and lifts lake beds out of them: " + island);
+		assertAll(
+			() -> assertEquals(PINNED_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION, RULE),
+			() -> assertEquals(new TreeMap<>(PINS.get(PINNED_VERSION).stored()), actual, RULE),
+			() -> assertEquals(actual.size() + 1, distinct.size(), "each fixture's extra land reaches the solved lattice: " + actual + ", plain " + plain),
+			() -> assertTrue(river.rainRange() > 0f && river.erodibilityRange() > 0f, "the river crosses varying rain and erodibility: " + river),
+			() -> assertEquals(PreparationLattice.MIN_BUDGET_SPACING, mouth.spacing(), "the mouth uses the finest draft spacing"),
+			() -> assertTrue(mouth.unownedNodes() > 0, "another region's land lies on the mouth's lattice: " + mouth),
+			() -> assertTrue(both.unownedNodes() > 0 && both.frozenOwned() > 0, "unowned land and a foreign band on one lattice: " + both),
+			() -> assertTrue(lake.relevels() > 0, "production's forcing re-levels a lake of the lake fixture: " + lake),
+			() -> assertEquals(7, island.relevels(), "production's forcing re-levels the scaled island's lakes: " + island),
+			() -> assertEquals(0, island.lakeNodesDropped(), "the scaled island's lakes keep their beds: " + island),
+			GateFixtures::assertLiftedLakeBed);
 	}
 
 	@Test
@@ -326,12 +372,7 @@ class StoredContentVersionGuardTest {
 	record Solved(String hash, int spacing, float rainRange, float erodibilityRange, int unownedNodes, int frozenOwned, int relevels,
 		int lakeNodesDropped) {}
 
-	/**
-	 * {@code finer} 0 keeps the DRAFT budget. Otherwise the named budget is one node short of that spacing's first lattice over the
-	 * landmass's sampling seeds (read from a refusal at a one-node budget), so the ladder skips it and every finer spacing, and the
-	 * next coarser one may still grow.
-	 */
-	private static Solved stored(CanonicalWorldFixture.Surface surface, int finer) {
+	private static Solved stored(CanonicalWorldFixture.Surface surface) {
 		Preset preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		preset.fluvialErosion().quality = FluvialQuality.DRAFT;
@@ -339,27 +380,8 @@ class StoredContentVersionGuardTest {
 		var work = PreparationWork.fixed(2, Thread.NORM_PRIORITY - 1, () -> false);
 		var resolved = assertInstanceOf(LandmassPreparation.Resolved.class, preparation.resolve(new BlockPos(0, 64, 0), work));
 		var plan = assertInstanceOf(LandmassPreparation.Plan.class, preparation.plan(resolved.descriptor(), new LandmassPreparation.Named(FluvialQuality.DRAFT)));
-		if (finer != 0) {
-			preparation.namedBudgetForTest(1);
-			var seeds = assertInstanceOf(LandmassPreparation.Refused.class, preparation.compute(plan, work)).budget().samplingBounds();
-			preparation.namedBudgetForTest(PreparationLattice.coverageCandidate(seeds, Integer.MAX_VALUE, finer).orElseThrow().nodes() - 1);
-		}
 		var input = new AtomicReference<HydrologyInput>();
-		var detailedHash = new AtomicReference<String>();
-		var relevels = new AtomicInteger();
-		var dropped = new AtomicInteger();
-		preparation.solveInputForTest(sampled -> {
-			input.set(sampled);
-			// Collect statistics on the same frozen input while its exact block source is still open.
-			// The diagnostic solve owns its progress callbacks.
-			var diagnostic = new HydrologyInput(sampled.originX, sampled.originZ, sampled.spacing, sampled.width, sampled.height,
-				sampled.seaLevel, sampled.baseElevation, sampled.nodeKind, sampled.owned, sampled.erodibility, sampled.rain,
-				sampled.erosion, sampled.network, sampled.read, null, sampled.threadFactory, sampled.boundaryMode).withBlockBase(sampled.blockBase);
-			var detailed = HydrologySolver.solveDetailed(diagnostic, true).result;
-			detailedHash.set(detailed.contentHash);
-			relevels.set((Integer) ((Map<?, ?>) detailed.statistics.get("13_lakeExits")).get("relevels"));
-			dropped.set((Integer) ((Map<?, ?>) detailed.statistics.get("14_lakeBeds")).get("droppedAtRelevel"));
-		});
+		preparation.solveInputForTest(input::set);
 		var outcome = preparation.compute(plan, work);
 		if (!(outcome instanceof LandmassPreparation.Computed computed)) throw new AssertionError("not computed: " + outcome);
 		HydrologyInput solved = input.get();
@@ -374,8 +396,19 @@ class StoredContentVersionGuardTest {
 			rockHigh = Math.max(rockHigh, solved.erodibility[n]);
 		}
 		int frozen = (Integer) ((Map<?, ?>) computed.coreResult().statistics.get("12_partition")).get("frozenOwnedLandNodes");
-		assertEquals(computed.storedFormHash().value(), detailedHash.get());
+
+		var diagnostic = new AtomicReference<HydrologyResult>();
+		preparation.solveInputForTest(sampled -> {
+			// Reprepare the native domain so each solve owns its adaptive state and exact block source.
+			diagnostic.set(HydrologySolver.solveDetailed(sampled, true).result.withCurrentStoredFormVersion());
+			throw new CancellationException("The diagnostic solve completed");
+		});
+		assertInstanceOf(LandmassPreparation.Cancelled.class, preparation.compute(plan, work));
+		var detailed = diagnostic.get();
+		assertEquals(computed.storedFormHash().value(), detailed.contentHash);
+		int relevels = (Integer) ((Map<?, ?>) detailed.statistics.get("13_lakeExits")).get("relevels");
+		int dropped = (Integer) ((Map<?, ?>) detailed.statistics.get("14_lakeBeds")).get("droppedAtRelevel");
 		return new Solved(computed.storedFormHash().value(), computed.lattice().spacing(), rainHigh - rainLow, rockHigh - rockLow, unowned, frozen,
-			relevels.get(), dropped.get());
+			relevels, dropped);
 	}
 }

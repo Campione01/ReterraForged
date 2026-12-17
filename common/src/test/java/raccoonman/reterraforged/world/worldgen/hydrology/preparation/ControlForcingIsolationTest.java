@@ -29,6 +29,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
@@ -117,13 +118,13 @@ class ControlForcingIsolationTest {
 			if (event.stage() == FluvialPreparationProgress.Stage.SAMPLING && started.compareAndSet(false, true)) {
 				other.start();
 				try {
-					assertTrue(controlSolving.await(120, TimeUnit.SECONDS), "the control run reached its solve while production sampled");
+					assertTrue(TestDeadlines.await(controlSolving, 120, TimeUnit.SECONDS), "the control run reached its solve while production sampled");
 				} catch (InterruptedException interrupted) {
 					throw new IllegalStateException(interrupted);
 				}
 			}
 		});
-		other.join(120_000);
+		TestDeadlines.join(other, 120, TimeUnit.SECONDS);
 		assertTrue(started.get());
 		var computed = assertInstanceOf(LandmassPreparation.Computed.class, raced);
 		assertEquals(0.85, productionInput.get().erosion.upliftFactor);

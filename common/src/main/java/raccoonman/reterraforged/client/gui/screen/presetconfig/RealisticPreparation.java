@@ -2,9 +2,14 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
@@ -15,6 +20,7 @@ import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreparationStage;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialProgressSnapshot;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
@@ -22,6 +28,7 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
@@ -29,6 +36,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewFlowArea;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
@@ -86,13 +94,19 @@ final class RealisticPreparation implements AutoCloseable {
 	/** The current request identity, including an exact spawn point only when the player selected it. */
 	@Nullable
 	static FluvialDraft draft(Preset preset, long seed) {
+		return draft(preset, seed, FluvialPreparationOptions.DEFAULT);
+	}
+
+	@Nullable
+	static FluvialDraft draft(Preset preset, long seed, FluvialPreparationOptions options) {
 		if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
 			return null;
 		}
 		var spawn = preset.world().properties;
 		boolean selected = spawn.spawnType == SpawnType.USER_SELECTED;
 		return new FluvialDraft(seed, FluvialInputFingerprint.from(preset).value(), FluvialInputFingerprint.settings(preset.fluvialErosion()).value(),
-			selected ? spawn.spawnX : 0, selected ? spawn.spawnZ : 0, selected, islands(preset), preset.fluvialErosion().worldPolicy);
+			selected ? spawn.spawnX : 0, selected ? spawn.spawnZ : 0, spawn.spawnType, islands(preset), preset.fluvialErosion().worldPolicy,
+			preset.fluvialErosion().fastMode, preset.rivers().rillsEnabled, options.timeBudgetSeconds());
 	}
 
 	/** The number of islands the service computes for this preset. */
@@ -109,11 +123,41 @@ final class RealisticPreparation implements AutoCloseable {
 		return new ExecutorFluvialComputation(this.executor(), (draft, cancelled, progress) -> this.run(frozen, noises, draft, cancelled, progress));
 	}
 
-	private FluvialResult run(Preset preset, HolderGetter<Noise> noises, FluvialDraft draft, BooleanSupplier cancelled, Consumer<FluvialProgressSnapshot> progress) throws IOException {
+	/**
+	 * The full-mode time forecast for a frozen preset, run on the editor's hydrology executor in the one queue Start uses. The
+	 * result is empty when the request has no full-mode model; a refusal of the request arrives as the future's failure.
+	 */
+	synchronized CompletableFuture<Optional<FluvialEstimateSession.Forecast>> estimateFullMode(Preset frozen, HolderGetter<Noise> noises, long seed,
+		FluvialPreparationOptions options, BooleanSupplier cancelled) {
+		return estimateFullMode(frozen, noises, seed, options, cancelled, null);
+	}
+
+	synchronized CompletableFuture<Optional<FluvialEstimateSession.Forecast>> estimateFullMode(Preset frozen, HolderGetter<Noise> noises, long seed,
+		FluvialPreparationOptions options, BooleanSupplier cancelled, @Nullable Consumer<String> primary) {
+		if (this.closed) {
+			throw new IllegalStateException("The REALISTIC preparation of this editor is closed");
+		}
+		return this.executor().submit(() -> {
+			if (cancelled.getAsBoolean()) {
+				throw new CancellationException("The full-mode estimate was cancelled before it started");
+			}
+			try {
+				var request = FluvialPreparationRequest.forEditor(frozen, noises, seed, options);
+				return this.service().estimateEditor(request, cancelled, primary)
+					.map(estimate -> new FluvialEstimateSession.Forecast(estimate.time().totalWallSeconds(),
+						estimate.time().islands().size(), estimate.advice()));
+			} catch (IOException failure) {
+				throw new CompletionException(failure);
+			}
+		});
+	}
+
+	private FluvialResult run(Preset preset, HolderGetter<Noise> noises, FluvialDraft draft, BooleanSupplier cancelled,
+		Consumer<FluvialProgressSnapshot> progress) throws IOException {
 		FluvialPreparationService service = this.service();
-		FluvialPreparationRequest request = new FluvialPreparationRequest(preset, noises, draft.seed());
-		if (!request.inputFingerprint().value().equals(draft.inputFingerprint()) || !FluvialInputFingerprint.settings(preset.fluvialErosion()).value().equals(draft.settingsFingerprint())
-			|| islands(request.preset()) != draft.islands() || request.preset().fluvialErosion().worldPolicy != draft.policy()) {
+		var options = new FluvialPreparationOptions(draft.timeBudgetSeconds());
+		FluvialPreparationRequest request = FluvialPreparationRequest.forEditor(preset, noises, draft.seed(), options);
+		if (!draft.equals(draft(preset, request.worldSeed(), options))) {
 			throw new IllegalStateException("The frozen preset does not match the draft it was started for");
 		}
 		FluvialPreparationResult prepared = service.prepare(request, cancelled, (value) -> progress.accept(snapshot(value)));
@@ -123,12 +167,12 @@ final class RealisticPreparation implements AutoCloseable {
 		} catch (Exception unavailable) {
 			throw new IOException(unavailable.getMessage(), unavailable);
 		}
-		return new ServiceResult(service, prepared, opened, request.preset(), noises);
+		return new ServiceResult(service, prepared, opened, request.preset(), noises, draft.timeBudgetSeconds());
 	}
 
 	static FluvialProgressSnapshot snapshot(FluvialPreparationProgress value) {
 		return new FluvialProgressSnapshot(value.islandIndex(), value.islandCount(), FluvialPreparationStage.valueOf(value.stage().name()),
-			value.stageProgress(), value.totalProgress(), value.elapsedMillis(), value.estimatedRemainingMillis());
+			value.stageProgress(), value.totalProgress(), value.elapsedMillis(), value.estimatedRemainingMillis(), value.suffixMillis(), value.memoryDecision());
 	}
 
 	/** The selected-point rule used by Start, against terrain without a fluvial overlay. */
@@ -184,6 +228,7 @@ final class RealisticPreparation implements AutoCloseable {
 		private final FluvialResultIdentity identity;
 		private final @Nullable Preset frozenPreset;
 		private final @Nullable HolderGetter<Noise> frozenNoises;
+		private final Set<SpawnType> automaticSpawns = EnumSet.noneOf(SpawnType.class);
 		private @Nullable FluvialDraft lastSpawnCheck;
 		private boolean lastSpawnAccepted;
 		private boolean released;
@@ -194,15 +239,24 @@ final class RealisticPreparation implements AutoCloseable {
 
 		ServiceResult(FluvialPreparationService service, FluvialPreparationResult prepared, FluvialRepository.Opened opened,
 			@Nullable Preset preset, @Nullable HolderGetter<Noise> noises) {
+			this(service, prepared, opened, preset, noises, prepared.dispatch() == null ? 0 : prepared.dispatch().timeBudgetSeconds());
+		}
+
+		private ServiceResult(FluvialPreparationService service, FluvialPreparationResult prepared, FluvialRepository.Opened opened,
+			@Nullable Preset preset, @Nullable HolderGetter<Noise> noises, int timeBudgetSeconds) {
 			this.service = service;
 			this.prepared = prepared;
 			this.opened = opened;
 			this.frozenPreset = preset;
 			this.frozenNoises = noises;
+			if (preset != null && preset.world().properties.spawnType != SpawnType.USER_SELECTED) {
+				this.automaticSpawns.add(preset.world().properties.spawnType);
+			}
 			// Editor requests still include quality; the exported world's shaping fingerprint deliberately does not.
 			this.identity = new FluvialResultIdentity(prepared.manifestKey().fileName(), Long.toHexString(prepared.manifest().contentHash()), prepared.worldSeed(),
 				prepared.inputFingerprint().value(), preset == null ? prepared.settingsFingerprint().value() : FluvialInputFingerprint.settings(preset.fluvialErosion()).value(),
-				preset == null ? 1 : islands(preset), preset == null ? FluvialWorldPolicy.FOLLOWS_EXPLORATION : preset.fluvialErosion().worldPolicy);
+				preset == null ? 1 : islands(preset), preset == null ? FluvialWorldPolicy.FOLLOWS_EXPLORATION : preset.fluvialErosion().worldPolicy,
+				preset != null && preset.fluvialErosion().fastMode, preset != null && preset.rivers().rillsEnabled, timeBudgetSeconds);
 			RealisticPreparation.this.pin(this, true);
 		}
 
@@ -212,7 +266,9 @@ final class RealisticPreparation implements AutoCloseable {
 			keys.add(manifest.key());
 			for (int i = 0; i < manifest.islandCount(); i++) {
 				keys.add(manifest.island(i).rasterKey());
+				keys.add(PreviewFlowArea.key(manifest.island(i).rasterKey()));
 				keys.add(manifest.island(i).vectorsKey());
+				if (manifest.island(i).rills() != null) keys.add(manifest.island(i).rills());
 			}
 			for (var landmass : this.prepared.canonicalLandmasses().values()) keys.addAll(landmass.geometryKeys());
 			return keys;
@@ -235,12 +291,20 @@ final class RealisticPreparation implements AutoCloseable {
 
 		@Override
 		public synchronized boolean acceptsSpawn(FluvialDraft draft) {
-			if (!draft.selectedSpawn()) return true;
+			if (!draft.selectedSpawn()) return this.automaticSpawns.contains(draft.spawnType());
 			if (draft.equals(this.lastSpawnCheck)) return this.lastSpawnAccepted;
 			boolean accepted = this.ownsAnchor(draft.anchorX(), draft.anchorZ()) && this.isExactSpawnLand(draft.anchorX(), draft.anchorZ());
 			this.lastSpawnCheck = draft;
 			this.lastSpawnAccepted = accepted;
 			return accepted;
+		}
+
+		@Override
+		public synchronized void confirmAutomaticSpawn(FluvialDraft draft, String primary) {
+			if (!draft.selectedSpawn() && draft.sameIdentity(this.identity)
+				&& this.prepared.manifest().island(0).domainId().equals(primary)) {
+				this.automaticSpawns.add(draft.spawnType());
+			}
 		}
 
 		private boolean isExactSpawnLand(int x, int z) {
@@ -273,6 +337,23 @@ final class RealisticPreparation implements AutoCloseable {
 		public PreviewWater previewWater(Runnable checkCurrent, LongConsumer spend) {
 			// Cache release leaves the readers usable. Each frame keeps its own scratch instead of waiting for another frame's lock.
 			return new PreviewWaterShade(this.opened.overlay().islands(), checkCurrent, spend);
+		}
+
+		@Override
+		public @Nullable raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection.Frame previewFacts(
+			raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection.Identity identity, BooleanSupplier current) {
+			if (!current.getAsBoolean() || this.frozenPreset == null || this.frozenNoises == null
+				|| !this.identity.manifestKey().equals(identity.snapshotKey())
+				|| !this.identity.contentHash().equals(identity.contentHash())) return null;
+			var terrain = GeneratorContext.makeUncached(this.frozenPreset, this.frozenNoises, (int) this.identity.seed(), 3, 0, 2, null);
+			try {
+				var base = new raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase(terrain, this.opened.overlay(), current);
+				return new ReadyPreviewFacts(this.opened.overlay().islands(), identity, current, terrain, base,
+					index -> this.service == null ? null : this.service.readPreviewFlow(this.prepared.manifest().island(index).rasterKey()));
+			} catch (RuntimeException | Error failure) {
+				GeneratorContext.closeQuietly(terrain);
+				throw failure;
+			}
 		}
 
 		@Override

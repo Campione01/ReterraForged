@@ -32,7 +32,7 @@ class HydrologyRequestsTest {
 	// Each toast as its two parts: where the request was asked for, then what became of it.
 	private final List<List<Component>> toasts = new ArrayList<>();
 	private Object connection = new Object();
-	private final HydrologyRequests ledger = new HydrologyRequests(() -> this.connection, (where, body) -> this.toasts.add(List.of(where, body)), this.clock::get);
+	private final HydrologyRequests ledger = new HydrologyRequests(() -> this.connection, (where, body, tone) -> this.toasts.add(List.of(where, body)), this.clock::get);
 
 	@BeforeAll
 	static void bootstrap() {

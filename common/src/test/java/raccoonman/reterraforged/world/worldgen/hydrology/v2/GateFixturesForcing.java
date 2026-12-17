@@ -312,6 +312,15 @@ final class GateFixturesForcing {
      * and a second relevel changes nothing (no re-levelling with nothing to repair).
      */
     static void lakeNodeAboveLevel() {
+        lakeNodeAboveLevel(GateFixturesForcing::report);
+    }
+
+    @FunctionalInterface
+    interface CheckReport {
+        void report(String name, boolean ok, String detail);
+    }
+
+    static void lakeNodeAboveLevel(CheckReport check) {
         int w = 12;
         Lattice lat = new Lattice(w, 5, 12.0);
         float[] z0 = new float[lat.size];
@@ -347,7 +356,7 @@ final class GateFixturesForcing {
         Map<String, Object> gate = Checks.lakeBeds(r);
         int second = lakes.relevel(st);
         boolean out = (st.flags[high] & NodeFlags.LAKE) == 0 && st.lakeId[high] == -1 && st.z[high] == 170.3f;
-        report("forcing B: a lake node whose bed a rescale lifted above its level leaves the lake at re-levelling; gate 14 (no lake node above its level) passes; no re-levelling with nothing to repair",
+        check.report("forcing B: a lake node whose bed a rescale lifted above its level leaves the lake at re-levelling; gate 14 (no lake node above its level) passes; no re-levelling with nothing to repair",
             dropped == 1 && out && Boolean.TRUE.equals(gate.get("pass")) && second == 0 && lakes.lastNoOps == 0,
             "dropped " + dropped + ", out of the lake " + out + ", gate " + gate + ", re-levelled " + first + " then " + second + " (no-ops " + lakes.lastNoOps + ")");
         // A bed a hair above the level: the node leaves the lake below its lake neighbours' surface (a pit), and the solver's
@@ -374,7 +383,7 @@ final class GateFixturesForcing {
         } catch (IllegalStateException e) {
             routes = false;
         }
-        report("forcing B: a lake node leaving its lake below its neighbours' surface is given a lower neighbour by the rounding-pit fill (every node drains)",
+        check.report("forcing B: a lake node leaving its lake below its neighbours' surface is given a lower neighbour by the rounding-pit fill (every node drains)",
             hr.upliftLakeNodesDropped == 1 && hr.upliftPitFixes > 0 && routes,
             "dropped " + hr.upliftLakeNodesDropped + ", pit raises " + hr.upliftPitFixes + ", routes " + routes);
         // Gate 14 itself: the same lake with the node kept above its water fails it.
@@ -387,7 +396,7 @@ final class GateFixturesForcing {
         ErosionSolver.Result rb = new ErosionSolver.Result();
         rb.state = bad;
         Map<String, Object> gb = Checks.lakeBeds(rb);
-        report("gate 14 finds a lake node above its level (bed 0.3 above the water)",
+        check.report("gate 14 finds a lake node above its level (bed 0.3 above the water)",
             Long.valueOf(1).equals(gb.get("lakeNodesAbove")) && Boolean.FALSE.equals(gb.get("pass")), String.valueOf(gb));
     }
 

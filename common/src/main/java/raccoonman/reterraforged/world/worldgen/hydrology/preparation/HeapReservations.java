@@ -3,10 +3,16 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import org.jetbrains.annotations.Nullable;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 
 /**
  * One process-wide account for the temporary workspaces of canonical region floods and exact solves.
@@ -33,11 +39,12 @@ public final class HeapReservations {
 	/** A workspace smaller than this is not reserved. */
 	public static final long FLOOR_BYTES = 1L << 20;
 	private static final HeapReservations SHARED = new HeapReservations(AdmissionCollector.shared(), System::nanoTime,
-		Runtime.getRuntime().maxMemory(), AdmissionCollector::freeHeap);
+		Runtime.getRuntime().maxMemory(), AdmissionCollector::freeHeap, LockSupport::parkNanos);
 	private final AdmissionCollector collector;
 	private final LongSupplier clock;
-	private final long headroom;
+	private final long maxHeap;
 	private final @Nullable LongSupplier measuredFreeHeap;
+	private final @Nullable LongConsumer park;
 	private final List<Reservation> open = new ArrayList<>();
 	private long total, peakTotal;
 	private final java.util.concurrent.atomic.AtomicLong stamps = new java.util.concurrent.atomic.AtomicLong();
@@ -51,13 +58,22 @@ public final class HeapReservations {
 	}
 
 	HeapReservations(AdmissionCollector collector, LongSupplier nanoClock, long maxHeap, @Nullable LongSupplier measuredFreeHeap) {
+		this(collector, nanoClock, maxHeap, measuredFreeHeap, null);
+	}
+
+	/** An injected heap can also supply the passage of time and natural reclamation. */
+	HeapReservations(AdmissionCollector collector, LongSupplier nanoClock, long maxHeap, @Nullable LongSupplier measuredFreeHeap,
+			@Nullable LongConsumer park) {
+		this.park = park;
 		this.collector = Objects.requireNonNull(collector);
 		this.clock = Objects.requireNonNull(nanoClock);
-		this.headroom = Math.ceilDiv(maxHeap, 5L);
+		this.maxHeap = maxHeap;
 		this.measuredFreeHeap = measuredFreeHeap;
 	}
 
 	public static HeapReservations shared() { return SHARED; }
+
+	boolean observesReclamation() { return this.measuredFreeHeap != null && this.park != null; }
 
 	public synchronized long reserved() { return this.total; }
 	public synchronized int live() { return this.open.size(); }
@@ -81,10 +97,106 @@ public final class HeapReservations {
 	/** What every non-empty reservation certainly held allocated at this moment; taken together with a free-heap reading. */
 	public Snapshot snapshot() { return this.snapshot; }
 
+	long maxHeapBytes() { return this.maxHeap; }
+
 	/** Whether measured heap use and the unallocated part of current reservations have reached the 80% limit. */
 	public boolean underPressure() {
-		long pending = this.snapshot.pending;
-		return this.measuredFreeHeap != null && this.measuredFreeHeap.getAsLong() - this.headroom <= pending;
+		return underPressureFor(null);
+	}
+
+	/** Only the active idle coordinator can use its own last admitted window. */
+	public boolean underPressureFor(@Nullable Thread coordinator) {
+		var current = this.snapshot;
+		long pending = current.pending;
+		if (coordinator != null && current.credits != null) {
+			for (var credit : current.credits) {
+				if (credit != null && credit.coordinator == coordinator) {
+					pending -= credit.bytes + credit.liveBytes() + credit.reservedForAbort;
+					break;
+				}
+			}
+		}
+		return this.measuredFreeHeap != null && this.measuredFreeHeap.getAsLong() - Origin.OTHER.headroom(this.maxHeap) <= pending;
+	}
+
+	record Forecast(long peak, long available, long maxHeap, long used, boolean collected) {
+		Forecast withPeak(long bytes) {
+			return new Forecast(bytes, this.available, this.maxHeap, this.used, this.collected);
+		}
+
+		void warn(String stage) {
+			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR",
+				"Landmass computation", this.peak, Math.max(0L, this.available), stage, this.maxHeap, this.used, this.collected);
+		}
+
+		long minimumHeap(Origin origin) {
+			return origin.heapFor(this.maxHeap - origin.headroom(this.maxHeap) - this.available + this.peak);
+		}
+	}
+
+	/** The live comparison is for unallocated work. Geometry is already in the reading. */
+	record Handoff(long fixed, long pending, long held) {}
+
+	record Binding(Handoff first, long upper, Forecast reading, long fixedBudget, long liveBudget, boolean proved) {
+		boolean refused() { return first.fixed > fixedBudget || first.pending > liveBudget; }
+		boolean guaranteed() { return proved && upper <= reading.available(); }
+	}
+
+	/** Advice does not collect. Start takes a new reading and may collect once on shortage. */
+	Forecast editorForecast(long peak, boolean start) {
+		var first = editorReading(peak, false);
+		if (!start || first.available >= peak) return first;
+		var fresh = this.collector.measure(this.measuredFreeHeap, peak, true);
+		return editorReading(peak, fresh.collectionRequested());
+	}
+
+	private synchronized Forecast editorReading(long peak, boolean collected) {
+		return discoveryForecast(null, peak, this.measuredFreeHeap.getAsLong(), this.snapshot, collected);
+	}
+
+	// Match the reservation snapshot to the free-space reading. The discovery owner's own
+	// allocation is already included in its total raw requirement.
+	synchronized Forecast discoveryForecast(@Nullable Reservation self, long peak, long free, Snapshot baseline, boolean collected) {
+		long max = this.maxHeap == 0 ? Runtime.getRuntime().maxMemory() : this.maxHeap;
+		var beside = new Beside(self, 0L, free - Origin.EDITOR.headroom(max), baseline);
+		return new Forecast(peak, beside.alone - beside.seniors - beside.juniors, max, max - free, collected);
+	}
+
+	enum DiscoveryCause { FIXED, PROJECTION, REVOKED }
+
+	/** Values only. Blockers remain useful for retry, but can close before a warning is emitted. */
+	record DiscoveryDecision(DiscoveryCause cause, long requested, long peerBytes, long safety, long free,
+		long revokedBy, Forecast forecast) {}
+
+	/** Keep the existing flood check and its refusal receipt in the same account critical section. */
+	synchronized void checkDiscovery(Reservation owner, long required, long workspace, long allowance, long free,
+		Snapshot baseline, Origin origin, boolean collected) {
+		try {
+			if (required > free) throw owner.refusal(required, free, baseline);
+			owner.admitFlood(required, workspace, allowance, free, baseline);
+		} catch (Shortage shortage) {
+			long max = this.maxHeap == 0 ? Runtime.getRuntime().maxMemory() : this.maxHeap;
+			long safety = origin.headroom(max);
+			Forecast projection = shortage.projection;
+			DiscoveryCause cause;
+			long revoker = 0;
+			Forecast reading;
+			if (projection != null) {
+				cause = DiscoveryCause.PROJECTION;
+				free = max - projection.used();
+				reading = new Forecast(projection.peak(), projection.available(), max, projection.used(), collected);
+			} else {
+				if (owner.revokedBy != null && shortage.blockers.contains(owner.revokedBy)) revoker = owner.revokedBy.rank;
+				cause = revoker == 0 ? DiscoveryCause.FIXED : DiscoveryCause.REVOKED;
+				var beside = new Beside(owner, owner.rank, free - safety, baseline);
+				reading = new Forecast(required, beside.alone - beside.seniors - beside.juniors, max, max - free, collected);
+			}
+			long peers = free - safety - reading.available();
+			var decision = new DiscoveryDecision(cause, required, peers, safety, free, revoker, reading);
+			throw new Shortage(shortage.seniority, shortage.required, shortage.available, shortage.heldByOthers,
+				shortage.blockers, projection, decision);
+		}
 	}
 
 	/** A place in the order of seniority, taken when a lookup begins the work it may later reserve heap for; earlier is senior. */
@@ -93,8 +205,12 @@ public final class HeapReservations {
 	public Reservation open() { return open(stamp()); }
 
 	/** @param stamp the owner's {@link #stamp()} */
-	public synchronized Reservation open(long stamp) {
-		var reservation = new Reservation(stamp);
+	public Reservation open(long stamp) { return open(stamp, Origin.OTHER); }
+
+	Reservation open(Origin origin) { return open(stamp(), origin); }
+
+	private synchronized Reservation open(long stamp, Origin origin) {
+		var reservation = new Reservation(stamp, origin.headroom(this.maxHeap));
 		this.open.add(reservation);
 		return reservation;
 	}
@@ -118,7 +234,19 @@ public final class HeapReservations {
 	 * the heap, not beside them. False when cancelled, interrupted or after {@code timeoutNanos}.
 	 */
 	public boolean awaitRoom(Shortage shortage, BooleanSupplier cancelled, long timeoutNanos) {
+		return awaitRoomUntil(shortage, cancelled, this.clock.getAsLong() + timeoutNanos);
+	}
+
+	/** Yield a drained solve outside the account monitor. Dispatch consumes the same timeout as the wait. */
+	public boolean awaitRoom(Shortage shortage, BooleanSupplier cancelled, long timeoutNanos, Predicate<BooleanSupplier> admission) {
 		long deadline = this.clock.getAsLong() + timeoutNanos;
+		synchronized (this) {
+			if (shortage.blockers.stream().noneMatch(blocker -> !blocker.closed)) return true;
+		}
+		return admission.test(() -> awaitRoomUntil(shortage, cancelled, deadline));
+	}
+
+	private boolean awaitRoomUntil(Shortage shortage, BooleanSupplier cancelled, long deadline) {
 		synchronized (this) {
 			while (shortage.blockers.stream().anyMatch(blocker -> !blocker.closed)) {
 				if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || this.clock.getAsLong() >= deadline) return false;
@@ -143,25 +271,100 @@ public final class HeapReservations {
 		}
 		var who = new Reservation[count];
 		long[] settled = new long[count];
+		IdleCredit[] credits = null;
 		long pending = 0L;
 		int at = 0;
 		for (var reservation : this.open) {
 			if (reservation.bytes == 0) continue;
+			if (reservation.idleCredit != null) {
+				if (credits == null) credits = new IdleCredit[count];
+				credits[at] = reservation.idleCredit;
+			}
 			who[at] = reservation;
 			settled[at++] = reservation.settled;
-			pending += reservation.bytes - reservation.settled;
+			// Retired graph data cannot be allocated again, and retained pages already reduce
+			// measured free heap. Neither credit changes the settled snapshot for peers.
+			pending += reservation.bytes - reservation.settled - reservation.publicationCompleted
+				- reservation.publicationPages - reservation.partLive;
 		}
-		this.snapshot = new Snapshot(who, settled, pending);
+		this.snapshot = new Snapshot(who, settled, pending, credits);
+	}
+
+	/** Only an explicitly reported allocation in the current window can reduce its owner's
+	 * remaining demand. The owner clears the reference when it stops using the array. */
+	private static final class IdleCredit {
+		final Thread coordinator = Thread.currentThread();
+		final long bytes, coarseLimit, indexLimit;
+		final boolean returnedPages;
+		boolean afterNetwork;
+		volatile @Nullable LiveArrays workspace;
+		volatile boolean indexRetired;
+		volatile long reservedForAbort;
+
+		IdleCredit(long bytes, long coarseLimit, long indexLimit) {
+			this(bytes, coarseLimit, indexLimit, false);
+		}
+
+		IdleCredit(long bytes, long coarseLimit, long indexLimit, boolean returnedPages) {
+			this.bytes = bytes;
+			this.coarseLimit = coarseLimit;
+			this.indexLimit = indexLimit;
+			this.returnedPages = returnedPages;
+		}
+
+		long liveBytes() {
+			var current = this.workspace;
+			if (current != null && current.index) return Math.min(this.indexLimit, current.bytes());
+			long retired = this.indexRetired ? this.indexLimit : 0L;
+			return retired + (current == null ? 0L : Math.min(this.coarseLimit, current.bytes()));
+		}
+	}
+
+	static int referenceBytes(boolean compressed) { return compressed ? 4 : 8; }
+
+	private static int referenceBytes() {
+		// Credit only proven live payload, independently of the 8 B reservation.
+		if (!"64".equals(System.getProperty("sun.arch.data.model"))) return 4;
+		var vm = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+		if (vm == null) return 4;
+		try {
+			return referenceBytes(!"false".equals(vm.getVMOption("UseCompressedOops").getValue()));
+		} catch (IllegalArgumentException unavailable) {
+			return 4;
+		}
+	}
+
+	private record LiveArrays(int[] primary, Object[] columns, boolean index) {
+		static final int REFERENCE_BYTES = referenceBytes();
+
+		long bytes() {
+			long bytes = (long) Integer.BYTES * this.primary.length;
+			for (var column : this.columns) {
+				bytes += switch (column) {
+					case byte[] mask -> mask.length;
+					case int[] indices -> (long) Integer.BYTES * indices.length;
+					case float[] levels -> (long) Float.BYTES * levels.length;
+					case double[] positions -> (long) Double.BYTES * positions.length;
+					// Only the reference slots are new. The indexed routes already belong to their owner.
+					case Object[] routes -> (long) REFERENCE_BYTES * routes.length;
+					default -> throw new IllegalArgumentException("Unknown live solver column");
+				};
+			}
+			return bytes;
+		}
 	}
 
 	/** See {@link #snapshot()}. */
 	public static final class Snapshot {
-		static final Snapshot EMPTY = new Snapshot(new Reservation[0], new long[0], 0L);
+		static final Snapshot EMPTY = new Snapshot(new Reservation[0], new long[0], 0L, null);
 		private final Reservation[] who;
 		private final long[] settled;
 		private final long pending;
 
-		private Snapshot(Reservation[] who, long[] settled, long pending) {
+		private final @Nullable IdleCredit[] credits;
+
+		private Snapshot(Reservation[] who, long[] settled, long pending, @Nullable IdleCredit[] credits) {
+			this.credits = credits;
 			this.who = who;
 			this.settled = settled;
 			this.pending = pending;
@@ -170,6 +373,13 @@ public final class HeapReservations {
 		private long settledOf(Reservation reservation) {
 			for (int i = 0; i < this.who.length; i++) if (this.who[i] == reservation) return this.settled[i];
 			return 0;
+		}
+
+		boolean hasLiveWorkspace() {
+			if (this.credits != null) {
+				for (var credit : this.credits) if (credit != null && credit.workspace != null) return true;
+			}
+			return false;
 		}
 	}
 
@@ -211,15 +421,177 @@ public final class HeapReservations {
 
 	public final class Reservation implements AutoCloseable {
 		/** bytes: reserved now. settled: the part known to be allocated. */
-		private long bytes, settled, peak;
+		private long bytes, settled, peak, publicationCompleted, publicationPages;
+		private @Nullable IdleCredit idleCredit;
 		/** The owner's stamp: a lower one is senior. */
 		private final long rank;
 		private boolean closed;
 		private volatile @Nullable Reservation revokedBy;
 
-		private Reservation(long rank) { this.rank = rank; }
+		private final long headroom;
+		// The protected amount includes this island's geometry and allowance. The
+		// active phase may shrink independently of the amount seen by other jobs.
+		private long protectedPeak, phaseBytes, rollbackFloor;
+		private long partBytes, partLive, optionalGrant;
+		private boolean partsChanged;
+
+		private Reservation(long rank, long headroom) {
+			this.rank = rank;
+			this.headroom = headroom;
+		}
 
 		public long bytes() { synchronized (HeapReservations.this) { return this.bytes; } }
+
+		/** A hint only. The synchronized admission still checks the heap and all other reservations. */
+		long freeForProjection() {
+			return measuredFreeHeap == null ? Long.MAX_VALUE : measuredFreeHeap.getAsLong() - this.headroom;
+		}
+
+		/**
+		 * Free space is only a wake-up hint. A renderer can spend it before the
+		 * reservation lock is reacquired. Only a successful locked admission ends
+		 * recovery early. All wake-ups share one deadline and never request a GC.
+		 */
+		void awaitReclamation(long required, BooleanSupplier cancelled, boolean drained, Runnable admit) {
+			long deadline = clock.getAsLong() + AdmissionCollector.INTERVAL_NANOS;
+			Runnable wait = () -> {
+				while (freeForProjection() < required) {
+					LatticeSampler.checkCancelled(cancelled);
+					long left = deadline - clock.getAsLong();
+					if (left <= 0) break;
+					park.accept(Math.min(left, TimeUnit.MILLISECONDS.toNanos(25)));
+				}
+			};
+			for (;;) {
+				if (freeForProjection() < required && required <= maxHeap - this.headroom) {
+					if (drained && Thread.currentThread() instanceof AdmissionCollector.GraphCoordinator coordinator) {
+						coordinator.awaitCollection(wait);
+					} else {
+						wait.run();
+					}
+				}
+				LatticeSampler.checkCancelled(cancelled);
+				try {
+					admit.run();
+					return;
+				} catch (Shortage race) {
+					if (race.projection == null || race.othersInTheWay() || race.required() != required
+						|| required > maxHeap - this.headroom || deadline - clock.getAsLong() <= 0) throw race;
+				}
+			}
+		}
+
+		boolean soleHolder() {
+			synchronized (HeapReservations.this) {
+				return total == this.bytes;
+			}
+		}
+
+		/** At graph completion, compare the original budget and a fresh live projection.
+		 * Restore only known resident payload to the latter. Reserve under the same lock
+		 * as the decision so no flood can spend or revoke the promised capacity. */
+		Binding bind(long lower, long upper, long held, long available, Snapshot baseline, boolean collected) {
+			return bind(new Handoff(lower, Math.max(0, lower - held), held), upper, available, baseline, collected, true);
+		}
+
+		Binding bind(Handoff first, long upper, long available, Snapshot baseline, boolean collected, boolean proved) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				var revoked = revoked();
+				if (revoked != null) throw revoked;
+				var fixed = new Beside(this, this.rank, available, baseline);
+				long free = freeForProjection();
+				var live = new Beside(this, this.rank, free, snapshot);
+				long liveBudget = measuredFreeHeap == null ? Long.MAX_VALUE : live.alone - live.seniors - live.juniors;
+				long fixedBudget = fixed.alone - fixed.seniors - fixed.juniors;
+				long net = Math.min(fixedBudget, measuredFreeHeap == null ? Long.MAX_VALUE : Math.addExact(liveBudget, first.held));
+				var reading = new Forecast(first.fixed, net, maxHeap, measuredFreeHeap == null ? 0 : maxHeap - headroom - free, collected);
+				var decision = new Binding(first, upper, reading, fixedBudget, liveBudget, proved);
+				if (decision.guaranteed() && this.protectedPeak == 0) {
+					this.protectedPeak = upper;
+					resize(this.phaseBytes, this.settled);
+				}
+				return decision;
+			}
+		}
+
+		/** Named capacity lives alongside the ordinary phase reservation. Only this
+		 * owner can use the live credit; peers see the complete reserved capacity. */
+		void parts(long capacity, long live, long overhead, long allowance, long available, Snapshot baseline) {
+			exchange(capacity, live, overhead, allowance, available, baseline, 0);
+		}
+
+		long exchange(long capacity, long live, long overhead, long allowance, long available, Snapshot baseline, long returnable) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				if (capacity < 0 || live < 0 || live > capacity) throw new IllegalArgumentException("Invalid island balance");
+				if (returnable < 0) throw new IllegalArgumentException("Negative unused grant");
+				long reclaimed = Math.min(this.optionalGrant, returnable);
+				long phase = Math.subtractExact(this.phaseBytes, reclaimed);
+				if (capacity > this.partBytes) {
+					long total = Math.addExact(chargeBase(phase), capacity);
+					long required = Math.addExact(overhead, total);
+					if (required > this.protectedPeak) {
+						if (this.protectedPeak > 0) throw overflow(required);
+						checkRoom(required, available, baseline);
+						long retired = this.idleCredit != null && this.idleCredit.afterNetwork ? this.idleCredit.bytes : 0;
+						checkProjection(Math.addExact(total, allowance), this.settled + this.publicationCompleted
+							+ this.publicationPages + this.partLive + retired);
+					}
+				}
+				this.partsChanged = this.partLive != live;
+				this.partBytes = capacity;
+				this.partLive = live;
+				this.optionalGrant -= reclaimed;
+				resize(phase, this.settled, this.publicationCompleted, this.publicationPages, this.idleCredit);
+				return reclaimed;
+			}
+		}
+
+		private Shortage overflow(long required) {
+			return new Shortage(this.rank, required, this.protectedPeak, 0, List.of());
+		}
+
+		/** A synchronous graph call may shrink its phase, but cannot give an open
+		 * transaction's rollback space to a different job. */
+		void holdRollback(long workspace) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				this.rollbackFloor = workspace;
+				resize(this.phaseBytes, this.settled, this.publicationCompleted, this.publicationPages, this.idleCredit);
+			}
+		}
+
+		long phaseBytes() { return this.phaseBytes; }
+
+		long chargeBase() { return chargeBase(this.phaseBytes); }
+		private long chargeBase(long phase) { return Math.max(phase, this.rollbackFloor); }
+		long optionalGrant() { return this.optionalGrant; }
+
+		/** Atomic transfer of the already allocated product. Do not reopen the
+		 * solve's retired scratch or keep the survey's old page payload credit. */
+		void producer(long retained, long sampled, long transferred) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				long held = Math.min(retained - sampled, Math.min(this.partLive, transferred));
+				this.partsChanged = this.partLive != 0;
+				this.partBytes = this.partLive = 0;
+				resize(retained, sampled, held);
+			}
+		}
+
+		void completedIsland(long metadata, boolean next) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				if (next) this.protectedPeak = 0;
+				this.partsChanged = this.partLive != 0;
+				this.partBytes = this.partLive = 0;
+				resize(metadata, 0);
+			}
+		}
+
+		long guaranteedBytes() { return this.protectedPeak; }
+		long rank() { return this.rank; }
 
 		/**
 		 * The owner now needs {@code workspace} bytes, {@code required} with its headroom, against the {@code available} free heap
@@ -246,7 +618,9 @@ public final class HeapReservations {
 				resize(workspace, allocated);
 				// The next steps of this reservation would not fit beside its juniors: they give way now, before it needs the heap.
 				if (required > beside.alone - beside.seniors - beside.juniors - 2 * workspace) {
-					for (var other : beside.junior) if (other.revokedBy == null) other.revokedBy = this;
+					for (var other : beside.junior) {
+						if (other.protectedPeak == 0 && other.revokedBy == null) other.revokedBy = this;
+					}
 				}
 			}
 		}
@@ -256,13 +630,174 @@ public final class HeapReservations {
 		 * estimate is kept until the next preflight or close. {@code required} also covers the original free-heap preflight.
 		 */
 		void admitSolve(long required, long workspace, long allocated, long allowance, long available, Snapshot baseline) {
+			admitSolve(required, workspace, allocated, allowance, available, baseline, 0L, 0L);
+		}
+
+		void admitSolve(long required, long workspace, long allocated, long allowance, long available, Snapshot baseline,
+			long coveredAtThisCheck, long completed) {
+			admitSolve(required, workspace, allocated, allowance, available, baseline, coveredAtThisCheck, completed, false, 0L);
+		}
+
+		void admitSolve(long required, long workspace, long allocated, long allowance, long available, Snapshot baseline,
+			long coveredAtThisCheck, long completed, boolean staged, long liveLimit) {
+			admitSolve(required, workspace, allocated, allowance, available, baseline, coveredAtThisCheck, completed, staged,
+				liveLimit, AdaptiveDrainage.IndexCost.NONE);
+		}
+
+		void admitSolve(long required, long workspace, long allocated, long allowance, long available, Snapshot baseline,
+			long coveredAtThisCheck, long completed, boolean staged, long liveLimit, AdaptiveDrainage.IndexCost index) {
 			if (workspace < FLOOR_BYTES) workspace = 0L;
 			allocated = Math.min(allocated, workspace);
 			synchronized (HeapReservations.this) {
 				checkOpen();
-				checkRoom(required, available, baseline);
-				checkProjection(workspace + allowance, allocated);
-				resize(workspace, allocated);
+				long fixed = Math.addExact(required, this.partBytes);
+				long projected = Math.addExact(workspace + allowance, this.partBytes);
+				if (fixed > this.protectedPeak || projected > this.protectedPeak) {
+					if (this.protectedPeak > 0) throw overflow(Math.max(fixed, projected));
+					checkRoom(fixed, available, baseline);
+					checkProjection(projected, Math.min(workspace, allocated + coveredAtThisCheck) + this.partLive);
+				}
+				// The owner sees just the outstanding portion of this admitted window until the
+				// next successful admission. Peers and publication still see the full reservation.
+				long shared = Math.min(completed, workspace - allocated);
+				// The fixed tail offsets this projection only. After admission the owner
+				// reports actual columns against the matching workspace, never both.
+				long excluded = staged ? Math.min(coveredAtThisCheck - index.residentTail(), workspace - allocated) - shared : 0L;
+				long pending = workspace - allocated - shared - excluded;
+				long corridor = Math.min(index.reserved(), pending);
+				long coarse = Math.min(liveLimit, pending - corridor);
+				var credit = excluded > 0 || coarse > 0 || corridor > 0 ? new IdleCredit(excluded, coarse, corridor) : null;
+				resize(workspace, allocated, shared, 0L, credit);
+			}
+		}
+
+		/** Selection, extraction and packing cannot run again before a fresh solve grant.
+		 * The reader pays its own named parts. Neither the fixed floor nor peer snapshots
+		 * change. The next successful phase handoff replaces this credit. */
+		void finishNetwork(long retired) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				var prior = this.idleCredit;
+				if (prior == null || prior.afterNetwork || prior.coarseLimit != 0 || prior.indexLimit != 0) {
+					throw new IllegalStateException("Missing final network window");
+				}
+				var credit = new IdleCredit(Math.addExact(prior.bytes, retired), 0, 0);
+				credit.afterNetwork = true;
+				resize(this.phaseBytes, this.settled, this.publicationCompleted, this.publicationPages, credit);
+			}
+		}
+
+		void liveWorkspace(int @Nullable [] workspace, Object... columns) {
+			liveWorkspace(false, workspace, columns);
+		}
+
+		void liveWorkspace(boolean index, int @Nullable [] workspace, Object... columns) {
+			var current = this.idleCredit;
+			if (current != null && current.coordinator == Thread.currentThread()) {
+				// The dedicated index cannot be rebuilt without a new handoff. Retire the
+				// reservation for this owner only, even while its old arrays await collection.
+				if (index) current.indexRetired = workspace == null;
+				current.workspace = workspace == null ? null : new LiveArrays(workspace, columns, index);
+			}
+		}
+
+		/**
+		 * Grow the existing solve only if both its original allowance and the current projection fit.
+		 * Completed payload is no longer pending until the next successful admission or close.
+		 * It never increases the fixed budget or the settled bytes visible to other reservations.
+		 */
+		boolean reservePublication(long additionalBytes, long geometry, long allowance, long available, Snapshot baseline) {
+			return reservePublication(additionalBytes, geometry, allowance, available, baseline, ignored -> {});
+		}
+
+		boolean reservePublication(long additionalBytes, long geometry, long allowance, long available, Snapshot baseline,
+			java.util.function.Consumer<Shortage> denied) {
+			return reservePublication(additionalBytes, geometry, allowance, available, baseline, true, denied);
+		}
+
+		boolean reservePublication(long additionalBytes, long geometry, long allowance, long available, Snapshot baseline,
+			boolean required, java.util.function.Consumer<Shortage> denied) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				var revoked = revoked();
+				if (revoked != null) throw revoked;
+				if (additionalBytes < 0) throw new IllegalArgumentException("Negative publication workspace");
+				if (additionalBytes == 0) return true;
+				// Idle work yields at equality. Even a zero-margin request must leave room for its next checkpoint.
+				long margin = Math.max(1L, allowance);
+				if (this.phaseBytes == 0 || additionalBytes > Long.MAX_VALUE - this.phaseBytes - margin - geometry - this.partBytes) {
+					denied.accept(new Shortage(this.rank, Long.MAX_VALUE, available, 0, List.of()));
+					return false;
+				}
+				long workspace = this.phaseBytes + additionalBytes;
+				long total = Math.addExact(workspace, this.partBytes);
+				if (total + margin + geometry <= this.protectedPeak) {
+					if (!required) this.optionalGrant += additionalBytes;
+					resize(workspace, this.settled, this.publicationCompleted, this.publicationPages);
+					return true;
+				}
+				var beside = new Beside(this, this.rank, available, baseline);
+				var shortage = beside.refusal(total + allowance + geometry);
+				if (shortage == null) {
+					shortage = projectionShortage(total + margin, this.settled + this.publicationCompleted + this.publicationPages + this.partLive);
+				}
+				if (shortage != null) {
+					denied.accept(shortage);
+					return false;
+				}
+				if (!required) this.optionalGrant += additionalBytes;
+				resize(workspace, this.settled, this.publicationCompleted, this.publicationPages);
+				return true;
+			}
+		}
+
+		/** Change the pending projection atomically. Failure leaves even the owner's prior
+		 * credit intact until it can unwind or retry outside this monitor. */
+		void handoffPublication(long original, long payload, long geometry, long allowance, long available, Snapshot baseline) {
+			handoffPublication(original, payload, geometry, allowance, available, baseline, -1L);
+		}
+
+		void handoffPublication(long original, long payload, long geometry, long allowance, long available, Snapshot baseline,
+				long retainedAtPublication) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				long workspace = original < FLOOR_BYTES ? 0 : original;
+				long retained = retainedAtPublication < 0 ? this.publicationCompleted : retainedAtPublication;
+				long completed = Math.min(retained, workspace - this.settled);
+				long held = Math.min(payload, workspace - this.settled - completed);
+				if (original + geometry + allowance + this.partBytes > this.protectedPeak) {
+					if (this.protectedPeak > 0) throw overflow(original + geometry + allowance + this.partBytes);
+					checkRoom(original + geometry + allowance + this.partBytes, available, baseline);
+					checkProjection(workspace + allowance + this.partBytes, this.settled + completed + held + this.partLive);
+				}
+				this.optionalGrant = 0;
+				resize(workspace, this.settled, completed, held);
+			}
+		}
+
+		void retainedPages(long payload) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				// A drained dry batch can leave garbage until the next collection. Retire only
+				// the reduction for this owner. Reusing the grant consumes that credit before
+				// any more bytes become live. Neither peers nor a new grant see this credit.
+				long returned = this.idleCredit != null && this.idleCredit.returnedPages ? this.idleCredit.bytes : 0;
+				long delta = returned + this.publicationPages - payload;
+				var credit = delta > 0 ? new IdleCredit(delta, 0, 0, true) : null;
+				resize(this.phaseBytes, this.settled, this.publicationCompleted, payload, credit);
+			}
+		}
+
+		/** Returning optional scratch cannot refuse or collect, even when heap pressure has risen. */
+		void releasePublication(long originalWorkspace) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				long workspace = originalWorkspace < FLOOR_BYTES ? 0L : originalWorkspace;
+				if (workspace > this.bytes || workspace < this.settled) throw new IllegalStateException("Invalid solve workspace");
+				// Returning scratch cannot make retired graph data pending again at the next idle checkpoint.
+				var prior = this.idleCredit != null && this.idleCredit.returnedPages ? null : this.idleCredit;
+				this.optionalGrant = 0;
+				resize(workspace, this.settled, Math.min(this.publicationCompleted, workspace - this.settled), 0L, prior);
 			}
 		}
 
@@ -280,33 +815,66 @@ public final class HeapReservations {
 		}
 
 		private void checkProjection(long required, long allocated) {
-			if (measuredFreeHeap == null) return;
+			Shortage shortage = projectionShortage(required, allocated);
+			if (shortage != null) throw shortage;
+		}
+
+		private @Nullable Shortage projectionShortage(long required, long allocated) {
+			if (measuredFreeHeap == null) return null;
 			long available = measuredFreeHeap.getAsLong() - headroom;
 			var beside = new Beside(this, this.rank, available, snapshot);
-			Shortage shortage = beside.refusal(required - allocated);
-			if (shortage != null) throw shortage;
+			var shortage = beside.refusal(required - allocated);
+			if (shortage == null) return null;
+			var projection = new Forecast(required - allocated, beside.alone - beside.seniors - beside.juniors,
+				maxHeap, maxHeap - headroom - available, false);
+			return new Shortage(shortage.seniority, shortage.required, shortage.available, shortage.heldByOthers,
+				shortage.blockers, projection, null);
 		}
 
 		/** As {@link HeapReservations#refusal}, for the owner of this reservation, which is not in its own way. */
 		public Shortage refusal(long required, long available, Snapshot baseline) { return HeapReservations.this.refusal(this, this.rank, required, available, baseline); }
 
 		private void resize(long workspace, long allocated) {
-			if (workspace == this.bytes) {
-				if (this.settled != allocated) {
-					this.settled = allocated;
-					publish();
-				}
-				return;
-			}
+			resize(workspace, allocated, 0L);
+		}
+
+		private void resize(long workspace, long allocated, long completed) {
+			resize(workspace, allocated, completed, 0L);
+		}
+
+		private void resize(long workspace, long allocated, long completed, long pages) {
+			resize(workspace, allocated, completed, pages, null);
+		}
+
+		private void resize(long workspace, long allocated, long completed, long pages, @Nullable IdleCredit credit) {
+			this.phaseBytes = workspace;
+			// A smaller synchronous graph has no use for rollback storage until it
+			// unwinds. Do not let other coordinators use this private deferral.
+			if (this.rollbackFloor > workspace && credit == null) credit = new IdleCredit(0, 0, 0);
+			if (credit != null) credit.reservedForAbort = Math.max(0, this.rollbackFloor - workspace);
+			workspace = Math.max(Math.addExact(chargeBase(), this.partBytes), this.protectedPeak);
+			if (workspace == this.bytes && this.settled == allocated && this.publicationCompleted == completed
+				&& this.publicationPages == pages && !this.partsChanged && Objects.equals(this.idleCredit, credit)) return;
+			this.partsChanged = false;
+			replaceCredit(credit);
 			total += workspace - this.bytes;
 			if (workspace < this.bytes) HeapReservations.this.notifyAll();
 			this.settled = allocated;
+			this.publicationCompleted = completed;
+			this.publicationPages = pages;
 			this.bytes = workspace;
 			this.peak = Math.max(this.peak, workspace);
 			peakTotal = Math.max(peakTotal, total);
 			// Empty: it has given way.
 			if (workspace == 0) this.revokedBy = null;
 			publish();
+		}
+
+		private void replaceCredit(@Nullable IdleCredit credit) {
+			// A peer may keep an old baseline for its entire solve. Do not let that snapshot
+			// retain arrays after the owner has advanced to a different allocation window.
+			if (this.idleCredit != null && this.idleCredit != credit) this.idleCredit.workspace = null;
+			this.idleCredit = credit;
 		}
 
 		/**
@@ -332,9 +900,11 @@ public final class HeapReservations {
 				if (this.closed) return;
 				this.closed = true;
 				released = this.peak;
+				this.protectedPeak = this.phaseBytes = this.rollbackFloor = this.partBytes = this.partLive = this.optionalGrant = 0;
 				total -= this.bytes;
 				this.bytes = 0;
 				this.settled = 0;
+				replaceCredit(null);
 				open.remove(this);
 				publish();
 				HeapReservations.this.notifyAll();
@@ -348,14 +918,30 @@ public final class HeapReservations {
 		private static final long serialVersionUID = 1L;
 		private final long seniority, required, available, heldByOthers;
 		private final transient List<Reservation> blockers;
+		final transient @Nullable Forecast projection;
+		final transient @Nullable DiscoveryDecision discovery;
+		transient @Nullable Forecast binding;
 
 		Shortage(long seniority, long required, long available, long heldByOthers, List<Reservation> blockers) {
-			super(required + " heap bytes needed; " + available + " free, " + heldByOthers + " reserved by other workspaces", null, false, false);
+			this(seniority, required, available, heldByOthers, blockers, null, null);
+		}
+
+		private Shortage(long seniority, long required, long available, long heldByOthers, List<Reservation> blockers,
+			@Nullable Forecast projection, @Nullable DiscoveryDecision discovery) {
+			super(required + " heap bytes needed; " + available + " free, " + heldByOthers + " reserved by other workspaces", null, true, false);
 			this.seniority = seniority;
 			this.required = required;
 			this.available = available;
 			this.heldByOthers = heldByOthers;
 			this.blockers = List.copyOf(blockers);
+			this.projection = projection;
+			this.discovery = discovery;
+		}
+
+		/** Preserve the same typed failure at runtime boundaries outside the solver's own catch. */
+		public LandmassPreparation.Refused landmassFailure(int nodeBudget) {
+			return new LandmassPreparation.HeapRefusal("Landmass computation", "", new LandmassPreparation.Budget(nodeBudget),
+				this.required, Math.max(0L, this.available), true, this).outcome();
 		}
 
 		/** The stamp of the owner that was refused, for its retry to keep ({@link HeapReservations#open(long)}); 0 when it had taken none. */

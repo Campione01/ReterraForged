@@ -18,6 +18,7 @@ import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
@@ -25,8 +26,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch.StopReason;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.IslandReport;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
@@ -42,6 +45,7 @@ public final class PreviewPreparationCache implements AutoCloseable {
 	private final long epoch;
 	private final FluvialRepository.Identity identity;
 	private final IslandDomainFingerprint domain;
+	private final ComputationProfile profile;
 	private final ArtifactFingerprint scope;
 	private final ArtifactKey requestKey;
 	private final int budget;
@@ -49,19 +53,21 @@ public final class PreviewPreparationCache implements AutoCloseable {
 	private final boolean spawnFirst;
 	private final int timeBudgetSeconds;
 	private final PreviewRequestIndexArtifact memberIndex;
+	private final PreviewRequestIndexArtifact fallbackIndex;
 	private final PreviewRequestIndexArtifact requestIndex;
 	private final PreviewPreparedInputs prepared;
 	private final List<HydrologyPreviewCache.Lease> members = new ArrayList<>();
 	private final Set<ArtifactKey> reused = new HashSet<>();
-	private final Map<ArtifactKey, FluvialPreparationResult> pendingMembers = new LinkedHashMap<>();
+	private final Map<ArtifactKey, PendingMember> pendingMembers = new LinkedHashMap<>();
 	private final Map<ArtifactKey, EvolutionSummaryArtifact.Summary> summaries = new LinkedHashMap<>();
 
 	public static @Nullable PreviewPreparationCache open(HydrologyArtifactStore store, Preset preset, HolderGetter<Noise> noises,
-		long seed, ArtifactFingerprint terrain, ArtifactFingerprint shaping, @Nullable BlockPos center, boolean spawnFirst, int timeBudgetSeconds) {
+		long seed, ArtifactFingerprint terrain, ArtifactFingerprint shaping, @Nullable BlockPos center, boolean spawnFirst, int timeBudgetSeconds,
+		ComputationProfile profile, boolean authorRills) {
 		var cache = HydrologyPreviewCache.forStore(store.directory());
 		if (cache == null) return null;
 		try {
-			return new PreviewPreparationCache(store, cache, preset, noises, seed, terrain, shaping, center, spawnFirst, timeBudgetSeconds);
+			return new PreviewPreparationCache(store, cache, preset, noises, seed, terrain, shaping, center, spawnFirst, timeBudgetSeconds, profile, authorRills);
 		} catch (IOException failure) {
 			LOGGER.debug("Preview identity could not be cached", failure);
 			return null;
@@ -69,7 +75,8 @@ public final class PreviewPreparationCache implements AutoCloseable {
 	}
 
 	private PreviewPreparationCache(HydrologyArtifactStore store, HydrologyPreviewCache cache, Preset preset, HolderGetter<Noise> noises,
-		long seed, ArtifactFingerprint terrain, ArtifactFingerprint shaping, @Nullable BlockPos center, boolean spawnFirst, int timeBudgetSeconds)
+		long seed, ArtifactFingerprint terrain, ArtifactFingerprint shaping, @Nullable BlockPos center, boolean spawnFirst, int timeBudgetSeconds,
+		ComputationProfile profile, boolean authorRills)
 		throws IOException {
 		this.store = store;
 		this.cache = cache;
@@ -77,22 +84,27 @@ public final class PreviewPreparationCache implements AutoCloseable {
 		var levels = FluvialRepository.Identity.of(preset, seed);
 		this.identity = new FluvialRepository.Identity(seed, terrain, shaping, levels.unitsPerNormalized(), levels.seaLevel());
 		this.domain = IslandDomainFingerprint.from(preset);
+		this.profile = profile;
 		var settings = preset.fluvialErosion();
 		this.budget = settings.quality.nodeBudget();
 		this.maximumIslands = settings.effectiveMaximumComputedIslands(preset.world().continent.continentType);
 		this.spawnFirst = spawnFirst && this.maximumIslands > 1;
 		this.timeBudgetSeconds = timeBudgetSeconds;
-		this.scope = HydrologyArtifactFingerprints.previewScope(seed, terrain, shaping, this.domain,
+		var inputs = HydrologyArtifactFingerprints.previewScope(seed, terrain, shaping, this.domain,
 			FluvialTransportIdentities.noiseFingerprint(noises), settings.quality.getSerializedName(), this.budget);
+		// Both READY indexes describe authored output. The underlying terrain samples are shared.
+		this.scope = HydrologyArtifactFingerprints.layer("preview-rill-plan", RillPlanArtifact.SEMANTIC_VERSION,
+			profile.bind("preview-start-profile", inputs).value(), Boolean.toString(authorRills),
+			Integer.toString(RillPlanArtifact.PAYLOAD_VERSION));
 		var properties = preset.world().properties;
 		String selected = properties.spawnType == SpawnType.USER_SELECTED ? properties.spawnX + "," + properties.spawnZ : "automatic";
-		int requestVersion = PreviewRequestIndexArtifact.DISPATCH_SEMANTIC_VERSION;
-		this.requestKey = HydrologyArtifactFingerprints.previewIndex("preview-request", requestVersion, this.scope, properties.spawnType.getSerializedName(),
+		this.memberIndex = new PreviewRequestIndexArtifact(store.directory(), seed, terrain, shaping, false, profile);
+		this.fallbackIndex = new PreviewRequestIndexArtifact(store.directory(), seed, terrain, shaping, false, ComputationProfile.FAST);
+		this.requestIndex = new PreviewRequestIndexArtifact(store.directory(), seed, terrain, shaping, true, profile);
+		this.requestKey = HydrologyArtifactFingerprints.previewIndex("preview-request", this.requestIndex.version(), this.scope, properties.spawnType.getSerializedName(),
 			selected, point(center), Integer.toString(this.maximumIslands),
 			this.maximumIslands == 1 ? "single-island" : settings.worldPolicy.getSerializedName(),
 			Boolean.toString(this.spawnFirst), Integer.toString(timeBudgetSeconds));
-		this.memberIndex = new PreviewRequestIndexArtifact(store.directory(), seed, terrain, shaping);
-		this.requestIndex = new PreviewRequestIndexArtifact(store.directory(), seed, terrain, shaping, requestVersion);
 		this.prepared = new PreviewPreparedInputs(cache, store, this.epoch);
 	}
 
@@ -100,43 +112,56 @@ public final class PreviewPreparationCache implements AutoCloseable {
 		return this.prepared;
 	}
 
-	public @Nullable FluvialPreparationResult restoreRequest(Runnable check) {
-		return this.restore(this.requestKey, null, check);
+	public @Nullable FluvialPreparationResult restoreRequest(Runnable check) throws FluvialPreparationRefusedException {
+		return this.restore(this.requestKey, null, this.requestIndex, check);
 	}
 
 	public record Member(ArtifactKey key, LandmassPreparation.Plan plan) {}
 
 	public Member member(LandmassPreparation.Plan plan, @Nullable BlockPos selectedSpawn) {
+		if (!this.profile.equals(plan.profile())) throw new IllegalArgumentException("Preview plan has a different computation profile");
 		var descriptor = plan.descriptor();
 		var lattice = plan.initialLattice();
 		String grid = lattice.originX() + "," + lattice.originZ() + "," + lattice.spacing() + "," + lattice.width()
 			+ "," + lattice.height() + "," + lattice.enclosed();
-		return new Member(HydrologyArtifactFingerprints.previewIndex("preview-member", this.scope, descriptor.id().value(),
+		return new Member(HydrologyArtifactFingerprints.previewIndex("preview-member", this.memberIndex.version(), this.scope, descriptor.id().value(),
 			Long.toUnsignedString(descriptor.contentHash()), grid, point(selectedSpawn)), plan);
 	}
 
-	public @Nullable FluvialPreparationResult restoreMember(Member member, Runnable check) {
-		return this.restore(member.key(), member.plan(), check);
+	private record PendingMember(PreviewRequestIndexArtifact index, FluvialPreparationResult result) {}
+
+	// Bind the FAST receipt to the original STANDARD plan, separately from an explicitly requested FAST solve.
+	private ArtifactKey fallbackKey(Member member) {
+		return HydrologyArtifactFingerprints.previewIndex("preview-member-fallback", this.fallbackIndex.version(),
+			ComputationProfile.FAST.bind("preview-fallback", member.key().fingerprint()));
 	}
 
-	private @Nullable FluvialPreparationResult restore(ArtifactKey key, @Nullable LandmassPreparation.Plan plan, Runnable check) {
+	public @Nullable FluvialPreparationResult restoreMember(Member member, boolean allowFallback, Runnable check) throws FluvialPreparationRefusedException {
+		var restored = this.restore(member.key(), member.plan(), this.memberIndex, check);
+		if (restored != null || !allowFallback) return restored;
+		return this.restore(this.fallbackKey(member), member.plan(), this.fallbackIndex, check);
+	}
+
+	private @Nullable FluvialPreparationResult restore(ArtifactKey key, @Nullable LandmassPreparation.Plan plan,
+		PreviewRequestIndexArtifact index, Runnable check) throws FluvialPreparationRefusedException {
 		if (this.cache.epoch() != this.epoch) return null;
 		try (var indexLease = this.cache.pin(Set.of(key))) {
 			check.run();
-			var cached = this.store.read(key, plan == null ? this.requestIndex : this.memberIndex).orElse(null);
+			var cached = this.store.read(key, index).orElse(null);
 			if (cached == null || !this.matchesRequest(cached, plan)) return null;
 			var files = new HashSet<ArtifactKey>();
 			if (plan == null) files.add(cached.manifestKey());
 			for (var entry : cached.manifest().islands()) {
 				files.add(entry.rasterKey());
 				files.add(entry.vectorsKey());
+				if (entry.rills() != null) files.add(entry.rills());
 				files.addAll(cached.canonicalLandmasses().get(entry.domainId()).geometryKeys());
 			}
 			var lease = this.cache.pin(files);
 			boolean keep = false;
 			try {
 				if (plan == null) this.verifyManifest(cached);
-				this.verifyMembers(cached, check);
+				this.verifyMembers(cached, index == this.fallbackIndex ? ComputationProfile.FAST : this.profile, check);
 				check.run();
 				if (plan == null) {
 					if (!this.store.retainPreviewReady(files, this.epoch)) return null;
@@ -151,6 +176,7 @@ public final class PreviewPreparationCache implements AutoCloseable {
 				if (!keep) lease.close();
 			}
 		} catch (IOException | FluvialOverlayUnavailableException invalid) {
+			if (LandmassStore.isMemoryFailure(invalid)) throw FluvialPreparationRefusedException.previewMemory(invalid);
 			LOGGER.debug("Preview READY cache could not be reused", invalid);
 			return null;
 		}
@@ -179,7 +205,7 @@ public final class PreviewPreparationCache implements AutoCloseable {
 		}
 	}
 
-	private void verifyMembers(FluvialPreparationResult cached, Runnable check) throws IOException, FluvialOverlayUnavailableException {
+	private void verifyMembers(FluvialPreparationResult cached, ComputationProfile expected, Runnable check) throws IOException, FluvialOverlayUnavailableException {
 		var files = new HashSet<ArtifactKey>();
 		var entries = cached.manifest().islands();
 		for (int i = 0; i < entries.length; i++) {
@@ -187,11 +213,14 @@ public final class PreviewPreparationCache implements AutoCloseable {
 			var entry = entries[i];
 			var canonical = cached.canonicalLandmasses().get(entry.domainId());
 			var report = cached.islands().get(i);
-			if (!canonical.descriptor().presetFingerprint().equals(this.domain) || canonical.nodeBudget() != this.budget) {
-				throw new IOException("The preview member differs from its requested terrain or quality");
+			if (!canonical.descriptor().presetFingerprint().equals(this.domain) || canonical.nodeBudget() != this.budget
+				|| !canonical.profile().equals(expected)) {
+				throw new IOException("The preview member differs from its requested terrain, quality or computation profile");
 			}
 			var header = FluvialRepository.verifyCachedIsland(this.store, cached.manifest(), entry, this.identity);
-			if (!header.inputContentHash().equals(report.inputContentHash()) || header.unitsPerNormalized() != report.unitsPerNormalized()
+			if (entry.rills() != null) RillPlanArtifact.read(this.store, entry.rills(), entry.domainId(), entry.storedFormHash());
+			if (!header.profile().equals(canonical.profile()) || !header.inputContentHash().equals(report.inputContentHash())
+				|| header.unitsPerNormalized() != report.unitsPerNormalized()
 				|| header.seaLevel() != report.seaLevel() || this.size(entry.rasterKey()) != report.rasterBytes()
 				|| this.size(entry.vectorsKey()) != report.vectorsBytes()) {
 				throw new IOException("The preview report differs from its READY files");
@@ -216,8 +245,13 @@ public final class PreviewPreparationCache implements AutoCloseable {
 		if (this.cache.epoch() != this.epoch) return;
 		var manifest = WorldFluvialManifest.V3.create(this.identity.seed(), this.identity.inputFingerprint(), this.identity.settingsFingerprint(),
 			new IslandEntryV3[] { ordinal(entry, 0) });
-		this.pendingMembers.put(member.key(), new FluvialPreparationResult(this.store.directory(), manifest, List.of(report), 0,
-			List.of(), Map.of(entry.domainId(), canonical)));
+		var result = new FluvialPreparationResult(this.store.directory(), manifest, List.of(report), 0,
+			List.of(), Map.of(entry.domainId(), canonical));
+		if (canonical.profile().isFast() && !member.plan().profile().isFast()) {
+			this.pendingMembers.put(this.fallbackKey(member), new PendingMember(this.fallbackIndex, result));
+		} else {
+			this.pendingMembers.put(member.key(), new PendingMember(this.memberIndex, result));
+		}
 		try {
 			this.summaries.put(HydrologyArtifactFingerprints.evolutionSummary(entry.rasterKey()), EvolutionSummaryArtifact.capture(solved));
 		} catch (IllegalArgumentException invalid) {
@@ -229,13 +263,21 @@ public final class PreviewPreparationCache implements AutoCloseable {
 		if (entry.selectionOrdinal() == ordinal) return entry;
 		return new IslandEntryV3(ordinal, entry.domainId(), entry.rasterFingerprint(), entry.vectorsFingerprint(), entry.storedFormHash(),
 			entry.originX(), entry.originZ(), entry.width(), entry.height(), entry.spacing(), entry.ownedMinX(), entry.ownedMinZ(),
-			entry.ownedMaxX(), entry.ownedMaxZ(), entry.enclosed(), entry.riverContinents());
+			entry.ownedMaxX(), entry.ownedMaxZ(), entry.enclosed(), entry.riverContinents(), entry.rills());
+	}
+
+	/** Independent of whole-request cache reuse, including when Start authors rills. */
+	public void publishFlow(ArtifactKey raster, PreviewFlowArea area) {
+		this.write(PreviewFlowArea.key(raster), area, PreviewFlowArea.codec());
 	}
 
 	public void publishReady(FluvialPreparationResult ready) {
 		if (this.cache.epoch() != this.epoch) return;
-		this.write(this.requestKey, ready, this.requestIndex);
-		for (var member : this.pendingMembers.entrySet()) this.write(member.getKey(), member.getValue(), this.memberIndex);
+		// The request index encodes a single profile. A mixed set publishes individual receipts.
+		if (this.timeBudgetSeconds == 0 && ready.canonicalLandmasses().values().stream().allMatch(m -> m.profile().equals(this.profile))) {
+			this.write(this.requestKey, ready, this.requestIndex);
+		}
+		this.pendingMembers.forEach((key, member) -> this.write(key, member.result(), member.index()));
 		for (var summary : this.summaries.entrySet()) this.write(summary.getKey(), summary.getValue(), EvolutionSummaryArtifact.INSTANCE);
 		try {
 			this.prepared.publishReady(ready.canonicalLandmasses().keySet());

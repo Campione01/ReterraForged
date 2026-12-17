@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import java.util.function.Predicate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.concurrent.locks.StampedLock;
 
@@ -94,6 +95,17 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	@Override
 	public T get(long key) {
 		long stamp = this.lock.readLock();
+		try {
+			return this.map.get(key);
+		} finally {
+			this.lock.unlockRead(stamp);
+		}
+	}
+
+	@Override
+	public T getIfAvailable(long key, Supplier<? extends RuntimeException> unavailable) {
+		long stamp = this.lock.tryReadLock();
+		if (stamp == 0L) throw unavailable.get();
 		try {
 			return this.map.get(key);
 		} finally {

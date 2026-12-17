@@ -334,7 +334,7 @@ class ExportAfterLeavingTest {
 
 		Result(String hash, FluvialDraft draft) {
 			this.identity = new FluvialResultIdentity("manifest-" + hash, hash, draft.seed(), draft.inputFingerprint(), draft.settingsFingerprint(),
-				draft.islands(), draft.policy());
+				draft.islands(), draft.policy(), draft.fastMode(), draft.rillsEnabled(), draft.timeBudgetSeconds());
 		}
 
 		@Override

@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -18,12 +19,18 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.EffectiveFluvialSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.FluvialStageKeys;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewPreparedInputs;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineDiscoveryLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents;
@@ -39,11 +46,31 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassLimitExc
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.NearestCoarseLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Scope;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast.FastPreparation;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.IslandPeak.Phase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4LakePlacement;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochHistoryFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
@@ -56,6 +83,9 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 public final class LandmassPreparation {
 	private static final int BYTES_PER_NODE = SolveBackends.BYTES_PER_NODE;
 	private static final long HEADROOM = 32L << 20;
+	// Primitive route/column state and the extra terminal pit verification in the existing detailed solver entry.
+	private static final long RILL_WORKSPACE = 64L << 20;
+	private static final int RILL_BYTES_PER_NODE = 8;
 	// Matches LandmassOwnership's scope allowance and IsletCatalogue's initial union-work estimate.
 	private static final long GEOMETRY_HEADROOM = 64L << 20;
 	private static final int BYTES_PER_IDENTITY_NODE = 32;
@@ -67,14 +97,17 @@ public final class LandmassPreparation {
 	private final ArtifactFingerprint inputFingerprint;
 	private final ArtifactFingerprint settingsFingerprint;
 	private final EffectiveFluvialSettings effectiveSettings;
+	private final @Nullable ArtifactFingerprint runoffPresetFingerprint;
 	/** Taken once, with the settings identity computed from it; every solve of this preparation runs it. */
 	private final ErosionForcing forcing;
 	private final ErosionOverrides overrides;
 	private final LongSupplier availableHeap;
+	private final Origin origin;
 	private final AdmissionCollector admission;
 	private final HeapReservations reservations;
 	private final Supplier<GeneratorContext> contexts;
 	private final CanonicalLandmassResolver.SharedCache topology;
+	private final boolean authorRills;
 
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed) {
 		this(preset, noises, seed, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)));
@@ -83,6 +116,12 @@ public final class LandmassPreparation {
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, CanonicalLandmassResolver.SharedCache topology) {
 		this(preset, noises, seed, LandmassPreparation::availableHeap,
 			() -> GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null), topology);
+	}
+
+	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, boolean authorRills) {
+		this(preset, noises, seed, LandmassPreparation::availableHeap,
+			() -> GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null), ErosionForcing.PRODUCTION,
+			ErosionOverrides.PRODUCTION, authorRills);
 	}
 
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap) {
@@ -102,15 +141,30 @@ public final class LandmassPreparation {
 
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		ErosionForcing forcing, ErosionOverrides overrides) {
+		this(preset, noises, seed, availableHeap, contexts, forcing, overrides, false);
+	}
+
+	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
+		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills) {
+		this(preset, noises, seed, availableHeap, contexts, forcing, overrides, authorRills, Origin.OTHER);
+	}
+
+	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
+		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin) {
 		this(preset, noises, seed, availableHeap, contexts, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)),
-			AdmissionCollector.shared(), HeapReservations.shared(), forcing, overrides);
+			AdmissionCollector.shared(), HeapReservations.shared(), forcing, overrides, authorRills, origin);
 	}
 
 	/** Test hook: the admission collector replaces the process-wide one. */
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		AdmissionCollector admission) {
+		this(preset, noises, seed, availableHeap, contexts, admission, Origin.OTHER);
+	}
+
+	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
+		AdmissionCollector admission, Origin origin) {
 		this(preset, noises, seed, availableHeap, contexts, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)), admission,
-			new HeapReservations(admission), ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION);
+			new HeapReservations(admission), ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, false, origin);
 	}
 
 	private LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
@@ -122,6 +176,13 @@ public final class LandmassPreparation {
 	private LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		CanonicalLandmassResolver.SharedCache topology, AdmissionCollector admission, HeapReservations reservations,
 		ErosionForcing forcing, ErosionOverrides overrides) {
+		this(preset, noises, seed, availableHeap, contexts, topology, admission, reservations, forcing, overrides, false, Origin.OTHER);
+	}
+
+	private LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
+		CanonicalLandmassResolver.SharedCache topology, AdmissionCollector admission, HeapReservations reservations,
+		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin) {
+		this.origin = origin;
 		this.preset = Objects.requireNonNull(preset);
 		this.noises = Objects.requireNonNull(noises);
 		this.seed = seed;
@@ -135,8 +196,10 @@ public final class LandmassPreparation {
 		this.overrides = Objects.requireNonNull(overrides);
 		var settings = preset.fluvialErosion();
 		this.effectiveSettings = EffectiveFluvialSettings.resolve(settings);
+		this.runoffPresetFingerprint = SolveBackends.runoffPresetFingerprint(preset, this.effectiveSettings.effective());
 		this.settingsFingerprint = CanonicalSettingsFingerprint.of(settings, forcing, overrides);
 		this.topology = Objects.requireNonNull(topology);
+		this.authorRills = authorRills && preset.rivers().rillsEnabled;
 		if (topology.seed() != seed || !topology.presetFingerprint().equals(this.domainFingerprint)) throw new IllegalArgumentException("Topology belongs to another world");
 	}
 
@@ -150,69 +213,190 @@ public final class LandmassPreparation {
 
 	ArtifactFingerprint settingsFingerprint() { return this.settingsFingerprint; }
 
-	GeometryScope geometryScope(IslandDomainResolver.Request request) { return new GeometryScope(request); }
+	GeometryScope geometryScope(IslandDomainResolver.Request request) {
+		return new GeometryScope(request, null);
+	}
+
+	GeometryScope neighborScope(IslandDomainResolver.Request request, CoastalNeighborSearch.Budget budget) {
+		return new GeometryScope(request, Objects.requireNonNull(budget));
+	}
 
 	static @Nullable Refused scopedRefusal(RuntimeException failure) {
 		return failure instanceof HeapRefusal refused ? refused.outcome() : null;
 	}
 
 	/**
-	 * One geometry allowance per scope, read when the scope opens. Reservation growth also checks the shared account's
+	 * Reserve the additional arrays of a stored island's verification pass. Its solved form is still
+	 * live in the fresh heap reading. No editor estimate or protected peak enters this admission.
+	 */
+	public static HeapReservations.Reservation reserveReadback(HeapReservations account, long bytes,
+		LongSupplier availableHeap, AdmissionCollector collector, Runnable releaseCaches) {
+		var held = account.open(Origin.OTHER);
+		try {
+			var baseline = account.snapshot();
+			// Small workspaces count against the allowance. As in publication, leave room at
+			// the idle gate, which stops at equality even before the first array is allocated.
+			long margin = bytes < HeapReservations.FLOOR_BYTES ? Math.addExact(bytes, 1L) : 1L;
+			try {
+				held.admitSolve(bytes, bytes, 0L, margin, Math.max(0, availableHeap.getAsLong()), baseline);
+			} catch (HeapReservations.Shortage denied) {
+				// Drop reconstructible tiles before the existing collector reads free heap again.
+				releaseCaches.run();
+				if (denied.othersInTheWay()) throw denied;
+				baseline = account.snapshot();
+				long fresh = collector.reread(availableHeap, denied.required());
+				held.admitSolve(bytes, bytes, 0L, margin, fresh, baseline);
+			}
+			return held;
+		} catch (RuntimeException | Error failure) {
+			held.close();
+			throw failure;
+		}
+	}
+
+	/**
+	 * Each geometry reservation opens with its own reading. Growth also checks the shared account's
 	 * current heap projection. Inside the region build lock these checks only refuse; {@link #admitted} catches the refusal
 	 * after that lock is released, asks the shared collector and retries once when the fresh figure covers it.
 	 */
 	final class GeometryScope {
 		private final CanonicalLandmassResolver.Scope scope;
-		private final long retained;
-		private long available;
-		private HeapReservations.Reservation reservation;
-		private HeapReservations.Snapshot baseline;
+		private final IslandDomainResolver.Request request;
+		private record Reading(long heap, HeapReservations.Snapshot reservations, long topology) {}
 
-		private GeometryScope(IslandDomainResolver.Request request) {
-			this.retained = LandmassPreparation.this.topology.retainedBytes();
-			this.available = this.readHeap();
-			this.scope = new CanonicalLandmassResolver().scope(request, LandmassPreparation.this.topology, this::require);
+		// The live projection sees all published topology. Only the part already present
+		// at the fixed reading can also be omitted from the original budget check.
+		private record Demand(long workspace, long retained) {
+			long required(Reading reading) {
+				return Math.addExact(HEADROOM + GEOMETRY_HEADROOM,
+					Math.addExact(this.workspace, Math.max(0, this.retained - reading.topology())));
+			}
+		}
+
+		private Reading reading;
+		private boolean collected;
+		private Demand demand;
+		private HeapReservations.Reservation reservation;
+		private final @Nullable CoastalNeighborSearch.Budget searchBudget;
+		private long searchWorkspace;
+
+		private GeometryScope(IslandDomainResolver.Request request, @Nullable CoastalNeighborSearch.Budget searchBudget) {
+			this.request = request;
+			this.searchBudget = searchBudget;
+			this.scope = new CanonicalLandmassResolver().scope(request, LandmassPreparation.this.topology, this::require, searchBudget == null);
 		}
 
 		CanonicalLandmassResolver.Scope scope() { return this.scope; }
 
-		<T> T admitted(Supplier<T> attempt) {
+		/** Both editor entry points already have the chosen island's complete ownership field. */
+		Planning plan(HydrologyDomainDescriptor descriptor, Named rule, ComputationProfile profile, boolean required) {
+			var preparation = LandmassPreparation.this;
+			if (profile.isFast() || preparation.forcing != ErosionForcing.PRODUCTION) {
+				return preparation.plan(descriptor, rule, profile);
+			}
+			// Coastal ranking already holds this scope's reservation and meters the terrain sampler.
+			if (this.searchBudget != null) return preparation.plan(descriptor, rule, profile, this);
 			try {
-				return this.reservedAttempt(attempt);
+				return admitted(() -> preparation.plan(descriptor, rule, profile, this), true);
 			} catch (HeapRefusal refused) {
-				if (refused.settled) throw refused;
-				this.available = LandmassPreparation.this.admission.reread(this::readHeap, refused.required);
-				if (refused.required > this.available) throw refused.settledWith(this.available);
-				return this.reservedAttempt(attempt);
+				if (required) throw refused;
+				return refused.outcome();
 			}
 		}
 
-		private long readHeap() {
-			this.baseline = LandmassPreparation.this.reservations.snapshot();
-			return Math.max(0L, LandmassPreparation.this.availableHeap.getAsLong());
+		<T> T search(Supplier<T> attempt) { return this.reservedAttempt(attempt, false, null); }
+
+		private PreparationLattice checkGrowth(HydrologyDomainDescriptor descriptor, HydrologyBounds seeds,
+			PreparationLattice lattice, int budget) throws FluvialPreparationRefusedException {
+			var growth = LatticeGrowth.canonical(lattice, budget, true);
+			if (!growth.needsBorderCheck()) return lattice;
+			this.ensureReservation();
+			var geometry = new LandmassOwnership(descriptor, this.request.sampler(), this.request.cancelled(), null, topology);
+			long retained = topology.retainedBytes();
+			geometry.prepare(bytes -> this.require(retained + bytes));
+			return growth.checkBorder(geometry, seeds, this.request.sampler(), this.request.cancelled());
 		}
 
-		private <T> T reservedAttempt(Supplier<T> attempt) {
-			try (var held = LandmassPreparation.this.reservations.open()) {
-				this.reservation = held;
+		void searchWorkspace(long bytes) {
+			this.searchWorkspace = bytes;
+			this.require(LandmassPreparation.this.topology.retainedBytes() + CanonicalLandmassResolver.SCOPE_MEMO_BYTES);
+		}
+
+		<T> T admitted(Supplier<T> attempt) { return this.admitted(attempt, false); }
+
+		private <T> T admitted(Supplier<T> attempt, boolean planning) {
+			try {
+				return this.reservedAttempt(attempt, planning, null);
+			} catch (HeapRefusal refused) {
+				if (refused.settled) throw refused;
+				return this.reservedAttempt(attempt, planning, refused);
+			}
+		}
+
+		private void ensureReservation() {
+			if (this.reservation != null) return;
+			this.reservation = reservations.open(origin);
+			this.readHeap();
+		}
+
+		private long readHeap() {
+			var baseline = reservations.snapshot();
+			long retained = topology.retainedBytes();
+			this.reading = new Reading(Math.max(0L, availableHeap.getAsLong()), baseline, retained);
+			return this.reading.heap();
+		}
+
+		private <T> T reservedAttempt(Supplier<T> attempt, boolean planning, @Nullable HeapRefusal retry) {
+			try {
+				if (retry == null) {
+					this.collected = false;
+					// Discovery takes its place before a flood. Planning can use the completed
+					// ownership alone, so open only for a cache miss or a border check.
+					if (!planning) this.ensureReservation();
+					return attempt.get();
+				}
+				this.reservation = reservations.open(origin);
+				var measured = admission.measure(this::readHeap, retry.required, false);
+				// The failed attempt may itself have published completed regions.
+				this.collected = measured.collectionRequested();
+				long required = this.demand.required(this.reading);
+				if (required > this.reading.heap()) this.check(required, this.demand.workspace());
 				return attempt.get();
+			} finally {
+				if (this.reservation != null) {
+					this.reservation.close();
+					this.reservation = null;
+				}
 			}
 		}
 
 		private void require(long bytes) {
-			long workspace = Math.max(0, bytes - this.retained);
-			long required = HEADROOM + GEOMETRY_HEADROOM + workspace;
-			if (required > this.available) throw this.refusal(required, this.available);
+			this.ensureReservation();
+			long retained = Math.min(bytes, topology.retainedBytes());
+			long workspace = Math.addExact(this.searchWorkspace, bytes - retained);
+			this.demand = new Demand(workspace, retained);
+			long required = this.demand.required(this.reading);
+			if (this.searchBudget != null) this.searchBudget.workspace(required - HEADROOM - GEOMETRY_HEADROOM);
+			this.check(required, workspace);
+		}
+
+		private void check(long required, long workspace) {
 			try {
-				this.reservation.admit(required, workspace, this.available, this.baseline);
+				reservations.checkDiscovery(this.reservation, required, workspace, HEADROOM + GEOMETRY_HEADROOM,
+					this.reading.heap(), this.reading.reservations(), origin, this.collected);
 			} catch (HeapReservations.Shortage shortage) {
-				throw this.refusal(required, Math.min(this.available, shortage.available()));
+				throw refusal(shortage);
 			}
 		}
 
-		private HeapRefusal refusal(long required, long free) {
-			return new HeapRefusal("Geodesic discovery", " (resolution is quality-independent)",
-				new Named(LandmassPreparation.this.preset.fluvialErosion().quality), required, free, false);
+		HeapRefusal refusal(HeapReservations.Shortage shortage) {
+			var decision = Objects.requireNonNull(shortage.discovery);
+			var failure = new HeapRefusal("Geodesic discovery", " (resolution is quality-independent)",
+				new Named(LandmassPreparation.this.preset.fluvialErosion().quality), decision.requested(),
+				Math.max(0L, Math.min(decision.free(), shortage.available())), false, shortage);
+			failure.collectionRequested = decision.forecast().collected();
+			if (origin == Origin.EDITOR) failure.discovery = decision.forecast();
+			return failure;
 		}
 	}
 
@@ -253,11 +437,12 @@ public final class LandmassPreparation {
 	}
 	public record Cancelled(Stage stage) implements Resolution, Computation {}
 
-	/** Existing refusal names are retained; only fixed identity and node-cap failures add names. */
+	/** Canonical refusal kinds, including limits that share a display projection in the editor. */
 	public enum FailureKind {
 		MODE_OFF, NO_LAND_NEAR_SPAWN, NO_COASTAL_BASIN, LAND_EXCLUDED, NOT_ENOUGH_MEMORY,
 		UNSUPPORTED_TERRAIN_TYPES, TOO_MANY_RIVER_MAPS, OCEAN_GUARD_BAND_UNPROVED, ISLAND_NOT_ENCLOSED,
-		SPAWN_NOT_ON_LAND, SPAWN_NOT_ON_ISLAND, TOO_LARGE, TOO_LARGE_FOR_BUDGET, FINE_DISCOVERY_LIMIT
+		SPAWN_NOT_ON_LAND, SPAWN_NOT_ON_ISLAND, TOO_LARGE, TOO_LARGE_FOR_BUDGET, FINE_DISCOVERY_LIMIT, FULL_MODE_TOO_LARGE,
+		ADAPTIVE_SUPPORT_UNCERTIFIED
 	}
 
 	/** A lossless structured projection of the existing preparation refusal, not a parsed diagnostic message. */
@@ -265,7 +450,7 @@ public final class LandmassPreparation {
 		@Nullable FluvialPreparationRefusedException.Border border,
 		@Nullable FluvialPreparationRefusedException.GuardBand guardBand,
 		@Nullable FluvialPreparationRefusedException.Memory memory, int excludedNodes, @Nullable String coreReason,
-		@Nullable FluvialPreparationRefusedException.SpawnIsland spawnIsland) {}
+		@Nullable FluvialPreparationRefusedException.SpawnIsland spawnIsland, boolean reproducibleAdaptiveFailure) {}
 
 	/**
 	 * availableBytes is the call's heap allowance when it refused: the fresh reading after the shared admission collection
@@ -279,7 +464,7 @@ public final class LandmassPreparation {
 	public record FineDiscoveryLimit(CanonicalLandmassResolver.IncompleteReason reason,
 		CanonicalLandmassResolver.Limits limits, int x, int z) {}
 
-	/** MACHINE_OR_SESSION outcomes must not be persisted as facts about the world. */
+	/** Preparation scope controls the editor. Exploration can commit reproducible refusals as legacy rivers. */
 	public record Refused(FailureKind kind, Scope scope, String message, @Nullable PreparationRefusal preparation,
 		@Nullable MemoryRequirement memory, @Nullable CanonicalLandmassResolver.Limits identityLimits,
 		@Nullable BudgetLimit budget, @Nullable FineDiscoveryLimit fineDiscovery) implements Resolution, Planning, Computation {
@@ -287,10 +472,22 @@ public final class LandmassPreparation {
 			@Nullable MemoryRequirement memory, @Nullable CanonicalLandmassResolver.Limits identityLimits, @Nullable BudgetLimit budget) {
 			this(kind, scope, message, preparation, memory, identityLimits, budget, null);
 		}
+		public boolean reproducible() {
+			return this.scope == Scope.WORLD || switch (this.kind) {
+				case FULL_MODE_TOO_LARGE, TOO_LARGE_FOR_BUDGET, NO_COASTAL_BASIN, LAND_EXCLUDED,
+					ISLAND_NOT_ENCLOSED, OCEAN_GUARD_BAND_UNPROVED -> true;
+				case ADAPTIVE_SUPPORT_UNCERTIFIED -> this.preparation != null && this.preparation.reproducibleAdaptiveFailure();
+				default -> false;
+			};
+		}
+
 		static Refused of(FluvialPreparationRefusedException failure) {
-			var detail = new PreparationRefusal(failure.kind(), failure.scope(), failure.border(), failure.guardBand(),
-				failure.memory(), failure.excludedNodes(), failure.coreReason(), failure.spawnIsland());
-			return new Refused(FailureKind.valueOf(failure.kind().name()), failure.scope(), failure.getMessage(), detail, null, null, null);
+			return of(failure, failure.scope());
+		}
+		static Refused of(FluvialPreparationRefusedException failure, Scope scope) {
+			var detail = new PreparationRefusal(failure.kind(), scope, failure.border(), failure.guardBand(),
+				failure.memory(), failure.excludedNodes(), failure.coreReason(), failure.spawnIsland(), false);
+			return new Refused(FailureKind.valueOf(failure.kind().name()), scope, failure.getMessage(), detail, null, null, null);
 		}
 		/**
 		 * Review B M1 and its delta md3: every reason at the fixed production limits is a property of the world, and land over them
@@ -323,21 +520,31 @@ public final class LandmassPreparation {
 	public static final String OVER_LIMIT_MESSAGE = "Land beyond the fixed identity limits (" + CanonicalLandmassResolver.Limits.PRODUCTION
 		+ ") keeps RTF's own rivers";
 
+	private record GrowthProof(ArtifactKey ownership, int budget) {}
+
 	public static final class Plan implements Planning {
 		private final HydrologyDomainDescriptor descriptor;
 		private final QualityRule rule;
+		private final ComputationProfile profile;
 		private final HydrologyBounds identityBounds;
-		private final PreparationLattice initialLattice;
+		private final PreparationLattice initialLattice, coverageLattice;
+		private final @Nullable GrowthProof rejectedGrowth;
 		private final ArtifactFingerprint inputFingerprint;
 		private final ArtifactFingerprint settingsFingerprint;
 		private final long geometryHeapBytes;
+		private final boolean authorRills;
 
-		private Plan(HydrologyDomainDescriptor descriptor, QualityRule rule, HydrologyBounds identityBounds, PreparationLattice initialLattice,
-			ArtifactFingerprint inputFingerprint, ArtifactFingerprint settingsFingerprint) {
+		private Plan(HydrologyDomainDescriptor descriptor, QualityRule rule, ComputationProfile profile,
+			HydrologyBounds identityBounds, PreparationLattice initialLattice, PreparationLattice coverageLattice, ArtifactFingerprint inputFingerprint,
+			ArtifactFingerprint settingsFingerprint, boolean authorRills, @Nullable GrowthProof rejectedGrowth) {
+			this.authorRills = authorRills;
+			this.rejectedGrowth = rejectedGrowth;
 			this.descriptor = descriptor;
 			this.rule = rule;
+			this.profile = profile;
 			this.identityBounds = identityBounds;
 			this.initialLattice = initialLattice;
+			this.coverageLattice = coverageLattice;
 			this.inputFingerprint = inputFingerprint;
 			this.settingsFingerprint = settingsFingerprint;
 			long identityNodes = descriptor.coarseLandMask().length;
@@ -347,19 +554,51 @@ public final class LandmassPreparation {
 
 		public HydrologyDomainDescriptor descriptor() { return this.descriptor; }
 		public QualityRule rule() { return this.rule; }
+		public ComputationProfile profile() { return this.profile; }
 		public HydrologyBounds identityBounds() { return this.identityBounds; }
 		public PreparationLattice initialLattice() { return this.initialLattice; }
+		/** The resolved frame for forecasts. The identity estimate still keys preview reuse. */
+		PreparationLattice coverageLattice() { return this.coverageLattice; }
+		PreparationLattice maximumLattice() {
+			return LatticeGrowth.canonical(this.coverageLattice, this.rule.nodeBudget(), true).maximumFrame();
+		}
+
+		NativeAdaptiveDrainage.Limits nativeLimits(PreparationLattice lattice, long columns, int budget) {
+			boolean balanced = this.rule instanceof Named named && named.quality() == FluvialQuality.BALANCED
+				&& budget == named.nodeBudget();
+			// Preserve original page sizing. Later refinements have separate admissions.
+			int initial = balanced ? 18 << 20 : budget;
+			long evaluations = balanced ? Math.ceilDiv(382_132_496L * 6, 5) : NativeAdaptiveDrainage.DEFAULT_EPOCH_COLUMNS;
+			return NativeAdaptivePreparation.limits(lattice, columns, budget >= FluvialQuality.DETAILED.nodeBudget(), initial, evaluations);
+		}
 		/** This tests only the initial estimate. False does not mean unowned and must not suppress a computation. */
 		public boolean initialEstimateContainsBlock(int x, int z) { return contains(this.initialLattice, x, z); }
 		public long requiredHeapBytes() { return this.heapBytes(this.rule.nodeBudget()); }
-		public long initialHeapBytes() { return this.heapBytes(this.initialLattice.nodes()); }
+		public long initialHeapBytes() {
+			// Actual arrays are admitted separately after geometry preparation. Do not charge the
+			// initial geometry check for a finer solve already ruled out by the resolved border.
+			return this.heapBytes(Math.min(this.initialLattice.nodes(), this.coverageLattice.nodes()));
+		}
 
 		/** Peak payload while both old and new ground arrays are live, including the subsequent solve. */
 		public long growthHeapBytes(PreparationLattice current, PreparationLattice next) {
-			return HEADROOM + this.geometryHeapBytes + arrayHeapBytes(current, next);
+			return HEADROOM + this.geometryHeapBytes + arrayHeapBytes(current, next) + this.rillWorkspace(next.nodes());
 		}
 
-		private long heapBytes(int nodes) { return HEADROOM + this.geometryHeapBytes + (long) nodes * BYTES_PER_NODE; }
+		long heapBytes(int nodes) {
+			return HEADROOM + this.geometryHeapBytes + coarseBytes(nodes) + this.rillWorkspace(nodes);
+		}
+
+		long coarseBytes(int nodes) {
+			// Only the full solver shares the planation and lake banks.
+			return (long) nodes * (this.profile.isFast() ? SolveBackends.FAST_BYTES_PER_NODE : BYTES_PER_NODE);
+		}
+
+		private long arrayHeapBytes(PreparationLattice current, PreparationLattice next) {
+			return Math.max(coarseBytes(next.nodes()), 13L * (current.nodes() + (long) next.nodes()));
+		}
+
+		private long rillWorkspace(int nodes) { return this.authorRills ? RILL_WORKSPACE + (long) nodes * RILL_BYTES_PER_NODE : 0L; }
 	}
 
 	/** coverageMillis is a subset of sampleMillis; isletDiscoveryMillis is a separate prepare phase, already inside totalMillis. */
@@ -384,7 +623,14 @@ public final class LandmassPreparation {
 	public record Computed(HydrologyDomainDescriptor descriptor, PreparationLattice lattice, PreparedOwnership ownership,
 		HydrologyResult coreResult, ArtifactFingerprint inputContentHash, long[] riverContinents, int landNodes,
 		int unitsPerNormalized, float seaLevel, int growthSteps, int samplingAttempts, Timings timings,
-		List<GeodesicOwnership> geometryArtifacts, SubgridStats subgrid) implements Computation {
+		List<GeodesicOwnership> geometryArtifacts, SubgridStats subgrid, @Nullable RillPlan rills) implements Computation {
+		public Computed(HydrologyDomainDescriptor descriptor, PreparationLattice lattice, PreparedOwnership ownership,
+			HydrologyResult coreResult, ArtifactFingerprint inputContentHash, long[] riverContinents, int landNodes,
+			int unitsPerNormalized, float seaLevel, int growthSteps, int samplingAttempts, Timings timings,
+			List<GeodesicOwnership> geometryArtifacts, SubgridStats subgrid) {
+			this(descriptor, lattice, ownership, coreResult, inputContentHash, riverContinents, landNodes, unitsPerNormalized, seaLevel,
+				growthSteps, samplingAttempts, timings, geometryArtifacts, subgrid, null);
+		}
 		public Computed { riverContinents = riverContinents.clone(); geometryArtifacts = List.copyOf(geometryArtifacts); }
 		@Override public long[] riverContinents() { return this.riverContinents.clone(); }
 		public HydrologyBounds bounds() { return this.ownership.bounds(); }
@@ -431,7 +677,7 @@ public final class LandmassPreparation {
 		} catch (FineDiscoveryLimitException incomplete) {
 			return Refused.of(incomplete);
 		} catch (HeapRefusal refused) {
-			return refused.outcome();
+			return refused.report(run.stage);
 		} catch (CancellationException stopped) {
 			return new Cancelled(run.stage);
 		} finally {
@@ -445,20 +691,74 @@ public final class LandmassPreparation {
 
 	/** Invalid or stale descriptors are caller errors; a valid world that cannot fit returns Refused. */
 	public Planning plan(HydrologyDomainDescriptor descriptor, QualityRule rule) {
+		return this.plan(descriptor, rule, ComputationProfile.STANDARD);
+	}
+
+	public Planning plan(HydrologyDomainDescriptor descriptor, QualityRule rule, ComputationProfile profile) {
+		return plan(descriptor, rule, profile, null);
+	}
+
+	private Planning plan(HydrologyDomainDescriptor descriptor, QualityRule rule, ComputationProfile profile,
+		@Nullable GeometryScope resolved) {
 		Objects.requireNonNull(rule);
+		if (!profile.supported()) throw new IllegalArgumentException("Unsupported landmass computation profile: " + profile);
 		this.requireSnapshot();
-		HydrologyBounds seeds = this.requireDescriptor(descriptor);
+		HydrologyBounds identity = this.requireDescriptor(descriptor);
 		if (!this.enabled()) return modeOff();
 		try {
-			requireWorldExtent(seeds);
-			for (int spacing : spacings(rule)) {
-				PreparationLattice lattice = coverageCandidate(seeds, this.budget(rule), spacing);
-				if (lattice != null) return new Plan(descriptor, rule, seeds, lattice, this.inputFingerprint, this.settingsFingerprint);
+			requireWorldExtent(identity);
+			HydrologyBounds seeds = identity;
+			GeodesicOwnership ownership = null;
+			if (resolved != null) {
+				ownership = resolved.scope.ownershipForDescriptor(descriptor);
+				seeds = LandmassOwnership.geodesicSeedBounds(descriptor, identity, ownership,
+					() -> LatticeSampler.checkCancelled(resolved.request.cancelled()));
 			}
-			return budgetRefusal(seeds, rule);
+			int budget = this.budget(rule);
+			PreparationLattice initial = null;
+			GrowthProof rejectedGrowth = null;
+			for (int spacing : spacings(rule)) {
+				if (initial == null) {
+					initial = coverageCandidate(identity, budget, spacing);
+					if (initial == null) continue;
+					this.checkCensus(profile, initial);
+				}
+				var lattice = resolved == null ? initial : coverageCandidate(seeds, budget, spacing);
+				if (lattice == null) continue;
+				if (resolved != null) {
+					this.checkCensus(profile, lattice);
+					try {
+						var checked = resolved.checkGrowth(descriptor, seeds, lattice, budget);
+						if (checked != lattice) this.checkCensus(profile, checked);
+						lattice = checked;
+					} catch (LatticeGrowth.BudgetExceeded exceeded) {
+						rejectedGrowth = new GrowthProof(ownership.key(), budget);
+						continue;
+					}
+				}
+				return new Plan(descriptor, rule, profile, identity, initial, lattice,
+					this.inputFingerprint, this.settingsFingerprint, this.authorRills, rejectedGrowth);
+			}
+			return budgetRefusal(seeds, rule, profile);
+		} catch (FluvialPreparationRefusedException refused) {
+			return Refused.of(refused);
+		} catch (FineDiscoveryLimitException incomplete) {
+			return Refused.of(incomplete);
 		} catch (LandmassLimitException refused) {
 			return worldLimit(refused);
 		}
+	}
+
+	private void checkCensus(ComputationProfile profile, PreparationLattice lattice) throws FluvialPreparationRefusedException {
+		if (!profile.isFast() && this.forcing == ErosionForcing.PRODUCTION) NativeAdaptivePreparation.censusColumns(lattice);
+	}
+
+	FullModeMemoryForecast.Input memoryInput(Plan plan, int workers, FullModeMemoryForecast.Placement placement) {
+		var lattice = plan.coverageLattice();
+		long columns = (lattice.maxX() - (long) lattice.originX() + 1) * (lattice.maxZ() - (long) lattice.originZ() + 1);
+		return new FullModeMemoryForecast.Input(plan, columns, workers, Math.min(workers, HydrologyWorkers.capacity()), this.origin,
+			this.effectiveSettings(plan.rule.nodeBudget()).effective(), this.forcing, this.overrides,
+			plan.authorRills, plan.rillWorkspace(lattice.nodes()), placement);
 	}
 
 	public Computation compute(Plan plan, PreparationWork work) {
@@ -483,30 +783,44 @@ public final class LandmassPreparation {
 	/** Use the same workspace account as the caller's preceding geometry lookups. */
 	public Computation compute(Plan plan, PreparationWork work, @Nullable Consumer<FluvialPreparationProgress> progress,
 		@Nullable PreparedInputReuse reuse, HeapReservations reservations) {
+		return computeForPublication(plan, work, progress, reuse, reservations, null);
+	}
+
+	Computation computeForPublication(Plan plan, PreparationWork work, @Nullable Consumer<FluvialPreparationProgress> progress,
+		@Nullable PreparedInputReuse reuse, Consumer<HeapAllowance> recipient) {
+		return computeForPublication(plan, work, progress, reuse, this.reservations, recipient);
+	}
+
+	private Computation computeForPublication(Plan plan, PreparationWork work, @Nullable Consumer<FluvialPreparationProgress> progress,
+		@Nullable PreparedInputReuse reuse, HeapReservations reservations, @Nullable Consumer<HeapAllowance> recipient) {
 		Objects.requireNonNull(plan);
 		this.requireSnapshot();
 		this.requireDescriptor(plan.descriptor);
 		if (!this.inputFingerprint.equals(plan.inputFingerprint) || !this.settingsFingerprint.equals(plan.settingsFingerprint)) {
 			throw new IllegalArgumentException("Landmass plan belongs to different terrain or fluvial settings");
 		}
+		if (this.authorRills != plan.authorRills) {
+			throw new IllegalArgumentException("Landmass plan belongs to a different rill profile");
+		}
 		var run = new Run(work, progress);
 		Thread caller = Thread.currentThread();
 		int callerPriority = caller.getPriority();
 		try {
 			caller.setPriority(work.threadPriority());
+			AdmissionCollector.Reading reading;
 			try {
-				return this.computeOnce(plan, run, work, reuse, reservations);
+				return this.computeOnce(plan, run, work, reuse, reservations, recipient);
 			} catch (HeapRefusal refused) {
 				if (run.cancelled.getAsBoolean()) return new Cancelled(run.stage);
-				if (refused.settled) return refused.outcome();
-				long available = this.admission.reread(this.availableHeap, refused.required);
+				if (refused.settled) return refused.report(run.stage);
+				reading = this.admission.measure(this.availableHeap, refused.required, false);
 				if (run.cancelled.getAsBoolean()) return new Cancelled(run.stage);
-				if (refused.required > available) return refused.settledWith(available).outcome();
+				if (refused.required > reading.available()) return refused.settledWith(reading.available()).after(reading).report(run.stage);
 			}
 			try {
-				return this.computeOnce(plan, run, work, reuse, reservations);
+				return this.computeOnce(plan, run, work, reuse, reservations, recipient);
 			} catch (HeapRefusal refused) {
-				return run.cancelled.getAsBoolean() ? new Cancelled(run.stage) : refused.outcome();
+				return run.cancelled.getAsBoolean() ? new Cancelled(run.stage) : refused.after(reading).report(run.stage);
 			}
 		} finally {
 			caller.setPriority(callerPriority);
@@ -514,22 +828,29 @@ public final class LandmassPreparation {
 	}
 
 	private Computation computeOnce(Plan plan, Run run, PreparationWork work, @Nullable PreparedInputReuse reuse,
-		HeapReservations reservations) {
+		HeapReservations reservations, @Nullable Consumer<HeapAllowance> recipient) {
+		boolean fast = plan.profile.isFast();
 		GeneratorContext context = null;
 		HydrologyScheduler scheduler = null;
 		HeapAllowance heap = null;
-		try {
+		try (var cleanup = new ReadyLeases.Cleanup()) {
 			int workers = run.admit();
 			if (!this.enabled()) return modeOff();
 			run.step(Stage.LATTICE, 0.0);
 			heap = run.heap = new HeapAllowance(plan, reservations);
+			heap.cancelled = run.cancelled;
+			cleanup.add(() -> { if (run.heap != null) run.heap.close(); });
+			run.control.workspace = heap::liveWorkspace;
+			run.control.indexWorkspace = heap::liveIndex;
 			heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - HEADROOM);
 			context = this.context();
+			cleanup.first(context::close);
 			var geometry = new LandmassOwnership(plan.descriptor, TerrainSurfaceSampler.heightmap(context.generator.getHeightmap()),
 				run.cancelled, run.control, this.topology);
 			geometry.prepare(heap::geometry);
 			requireWorldExtent(geometry.seedBounds());
 			scheduler = new HydrologyScheduler(new HydrologyScheduler.Config("RTF-Landmass", 1, workers, 4, work.threadPriority()));
+			cleanup.first(scheduler::closeAndAwait);
 			run.step(Stage.LATTICE, 1.0);
 			long sampleStart = System.nanoTime();
 			PreparedInputRequest request = reuse == null ? null
@@ -544,13 +865,17 @@ public final class LandmassPreparation {
 				run.step(Stage.SAMPLING, 1.0);
 				attempt = restored.attempt();
 			}
-			if (attempt == null) return budgetRefusal(geometry.seedBounds(), plan.rule);
+			if (attempt == null) return budgetRefusal(geometry.seedBounds(), plan.rule, plan.profile);
 			long sampleMillis = millisSince(sampleStart);
 			var lattice = attempt.completed.lattice();
 			var sampled = attempt.completed.sampled();
+			if (fast && (!lattice.enclosed() || sampled.boundaryMode() != HydrologyInput.BoundaryMode.OWNED_DIVIDE)) {
+				return Refused.of(new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.ISLAND_NOT_ENCLOSED,
+					"FAST hydrology requires an enclosed owned-divide lattice"), Scope.MACHINE_OR_SESSION);
+			}
 			heap.sampled(lattice, geometry);
 			run.control.check();
-			var provenance = SampledInputFingerprint.of(lattice, sampled, run.cancelled);
+			var sampledInputHash = SampledInputFingerprint.of(lattice, sampled, run.cancelled);
 			if (reuse != null && restored == null) {
 				try {
 					reuse.sampled(request, PreparedInput.of(attempt, geometry));
@@ -559,44 +884,129 @@ public final class LandmassPreparation {
 				}
 			}
 			var settings = this.effectiveSettings(plan.rule.nodeBudget()).effective();
+			if (reuse instanceof PreviewPreparedInputs previewInputs) {
+				run.control.baseFlow = (source, solve) -> previewInputs.baseFlow(request, sampledInputHash, settings,
+					source.ownershipFingerprint(), solve);
+			}
 			int solverSeed = FluvialInputFingerprint.solverSeed(this.seed, settings.evolutionSeed());
 			long solveStart = System.nanoTime();
 			var backend = SolveBackends.cpu(workers);
+			var frames = fast ? TerrainBlockSource.Options.NONE
+				: TerrainBlockSource.Options.configured(this.seed, this.inputFingerprint, reservations, this.availableHeap);
 			HydrologyResult solved;
-			try (var prepared = SolveBackends.input(context, lattice, sampled, settings, this.forcing, this.overrides,
-				solverSeed, workers, run.control, task -> {
+			RillPlan rills = null;
+			var preview = work.previewFlow();
+			FlowRouting previewRouting = null;
+			int budget = this.budget(plan.rule);
+			var runoffProfile = settings.runoffProfile();
+			long climateWorkspace = runoffProfile == RunoffProfile.LEGACY ? 0L : NativeAdaptivePreparation.climateWorkspace(lattice);
+			heap.adaptive(climateWorkspace);
+			HeapAllowance allowance = heap;
+			if (fast) run.control.fastStack = allowance.fastGrants(lattice.nodes());
+			NativeAdaptivePreparation adaptive = !fast && this.forcing == ErosionForcing.PRODUCTION
+				? new NativeAdaptivePreparation(context, plan.descriptor, geometry.adaptiveScope(), lattice, sampled,
+					plan.nativeLimits(lattice, NativeAdaptivePreparation.censusColumns(lattice), budget), this.seed,
+					this.runoffPresetFingerprint == null ? ArtifactFingerprint.parse(PresetFingerprints.forAdmission(this.preset))
+						: this.runoffPresetFingerprint, bytes -> allowance.adaptive(Math.addExact(climateWorkspace, bytes)),
+					allowance.graphAdmission(lattice, run.cancelled), plan.rillWorkspace(lattice.nodes()), frames.scratch())
+				: null;
+			if (plan.authorRills) run.control.rills = allowance.rillGrants(lattice.nodes());
+			if (adaptive != null) {
+				run.control.island = allowance;
+				allowance.grid = lattice;
+				allowance.writerThreads = workers;
+				allowance.scratch = frames.scratch();
+				adaptive.publicationMemory(allowance);
+				allowance.epochs = new EpochWorkspace(frames.scratch(), lattice.nodes(), allowance::reserveProposal,
+					allowance::releaseProposal, allowance::coarseGrowth);
+				run.control.material = allowance.epochs;
+				adaptive.bindPeak((bound, domain) -> allowance.prepareIsland(bound, domain, run.tracker::memoryDecision));
+			}
+			try (adaptive; var prepared = SolveBackends.input(context, lattice, sampled, settings, runoffProfile, this.forcing, this.overrides,
+				this.seed, this.runoffPresetFingerprint, solverSeed, workers, run.control, task -> {
 					var thread = new Thread(task, "RTF-Landmass-Solve");
 					thread.setDaemon(true);
 					thread.setPriority(work.threadPriority());
 					return thread;
-				})) {
+				}, frames, adaptive, attempt.completed.climate())) {
 				Consumer<HydrologyInput> observer = this.solveInputForTest;
 				if (observer != null) observer.accept(prepared.input());
-				solved = backend.solve().apply(prepared.input());
+				if (plan.authorRills) {
+					var heightmap = context.generator.getHeightmap();
+					String domain = plan.descriptor.id().value();
+					var withRills = fast ? RillPreparation.solveFast(prepared, heightmap, domain)
+						: RillPreparation.solve(prepared, heightmap, domain);
+					solved = withRills.core();
+					rills = withRills.plan();
+					if (preview != null) previewRouting = withRills.routing();
+				} else if (preview == null) {
+					solved = fast ? FastPreparation.solve(prepared.input()) : backend.solve().apply(prepared.input());
+				} else if (fast) {
+					var detailed = FastPreparation.solveDetailed(prepared.input());
+					solved = detailed.result();
+					previewRouting = detailed.routing();
+				} else {
+					var detailed = HydrologySolver.solveForPublication(prepared.input());
+					solved = detailed.result;
+					if (detailed.solve != null) previewRouting = detailed.solve.routing;
+				}
 			}
 			run.control.finishSolve();
 			ClearedStageWarnings.log(solved.statistics, plan.descriptor.id().value());
 			ReleasedOutlets.log(solved.statistics, plan.descriptor.id().value());
 			long solveMillis = millisSince(solveStart);
 			run.control.check();
-			if (solved.empty) return Refused.of(FluvialPreparationRefusedException.noCoastalBasin(solved.emptyReason));
-			if (solved.excludedNodes != 0) return Refused.of(FluvialPreparationRefusedException.landExcluded(solved.excludedNodes));
+			Scope solveRefusalScope = fast ? Scope.MACHINE_OR_SESSION : Scope.WORLD;
+			if (solved.empty) return Refused.of(FluvialPreparationRefusedException.noCoastalBasin(solved.emptyReason), solveRefusalScope);
+			if (solved.excludedNodes != 0) return Refused.of(FluvialPreparationRefusedException.landExcluded(solved.excludedNodes), solveRefusalScope);
+			var provenance = SampledInputFingerprint.bindRunoff(sampledInputHash, runoffProfile, solved);
 			long finishStart = System.nanoTime();
+			solved = solved.withCurrentStoredFormVersion();
+			if (adaptive != null) solved = solved.withDiagnostic("configuredEvolutionSeed", settings.evolutionSeed());
+			if (adaptive != null
+				&& solved.statistics.get("adaptiveOwnershipFingerprint") instanceof String ownerKey
+				&& solved.statistics.get("bootstrapFlowFingerprint") instanceof String baseKey) {
+				var owner = ArtifactFingerprint.parse(ownerKey);
+				var stages = FluvialStageKeys.completedOwner(this.seed, plan.descriptor.id().value(), this.inputFingerprint,
+					owner, provenance, ArtifactFingerprint.parse(baseKey), this.settingsFingerprint,
+					adaptive.filteredIdentity(this.inputFingerprint, owner), ArtifactFingerprint.parse(solved.contentHash),
+					plan.rule, budget, settings, StoredFormFiles.PROD_ALGORITHM_VERSION, solved.stored.header.version);
+				solved = solved.withDiagnostic("preparationStageKeys", stages);
+			}
 			PreparedOwnership ownership;
 			try {
 				ownership = PreparedOwnership.ofBounded(lattice, solved.stored, run.cancelled);
 			} catch (IOException invalidOwnership) {
 				throw new IllegalStateException("Computed landmass has no stored ownership", invalidOwnership);
 			}
-			run.step(Stage.READY, 1.0);
-			return new Computed(plan.descriptor, lattice, ownership, solved, provenance, sampled.riverContinents(), sampled.landNodes(),
+			if (preview != null && previewRouting != null) preview.accept(previewRouting.area);
+			var computed = new Computed(plan.descriptor, lattice, ownership, solved, provenance, sampled.riverContinents(), sampled.landNodes(),
 				sampled.unitsPerNormalized(), sampled.seaLevel(), attempt.completed.growthSteps(), attempt.attempts,
 				new Timings(run.elapsedMillis(), sampleMillis, solveMillis, millisSince(finishStart), attempt.coverageNanos / 1_000_000L,
 					geometry.discoveryNanos() / 1_000_000L, geometry.geodesicNanos() / 1_000_000L),
 				restored == null ? geometry.geometryArtifacts() : restored.geometryArtifacts(),
-				restored == null ? geometry.subgridStats() : restored.subgridStats());
+				restored == null ? geometry.subgridStats() : restored.subgridStats(), rills);
+			if (!fast && recipient != null) heap.computed(computed);
+			run.step(Stage.READY, 1.0);
+			if (!fast && recipient != null) {
+				recipient.accept(heap);
+				run.heap = null; // The publishing run now owns the lease, including cleanup on failure.
+			}
+			return computed;
+		} catch (FastPreparation.UnsupportedDomainException refused) {
+			return Refused.of(new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.NO_COASTAL_BASIN,
+				refused.getMessage()), Scope.MACHINE_OR_SESSION);
 		} catch (FluvialPreparationRefusedException refused) {
+			if (fast && (refused.kind() == FluvialPreparationRefusedException.Kind.ISLAND_NOT_ENCLOSED
+				|| refused.kind() == FluvialPreparationRefusedException.Kind.OCEAN_GUARD_BAND_UNPROVED)) {
+				return Refused.of(refused, Scope.MACHINE_OR_SESSION);
+			}
 			return Refused.of(refused);
+		} catch (AdaptiveDrainage.Refusal refused) {
+			return adaptiveRefusal(refused);
+		} catch (ErosionSolver.InvalidEpoch failed) {
+			if (failed.getCause() instanceof AdaptiveDrainage.Refusal refused) return adaptiveRefusal(refused);
+			throw failed;
 		} catch (FineDiscoveryLimitException incomplete) {
 			return Refused.of(incomplete);
 		} catch (LandmassLimitException refused) {
@@ -604,17 +1014,28 @@ public final class LandmassPreparation {
 		} catch (CancellationException stopped) {
 			return new Cancelled(run.stage);
 		} finally {
-			try {
-				if (scheduler != null) scheduler.closeAndAwait();
-			} finally {
-				try {
-					if (context != null) context.close();
-				} finally {
-					if (heap != null) heap.close();
-					run.heap = null;
-				}
-			}
+			run.control.island = null;
+			run.control.material = ErosionSolver.MaterialLease.Unmetered.INSTANCE;
+			run.control.rills = ignored -> {};
+			run.control.fastStack = ignored -> {};
+			run.control.workspace = (array, columns) -> {};
+			run.control.indexWorkspace = (array, columns) -> {};
+			run.heap = null;
 		}
+	}
+
+	public static Refused adaptiveRefusal(AdaptiveDrainage.Refusal refused) {
+		boolean reproducible = switch (refused.reason()) {
+			case NODE_LIMIT, UNCERTIFIED_COVERAGE, UNCERTIFIED_LEAF, UNCERTIFIED_TERMINAL,
+				MISSING_SURFACE, NO_LEGAL_ROUTE, INVALID_ACCOUNTING -> true;
+			// Geometry fails directly. NativeAdaptiveArcStorage attaches the storage failure as the cause.
+			case UNCERTIFIED_CROSSING -> refused.getCause() == null;
+		};
+		String detail = refused.reason() + ": " + refused.getMessage();
+		var diagnostic = new PreparationRefusal(FluvialPreparationRefusedException.Kind.ADAPTIVE_SUPPORT_UNCERTIFIED,
+			Scope.MACHINE_OR_SESSION, null, null, null, 0, detail, null, reproducible);
+		return new Refused(FailureKind.ADAPTIVE_SUPPORT_UNCERTIFIED, Scope.MACHINE_OR_SESSION,
+			"REALISTIC adaptive support could not be certified. " + detail, diagnostic, null, null, null);
 	}
 
 	private static @Nullable PreparedInput restorePreparedInput(PreparedInputReuse reuse, PreparedInputRequest request,
@@ -627,10 +1048,11 @@ public final class LandmassPreparation {
 					|| !contains(lattice, request.descriptor().canonicalAnchorX(), request.descriptor().canonicalAnchorZ())) {
 					throw new IOException("Prepared-input lattice or restore workspace is invalid");
 				}
-				long arrays = (long) lattice.nodes() * BYTES_PER_NODE;
-				long required = HEADROOM + geometry.estimatedRetainedBytes() + arrays;
+				long arrays = heap.plan.coarseBytes(lattice.nodes());
+				long required = HEADROOM + geometry.estimatedRetainedBytes() + arrays + heap.plan.rillWorkspace(lattice.nodes());
 				if (restoreWorkspace > Long.MAX_VALUE - required) throw new IOException("Prepared-input restore workspace is too large");
-				heap.admit(required + restoreWorkspace, arrays + restoreWorkspace);
+				heap.admit(required + restoreWorkspace, arrays + restoreWorkspace, 0L, 0L, 0L, 0L,
+					new GraphCheck(run.cancelled, false, false, true, AdaptiveDrainage.IndexCost.NONE));
 				heap.liveArrays = arrays;
 				admitted[0] = lattice;
 			});
@@ -649,21 +1071,37 @@ public final class LandmassPreparation {
 	private @Nullable SampleAttempt sample(Plan plan, GeneratorContext context, HydrologyScheduler scheduler, Run run,
 		LandmassOwnership geometry, HeapAllowance heap)
 		throws FluvialPreparationRefusedException {
-		var metrics = new LatticeSampler.SamplingMetrics();
+		var metrics = new LatticeSampler.SamplingMetrics(plan.profile.equals(ComputationProfile.FAST) || this.runoffPresetFingerprint == null
+			? null : (heightmap, lattice, samples) -> FluvialDriverSampler.climateRunoff(heightmap, lattice, this.seed,
+				this.runoffPresetFingerprint, run.control, samples));
 		int attempts = 0;
+		int budget = this.budget(plan.rule);
+		var proof = plan.rejectedGrowth;
+		boolean sameGrowth = proof != null && proof.budget() == budget
+			&& proof.ownership().equals(geometry.geometryArtifacts().getFirst().key());
 		for (int spacing : spacings(plan.rule)) {
 			run.control.check();
-			PreparationLattice candidate = coverageCandidate(geometry.seedBounds(), this.budget(plan.rule), spacing);
+			PreparationLattice candidate = coverageCandidate(geometry.seedBounds(), budget, spacing);
 			if (candidate == null) continue;
-			heap.sampling(candidate, geometry, 0L);
+			// PreparedInputsArtifact stores the candidate ordinal, including failed growth attempts.
+			attempts++;
+			if (sameGrowth && spacing < plan.coverageLattice.spacing()) continue;
+			this.checkCensus(plan.profile, candidate);
+			try {
+				heap.sampling(candidate, geometry, 0L);
+			} catch (HeapRefusal refused) {
+				// The tracker announces sampling only after admission. Label the refusal independently.
+				refused.allocationStage = Stage.SAMPLING;
+				throw refused;
+			}
 			run.tracker.planned(List.of(candidate));
 			run.tracker.island(0, candidate);
 			run.step(Stage.SAMPLING, 0.0);
-			attempts++;
 			geometry.beginSamplingAttempt();
 			try {
 				var completed = LatticeSampler.sampleCanonicalGrowing(context, candidate, plan.descriptor, scheduler, run.cancelled,
-					fraction -> run.step(Stage.SAMPLING, fraction), this.budget(plan.rule), (current, next, reclaimable, added) -> {
+					fraction -> run.step(Stage.SAMPLING, fraction), budget, (current, next, reclaimable, added) -> {
+						this.checkCensus(plan.profile, next);
 						heap.growth(current, next, reclaimable, geometry);
 						run.tracker.grown(next);
 					}, run.control, true, geometry, metrics);
@@ -712,10 +1150,6 @@ public final class LandmassPreparation {
 		long height = Math.floorDiv((long) bounds.maxZ(), tile) - Math.floorDiv((long) bounds.minZ(), tile) + 1 + radius * 2L;
 		long perSite = (2L * radius + 1) * (2L * radius + 1);
 		return WORK_PER_SEED_TILE * Math.min(identityNodes * perSite, width * height);
-	}
-
-	private static long arrayHeapBytes(PreparationLattice current, PreparationLattice next) {
-		return Math.max((long) next.nodes() * BYTES_PER_NODE, 13L * (current.nodes() + (long) next.nodes()));
 	}
 
 	private void requireSnapshot() {
@@ -775,9 +1209,10 @@ public final class LandmassPreparation {
 	private static Refused worldLimit(LandmassLimitException failure) {
 		return Refused.of(failure);
 	}
-	private static Refused budgetRefusal(HydrologyBounds seeds, QualityRule rule) {
+	private static Refused budgetRefusal(HydrologyBounds seeds, QualityRule rule, ComputationProfile profile) {
 		int maximum = rule instanceof Budget ? PreparationLattice.MAX_BUDGET_SPACING : 32;
-		return new Refused(FailureKind.TOO_LARGE_FOR_BUDGET, Scope.WORLD,
+		Scope scope = profile.isFast() ? Scope.MACHINE_OR_SESSION : Scope.WORLD;
+		return new Refused(FailureKind.TOO_LARGE_FOR_BUDGET, scope,
 			"No enclosed landmass lattice fits " + rule.nodeBudget() + " nodes through spacing " + maximum,
 			null, null, null, new BudgetLimit(rule, seeds, maximum));
 	}
@@ -844,6 +1279,7 @@ public final class LandmassPreparation {
 	private volatile int namedBudgetForTest;
 	private volatile Consumer<HydrologyInput> solveInputForTest;
 	private volatile Consumer<long[]> arrayAdmissionsForTest;
+	private volatile LongConsumer heapAdmissionsForTest;
 
 	/** Test hook: the node budget of a named quality, so a small landmass reaches the coarse named spacings. */
 	void namedBudgetForTest(int nodes) {
@@ -869,40 +1305,613 @@ public final class LandmassPreparation {
 		this.arrayAdmissionsForTest = observer;
 	}
 
+	/** Test hook: sees the total required bytes of each successful solve admission, including native workspace. */
+	void heapAdmissionsForTest(LongConsumer observer) {
+		this.heapAdmissionsForTest = observer;
+	}
+
 	/** Test hook: bytes every geometry check of a computation adds, to reach its refuse-only path after the initial preflight. */
 	void geometryWorkspaceForTest(long bytes) {
 		this.geometryWorkspaceForTest = bytes;
 	}
 
+	private record GraphCheck(BooleanSupplier cancelled, boolean wide, boolean editorRequired, boolean optional, AdaptiveDrainage.IndexCost index) {}
+
 	/** One computation's allowance, held until its workers and context have drained. */
-	private final class HeapAllowance implements AutoCloseable {
+	final class HeapAllowance implements AutoCloseable, PublicationMemory, PublicationCounters.GrantObserver,
+		NativePublicationSurvey.PartAdmission, NativePublicationSurvey.MaterialStorage {
 		private final Plan plan;
 		private final HeapReservations reservations;
 		private final HeapReservations.Reservation reservation;
-		private HeapReservations.Snapshot baseline;
-		private long available;
-		private long workspace, liveArrays, residentArrays, retainedGeometry;
+		private record FixedReading(HeapReservations.Snapshot baseline, long available) {}
+		private FixedReading fixedReading;
+		private long workspace, liveArrays, residentArrays, retainedGeometry, adaptiveBytes;
+		private HeapReservations.Shortage publicationShortage;
+		private final boolean naturalRecovery;
+		private final Thread coordinator = Thread.currentThread();
+		private boolean nearPressure;
+		private final boolean memoryMetrics = Boolean.getBoolean("rtf.fluvial.memoryMetrics");
+		private long requiredPeak, buildPeak, solvePeak, validationPeak, resumePeak;
+		private boolean boundChecked;
+		private FullModeWorkspace.Bound firstGraph;
+		private Consumer<FluvialPreparationProgress.MemoryDecision> decisions;
+		private boolean protectedIsland;
+
+		private long publicationBase, grantPeak, grantedPeak, deniedPeak, optional, optionalPeak, materialOffset;
+		long publicationGrantPeak() { return this.grantPeak; }
+		long grantedPeak() { return this.grantedPeak; }
+		long deniedPeak() { return this.deniedPeak; }
+		private String grantStage;
+		private TerrainScratch scratch;
+		private NativePublicationSurvey.MaterialReservation materialFile;
+		private boolean singleTable;
+		private final IslandPeak schedule = new IslandPeak();
+		private long frozen, frozenColumns, core, proofBase;
+		private int attempt;
+		private EpochWorkspace epochs;
+		private ErosionSolver.ProposalBudget proposal;
+		private NetworkWorkspace network;
+		private long finalProposal, exclusive, committedWindow, readerRetirement;
+
+		void networkWindow(NetworkWorkspace window) {
+			this.network = window;
+		}
+		private FullModeWorkspace.Bound compiled;
+		private BlockCompositionAssembly.OutputDomain outputDomain;
+		private BlockCompositionAssembly.OutputBytes outputBound;
+		private long coarseRoom, providerHeld, rillPeak;
+		private int epoch;
+		private PreparationLattice grid;
+		private int writerThreads;
+		private ErosionParameters erosion;
+		private int filterApron;
+		private long receipts, networkColumns, reader, q4Final, planner, trialPeak;
+		private FluvialReader.Account readerCache;
+		private long stagedOutput;
+
+		BlockCompositionAssembly.Lease readerLease(StoredForm form) {
+			// The reader opens after both packs and drainage joins. Only heritage can
+			// still allocate coarse columns. Publication replaces this owner-only window.
+			if (this.readerRetirement > 0) {
+				this.reservation.finishNetwork(this.readerRetirement);
+				this.readerRetirement = 0;
+			}
+			if (this.readerCache == null) this.readerCache = FluvialReader.pin(form.vectors, this);
+			return this;
+		}
+
+		private void releaseReaders() {
+			if (this.readerCache != null) {
+				this.readerCache.close();
+				this.readerCache = null;
+			}
+		}
+		private boolean canRetry;
+
+		@Override public void erosion(ErosionParameters parameters, int apron) {
+			this.erosion = parameters;
+			this.filterApron = apron;
+		}
+
+		@Override public void q4Bytes(long bytes) {
+			if (this.memoryMetrics) this.trialPeak = Math.max(this.trialPeak, bytes);
+			this.parts.window("q4", bytes);
+		}
+
+		void publicationShape(ChannelNetwork network, int lakes, List<?> admissions) {
+			this.canRetry = !admissions.isEmpty() && this.attempt == 0;
+			this.receipts = Q4LakePlacement.actualCertificatesBytes(admissions);
+			this.q4Final = Q4LakePlacement.actualQ4Bytes(admissions);
+			this.networkColumns = network == null ? 0 : ChannelNetwork.actualNetworkColumnsBytes(network);
+			this.planner = !this.plan.authorRills ? 0 : Math.addExact(Q4LakePlacement.actualRillIndexBytes(admissions),
+				RillPlanner.actualPlanningBytes(this.grid.nodes(), this.grid.spacing(),
+					network == null ? 0 : network.streams.size(), lakes, false));
+		}
+
+		private void projectErosion(FullModeWorkspace.Bound bound, BlockCompositionAssembly.OutputDomain domain) {
+			int n = this.grid.nodes(), width = this.grid.width(), height = this.grid.height(), spacing = this.grid.spacing();
+			try {
+				long fluid = FluvialWaterPlanner.aprioriTrialFluidBytes(width, height, spacing);
+				var profile = new AdaptiveDrainage.Profile(domain.coarse(), domain.coarse() / 4,
+					domain.coarse() == 128 ? 4 : 8);
+				var proof = AdaptiveMemoryProjection.erosionBound(width, height, spacing, this.filterApron,
+					profile, this.erosion, fluid);
+				long extra = proof.workingExtra();
+				this.schedule.phase(Phase.FLOW, this.proofBase, bound.working(), extra, bound.extraValidation());
+				this.schedule.phase(Phase.PROPOSAL, this.proofBase, proof.rollbackBank(), proof.histories(),
+					Math.max(proof.trial(), Math.addExact(proof.capture(), proof.receipts())));
+				this.schedule.phase(Phase.ROLLBACK, this.proofBase, proof.rollbackBank(), this.epochs.saddleBound(), extra);
+				this.schedule.phase(Phase.NETWORK, this.proofBase, bound.index(), ChannelNetwork.aprioriNetworkWorkspaceBytes(n),
+					ChannelNetwork.aprioriNetworkColumnsBytes(n), extra);
+				this.schedule.phase(Phase.RILL, this.proofBase, this.plan.authorRills ? RemainingWorkspace.rillUpper(this.grid) : 0);
+				if (this.memoryMetrics) System.err.println("RTF_EROSION fluid=" + fluid + " proof=" + proof);
+			} catch (ArithmeticException unrepresentable) {
+				this.schedule.phase(Phase.FLOW, IslandPeak.UNKNOWN);
+			}
+		}
+
+		void prepareIsland(FullModeWorkspace.Bound bound, BlockCompositionAssembly.OutputDomain domain,
+			Consumer<FluvialPreparationProgress.MemoryDecision> notify) {
+			this.compiled = bound;
+			this.outputDomain = domain;
+			this.coarseRoom = this.plan.coarseBytes(domain.nodes());
+			this.providerHeld = bound.held() - bound.graph().initialMaterial() - 55L * domain.nodes();
+			this.epochs.bind(bound.flow().donors());
+			this.outputBound = BlockCompositionAssembly.aprioriOutputBytes(domain);
+			if (this.outputBound.representable()) materialReservation(this.outputBound.segmentBytes());
+			long base = HEADROOM + this.retainedGeometry + this.liveArrays - this.adaptiveBytes + bound.first();
+			this.proofBase = base;
+			this.schedule.phase(Phase.FIRST, base);
+			this.schedule.phase(Phase.FLOW, base, bound.working());
+			this.schedule.phase(Phase.VALIDATION, base, bound.index(), bound.extraValidation(), this.epochs.saddleBound());
+			this.schedule.phase(Phase.BELT, base, bound.index(), this.epochs.saddleBound());
+			if (LandmassPreparation.this.origin == Origin.EDITOR) projectErosion(bound, domain);
+			this.schedule.remaining(Phase.FIRST, this.erosion.sediment, this.materialFile != null);
+			this.schedule.output(base, bound.survey(), this.outputBound, dedicatedBytes(), IslandPeak.UNKNOWN, IslandPeak.UNKNOWN);
+			traceWindow("graph");
+			if (LandmassPreparation.this.origin == Origin.EDITOR) graphReady(bound, notify);
+		}
+
+		private long dedicatedBytes() { return this.materialFile == null ? 0 : this.materialFile.bytes(); }
+
+		private void traceWindow(String stage) {
+			if (this.memoryMetrics) System.err.println("RTF_PHASE phase=" + stage + " attempt=" + this.attempt
+				+ " epoch=" + this.epoch + " upper=" + this.schedule.upper() + " protected=" + this.reservation.guaranteedBytes()
+				+ " segment=" + dedicatedBytes() + " phases=" + this.schedule.snapshot());
+		}
+
+		@Override public void frozenForm(StoredForm form) {
+			this.attempt++;
+			readerLease(form);
+			this.reader = RemainingWorkspace.readWorkspace(form);
+			long identity = EpochHistoryFacts.actualHistoryIdentityBytes(form.epochHistory());
+			// The actual lease already owns the reader and receipt windows independently.
+			this.frozenColumns = Math.addExact(RemainingWorkspace.immutableColumns(form, true), this.networkColumns);
+			this.frozen = Math.addExact(this.frozenColumns, Math.addExact(identity, RemainingWorkspace.captureBytes(form)));
+			this.stagedOutput = Math.addExact(this.frozen, Math.addExact(this.reader, this.parts.bytes("q4")));
+			this.schedule.phase(Phase.NETWORK, this.proofBase, this.networkColumns);
+			// Original spans and event paths survive into the late trace merge. Their
+			// handoff is not proven by the encoded length of the current product.
+			boolean unbounded = this.receipts != 0 || !form.epochHistory().isEmpty()
+				|| (form.header.read.c4Hydraulics && !form.adaptiveFacts().fineCorridors().isEmpty());
+			this.schedule.phase(Phase.Q4_FINAL, this.proofBase, this.stagedOutput,
+				unbounded ? IslandPeak.UNKNOWN : this.q4Final - this.receipts);
+			this.schedule.phase(Phase.RILL, this.proofBase, this.stagedOutput,
+				Math.max(0, this.planner - this.plan.rillWorkspace(this.grid.nodes())));
+			this.schedule.phase(Phase.COVERAGE, this.proofBase, this.stagedOutput);
+			considerUpgrade(Phase.EXACT, this.providerHeld + this.residentArrays, this.canRetry,
+				this.materialFile != null, "vectors");
+		}
+
+		@Override public void discardAttempt() {
+			releaseReaders();
+			long block = this.parts.bytes("block-facts");
+			if (block != 0) this.parts.retire("block-facts", block);
+			this.singleTable = false;
+			this.frozen = this.frozenColumns = 0;
+			this.epoch = 0;
+			this.finalProposal = this.exclusive = this.committedWindow = this.readerRetirement = 0;
+			this.schedule.remaining(Phase.FLOW, false, this.materialFile != null);
+			// No second attempt arrays exist yet. Return to the complete coarse envelope
+			// before solveOnce can create its masks, state, routing or transaction.
+			restoreAttempt(this.compiled.first(), this.providerHeld);
+			traceWindow("retry");
+		}
+
+		void restoreAttempt(long immutableGraph, long heldGraph) {
+			LatticeSampler.checkCancelled(this.cancelled);
+			long base = Math.subtractExact(this.liveArrays, this.adaptiveBytes);
+			long workspace = Math.addExact(base, immutableGraph);
+			long fixed = Math.addExact(HEADROOM + this.retainedGeometry, workspace);
+			boolean editor = LandmassPreparation.this.origin == Origin.EDITOR;
+			boolean wide = this.compiled != null && this.compiled.graph().frame().area() > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT;
+			this.admit(fixed, workspace, heldGraph, heldGraph, 0L, 0L,
+				new GraphCheck(this.cancelled, wide, editor, false, AdaptiveDrainage.IndexCost.NONE));
+			this.liveArrays = workspace;
+			this.adaptiveBytes = immutableGraph;
+			this.coarseRoom = base;
+		}
+
+		@Override public void outputCounts(BlockCompositionAssembly.OutputCounts counts) {
+			this.outputBound = BlockCompositionAssembly.actualOutputBytes(this.outputDomain, counts);
+			// Frozen raster, network, certificates and reader capacity are in publicationBase.
+			// No completed attempt can prove a pending Q4 retry of a different material state.
+			long assemblyExtra = this.canRetry ? IslandPeak.UNKNOWN : this.stagedOutput;
+			this.schedule.output(this.publicationBase - this.frozen, this.compiled.survey(), this.outputBound,
+				dedicatedBytes(), assemblyExtra, assemblyExtra);
+			if (this.memoryMetrics) System.err.println("RTF_OUTPUT counts=" + counts + " bound=" + this.outputBound);
+			considerUpgrade(Phase.EXACT, this.providerHeld + this.residentArrays, this.canRetry,
+				this.outputBound.singleTable() && dedicatedBytes() >= this.outputBound.segmentBytes(),
+				counts.getClass().getSimpleName());
+		}
+
+		LongConsumer fastGrants(int nodes) {
+			long coarse = Math.multiplyExact((long) SolveBackends.FAST_BYTES_PER_NODE, nodes);
+			// FlowRouting serializes overflow callbacks. No worker borrows the
+			// climate or rill allowance, nor advances the coordinator checkpoint.
+			return liveAndStack -> this.parts.window("fast-stack", Math.max(0, liveAndStack - coarse));
+		}
+
+		LongConsumer rillGrants(int nodes) {
+			// A fully frozen island still owns a product, but never builds an adaptive graph.
+			long included = this.plan.rillWorkspace(nodes);
+			return bytes -> rillBytes(bytes, included);
+		}
+
+		private void rillBytes(long bytes, long included) {
+			if (this.memoryMetrics) this.rillPeak = Math.max(this.rillPeak, bytes);
+			if (bytes > included || this.parts.bytes("rills") > 0) {
+				this.parts.window("rills", Math.max(0, bytes - included));
+			}
+		}
+
+		private long stackHeld;
+
+		FlowRouting.Lease trackStack(FlowRouting.Lease owner) {
+			// The routing serializes the callbacks even when a worker adds a page.
+			return new FlowRouting.Lease() {
+				@Override public void reserveRequired(long bytes) { owner.reserveRequired(bytes); }
+				@Override public void cancelReservation(long bytes) { owner.cancelReservation(bytes); }
+				@Override public void allocated(long bytes) {
+					owner.allocated(bytes);
+					stackHeld = Math.addExact(stackHeld, bytes);
+				}
+				@Override public void retire(long bytes) {
+					owner.retire(bytes);
+					stackHeld = Math.subtractExact(stackHeld, bytes);
+				}
+			};
+		}
+
+		long bootstrapGrowth(long capacity) {
+			return Math.subtractExact(capacity, this.stackHeld);
+		}
+
+		long bootstrapNeed(long validation, EpochWorkspace window) {
+			return Math.addExact(bootstrapGrowth(validation), window.bootstrap());
+		}
+
+		void topologyOverlap(long bytes) {
+			this.parts.window("belt-topology", bytes);
+		}
+
+		private void coarseGrowth(long bytes) {
+			// Inside an admitted window the existing grant absorbs page changes.
+			// Outside it only the excess can request more of this island's capacity.
+			if (bytes > this.coarseRoom || this.parts.bytes("coarse-growth") > 0) {
+				this.parts.window("coarse-growth", Math.max(0L, bytes - this.coarseRoom));
+			}
+		}
+
+		private void reserveProposal(ErosionSolver.ProposalBudget budget) {
+			int n = this.outputDomain.nodes();
+			long persistent = 69L * n;
+			long other = this.epochs.providerBytes();
+			long need = Math.addExact(persistent + other, budget.total());
+			long coarse = this.plan.coarseBytes(n);
+			long rills = this.plan.rillWorkspace(n);
+			long capacity = Math.max(coarse, need);
+			long workspace = Math.addExact(Math.addExact(capacity, rills), this.compiled.first());
+			long fixed = Math.addExact(HEADROOM + this.retainedGeometry, workspace);
+			long held = this.providerHeld + 55L * n + budget.live() + budget.bankLive();
+			boolean wide = this.compiled.graph().frame().area() > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT;
+			long deferred = wide ? 0 : rills + capacity - need;
+			var check = new GraphCheck(this.cancelled, wide, LandmassPreparation.this.origin == Origin.EDITOR,
+				false, AdaptiveDrainage.IndexCost.NONE);
+			this.admit(fixed, workspace, held, this.providerHeld + 55L * n, deferred, budget.increment(), check);
+			this.proposal = budget;
+			if (this.erosion != null && this.epoch + 1 == this.erosion.steps) {
+				this.finalProposal = need;
+				this.exclusive = NetworkWorkspace.exclusive(n, budget);
+				this.committedWindow = NetworkWorkspace.committedWindow(n, budget, this.erosion.sediment);
+			}
+			this.coarseRoom = budget.increment() + other;
+			this.reservation.holdRollback(workspace);
+			this.epoch++;
+			this.schedule.phase(Phase.PROPOSAL, fixed);
+			this.schedule.phase(Phase.ROLLBACK, fixed);
+			if (this.memoryMetrics) {
+				this.requiredPeak = Math.max(this.requiredPeak, fixed);
+				System.err.println("RTF_PROPOSAL epoch=" + this.epoch + " fixed=" + fixed + " held=" + held
+					+ " extra=" + (capacity - coarse) + " budget=" + budget);
+			}
+		}
+
+		private void releaseProposal() {
+			this.proposal = null;
+			this.reservation.holdRollback(0);
+		}
+
+
+		@Override public void mandatoryPublicationGrant(long peak, String stage) {
+			if (!this.memoryMetrics) return;
+			long absolute = Math.addExact(Math.addExact(this.publicationBase, peak), this.parts.bytes());
+			this.requiredPeak = Math.max(this.requiredPeak, absolute);
+			if (absolute > this.grantPeak) {
+				this.grantPeak = absolute;
+				this.grantStage = stage;
+			}
+		}
+
+		private long offered, reclaimed;
+
+		@Override public long reserveRequired(String part, long bytes, long returnable) {
+			this.offered = returnable;
+			this.reclaimed = 0;
+			try {
+				this.parts.reserveRequired(part, bytes);
+				return this.reclaimed;
+			} finally {
+				this.offered = 0;
+			}
+		}
+
+		@Override public void reserveRequired(String part, long bytes) { this.parts.reserveRequired(part, bytes); }
+		@Override public void allocated(String part, long bytes) { this.parts.allocated(part, bytes); }
+		@Override public void retire(String part, long bytes) { this.parts.retire(part, bytes); }
+		@Override public void transfer(String from, String to, long bytes) { this.parts.transfer(from, to, bytes); }
+
+		@Override public NativePublicationSurvey.MaterialReservation materialReservation(long bytes) {
+			if (this.materialFile == null && this.scratch != null && bytes > 0) {
+				try {
+					this.materialFile = NativePublicationSurvey.MaterialReservation.reserve(this.scratch, bytes);
+				} catch (IOException | SecurityException unavailable) {
+					// A failed opening has not accepted an external table. The resident
+					// table must pass its own admission before the first row is built.
+					return null;
+				}
+			}
+			return this.materialFile;
+		}
+
+		@Override public void materialMode(long bytes, boolean external) {
+			this.singleTable = external;
+			if (this.memoryMetrics) System.err.println("RTF_SEGMENT rows=" + bytes + " external=" + external
+				+ " dedicated=" + (this.materialFile == null ? 0 : this.materialFile.chargedBytes()));
+		}
+
+		private BooleanSupplier cancelled = () -> false;
+		private final IslandParts parts = new IslandParts(this::chargeParts);
+		private String pendingStage;
+		private long transientPeak;
+
+		private void chargeParts(String part, long capacity, long held) {
+			var basis = this.fixedReading;
+			long overhead = Math.addExact(HEADROOM, this.retainedGeometry);
+			long returned = Math.min(this.offered, this.reservation.optionalGrant());
+			long required = Math.addExact(overhead, Math.addExact(this.reservation.chargeBase() - returned, capacity));
+			boolean growing = capacity > this.parts.bytes();
+			if (this.memoryMetrics && growing) {
+				System.err.println("RTF_PART phase=" + (part.equals("publication") ? this.pendingStage : part)
+					+ " attempt=" + this.attempt + " epoch=" + this.epoch + " capacity=" + capacity + " live=" + held + " returned=" + returned
+					+ " required=" + required + " protectedPeak=" + this.reservation.guaranteedBytes());
+				this.requiredPeak = Math.max(this.requiredPeak, required);
+				this.transientPeak = Math.max(this.transientPeak, capacity);
+			}
+			try {
+				this.reclaimed = this.reservation.exchange(capacity, held, overhead, HEADROOM, basis.available, basis.baseline, this.offered);
+			} catch (HeapReservations.Shortage shortfall) {
+				if (shortfall.othersInTheWay() || this.protectedIsland) throw refusal(shortfall, true);
+				if (recoverable(shortfall)) {
+					recover(shortfall, this.cancelled, false, () -> this.reclaimed = this.reservation.exchange(
+						capacity, held, overhead, HEADROOM, basis.available, basis.baseline, this.offered));
+					return;
+				}
+				var reading = measure(shortfall.required());
+				try {
+					this.reclaimed = this.reservation.exchange(capacity, held, overhead, HEADROOM, basis.available, basis.baseline, this.offered);
+				} catch (HeapReservations.Shortage failure) {
+					throw refusal(failure, true).after(reading);
+				}
+			}
+		}
+
+		private void computed(Computed computed) {
+			// The completed member still owns its descriptor, artifact identity and continent list.
+			var descriptor = computed.descriptor();
+			long mask = BlockCompositionAssembly.Lease.array(8L * descriptor.coarseLandMask().length);
+			this.memberBytes = Math.addExact(16L << 10, Math.addExact(mask + descriptor.coastalBytes(),
+				8L * computed.riverContinents.length + 4096L * computed.geometryArtifacts.size()));
+			releaseReaders();
+			if (this.compiled == null) return;
+			// At this boundary Q4 is final, workers have drained the exact survey and
+			// the immutable product, rill count and geometry references are all known.
+			var remaining = RemainingWorkspace.of(computed, this.writerThreads);
+			long held = Math.addExact(remaining.retained(), this.memberBytes);
+			long workspace = Math.addExact(held, this.residentArrays);
+			long fixed = Math.addExact(HEADROOM + this.retainedGeometry, workspace);
+			long metadata = HEADROOM + this.memberBytes;
+			this.schedule.phase(Phase.SERIALIZE, fixed, remaining.serialize());
+			this.schedule.phase(Phase.VERIFY, fixed, remaining.verify());
+			this.schedule.phase(Phase.PUBLISH, metadata, remaining.publish());
+			this.reservation.producer(workspace, this.residentArrays, this.parts.live());
+			this.parts.clear();
+			this.workspace = workspace;
+			this.canRetry = false;
+			boolean covered = computed.stored().blockFacts().columns().isEmpty()
+				|| this.singleTable && this.outputBound.segmentBytes() <= dedicatedBytes();
+			// Neither the immutable product nor the writer reads the proposal or the
+			// external pre-material table. Do not retain either into another island.
+			releaseSolver();
+			considerUpgrade(Phase.SERIALIZE, this.residentArrays, false, covered, "computed");
+			if (this.memoryMetrics) System.err.println("RTF_FROZEN held=" + held + " fixed=" + fixed
+				+ " trialPeak=" + this.trialPeak + " work=" + remaining);
+		}
+
+		private long memberBytes;
+
+		/** Change owners only when the pending Q4 branch is closed and a bound
+		 * exists for every remaining operation. A failed upgrade never refuses work. */
+		private void considerUpgrade(Phase next, long held, boolean retry, boolean dedicated, String checkpoint) {
+			var basis = this.fixedReading;
+			if (this.decisions == null || this.protectedIsland) return;
+			this.schedule.remaining(next, retry, dedicated);
+			long fixed = Math.addExact(HEADROOM + this.retainedGeometry, this.reservation.phaseBytes() + this.parts.bytes());
+			var current = new HeapReservations.Handoff(fixed, Math.max(0, fixed - this.retainedGeometry - held), held);
+			long upper = this.schedule.upper();
+			if (upper < fixed) {
+				traceWindow(checkpoint);
+				return;
+			}
+			LatticeSampler.checkCancelled(this.cancelled);
+			try {
+				boolean acquired = this.schedule.bind(this.reservation, current, basis.available, basis.baseline, false);
+				if (!acquired && upper <= basis.available && this.reservation.soleHolder()) {
+					var sample = measure(Math.max(0, upper - held));
+					LatticeSampler.checkCancelled(this.cancelled);
+					acquired = this.schedule.bind(this.reservation, current, basis.available, basis.baseline, sample.collectionRequested());
+				}
+				if (acquired) {
+					this.protectedIsland = true;
+					this.decisions.accept(FluvialPreparationProgress.MemoryDecision.GUARANTEED);
+				}
+				traceWindow(checkpoint);
+			} catch (HeapReservations.Shortage revoked) {
+				throw refusal(revoked, true);
+			}
+		}
+
+		void publicationBytes(String part, long bytes) {
+			this.pendingStage = part;
+			this.parts.window("publication", bytes);
+		}
+
+		void publishedMember() {
+			this.cancelled = () -> false;
+			this.decisions = null;
+			this.proposal = null;
+			this.compiled = null;
+			this.outputDomain = null;
+			this.outputBound = null;
+			this.erosion = null;
+			this.scratch = null;
+			this.parts.clear();
+			this.retainedGeometry = 0;
+			this.workspace = this.memberBytes;
+			this.reservation.completedIsland(this.workspace, false);
+		}
+
+		void handToNext() {
+			this.reservation.completedIsland(this.workspace, true);
+		}
 
 		HeapAllowance(Plan plan, HeapReservations reservations) {
 			this.plan = plan;
 			this.reservations = reservations;
-			this.baseline = reservations.snapshot();
-			this.available = Math.max(0L, LandmassPreparation.this.availableHeap.getAsLong());
-			this.reservation = reservations.open();
+			this.naturalRecovery = LandmassPreparation.this.origin == Origin.OTHER && !plan.profile.isFast()
+				&& reservations.observesReclamation();
+			this.fixedReading = new FixedReading(reservations.snapshot(), Math.max(0L, LandmassPreparation.this.availableHeap.getAsLong()));
+			this.reservation = reservations.open(plan.profile.isFast() ? Origin.OTHER : LandmassPreparation.this.origin);
+		}
+
+		// A live shortfall counts garbage as used. Wait only on the solve owner,
+		// never on a row worker or for a speculative buffer. Only drained graph
+		// boundaries can yield the scheduler slot. Peers keep their priority.
+		private boolean recoverable(HeapReservations.Shortage shortage) {
+			return this.naturalRecovery && shortage.projection != null && !shortage.othersInTheWay()
+				&& Thread.currentThread() == this.coordinator;
+		}
+
+		private void recover(HeapReservations.Shortage shortage, BooleanSupplier cancelled, boolean drained, Runnable admit) {
+			long start = this.memoryMetrics ? System.nanoTime() : 0L;
+			try {
+				this.reservation.awaitReclamation(shortage.required(), cancelled, drained, admit);
+			} catch (HeapReservations.Shortage denied) {
+				throw refusal(denied, true);
+			} finally {
+				if (this.memoryMetrics) System.err.println("RTF_RECOVERY epoch=" + this.epoch + " required=" + shortage.required()
+					+ " before=" + shortage.available() + " after=" + this.reservation.freeForProjection()
+					+ " elapsedNanos=" + (System.nanoTime() - start));
+			}
+		}
+
+		private FixedReading refreshed(HeapReservations.Snapshot baseline, long fresh, long liveAtThisCheck) {
+			// Restore only the proved resident share of the drop in free heap.
+			long ownDrop = Math.min(Math.max(0L, this.fixedReading.available - fresh), liveAtThisCheck);
+			return new FixedReading(baseline, fresh + ownDrop);
 		}
 
 		/** Coordinator only, outside every shared lock. */
 		void admit(long required, long workspace) {
+			admit(required, workspace, 0L);
+		}
+
+		void admit(long required, long workspace, long liveAtThisCheck) {
+			admit(required, workspace, liveAtThisCheck, 0L, 0L, 0L, null);
+		}
+
+		private void admit(long required, long workspace, long liveAtThisCheck, long completed, long deferred, long liveLimit,
+			@Nullable GraphCheck graph) {
+			if (this.memoryMetrics && graph == null) this.requiredPeak = Math.max(this.requiredPeak, required);
+			// Mutually exclusive scratch reduces only this projection. It is not resident
+			// material, cannot reimburse a drop in free heap and is never published to peers.
+			long covered = Math.addExact(liveAtThisCheck, deferred);
+			FullModeWorkspace.Bound first = graph != null && graph.editorRequired() ? this.firstGraph : null;
+			if (first != null) this.firstGraph = null;
+			AdmissionCollector.Reading early = null;
+			long pending = Math.max(0, workspace - this.residentArrays - covered) + HEADROOM;
+			if (first != null) {
+				var request = new HeapReservations.Handoff(required, pending, this.residentArrays + first.held());
+				early = bindPeak(first, request, graph);
+			}
+			if (graph != null && graph.editorRequired() && !graph.wide() && required <= this.fixedReading.available
+				&& required > this.reservation.guaranteedBytes()) {
+				// A handoff may drop the whole previous flow within the collection floor.
+				// Ask once on crossing into one second of editor churn. Only a required
+				// ordinary handoff can use the same final collection as a hard shortage.
+				// Neither the check nor its acceptance threshold changes.
+				long free = this.reservation.freeForProjection();
+				boolean tight = free - pending < (256L << 20) + HEADROOM;
+				if (early == null && tight && !this.nearPressure && free >= pending && this.reservation.soleHolder()) {
+					LatticeSampler.checkCancelled(graph.cancelled());
+					early = LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap, pending, completed > 0);
+					free = this.reservation.freeForProjection();
+				}
+				this.nearPressure = free - pending < (256L << 20) + HEADROOM;
+			}
 			try {
-				reserve(required, workspace);
+				reserve(required, workspace, covered, completed, deferred > 0L, liveLimit, graph, this.fixedReading);
 			} catch (HeapReservations.Shortage shortage) {
-				if (shortage.othersInTheWay()) throw refusal(shortage, true);
-				this.baseline = this.reservations.snapshot();
-				this.available = LandmassPreparation.this.admission.reread(LandmassPreparation.this.availableHeap, required);
+				if (shortage.othersInTheWay()) {
+					var blocked = refusal(shortage, true);
+					throw early == null ? blocked : blocked.after(early);
+				}
+				// A fixed budget refusal carries the original requirement. Only a live projection
+				// can be short because other threads have produced garbage since the last collection.
+				boolean projection = liveAtThisCheck != 0L && shortage.required() < required;
+				if ((graph == null || !graph.optional()) && recoverable(shortage)) {
+					recover(shortage, graph == null ? this.cancelled : graph.cancelled(), graph != null, () -> {
+						var fresh = refreshed(this.reservations.snapshot(), freeHeapReading(), liveAtThisCheck);
+						reserve(required, workspace, covered, completed, deferred > 0L, liveLimit, graph, fresh);
+						this.fixedReading = fresh;
+					});
+					return;
+				}
+				if (!this.naturalRecovery && projection && graph != null && graph.wide()) {
+					LandmassPreparation.this.admission.awaitCoveredFloor(shortage.required(), graph.cancelled());
+				}
+				var baseline = this.reservations.snapshot();
+				boolean force = projection && graph != null && !graph.wide() && graph.editorRequired();
+				if (force) LatticeSampler.checkCancelled(graph.cancelled());
+				boolean collected = early != null && early.collectionRequested();
+				var reading = this.naturalRecovery || collected
+					? new AdmissionCollector.Reading(freeHeapReading(), collected)
+					: LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap, shortage.required(), force);
+				long fresh = reading.available();
+				var candidate = refreshed(baseline, fresh, liveAtThisCheck);
 				try {
-					reserve(required, workspace);
+					// A refused scratch or cache request can fall back and keep solving.
+					// Publish the new reading only after both checks accept its workspace.
+					reserve(required, workspace, covered, completed, deferred > 0L, liveLimit, graph, candidate);
+					this.fixedReading = candidate;
 				} catch (HeapReservations.Shortage afterCollection) {
-					throw refusal(afterCollection, true);
+					if (first != null) {
+						var origin = afterCollection.projection;
+						afterCollection.binding = origin != null ? origin : new HeapReservations.Forecast(required,
+							afterCollection.available(), this.reservations.maxHeapBytes(), Math.max(0,
+								this.reservations.maxHeapBytes() - fresh), reading.collectionRequested());
+					}
+					throw refusal(afterCollection, true).after(reading);
 				}
 			}
 		}
@@ -915,7 +1924,7 @@ public final class LandmassPreparation {
 			// Geometry already built before this sampling step is reflected in the measured heap.
 			long workspace = this.liveArrays + Math.max(0L, geometry - this.retainedGeometry);
 			checkRevoked();
-			if (workspace <= this.workspace && required <= this.available) return;
+			if (workspace <= this.workspace && required <= this.fixedReading.available) return;
 			try {
 				reserve(required, workspace);
 			} catch (HeapReservations.Shortage shortage) {
@@ -924,7 +1933,7 @@ public final class LandmassPreparation {
 		}
 
 		void sampling(PreparationLattice lattice, LandmassOwnership geometry, long residentArrays) {
-			this.liveArrays = (long) lattice.nodes() * BYTES_PER_NODE;
+			this.liveArrays = this.plan.coarseBytes(lattice.nodes()) + this.plan.rillWorkspace(lattice.nodes());
 			this.residentArrays = residentArrays;
 			this.retainedGeometry = geometry.estimatedRetainedBytes();
 			long required = HEADROOM + this.retainedGeometry + this.liveArrays;
@@ -938,8 +1947,331 @@ public final class LandmassPreparation {
 			sampling(lattice, geometry, (3L * Float.BYTES + 2L) * lattice.nodes());
 		}
 
+		void adaptive(long bytes) {
+			resizeAdaptive(bytes, 0L);
+		}
+
+		// The graph callback is immediately followed by its real material handoff.
+		// Consume the ticket before any callback so a retry cannot inherit a prior GC.
+		void graphReady(FullModeWorkspace.Bound first, Consumer<FluvialPreparationProgress.MemoryDecision> decisions) {
+			this.firstGraph = first;
+			this.decisions = decisions;
+			this.boundChecked = true;
+		}
+
+		private @Nullable AdmissionCollector.Reading bindPeak(FullModeWorkspace.Bound bound,
+			HeapReservations.Handoff first, GraphCheck graph) {
+			var basis = this.fixedReading;
+			long upper = this.compiled == null ? Math.addExact(first.fixed(), bound.increment()) : this.schedule.upper();
+			boolean proved = upper >= first.fixed();
+			LatticeSampler.checkCancelled(graph.cancelled());
+			AdmissionCollector.Reading reading = null;
+			HeapReservations.Binding decision;
+			try {
+				decision = this.reservation.bind(first, upper, basis.available, basis.baseline, false, proved);
+				if (decision.proved() && !decision.guaranteed() && !decision.refused() && upper <= decision.fixedBudget()
+					&& upper <= decision.reading().maxHeap() - Origin.EDITOR.headroom(decision.reading().maxHeap())) {
+					LatticeSampler.checkCancelled(graph.cancelled());
+					reading = LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap,
+						Math.max(0, upper - first.held()), !graph.wide() && this.reservation.soleHolder());
+					LatticeSampler.checkCancelled(graph.cancelled());
+					decision = this.reservation.bind(first, upper, basis.available, basis.baseline, reading.collectionRequested(), proved);
+				}
+			} catch (HeapReservations.Shortage revoked) {
+				var denied = refusal(revoked, true);
+				throw reading == null ? denied : denied.after(reading);
+			}
+			if (this.memoryMetrics) System.err.println("RTF_BINDING lower=" + first.fixed() + " upper=" + upper
+				+ " pending=" + first.pending() + " available=" + decision.reading().available()
+				+ " fixed=" + decision.fixedBudget() + " live=" + decision.liveBudget() + " held=" + first.held()
+				+ " guaranteed=" + decision.guaranteed() + " phases=" + bound);
+			// The ordinary fixed and live shortage path below remains the only refusal authority.
+			this.protectedIsland = decision.guaranteed();
+			this.decisions.accept(this.protectedIsland ? FluvialPreparationProgress.MemoryDecision.GUARANTEED
+				: FluvialPreparationProgress.MemoryDecision.ON_DEMAND);
+			return reading;
+		}
+
+		NativeAdaptivePreparation.GraphBudget graphAdmission(PreparationLattice lattice, BooleanSupplier cancelled)
+			throws FluvialPreparationRefusedException {
+			boolean wide = NativeAdaptivePreparation.censusColumns(lattice) > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT;
+			boolean editor = LandmassPreparation.this.origin == Origin.EDITOR && !this.plan.profile.isFast();
+			var required = new GraphCheck(cancelled, wide, editor, false, AdaptiveDrainage.IndexCost.NONE);
+			var optional = new GraphCheck(cancelled, wide, false, true, AdaptiveDrainage.IndexCost.NONE);
+			return (bytes, resident, material, allocation, deferred, increment, index) ->
+				adaptiveGraph(bytes, lattice.nodes(), resident, material, allocation == AdaptiveDrainage.Allocation.RESUME,
+					deferred, increment, allocation == AdaptiveDrainage.Allocation.OPTIONAL ? optional
+						: index.reserved() == 0 ? required : new GraphCheck(cancelled, wide, editor, false, index));
+		}
+
+		// Only the unused coarse balance can be deferred. Never borrow the independent
+		// graph, placement or rill budgets, or repay a drop in free heap with this amount.
+		static long validationDeferral(int nodes, long residentCoarse, long increment) {
+			return Math.max(0L, (long) BYTES_PER_NODE * nodes - residentCoarse - increment);
+		}
+
+		// Between committed epochs resumeCoarse is followed only by timer/stage
+		// bookkeeping and computing the next ProposalBudget. reserveRollback must
+		// pass both checks before begin can grow a single backup. Keep the fixed
+		// coarse reservation and any explicit validation or wide-frame demand.
+		static long beforeProposalIncrement(long increment, int committed, int steps, boolean wide) {
+			return !wide && committed > 0 && committed < steps && increment == Long.MAX_VALUE ? 0L : increment;
+		}
+
+		// Only replace an identified sub-window wholly inside the last proposal.
+		// The remainder, including all unclassified capacity, stays reserved.
+		static long closedProposalWindow(long rebuild, long committed, long held) {
+			return Math.max(rebuild, Math.subtractExact(committed, held));
+		}
+
+		static long networkDeferral(long budget, long resident, long proposal, long exclusive, long next) {
+			if (proposal > budget || exclusive > proposal - resident) return 0;
+			return Math.max(0L, exclusive - next);
+		}
+
+		static long graphOverlap(long live, long stack, long previous, long snapshot) {
+			// graphMaterial carries the stack and the epoch carries the old projection
+			// and saved transfer column. Saddle pages and belt sediment are separate.
+			return Math.max(0, live - stack - previous - snapshot);
+		}
+
+		private void adaptiveGraph(long bytes, int nodes, long residentGraph, long extraMaterial, boolean resumeMaterial, long deferred, long increment,
+			GraphCheck graph) {
+			// These distinct arrays survive every native graph call, including the final routing pass:
+			// ErosionState (25 bytes/node), FlowRouting (14), and continuous rock/rain/bank/supply (16).
+			// The callback also knows which packed primitive arrays already exist at this allocation site.
+			long permanentMaterial = 55L * nodes;
+			long material = Math.addExact(permanentMaterial, extraMaterial);
+			if (this.epochs != null && this.compiled != null) {
+				long previous = this.proposal == null ? 0 : this.proposal.previous();
+				long snapshot = this.proposal == null ? 0 : this.proposal.snapshot();
+				long extra = graphOverlap(this.epochs.live(), this.stackHeld, previous, snapshot);
+				material = Math.addExact(material, extra);
+			}
+			long coarsePeak = this.liveArrays - this.adaptiveBytes;
+			// The coarse solver is suspended throughout this synchronous graph operation. Its live
+			// arrays are already in the heap reading. Always reserve the full coarse workspace
+			// at handback, even when only validation can allocate before the next admission.
+			// No sampled grid exists for a stand-alone graph callback.
+			long residentCoarse = coarsePeak == 0 ? 0 : Math.addExact(this.residentArrays, material);
+			long coarseBudget = Math.min(coarsePeak, (long) BYTES_PER_NODE * nodes);
+			long rills = coarsePeak - coarseBudget;
+			// Graph construction and the baseline fingerprint cannot open an epoch.
+			// Before opening the transaction, reserveProposal replaces this window.
+			if (resumeMaterial && this.compiled != null && this.epoch == 0 && !graph.wide() && increment == Long.MAX_VALUE) {
+				// The reduced bound is valid only for the lifetime of this island's own segment.
+				increment = bootstrapNeed(this.compiled.flow().materialProjectionBound(), this.epochs);
+			}
+			var ending = this.network;
+			this.network = null;
+			if (ending == null && resumeMaterial && this.proposal == null && this.epochs != null
+					&& this.compiled != null && this.erosion != null) {
+				increment = beforeProposalIncrement(increment, this.epoch, this.erosion.steps, graph.wide());
+			}
+			long retired = 0;
+			if (ending != null && resumeMaterial && increment == Long.MAX_VALUE && !graph.wide()
+					&& this.proposal == null && this.epochs != null && this.epoch == this.erosion.steps) {
+				// The two arms share the same bank. Only their maximum is funded.
+				long held = this.epochs.live();
+				long closed = closedProposalWindow(this.exclusive, this.committedWindow, held);
+				retired = networkDeferral(coarseBudget, residentCoarse, this.finalProposal, closed, ending.peak());
+				if (retired > 0) increment = coarseBudget - residentCoarse - retired;
+				if (this.memoryMetrics) System.err.println("RTF_NETWORK budget=" + coarseBudget + " resident=" + residentCoarse
+					+ " proposal=" + this.finalProposal + " exclusive=" + closed + " retainedLease=" + held
+					+ " retired=" + retired + " " + ending);
+			}
+			boolean staged = resumeMaterial && !graph.wide() && increment != Long.MAX_VALUE;
+			var window = FullModeWorkspace.Coarse.of(coarseBudget, residentCoarse,
+				resumeMaterial && increment != Long.MAX_VALUE ? increment : 0L, staged);
+			deferred = Math.addExact(deferred, window.deferred());
+			long coarse = resumeMaterial ? Math.addExact(window.capacity(), rills) : residentCoarse;
+			long workspace = Math.addExact(coarse, bytes);
+			long charge = Math.addExact(HEADROOM + this.retainedGeometry, workspace);
+			if (this.memoryMetrics && !graph.optional()) {
+				this.requiredPeak = Math.max(this.requiredPeak, charge);
+				if (!this.boundChecked && graph.editorRequired()) this.buildPeak = Math.max(this.buildPeak, charge);
+				else if (!resumeMaterial) this.solvePeak = Math.max(this.solvePeak, charge);
+				else if (ending == null && (increment != Long.MAX_VALUE && increment != 0 || graph.index().reserved() != 0)) {
+					this.validationPeak = Math.max(this.validationPeak, charge);
+				} else this.resumePeak = Math.max(this.resumePeak, charge);
+			}
+			if (this.memoryMetrics && graph.index().reserved() != 0) {
+				System.err.println("RTF_CORRIDOR required=" + charge
+					+ " index=" + graph.index().reserved() + " residentTail=" + graph.index().residentTail());
+			}
+			// Until the next graph admission the resumed graph cannot be allocated again.
+			// Only permanent coarse arrays share that guarantee, not the loop's extra material.
+			long completed = resumeMaterial
+				? Math.addExact(residentGraph, Math.min(coarsePeak - this.residentArrays, permanentMaterial)) : 0L;
+			// A live coarse array cannot spend graph, placement or rill workspace. During
+			// graph operations the coarse solver is suspended and cannot allocate at all.
+			long liveLimit = resumeMaterial ? Math.min(increment, window.capacity() - residentCoarse) : 0L;
+			// Network scratch has an absolute material grant, not a second live-array credit.
+			if (retired > 0) liveLimit = 0;
+			this.admit(charge, workspace,
+				Math.addExact(residentCoarse - this.residentArrays, residentGraph) + graph.index().residentTail(), completed, deferred, liveLimit, graph);
+			if (retired > 0) {
+				this.coarseRoom = Math.addExact(this.epochs.live(), ending.scratch());
+				this.readerRetirement = ending.peak() - ending.heritage();
+			} else if (resumeMaterial && this.proposal == null) {
+				this.coarseRoom = liveLimit;
+			}
+			this.liveArrays = Math.addExact(coarsePeak, bytes);
+			this.adaptiveBytes = bytes;
+		}
+
+		// EpochWriteMask may still reference the final int[n] basin labels.
+		// Only the other four topology columns are known to have retired.
+		static long retiredTopology(int nodes) { return 16L * nodes; }
+
+		// The exact survey reads the existing frozen columns. Keep identity tables,
+		// capture copies and all new assembly grants pending. On exit the late trace
+		// merge and any fresh Q4 attempt must not inherit the survey-only credit.
+		static long publicationHeld(long provider, int nodes, long frozenColumns, boolean enter) {
+			return Math.addExact(provider + 55L * nodes, enter ? frozenColumns : 0L);
+		}
+
+		static long publicationLayers(long material, int nodes) {
+			long payload = Math.subtractExact(material, retiredTopology(nodes));
+			return Math.addExact(payload, StoredFormFiles.arrayBytes(4L * nodes) - 4L * nodes);
+		}
+
+		@Override
+		public void handoff(long material, BooleanSupplier cancelled) {
+			var basis = this.fixedReading;
+			LatticeSampler.checkCancelled(cancelled);
+			if (material > 0) {
+				if (this.compiled != null) {
+					// PUBLICATION released the final Flow, corridor index, topology and traversal
+					// buffers. A Q4 retry must resume the coarse account before allocating again.
+					long cells = this.outputDomain.nodes();
+					long layers = publicationLayers(material, this.outputDomain.nodes());
+					this.core = Math.addExact(this.compiled.first(), Math.addExact(69L * cells, layers));
+					this.core = Math.addExact(this.core, this.plan.rillWorkspace(this.outputDomain.nodes()));
+					this.workspace = Math.addExact(this.core, this.frozen);
+					this.schedule.remaining(Phase.EXACT, this.canRetry, this.materialFile != null);
+				}
+				this.publicationBase = Math.addExact(this.workspace, HEADROOM + this.retainedGeometry);
+				if (this.memoryMetrics) this.optional = 0;
+			}
+			long retained = -1L;
+			boolean enter = material > 0;
+			if (this.compiled != null) {
+				retained = publicationHeld(this.providerHeld, this.outputDomain.nodes(), this.frozenColumns, enter);
+				long retired = retiredTopology(this.outputDomain.nodes());
+				material = Math.max(0L, material - retired);
+				this.materialOffset = enter ? retired : 0;
+			}
+			if (this.memoryMetrics) System.err.println("RTF_HANDOFF enter=" + enter
+				+ " required=" + (this.workspace + HEADROOM + this.retainedGeometry) + " material=" + material
+				+ " frozenColumns=" + (enter ? this.frozenColumns : 0));
+			try {
+				this.reservation.handoffPublication(this.workspace, material, this.retainedGeometry, HEADROOM, basis.available, basis.baseline, retained);
+			} catch (HeapReservations.Shortage shortage) {
+				if (shortage.othersInTheWay()) throw refusal(shortage, true);
+				LatticeSampler.checkCancelled(cancelled);
+				if (recoverable(shortage)) {
+					long payload = material, credit = retained;
+					recover(shortage, cancelled, false, () -> this.reservation.handoffPublication(this.workspace, payload,
+						this.retainedGeometry, HEADROOM, basis.available, basis.baseline, credit));
+					return;
+				}
+				var reading = measure(shortage.required());
+				try {
+					LatticeSampler.checkCancelled(cancelled);
+					this.reservation.handoffPublication(this.workspace, material, this.retainedGeometry, HEADROOM, basis.available, basis.baseline, retained);
+				} catch (HeapRefusal revoked) {
+					throw revoked.after(reading);
+				} catch (HeapReservations.Shortage denied) {
+					throw refusal(denied, true).after(reading);
+				}
+			}
+		}
+
+		@Override
+		public long surveyLimit() {
+			long held = this.reservation.guaranteedBytes();
+			return held == 0 ? Long.MAX_VALUE : held - (this.workspace + HEADROOM + this.retainedGeometry);
+		}
+
+		@Override
+		public boolean reserve(long additionalBytes) {
+			return reserve(additionalBytes, true);
+		}
+
+		@Override public boolean reserve(long additionalBytes, boolean required) {
+			var basis = this.fixedReading;
+			try {
+				long requested = Math.addExact(this.reservation.phaseBytes(), additionalBytes);
+				boolean accepted = this.reservation.reservePublication(additionalBytes, this.retainedGeometry, HEADROOM, basis.available,
+					basis.baseline, required, shortage -> this.publicationShortage = shortage);
+				try {
+					if (!accepted && required && recoverable(this.publicationShortage)) {
+						recover(this.publicationShortage, this.cancelled, false, () -> {
+							if (!this.reservation.reservePublication(additionalBytes, this.retainedGeometry, HEADROOM,
+								basis.available, basis.baseline, true, failure -> this.publicationShortage = failure)) {
+								throw this.publicationShortage;
+							}
+						});
+						accepted = true;
+					}
+				} finally {
+					if (this.memoryMetrics) {
+						long absolute = Math.addExact(Math.addExact(requested, this.retainedGeometry + HEADROOM), this.parts.bytes());
+						if (required) {
+							this.requiredPeak = Math.max(this.requiredPeak, absolute);
+							if (accepted) this.grantedPeak = Math.max(this.grantedPeak, absolute);
+							else this.deniedPeak = Math.max(this.deniedPeak, absolute);
+						}
+						this.optional = this.reservation.optionalGrant();
+						this.optionalPeak = Math.max(this.optionalPeak, this.optional);
+						System.err.println("RTF_GRANT phase=survey mandatory=" + required + " delta=" + additionalBytes
+							+ " required=" + absolute
+							+ " protectedPeak=" + this.reservation.guaranteedBytes()
+							+ " optional=" + this.optional + " accepted=" + accepted);
+					}
+				}
+				return accepted;
+			} catch (HeapReservations.Shortage revoked) {
+				throw refusal(revoked, true);
+			}
+		}
+
+		private long freeHeapReading() {
+			return Math.max(0, LandmassPreparation.this.availableHeap.getAsLong());
+		}
+
+		@Override
+		public AdmissionCollector.Reading measure(long bytes) {
+			return this.naturalRecovery ? new AdmissionCollector.Reading(freeHeapReading(), false)
+				: LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap, bytes, false);
+		}
+
+		@Override
+		public HeapRefusal refusal(long bytes) {
+			return refusal(this.publicationShortage, true);
+		}
+
+		@Override
+		public void retainedPages(long bytes) {
+			this.reservation.retainedPages(Math.subtractExact(bytes, this.materialOffset));
+		}
+
+		@Override
+		public void release() {
+			this.reservation.releasePublication(this.workspace);
+		}
+
+		private void resizeAdaptive(long bytes, long liveAtThisCheck) {
+			if (bytes == this.adaptiveBytes && liveAtThisCheck == 0L) return;
+			long workspace = Math.addExact(this.liveArrays, bytes - this.adaptiveBytes);
+			this.admit(Math.addExact(HEADROOM + this.retainedGeometry, workspace), workspace, liveAtThisCheck);
+			this.liveArrays = workspace;
+			this.adaptiveBytes = bytes;
+		}
+
 		void growth(PreparationLattice current, PreparationLattice next, long reclaimable, LandmassOwnership geometry) {
-			this.liveArrays = arrayHeapBytes(current, next);
+			this.liveArrays = this.plan.arrayHeapBytes(current, next) + this.plan.rillWorkspace(next.nodes());
 			// Candidate and river-map buffers can become unreachable during classification before the sampled result exists.
 			this.residentArrays = Math.min(reclaimable, (long) Float.BYTES * current.nodes());
 			this.retainedGeometry = geometry.estimatedRetainedBytes();
@@ -950,8 +2282,30 @@ public final class LandmassPreparation {
 		}
 
 		private void reserve(long required, long workspace) {
-			this.reservation.admitSolve(required, workspace, this.residentArrays, HEADROOM, this.available, this.baseline);
+			reserve(required, workspace, 0L, 0L, false, 0L, null, this.fixedReading);
+		}
+
+		private void reserve(long required, long workspace, long covered, long completed, boolean staged, long liveLimit,
+			@Nullable GraphCheck graph, FixedReading reading) {
+			if (this.memoryMetrics && graph != null && !graph.optional() && (completed != 0 || this.protectedIsland)) {
+				System.err.println("RTF_REQUIRED phase=graph attempt=" + this.attempt + " epoch=" + this.epoch
+					+ " required=" + (required + this.parts.bytes()) + " protectedPeak=" + this.reservation.guaranteedBytes()
+					+ " pending=" + (HEADROOM + Math.max(0L, workspace - this.residentArrays - covered))
+					+ " completed=" + completed + " liveLimit=" + liveLimit);
+			}
+			this.reservation.admitSolve(required, workspace, this.residentArrays, HEADROOM, reading.available, reading.baseline,
+				covered, completed, staged, liveLimit, graph == null ? AdaptiveDrainage.IndexCost.NONE : graph.index());
 			this.workspace = workspace;
+			var observer = LandmassPreparation.this.heapAdmissionsForTest;
+			if (observer != null) observer.accept(required);
+		}
+
+		void liveWorkspace(int @Nullable [] workspace, Object... columns) {
+			this.reservation.liveWorkspace(workspace, columns);
+		}
+
+		void liveIndex(int @Nullable [] tail, Object... columns) {
+			this.reservation.liveWorkspace(true, tail, columns);
 		}
 
 		void checkRevoked() {
@@ -964,17 +2318,64 @@ public final class LandmassPreparation {
 				Math.max(0L, shortage.available()), settled, shortage);
 		}
 
-		@Override public void close() { this.reservation.close(); }
+		@Override public void close() {
+			if (this.memoryMetrics) System.err.println("RTF_LEASE held=" + this.reservation.guaranteedBytes()
+				+ " required=" + this.requiredPeak + " build=" + this.buildPeak + " solve=" + this.solvePeak
+				+ " accepted=" + this.grantedPeak + " denied=" + this.deniedPeak
+				+ " grantPeak=" + this.grantPeak + " grantStage=" + this.grantStage + " optionalPeak=" + this.optionalPeak
+				+ " namedPeak=" + this.parts.peak() + " transientPeak=" + this.transientPeak + " lastPhase=" + this.pendingStage
+				+ " validation=" + this.validationPeak + " resume=" + this.resumePeak + " sweepLimit=" + surveyLimit());
+			try (var cleanup = new ReadyLeases.Cleanup()) {
+				cleanup.add(this::releaseSolver);
+				cleanup.add(this.parts::clear);
+				cleanup.add(this.reservation::close);
+			}
+		}
+
+		private void releaseSolver() {
+			try (var cleanup = new ReadyLeases.Cleanup()) {
+				cleanup.add(this::releaseReaders);
+				if (this.epochs != null) {
+					cleanup.add(this.epochs::close);
+					this.epochs = null;
+				}
+				if (this.materialFile != null) {
+					var file = this.materialFile;
+					this.materialFile = null;
+					cleanup.add(() -> {
+						try {
+							file.close();
+						} catch (IOException failure) {
+							throw new java.io.UncheckedIOException(failure);
+						}
+					});
+				}
+			}
+		}
 	}
 
 	/** settled: the shared collection and the fresh reading have already been taken for this refusal. */
-	private static final class HeapRefusal extends RuntimeException {
+	static final class HeapRefusal extends RuntimeException {
 		private static final long serialVersionUID = 1L;
 		private final String work, detail;
 		private final QualityRule rule;
 		private final long required, available;
 		private final boolean settled;
 		private final @Nullable HeapReservations.Shortage shortage;
+		private final long heapUsed = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+		private boolean collectionRequested;
+		private @Nullable Stage allocationStage;
+		private @Nullable HeapReservations.Forecast discovery;
+
+		FluvialPreparationRefusedException domainFailure(FluvialQuality quality, BlockPos point) {
+			if (this.discovery == null) {
+				return FluvialPreparationRefusedException.canonical(report(Stage.DOMAIN), quality, point.getX(), point.getZ());
+			}
+			var reading = new HeapReservations.Forecast(this.discovery.peak(), this.discovery.available(),
+				this.discovery.maxHeap(), this.discovery.used(), this.collectionRequested);
+			reading.warn("DOMAIN");
+			return FluvialPreparationRefusedException.memoryForecast(reading.minimumHeap(Origin.EDITOR), reading.maxHeap(), true);
+		}
 
 		HeapRefusal(String work, String detail, QualityRule rule, long required, long available, boolean settled) {
 			this(work, detail, rule, required, available, settled, null);
@@ -988,6 +2389,20 @@ public final class LandmassPreparation {
 		HeapRefusal settledWith(long freshAvailable) {
 			return new HeapRefusal(this.work, this.detail, this.rule, this.required, freshAvailable, true, this.shortage);
 		}
+		HeapRefusal after(AdmissionCollector.Reading reading) {
+			this.collectionRequested |= reading.collectionRequested();
+			return this;
+		}
+
+		// Log only a terminal refusal. Optional graph pages and preview cache misses may recover.
+		Refused report(Stage stage) {
+			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={}",
+				this.work, this.required, this.available, this.allocationStage == null ? stage : this.allocationStage,
+				Runtime.getRuntime().maxMemory(), this.heapUsed, this.collectionRequested);
+			return outcome();
+		}
+
 		Refused outcome() {
 			String held = this.shortage != null && this.shortage.othersInTheWay()
 				? ", " + this.shortage.heldByOthers() + " reserved by other workspaces" : "";
@@ -1015,7 +2430,7 @@ public final class LandmassPreparation {
 				return false;
 			};
 			this.tracker = new PreparationProgressTracker(progress == null ? ignored -> {} : progress, 1);
-			this.control = new SolveControlAdapter(this.cancelled, this::step, this.tracker.erosionFraction()).controlled(work);
+			this.control = new SolveControlAdapter(this.cancelled, this::step, this.tracker.erosionFraction(), this.tracker::checkpoint).controlled(work);
 		}
 
 		int admit() { return this.control.checkpoint(true); }

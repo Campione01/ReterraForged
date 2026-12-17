@@ -10,6 +10,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
@@ -35,7 +37,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CanonicalWo
  * the source's geometry store is no lookup's: the source's publisher meets it, holding no lock (review 2, MAJOR 1).
  */
 class CanonicalSourceAdmissionRetryTest {
-	private static final long SEED = 42L, SHORT = 1L << 20, AMPLE = 1L << 30, WAIT = java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+	private static final long SEED = 42L, SHORT = 1L << 20, AMPLE = 1L << 30, WAIT = TestDeadlines.nanos(60, TimeUnit.SECONDS);
 
 	@BeforeAll
 	static void bootstrap() {
@@ -106,13 +108,13 @@ class CanonicalSourceAdmissionRetryTest {
 		source.attachStore(store(directory));
 		try (var overlay = overlay(source, watch)) {
 			assertFalse(discover(overlay, 0, 0).isEmpty(), "the request answered although the store refused the write");
-			assertTrue(source.awaitPublications(WAIT));
+			assertTrue(source.awaitPublications(WAIT), TestDeadlines::load);
 			assertEquals(new StorePublisher.Counts(0, 1, 0, 0), source.publications());
 			assertEquals(0, watch.collections(), "the store only refuses");
 			// The next request inside the topology leaves it once the write has waited: the publisher tries again.
 			clock.addAndGet(StorePublisher.RETRY_DELAY_NANOS);
 			assertFalse(discover(overlay, 1, 1).isEmpty());
-			assertTrue(source.awaitPublications(WAIT));
+			assertTrue(source.awaitPublications(WAIT), TestDeadlines::load);
 			assertEquals(new StorePublisher.Counts(1, 1, 0, 0), source.publications(), "written after the collection");
 			assertEquals(1, watch.collections());
 			assertEquals(List.of(), watch.violations(), "no collection while a named lock is held");
@@ -133,12 +135,12 @@ class CanonicalSourceAdmissionRetryTest {
 		source.attachStore(store(directory));
 		try (var overlay = overlay(source, watch)) {
 			assertFalse(discover(overlay, 0, 0).isEmpty(), "the request answered although the store refused the write");
-			assertTrue(source.awaitPublications(WAIT));
+			assertTrue(source.awaitPublications(WAIT), TestDeadlines::load);
 			assertEquals(1, reads.get(), "the store's refusal");
 			for (int cell = 1; cell < StorePublisher.MAX_TRIES; cell++) {
 				clock.addAndGet(StorePublisher.RETRY_DELAY_NANOS);
 				assertFalse(discover(overlay, cell, cell).isEmpty());
-				assertTrue(source.awaitPublications(WAIT));
+				assertTrue(source.awaitPublications(WAIT), TestDeadlines::load);
 			}
 			assertEquals(3, reads.get(), "one fresh reading of the store's supply before each further try, and no write");
 			assertEquals(1, watch.collections(), "a lasting shortage costs one collection in the interval");
@@ -156,7 +158,7 @@ class CanonicalSourceAdmissionRetryTest {
 		source.attachStore(store(directory));
 		try {
 			assertFalse(source.locate(0, 0).isEmpty(), "the request answered although the store refused the write");
-			assertTrue(source.awaitPublications(WAIT));
+			assertTrue(source.awaitPublications(WAIT), TestDeadlines::load);
 			assertEquals(new StorePublisher.Counts(0, 1, 0, 0), source.publications());
 			assertInstanceOf(GeodesicOwnershipStore.MemoryRefusedException.class, source.lastPublicationFailure(), "the store's own refusal");
 			assertEquals(0, watch.collections(), "a refusal of the store only refuses");

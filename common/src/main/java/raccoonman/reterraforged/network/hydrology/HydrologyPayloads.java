@@ -32,6 +32,10 @@ import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Pending;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Point;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Priority;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Quality;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.NeighborReason;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.NeighborState;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.PreparationNeighbor;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.QueueState;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Reason;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.RequestState;
@@ -46,7 +50,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyUpdate.Result;
 
 /** The shared v1 play payloads. The game frames one payload per custom payload packet. */
 public final class HydrologyPayloads {
-	public static final String PROTOCOL_VERSION = "1";
+	public static final String PROTOCOL_VERSION = "5";
 
 	private static final HexFormat HEX = HexFormat.of();
 	private static final int ID_BYTES = 2 * Long.BYTES;
@@ -55,7 +59,7 @@ public final class HydrologyPayloads {
 	private static final int MAP_SAMPLE_BYTES = HydrologyLimits.TILE_SIDE * HydrologyLimits.TILE_SIDE;
 	private static final int MAP_OWNER_BYTES = ID_BYTES + Byte.BYTES;
 	private static final int RIVER_SEGMENT_BYTES = 4 * Short.BYTES + 2 * Byte.BYTES;
-	private static final int LANDMASS_MIN_BYTES = ID_BYTES + 9 * Byte.BYTES + Short.BYTES + 2 * Integer.BYTES + 3 * Long.BYTES;
+	private static final int LANDMASS_MIN_BYTES = ID_BYTES + 9 * Byte.BYTES + 2 * Short.BYTES + 2 * Integer.BYTES + 4 * Long.BYTES;
 	private static final int PENDING_BYTES = 5 * Integer.BYTES + 2 * Byte.BYTES;
 	private static final int TILE_STATES_MIN_BYTES = TILE_KEY_BYTES + Long.BYTES + Short.BYTES;
 
@@ -66,6 +70,7 @@ public final class HydrologyPayloads {
 	private static final int PREGENERATE_LANDMASS = 4;
 	private static final int PREGENERATE = 5;
 	private static final int CANCEL = 6;
+	private static final int SET_FAST_MODE = 7;
 
 	// These assignments are part of the v1 format and independent of the DTO enum order.
 	private static final StreamCodec<FriendlyByteBuf, Action> ACTION = tags(Map.of(
@@ -77,9 +82,16 @@ public final class HydrologyPayloads {
 		HydrologyAvailability.WORLD_UNAVAILABLE, 3, HydrologyAvailability.AVAILABLE, 4));
 	private static final StreamCodec<FriendlyByteBuf, Quality> QUALITY = tags(Map.of(
 		Quality.PRESET, 0, Quality.DRAFT, 1, Quality.FAST, 2, Quality.BALANCED, 3, Quality.DETAILED, 4));
+	private static final StreamCodec<FriendlyByteBuf, FastMode> FAST_MODE = tags(Map.of(
+		FastMode.PRESET, 0, FastMode.STANDARD, 1, FastMode.FAST, 2));
+	private static final StreamCodec<FriendlyByteBuf, NeighborState> NEIGHBOR_STATE = tags(Map.of(
+		NeighborState.DEFERRED, 0, NeighborState.REFUSED, 1));
+	private static final StreamCodec<FriendlyByteBuf, NeighborReason> NEIGHBOR_REASON = tags(Map.of(
+		NeighborReason.EXPLORATION, 0, NeighborReason.TIME_BUDGET, 1, NeighborReason.NODE_BUDGET, 2,
+		NeighborReason.ADAPTIVE_SUPPORT_UNCERTIFIED, 3));
 	private static final StreamCodec<FriendlyByteBuf, State> STATE = tags(Map.of(
 		State.UNCOMPUTED, 0, State.QUEUED, 1, State.COMPUTING, 2, State.READY, 3, State.REFUSED, 4,
-		State.DAMAGED, 5, State.TEMPORARILY_UNAVAILABLE, 6));
+		State.DAMAGED, 5, State.TEMPORARILY_UNAVAILABLE, 6, State.QUICK_HYDROLOGY, 7));
 	private static final StreamCodec<FriendlyByteBuf, QueueState> QUEUE_STATE = tags(Map.of(
 		QueueState.NONE, 0, QueueState.LOOKUP, 1, QueueState.WAITING_FOR_SLOT, 2, QueueState.SUSPENDING, 3,
 		QueueState.SUSPENDED, 4, QueueState.WAITING_FOR_MEMORY, 5));
@@ -89,12 +101,14 @@ public final class HydrologyPayloads {
 		entry(Stage.ANCHOR, 0), entry(Stage.DOMAIN, 1), entry(Stage.LATTICE, 2), entry(Stage.SAMPLING, 3),
 		entry(Stage.EXCLUSION, 4), entry(Stage.CONDITIONING, 5), entry(Stage.EVOLUTION, 6), entry(Stage.NETWORK, 7),
 		entry(Stage.STORED_FORM, 8), entry(Stage.SERIALIZING, 9), entry(Stage.VERIFYING, 10), entry(Stage.MANIFEST, 11),
-		entry(Stage.COMMITTING, 12), entry(Stage.READY, 13)));
+		entry(Stage.COMMITTING, 12), entry(Stage.READY, 13), entry(Stage.CENSUS, 14), entry(Stage.RECALCULATING, 15)));
 	private static final StreamCodec<FriendlyByteBuf, Reason> REASON = tags(Map.ofEntries(
 		entry(Reason.NONE, 0), entry(Reason.WORLD_REFUSAL, 1), entry(Reason.OVER_NODE_BUDGET, 2),
 		entry(Reason.OPEN_DOMAIN, 3), entry(Reason.DAMAGED_ENTRY, 4), entry(Reason.STALE_ENTRY, 5),
 		entry(Reason.NOT_ENOUGH_MEMORY, 6), entry(Reason.IO_ERROR, 7), entry(Reason.NOT_AVAILABLE, 8),
-		entry(Reason.NO_OWNED_LAND, 9), entry(Reason.OUTSIDE_BORDER, 10), entry(Reason.CAPACITY, 11)));
+		entry(Reason.NO_OWNED_LAND, 9), entry(Reason.OUTSIDE_BORDER, 10), entry(Reason.CAPACITY, 11),
+		entry(Reason.ADAPTIVE_SUPPORT_UNCERTIFIED, 12), entry(Reason.FULL_MODE_TOO_LARGE, 13),
+		entry(Reason.QUICK_HYDROLOGY, 14), entry(Reason.FULL_MODE_MEMORY, 15)));
 	private static final StreamCodec<FriendlyByteBuf, Origin> ORIGIN = tags(Map.of(Origin.LIVE, 0, Origin.COMMITTED_METADATA, 1));
 	private static final StreamCodec<FriendlyByteBuf, RequestState> REQUEST_STATE = tags(Map.of(
 		RequestState.QUEUED, 0, RequestState.DISCOVERING, 1, RequestState.ACTIVE, 2, RequestState.RETRY_PENDING, 3));
@@ -267,6 +281,10 @@ public final class HydrologyPayloads {
 				buf.writeByte(SET_QUALITY);
 				QUALITY.encode(buf, quality.quality());
 			}
+			case HydrologyControlRequest.SetFastMode mode -> {
+				buf.writeByte(SET_FAST_MODE);
+				FAST_MODE.encode(buf, mode.fastMode());
+			}
 			case HydrologyControlRequest.PregenerateLandmass landmass -> {
 				buf.writeByte(PREGENERATE_LANDMASS);
 				writeId(buf, landmass.id());
@@ -291,6 +309,7 @@ public final class HydrologyPayloads {
 			case SET_START_AHEAD -> new HydrologyControlRequest.SetStartAhead(buf.readInt());
 			case SET_WORKERS -> new HydrologyControlRequest.SetWorkers(buf.readInt(), buf.readInt());
 			case SET_QUALITY -> new HydrologyControlRequest.SetQuality(QUALITY.decode(buf));
+			case SET_FAST_MODE -> new HydrologyControlRequest.SetFastMode(FAST_MODE.decode(buf));
 			case PREGENERATE_LANDMASS -> new HydrologyControlRequest.PregenerateLandmass(readId(buf));
 			case PREGENERATE -> new HydrologyControlRequest.Pregenerate(readRequestKey(buf));
 			case CANCEL -> new HydrologyControlRequest.Cancel(readRequestKey(buf));
@@ -345,28 +364,41 @@ public final class HydrologyPayloads {
 
 	private static void writeSnapshot(FriendlyByteBuf buf, HydrologySnapshot snapshot) {
 		writeActivity(buf, snapshot.activity());
-		buf.writeBoolean(snapshot.indexComplete());
-		writeOptional(buf, snapshot.settings(), HydrologyPayloads::writeSettings);
+		var settings = snapshot.settings();
+		boolean fastFields = settings != null && (settings.fastMode() != FastMode.PRESET
+			|| settings.effectiveFastMode() != FastMode.STANDARD || settings.pendingFastMode() != null);
+		boolean neighborRows = !snapshot.preparationNeighbors().isEmpty();
+		buf.writeByte((snapshot.indexComplete() ? 1 : 0) | (snapshot.neighborDiscoveryComplete() ? 0 : 2)
+			| (fastFields ? 4 : 0) | (neighborRows ? 8 : 0) | (snapshot.fixedSet() ? 16 : 0));
+		writeOptional(buf, settings, (out, value) -> writeSettings(out, value, fastFields));
 		if (snapshot.settings() != null) {
 			writeList(buf, snapshot.entries(), HydrologyPayloads::writeLandmass);
 			writeOptional(buf, snapshot.nextAfter(), HydrologyPayloads::writeId);
 			writeList(buf, snapshot.pending(), HydrologyPayloads::writePending);
 			writeList(buf, snapshot.tileStates(), HydrologyPayloads::writeTileStates);
 		}
+		if (neighborRows) writeList(buf, snapshot.preparationNeighbors(), HydrologyPayloads::writePreparationNeighbor);
 	}
 
 	private static HydrologySnapshot readSnapshot(FriendlyByteBuf buf) {
 		Activity activity = readActivity(buf);
-		boolean indexComplete = readFlag(buf);
-		Settings settings = readOptional(buf, HydrologyPayloads::readSettings);
-		if (settings == null) {
-			return new HydrologySnapshot(activity, null, List.of(), null, indexComplete, List.of(), List.of());
-		}
-		List<Landmass> entries = readList(buf, HydrologyLimits.MAX_STATUS_ROWS, LANDMASS_MIN_BYTES, HydrologyPayloads::readLandmass);
-		String nextAfter = readOptional(buf, HydrologyPayloads::readId);
-		List<Pending> pending = readList(buf, HydrologyLimits.MAX_PENDING_ROWS, PENDING_BYTES, HydrologyPayloads::readPending);
-		List<HydrologyMapTile.States> tileStates = readList(buf, HydrologyLimits.MAX_TILES, TILE_STATES_MIN_BYTES, HydrologyPayloads::readTileStates);
-		return new HydrologySnapshot(activity, settings, entries, nextAfter, indexComplete, pending, tileStates);
+		int flags = buf.readUnsignedByte();
+		if ((flags & ~31) != 0) throw new IllegalArgumentException("Invalid hydrology coverage flags");
+		boolean indexComplete = (flags & 1) != 0;
+		boolean neighborDiscoveryComplete = (flags & 2) == 0;
+		boolean fastFields = (flags & 4) != 0;
+		Settings settings = readOptional(buf, in -> readSettings(in, fastFields));
+		if (fastFields && settings == null) throw new IllegalArgumentException("FAST fields require settings");
+		List<Landmass> entries = settings == null ? List.of() : readList(buf, HydrologyLimits.MAX_STATUS_ROWS, LANDMASS_MIN_BYTES, HydrologyPayloads::readLandmass);
+		String nextAfter = settings == null ? null : readOptional(buf, HydrologyPayloads::readId);
+		List<Pending> pending = settings == null ? List.of() : readList(buf, HydrologyLimits.MAX_PENDING_ROWS, PENDING_BYTES, HydrologyPayloads::readPending);
+		List<HydrologyMapTile.States> tileStates = settings == null ? List.of()
+			: readList(buf, HydrologyLimits.MAX_TILES, TILE_STATES_MIN_BYTES, HydrologyPayloads::readTileStates);
+		var neighbors = (flags & 8) == 0 ? List.<PreparationNeighbor>of()
+			: readList(buf, HydrologyLimits.MAX_PREPARATION_NEIGHBORS, ID_BYTES + 2 * Integer.BYTES + 2 * Byte.BYTES,
+				HydrologyPayloads::readPreparationNeighbor);
+		return new HydrologySnapshot(activity, settings, entries, nextAfter, indexComplete, pending, tileStates,
+			neighborDiscoveryComplete, neighbors, (flags & 16) != 0);
 	}
 
 	private static void writeActivity(FriendlyByteBuf buf, Activity activity) {
@@ -389,7 +421,7 @@ public final class HydrologyPayloads {
 			buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt());
 	}
 
-	private static void writeSettings(FriendlyByteBuf buf, Settings settings) {
+	private static void writeSettings(FriendlyByteBuf buf, Settings settings, boolean fastFields) {
 		buf.writeInt(settings.startAheadBlocks());
 		buf.writeInt(settings.busyWorkers());
 		buf.writeInt(settings.idleWorkers());
@@ -400,11 +432,30 @@ public final class HydrologyPayloads {
 		QUALITY.encode(buf, settings.qualityMode());
 		QUALITY.encode(buf, settings.effectiveQuality());
 		buf.writeInt(settings.nodeBudget());
+		if (fastFields) {
+			FAST_MODE.encode(buf, settings.fastMode());
+			FAST_MODE.encode(buf, settings.effectiveFastMode());
+			writeOptional(buf, settings.pendingFastMode(), FAST_MODE::encode);
+		}
 	}
 
-	private static Settings readSettings(FriendlyByteBuf buf) {
+	private static Settings readSettings(FriendlyByteBuf buf, boolean fastFields) {
 		return new Settings(buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(),
-			buf.readInt(), QUALITY.decode(buf), QUALITY.decode(buf), buf.readInt());
+			buf.readInt(), QUALITY.decode(buf), QUALITY.decode(buf), buf.readInt(),
+			fastFields ? FAST_MODE.decode(buf) : FastMode.PRESET,
+			fastFields ? FAST_MODE.decode(buf) : FastMode.STANDARD,
+			fastFields ? readOptional(buf, FAST_MODE::decode) : null);
+	}
+
+	private static void writePreparationNeighbor(FriendlyByteBuf buf, PreparationNeighbor neighbor) {
+		writeId(buf, neighbor.id());
+		writePoint(buf, neighbor.anchor());
+		NEIGHBOR_STATE.encode(buf, neighbor.state());
+		NEIGHBOR_REASON.encode(buf, neighbor.reason());
+	}
+
+	private static PreparationNeighbor readPreparationNeighbor(FriendlyByteBuf buf) {
+		return new PreparationNeighbor(readId(buf), readPoint(buf), NEIGHBOR_STATE.decode(buf), NEIGHBOR_REASON.decode(buf));
 	}
 
 	private static void writeLandmass(FriendlyByteBuf buf, Landmass landmass) {
@@ -424,13 +475,16 @@ public final class HydrologyPayloads {
 		buf.writeLong(landmass.elapsedMillis());
 		REASON.encode(buf, landmass.reason());
 		ORIGIN.encode(buf, landmass.origin());
+		buf.writeShort(landmass.stageProgressPermille());
+		buf.writeLong(landmass.estimatedRemainingMillis());
 	}
 
 	private static Landmass readLandmass(FriendlyByteBuf buf) {
 		return new Landmass(readId(buf), readOptional(buf, HydrologyPayloads::readPoint), readOptional(buf, HydrologyPayloads::readBounds),
 			STATE.decode(buf), QUEUE_STATE.decode(buf), readOptional(buf, PRIORITY::decode), readOptional(buf, STAGE::decode),
 			buf.readShort(), buf.readInt(), readOptional(buf, QUALITY::decode), buf.readInt(),
-			buf.readLong(), buf.readLong(), buf.readLong(), REASON.decode(buf), ORIGIN.decode(buf));
+			buf.readLong(), buf.readLong(), buf.readLong(), REASON.decode(buf), ORIGIN.decode(buf),
+			buf.readShort(), buf.readLong());
 	}
 
 	private static void writePoint(FriendlyByteBuf buf, Point point) {

@@ -3,14 +3,21 @@ package raccoonman.reterraforged.client.gui.screen.hydrology;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.ToIntFunction;
 
 import org.jetbrains.annotations.Nullable;
+import org.lwjgl.glfw.GLFW;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.tree.CommandNode;
 
 import net.minecraft.Util;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
@@ -22,9 +29,15 @@ import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Tooltips;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialPanel;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialStatusBadge;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
+import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.network.hydrology.HydrologyAvailability;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
@@ -32,6 +45,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologyScreenHook;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Landmass;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Reason;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.IdleSettings;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.RuntimeStatusV2;
 
@@ -69,6 +83,30 @@ public class HydrologyScreen extends Screen {
 	private HydrologyMapWidget map;
 	private Button pause;
 	private Button done;
+	// Export: sends /rtf hydrology export for an operator, beside Done when the footer has room.
+	private Button export;
+	private boolean exportFits;
+	private long exportSentAt = Long.MIN_VALUE;
+	ExportChannel exportChannel = new ExportChannel() {
+		@Override
+		@Nullable
+		public CommandDispatcher<?> commands() {
+			var connection = HydrologyScreen.this.minecraft == null ? null : HydrologyScreen.this.minecraft.getConnection();
+			return connection == null ? null : connection.getCommands();
+		}
+
+		@Override
+		public boolean send(String command) {
+			var connection = HydrologyScreen.this.minecraft == null ? null : HydrologyScreen.this.minecraft.getConnection();
+			if (connection == null) return false;
+			connection.sendCommand(command);
+			return true;
+		}
+	};
+	static final String EXPORT_COMMAND = "rtf hydrology export";
+	private static final List<String> EXPORT_PATH = List.of("rtf", "hydrology", "export");
+	static final int EXPORT_WIDTH = 100;
+	private static final int MIN_EXPORT_WIDTH = 60;
 	// The tab the player chose, by kind, so a resize restores it.
 	@Nullable
 	private Class<? extends Tab> currentTab;
@@ -143,6 +181,7 @@ public class HydrologyScreen extends Screen {
 			// A resize builds new widgets; the old map's pictures go with it.
 			this.map.releaseTextures();
 		}
+		this.export = null;
 		this.layout = HydrologyLayout.of(this.width, this.height, side -> HydrologyLegend.rows(this.font, side));
 		this.map = this.addRenderableWidget(new HydrologyMapWidget(this.model, this.view, this::picked));
 		this.map.setRectangle(this.layout.map().width(), this.layout.map().height(), this.layout.map().x(), this.layout.map().y());
@@ -173,6 +212,12 @@ public class HydrologyScreen extends Screen {
 
 		this.done = this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> this.onClose())
 			.bounds(this.layout.done().x(), this.layout.done().y(), this.layout.done().width(), this.layout.done().height()).build());
+		HydrologyLayout.Rect done = this.layout.done();
+		int exportWidth = Math.max(0, Math.min(EXPORT_WIDTH, done.x() - 8 - this.layout.content().x()));
+		this.exportFits = exportWidth >= MIN_EXPORT_WIDTH;
+		this.export = this.addRenderableWidget(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_EXPORT), button -> this.export())
+			.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_EXPORT_TOOLTIP)))
+			.bounds(done.x() - 8 - exportWidth, done.y(), exportWidth, done.height()).build());
 
 		this.session.start(this.wantedTiles());
 		this.refreshWidgets();
@@ -217,6 +262,61 @@ public class HydrologyScreen extends Screen {
 		this.minecraft.setScreen(this.parent);
 	}
 
+	// A settings column too short for its controls scrolls under the wheel and with Page Up and Page Down.
+	private boolean settingsScrollable() {
+		return this.mode() == Mode.OPERATOR && this.tabs != null && this.tabs.getCurrentTab() == this.settingsTab && this.settingsTab.scrollable();
+	}
+
+	@Override
+	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+		if (scrollY != 0.0D && this.settingsScrollable() && this.layout.body().contains(mouseX, mouseY)
+			&& this.settingsTab.scrollBy(scrollY < 0.0D ? 1 : -1)) {
+			return true;
+		}
+		return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+	}
+
+	@Override
+	public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+		if ((keyCode == GLFW.GLFW_KEY_PAGE_DOWN || keyCode == GLFW.GLFW_KEY_PAGE_UP) && this.settingsScrollable()
+			&& this.settingsTab.scrollBy(keyCode == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1)) {
+			return true;
+		}
+		return super.keyPressed(keyCode, scanCode, modifiers);
+	}
+
+	Button exportButton() {
+		return this.export;
+	}
+
+	/** Where the export command goes: the server's command tree for this player, and the connection that sends it. */
+	interface ExportChannel {
+		@Nullable
+		CommandDispatcher<?> commands();
+
+		boolean send(String command);
+	}
+
+	/** Whether the server lets this player export: it sends each player only the command nodes they may run. */
+	static boolean exportPermitted(@Nullable CommandDispatcher<?> commands) {
+		if (commands == null) return false;
+		CommandNode<?> node = commands.getRoot();
+		for (String name : EXPORT_PATH) {
+			node = node.getChild(name);
+			if (node == null) return false;
+		}
+		return true;
+	}
+
+	// The server writes the ZIP and answers in chat, which shows once the screen closes; the button rests while the note shows.
+	private void export() {
+		if (!this.exportChannel.send(EXPORT_COMMAND)) return;
+		long now = this.clock.getAsLong();
+		this.exportSentAt = now;
+		this.localFeedback = new HydrologyControls.Feedback(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_EXPORT_SENT), HydrologyControls.Tone.NOTE, now);
+		this.refreshWidgets();
+	}
+
 	// Which parts of the screen show, for the availability and the player's access.
 	private enum Mode { UNAVAILABLE, WAITING, GUEST, OPERATOR }
 
@@ -237,11 +337,20 @@ public class HydrologyScreen extends Screen {
 		this.map.active = operator;
 		HydrologySnapshot.Activity activity = this.model.activity();
 		boolean paused = activity != null && activity.paused();
-		this.pause.visible = mode != Mode.UNAVAILABLE;
+		// A fixed set computes nothing during play, so there is nothing to pause, for its operator either.
+		this.pause.visible = mode != Mode.UNAVAILABLE && !this.model.fixedSet();
 		this.pause.setMessage(Component.translatable(paused ? RTFTranslationKeys.GUI_HYDROLOGY_RESUME : RTFTranslationKeys.GUI_HYDROLOGY_PAUSE));
 		this.pause.active = operator && !this.controls.waiting(HydrologyControlRequest.SetPaused.class);
 		this.pause.setTooltip(Tooltips.create(Component.translatable(!operator ? RTFTranslationKeys.GUI_HYDROLOGY_OPERATORS_ONLY
 			: paused ? RTFTranslationKeys.GUI_HYDROLOGY_RESUME_TOOLTIP : RTFTranslationKeys.GUI_HYDROLOGY_PAUSE_TOOLTIP)));
+		// A fixed set's operator gets the guest page but may still export the sealed coverage. Opening the first tab refreshes
+		// before the footer buttons exist.
+		if (this.export != null) {
+			boolean exportable = this.exportFits && (mode == Mode.OPERATOR || mode == Mode.GUEST) && exportPermitted(this.exportChannel.commands());
+			this.export.visible = exportable;
+			this.export.active = exportable && (this.exportSentAt == Long.MIN_VALUE
+				|| this.clock.getAsLong() - this.exportSentAt >= HydrologyControls.FEEDBACK_MILLIS);
+		}
 		for (TabButton button : this.tabButtons) {
 			button.visible = operator;
 		}
@@ -260,12 +369,26 @@ public class HydrologyScreen extends Screen {
 	}
 
 	@Override
+	public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+		super.renderBackground(graphics, mouseX, mouseY, partialTick);
+		this.drawBackdrop(FluvialCanvas.of(graphics, this.font));
+	}
+
+	// Snow or sky behind the screen took its white text under 4.5:1. The world is dimmed, and every text sits on a solid chassis.
+	void drawBackdrop(FluvialCanvas canvas) {
+		canvas.fill(0, 0, this.width, this.height, HydrologyPalette.SCRIM);
+		for (HydrologyLayout.Rect chassis : this.layout.chassis(this.mode() == Mode.UNAVAILABLE)) {
+			FluvialPanel.drawChassis(canvas, chassis.x(), chassis.y(), chassis.width(), chassis.height());
+		}
+	}
+
+	@Override
 	public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 		super.render(graphics, mouseX, mouseY, partialTick);
 		boolean inWorld = this.minecraft != null && this.minecraft.level != null;
 		graphics.blit(inWorld ? Screen.INWORLD_HEADER_SEPARATOR : Screen.HEADER_SEPARATOR, 0, HydrologyLayout.HEADER - 2, 0.0F, 0.0F, this.width, 2, 32, 2);
 		graphics.blit(inWorld ? Screen.INWORLD_FOOTER_SEPARATOR : Screen.FOOTER_SEPARATOR, 0, this.height - HydrologyLayout.FOOTER, 0.0F, 0.0F, this.width, 2, 32, 2);
-		graphics.drawCenteredString(this.font, this.title, this.width / 2, (HydrologyLayout.HEADER - this.font.lineHeight) / 2 + 1, HydrologyPalette.TEXT);
+		drawCentered(graphics, this.font, this.title, this.width / 2, (HydrologyLayout.HEADER - this.font.lineHeight) / 2 + 1, HydrologyPalette.TEXT);
 		Mode mode = this.mode();
 		if (mode == Mode.UNAVAILABLE) {
 			this.renderMessage(graphics, this.layout.content(), unavailableTitle(this.model.availability()), unavailableDetail(this.model.availability()));
@@ -276,11 +399,13 @@ public class HydrologyScreen extends Screen {
 			// A guest sees the totals as a table in the body and, where the map would be, why there is no map.
 			HydrologyLayout.Rect panel = this.layout.mapShown() ? this.layout.map() : new HydrologyLayout.Rect(this.layout.body().x(),
 				this.layout.body().y() + this.layout.body().height() / 2, this.layout.body().width(), this.layout.body().height() / 2);
-			graphics.fill(panel.x(), panel.y(), panel.right(), panel.bottom(), HydrologyPalette.PANEL);
-			graphics.renderOutline(panel.x() - 1, panel.y() - 1, panel.width() + 2, panel.height() + 2, HydrologyPalette.PANEL_EDGE);
-			this.renderMessage(graphics, panel, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_GUEST),
-				Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_GUEST_DETAIL));
-			this.renderTotals(graphics, this.layout.status().y() + HydrologyLayout.ROW + 8, this.layout.mapShown() ? this.layout.content().bottom() : panel.y() - 4);
+			FluvialPanel.drawOverlay(FluvialCanvas.of(graphics, this.font), panel.x() - 1, panel.y() - 1, panel.width() + 2, panel.height() + 2, true, null);
+			boolean fixed = this.model.fixedSet();
+			this.renderMessage(graphics, panel, Component.translatable(fixed ? RTFTranslationKeys.GUI_HYDROLOGY_FIXED_SET : RTFTranslationKeys.GUI_HYDROLOGY_GUEST),
+				Component.translatable(fixed ? RTFTranslationKeys.GUI_HYDROLOGY_FIXED_SET_DETAIL : RTFTranslationKeys.GUI_HYDROLOGY_GUEST_DETAIL));
+			int bottom = this.layout.mapShown() ? this.layout.content().bottom() : panel.y() - 4;
+			int below = this.renderTotals(graphics, this.layout.status().y() + HydrologyLayout.ROW + 8, bottom);
+			this.renderCreationNotes(graphics, below + 6, bottom);
 			return;
 		}
 		if (this.layout.mapShown()) {
@@ -288,10 +413,17 @@ public class HydrologyScreen extends Screen {
 			this.renderCaption(graphics, mouseX, mouseY);
 		}
 		if (mode == Mode.OPERATOR) {
-			if (this.tabs.getCurrentTab() == this.landmassTab) this.landmassTab.render(graphics);
-			else if (this.tabs.getCurrentTab() == this.queueTab) this.queueTab.render(graphics);
+			if (this.tabs.getCurrentTab() == this.landmassTab) {
+				this.landmassTab.render(graphics);
+				this.landmassTab.renderCauseTooltip(graphics, mouseX, mouseY);
+			} else if (this.tabs.getCurrentTab() == this.queueTab) this.queueTab.render(graphics);
 			else this.settingsTab.render(graphics);
 		}
+	}
+
+	/** Beside the state word on the guest page: why nothing here can be changed. A fixed set is fixed for operators too. */
+	static Component guestStatus(boolean fixedSet) {
+		return Component.translatable(fixedSet ? RTFTranslationKeys.GUI_HYDROLOGY_STATUS_FIXED_SET : RTFTranslationKeys.GUI_HYDROLOGY_STATUS_VIEW_ONLY);
 	}
 
 	static Component unavailableTitle(HydrologyAvailability availability) {
@@ -312,16 +444,23 @@ public class HydrologyScreen extends Screen {
 		});
 	}
 
-	// A centred title and a wrapped explanation, for states without data.
+	// Centred text without a shadow: the title over the dimmed world and every line on the slate chassis.
+	static void drawCentered(GuiGraphics graphics, Font font, Component text, int centre, int y, int color) {
+		FormattedCharSequence line = text.getVisualOrderText();
+		graphics.drawString(font, line, centre - font.width(line) / 2, y, color, false);
+	}
+
+	// A centred title and a wrapped explanation, for states without data; on the chassis or a slate panel, so without a shadow.
 	private void renderMessage(GuiGraphics graphics, HydrologyLayout.Rect area, Component title, Component detail) {
 		int textWidth = Math.min(area.width() - 16, 320);
 		List<net.minecraft.util.FormattedCharSequence> lines = this.font.split(detail, textWidth);
 		int blockHeight = 12 + 6 + lines.size() * HydrologyLayout.LINE;
 		int top = area.y() + Math.max(0, (area.height() - blockHeight) / 2);
 		int centre = area.x() + area.width() / 2;
-		graphics.drawCenteredString(this.font, title, centre, top, HydrologyPalette.TEXT);
+		drawCentered(graphics, this.font, title, centre, top, HydrologyPalette.TEXT);
 		for (int i = 0; i < lines.size(); i++) {
-			graphics.drawCenteredString(this.font, lines.get(i), centre, top + 18 + i * HydrologyLayout.LINE, HydrologyPalette.TEXT_DIM);
+			graphics.drawString(this.font, lines.get(i), centre - this.font.width(lines.get(i)) / 2, top + 18 + i * HydrologyLayout.LINE,
+				HydrologyPalette.TEXT_DIM, false);
 		}
 	}
 
@@ -331,14 +470,15 @@ public class HydrologyScreen extends Screen {
 		int x = status.x();
 		int y = status.y() + (HydrologyLayout.ROW - this.font.lineHeight) / 2 + 1;
 		HydrologyStatus shown = this.status();
-		Component word = Component.translatable(shown.key());
-		int color = shown.color();
-		graphics.fill(x, y + 1, x + 6, y + 7, color);
-		int wordRight = x + 10 + this.font.width(word);
-		graphics.drawString(this.font, word, x + 10, y, color);
+		String word = Component.translatable(shown.key()).getString();
+		FluvialCanvas canvas = FluvialCanvas.of(graphics, this.font);
+		int right = this.pause.visible ? this.pause.getX() - 8 : status.right();
+		int badgeMax = Math.max(0, right - x);
+		FluvialStatusBadge.draw(canvas, x, status.y() + (HydrologyLayout.ROW - FluvialStatusBadge.HEIGHT) / 2, badgeMax, shown.tone(), word, Util.getMillis());
+		int wordRight = x + FluvialStatusBadge.width(canvas::width, word, badgeMax);
 		if (mode == Mode.GUEST) {
-			graphics.drawString(this.font, HydrologyRows.fit(this.font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_STATUS_VIEW_ONLY),
-				this.pause.getX() - wordRight - 12), wordRight + 8, y, HydrologyPalette.TEXT_DIM);
+			graphics.drawString(this.font, HydrologyRows.fit(this.font, guestStatus(this.model.fixedSet()),
+				right - wordRight - 4), wordRight + 8, y, HydrologyPalette.TEXT_DIM, false);
 		}
 		if (activity != null && mode != Mode.GUEST && this.layout.counters()) {
 			int rowY = status.y() + HydrologyLayout.ROW + 3;
@@ -351,13 +491,9 @@ public class HydrologyScreen extends Screen {
 		}
 		HydrologyControls.Feedback feedback = this.feedback();
 		if (feedback != null) {
-			int feedbackColor = switch (feedback.tone()) {
-				case DONE -> HydrologyPalette.TEXT_DONE;
-				case NOTE -> HydrologyPalette.TEXT_NOTE;
-				case REFUSED -> HydrologyPalette.TEXT_REFUSED;
-			};
+			int feedbackColor = HydrologyPalette.feedback(feedback.tone()).accent;
 			int feedbackY = status.bottom() - HydrologyLayout.LINE;
-			graphics.drawString(this.font, HydrologyRows.fit(this.font, feedback.message(), status.width()), x, feedbackY, feedbackColor);
+			graphics.drawString(this.font, HydrologyRows.fit(this.font, feedback.message(), status.width()), x, feedbackY, feedbackColor, false);
 		}
 	}
 
@@ -385,16 +521,16 @@ public class HydrologyScreen extends Screen {
 			int left = status.x() + i * cell;
 			String value = Integer.toString(values[i]);
 			int valueWidth = this.font.width(value);
-			graphics.drawString(this.font, value, left, y, values[i] > 0 ? HydrologyPalette.TEXT : HydrologyPalette.TEXT_DIM);
-			graphics.drawString(this.font, HydrologyRows.fit(this.font, Component.translatable(labels[i]), cell - valueWidth - 6), left + valueWidth + 3, y, HydrologyPalette.TEXT_DIM);
+			graphics.drawString(this.font, value, left, y, values[i] > 0 ? HydrologyPalette.TEXT : HydrologyPalette.TEXT_DIM, false);
+			graphics.drawString(this.font, HydrologyRows.fit(this.font, Component.translatable(labels[i]), cell - valueWidth - 6), left + valueWidth + 3, y, HydrologyPalette.TEXT_DIM, false);
 		}
 	}
 
-	// The guest's table of totals: one counter a line, label on the left and number on the right.
-	private void renderTotals(GuiGraphics graphics, int top, int bottom) {
+	// The guest's table of totals: one counter a line, label on the left and number on the right. Returns where the next line goes.
+	private int renderTotals(GuiGraphics graphics, int top, int bottom) {
 		HydrologySnapshot.Activity activity = this.model.activity();
 		if (activity == null) {
-			return;
+			return top;
 		}
 		HydrologyLayout.Rect column = this.layout.body();
 		String[] labels = { RTFTranslationKeys.GUI_HYDROLOGY_COUNT_COMPUTING, RTFTranslationKeys.GUI_HYDROLOGY_COUNT_QUEUED, RTFTranslationKeys.GUI_HYDROLOGY_COUNT_SUSPENDED,
@@ -404,15 +540,57 @@ public class HydrologyScreen extends Screen {
 		int[] values = { activity.running(), activity.queued(), activity.suspended(), activity.waitingForMemory(), activity.locating(), activity.known(),
 			activity.ready(), activity.refused(), activity.damaged(), activity.manualPending() };
 		int lineHeight = HydrologyLayout.LINE + 3;
+		int y = top;
 		for (int i = 0; i < labels.length && top + (i + 1) * lineHeight <= bottom; i++) {
-			int y = top + i * lineHeight;
+			y = top + i * lineHeight;
 			if (i == 5) {
 				graphics.fill(column.x(), y - 2, column.right(), y - 1, HydrologyPalette.PANEL_EDGE);
 			}
-			graphics.drawString(this.font, Component.translatable(labels[i]), column.x(), y, HydrologyPalette.TEXT_DIM);
+			graphics.drawString(this.font, Component.translatable(labels[i]), column.x(), y, HydrologyPalette.TEXT_DIM, false);
 			String value = Integer.toString(values[i]);
-			graphics.drawString(this.font, value, column.right() - this.font.width(value), y, values[i] > 0 ? HydrologyPalette.TEXT : HydrologyPalette.TEXT_DIM);
+			graphics.drawString(this.font, value, column.right() - this.font.width(value), y, values[i] > 0 ? HydrologyPalette.TEXT : HydrologyPalette.TEXT_DIM, false);
+			y += lineHeight;
 		}
+		return y;
+	}
+
+	// Under the totals, the lines of world creation's neighbour search while they fit. A fixed set's operator page carries no
+	// settings and so shows as a guest's; it is the one such page that carries creation rows.
+	private void renderCreationNotes(GuiGraphics graphics, int top, int bottom) {
+		HydrologyLayout.Rect column = this.layout.body();
+		int y = top;
+		for (NoteLine line : creationNotes(this.model.neighborDiscoveryComplete(), this.model.preparationNeighbors())) {
+			if (y + this.font.lineHeight > bottom) {
+				return;
+			}
+			graphics.drawString(this.font, HydrologyRows.fit(this.font, line.text(), column.width()), column.x(), y, line.color(), false);
+			y += HydrologyLayout.LINE;
+		}
+	}
+
+	record NoteLine(Component text, int color) {
+	}
+
+	/** The search note when world creation's island search stopped at its limit, then a caption and a line for each creation row. */
+	static List<NoteLine> creationNotes(boolean neighborDiscoveryComplete, List<HydrologySnapshot.PreparationNeighbor> neighbors) {
+		List<NoteLine> lines = new ArrayList<>();
+		if (!neighborDiscoveryComplete) {
+			lines.add(new NoteLine(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_LIST_SEARCH_STOPPED), HydrologyPalette.TEXT_NOTE));
+		}
+		if (!neighbors.isEmpty()) {
+			lines.add(new NoteLine(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_CREATION_ROWS), HydrologyPalette.TEXT_DIM));
+			for (HydrologySnapshot.PreparationNeighbor neighbor : neighbors) {
+				lines.add(new NoteLine(neighborDetailLine(neighbor, 0), HydrologyPalette.neighborText(neighbor.state())));
+			}
+		}
+		return lines;
+	}
+
+	/** The first detail line names its landmass in the state's text colour: the map's hue does not read on the chassis. */
+	static int detailHead(@Nullable Landmass row, @Nullable HydrologySnapshot.PreparationNeighbor neighbor, @Nullable HydrologyMapTile.Owner owner) {
+		if (row != null) return HydrologyPalette.stateText(row.state());
+		if (neighbor != null) return HydrologyPalette.neighborText(neighbor.state());
+		return owner != null ? HydrologyPalette.stateText(owner.state()) : HydrologyPalette.TEXT_DIM;
 	}
 
 	record CaptionLine(FormattedCharSequence text, int color) {
@@ -420,6 +598,13 @@ public class HydrologyScreen extends Screen {
 
 	/** The strip along the inside of the map's bottom edge and its lines, top to bottom. */
 	record Caption(HydrologyLayout.Rect area, List<CaptionLine> lines) {
+	}
+
+	/** The queue tab's hint wraps rather than losing its end: the 115 px map of a 480x270 screen needs two lines. */
+	static final int HINT_LINES = 3;
+
+	static List<String> hintLines(ToIntFunction<String> width, String text, int lineWidth, Locale locale) {
+		return FluvialText.wrap(width, text, lineWidth, HINT_LINES, locale).lines();
 	}
 
 	/**
@@ -443,8 +628,11 @@ public class HydrologyScreen extends Screen {
 		} else if (map.contains(mouseX, mouseY)) {
 			lines.add(this.placeLine(this.map.blockXAt(mouseX), this.map.blockZAt(mouseY), width));
 		} else if (this.tabs.getCurrentTab() == this.queueTab) {
-			lines.add(new CaptionLine(HydrologyRows.fit(this.font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_HINT_POINT), width),
-				HydrologyPalette.TEXT_NOTE));
+			Locale locale = RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected());
+			for (String line : hintLines(this.font::width, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_HINT_POINT).getString(), width,
+				locale)) {
+				lines.add(new CaptionLine(FormattedCharSequence.forward(line, Style.EMPTY), HydrologyPalette.TEXT_NOTE));
+			}
 		} else {
 			return null;
 		}
@@ -481,7 +669,7 @@ public class HydrologyScreen extends Screen {
 		graphics.fill(area.x(), area.y(), area.right(), area.bottom(), HydrologyPalette.PANEL);
 		for (int i = 0; i < caption.lines().size(); i++) {
 			CaptionLine line = caption.lines().get(i);
-			graphics.drawString(this.font, line.text(), area.x() + 4, area.y() + 2 + i * HydrologyLayout.LINE, line.color());
+			graphics.drawString(this.font, line.text(), area.x() + 4, area.y() + 2 + i * HydrologyLayout.LINE, line.color(), false);
 		}
 	}
 
@@ -592,7 +780,9 @@ public class HydrologyScreen extends Screen {
 				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PAGE_NEXT))).build());
 			this.showOnMap = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_SHOW_ON_MAP), button -> {
 				Landmass row = HydrologyScreen.this.model.row(HydrologyScreen.this.selectedId);
+				HydrologySnapshot.PreparationNeighbor neighbor = HydrologyScreen.this.model.preparationNeighbor(HydrologyScreen.this.selectedId);
 				if (row != null) HydrologyScreen.this.showOnMap(row);
+				else if (neighbor != null) HydrologyScreen.this.view.moveTo(neighbor.anchor().x() + 0.5D, neighbor.anchor().z() + 0.5D);
 			}).build());
 			this.compute = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE), button -> {
 				if (HydrologyScreen.this.selectedId != null) HydrologyScreen.this.send(new HydrologyControlRequest.PregenerateLandmass(HydrologyScreen.this.selectedId));
@@ -624,7 +814,7 @@ public class HydrologyScreen extends Screen {
 		void refresh(boolean operator) {
 			if (this.shownVersion != HydrologyScreen.this.model.version()) {
 				this.shownVersion = HydrologyScreen.this.model.version();
-				this.list.show(HydrologyScreen.this.model.rows(), HydrologyScreen.this.selectedId);
+				this.list.show(HydrologyScreen.this.model.rows(), this.neighborRows(), HydrologyScreen.this.selectedId);
 			}
 			this.previous.active = operator && HydrologyScreen.this.model.hasPreviousPage();
 			this.next.active = operator && HydrologyScreen.this.model.nextPageCursor() != null;
@@ -632,37 +822,113 @@ public class HydrologyScreen extends Screen {
 			// A landmass picked on the map may be on another page; the map still knows its state.
 			HydrologyMapTile.Owner owner = row == null ? HydrologyScreen.this.model.owner(HydrologyScreen.this.selectedId) : null;
 			HydrologySnapshot.State state = row != null ? row.state() : owner != null ? owner.state() : null;
-			this.showOnMap.active = row != null && HydrologyScreen.this.layout.mapShown();
+			boolean placed = row != null || HydrologyScreen.this.model.preparationNeighbor(HydrologyScreen.this.selectedId) != null;
+			this.showOnMap.active = placed && HydrologyScreen.this.layout.mapShown();
 			this.compute.active = operator && state == HydrologySnapshot.State.UNCOMPUTED
 				&& !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.PregenerateLandmass.class);
+		}
+
+		// The creation rows of neighbours follow the live rows of the first page only.
+		private List<HydrologySnapshot.PreparationNeighbor> neighborRows() {
+			var model = HydrologyScreen.this.model;
+			return model.hasPreviousPage() ? List.of() : model.preparationNeighbors();
 		}
 
 		@Override
 		void render(GuiGraphics graphics) {
 			var font = HydrologyScreen.this.font;
 			var model = HydrologyScreen.this.model;
-			if (model.rows().isEmpty()) {
-				graphics.drawCenteredString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_LIST_EMPTY), this.list.getX() + this.list.getWidth() / 2,
+			if (this.list.children().isEmpty()) {
+				drawCentered(graphics, font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_LIST_EMPTY), this.list.getX() + this.list.getWidth() / 2,
 					this.list.getY() + 12, HydrologyPalette.TEXT_DIM);
 			}
-			Component page = Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PAGE, model.pageNumber());
-			Component indexing = model.indexComplete() ? null : Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_LIST_INDEXING);
+			boolean noted = !model.indexComplete() || !model.neighborDiscoveryComplete();
 			int pagerTextWidth = this.previous.getX() - 6 - this.pager.x();
-			graphics.drawString(font, HydrologyRows.fit(font, indexing == null ? page : Component.empty().append(page).append(" · ").append(indexing), pagerTextWidth),
-				this.pager.x(), this.pager.y() + 6, indexing == null ? HydrologyPalette.TEXT_DIM : HydrologyPalette.TEXT_NOTE);
+			graphics.drawString(font, HydrologyRows.fit(font, pagerLine(model.pageNumber(), model.indexComplete(), model.neighborDiscoveryComplete(),
+					font::width, pagerTextWidth), pagerTextWidth),
+				this.pager.x(), this.pager.y() + 6, noted ? HydrologyPalette.TEXT_NOTE : HydrologyPalette.TEXT_DIM, false);
 			Landmass row = model.row(HydrologyScreen.this.selectedId);
-			HydrologyMapTile.Owner owner = row == null ? model.owner(HydrologyScreen.this.selectedId) : null;
+			HydrologySnapshot.PreparationNeighbor neighbor = row == null ? model.preparationNeighbor(HydrologyScreen.this.selectedId) : null;
+			HydrologyMapTile.Owner owner = row == null && neighbor == null ? model.owner(HydrologyScreen.this.selectedId) : null;
+			int head = detailHead(row, neighbor, owner);
 			int x = this.detail.x(), y = this.detail.y();
-			int lines = (this.detail.height() - HydrologyLayout.ROW - 4) / HydrologyLayout.LINE;
-			for (int i = 0; i < lines; i++) {
-				Component text = row == null && owner != null ? ownerDetailLine(owner, i) : detailLine(row, i, HydrologyScreen.this.zone);
-				HydrologySnapshot.State state = row != null ? row.state() : owner != null ? owner.state() : null;
-				if (text != null) {
-					graphics.drawString(font, HydrologyRows.fit(font, text, this.detail.width()), x, y + i * HydrologyLayout.LINE,
-						i == 0 && state != null ? HydrologyPalette.state(state) : HydrologyPalette.TEXT_DIM);
+			boolean cause = hasQuickCause(row);
+			int lines = this.detailLines(cause);
+			if (cause) {
+				// Borrow the gap under the pager on short screens. The list and buttons stay put.
+				y = Math.min(y, this.compute.getY() - HydrologyLayout.LINE - font.lineHeight - 1);
+			}
+			for (int i = 0, at = 0; at < lines; i++) {
+				Component text = neighbor != null ? neighborDetailLine(neighbor, i)
+					: row == null && owner != null ? ownerDetailLine(owner, i) : detailLine(row, i, HydrologyScreen.this.zone);
+				if (cause && i == 1 && lines > 2 && text != null && font.width(text) > this.detail.width()) {
+					for (FormattedCharSequence part : font.split(text, this.detail.width())) {
+						graphics.drawString(font, part, x, y + at * HydrologyLayout.LINE, HydrologyPalette.TEXT_DIM, false);
+						if (++at == lines) return;
+					}
+					continue;
 				}
+				if (text != null) {
+					graphics.drawString(font, HydrologyRows.fit(font, text, this.detail.width()), x, y + at * HydrologyLayout.LINE,
+						i == 0 ? head : HydrologyPalette.TEXT_DIM, false);
+				}
+				at++;
 			}
 		}
+
+		private int detailLines(boolean cause) {
+			int lines = (this.detail.height() - HydrologyLayout.ROW - 4) / HydrologyLayout.LINE;
+			return cause ? Math.max(2, lines) : lines;
+		}
+
+		private void renderCauseTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
+			if (!this.detail.contains(mouseX, mouseY) || mouseY >= this.compute.getY()) return;
+			Landmass row = HydrologyScreen.this.model.row(HydrologyScreen.this.selectedId);
+			if (!hasQuickCause(row)) return;
+			Font font = HydrologyScreen.this.font;
+			var wrapped = font.split(HydrologyText.reason(row.reason()), this.detail.width());
+			if (wrapped.size() > this.detailLines(true) - 1) graphics.renderTooltip(font, wrapped, mouseX, mouseY);
+		}
+	}
+
+	/** The pager's text: the page, then why the list may be short, while indexing runs or when world creation's island search stopped at its limit. */
+	static Component pagerLine(int page, boolean indexComplete, boolean neighborDiscoveryComplete) {
+		return pagerLine(page, indexComplete, neighborDiscoveryComplete, false, false);
+	}
+
+	/**
+	 * The pager's text within a width: the long notes when they fit, then the short indexing note, then both notes short, so the
+	 * search note stays readable while indexing runs.
+	 */
+	static Component pagerLine(int page, boolean indexComplete, boolean neighborDiscoveryComplete, ToIntFunction<Component> width, int maxWidth) {
+		Component full = pagerLine(page, indexComplete, neighborDiscoveryComplete, false, false);
+		if (width.applyAsInt(full) <= maxWidth) return full;
+		Component shorter = pagerLine(page, indexComplete, neighborDiscoveryComplete, true, false);
+		if (width.applyAsInt(shorter) <= maxWidth) return shorter;
+		return pagerLine(page, indexComplete, neighborDiscoveryComplete, true, true);
+	}
+
+	private static Component pagerLine(int page, boolean indexComplete, boolean neighborDiscoveryComplete, boolean shortIndexing, boolean shortSearch) {
+		List<Component> parts = new ArrayList<>();
+		parts.add(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PAGE, page));
+		if (!indexComplete) {
+			parts.add(Component.translatable(shortIndexing ? RTFTranslationKeys.GUI_HYDROLOGY_LIST_INDEXING_SHORT : RTFTranslationKeys.GUI_HYDROLOGY_LIST_INDEXING));
+		}
+		if (!neighborDiscoveryComplete) {
+			parts.add(Component.translatable(shortSearch ? RTFTranslationKeys.GUI_HYDROLOGY_LIST_SEARCH_STOPPED_SHORT : RTFTranslationKeys.GUI_HYDROLOGY_LIST_SEARCH_STOPPED));
+		}
+		return HydrologyRows.join(parts);
+	}
+
+	/** The detail block's lines for a neighbour's creation row: its name, state and why; then where it is. */
+	@Nullable
+	static Component neighborDetailLine(HydrologySnapshot.PreparationNeighbor neighbor, int line) {
+		return switch (line) {
+			case 0 -> Component.empty().append(HydrologyText.landmass(neighbor.id())).append(" · ").append(HydrologyText.neighborState(neighbor.state()))
+				.append(" · ").append(HydrologyText.neighborReason(neighbor.reason()));
+			case 1 -> Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_DETAIL_ANCHOR, neighbor.anchor().x(), neighbor.anchor().z());
+			default -> null;
+		};
 	}
 
 	/** The detail block's lines for a landmass known only from the map: its name and state, and where its row is. */
@@ -675,16 +941,27 @@ public class HydrologyScreen extends Screen {
 		};
 	}
 
-	/** The detail block's lines for a landmass, or the hint for none: state and reason; place and size; budget; times. */
+	private static boolean hasQuickCause(@Nullable Landmass row) {
+		return row != null && row.mapState() == HydrologySnapshot.State.QUICK_HYDROLOGY && row.reason() != Reason.QUICK_HYDROLOGY;
+	}
+
+	/** Quick mode comes first so the landmass id cannot push it off the edge. Its cause gets a line of its own. */
 	@Nullable
 	static Component detailLine(@Nullable Landmass row, int line, ZoneId zone) {
 		if (row == null) {
 			return line == 0 ? Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_DETAIL_NONE) : null;
 		}
+		if (hasQuickCause(row)) {
+			if (line == 1) return HydrologyText.reason(row.reason());
+			if (line > 1) line--;
+		}
 		return switch (line) {
 			case 0 -> {
+				if (row.mapState() == HydrologySnapshot.State.QUICK_HYDROLOGY) {
+					yield HydrologyRows.join(List.of(HydrologyText.reason(Reason.QUICK_HYDROLOGY), HydrologyText.state(row.state()), HydrologyText.landmass(row.id())));
+				}
 				var head = Component.empty().append(HydrologyText.landmass(row.id())).append(" · ").append(HydrologyText.state(row.state()));
-				if (row.reason() != HydrologySnapshot.Reason.NONE) head.append(" · ").append(HydrologyText.reason(row.reason()));
+				if (row.reason() != Reason.NONE) head.append(" · ").append(HydrologyText.reason(row.reason()));
 				yield head;
 			}
 			case 1 -> {
@@ -825,15 +1102,15 @@ public class HydrologyScreen extends Screen {
 		void render(GuiGraphics graphics) {
 			var font = HydrologyScreen.this.font;
 			if (HydrologyScreen.this.requests().isEmpty()) {
-				graphics.drawCenteredString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_EMPTY), this.list.getX() + this.list.getWidth() / 2,
+				drawCentered(graphics, font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_EMPTY), this.list.getX() + this.list.getWidth() / 2,
 					this.list.getY() + 12, HydrologyPalette.TEXT_DIM);
 			}
-			graphics.drawString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_FORM), this.form.x(), this.form.y(), HydrologyPalette.TEXT);
+			graphics.drawString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_FORM), this.form.x(), this.form.y(), HydrologyPalette.TEXT, false);
 			int labelY = this.x.getY() + (HydrologyLayout.ROW - font.lineHeight) / 2 + 1;
-			graphics.drawString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_X), this.form.x(), labelY, HydrologyPalette.TEXT_DIM);
-			graphics.drawString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_Z), this.z.getX() - font.width("Z") - 4, labelY, HydrologyPalette.TEXT_DIM);
+			graphics.drawString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_X), this.form.x(), labelY, HydrologyPalette.TEXT_DIM, false);
+			graphics.drawString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_Z), this.z.getX() - font.width("Z") - 4, labelY, HydrologyPalette.TEXT_DIM, false);
 			Component radius = Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_RADIUS);
-			graphics.drawString(font, radius, this.radius.getX() - font.width(radius) - 4, labelY, HydrologyPalette.TEXT_DIM);
+			graphics.drawString(font, radius, this.radius.getX() - font.width(radius) - 4, labelY, HydrologyPalette.TEXT_DIM, false);
 		}
 	}
 
@@ -841,6 +1118,9 @@ public class HydrologyScreen extends Screen {
 		final HydrologySlider startAhead;
 		final HydrologySlider busy;
 		final HydrologySlider idle;
+		// The world's FAST and quality selectors: each press sends the next value and the button shows the server's value.
+		final Button fastMode;
+		final Button quality;
 		// Idle generation as the server reports it (runtime_status_v2). A change sends all four together (idle_settings_v2), and
 		// the controls keep the sent values until a newer status than the one they were sent from shows what the server holds.
 		final Button idleEnabled;
@@ -854,11 +1134,30 @@ public class HydrologyScreen extends Screen {
 		private long heldSequence = -1;
 		@Nullable
 		private IdleAccess idleAccess;
+		// The controls are laid out for the top of the page; a column too short for all of them scrolls by whole steps, and a control
+		// shows only while it lies wholly inside the column.
+		private record Slot(AbstractWidget widget, int x, int y, int width) {
+		}
+
+		private final List<Slot> slots = new ArrayList<>();
+		private HydrologyLayout.Rect area = HydrologyLayout.Rect.EMPTY;
+		// The font the selectors were fitted with: another font may need another layout.
+		@Nullable
+		private Font placedFont;
 		private int idleCaptionY;
-		// Whether the idle block fits under the worker sliders; on a short screen the notes keep the room.
-		private boolean idleShown;
-		private HydrologyLayout.Rect notes = HydrologyLayout.Rect.EMPTY;
+		private int controlsEnd;
+		private boolean scrolls;
+		private int scroll;
 		static final int MAX_WORKERS = 32;
+		/** The strip at the right of a scrolling column that holds its scroll bar. */
+		static final int SCROLLBAR = 6;
+		/** Two selectors share a row on a short screen from this width of each, their labels scrolling in the button. */
+		static final int MIN_PAIRED_SELECTOR = 90;
+		private static final int NOTES_GAP = 6;
+		/** From this column width the two worker sliders share a row, so the FAST row takes no room from the notes. */
+		static final int PAIRED_WORKERS_WIDTH = 288;
+		// A button's label is drawn two pixels in from either edge and scrolls when it is wider.
+		private static final int BUTTON_TEXT_INSET = 4;
 
 		SettingsTab() {
 			this.startAhead = this.add(new HydrologySlider(0, HydrologyLimits.MAX_START_AHEAD, 256, 2048,
@@ -871,6 +1170,10 @@ public class HydrologyScreen extends Screen {
 			this.idle = this.add(new HydrologySlider(0, MAX_WORKERS, 1, 0,
 				count -> Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_IDLE_WORKERS, HydrologyText.workers(count)), count -> this.sendWorkers()));
 			this.idle.setTooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_IDLE_WORKERS_TOOLTIP)));
+			this.fastMode = this.add(Button.builder(fastModeMessage(null), button -> this.sendFastMode())
+				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_TOOLTIP))).build());
+			this.quality = this.add(Button.builder(qualityMessage(null), button -> this.sendQuality())
+				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUALITY_TOOLTIP))).build());
 			this.idleEnabled = this.add(Button.builder(CommonComponents.EMPTY, button -> {
 				this.shownEnabled = !this.shownEnabled;
 				this.labelEnabled();
@@ -958,6 +1261,71 @@ public class HydrologyScreen extends Screen {
 			HydrologyScreen.this.send(new HydrologyControlRequest.SetWorkers(this.busy.intValue(), this.idle.intValue()));
 		}
 
+		private void sendFastMode() {
+			HydrologySnapshot.Settings settings = HydrologyScreen.this.model.settings();
+			if (settings != null) {
+				HydrologyScreen.this.send(new HydrologyControlRequest.SetFastMode(nextFastMode(settings.fastMode())));
+			}
+		}
+
+		/** The selector a press asks for: Preset, then off, then on, then Preset again. */
+		static HydrologySnapshot.FastMode nextFastMode(HydrologySnapshot.FastMode mode) {
+			HydrologySnapshot.FastMode[] modes = HydrologySnapshot.FastMode.values();
+			return modes[(mode.ordinal() + 1) % modes.length];
+		}
+
+		/** The selector as the server holds it, a dash before it reports one, and a note while earlier work keeps the setting it started with. */
+		static Component fastModeMessage(@Nullable HydrologySnapshot.Settings settings) {
+			if (settings == null) {
+				return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.UNKNOWN);
+			}
+			var message = Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.fastMode(settings.fastMode(), settings.effectiveFastMode()));
+			if (settings.pendingFastMode() != null) {
+				message.append(" · ").append(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING));
+			}
+			return message;
+		}
+
+		private void sendQuality() {
+			HydrologySnapshot.Settings settings = HydrologyScreen.this.model.settings();
+			if (settings != null) {
+				// The snapshot lags the server by up to a second, so a quality the server already applied stands in for it.
+				var current = HydrologyScreen.this.controls.qualityAfterApplied(settings.qualityMode(), HydrologyScreen.this.clock.getAsLong());
+				HydrologyScreen.this.send(new HydrologyControlRequest.SetQuality(nextQuality(current)));
+			}
+		}
+
+		/** The quality a press asks for: Preset, then each named quality from the coarsest, then Preset again. */
+		static HydrologySnapshot.Quality nextQuality(HydrologySnapshot.Quality quality) {
+			HydrologySnapshot.Quality[] qualities = HydrologySnapshot.Quality.values();
+			return qualities[(quality.ordinal() + 1) % qualities.length];
+		}
+
+		/** The quality as the server holds it, naming what Preset resolves to, or a dash before it reports one. */
+		static Component qualityMessage(@Nullable HydrologySnapshot.Settings settings) {
+			return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUALITY,
+				settings == null ? HydrologyText.UNKNOWN : HydrologyText.qualityMode(settings.qualityMode(), settings.effectiveQuality()));
+		}
+
+		/** Whether both selectors' longest settled labels fit side by side at these widths, so neither has to scroll. */
+		static boolean selectorsFit(ToIntFunction<Component> width, int fastWidth, int qualityWidth) {
+			int fast = 0;
+			for (HydrologySnapshot.FastMode mode : HydrologySnapshot.FastMode.values()) {
+				for (HydrologySnapshot.FastMode effective : List.of(HydrologySnapshot.FastMode.STANDARD, HydrologySnapshot.FastMode.FAST)) {
+					fast = Math.max(fast, width.applyAsInt(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.fastMode(mode, effective))));
+				}
+			}
+			int quality = 0;
+			for (HydrologySnapshot.Quality mode : HydrologySnapshot.Quality.values()) {
+				for (HydrologySnapshot.Quality effective : HydrologySnapshot.Quality.values()) {
+					if (effective != HydrologySnapshot.Quality.PRESET) {
+						quality = Math.max(quality, width.applyAsInt(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUALITY, HydrologyText.qualityMode(mode, effective))));
+					}
+				}
+			}
+			return fast + BUTTON_TEXT_INSET <= fastWidth && quality + BUTTON_TEXT_INSET <= qualityWidth;
+		}
+
 		@Override
 		public Component getTabTitle() {
 			return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_TAB_SETTINGS);
@@ -965,24 +1333,135 @@ public class HydrologyScreen extends Screen {
 
 		@Override
 		void place(HydrologyLayout.Rect area) {
-			int y = area.y();
-			this.startAhead.setRectangle(area.width(), HydrologyLayout.ROW, area.x(), y);
-			this.busy.setRectangle(area.width(), HydrologyLayout.ROW, area.x(), y + HydrologyLayout.ROW + 6);
-			this.idle.setRectangle(area.width(), HydrologyLayout.ROW, area.x(), y + 2 * (HydrologyLayout.ROW + 6));
-			this.idleCaptionY = y + 3 * (HydrologyLayout.ROW + 6);
-			int rowsY = this.idleCaptionY + HydrologyLayout.LINE + 2;
-			this.idleShown = rowsY + 2 * HydrologyLayout.ROW + 4 <= area.bottom();
-			if (!this.idleShown) {
-				this.notes = new HydrologyLayout.Rect(area.x(), this.idleCaptionY + 2, area.width(), area.bottom() - this.idleCaptionY - 2);
-				return;
+			this.area = area;
+			this.placedFont = HydrologyScreen.this.font;
+			int step = HydrologyLayout.ROW + 6;
+			boolean pairedWorkers = area.width() >= PAIRED_WORKERS_WIDTH;
+			int selectorsY = (pairedWorkers ? 2 : 3) * step;
+			int pair = (area.width() - 4) / 2;
+			// The selectors stack, each with its whole label, unless that does not fit the column: then they share a row and a
+			// label scrolls in its button, as a long one does anywhere else.
+			boolean pairedSelectors = pairedWorkers && selectorsFit(HydrologyScreen.this.font::width, pair, area.width() - 4 - pair);
+			if (!pairedSelectors && controlsEnd(selectorsY, false) > area.height() && area.width() >= 2 * MIN_PAIRED_SELECTOR + 4) {
+				pairedSelectors = true;
 			}
-			int half = (area.width() - 4) / 2;
-			this.idleEnabled.setRectangle(half, HydrologyLayout.ROW, area.x(), rowsY);
-			this.idleNeighbours.setRectangle(area.width() - 4 - half, HydrologyLayout.ROW, area.x() + half + 4, rowsY);
-			this.idleTarget.setRectangle(half, HydrologyLayout.ROW, area.x(), rowsY + HydrologyLayout.ROW + 4);
-			this.idleDuty.setRectangle(area.width() - 4 - half, HydrologyLayout.ROW, area.x() + half + 4, rowsY + HydrologyLayout.ROW + 4);
-			int notesY = rowsY + 2 * HydrologyLayout.ROW + 4 + 6;
-			this.notes = new HydrologyLayout.Rect(area.x(), notesY, area.width(), area.bottom() - notesY);
+			this.idleCaptionY = selectorsY + (pairedSelectors ? step : 2 * step);
+			this.controlsEnd = controlsEnd(selectorsY, pairedSelectors);
+			this.scrolls = this.needsScroll();
+			int width = this.scrolls ? area.width() - SCROLLBAR : area.width();
+			pair = (width - 4) / 2;
+			this.slots.clear();
+			this.slot(this.startAhead, 0, 0, width);
+			if (pairedWorkers) {
+				this.slot(this.busy, 0, step, pair);
+				this.slot(this.idle, pair + 4, step, width - 4 - pair);
+			} else {
+				this.slot(this.busy, 0, step, width);
+				this.slot(this.idle, 0, 2 * step, width);
+			}
+			if (pairedSelectors) {
+				this.slot(this.fastMode, 0, selectorsY, pair);
+				this.slot(this.quality, pair + 4, selectorsY, width - 4 - pair);
+			} else {
+				this.slot(this.fastMode, 0, selectorsY, width);
+				this.slot(this.quality, 0, selectorsY + step, width);
+			}
+			int rowsY = this.idleCaptionY + HydrologyLayout.LINE + 2;
+			int half = (width - 4) / 2;
+			this.slot(this.idleEnabled, 0, rowsY, half);
+			this.slot(this.idleNeighbours, half + 4, rowsY, width - 4 - half);
+			this.slot(this.idleTarget, 0, rowsY + HydrologyLayout.ROW + 4, half);
+			this.slot(this.idleDuty, half + 4, rowsY + HydrologyLayout.ROW + 4, width - 4 - half);
+			this.scroll = Math.min(this.scroll, this.maxScroll());
+			this.applyScroll();
+		}
+
+		/** Where the idle block ends, below the worker sliders and the selectors that start at {@code selectorsY}. */
+		static int controlsEnd(int selectorsY, boolean pairedSelectors) {
+			int step = HydrologyLayout.ROW + 6;
+			return selectorsY + (pairedSelectors ? step : 2 * step) + HydrologyLayout.LINE + 2 + 2 * HydrologyLayout.ROW + 4;
+		}
+
+		private void slot(AbstractWidget widget, int x, int y, int width) {
+			this.slots.add(new Slot(widget, x, y, width));
+		}
+
+		private void applyScroll() {
+			for (Slot slot : this.slots) {
+				slot.widget().setRectangle(slot.width(), HydrologyLayout.ROW, this.area.x() + slot.x(), this.area.y() + slot.y() - this.scroll);
+			}
+		}
+
+		private boolean inView(int y, int height) {
+			return y >= this.scroll && y + height <= this.scroll + this.area.height();
+		}
+
+		private int notesWidth() {
+			return this.area.width() - (this.scrolls ? SCROLLBAR : 0);
+		}
+
+		// The lines under the controls, wrapped to a width.
+		private List<List<net.minecraft.util.FormattedCharSequence>> noteLines(HydrologySnapshot.Settings settings, int width) {
+			List<Component> lines = new ArrayList<>();
+			lines.add(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_EFFECTIVE, settings.effectiveBusyWorkers(), settings.effectiveIdleWorkers(),
+				settings.blockingWorkers(), settings.concurrency()));
+			lines.add(HydrologyText.idleState(HydrologyScreen.this.session.runtime()));
+			lines.add(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUALITY_NODES, HydrologyText.millions(settings.nodeBudget())));
+			lines.add(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_SETTINGS_SAVED));
+			List<List<net.minecraft.util.FormattedCharSequence>> wrapped = new ArrayList<>();
+			for (Component line : lines) {
+				wrapped.add(HydrologyScreen.this.font.split(line, width));
+			}
+			return wrapped;
+		}
+
+		private int notesExtent(int width) {
+			HydrologySnapshot.Settings settings = HydrologyScreen.this.model.settings();
+			if (settings == null) {
+				return 0;
+			}
+			int extent = -3;
+			for (var wrapped : this.noteLines(settings, width)) {
+				extent += wrapped.size() * HydrologyLayout.LINE + 3;
+			}
+			return Math.max(0, extent);
+		}
+
+		// The column scrolls when the controls and the notes under them together are taller than it: the notes must be readable too.
+		private boolean needsScroll() {
+			int notes = this.notesExtent(this.area.width());
+			return this.controlsEnd + (notes > 0 ? NOTES_GAP + notes : 0) > this.area.height();
+		}
+
+		/** Where the notes end, below the top of the column at no scroll. */
+		int contentEnd() {
+			int notes = this.notesExtent(this.notesWidth());
+			return this.controlsEnd + (notes > 0 ? NOTES_GAP + notes : 0);
+		}
+
+		/** How far the column scrolls: to where the notes under the controls end; nothing while controls and notes fit. */
+		int maxScroll() {
+			return this.scrolls ? Math.max(0, this.contentEnd() - this.area.height()) : 0;
+		}
+
+		int scroll() {
+			return this.scroll;
+		}
+
+		/** Moves the column by whole control steps, up for negative; returns whether it moved. */
+		boolean scrollBy(int steps) {
+			int target = Math.max(0, Math.min(this.maxScroll(), this.scroll + steps * (HydrologyLayout.ROW + 6)));
+			if (target == this.scroll) {
+				return false;
+			}
+			this.scroll = target;
+			this.applyScroll();
+			HydrologyScreen.this.refreshWidgets();
+			return true;
+		}
+
+		boolean scrollable() {
+			return this.maxScroll() > 0;
 		}
 
 		@Override
@@ -990,15 +1469,38 @@ public class HydrologyScreen extends Screen {
 			HydrologySnapshot.Settings settings = HydrologyScreen.this.model.settings();
 			if (settings != null) {
 				this.startAhead.showServerValue(settings.startAheadBlocks());
-				this.busy.showServerValue(settings.busyWorkers());
-				this.idle.showServerValue(settings.idleWorkers());
+				var pair = HydrologyScreen.this.controls.workersAfterApplied(
+					new HydrologyControls.Workers(settings.busyWorkers(), settings.idleWorkers()), HydrologyScreen.this.clock.getAsLong());
+				this.busy.showServerValue(pair.busy());
+				this.idle.showServerValue(pair.idle());
 			}
 			this.startAhead.active = operator && !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.SetStartAhead.class);
 			boolean workers = operator && !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.SetWorkers.class);
 			this.busy.active = workers;
 			this.idle.active = workers;
-			for (AbstractWidget control : this.idleControls()) {
-				control.visible = operator && this.idleShown;
+			this.fastMode.setMessage(fastModeMessage(settings));
+			this.fastMode.active = operator && settings != null && !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.SetFastMode.class);
+			this.quality.setMessage(qualityMessage(settings));
+			this.quality.active = operator && settings != null && !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.SetQuality.class);
+			// The notes arrive with the data and change with it, and so does whether the column scrolls.
+			if (this.area != HydrologyLayout.Rect.EMPTY && (this.needsScroll() != this.scrolls || HydrologyScreen.this.font != this.placedFont)) {
+				this.place(this.area);
+			}
+			int limit = this.maxScroll();
+			if (this.scroll > limit) {
+				this.scroll = limit;
+				this.applyScroll();
+			}
+			for (Slot slot : this.slots) {
+				boolean shown = operator && this.inView(slot.y(), HydrologyLayout.ROW);
+				slot.widget().visible = shown;
+				// The screen sends every key to the focused widget, shown or not, so a control that scrolled away gives up the focus.
+				if (!shown && HydrologyScreen.this.getFocused() == slot.widget()) {
+					HydrologyScreen.this.setFocused(null);
+				}
+				if (!shown && slot.widget() instanceof HydrologySlider slider) {
+					slider.cancelDrag();
+				}
 			}
 			this.showIdle(HydrologyScreen.this.session.runtime());
 			this.showAccess(this.idleAccess(operator));
@@ -1037,27 +1539,35 @@ public class HydrologyScreen extends Screen {
 				return;
 			}
 			var font = HydrologyScreen.this.font;
-			if (this.idleShown) {
-				graphics.drawString(font, HydrologyRows.fit(font, idleCaption(this.idleAccess != IdleAccess.NOT_ADJUSTABLE), this.notes.width()), this.notes.x(),
-					this.idleCaptionY + 1, HydrologyPalette.TEXT_DIM);
+			if (this.inView(this.idleCaptionY, HydrologyLayout.LINE)) {
+				graphics.drawString(font, HydrologyRows.fit(font, idleCaption(this.idleAccess != IdleAccess.NOT_ADJUSTABLE), this.notesWidth()), this.area.x(),
+					this.area.y() + this.idleCaptionY + 1 - this.scroll, HydrologyPalette.TEXT_DIM, false);
 			}
-			List<Component> lines = List.of(
-				Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_EFFECTIVE, settings.effectiveBusyWorkers(), settings.effectiveIdleWorkers(),
-					settings.blockingWorkers(), settings.concurrency()),
-				HydrologyText.idleState(HydrologyScreen.this.session.runtime()),
-				Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUALITY, HydrologyText.qualityMode(settings.qualityMode(), settings.effectiveQuality())),
-				Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUALITY_NODES, HydrologyText.millions(settings.nodeBudget())),
-				Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_SETTINGS_SAVED));
-			int y = this.notes.y();
+			int y = this.area.y() + this.controlsEnd + NOTES_GAP - this.scroll;
+			var lines = this.noteLines(settings, this.notesWidth());
 			for (int i = 0; i < lines.size(); i++) {
-				List<net.minecraft.util.FormattedCharSequence> wrapped = font.split(lines.get(i), this.notes.width());
-				for (var line : wrapped) {
-					if (y + font.lineHeight > this.notes.bottom()) return;
-					graphics.drawString(font, line, this.notes.x(), y, i == 0 ? HydrologyPalette.TEXT : HydrologyPalette.TEXT_DIM);
+				for (var line : lines.get(i)) {
+					if (y >= this.area.y() && y + font.lineHeight <= this.area.bottom()) {
+						graphics.drawString(font, line, this.area.x(), y, i == 0 ? HydrologyPalette.TEXT : HydrologyPalette.TEXT_DIM, false);
+					}
 					y += HydrologyLayout.LINE;
 				}
 				y += 3;
 			}
+			this.renderScrollbar(graphics);
+		}
+
+		private void renderScrollbar(GuiGraphics graphics) {
+			int max = this.maxScroll();
+			if (max <= 0) {
+				return;
+			}
+			int height = this.area.height();
+			int x = this.area.right() - SCROLLBAR + 2;
+			int thumb = Math.max(8, height * height / (height + max));
+			int top = this.area.y() + (height - thumb) * this.scroll / max;
+			graphics.fill(x, this.area.y(), x + 2, this.area.bottom(), HydrologyPalette.PANEL_EDGE);
+			graphics.fill(x, top, x + 2, top + thumb, HydrologyPalette.TEXT_DIM);
 		}
 	}
 }

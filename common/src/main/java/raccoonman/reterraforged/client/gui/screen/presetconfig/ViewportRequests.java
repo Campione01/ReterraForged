@@ -1,9 +1,10 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 /**
- * Viewport requests of one preview while the player drags: at most one frame computes and one waits, the waiting one always for
- * the latest view. A request waits until the drag has paused for {@link #DEBOUNCE_MILLIS}, or at most {@link #MAX_WAIT_MILLIS}
- * during a long drag; releasing the mouse submits the final view at once, even over a frame still computing.
+ * Frame requests of one preview while the player drags it, zooms it or edits the settings it shows: at most one frame computes and
+ * one waits, the waiting one always for the latest view. A request waits until the changes have paused for {@link #DEBOUNCE_MILLIS},
+ * or at most {@link #MAX_WAIT_MILLIS} during a long drag, so the final view is computed once; releasing a dragged view submits it at
+ * once, even over a frame still computing.
  */
 final class ViewportRequests {
 	static final long DEBOUNCE_MILLIS = 150L;
@@ -15,7 +16,7 @@ final class ViewportRequests {
 	private long firstPending;
 	private long lastChange;
 
-	/** The view moved during a drag. */
+	/** The view moved or zoomed, or a setting it shows was edited. */
 	void changed(long now) {
 		if (!this.pending) {
 			this.firstPending = now;
@@ -52,6 +53,13 @@ final class ViewportRequests {
 	/** The submitted frame was shown, failed, or needed no work. */
 	void finished() {
 		this.inFlight = false;
+	}
+
+	/** Another path asked for a frame of the current view at once: it covers any waiting view and computes until it is finished. */
+	void submitted() {
+		this.pending = false;
+		this.urgent = false;
+		this.inFlight = true;
 	}
 
 	/** The previews were rebuilt by another path, which covers any waiting view. */

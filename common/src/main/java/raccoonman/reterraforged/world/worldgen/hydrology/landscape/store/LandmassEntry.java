@@ -13,10 +13,13 @@ import java.util.Arrays;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainId;
@@ -37,12 +40,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Fluvial
  * says that this landmass keeps RTF's own rivers for good, and which refusal of the world (never of the machine) decided it.
  * <p>
  * Big-endian: magic, entry version, world identity key, id (32 ASCII hex digits), origin, seeded ordinal (255: not seeded), node
- * budget, coarse land flag and coarse land, status, the status's fields, SHA-256 of everything before. The encoding of an entry is
- * a function of its fields alone, so the same landmass committed or adopted twice gives the same file.
+ * budget, coarse land flag and coarse land, status, the status's fields, and the optional READY rill fingerprint, followed by
+ * the SHA-256 of everything before. Committing or adopting the same facts twice gives the same file.
  */
 public final class LandmassEntry {
 	public static final String FILE_SUFFIX = ".landmass";
 	public static final int VERSION = 2;
+	static final int PROFILE_VERSION = 3;
 	/**
 	 * Review B m7: the largest entry this build writes, a sparse 16-block coarse land and a fine-only descriptor mask both at the
 	 * fine-region ceiling (8 bytes a node each), plus every other field, with headroom.
@@ -120,6 +124,8 @@ public final class LandmassEntry {
 	private final @Nullable HydrologyDomainDescriptor descriptor;
 	private final Status status;
 	private final @Nullable StoredFormRef storedForm;
+	private final @Nullable ArtifactKey rills;
+	private final ComputationProfile profile;
 	private final @Nullable Lattice lattice;
 	private final @Nullable OwnedBox ownedBox;
 	private final boolean enclosed;
@@ -130,7 +136,8 @@ public final class LandmassEntry {
 
 	private LandmassEntry(ArtifactFingerprint identityKey, String domainId, Origin origin, int seededOrdinal, int nodeBudget, @Nullable CoarseLand coarseLand,
 		Status status, @Nullable StoredFormRef storedForm, @Nullable Lattice lattice, @Nullable OwnedBox ownedBox, boolean enclosed, long[] riverContinents,
-		@Nullable String refusalKind, @Nullable String refusalDetail, @Nullable HydrologyDomainDescriptor descriptor) {
+		@Nullable String refusalKind, @Nullable String refusalDetail, @Nullable HydrologyDomainDescriptor descriptor,
+		@Nullable ArtifactKey rills, ComputationProfile profile) {
 		if (identityKey == null || !isDomainId(domainId) || origin == null || status == null || nodeBudget < 1
 			|| (origin == Origin.SEEDED ? seededOrdinal < 0 || seededOrdinal >= WorldRecord.MAXIMUM_SEEDED : seededOrdinal != -1)
 			|| (origin == Origin.EXPLORED && coarseLand == null)) {
@@ -140,6 +147,7 @@ public final class LandmassEntry {
 			if (storedForm == null || lattice == null || ownedBox == null || riverContinents == null || riverContinents.length > MAXIMUM_RIVER_CONTINENTS) {
 				throw new IllegalArgumentException("A READY landmass entry needs its stored form, lattice, owned box and river continents");
 			}
+			if (rills != null && !RillPlanArtifact.isKey(rills)) throw new IllegalArgumentException("Invalid landmass rill reference");
 			for (int index = 1; index < riverContinents.length; index++) {
 				if (riverContinents[index - 1] >= riverContinents[index]) {
 					throw new IllegalArgumentException("Landmass river continents must be strictly ascending");
@@ -159,6 +167,11 @@ public final class LandmassEntry {
 		this.descriptor = descriptor;
 		this.status = status;
 		this.storedForm = storedForm;
+		this.rills = rills;
+		if (profile == null || !profile.supported() || status != Status.READY && !profile.equals(ComputationProfile.STANDARD)) {
+			throw new IllegalArgumentException("Invalid landmass computation profile");
+		}
+		this.profile = profile;
 		this.lattice = lattice;
 		this.ownedBox = ownedBox;
 		this.enclosed = enclosed;
@@ -181,8 +194,29 @@ public final class LandmassEntry {
 	public static LandmassEntry ready(ArtifactFingerprint identityKey, String domainId, Origin origin, int seededOrdinal, int nodeBudget,
 		@Nullable CoarseLand coarseLand, StoredFormRef storedForm, Lattice lattice, OwnedBox ownedBox, boolean enclosed, long[] riverContinents,
 		@Nullable HydrologyDomainDescriptor descriptor) {
+		return ready(identityKey, domainId, origin, seededOrdinal, nodeBudget, coarseLand, storedForm, lattice, ownedBox, enclosed,
+			riverContinents, descriptor, null, ComputationProfile.STANDARD);
+	}
+
+	public static LandmassEntry ready(ArtifactFingerprint identityKey, String domainId, Origin origin, int seededOrdinal, int nodeBudget,
+		@Nullable CoarseLand coarseLand, StoredFormRef storedForm, Lattice lattice, OwnedBox ownedBox, boolean enclosed, long[] riverContinents,
+		@Nullable HydrologyDomainDescriptor descriptor, @Nullable ArtifactKey rills) {
+		return ready(identityKey, domainId, origin, seededOrdinal, nodeBudget, coarseLand, storedForm, lattice, ownedBox, enclosed,
+			riverContinents, descriptor, rills, ComputationProfile.STANDARD);
+	}
+
+	public static LandmassEntry ready(ArtifactFingerprint identityKey, String domainId, Origin origin, int seededOrdinal, int nodeBudget,
+		@Nullable CoarseLand coarseLand, StoredFormRef storedForm, Lattice lattice, OwnedBox ownedBox, boolean enclosed, long[] riverContinents,
+		@Nullable HydrologyDomainDescriptor descriptor, ComputationProfile profile) {
+		return ready(identityKey, domainId, origin, seededOrdinal, nodeBudget, coarseLand, storedForm, lattice, ownedBox, enclosed,
+			riverContinents, descriptor, null, profile);
+	}
+
+	public static LandmassEntry ready(ArtifactFingerprint identityKey, String domainId, Origin origin, int seededOrdinal, int nodeBudget,
+		@Nullable CoarseLand coarseLand, StoredFormRef storedForm, Lattice lattice, OwnedBox ownedBox, boolean enclosed, long[] riverContinents,
+		@Nullable HydrologyDomainDescriptor descriptor, @Nullable ArtifactKey rills, ComputationProfile profile) {
 		return new LandmassEntry(identityKey, domainId, origin, seededOrdinal, nodeBudget, coarseLand, Status.READY, storedForm, lattice, ownedBox, enclosed,
-			riverContinents, null, null, descriptor);
+			riverContinents, null, null, descriptor, rills, profile);
 	}
 
 	/** An explored landmass the world refused: it keeps RTF's own rivers. */
@@ -194,7 +228,7 @@ public final class LandmassEntry {
 	public static LandmassEntry legacyRivers(ArtifactFingerprint identityKey, String domainId, int nodeBudget, CoarseLand coarseLand, String refusalKind,
 		String refusalDetail, @Nullable HydrologyDomainDescriptor descriptor) {
 		return new LandmassEntry(identityKey, domainId, Origin.EXPLORED, -1, nodeBudget, coarseLand, Status.LEGACY_RIVERS, null, null, null, false, null,
-			refusalKind, refusalDetail, descriptor);
+			refusalKind, refusalDetail, descriptor, null, ComputationProfile.STANDARD);
 	}
 
 	static void requireDescriptor(String domainId, @Nullable CoarseLand land, @Nullable HydrologyDomainDescriptor descriptor) {
@@ -268,6 +302,14 @@ public final class LandmassEntry {
 		return this.requireReady(this.storedForm);
 	}
 
+	public @Nullable ArtifactKey rills() {
+		return this.rills;
+	}
+
+	public ComputationProfile profile() {
+		return this.profile;
+	}
+
 	public Lattice lattice() {
 		return this.requireReady(this.lattice);
 	}
@@ -319,7 +361,9 @@ public final class LandmassEntry {
 		EntryBuffer buffer = new EntryBuffer();
 		try (DataOutputStream output = new DataOutputStream(buffer)) {
 			output.writeInt(MAGIC);
-			output.writeInt(VERSION);
+			boolean profiled = !this.profile.equals(ComputationProfile.STANDARD);
+			output.writeInt(profiled ? PROFILE_VERSION : VERSION);
+			if (profiled) this.profile.write(output);
 			output.write(this.identityKey.bytes());
 			output.write(this.domainId.getBytes(StandardCharsets.US_ASCII));
 			output.writeByte(this.origin.id);
@@ -358,6 +402,7 @@ public final class LandmassEntry {
 				for (long continent : this.riverContinents) {
 					output.writeLong(continent);
 				}
+				if (this.rills != null) output.write(this.rills.fingerprint().bytes());
 			} else {
 				output.writeUTF(this.refusalKind);
 				output.writeUTF(this.refusalDetail);
@@ -384,9 +429,15 @@ public final class LandmassEntry {
 				throw damaged(domainId, "it is not a landmass entry", null);
 			}
 			int version = input.readInt();
-			if (version != VERSION) {
+			if (version != VERSION && version != PROFILE_VERSION) {
 				throw new StoredLandmassException(domainId, StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.ENTRY,
 					"the entry has version " + version + " (this build reads " + VERSION + ")", version > VERSION ? VersionDirection.NEWER : VersionDirection.OLDER, null);
+			}
+			ComputationProfile profile = version == PROFILE_VERSION ? ComputationProfile.read(input) : ComputationProfile.STANDARD;
+			try {
+				profile.requireSupported("Landmass entry");
+			} catch (UnsupportedArtifactVersionException incompatible) {
+				throw StoredLandmassException.unsupportedProfile(domainId, StoredLandmassException.Part.ENTRY, incompatible);
 			}
 			ArtifactFingerprint identityKey = readFingerprint(input);
 			byte[] id = new byte[DOMAIN_ID_LENGTH];
@@ -423,11 +474,12 @@ public final class LandmassEntry {
 				for (int index = 0; index < count; index++) {
 					continents[index] = input.readLong();
 				}
+				ArtifactKey rills = input.available() == 0 ? null : RillPlanArtifact.key(readFingerprint(input));
 				entry = new LandmassEntry(identityKey, new String(id, StandardCharsets.US_ASCII), origin, ordinal == NOT_SEEDED ? -1 : ordinal, nodeBudget,
-					coarseLand, Status.READY, stored, lattice, box, enclosed == 1, continents, null, null, descriptor);
+					coarseLand, Status.READY, stored, lattice, box, enclosed == 1, continents, null, null, descriptor, rills, profile);
 			} else if (status == Status.LEGACY_RIVERS.id) {
 				entry = new LandmassEntry(identityKey, new String(id, StandardCharsets.US_ASCII), origin, ordinal == NOT_SEEDED ? -1 : ordinal, nodeBudget,
-					coarseLand, Status.LEGACY_RIVERS, null, null, null, false, null, input.readUTF(), input.readUTF(), descriptor);
+					coarseLand, Status.LEGACY_RIVERS, null, null, null, false, null, input.readUTF(), input.readUTF(), descriptor, null, profile);
 			} else {
 				throw new IOException("its status is unknown");
 			}

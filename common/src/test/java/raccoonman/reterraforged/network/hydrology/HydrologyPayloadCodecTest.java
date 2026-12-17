@@ -68,7 +68,7 @@ class HydrologyPayloadCodecTest {
 
 	@Test
 	void payloadIdsAndVersionAreStable() {
-		assertEquals("1", HydrologyPayloads.PROTOCOL_VERSION);
+		assertEquals("5", HydrologyPayloads.PROTOCOL_VERSION);
 		assertEquals("reterraforged:hydrology/status_request_v1", HydrologyStatusRequestV1.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/control_request_v1", HydrologyControlRequestV1.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/update_v1", HydrologyUpdateV1.TYPE.id().toString());
@@ -96,12 +96,58 @@ class HydrologyPayloadCodecTest {
 		for (Quality quality : Quality.values()) {
 			roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.SetQuality(quality)), CONTROL_TAG, 3);
 		}
+		for (var mode : HydrologySnapshot.FastMode.values()) {
+			roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.SetFastMode(mode)), CONTROL_TAG, 7);
+		}
 		int idControlBytes = roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.PregenerateLandmass(LANDMASS_ID)), CONTROL_TAG, 4);
 		assertEquals(33, idControlBytes);
 		assertTrue(idControlBytes <= HydrologyLimits.MAX_REQUEST_BYTES);
 		roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.Pregenerate(POINT)), CONTROL_TAG, 5);
 		roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.Pregenerate(RADIUS)), CONTROL_TAG, 5);
 		roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.Cancel(new RequestKey(20, -40, 5000))), CONTROL_TAG, 6);
+	}
+
+	@Test
+	void snapshotReasonTagsKeepTheirWireValues() {
+		var reasons = List.of(Reason.NONE, Reason.WORLD_REFUSAL, Reason.OVER_NODE_BUDGET, Reason.OPEN_DOMAIN,
+			Reason.DAMAGED_ENTRY, Reason.STALE_ENTRY, Reason.NOT_ENOUGH_MEMORY, Reason.IO_ERROR, Reason.NOT_AVAILABLE,
+			Reason.NO_OWNED_LAND, Reason.OUTSIDE_BORDER, Reason.CAPACITY, Reason.ADAPTIVE_SUPPORT_UNCERTIFIED, Reason.FULL_MODE_TOO_LARGE,
+			Reason.QUICK_HYDROLOGY, Reason.FULL_MODE_MEMORY);
+		// Empty rows, absent cursor, pending count, request key and request state precede the first reason.
+		int offset = STATUS_ROW_COUNT + 2 * Short.BYTES + 2 * Byte.BYTES + 3 * Integer.BYTES;
+		for (int tag = 0; tag < reasons.size(); tag++) {
+			var pending = new Pending(POINT, RequestState.QUEUED, reasons.get(tag), 0, 0);
+			var snapshot = new HydrologySnapshot(ACTIVITY, SETTINGS, List.of(), null, true, List.of(pending), List.of());
+			roundTrip(HydrologyUpdateV1.CODEC, update(snapshot), offset, tag);
+		}
+		var pending = new Pending(POINT, RequestState.QUEUED, Reason.FULL_MODE_TOO_LARGE, 0, 0);
+		var snapshot = new HydrologySnapshot(ACTIVITY, SETTINGS, List.of(), null, true, List.of(pending), List.of());
+		malformed(HydrologyUpdateV1.CODEC, update(snapshot), buf -> buf.setByte(offset, reasons.size()));
+	}
+
+	@Test
+	void recalculatingUsesMainProtocolStageTagFifteen() {
+		var row = new Landmass(LANDMASS_ID, null, null, State.COMPUTING, QueueState.NONE, null, Stage.RECALCULATING,
+			954, 16, null, 0, 100, -1, 300, Reason.NONE, Origin.LIVE, 370, 60_000);
+		var frame = update(new HydrologySnapshot(ACTIVITY, SETTINGS, List.of(row), null, true, List.of(), List.of()));
+		int stageTag = STATUS_ROW_COUNT + Short.BYTES + 2 * Long.BYTES + 6 * Byte.BYTES;
+		roundTrip(HydrologyUpdateV1.CODEC, frame, stageTag, 15);
+	}
+
+	@Test
+	void liveRowsKeepTheStageFractionSeparateFromOverallProgressAndCarryTheFullEta() {
+		var row = new Landmass(LANDMASS_ID, null, null, State.COMPUTING, QueueState.NONE, null, Stage.CENSUS,
+			954, 16, null, 0, 100, -1, 300, Reason.NONE, Origin.LIVE, 50, 3_000_000_001L);
+		var frame = update(new HydrologySnapshot(ACTIVITY, SETTINGS, List.of(row), null, true, List.of(), List.of()));
+		// Row count, id, four presence flags, state and queue state precede the stage tag.
+		int stageTag = STATUS_ROW_COUNT + Short.BYTES + 2 * Long.BYTES + 6 * Byte.BYTES;
+		int bytes = roundTrip(HydrologyUpdateV1.CODEC, frame, stageTag, 14);
+		// After the row there is just the absent cursor and two empty lists.
+		int eta = bytes - Byte.BYTES - 2 * Short.BYTES - Long.BYTES;
+		malformed(HydrologyUpdateV1.CODEC, frame, buf -> buf.setByte(stageTag, 16));
+		malformed(HydrologyUpdateV1.CODEC, frame, buf -> buf.setShort(eta - Short.BYTES, -2));
+		malformed(HydrologyUpdateV1.CODEC, frame, buf -> buf.setShort(eta - Short.BYTES, 1001));
+		malformed(HydrologyUpdateV1.CODEC, frame, buf -> buf.setLong(eta, -2));
 	}
 
 	@Test
@@ -124,11 +170,28 @@ class HydrologyPayloadCodecTest {
 			.toList();
 		HydrologySnapshot full = new HydrologySnapshot(ACTIVITY, SETTINGS, entries, LANDMASS_ID, true, pending, tileStates);
 		int size = roundTrip(HydrologyUpdateV1.CODEC, update(full), UPDATE_TAG, 0);
-		assertEquals(7066, size);
+		assertEquals(7706, size);
 		assertTrue(size <= HydrologyLimits.MAX_UPDATE_BYTES);
+
+		var fast = new Settings(10_000, 0, 20, 8, 20, 32, 2, Quality.PRESET, Quality.BALANCED, 1_000_000,
+			HydrologySnapshot.FastMode.PRESET, HydrologySnapshot.FastMode.FAST, HydrologySnapshot.FastMode.FAST);
+		var neighbors = IntStream.range(0, HydrologyLimits.MAX_PREPARATION_NEIGHBORS)
+			.mapToObj(i -> {
+				var reason = cycle(HydrologySnapshot.NeighborReason.values(), i);
+				var state = reason == HydrologySnapshot.NeighborReason.EXPLORATION
+					? HydrologySnapshot.NeighborState.DEFERRED : HydrologySnapshot.NeighborState.REFUSED;
+				return new HydrologySnapshot.PreparationNeighbor(landmassId(1000 + i), new Point(i, -i), state, reason);
+			}).toList();
+		var extended = new HydrologySnapshot(ACTIVITY, fast, entries, LANDMASS_ID, true, pending, tileStates, false, neighbors);
+		assertTrue(roundTrip(HydrologyUpdateV1.CODEC, update(extended), UPDATE_TAG, 0) <= HydrologyLimits.MAX_UPDATE_BYTES);
+		var fixed = new HydrologySnapshot(ACTIVITY, null, List.of(), null, true, List.of(), List.of(), true, neighbors, true);
+		roundTrip(HydrologyUpdateV1.CODEC, update(fixed), UPDATE_TAG, 0);
+		malformed(HydrologyUpdateV1.CODEC, update(extended), buf -> buf.setByte(buf.writerIndex() - 1, 255));
 
 		Landmass restored = new Landmass(LANDMASS_ID, null, null, State.READY, QueueState.NONE, null, null, -1, 0, null, 0,
 			-1, -1, -1, Reason.NONE, Origin.COMMITTED_METADATA);
+		assertEquals(-1, restored.stageProgressPermille());
+		assertEquals(-1, restored.estimatedRemainingMillis());
 		HydrologySnapshot restoredPage = new HydrologySnapshot(ACTIVITY, SETTINGS, List.of(restored), null, true, List.of(), List.of());
 		roundTrip(HydrologyUpdateV1.CODEC, update(restoredPage), UPDATE_TAG, 0);
 	}
@@ -211,6 +274,8 @@ class HydrologyPayloadCodecTest {
 			buf -> buf.setByte(CONTROL_BODY, 255));
 		malformed(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.PregenerateLandmass(LANDMASS_ID)),
 			buf -> buf.writerIndex(buf.writerIndex() - 1));
+		malformed(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.SetFastMode(HydrologySnapshot.FastMode.FAST)),
+			buf -> buf.setByte(CONTROL_BODY, 255));
 	}
 
 	@Test
@@ -277,6 +342,21 @@ class HydrologyPayloadCodecTest {
 
 	private static HydrologyControlRequestV1 control(HydrologyControlRequest.Control value) {
 		return new HydrologyControlRequestV1(new HydrologyControlRequest(Long.MAX_VALUE, 45, value));
+	}
+
+	@Test
+	void anUncertifiedNeighborRoundTripsWithItsOwnTag() {
+		var neighbor = new HydrologySnapshot.PreparationNeighbor(landmassId(7), new Point(64, -64), HydrologySnapshot.NeighborState.REFUSED,
+			HydrologySnapshot.NeighborReason.ADAPTIVE_SUPPORT_UNCERTIFIED);
+		var snapshot = new HydrologySnapshot(ACTIVITY, null, List.of(), null, true, List.of(), List.of(), true, List.of(neighbor));
+		RegistryFriendlyByteBuf buf = buffer();
+		try {
+			HydrologyUpdateV1.CODEC.encode(buf, update(snapshot));
+			assertEquals(3, (int) buf.getUnsignedByte(buf.writerIndex() - 1), "the reason is the last byte, tagged 3");
+			assertEquals(update(snapshot), HydrologyUpdateV1.CODEC.decode(buf));
+		} finally {
+			buf.release();
+		}
 	}
 
 	private static HydrologyUpdateV1 update(HydrologyUpdate.Body body) {

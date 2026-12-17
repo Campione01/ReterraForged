@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 
+import static raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache.arrayBytes;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,12 +13,20 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLand;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 
 /**
@@ -26,8 +36,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologySche
  * as left to RTF's own rivers keeps them.</li>
  * <li>A computed landmass is committed before it is returned, so nothing reads a landmass that a crash could lose. A refusal of
  * the world is committed likewise; a failure of the machine never comes here.</li>
- * <li>Files a writer left without their entry are completed by the same computation: the store finds them under the names the
- * computed landmass gives its own files. When the computation gives other files, the store refuses ({@link Conflict}).</li>
+ * <li>The store recovers its recorded commits before recall. Legacy orphaned files can still be completed by replaying the
+ * computation that wrote them. When a replay gives other files, the store refuses ({@link Conflict}).</li>
  * <li>A canonical landmass with confirmed corrupt explored files can be cleared by the store and computed again. Anything the
  * store cannot safely reset keeps RTF's own rivers ({@link Kept#damaged}); nothing is written over it.</li>
  * </ul>
@@ -91,58 +101,97 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 		return this.damaged.sum();
 	}
 
-	/**
-	 * Review B m7: an entry read the store refuses for heap takes the shared admission collection here, outside the store's
-	 * locks, and is read once more; a lasting shortage is a session refusal, never damage that would keep RTF's own rivers.
-	 */
 	@Override
 	public @Nullable Kept recall(LandmassSource.Plan plan) throws IOException {
+		return this.recallForComputation(plan).kept();
+	}
+
+	@Override
+	public Recall recallForComputation(LandmassSource.Plan plan) throws IOException {
+		return this.recall(plan, this.lookup(plan.id()), plan.identity() != null);
+	}
+
+	/** Review B m7: retry a heap-refused entry read after the shared collection, outside the store's locks. */
+	private LandmassStore.Lookup lookup(String domainId) throws IOException {
 		try {
-			LandmassStore.Lookup found;
 			try {
-				found = this.store.lookup(plan.id());
+				return this.store.lookup(domainId);
 			} catch (LandmassStore.MemoryRefusedException refused) {
 				if (this.admission.reread(this.freeHeap, refused.requiredBytes()) < refused.requiredBytes()) throw refused;
-				found = this.store.lookup(plan.id());
+				return this.store.lookup(domainId);
 			}
-			return this.recall(plan, found, plan.identity() != null);
 		} catch (LandmassStore.MemoryRefusedException refused) {
 			throw LandmassUnavailableException.memory(refused.getMessage(), refused.requiredBytes(), refused);
 		}
 	}
 
-	private @Nullable Kept recall(LandmassSource.Plan plan, LandmassStore.Lookup found, boolean repair) throws IOException {
+	// Store readers can wrap a typed shortage in an I/O or damage report. Do not let the
+	// outer exception authorize repair, replace an artifact, or settle an island.
+	private static long memoryBytes(Throwable failure) {
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+			if (cause instanceof LandmassUnavailableException unavailable && unavailable.requiredHeapBytes() >= 0) return unavailable.requiredHeapBytes();
+			if (cause instanceof HeapReservations.Shortage shortage) return shortage.required();
+			if (cause instanceof FluvialPreparationRefusedException refused && refused.kind() == FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY) {
+				var original = refused.canonicalRefusal();
+				if (original != null && original.memory() != null) return original.memory().requiredBytes();
+				if (refused.memory() != null) return Math.multiplyExact(refused.memory().requiredMiB(), 1L << 20);
+			}
+			if (cause instanceof LandmassStore.MemoryRefusedException refused) return refused.requiredBytes();
+			if (cause instanceof LandmassStore.NotEnoughMemoryException refused) return refused.requiredBytes();
+			if (cause instanceof GeodesicOwnershipStore.MemoryRefusedException refused) return refused.requiredBytes();
+		}
+		return -1;
+	}
+
+	static LandmassUnavailableException unavailable(String message, Throwable failure) {
+		if (!LandmassStore.isMemoryFailure(failure)) return new LandmassUnavailableException(message, failure);
+		return memoryFailure(message, failure);
+	}
+
+	private static LandmassUnavailableException memoryFailure(String message, Throwable failure) {
+		long bytes = memoryBytes(failure);
+		return bytes < 0 ? LandmassUnavailableException.memory(message, failure)
+			: LandmassUnavailableException.memory(message, bytes, failure);
+	}
+
+	static void checkMemoryFailure(Throwable failure) {
+		if (LandmassStore.isMemoryFailure(failure)) throw memoryFailure(failure.getMessage(), failure);
+	}
+
+	Recall recall(LandmassSource.Plan plan, LandmassStore.Lookup found, boolean repair) throws IOException {
 		return switch (found.state()) {
-			case ABSENT -> null;
-			case ORPHANED -> Kept.orphan();
+			case ABSENT -> new Recall(null, false);
+			case ORPHANED -> new Recall(Kept.orphan(), false);
 			case DAMAGED -> this.recallDamaged(plan, found.failure(), repair);
 			case COMMITTED -> this.recallCommitted(plan, found.entry(), repair);
 		};
 	}
 
-	private @Nullable Kept recallCommitted(LandmassSource.Plan plan, LandmassEntry entry, boolean repair) throws IOException {
+	private Recall recallCommitted(LandmassSource.Plan plan, LandmassEntry entry, boolean repair) throws IOException {
 		var expected = plan.identity();
 		var found = entry.descriptor();
 		if ((expected == null) != (found == null) || expected != null && (!expected.id().equals(found.id())
 			|| expected.contentHash() != found.contentHash() || plan.coarseLand().spacing() != found.coarseSpacing())) {
-			return this.damaged(plan, new StoredLandmassException(plan.id(), StoredLandmassException.Reason.CONFLICT,
-				StoredLandmassException.Part.ENTRY, "the committed landmass has different identity metadata", null));
+			return new Recall(this.damaged(plan, new StoredLandmassException(plan.id(), StoredLandmassException.Reason.CONFLICT,
+				StoredLandmassException.Part.ENTRY, "the committed landmass has different identity metadata", null)), false);
 		}
 		if (!entry.ready()) {
-			return new Kept(null, new LandmassSource.Refused(entry.refusalKind(), entry.refusalDetail()), false, true, entry.nodeBudget(), null, 0L);
+			return new Recall(new Kept(null, new LandmassSource.Refused(entry.refusalKind(), entry.refusalDetail()), false, true, entry.nodeBudget(), null,
+				0L), false);
 		}
 		try {
 			Kept kept = this.open(entry, true);
 			this.opened.increment();
-			return kept;
+			return new Recall(kept, false);
 		} catch (StoredLandmassException unusable) {
 			return this.recallDamaged(plan, unusable, repair && entry.origin() == LandmassEntry.Origin.EXPLORED);
 		}
 	}
 
-	private @Nullable Kept recallDamaged(LandmassSource.Plan plan, StoredLandmassException observed, boolean repair) throws IOException {
+	private Recall recallDamaged(LandmassSource.Plan plan, StoredLandmassException observed, boolean repair) throws IOException {
+		checkMemoryFailure(observed);
 		if (!repair || observed.reason() != StoredLandmassException.Reason.CORRUPT) {
-			return this.damaged(plan, observed);
+			return new Recall(this.damaged(plan, observed), false);
 		}
 		LandmassStore.Lookup rechecked;
 		try {
@@ -153,20 +202,73 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 				if (this.admission.reread(this.freeHeap, refused.requiredBytes()) < refused.requiredBytes()) throw refused;
 				rechecked = this.store.prepareRecompute(plan.id(), observed);
 			}
+		} catch (LandmassStore.MemoryRefusedException refused) {
+			throw LandmassUnavailableException.memory(refused.getMessage(), refused.requiredBytes(), refused);
 		} catch (StoredLandmassException protectedFiles) {
-			return this.damaged(plan, protectedFiles);
+			checkMemoryFailure(protectedFiles);
+			return new Recall(this.damaged(plan, protectedFiles), false);
 		}
 		if (rechecked.state() == LandmassStore.State.ABSENT || rechecked.state() == LandmassStore.State.ORPHANED) {
 			LOGGER.warn("The stored REALISTIC landmass {} at {}, {} will be recomputed after a corrupt {}: {}", plan.id(), plan.startBlockX(), plan.startBlockZ(),
 				observed.part(), observed.detail());
+			return new Recall(rechecked.state() == LandmassStore.State.ORPHANED ? Kept.orphan() : null, true);
 		}
 		return this.recall(plan, rechecked, false);
+	}
+
+	HeapReservations.Reservation reserveReadback(HeapReservations account, LandmassSource.Computed computed, Runnable releaseCaches) {
+		return LandmassPreparation.reserveReadback(account, publicationBytes(computed), this.freeHeap, this.admission, releaseCaches);
+	}
+
+	static long publicationBytes(LandmassSource.Computed computed) {
+		// The fresh heap reading already excludes the solved product. Reserve the
+		// largest additional live set through commit and open before beginCommit.
+		var form = computed.stored();
+		var raster = RasterContainer.actualPublicationBytes(form, LandmassStore.LIMITS);
+		var vectors = StoredFormFiles.actualPublicationBytes(form, LandmassStore.LIMITS);
+		long write = Math.max(raster.write(), vectors.write());
+		if (!computed.geometry().isEmpty()) write = Math.max(write, StoredFormFiles.aprioriEnvelopeBytes(LandmassStore.LIMITS));
+
+		// verifyContent decodes the vectors first, then all tiles, then hashes the
+		// complete form. Only its index survives into the companion write.
+		long tiles = Math.max(raster.read(), Math.addExact(raster.columns(), vectors.hash()));
+		long verify = Math.addExact(raster.index(), Math.addExact(vectors.retained(), tiles));
+		long peak = Math.max(write, Math.max(raster.opening(), verify));
+		long companion = 0;
+		var rills = computed.rills();
+		if (rills != null) {
+			int count = rills.columns().size();
+			boolean roles = rills.hasSpecialRoles();
+			long frame = RillPlanArtifact.actualMaterializedBytes(count, roles, true);
+			long restore = RillPlanArtifact.actualFramedReadBytes(count, roles);
+			peak = Math.max(peak, Math.addExact(raster.index(), frame));
+			peak = Math.max(peak, Math.addExact(raster.lead(), restore));
+			companion = RillPlan.retainedBytes(count);
+		}
+
+		// The final open repeats the same vector decode while holding the lead and
+		// restored companion. It builds a cache directory and reader, without tiles.
+		long directory = 2 * arrayBytes(form.tiles.length) + arrayBytes(8L * form.tiles.length);
+		long reopen = Math.max(vectors.decode(), Math.addExact(directory, vectors.reader()));
+		return Math.max(peak, Math.addExact(raster.lead(), Math.addExact(companion, reopen)));
+	}
+
+	static long columnBytes(Object column) {
+		long payload = switch (column) {
+			case int[] values -> Math.multiplyExact(4L, values.length);
+			case float[] values -> Math.multiplyExact(4L, values.length);
+			case long[] values -> Math.multiplyExact(8L, values.length);
+			case byte[] values -> values.length;
+			default -> throw new IllegalArgumentException("Unexpected channel array");
+		};
+		return arrayBytes(payload);
 	}
 
 	@Override
 	public Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers) throws IOException, Conflict {
 		PreparedLandmass prepared = new PreparedLandmass(new PreparedLandmass.Details(plan.id(), nodeBudget, computed.enclosed(), computed.riverContinents(),
-			coarseLand(plan), plan.identity()), computed.stored(), computed.storedFormHash(), computed.inputContentHash());
+			coarseLand(plan), plan.identity()), computed.stored(), computed.storedFormHash(), computed.inputContentHash(),
+			computed.rills(), computed.profile());
 		try {
 			LandmassStore.Committed result;
 			var compression = new HydrologyScheduler(new HydrologyScheduler.Config("RTF-Fluvial-Landmass-Commit", 1, workers, 4, Thread.NORM_PRIORITY - 1));
@@ -175,13 +277,19 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 			} finally {
 				compression.closeAndAwait();
 			}
-			Kept kept = this.open(result.entry(), false);
-			this.committed.increment();
+			boolean recalled = !result.entryWritten();
+			Kept kept = this.open(result.entry(), recalled);
+			if (recalled) this.opened.increment();
+			else this.committed.increment();
 			if (result.entryWritten() && !result.rasterWritten()) {
 				this.completed.increment();
 			}
 			return kept;
+		} catch (IOException | RuntimeException failure) {
+			checkMemoryFailure(failure);
+			throw failure;
 		} catch (StoredLandmassException unusable) {
+			checkMemoryFailure(unusable);
 			if (unusable.reason() == StoredLandmassException.Reason.CONFLICT) {
 				throw new Conflict(unusable.detail(), unusable);
 			}
@@ -196,8 +304,16 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 				plan.identity());
 			this.refused.increment();
 			return new Kept(null, new LandmassSource.Refused(entry.refusalKind(), entry.refusalDetail()), false, false, entry.nodeBudget(), null, 0L);
+		} catch (IOException | RuntimeException failure) {
+			checkMemoryFailure(failure);
+			throw failure;
 		} catch (StoredLandmassException unusable) {
+			checkMemoryFailure(unusable);
 			if (unusable.reason() == StoredLandmassException.Reason.CONFLICT) {
+				var current = this.lookup(plan.id());
+				if (current.state() == LandmassStore.State.COMMITTED && current.entry().ready()) {
+					return this.recallCommitted(plan, current.entry(), false).kept();
+				}
 				throw new Conflict(unusable.detail(), unusable);
 			}
 			return this.damaged(plan, unusable);
@@ -205,10 +321,16 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 	}
 
 	private Kept open(LandmassEntry entry, boolean recalled) throws StoredLandmassException {
-		LandmassStore.Opened opened = this.store.open(entry, this.cacheTiles);
+		LandmassStore.Opened opened;
+		try {
+			opened = this.store.open(entry, this.cacheTiles);
+		} catch (RuntimeException failure) {
+			checkMemoryFailure(failure);
+			throw failure;
+		}
 		LandmassEntry.StoredFormRef stored = entry.storedForm();
 		return new Kept(opened.island(), null, false, recalled, entry.nodeBudget(), stored.storedFormHash().value(),
-			size(this.store.directory().resolve(stored.raster().fileName())) + size(this.store.directory().resolve(stored.vectors().fileName())));
+			size(this.store.directory().resolve(stored.raster().fileName())) + size(this.store.directory().resolve(stored.vectors().fileName())), entry.profile());
 	}
 
 	private Kept damaged(LandmassSource.Plan plan, StoredLandmassException failure) throws IOException {

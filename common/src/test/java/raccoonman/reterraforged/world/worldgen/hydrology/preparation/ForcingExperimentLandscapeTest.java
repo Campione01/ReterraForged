@@ -10,16 +10,19 @@ import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
@@ -33,6 +36,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFl
  * {@code fluvial/forcing-experiment-landscape/}. World initialization refuses the archived binding v3.
  */
 final class ForcingExperimentLandscapeTest {
+	private static final int STORED_FORM_OFFSET = 6 * Integer.BYTES;
 	private static final String ROOT = "/fluvial/forcing-experiment-landscape/" + WorldFluvialBinding.BUNDLE_DIRECTORY + "/";
 
 	@BeforeAll
@@ -42,11 +46,7 @@ final class ForcingExperimentLandscapeTest {
 
 	@Test
 	void theBindingNamesStoredFormFiveOfAlgorithmFive() throws IOException {
-		byte[] binding = StoredWorldExpressionTest.withCurrentStoreVersion(bytes(ROOT + WorldFluvialBinding.FILE_NAME));
-		var failure = assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> WorldFluvialBinding.deserialize(binding));
-		assertEquals("algorithm", failure.layer());
-		assertEquals(5, failure.foundVersion());
-		assertEquals(11, failure.supportedVersion());
+		assertArchivedProducerRefused(bytes(ROOT + WorldFluvialBinding.FILE_NAME), 5);
 	}
 
 	@Test
@@ -101,12 +101,27 @@ final class ForcingExperimentLandscapeTest {
 	private static void olderAlgorithmBundleIsRefused(Path world, String fixture, int algorithm) throws IOException {
 		String root = "/fluvial/" + fixture + "/" + WorldFluvialBinding.BUNDLE_DIRECTORY + '/';
 		byte[] archived = bytes(root + WorldFluvialBinding.FILE_NAME);
-		byte[] preview = StoredWorldExpressionTest.withCurrentStoreVersion(archived);
-		var failure = assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> WorldFluvialBinding.deserialize(preview));
-		assertEquals("algorithm", failure.layer());
-		assertEquals(algorithm, failure.foundVersion());
-		assertEquals(11, failure.supportedVersion());
+		assertArchivedProducerRefused(archived, algorithm);
 		assertV3BindingRefused(world, archived);
+	}
+
+	private static void assertArchivedProducerRefused(byte[] archived, int algorithm) {
+		byte[] preview = StoredWorldExpressionTest.withCurrentStoreVersion(archived);
+		var storedForm = assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> WorldFluvialBinding.deserialize(preview));
+		assertEquals("stored form", storedForm.layer());
+		assertEquals(5, storedForm.foundVersion());
+		assertEquals(StoredFormFiles.STORED_FORM_VERSION, storedForm.supportedVersion());
+
+		// Advance only the stored-form field in a checksummed copy to exercise the archived algorithm's own guard.
+		byte[] currentForm = preview.clone();
+		ByteBuffer.wrap(currentForm).putInt(STORED_FORM_OFFSET, StoredFormFiles.STORED_FORM_VERSION);
+		int bodyLength = currentForm.length - ArtifactFingerprint.BYTE_LENGTH;
+		byte[] checksum = ArtifactFingerprint.hash(Arrays.copyOf(currentForm, bodyLength)).bytes();
+		System.arraycopy(checksum, 0, currentForm, bodyLength, checksum.length);
+		var producer = assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> WorldFluvialBinding.deserialize(currentForm));
+		assertEquals("algorithm", producer.layer());
+		assertEquals(algorithm, producer.foundVersion());
+		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, producer.supportedVersion());
 	}
 
 	static byte[] bytes(String resource) throws IOException {

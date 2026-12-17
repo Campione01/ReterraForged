@@ -259,4 +259,46 @@ class HydrologyControlsTest {
 		assertEquals(List.of(), this.controls.rows(List.of()));
 		assertFalse(this.controls.accept(result(again, Result.APPLIED, 1), 41, 11));
 	}
+
+	// A snapshot older than the answer still shows the old quality; the next change goes on from the applied one.
+	@Test
+	void anAppliedQualityStandsInForTheSnapshotUntilItCatchesUpOrTheHoldRunsOut() {
+		assertEquals(HydrologySnapshot.Quality.PRESET, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 0), "nothing applied");
+		HydrologyControlRequest sent = this.controls.send(41, new HydrologyControlRequest.SetQuality(HydrologySnapshot.Quality.DRAFT), 100);
+		assertEquals(HydrologySnapshot.Quality.PRESET, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 100), "not answered yet");
+		this.controls.accept(result(sent.requestId(), Result.APPLIED, 1), 41, 200);
+		assertEquals(HydrologySnapshot.Quality.DRAFT, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 300));
+		assertEquals(HydrologySnapshot.Quality.DRAFT, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 900), "still the old snapshot");
+		assertEquals(HydrologySnapshot.Quality.DRAFT, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.DRAFT, 1_000), "the snapshot caught up");
+		assertEquals(HydrologySnapshot.Quality.PRESET, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 1_100), "and the hold ended with it");
+
+		sent = this.controls.send(41, new HydrologyControlRequest.SetQuality(HydrologySnapshot.Quality.FAST), 2_000);
+		this.controls.accept(result(sent.requestId(), Result.APPLIED, 1), 41, 2_100);
+		assertEquals(HydrologySnapshot.Quality.FAST, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 2_100 + HydrologyControls.QUALITY_HOLD_MILLIS - 1));
+		assertEquals(HydrologySnapshot.Quality.PRESET, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 2_100 + HydrologyControls.QUALITY_HOLD_MILLIS),
+			"a snapshot that never shows it does not hold the button for ever");
+
+		sent = this.controls.send(41, new HydrologyControlRequest.SetQuality(HydrologySnapshot.Quality.FAST), 9_000);
+		this.controls.accept(result(sent.requestId(), Result.DENIED, 0), 41, 9_100);
+		assertEquals(HydrologySnapshot.Quality.PRESET, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 9_200), "a refused change holds nothing");
+		sent = this.controls.send(41, new HydrologyControlRequest.SetQuality(HydrologySnapshot.Quality.FAST), 9_300);
+		this.controls.accept(result(sent.requestId(), Result.APPLIED, 1), 41, 9_400);
+		this.controls.clear();
+		assertEquals(HydrologySnapshot.Quality.PRESET, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 9_500), "an ended session holds nothing");
+	}
+
+	// A snapshot that follows the answer shows the applied quality or another admin's later change: either way the next press goes on
+	// from what it shows. A snapshot that came before the answer does not touch the held value.
+	@Test
+	void theFirstSnapshotAfterTheAnswerEndsTheHoldWhateverItShows() {
+		this.controls.snapshotArrived();
+		HydrologyControlRequest sent = this.controls.send(41, new HydrologyControlRequest.SetQuality(HydrologySnapshot.Quality.DRAFT), 0);
+		this.controls.snapshotArrived();
+		this.controls.accept(result(sent.requestId(), Result.APPLIED, 1), 41, 100);
+		assertEquals(HydrologySnapshot.Quality.DRAFT, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.PRESET, 200),
+			"the snapshot that came before the answer is the old one");
+		this.controls.snapshotArrived();
+		assertEquals(HydrologySnapshot.Quality.FAST, this.controls.qualityAfterApplied(HydrologySnapshot.Quality.FAST, 300),
+			"the other admin's FAST is read as it is, though it never showed DRAFT");
+	}
 }

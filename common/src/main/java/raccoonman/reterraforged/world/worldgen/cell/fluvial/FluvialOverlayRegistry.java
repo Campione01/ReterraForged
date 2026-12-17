@@ -134,7 +134,7 @@ public class FluvialOverlayRegistry {
 					return known.fingerprint;
 				}
 			}
-			String fingerprint = PresetFingerprints.whole(preset);
+			String fingerprint = PresetFingerprints.forAdmission(preset);
 			this.lookupFingerprints.add(new KnownPreset(new WeakReference<>(preset), fingerprint));
 			return fingerprint;
 		}
@@ -214,7 +214,7 @@ public class FluvialOverlayRegistry {
 
 		synchronized String fingerprint() {
 			if (this.fingerprint == null) {
-				this.fingerprint = PresetFingerprints.whole(this.preset);
+				this.fingerprint = PresetFingerprints.forAdmission(this.preset);
 			}
 			return this.fingerprint;
 		}

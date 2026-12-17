@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,7 @@ import java.util.function.BiPredicate;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 
@@ -207,7 +209,7 @@ class CanonicalLandmassResolverTest {
 		assertEquals(HydrologyDomainDescriptor.pack(-10, 4), new NearestCoarseLand(256, terrain, () -> false).nearest(-2432, 992),
 			"the Euclidean counterfactual still chooses B; only land ownership changed");
 		assertEquals(ArtifactKind.DOMAIN, field.key().kind());
-		assertEquals(6, field.key().semanticVersion());
+		assertEquals(GeodesicOwnership.RULE_VERSION, field.key().semanticVersion());
 		var b = scope.ownershipAt(-2560, 1024).orElseThrow();
 		assertEquals(1, b.region().nodeCount());
 		assertNotEquals(field.ownerAtNode(at).id(), b.ownerAtNode(0).id());
@@ -266,7 +268,7 @@ class CanonicalLandmassResolverTest {
 		try (var callers = Executors.newFixedThreadPool(2)) {
 			var first = callers.submit(() -> resolver.scope(request(counted, 0, 0), cache).ownershipAt(0, 0).orElseThrow());
 			var second = callers.submit(() -> resolver.scope(request(counted, 512, 0), cache).ownershipAt(512, 0).orElseThrow());
-			assertSame(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+			assertSame(TestDeadlines.get(first, 10, TimeUnit.SECONDS), TestDeadlines.get(second, 10, TimeUnit.SECONDS));
 		}
 		assertEquals(1, cache.geodesicStats().buildCount());
 		assertEquals(1, cache.stats().ownershipBuildCount());
@@ -281,6 +283,42 @@ class CanonicalLandmassResolverTest {
 		assertEquals(List.of(), cache.ownerships());
 		assertTrue(cache.retainedBytes() < 4096);
 		assertEquals(1, cache.geodesicStats().buildCount(), "clear drops data, not cumulative cost counters");
+	}
+
+	@Test
+	void nextIslandChargesTheAllocatedRefusalTablesExactlyOnce() {
+		var resolver = new CanonicalLandmassResolver();
+		var request = request(terrain((x, z) -> x == 0 && z == 0, true), 0, 0);
+		var baseline = new ArrayList<Long>();
+		var clean = new CanonicalLandmassResolver.SharedCache(42, FINGERPRINT);
+		var expected = resolver.scope(request, clean, baseline::add).ownershipAt(0, 0).orElseThrow();
+		assertFalse(baseline.isEmpty());
+
+		var cache = new CanonicalLandmassResolver.SharedCache(42, FINGERPRINT);
+		var limits = CanonicalLandmassResolver.Limits.PRODUCTION;
+		var refused = cache.refused();
+		long empty = cache.retainedBytes();
+		var fresh = RefusedLand.Patch.of(RefusedLand.Grid.COARSE, limits, null, new long[] {-1L});
+		assertTrue(refused.add(fresh));
+		assertEquals(496, refused.retainedBytes());
+		assertEquals(1_104, refused.bytes());
+		assertEquals(1_104 - 64, cache.retainedBytes() - empty);
+
+		long[] nodes = new long[25];
+		for (int i = 0; i < nodes.length; i++) nodes[i] = HydrologyDomainDescriptor.pack(16 * i, 64);
+		var grown = RefusedLand.Patch.of(RefusedLand.Grid.COARSE, limits, null, nodes);
+		var imported = RefusedLand.Patch.ofBuckets(RefusedLand.Grid.COARSE, limits, null,
+			new long[] {HydrologyDomainDescriptor.pack(0, 8)}, new long[][] {{1, 0, 0, 0}});
+		assertTrue(refused.add(grown));
+		assertTrue(refused.add(imported));
+		assertFalse(refused.add(imported));
+		cache.clear();
+		long extra = 112 + fresh.bytes() + grown.bytes() + imported.bytes();
+		assertEquals(empty + extra, cache.retainedBytes());
+		var observed = new ArrayList<Long>();
+		var actual = resolver.scope(request, cache, observed::add).ownershipAt(0, 0).orElseThrow();
+		assertEquals(expected.key(), actual.key());
+		assertEquals(baseline.stream().map(bytes -> bytes + extra).toList(), observed);
 	}
 
 	@Test
@@ -332,12 +370,11 @@ class CanonicalLandmassResolverTest {
 	}
 
 	/**
-	 * Review B m1: an islet whose nearest coarse LAND is a tie between two landmasses is attached to the signed-lower site's
-	 * landmass, by the one D7 rule the resolver and the islet catalogue share. Its sample (112,400) is nearest to (0,0) and its
-	 * sample (144,400) to (256,0), both at 112^2 + 400^2; each single sample's own nearest site is not a tie.
+	 * The two ends would break a pointwise coarse tie in opposite directions. Both ends and their midpoint share the
+	 * independent islet's signed-minimum fine anchor.
 	 */
 	@Test
-	void anIsletTiedBetweenTwoCoarseSitesJoinsTheSignedLowerOne() {
+	void detachedIsletWithTiedCoarseSitesKeepsItsOwnSignedMinimumAnchor() {
 		for (int side : new int[] {1, -1}) {
 			var terrain = terrain((x, z) -> Math.abs(x) <= 16 && Math.abs(z) <= 16 || Math.abs(x - 256) <= 16 && Math.abs(z) <= 16
 				|| x >= 112 && x <= 144 && Math.abs(z - side * 400) <= 4, true);
@@ -345,8 +382,29 @@ class CanonicalLandmassResolverTest {
 			var lower = resolve(resolver, terrain, 0, 0);
 			var higher = resolve(resolver, terrain, 256, 0);
 			assertNotEquals(lower.id(), higher.id());
-			assertEquals(lower.id(), resolve(resolver, terrain, 128, side * 400).id(), "(0,0) is the signed-lower of the tied sites");
+			var islet = resolve(resolver, terrain, 128, side * 400);
+			assertEquals(LandmassKind.FINE_ONLY, islet.canonicalKind().orElseThrow());
+			assertEquals(112, islet.canonicalAnchorX());
+			assertEquals(side * 400, islet.canonicalAnchorZ());
+			assertNotEquals(lower.id(), islet.id());
+			assertNotEquals(higher.id(), islet.id());
+			assertDescriptor(islet, resolve(resolver, terrain, 112, side * 400));
+			assertDescriptor(islet, resolve(resolver, terrain, 144, side * 400));
 		}
+	}
+
+	@Test
+	void aTruncatedNeighborFloodCannotDecideAnotherColumnsFarWitness() {
+		var land = terrain((x, z) -> z == 1 && x >= 0 && x <= 400 || x == 400 && z == 0, true);
+		var resolver = new CanonicalLandmassResolver(new CanonicalLandmassResolver.Limits(4096, 256));
+		var scope = resolver.scope(request(land, 151, 1));
+		SubgridLandSearch.OwnedSite owner = (x, z) -> x == 400 && z == 0;
+		var expected = new CanonicalLandmassResolver.UnattachedWitness(400, 0, false);
+		assertEquals(expected, scope.witnessForKnownLand(276, 1, owner));
+		assertEquals(CanonicalLandmassResolver.IncompleteReason.EXTENT,
+			assertThrows(FineDiscoveryLimitException.class, () -> scope.witnessForKnownLand(151, 1, owner)).reason());
+		assertTrue(scope.cache().refused().find(RefusedLand.Grid.RAW, new CanonicalLandmassResolver.Limits(4096, 256), 276, 1) != null);
+		assertEquals(expected, scope.witnessForKnownLand(276, 1, owner));
 	}
 
 	private static boolean squares(int x, int z) {

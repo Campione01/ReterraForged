@@ -13,20 +13,29 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.glfw.GLFW;
 
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.toasts.Toast;
+import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.Choice;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialEstimateMemoryTest;
 
 /**
  * D284 on the real screen and editor pages: paging keeps edits in memory, leaving asks, each choice of the dialog does what it says,
@@ -168,6 +177,105 @@ class PresetExitFlowTest {
 		assertTrue(this.screen.shown.isEmpty());
 	}
 
+	// A refusal toast waits in the game's own queue; it must not outlive the editor visit that queued it, whatever the coordinator still holds.
+	private Toast queuedNotice(IOException failure) {
+		return new PresetEditorPage.RefusalToast(this.screen.fluvialCoordinator(), failure, new Toast() {
+			@Override public Visibility render(GuiGraphics graphics, ToastComponent toasts, long time) { return Visibility.SHOW; }
+		}, this.screen.notices());
+	}
+
+	private IOException refuse() {
+		return this.refuse(new IOException("wrapped forecast", FluvialEstimateMemoryTest.forecastRefusal()));
+	}
+
+	private IOException refuse(IOException failure) {
+		var coordinator = this.screen.fluvialCoordinator();
+		coordinator.updateDraft(true, new FluvialDraft(42L, "input", "settings", 0, 0));
+		assertTrue(coordinator.start((draft, progress) -> new FluvialComputation.Job() {
+			@Override public CompletableFuture<FluvialResult> completion() { return CompletableFuture.failedFuture(failure); }
+			@Override public void cancel() {}
+		}));
+		assertTrue(coordinator.display().draftBound());
+		return failure;
+	}
+
+	@Test
+	void aNoticeQueuedInTheEditorNeverReachesTheListOrALaterEditor() {
+		var failure = this.refuse();
+		var queued = this.queuedNotice(failure);
+		assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 0));
+
+		Page surface = ((PresetEditorPage) this.screen.page()).next().orElseThrow();
+		this.screen.setPage(surface);
+		assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 1), "paging inside the editor leaves the draft it describes on screen");
+
+		this.screen.setPage(new ListPage());
+		assertSame(failure, this.screen.fluvialCoordinator().display().failure(), "the coordinator still holds the refusal for the same draft");
+		assertEquals(Toast.Visibility.HIDE, queued.render(null, null, 2), "but the editor it was queued in is gone");
+
+		this.screen.setPage(new WorldSettingsPage(this.screen, this.entry));
+		assertEquals(Toast.Visibility.HIDE, queued.render(null, null, 3), "and a later editor never takes it over");
+		assertEquals(Toast.Visibility.SHOW, this.queuedNotice(failure).render(null, null, 4), "a notice queued in that editor is its own");
+	}
+
+	// A run that was admitted on demand can still run out of memory later: that refusal has no forecast, but it is a memory notice too.
+	@Test
+	void aPlainMemoryRefusalNoticeFollowsTheDraftAndTheEditorLikeAForecast() {
+		var failure = this.refuse(new IOException("admission", FluvialEstimateMemoryTest.admissionRefusal()));
+		var coordinator = this.screen.fluvialCoordinator();
+		var original = new FluvialDraft(42L, "input", "settings", 0, 0);
+		var queued = this.queuedNotice(failure);
+		assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 0));
+
+		coordinator.updateDraft(true, new FluvialDraft(42L, "input", "changed settings", 0, 0));
+		assertNull(coordinator.display().failure(), "another draft is not explained by it");
+		assertEquals(Toast.Visibility.HIDE, queued.render(null, null, 1));
+		coordinator.updateDraft(true, new FluvialDraft(42L, "input", "settings", 0, 0, false, 1, FluvialWorldPolicy.FOLLOWS_EXPLORATION, true, false, 0));
+		assertEquals("", coordinator.display().error(), "nor is the Quick Hydrology draft");
+		assertEquals(Toast.Visibility.HIDE, queued.render(null, null, 2));
+
+		coordinator.updateDraft(true, original);
+		assertSame(failure, coordinator.display().failure(), "the same draft is explained again");
+		assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 3));
+		this.screen.setPage(new ListPage());
+		assertSame(failure, coordinator.display().failure());
+		assertEquals(Toast.Visibility.HIDE, queued.render(null, null, 4), "and leaving the editor ends it");
+	}
+
+	// The session keeps the coordinator and its refusal for every editor screen of one Create World, so it also keeps what was announced.
+	@Test
+	void aRefusalIsAnnouncedOnceAcrossReopenedEditors() {
+		try (var session = new PresetEditorSession(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), () -> null)) {
+			this.screen = new TestScreen(new PresetFiles(() -> DIRECTORY, this.storage), session);
+			this.screen.open(new WorldSettingsPage(this.screen, this.entry));
+			var failure = this.refuse();
+			assertTrue(this.screen.announce(failure), "the first editor announces the refusal");
+			assertFalse(this.screen.announce(failure), "and does not repeat it while it is open");
+			this.screen.onClose();
+
+			var reopened = new TestScreen(new PresetFiles(() -> DIRECTORY, this.storage), session);
+			reopened.open(new WorldSettingsPage(reopened, this.entry));
+			assertSame(failure, session.coordinator().display().failure(), "the same settings, the same refusal");
+			assertFalse(reopened.announce(failure), "the reopened editor has already had it announced");
+			assertTrue(reopened.announce(new IOException("another start failed")), "a different failure is announced");
+		}
+	}
+
+	@Test
+	void aNoticeQueuedInTheEditorIsGoneOnceTheEditorClosesAndTheSessionKeepsItsResult() {
+		try (var session = new PresetEditorSession(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), () -> null)) {
+			this.screen = new TestScreen(new PresetFiles(() -> DIRECTORY, this.storage), session);
+			this.screen.open(new WorldSettingsPage(this.screen, this.entry));
+			var failure = this.refuse();
+			var queued = this.queuedNotice(failure);
+			assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 0));
+			this.screen.onClose();
+			assertEquals(List.of("parent"), this.screen.shown);
+			assertSame(failure, session.coordinator().display().failure(), "Create World still holds the refusal for its next editor");
+			assertEquals(Toast.Visibility.HIDE, queued.render(null, null, 1));
+		}
+	}
+
 	@Test
 	void doneSavesWithoutAsking() throws IOException {
 		this.edit();
@@ -177,6 +285,23 @@ class PresetExitFlowTest {
 		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE), "Done saves the edits");
 		assertFalse(this.entry.isDirty());
 		assertEquals(List.of("parent"), this.screen.shown);
+	}
+
+	@Test
+	void aFailedLegacyDoneStaysInTheEditorAndSavesNothing() throws IOException {
+		this.edit();
+		this.screen.applyFailure = new IOException("There is not enough space on the disk");
+		assertFalse(this.screen.onDone(), "the editor stays open, so Done does not go on to save");
+		assertEquals(List.of("apply: There is not enough space on the disk"), this.screen.failures, "the player is told why");
+		assertTrue(this.storage.operations.isEmpty(), "nothing is written: " + this.storage.operations);
+		assertEquals(this.onDisk, this.storage.text(FILE), "the old file is kept");
+		assertTrue(this.entry.isDirty(), "the edits are still unsaved");
+		assertTrue(this.screen.shown.isEmpty(), "the editor stays");
+
+		this.screen.applyFailure = null;
+		assertTrue(this.screen.onDone(), "Done again, once the datapack is written");
+		this.screen.closeAfterDone();
+		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE), "now the edits are saved");
 	}
 
 	@Test
@@ -228,11 +353,19 @@ class PresetExitFlowTest {
 	private static final class TestScreen extends PresetConfigScreen {
 		final List<Object> shown = new ArrayList<>();
 		final List<String> failures = new ArrayList<>();
+		IOException applyFailure;
 		PresetExitScreen.Request dialog;
 		boolean reshownAsResize;
 
 		TestScreen(PresetFiles files) {
 			super(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), Runnable::run, Runnable::run, null, files);
+			this.width = 400;
+			this.height = 300;
+		}
+
+		// The game's editor: the result stays with Create World's session when the screen closes.
+		TestScreen(PresetFiles files, PresetEditorSession session) {
+			super(session.coordinator(), Runnable::run, Runnable::run, null, files, session);
 			this.width = 400;
 			this.height = 300;
 		}
@@ -275,9 +408,16 @@ class PresetExitFlowTest {
 		}
 
 		@Override
-		public boolean done(PresetEntry preset) {
+		void reportApplyFailure(PresetEntry entry, Exception failure) {
+			this.failures.add("apply: " + failure.getMessage());
+		}
+
+		@Override
+		public void applyPreset(PresetEntry preset) throws IOException {
 			// The legacy Done applies its datapack and closes; the datapack itself is not part of this test.
-			return true;
+			if (this.applyFailure != null) {
+				throw this.applyFailure;
+			}
 		}
 	}
 

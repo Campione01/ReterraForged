@@ -38,7 +38,10 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialSurfaceRule;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
@@ -135,6 +138,53 @@ class ErodeFeatureDesertTest {
 			states[y - BED] = chunk.getBlockState(pos.set(column[0], y, column[1]));
 		}
 		return states;
+	}
+
+	@Test
+	void mismatchedDryMaterialKeepsTheNativeDesertSurfaceAndCrust() {
+		assertDryDesertMaterial(BED, 2, false);
+	}
+
+	@Test
+	void dryMaterialMustFitDownToTheInclusiveDimensionFloor() {
+		assertDryDesertMaterial(108, 110, false);
+		assertDryDesertMaterial(108, 109, true);
+	}
+
+	private static void assertDryDesertMaterial(int recorded, int depth, boolean dressed) {
+		var context = context(fixture);
+		int x = dry[0], z = dry[1], actual = 108;
+		var exact = new BlockFacts.Column(x, z, recorded, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY,
+			Round6Contracts.Material.TALUS, depth, 1, false, Round6Contracts.NO_KEY, null, List.of(), List.of(), false, true);
+		context.lookup = new WorldLookup(context) {
+			@Override public boolean applyCell(Cell cell, int bx, int bz, boolean load, boolean climate) {
+				cell.height = context.levels.scale(actual);
+				cell.gradient = 0.35F;
+				cell.fluvialBlock = exact;
+				return true;
+			}
+		};
+		var cell = new Cell();
+		context.lookup.applyCell(cell, x, z, true, false);
+		var chunk = new ProtoChunk(new ChunkPos(x >> 4, z >> 4), UpgradeData.EMPTY,
+			LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
+		var sand = Blocks.SAND.defaultBlockState();
+		var rule = FluvialSurfaceRule.wrap((bx, y, bz) -> sand, context, chunk, Blocks.STONE.defaultBlockState(),
+			pos -> biomes.getHolderOrThrow(Biomes.DESERT));
+		var projected = rule.tryApply(x, actual, z);
+		assertSame(dressed ? Blocks.SANDSTONE.defaultBlockState() : sand, projected);
+		if (recorded != actual) {
+			assertSame(sand, rule.tryApply(x, recorded, z), "the stale span must not replace native sand");
+			assertTrue(ErodeFeature.hasDressedSurface(cell, recorded, chunk));
+		} else {
+			assertSame(projected, rule.tryApply(x, MIN_Y, z), "projection at the dimension floor");
+		}
+		boolean skip = ErodeFeature.hasDressedSurface(cell, levels.scale(cell.height), chunk);
+		assertEquals(dressed, skip, "erosion must agree with projection at depth " + depth);
+		var pos = new BlockPos.MutableBlockPos(x, actual, z);
+		chunk.setBlockState(pos, projected, false);
+		if (!skip) ErodeFeature.erodeDesert(context, new Cell(), Noises.zero(), levels, chunk, cell, pos, actual);
+		assertTrue(chunk.getBlockState(pos.setY(actual)).is(dressed ? Blocks.SANDSTONE : Blocks.SMOOTH_SANDSTONE));
 	}
 
 	@Test

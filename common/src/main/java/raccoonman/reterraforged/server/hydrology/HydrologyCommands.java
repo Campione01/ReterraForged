@@ -8,6 +8,7 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import java.util.Set;
+import java.util.HashSet;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -58,6 +59,10 @@ public final class HydrologyCommands {
 					.then(Commands.argument("blocks", IntegerArgumentType.integer(0))
 						.executes(context -> control(context.getSource(),
 							new HydrologyControlRequest.Cancel(key(context, IntegerArgumentType.getInteger(context, "blocks")))))))));
+		var export = writable("export")
+			.executes(context -> ExplorationHooks.hydrologyCommandExport(context.getSource(), true, Set.of()))
+			.then(Commands.literal("selected").then(Commands.argument("landmasses", StringArgumentType.greedyString())
+				.executes(context -> exportSelected(context.getSource(), StringArgumentType.getString(context, "landmasses")))));
 		var workers = writable("workers").then(Commands.argument("busy", IntegerArgumentType.integer(0))
 			.then(Commands.argument("idle", IntegerArgumentType.integer(0))
 				.executes(context -> control(context.getSource(), new HydrologyControlRequest.SetWorkers(
@@ -69,9 +74,17 @@ public final class HydrologyCommands {
 			.then(Commands.argument("dimension", DimensionArgument.dimension()).requires(ExplorationHooks::hydrologyCanControl)
 				.then(Commands.argument("position", Vec3Argument.vec3()).executes(HydrologyCommands::travel)));
 		dispatcher.register(Commands.literal("rtf").then(Commands.literal("hydrology")
-			.then(status).then(pregenerate).then(workers).then(startAhead).then(quality).then(travel)
+			.then(status).then(pregenerate).then(workers).then(startAhead).then(quality).then(travel).then(export)
 			.then(writable("pause").executes(context -> control(context.getSource(), new HydrologyControlRequest.SetPaused(true))))
 			.then(writable("resume").executes(context -> control(context.getSource(), new HydrologyControlRequest.SetPaused(false))))));
+	}
+
+	private static int exportSelected(CommandSourceStack source, String argument) {
+		var ids = new HashSet<String>();
+		for (String id : argument.strip().split("\\s+")) {
+			if (!HydrologyLimits.isLandmassId(id) || !ids.add(id)) return invalid(source);
+		}
+		return ExplorationHooks.hydrologyCommandExport(source, false, Set.copyOf(ids));
 	}
 
 	private static int travel(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {

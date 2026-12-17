@@ -17,9 +17,10 @@ import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import raccoonman.reterraforged.test.TestJvm;
+import raccoonman.reterraforged.test.TestDeadlines;
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.test.HeavyJvmTestGuard;
 
 /**
  * The hydrology v2 package is developed and audited outside this repository and comes in as a frozen, numbered revision.
@@ -27,7 +28,7 @@ import raccoonman.reterraforged.test.HeavyJvmTestGuard;
  */
 public class V2FreezeTest {
 	private static final String PACKAGE_PATH = "raccoonman/reterraforged/world/worldgen/hydrology/v2";
-	private static final String REVISION = "5c5d-shared-executor";
+	private static final String REVISION = "delta14";
 	private static final String PINNED = "/v2/freeze-revision-" + REVISION + ".sha256";
 	private static final String FIXTURES = "raccoonman.reterraforged.world.worldgen.hydrology.v2.";
 
@@ -106,23 +107,20 @@ public class V2FreezeTest {
 
 	private String runFixture(String name, int heapMiB, String... arguments) throws Exception {
 		// The standalone fixtures may call System.exit, so each runs in its own JVM.
-		List<String> command = new ArrayList<>();
-		command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
-		command.add("-Xmx" + heapMiB + "m");
+		List<String> command = TestJvm.command("v2-freeze-" + name, heapMiB);
 		command.add("-cp");
 		command.add(System.getProperty("java.class.path"));
 		command.add(FIXTURES + name);
 		command.addAll(List.of(arguments));
 		Path log = Files.createTempFile("rtf-v2-fixtures", ".log");
 		try {
-			if (heapMiB >= 2048) HeavyJvmTestGuard.await("v2-freeze-" + name);
 			Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
-			boolean finished = process.waitFor(10, TimeUnit.MINUTES);
+			boolean finished = TestDeadlines.await(process, 10, TimeUnit.MINUTES);
 			if (!finished) {
-				process.destroyForcibly();
+				process.destroyForcibly().waitFor();
 			}
 			String output = Files.readString(log, StandardCharsets.UTF_8);
-			assertTrue(finished, name + " did not finish within ten minutes:\n" + output);
+			assertTrue(finished, name + " did not finish; " + TestDeadlines.processState(process) + "\n" + output);
 			assertEquals(0, process.exitValue(), name + " failed:\n" + output);
 			return output;
 		} finally {

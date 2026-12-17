@@ -179,17 +179,47 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 		var activity = new HydrologySnapshot.Activity(runtime.paused(), runtime.idle(), runtime.running(), runtime.queued(),
 			runtime.suspended(), runtime.memoryWaiting(), runtime.locating(), pending.count(),
 			totals.known(), totals.ready(), totals.refused(), totals.damaged());
+		var dispatch = this.overlay.preparationDispatch();
+		boolean discoveryComplete = dispatch == null || dispatch.neighborDiscoveryComplete();
 		if (!detailed) {
-			return new HydrologySnapshot(activity, null, List.of(), null, page.complete(), List.of(), List.of());
+			return new HydrologySnapshot(activity, null, List.of(), null, page.complete(), List.of(), List.of(), discoveryComplete);
 		}
 		var stored = this.landscape.store().settings();
 		FluvialQuality preset = this.overlay.exploration().presetQuality();
 		FluvialQuality selected = stored.quality();
+		var fastMode = HydrologySnapshot.FastMode.valueOf(stored.fastMode().name());
+		boolean fast = this.overlay.effectiveFastMode(stored);
+		var effective = fast ? HydrologySnapshot.FastMode.FAST : HydrologySnapshot.FastMode.STANDARD;
+		var pendingFast = this.overlay.hasEarlierFastModeInFlight(fast) ? effective : null;
 		var settings = new HydrologySnapshot.Settings(stored.startAheadBlocks(), stored.busyWorkers(), stored.idleWorkers(),
 			runtime.busyWorkers(), runtime.idleWorkers(), runtime.blockingWorkers(), runtime.concurrency(),
 			selected == null ? Quality.PRESET : Quality.valueOf(selected.name()),
-			Quality.valueOf((selected == null ? preset : selected).name()), stored.nodeBudget(preset));
-		return new HydrologySnapshot(activity, settings, page.entries(), page.nextAfter(), page.complete(), pending.rows(), states);
+			Quality.valueOf((selected == null ? preset : selected).name()), stored.nodeBudget(preset), fastMode, effective, pendingFast);
+		return new HydrologySnapshot(activity, settings, page.entries(), page.nextAfter(), page.complete(), pending.rows(), states, discoveryComplete,
+			preparationNeighbors(dispatch, this.index::hasWorkOrOutcome));
+	}
+
+	/** Creation rows give way to normal status once the index has real work or an outcome for that ID. */
+	public static List<HydrologySnapshot.PreparationNeighbor> preparationNeighbors(
+		@Nullable raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch dispatch,
+		java.util.function.Predicate<String> superseded) {
+		if (dispatch == null) return List.of();
+		boolean exploration = dispatch.stopReason()
+			== raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch.StopReason.DEFERRED_TO_EXPLORATION;
+		var rows = new java.util.ArrayList<HydrologySnapshot.PreparationNeighbor>();
+		for (var island : dispatch.deferredIslands()) {
+			if (superseded.test(island.domainId())) continue;
+			rows.add(new HydrologySnapshot.PreparationNeighbor(island.domainId(), new HydrologySnapshot.Point(island.anchorX(), island.anchorZ()),
+				exploration ? HydrologySnapshot.NeighborState.DEFERRED : HydrologySnapshot.NeighborState.REFUSED,
+				exploration ? HydrologySnapshot.NeighborReason.EXPLORATION : HydrologySnapshot.NeighborReason.TIME_BUDGET));
+		}
+		for (var refusal : dispatch.budgetRefusals()) {
+			if (superseded.test(refusal.domainId())) continue;
+			rows.add(new HydrologySnapshot.PreparationNeighbor(refusal.domainId(), new HydrologySnapshot.Point(refusal.anchorX(), refusal.anchorZ()),
+				HydrologySnapshot.NeighborState.REFUSED, refusal.uncertified() ? HydrologySnapshot.NeighborReason.ADAPTIVE_SUPPORT_UNCERTIFIED
+					: HydrologySnapshot.NeighborReason.NODE_BUDGET));
+		}
+		return List.copyOf(rows);
 	}
 
 	@Override
@@ -244,6 +274,7 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 			}
 			case HydrologyControlRequest.SetQuality quality -> current.withQuality(quality.quality() == Quality.PRESET
 				? null : FluvialQuality.valueOf(quality.quality().name()));
+			case HydrologyControlRequest.SetFastMode mode -> current.withFastMode(LandmassWorldSettings.FastMode.valueOf(mode.fastMode().name()));
 			default -> null;
 		};
 	}

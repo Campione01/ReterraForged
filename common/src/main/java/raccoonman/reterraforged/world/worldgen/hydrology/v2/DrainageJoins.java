@@ -97,8 +97,7 @@ public final class DrainageJoins {
         var joinedTiles = DrainageTile.pack(after, changes);
         StoredForm.Header h = after.header;
         var joins = new DrainageJoins(plan, grade, support, joinedTiles);
-        var header = new StoredForm.Header(h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, h.read,
-            h.terraceDrainage, joins);
+        var header = h.withDrainageJoins(joins);
         return new StoredForm(header, joinedTiles, after.vectors, after.captures);
     }
 }

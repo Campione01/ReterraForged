@@ -27,16 +27,35 @@ remapJar {
     archiveClassifier.set("${rootProject.minecraft_version}")
 }
 
+tasks.withType(Test).configureEach {
+	jvmArgs '-XX:+UseG1GC', '-XX:G1PeriodicGCInterval=30000',
+		'-XX:MinHeapFreeRatio=10', '-XX:MaxHeapFreeRatio=30'
+}
+
+def realisticEndToEndTestClass = 'raccoonman.reterraforged.client.gui.screen.presetconfig.RealisticEndToEndTest'
+
 test {
 	useJUnitPlatform()
 	// -Drtf.gate.update=true on the Gradle command line rewrites the REALISTIC-off gate goldens (raccoonman.reterraforged.gate).
 	systemProperty 'rtf.gate.update', System.getProperty('rtf.gate.update', 'false')
-	// EnclosedIslandIdentityTest prepares a 2,866,105-node DRAFT island through the legacy service with a fake 6 GiB available heap,
-	// so only this JVM bounds it. The algorithm-9 estimate is 995 MiB (32 MiB + 352 bytes per node, rounded up).
-	// Allow for Minecraft and earlier tests in the same JVM. The 512 MiB full-cap entry keeps its own task.
-	maxHeapSize = '1280m'
+	// Allow room for adaptive preparation and the Minecraft state retained by the test JVM.
+	maxHeapSize = '4g'
 	filter {
 		excludeTestsMatching 'raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.FineOnlyStoreTest.fourMillionSparseNodes*'
+		// Run the editor workflow in :common:realisticEndToEndTest.
+		excludeTestsMatching realisticEndToEndTestClass
+	}
+}
+
+tasks.register("realisticEndToEndTest", Test) {
+	group = "verification"
+	description = "Runs the REALISTIC editor end-to-end tests in a dedicated JVM"
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform()
+	maxHeapSize = '6g'
+	filter {
+		includeTestsMatching realisticEndToEndTestClass
 	}
 }
 

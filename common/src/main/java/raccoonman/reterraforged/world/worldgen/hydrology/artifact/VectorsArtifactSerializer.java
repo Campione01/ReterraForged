@@ -54,23 +54,42 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 
 	@Override
 	public byte[] serialize(Vectors vectors) throws IOException {
-		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		// Domain IDs and array names have already been restricted to single-byte ASCII.
+		long bytes = MAXIMUM_HEADER_BYTES + Integer.BYTES;
+		for (NamedArray array : vectors.arrays()) {
+			bytes += arrayBytes(array.name(), Type.of(array.values()), Array.getLength(array.values()));
+		}
+		if (bytes > this.maximumPayloadBytes()) throw new IOException("Vectors artifact payload is too large");
+		var buffer = new ByteArrayOutputStream((int) bytes) {
+			byte[] finish() {
+				return count == buf.length ? buf : toByteArray();
+			}
+		};
 		this.writeTo(vectors, buffer);
-		return buffer.toByteArray();
+		return buffer.finish();
+	}
+
+	private static long arrayBytes(String name, Type type, int length) {
+		return Short.BYTES + name.length() + Byte.BYTES + Integer.BYTES + (long) length * type.elementBytes;
 	}
 
 	@Override
 	public void writeTo(Vectors vectors, OutputStream stream) throws IOException {
-		DataOutputStream output = new DataOutputStream(stream);
+		writeArrays(vectors, new DataOutputStream(stream), 0);
+	}
+
+	/** The stored-form adapter emits its remaining named arrays directly into this same stream. */
+	void writeArrays(Vectors vectors, DataOutputStream output, int trailing) throws IOException {
+		if (trailing < 0 || trailing > MAX_ARRAYS - vectors.arrays().size()) throw new IOException("Invalid vectors array count");
 		output.writeInt(MAGIC);
 		output.writeInt(SEMANTIC_VERSION);
 		output.writeUTF(vectors.domainId());
 		output.write(vectors.rasterFingerprint().bytes());
-		output.writeInt(vectors.arrays().size());
+		output.writeInt(vectors.arrays().size() + trailing);
 		for (NamedArray array : vectors.arrays()) {
 			Type type = Type.of(array.values());
 			int length = Array.getLength(array.values());
-			long bytes = (long) output.size() + Short.BYTES + array.name().length() + Byte.BYTES + Integer.BYTES + (long) length * type.elementBytes;
+			long bytes = output.size() + arrayBytes(array.name(), type, length);
 			if (bytes > this.maximumPayloadBytes()) {
 				throw new IOException("Vectors artifact payload is too large");
 			}
@@ -88,6 +107,16 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 
 	@Override
 	public Vectors readFrom(InputStream stream, int payloadLength) throws IOException {
+		return readArrays(stream, payloadLength, null);
+	}
+
+	@FunctionalInterface
+	interface Tail {
+		/** Return true only after consuming this array and every following array. */
+		boolean read(String name, Type type, int length, int following, DataInputStream input) throws IOException;
+	}
+
+	Vectors readArrays(InputStream stream, int payloadLength, Tail tail) throws IOException {
 		if (payloadLength < 0) throw new ArtifactRejectedException("Vectors artifact payload length is invalid");
 		ArtifactStreams.BoundedInput frame = new ArtifactStreams.BoundedInput(stream, payloadLength);
 		DataInputStream input = new DataInputStream(frame);
@@ -109,6 +138,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 				if (length < 0 || (long) length * type.elementBytes > frame.remaining() - remainingHeaders) {
 					throw new ArtifactRejectedException("Invalid vectors array length: " + name);
 				}
+				if (tail != null && tail.read(name, type, length, count - i - 1, input)) break;
 				arrays.add(new NamedArray(name, type.read(input, length)));
 			}
 			if (frame.remaining() != 0) {
@@ -145,7 +175,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 		}
 	}
 
-	private enum Type {
+	enum Type {
 		INT(1, Integer.BYTES, int[].class),
 		FLOAT(2, Float.BYTES, float[].class),
 		DOUBLE(3, Double.BYTES, double[].class),
@@ -154,7 +184,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 		LONG(6, Long.BYTES, long[].class);
 
 		private static final Type[] TYPES = values();
-		private final int id;
+		final int id;
 		private final int elementBytes;
 		private final Class<?> arrayClass;
 

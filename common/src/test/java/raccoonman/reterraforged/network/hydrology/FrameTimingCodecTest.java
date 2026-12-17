@@ -29,7 +29,7 @@ class FrameTimingCodecTest {
 
 	@Test
 	void preservesTheVersionAndFixedWireLayout() {
-		assertEquals("2", HydrologyTelemetryPayloads.PROTOCOL_VERSION);
+		assertEquals("4", HydrologyTelemetryPayloads.PROTOCOL_VERSION);
 		assertEquals("reterraforged:hydrology/frame_timing_v2", FrameTimingV2.TYPE.id().toString());
 		assertEquals(FrameTimingV2.TYPE, TIMING.type());
 

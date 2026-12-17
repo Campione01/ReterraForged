@@ -167,6 +167,32 @@ final class HydrologyScreenModel {
 		return this.snapshot == null ? List.of() : this.snapshot.pending();
 	}
 
+	List<HydrologySnapshot.PreparationNeighbor> preparationNeighbors() {
+		return this.snapshot == null ? List.of() : this.snapshot.preparationNeighbors();
+	}
+
+	/** A neighbour's creation row by id, or null. */
+	@Nullable
+	HydrologySnapshot.PreparationNeighbor preparationNeighbor(@Nullable String id) {
+		if (id == null) {
+			return null;
+		}
+		for (HydrologySnapshot.PreparationNeighbor neighbor : this.preparationNeighbors()) {
+			if (neighbor.id().equals(id)) {
+				return neighbor;
+			}
+		}
+		return null;
+	}
+
+	boolean fixedSet() {
+		return this.snapshot != null && this.snapshot.fixedSet();
+	}
+
+	boolean neighborDiscoveryComplete() {
+		return this.snapshot == null || this.snapshot.neighborDiscoveryComplete();
+	}
+
 	boolean indexComplete() {
 		return this.snapshot == null || this.snapshot.indexComplete();
 	}

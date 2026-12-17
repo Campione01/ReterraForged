@@ -153,12 +153,18 @@ class HydrologyPartitionBoundaryTest {
         kinds[center] = HydrologyInput.LAND;
         owned[center] = 1;
         base[center] = 100f;
-        HydrologySolver.Detailed result = HydrologySolver.solveDetailed(input(base, kinds, owned, width, height, 1, 1.0e12), false);
+        var request = input(base, kinds, owned, width, height, 1, 1.0e12);
+        HydrologySolver.Detailed result = HydrologySolver.solveDetailed(request, false);
         assertFalse(result.result.empty);
         assertTrue(result.result.stored.presentTiles() > 0);
         assertEquals(0, result.state.activeCount);
         assertNull(result.solve);
         assertNull(result.network);
+        try (var fixture = new raccoonman.reterraforged.world.worldgen.hydrology.preparation.GraphAdmissionFixture()) {
+            var plan = raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner.planForPreparation(
+                request, result.state, null, null, (x, z) -> org.junit.jupiter.api.Assertions.fail("frozen island has no route"), fixture.rillGrants(base.length));
+            assertTrue(plan.plan().isEmpty());
+        }
         assertEquals(0, result.partition.ownedLandExcludedNodes());
         assertEquals(0, result.partition.activeOwnedLandDrainingToForeignNodes());
         assertEquals(1, result.partition.frozenOwnedLandNodes());
@@ -223,7 +229,8 @@ class HydrologyPartitionBoundaryTest {
         byte[] originalOwned = source.owned.clone();
         HydrologySolver.Detailed result = HydrologySolver.solveDetailed(mode(source, HydrologyInput.BoundaryMode.OWNED_DIVIDE), false);
         assertFalse(result.result.empty);
-        assertEquals(StoredForm.VERSION, result.result.stored.header.version);
+        // This direct solver input has neither an adaptive epoch nor climate runoff.
+        assertEquals(StoredForm.LEGACY_VERSION, result.result.stored.header.version);
         assertEquals(0, result.result.excludedNodes);
         assertEquals(0, result.partition.ownedLandExcludedNodes());
         assertEquals(0, result.partition.foreignLandNodes());

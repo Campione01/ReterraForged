@@ -28,6 +28,8 @@ import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
+import raccoonman.reterraforged.client.gui.fluvialui.RecordingCanvas;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /** The screen at the reference 640 x 400 size, on the fixture: places, permissions, picks and the controls they send. */
@@ -41,15 +43,20 @@ class HydrologyScreenTest {
 
 	// Six pixels a character, so widths are known without the game's font files.
 	static Font font() {
+		return font(6);
+	}
+
+	// A wider or narrower character changes how far the notes wrap.
+	static Font font(int px) {
 		return new Font(id -> null, false) {
 			@Override
 			public int width(String text) {
-				return text.length() * 6;
+				return text.length() * px;
 			}
 
 			@Override
 			public int width(FormattedText text) {
-				return text.getString().length() * 6;
+				return text.getString().length() * px;
 			}
 
 			@Override
@@ -59,12 +66,12 @@ class HydrologyScreenTest {
 					out.appendCodePoint(codePoint);
 					return true;
 				});
-				return out.length() * 6;
+				return out.length() * px;
 			}
 
 			@Override
 			public String plainSubstrByWidth(String text, int maxWidth, boolean tail) {
-				int count = Math.max(0, Math.min(text.length(), maxWidth / 6));
+				int count = Math.max(0, Math.min(text.length(), maxWidth / px));
 				return tail ? text.substring(text.length() - count) : text.substring(0, count);
 			}
 
@@ -76,13 +83,13 @@ class HydrologyScreenTest {
 			@Override
 			public FormattedText substrByWidth(FormattedText text, int maxWidth) {
 				String all = text.getString();
-				return FormattedText.of(all.substring(0, Math.max(0, Math.min(all.length(), maxWidth / 6))));
+				return FormattedText.of(all.substring(0, Math.max(0, Math.min(all.length(), maxWidth / px))));
 			}
 
 			@Override
 			public List<FormattedCharSequence> split(FormattedText text, int maxWidth) {
 				String all = text.getString();
-				int each = Math.max(1, maxWidth / 6);
+				int each = Math.max(1, maxWidth / px);
 				List<FormattedCharSequence> lines = new ArrayList<>();
 				for (int start = 0; start < all.length(); start += each) {
 					lines.add(FormattedCharSequence.forward(all.substring(start, Math.min(all.length(), start + each)), Style.EMPTY));
@@ -352,6 +359,24 @@ class HydrologyScreenTest {
 		assertEquals(new HydrologyControlRequest.SetWorkers(5, 8), hook.controls.getLast().control());
 	}
 
+	// Both worker settings travel in one write. Until a snapshot shows the applied pair, the other slider must not fall back to the
+	// old snapshot, or the second write would send the old value again and undo the first.
+	@Test
+	void aSecondWorkerChangeBeforeTheNextSnapshotKeepsTheFirst() {
+		RecordingHook hook = new RecordingHook();
+		HydrologyScreen screen = this.open(hook);
+		screen.selectTab(screen.settingsTab());
+		var tab = screen.settingsTab();
+		assertEquals(4, tab.busy.intValue());
+		assertEquals(8, tab.idle.intValue());
+		tab.busy.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT, 0, 0);
+		assertEquals(new HydrologyControlRequest.SetWorkers(5, 8), hook.controls.getLast().control());
+		screen.tick();
+		assertEquals(5, tab.busy.intValue(), "the applied value stays until a snapshot shows it");
+		tab.idle.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT, 0, 0);
+		assertEquals(new HydrologyControlRequest.SetWorkers(5, 9), hook.controls.getLast().control());
+	}
+
 	@Test
 	void closingTheScreenClosesTheViewAndLetsGoOfTheHook() {
 		RecordingHook hook = new RecordingHook();
@@ -367,6 +392,62 @@ class HydrologyScreenTest {
 			return true;
 		});
 		return out.toString();
+	}
+
+	// Seen live (c4): the counters, tabs and lists sat on the blurred world, white text on snow or sky. The world is now dimmed
+	// first, then the map with its legend and the status, tabs and tab body each sit on a solid chassis, clear of the header, the
+	// footer's buttons and each other; the widgets keep their places.
+	@Test
+	void theWorldIsDimmedAndBothHalvesSitOnSolidChassis() {
+		int[][] sizes = { { 320, 240 }, { 427, 240 }, { 480, 270 }, { 640, 360 }, { 640, 400 }, { 768, 480 }, { 960, 540 }, { 1920, 1080 } };
+		List<String> split = new ArrayList<>();
+		for (int[] size : sizes) {
+			String where = size[0] + "x" + size[1];
+			HydrologyScreen screen = new HydrologyScreen(null, new RecordingHook(), 0.0D, 0.0D, this.clock::get);
+			screen.width = size[0];
+			screen.height = size[1];
+			screen.font = font();
+			screen.init();
+			List<String> before = places(screen);
+			RecordingCanvas canvas = new RecordingCanvas();
+			screen.drawBackdrop(canvas);
+			assertEquals(before, places(screen), where + ": nothing moves");
+			RecordingCanvas.Op scrim = canvas.ops.getFirst();
+			assertEquals(List.of(0, 0, size[0], size[1], HydrologyPalette.SCRIM), List.of(scrim.x(), scrim.y(), scrim.width(), scrim.height(), scrim.color()),
+				where + ": the whole screen is dimmed first");
+			HydrologyLayout layout = screen.layout();
+			List<HydrologyLayout.Rect> chassis = layout.chassis(false);
+			List<RecordingCanvas.Op> floors = canvas.of("fill").stream().filter(op -> op.color() == FluvialUiPalette.PANEL_SOLID).toList();
+			assertEquals(chassis.size(), floors.size(), where + ": a solid floor for each chassis");
+			for (int i = 0; i < chassis.size(); i++) {
+				HydrologyLayout.Rect box = chassis.get(i);
+				RecordingCanvas.Op floor = floors.get(i);
+				assertEquals(List.of(box.x() + 1, box.y() + 1, box.right() - 1, box.bottom() - 1), List.of(floor.x(), floor.y(), floor.right(), floor.bottom()),
+					where + ": chassis " + box + " is solid inside its edge");
+				assertTrue(box.x() >= 0 && box.right() <= size[0] && box.y() >= HydrologyLayout.HEADER && box.bottom() <= size[1] - HydrologyLayout.FOOTER,
+					where + ": " + box + " clear of the header, the footer's buttons and the screen's edge");
+			}
+			HydrologyLayout.Rect column = chassis.getLast();
+			for (HydrologyLayout.Rect area : List.of(layout.status(), layout.tabs(), layout.body())) {
+				assertOnChassis(where, column, area);
+			}
+			if (layout.mapShown()) {
+				split.add(where);
+				assertEquals(2, chassis.size(), where + ": the map's and the column's");
+				assertTrue(apart(chassis.get(0), chassis.get(1)), where + ": the two chassis apart");
+				assertOnChassis(where, chassis.get(0), layout.map());
+				HydrologyLayout.Rect legend = layout.legend();
+				// A swatch's outline starts a pixel left of the legend.
+				assertOnChassis(where, chassis.get(0), new HydrologyLayout.Rect(legend.x() - 1, legend.y(), legend.width() + 1, legend.height()));
+			}
+		}
+		assertTrue(split.contains("480x270") && split.contains("640x400"), "both checked sizes have the map: " + split);
+	}
+
+	// Inside the chassis' two-pixel edge.
+	private static void assertOnChassis(String where, HydrologyLayout.Rect chassis, HydrologyLayout.Rect area) {
+		assertTrue(area.x() >= chassis.x() + 2 && area.y() >= chassis.y() + 2 && area.right() <= chassis.right() - 2 && area.bottom() <= chassis.bottom() - 2,
+			where + ": " + area + " on the chassis " + chassis);
 	}
 
 	private static boolean apart(HydrologyLayout.Rect a, HydrologyLayout.Rect b) {
@@ -494,5 +575,23 @@ class HydrologyScreenTest {
 		assertTrue(screen.queueTab().list.visible);
 		assertEquals(1, hook.calls.stream().filter(call -> call.equals("subscribe")).count(), "one subscription for the screen's life");
 		assertEquals(1, hook.calls.stream().filter(call -> call.startsWith("OPEN")).count());
+	}
+
+	// The owner plays at 3840x2400 with the Unicode font, a 640x400 GUI: there the landmass list keeps five whole rows under the
+	// counters, and the details keep their four lines under the pager.
+	@Test
+	void theOwnersScreenKeepsFiveLandmassRowsAndTheDetails() {
+		HydrologyScreen screen = new HydrologyScreen(null, new RecordingHook(), 0.0D, 0.0D, this.clock::get);
+		screen.width = 640;
+		screen.height = 400;
+		screen.font = font();
+		screen.init();
+		screen.selectTab(screen.landmassTab());
+		assertTrue(screen.layout().counters(), "the counters show at 640x400");
+		HydrologyRows.SelectionList<?> list = screen.landmassTab().list;
+		assertTrue((list.getHeight() - 4) / HydrologyRows.ROW_HEIGHT >= 5, "whole rows at 640x400: " + list.getHeight());
+		int detailTop = screen.landmassTab().previous.getBottom() + 4;
+		int detailLines = (screen.landmassTab().compute.getY() - 4 - detailTop) / HydrologyLayout.LINE;
+		assertTrue(detailLines >= 4, "detail lines at 640x400: " + detailLines);
 	}
 }

@@ -9,7 +9,11 @@ public interface TerrainSurfaceSampler {
 
 	/** LAND and dry heights equal Heightmap.applyTerrain's; a submerged column's height is the one before the shore profile. */
 	static TerrainSurfaceSampler heightmap(Heightmap heightmap) {
-		return (blockX, blockZ, output) -> {
+		return new HeightmapSampler(heightmap);
+	}
+
+	record HeightmapSampler(Heightmap heightmap) implements TerrainSurfaceSampler {
+		@Override public void sample(int blockX, int blockZ, Sample output) {
 			try (var resource = Cell.getResource()) {
 				Cell cell = resource.get();
 				heightmap.applyTerrainAboveWater(cell, blockX, blockZ);
@@ -22,7 +26,7 @@ public interface TerrainSurfaceSampler {
 					cell.continentCellZ
 				);
 			}
-		};
+		}
 	}
 
 	final class Sample {

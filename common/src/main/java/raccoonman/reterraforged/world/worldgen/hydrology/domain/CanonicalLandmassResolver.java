@@ -25,8 +25,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint
  * A landmass is the closure of checked eight-neighbour candidates between 256-block LAND samples. Every edge requires
  * four-neighbour connectivity on the world-aligned 16-block grid inside the intersection of its endpoints' 768-block windows. Continent keys, solve
  * quality, request order and previously resolved landmasses play no part. Connected fine land uses its geodesic nearest coarse
- * source. Closed source-free 16-grid islets retain D7 attachment and area rules. Decision 12 projects unrepresented raw LAND
- * along a bounded LAND-only path to an owned 16-grid sample, without changing the fixed-grid identity.
+ * source. Each closed source-free 16-grid component has its own identity. Off-grid LAND reaches a represented owner
+ * only over a witnessed cardinal LAND path, without changing the fixed-grid identity.
  */
 public final class CanonicalLandmassResolver {
 	public static final int ALGORITHM_VERSION = 6;
@@ -172,9 +172,6 @@ public final class CanonicalLandmassResolver {
 				}
 				var shared = this.regions.remember(ownership.region(), cancelled, bytes -> memory.accept(nonRegionBytes() + ownership.bindingBytes() + bytes));
 				GeodesicOwnership value = ownership.withRegion(shared);
-				for (var descriptor : value.owners()) {
-					if (descriptor.canonicalKind().orElseThrow() == LandmassKind.COARSE) rememberDescriptor(descriptor, cancelled, memory);
-				}
 				memory.accept(retainedBytes() + value.bindingBytes() + 256L * (ownershipCount() + 1));
 				check(cancelled);
 				synchronized (this.indexLock) {
@@ -234,6 +231,7 @@ public final class CanonicalLandmassResolver {
 	public final class Scope {
 		private final IslandDomainResolver.Request request;
 		private final TerrainSampleMemo memo;
+		private int coastlineSamples;
 		private final @Nullable TerrainSurfaceSampler prefetchTerrain;
 		private final TerrainSurfaceSampler.Sample sample = new TerrainSurfaceSampler.Sample();
 		private final NearestCoarseLand coarse;
@@ -256,6 +254,7 @@ public final class CanonicalLandmassResolver {
 		}
 
 		public SharedCache cache() { return this.cache; }
+		public int coastlineSamples() { return this.coastlineSamples; }
 
 		/** Caller-confined terrain queries share the resolver's existing bounded snapshot memo. */
 		public void sample(int x, int z, TerrainSurfaceSampler.Sample output) {
@@ -290,7 +289,11 @@ public final class CanonicalLandmassResolver {
 			check(this.request);
 			if (!this.sample.land()) return NotLand.INSTANCE;
 			return switch (this.classifyKnownLand(x, z)) {
-				case CoarseOwned owned -> new Owned(Objects.requireNonNull(this.cache.coarse(owned.coarseSite())));
+				case CoarseOwned owned -> {
+					int ax = blockX(owned.coarseSite()), az = blockZ(owned.coarseSite());
+					yield new Owned(Objects.requireNonNull(ownershipAt(ax, az).orElseThrow()
+						.ownerAtFine(ax / CONNECTION_SPACING, az / CONNECTION_SPACING)));
+				}
 				case FineOwned owned -> new Owned(Objects.requireNonNull(this.ownershipOfClosedIslet(owned.closed()).isolatedOwner()));
 				case Unowned unowned -> unowned;
 				case Incomplete incomplete -> incomplete;
@@ -328,25 +331,53 @@ public final class CanonicalLandmassResolver {
 		/** The callback decides ownership of the aligned samples the search reaches; misses may be null. */
 		public @Nullable LandProjection projectKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned,
 			@Nullable Consumer<SubgridMiss> misses) {
+			var witness = this.witnessForKnownLand(x, z, owned, true);
+			if (witness instanceof LandProjection projection) return projection;
+			if (misses != null) misses.accept(witness == null ? SubgridMiss.CLOSED_UNOWNED : SubgridMiss.CONNECTED_BEYOND_LIMIT);
+			return null;
+		}
+
+		/** The predicate recognizes every canonical owner. A distant witness identifies the terrain's island after a bounded miss. */
+		public @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned) {
+			return this.witnessForKnownLand(x, z, owned, false);
+		}
+
+		private @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned, boolean legacyProjection) {
 			check(this.request);
 			int sx = nearestFine(x), sz = nearestFine(z);
 			if (sx == x && sz == z) return new LandProjection(sx, sz, 0);
 			this.memo.sample(sx, sz, this.sample);
-			if (this.sample.land()) return new LandProjection(sx, sz, 0);
+			boolean nearestIsLand = this.sample.land();
+			if (nearestIsLand && (cardinalWitness(x, z, sx, sz, true) || cardinalWitness(x, z, sx, sz, false))) {
+				return new LandProjection(sx, sz, 0);
+			}
 			var refusal = this.cache.refused.find(RefusedLand.Grid.RAW, limits, x, z);
-			if (refusal != null) throw refusal.failure(x, z);
+			// An incomplete flood from a different column can overlap this column before reaching
+			// an anchor. Only a closed anchorless component proves the same miss from every origin.
+			if (refusal != null && (legacyProjection || refusal.reason() == IncompleteReason.RAW_ISLET_WITHOUT_FIXED_ANCHOR)) {
+				throw refusal.failure(x, z);
+			}
 			if (this.subgrid == null) this.subgrid = new SubgridLandSearch();
 			var searched = this.subgrid.findDetailed(x, z, this.memo, owned, this.request.cancelled());
 			var hit = searched.hit();
 			if (hit != null) return new LandProjection(hit.x(), hit.z(), hit.steps());
 			// A naturally exhausted search has already closed a small raw component. A capped search has not.
-			SubgridMiss miss = SubgridMiss.CLOSED_UNOWNED;
 			if (searched.completedSteps() == SubgridLandSearch.MAX_STEPS) {
-				var closed = SubgridLandComponent.close(x, z, this.memo, owned, this.request.cancelled(), limits, this::need, this.cache.refused);
-				if (closed.reachesOwnedLand()) miss = SubgridMiss.CONNECTED_BEYOND_LIMIT;
+				return SubgridLandComponent.close(x, z, nearestIsLand, this.memo, owned, this.request.cancelled(), limits, this::need, this.cache.refused);
 			}
-			if (misses != null) misses.accept(miss);
 			return null;
+		}
+
+		private boolean cardinalWitness(int x, int z, int sx, int sz, boolean xFirst) {
+			int xStep = Integer.compare(sx, x), zStep = Integer.compare(sz, z);
+			while (x != sx || z != sz) {
+				if (x != sx && (xFirst || z == sz)) x += xStep;
+				else z += zStep;
+				if (x == sx && z == sz) return true;
+				this.memo.sample(x, z, this.sample);
+				if (!this.sample.land()) return false;
+			}
+			return true;
 		}
 
 		private boolean hasOwnedSample(int x, int z) {
@@ -365,7 +396,16 @@ public final class CanonicalLandmassResolver {
 			return value.region().coarseSource(source);
 		}
 
+		public @Nullable GeodesicLandRegion cachedRegionAt(int alignedBlockX, int alignedBlockZ) {
+			return this.cache.regions.cachedRegionAt(alignedBlockX, alignedBlockZ);
+		}
+
 		public Optional<GeodesicOwnership> ownershipAt(int alignedBlockX, int alignedBlockZ) {
+			return ownershipAt(alignedBlockX, alignedBlockZ, () -> {});
+		}
+
+		/** The closure hook runs after the cached/refused checks and before starting a new region flood. */
+		public Optional<GeodesicOwnership> ownershipAt(int alignedBlockX, int alignedBlockZ, Runnable onClosure) {
 			check(this.request);
 			long before = this.regionWorkspace;
 			Optional<GeodesicLandRegion> region;
@@ -374,7 +414,7 @@ public final class CanonicalLandmassResolver {
 				region = this.cache.regions.regionAt(alignedBlockX, alignedBlockZ, this.memo, this.prefetchTerrain, this.request.cancelled(), limits, bytes -> {
 					this.regionWorkspace = Math.max(0, bytes - this.cache.regions.retainedBytes());
 					this.memory.accept(SCOPE_MEMO_BYTES + this.pendingOwnershipBytes + this.cache.nonRegionBytes() + bytes);
-				}, this::guardCoarse);
+				}, this::guardCoarse, onClosure);
 			} finally { this.regionWorkspace = before; }
 			return region.map(this::ownership);
 		}
@@ -413,12 +453,7 @@ public final class CanonicalLandmassResolver {
 		private Classification classification(GeodesicOwnership binding, int gx, int gz) {
 			int index = binding.region().indexOfFine(gx, gz), source = binding.region().sourceOrdinalAtNode(index);
 			if (source >= 0) return new CoarseOwned(binding.region().coarseSource(source), null);
-			var islet = binding.islet();
-			return switch (islet.disposition()) {
-				case ATTACHED -> new CoarseOwned(islet.nearestMatch().orElseThrow().site(), islet);
-				case FINE_ONLY -> new FineOwned(islet);
-				case UNOWNED -> new Unowned(islet);
-			};
+			return new FineOwned(Objects.requireNonNull(binding.islet()));
 		}
 
 		private GeodesicOwnership ownership(GeodesicLandRegion region) {
@@ -483,8 +518,6 @@ public final class CanonicalLandmassResolver {
 				int[] sourceOwners = new int[sources]; Arrays.fill(sourceOwners, -1);
 				this.pendingOwnershipBytes += 32L + 4L * sources;
 				var owners = new ArrayList<HydrologyDomainDescriptor>();
-				FineLandComponents.CoarseMatch nearest = null;
-				HydrologyDomainDescriptor isolated = null;
 				if (sources > 0) {
 					TerrainSurfaceSampler mask = (bx, bz, value) -> {
 						boolean land = bx % CONNECTION_SPACING == 0 && bz % CONNECTION_SPACING == 0 && region.indexOfFine(bx / CONNECTION_SPACING, bz / CONNECTION_SPACING) >= 0;
@@ -513,21 +546,15 @@ public final class CanonicalLandmassResolver {
 						owners.add(descriptor);
 					}
 				} else {
-					need(8L << 20);
-					nearest = GeodesicOwnership.nearestIsletSource(region, observations, this.request.cancelled());
-					if (nearest != null) {
-						isolated = this.cache.coarse(nearest.site());
-						if (isolated == null) {
-							var reached = ownershipAt(blockX(nearest.site()), blockZ(nearest.site())).orElseThrow();
-							isolated = reached.ownerAtFine(blockX(nearest.site()) / CONNECTION_SPACING, blockZ(nearest.site()) / CONNECTION_SPACING);
-						}
-						owners.add(Objects.requireNonNull(isolated));
-					} else if ((long) region.nodeCount() * CONNECTION_SPACING * CONNECTION_SPACING >= FineLandComponents.AREA_THRESHOLD) {
-						isolated = fineDescriptor(region);
-						owners.add(isolated);
-					}
+					owners.add(fineDescriptor(region));
 				}
-				return GeodesicOwnership.completed(this.cache.seed, this.cache.fingerprint, region, owners, sourceOwners, isolated, observations, nearest,
+				CanonicalCoast.describe(region, owners, i -> sources == 0 ? 0 : sourceOwners[region.sourceOrdinalAtNode(i)],
+					(x, z, sample) -> {
+						this.coastlineSamples++;
+						this.memo.sample(x, z, sample);
+					}, this.request.cancelled(), this::need);
+				var isolated = sources == 0 ? owners.getFirst() : null;
+				return GeodesicOwnership.completed(this.cache.seed, this.cache.fingerprint, region, owners, sourceOwners, isolated, observations,
 					this.request.cancelled(), bytes -> need(Math.max(0, bytes - region.retainedBytes() - observations.retainedBytes())));
 			} finally { this.pendingOwnershipBytes = saved; }
 		}
@@ -536,6 +563,12 @@ public final class CanonicalLandmassResolver {
 		private void guardCoarse(long start) {
 			check(this.request);
 			var cached = this.cache.coarse(start);
+			if (cached == null) {
+				int x = blockX(start), z = blockZ(start);
+				var region = this.cache.regions.cachedRegionAt(x, z);
+				var binding = region == null ? null : this.cache.ownership(region);
+				if (binding != null) cached = binding.ownerAtFine(x / CONNECTION_SPACING, z / CONNECTION_SPACING);
+			}
 			if (cached != null) {
 				requireCachedLimit(cached);
 				return;
@@ -623,8 +656,14 @@ public final class CanonicalLandmassResolver {
 		};
 	}
 
+	public sealed interface LandWitness permits LandProjection, UnattachedWitness {
+		int x();
+		int z();
+	}
 	/** Coordinates are aligned blocks; zero steps means the original fixed-grid representative needed no repair. */
-	public record LandProjection(int x, int z, int steps) { }
+	public record LandProjection(int x, int z, int steps) implements LandWitness {}
+	/** First owned aligned block in the finite raw closure. A wet nearest representative selects the native terrain fringe. */
+	public record UnattachedWitness(int x, int z, boolean nearestIsLand) implements LandWitness {}
 	public enum SubgridMiss { CLOSED_UNOWNED, CONNECTED_BEYOND_LIMIT }
 
 	private static int nearestFine(int block) {

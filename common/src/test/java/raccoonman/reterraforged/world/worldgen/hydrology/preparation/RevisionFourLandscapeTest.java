@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 
@@ -32,7 +33,7 @@ final class RevisionFourLandscapeTest {
 		var failure = assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> WorldFluvialBinding.deserialize(binding));
 		assertEquals("stored form", failure.layer());
 		assertEquals(4, failure.foundVersion());
-		assertEquals(5, failure.supportedVersion());
+		assertEquals(StoredFormFiles.STORED_FORM_VERSION, failure.supportedVersion());
 	}
 
 	@Test

@@ -27,6 +27,7 @@ import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.cache.CacheManager;
 import raccoonman.reterraforged.concurrent.cache.map.LongMap;
 import raccoonman.reterraforged.concurrent.cache.map.StampedBoundLongMap;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.WorldErosion;
@@ -104,7 +105,7 @@ class ClosedCacheTest {
 		LongMap<CacheEntry<?>> held = new HeldInsertMap<>(new StampedBoundLongMap<>(256), () -> {
 			reached.countDown();
 			try {
-				proceed.await(60, TimeUnit.SECONDS);
+				assertTrue(TestDeadlines.await(proceed, 60, TimeUnit.SECONDS), "test did not release the held insert");
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
@@ -113,10 +114,10 @@ class ClosedCacheTest {
 		try {
 			// The lookup has seen an open cache and is about to insert when the cache closes.
 			Future<Tile> lookup = threads.submit(() -> tiles.provide(7, 9));
-			assertTrue(reached.await(60, TimeUnit.SECONDS), "the lookup reached its insert");
+			assertTrue(TestDeadlines.await(reached, 60, TimeUnit.SECONDS), "the lookup reached its insert");
 			tiles.close();
 			proceed.countDown();
-			assertSame(tile, lookup.get(60, TimeUnit.SECONDS), "the caller still gets its tile");
+			assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS), "the caller still gets its tile");
 			assertEquals(0, held.size(), "nothing is left in a cache that is no longer polled");
 		} finally {
 			proceed.countDown();
@@ -140,11 +141,17 @@ class ClosedCacheTest {
 					}
 				}));
 			}
-			TileCacheFixtures.await(() -> next.get() > 200, "lookups did not start");
-			tiles.close();
-			stop.set(true);
+			try {
+				TileCacheFixtures.await(() -> next.get() > 200, "lookups did not start");
+			} finally {
+				try {
+					tiles.close();
+				} finally {
+					stop.set(true);
+				}
+			}
 			for (Future<?> lookup : lookups) {
-				lookup.get(60, TimeUnit.SECONDS);
+				TestDeadlines.get(lookup, 60, TimeUnit.SECONDS);
 			}
 			assertEquals(0, TileCacheFixtures.entries(tiles), "round " + round + ": an entry survived the close");
 		}
@@ -162,7 +169,7 @@ class ClosedCacheTest {
 			tiles.close();
 			assertEquals(0, TileCacheFixtures.entries(tiles), "close empties the cache, tiles in flight included");
 			gate.complete(tile);
-			assertSame(tile, lookup.get(60, TimeUnit.SECONDS), "the waiting caller still gets its tile");
+			assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS), "the waiting caller still gets its tile");
 			assertEquals(0, TileCacheFixtures.entries(tiles), "the finished tile does not come back");
 		} finally {
 			gate.complete(tile);

@@ -545,4 +545,152 @@ public final class Planform {
     static double smooth(double t) {
         return t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t * t * (3.0 - 2.0 * t);
     }
+
+    /** A checked eligible corridor from one epoch. Station coordinates and morphology are immutable. */
+    static final class EpochReach implements Round6Contracts.Span {
+        final long reach, basin;
+        private final double[] east, north, bed, level, width, cover, resistance, along;
+        private final long[] anchor;
+
+        EpochReach(long reach, long basin, double[] east, double[] north, double[] bed, double[] level,
+                double[] width, double[] cover, double[] resistance, long[] anchor) {
+            this(reach, basin, east, north, bed, level, width, cover, resistance, anchor, evenStations(east.length));
+        }
+
+        EpochReach(long reach, long basin, double[] east, double[] north, double[] bed, double[] level,
+                double[] width, double[] cover, double[] resistance, long[] anchor, double[] along) {
+            int n = east.length;
+            if (reach < 0 || basin < 0 || n < 2 || north.length != n || bed.length != n || level.length != n ||
+                width.length != n || cover.length != n || resistance.length != n || anchor.length != n ||
+                along.length != n || along[0] != 0 || along[n - 1] != 1 || anchor[0] < 0 || anchor[n - 1] < 0) {
+                throw new IllegalArgumentException("Invalid epoch reach");
+            }
+            for (int i = 0; i < n; i++) {
+                // The native ground survey may be above the working water grade at an existing bank.
+                if (!Double.isFinite(east[i]) || !Double.isFinite(north[i]) || !Double.isFinite(bed[i]) ||
+                    !Double.isFinite(level[i]) || !(width[i] > 0) || !Double.isFinite(width[i]) ||
+                    !(cover[i] >= 0) || !Double.isFinite(cover[i]) || !(resistance[i] >= 0 && resistance[i] <= 1) ||
+                    anchor[i] < Round6Contracts.NO_KEY || (i > 0 && (level[i] > level[i - 1] ||
+                        !(along[i] > along[i - 1]) || east[i] == east[i - 1] && north[i] == north[i - 1]))) {
+                    throw new IllegalArgumentException("Invalid station " + i);
+                }
+            }
+            this.reach = reach;
+            this.basin = basin;
+            this.east = east.clone();
+            this.north = north.clone();
+            this.bed = bed.clone();
+            this.level = level.clone();
+            this.width = width.clone();
+            this.cover = cover.clone();
+            this.resistance = resistance.clone();
+            this.anchor = anchor.clone();
+            this.along = along.clone();
+        }
+
+        private static double[] evenStations(int size) {
+            var along = new double[size];
+            for (int i = 0; i < size; i++) along[i] = (double) i / (size - 1);
+            return along;
+        }
+
+        private EpochReach(EpochReach before, double[] east, double[] north) {
+            this.reach = before.reach;
+            this.basin = before.basin;
+            this.east = east;
+            this.north = north;
+            this.bed = before.bed;
+            this.level = before.level;
+            this.width = before.width;
+            this.cover = before.cover;
+            this.resistance = before.resistance;
+            this.anchor = before.anchor;
+            this.along = before.along;
+        }
+
+        @Override public int size() { return east.length; }
+        @Override public double x(int i) { return east[i]; }
+        @Override public double z(int i) { return north[i]; }
+        @Override public double ground(int i) { return bed[i]; }
+        @Override public double water(int i) { return level[i]; }
+        double fullWidth(int i) { return width[i]; }
+        double looseCover(int i) { return cover[i]; }
+        double bankResistance(int i) { return resistance[i]; }
+        long anchor(int i) { return anchor[i]; }
+        double along(int i) { return along[i]; }
+        double segmentLength(int at) { return Math.hypot(east[at + 1] - east[at], north[at + 1] - north[at]); }
+
+        double length() {
+            double total = 0;
+            for (int i = 0; i + 1 < size(); i++) total += segmentLength(i);
+            return total;
+        }
+
+        EpochReach moved(double[] east, double[] north) {
+            return new EpochReach(this, east.clone(), north.clone());
+        }
+
+        EpochReach withoutBend(int first, int last) {
+            int size = size() - (last - first - 1);
+            double[][] values = new double[8][size];
+            long[] anchors = new long[size];
+            double[][] fields = {east, north, bed, level, width, cover, resistance, along};
+            for (int i = 0; i < size; i++) {
+                int at = i <= first ? i : i + last - first - 1;
+                for (int j = 0; j < fields.length; j++) values[j][i] = fields[j][at];
+                anchors[i] = anchor[at];
+            }
+            return new EpochReach(reach, basin, values[0], values[1], values[2], values[3],
+                values[4], values[5], values[6], anchors, values[7]);
+        }
+
+        Round6Contracts.Span formerBend(int first, int last) {
+            // The full geometry owns its original station values even when the physical clip is shorter.
+            double[] x = java.util.Arrays.copyOfRange(east, first, last + 1);
+            double[] z = java.util.Arrays.copyOfRange(north, first, last + 1);
+            double[] ground = java.util.Arrays.copyOfRange(bed, first, last + 1);
+            double[] water = java.util.Arrays.copyOfRange(level, first, last + 1);
+            return new Round6Contracts.Span() {
+                @Override public int size() { return x.length; }
+                @Override public double x(int i) { return x[i]; }
+                @Override public double z(int i) { return z[i]; }
+                @Override public double ground(int i) { return ground[i]; }
+                @Override public double water(int i) { return water[i]; }
+            };
+        }
+    }
+
+    interface EpochCorridor {
+        double permittedMove(long reach, int station, double x, double z, double dx, double dz);
+        boolean permitsSegment(EpochReach reach, int first, int last,
+                               double ax, double az, double bx, double bz);
+    }
+
+    record EpochMigration(Round6Contracts.EpochKey key, EpochReach entry, EpochReach reach, int movedStations,
+                          double maximumStep, double maximumFraction, boolean rejected) {}
+
+    static EpochMigration migrateEpoch(Round6Contracts.EpochKey key, EpochReach reach, Parameters p,
+            Round6Contracts.Settings settings, EpochCorridor corridor) {
+        if (key.epoch() < 1 || key.age() != settings.landscapeAge()) throw new IllegalArgumentException("Invalid migration epoch");
+        int start = (int) ((long) p.iterations * (key.epoch() - 1) / key.age());
+        int end = (int) ((long) p.iterations * key.epoch() / key.age());
+        return PlanformStream.migrateEpoch(key, reach, p, settings.meander(), end - start, corridor);
+    }
+
+    static java.util.List<EpochReach> orderedEligible(java.util.List<EpochReach> eligible) {
+        var ordered = new java.util.ArrayList<>(eligible);
+        ordered.sort(java.util.Comparator.comparingLong(reach -> reach.reach));
+        long prior = -1;
+        for (EpochReach reach : ordered) {
+            if (reach.reach <= prior) throw new IllegalArgumentException("Duplicate eligible reach key");
+            prior = reach.reach;
+        }
+        return ordered;
+    }
+
+    static double eligibleLength(java.util.List<EpochReach> eligible) {
+        double length = 0;
+        for (EpochReach reach : orderedEligible(eligible)) length += reach.length();
+        return length;
+    }
 }

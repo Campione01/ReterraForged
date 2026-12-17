@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import com.mojang.serialization.Lifecycle;
@@ -54,6 +55,7 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
@@ -66,6 +68,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContaine
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.CanonicalRepositoryFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
@@ -78,8 +81,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Canonic
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /**
- * Pins the world-facing expression of stored bytes, independently of the current solver's output. The generator reproduces the
- * committed bundle's binding body and artifact envelopes in the current transport namespace.
+ * Pins the world-facing expression of the historical payload. The generator reproduces that payload in current-format artifact files.
  * Regenerate explicitly using this class's main on the test runtime classpath with
  * {@code -Dreterraforged.updateStoredWorldExpression=<fresh absolute directory>}. The committed store-v1 resources are historical.
  */
@@ -87,9 +89,15 @@ public final class StoredWorldExpressionTest {
 	private static final String ROOT = "/fluvial/stored-world-expression-5-11-d10/";
 	private static final String INTERIM_ROOT = "/fluvial/stored-world-expression-5-11/";
 	private static final String PIN = "overlay.sha256";
+	private static final Map<Integer, String> BINDING_SHA256 = Map.of(
+		StoredFormFiles.MATERIAL_PROD_ALGORITHM_VERSION, "60dab06259e1c30f63e189c140899ff0370d0e221663236ab297d3d85ec0d6e5",
+		StoredFormFiles.SEGMENTED_PROD_ALGORITHM_VERSION, "ebd36f175d8988fca76989c0d64c51ebb48c66edf525aad12fade9685a328a68",
+		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, "4ee5e6609de95c9fc81e4e74d1a6b8d4f84f7fb1a139d16b81382557cbb970c6");
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
 	private static final String BUMP = "bump PROD_ALGORITHM_VERSION first, then regenerate: ";
 	private static final int STORE_VERSION_OFFSET = 2 * Integer.BYTES;
+	private static final int STORED_FORM_VERSION_OFFSET = 6 * Integer.BYTES;
+	private static final int ALGORITHM_VERSION_OFFSET = 7 * Integer.BYTES;
 	static final long SEED = 0x456701230000002aL;
 	private static final int RADIUS = 896;
 	/** StoredWorldExpressionSamples only: receives every hashed sample record, to compare two builds value by value. */
@@ -104,20 +112,7 @@ public final class StoredWorldExpressionTest {
 			return;
 		}
 		var pack = scratch.resolve("pack");
-		var bundle = Files.createDirectories(pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY));
-		var bindingFile = bundle.resolve(WorldFluvialBinding.FILE_NAME);
-		WorldFluvialBinding binding;
-		try (var input = resource(WorldFluvialBinding.BUNDLE_DIRECTORY + '/' + WorldFluvialBinding.FILE_NAME)) {
-			byte[] adapted = withCurrentStoreVersion(input.readAllBytes());
-			Files.write(bindingFile, adapted);
-			binding = WorldFluvialBinding.deserialize(adapted);
-		}
-		assertEquals(1, binding.islands().length);
-		for (var key : binding.artifactKeys()) {
-			try (var input = resource(WorldFluvialBinding.BUNDLE_DIRECTORY + '/' + historicalArtifactName(key))) {
-				Files.copy(input, bundle.resolve(key.fileName()));
-			}
-		}
+		var binding = copyArchivedBundle(pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY));
 		String expected;
 		try (var input = resource(PIN)) {
 			expected = new String(input.readAllBytes(), StandardCharsets.US_ASCII).strip();
@@ -131,7 +126,7 @@ public final class StoredWorldExpressionTest {
 		String bundle = WorldFluvialBinding.BUNDLE_DIRECTORY + '/';
 		WorldFluvialBinding binding;
 		try (var input = resource(INTERIM_ROOT, bundle + WorldFluvialBinding.FILE_NAME)) {
-			binding = WorldFluvialBinding.deserialize(withCurrentStoreVersion(input.readAllBytes()));
+			binding = WorldFluvialBinding.deserialize(withCurrentFixtureVersions(input.readAllBytes()));
 		}
 		var raster = binding.artifactKeys().stream().filter(key -> key.kind() == ArtifactKind.RASTER).findFirst().orElseThrow();
 		var vectors = binding.artifactKeys().stream().filter(key -> key.kind() == ArtifactKind.VECTORS).findFirst().orElseThrow();
@@ -148,7 +143,7 @@ public final class StoredWorldExpressionTest {
 	}
 
 	/**
-	 * Regeneration must reproduce the historical envelope bytes, binding after the store-version update, and world expression.
+	 * Regeneration must reproduce the archived payload and world expression through the current writer.
 	 */
 	@Test
 	void theGeneratorReproducesTheCommittedBundle(@TempDir Path scratch) throws Exception {
@@ -156,30 +151,76 @@ public final class StoredWorldExpressionTest {
 		Path output = scratch.resolve("regenerated");
 		regenerate(Files.createDirectory(scratch.resolve("work")), output);
 		Path bundle = output.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
-		byte[] committedBinding;
-		try (var input = resource(WorldFluvialBinding.BUNDLE_DIRECTORY + '/' + WorldFluvialBinding.FILE_NAME)) {
-			committedBinding = input.readAllBytes();
-		}
-		assertArrayEquals(withCurrentStoreVersion(committedBinding), Files.readAllBytes(bundle.resolve(WorldFluvialBinding.FILE_NAME)), BUMP + "binding");
-		WorldFluvialBinding binding;
-		try (var input = Files.newInputStream(bundle.resolve(WorldFluvialBinding.FILE_NAME))) {
-			binding = WorldFluvialBinding.read(input);
-		}
+		Path archived = scratch.resolve("archived");
+		var historicalBinding = copyArchivedBundle(archived);
+		var reference = bundleStore(archived);
+		var historicalManifest = readManifest(reference, historicalBinding);
+		var island = historicalManifest.island(0);
+		var header = RasterContainer.peekHeader(archived.resolve(island.rasterKey().fileName()), island.rasterKey(), FluvialRepository.LIMITS);
+		assertEquals(island.storedFormHash(), header.storedFormHash());
+		var original = StoredFormFiles.read(reference, FluvialRepository.LIMITS, island.rasterKey(), island.vectorsKey());
+		var expectedStore = HydrologyArtifactStore.at(scratch.resolve("expected"), FluvialRepository.LIMITS,
+			HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.PREVIEW);
+		// Round 6 adds the production shaping controls to the settings identity.
+		var settingsFingerprint = FluvialInputFingerprint.settings(preset().fluvialErosion());
+		var written = StoredFormFiles.write(expectedStore, historicalManifest.worldSeed(), historicalManifest.inputFingerprint(),
+			settingsFingerprint, island.domainId(), header.unitsPerNormalized(), header.inputContentHash(), original.withCurrentVersion());
+		var currentIsland = new WorldFluvialManifest.IslandEntryV3(0, island.domainId(), written.raster().fingerprint(), written.vectors().fingerprint(),
+			written.storedFormHash(), island.originX(), island.originZ(), island.width(), island.height(), island.spacing(),
+			island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(), island.enclosed(), island.riverContinents());
+		var currentManifest = WorldFluvialManifest.V3.create(historicalManifest.worldSeed(), historicalManifest.inputFingerprint(),
+			settingsFingerprint, new WorldFluvialManifest.IslandEntryV3[] { currentIsland });
+		expectedStore.write(currentManifest.key(), currentManifest, new WorldFluvialManifestSerializer.V3(currentManifest.key(),
+			currentManifest.worldSeed(), currentManifest.inputFingerprint(), currentManifest.settingsFingerprint()), CompressionCodec.DEFLATE);
+		var binding = WorldFluvialBinding.from(currentManifest);
+		byte[] regeneratedBinding = Files.readAllBytes(bundle.resolve(WorldFluvialBinding.FILE_NAME));
+		assertArrayEquals(binding.serialize(), regeneratedBinding, BUMP + "binding");
+		assertEquals(BINDING_SHA256.get(StoredFormFiles.PROD_ALGORITHM_VERSION), ArtifactFingerprint.hash(regeneratedBinding).value(),
+			BUMP + "binding SHA-256");
 		List<String> expected = new java.util.ArrayList<>(List.of(WorldFluvialBinding.FILE_NAME));
 		for (var key : binding.artifactKeys()) {
-			try (var input = resource(WorldFluvialBinding.BUNDLE_DIRECTORY + '/' + historicalArtifactName(key))) {
-				assertArrayEquals(input.readAllBytes(), Files.readAllBytes(bundle.resolve(key.fileName())), BUMP + key.fileName());
-			}
+			assertArrayEquals(Files.readAllBytes(expectedStore.directory().resolve(key.fileName())), Files.readAllBytes(bundle.resolve(key.fileName())),
+				BUMP + key.fileName());
 			expected.add(key.fileName());
 		}
 		try (var files = Files.list(bundle)) {
 			assertEquals(new java.util.TreeSet<>(expected), new java.util.TreeSet<>(files.map(file -> file.getFileName().toString()).toList()),
-				BUMP + "the regenerated bundle holds exactly the committed files");
+				BUMP + "the regenerated bundle holds exactly the expected files");
 		}
 		try (var input = resource(PIN)) {
 			// A text file: a checkout may give it CRLF.
 			assertEquals(new String(input.readAllBytes(), StandardCharsets.US_ASCII).strip(), Files.readString(output.resolve(PIN), StandardCharsets.US_ASCII).strip(), BUMP + PIN);
 		}
+	}
+
+	private static WorldFluvialBinding copyArchivedBundle(Path directory) throws IOException {
+		Files.createDirectories(directory);
+		String prefix = WorldFluvialBinding.BUNDLE_DIRECTORY + '/';
+		byte[] adapted;
+		try (var input = resource(prefix + WorldFluvialBinding.FILE_NAME)) {
+			adapted = withCurrentFixtureVersions(input.readAllBytes());
+		}
+		var binding = WorldFluvialBinding.deserialize(adapted);
+		assertEquals(1, binding.islands().length);
+		Files.write(directory.resolve(WorldFluvialBinding.FILE_NAME), adapted);
+		for (var key : binding.artifactKeys()) {
+			try (var input = resource(prefix + historicalArtifactName(key))) {
+				Files.copy(input, directory.resolve(key.fileName()));
+			}
+		}
+		return binding;
+	}
+
+	private static HydrologyArtifactStore bundleStore(Path directory) throws IOException {
+		return HydrologyArtifactStore.at(directory, FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(),
+			CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
+	}
+
+	private static WorldFluvialManifest.V3 readManifest(HydrologyArtifactStore store, WorldFluvialBinding binding) throws IOException {
+		var manifest = store.readRequired(binding.manifestKey(), new WorldFluvialManifestSerializer.V3(binding.manifestKey(), binding.worldSeed(),
+			binding.inputFingerprint(), binding.settingsFingerprint()));
+		binding.requireManifest(manifest);
+		return manifest;
 	}
 
 	private static String historicalArtifactName(ArtifactKey key) {
@@ -199,6 +240,20 @@ public final class StoredWorldExpressionTest {
 		byte[] checksum = ArtifactFingerprint.hash(body).bytes();
 		System.arraycopy(checksum, 0, current, bodyLength, checksum.length);
 		return current;
+	}
+
+	/** Allows the fixture to read v3 keys. The archived raster and vectors still carry and validate their original producer versions. */
+	private static byte[] withCurrentFixtureVersions(byte[] historical) {
+		byte[] adapted = withCurrentStoreVersion(historical);
+		var fields = ByteBuffer.wrap(adapted);
+		assertEquals(5, fields.getInt(STORED_FORM_VERSION_OFFSET), "archived stored form");
+		assertEquals(11, fields.getInt(ALGORITHM_VERSION_OFFSET), "archived algorithm");
+		fields.putInt(STORED_FORM_VERSION_OFFSET, StoredFormFiles.STORED_FORM_VERSION);
+		fields.putInt(ALGORITHM_VERSION_OFFSET, StoredFormFiles.PROD_ALGORITHM_VERSION);
+		int bodyLength = adapted.length - ArtifactFingerprint.BYTE_LENGTH;
+		byte[] checksum = ArtifactFingerprint.hash(Arrays.copyOf(adapted, bodyLength)).bytes();
+		System.arraycopy(checksum, 0, adapted, bodyLength, checksum.length);
+		return adapted;
 	}
 
 	public static void main(String[] args) throws Exception {
@@ -246,14 +301,12 @@ public final class StoredWorldExpressionTest {
 		raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialTransportTestBootstrap.bootstrap();
 		Path originalBundle = pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
 		if (!Files.isRegularFile(originalBundle.resolve(CanonicalLandmassFile.FILE_NAME))) {
-			// D9: keep the frozen resources and golden SHA, adapting only temporary transport identity around their exact core payload.
-			var reference = HydrologyArtifactStore.at(originalBundle, FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(),
-				CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
-			var manifest = reference.readRequired(binding.manifestKey(), new WorldFluvialManifestSerializer.V3(binding.manifestKey(), binding.worldSeed(),
-				binding.inputFingerprint(), binding.settingsFingerprint()));
+			// The world intake gets a current canonical bundle built from the independently verified fixture payload.
+			var reference = bundleStore(originalBundle);
+			var manifest = readManifest(reference, binding);
 			var preset = preset();
 			var descriptor = CanonicalRepositoryFiles.resolve(preset, syntheticNoises(preset), SEED, BlockPos.ZERO);
-			var adapted = CanonicalRepositoryFiles.rekey(reference, manifest, FluvialRepository.Identity.of(preset, SEED), descriptor,
+			var adapted = CanonicalRepositoryFiles.rekeyHistorical(reference, manifest, FluvialRepository.Identity.of(preset, SEED), descriptor,
 				world.resolveSibling(world.getFileName() + "-canonical-preview"), preset.fluvialErosion().quality.nodeBudget());
 			Path canonicalPack = world.resolveSibling(world.getFileName() + "-canonical-pack");
 			var request = new FluvialOverlayRequest(world, null, WorldFluvialBinding.DIMENSION_ID, SEED, preset, syntheticNoises(preset));

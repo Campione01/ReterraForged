@@ -1,11 +1,14 @@
 package raccoonman.reterraforged.client.gui.screen.hydrology;
 
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 
 /**
  * The colours of the hydrology screen, ARGB. Each landmass state has its own hue, readable on the dark map and told apart by
- * lightness too; ground that is not computed keeps the editor's mark for it, a darker hatched shade.
+ * lightness too; ground that is not computed keeps the editor's mark for it, a darker hatched shade. Panels, text and the words
+ * that name a state come from the fluvial UI kit, so this screen reads like the world creation's previews.
  */
 final class HydrologyPalette {
 	static final int SEA = 0xFF1C3350;
@@ -14,14 +17,15 @@ final class HydrologyPalette {
 	static final int LAND_UNKNOWN_OWNER = 0xFF6A6450;
 	static final int SELECTED_EDGE = 0xFFFFFFFF;
 	static final int CURSOR = 0xFFFFFFFF;
-	static final int PANEL = 0x99000000;
-	static final int PANEL_EDGE = 0x40FFFFFF;
-	static final int TEXT = 0xFFFFFFFF;
-	static final int TEXT_DIM = 0xFFA0A0A0;
-	static final int TEXT_DONE = 0xFF7FD37F;
-	static final int TEXT_NOTE = 0xFFE8C55A;
-	static final int TEXT_REFUSED = 0xFFFF7A6B;
-	static final int BAR_TRACK = 0xFF2A2A2A;
+	static final int PANEL = FluvialUiPalette.PANEL_SCRIM;
+	/** Over the whole screen, under the chassis that carry its text. */
+	static final int SCRIM = FluvialUiPalette.SCREEN_SCRIM;
+	static final int PANEL_EDGE = FluvialUiPalette.RULE;
+	static final int TEXT = FluvialUiPalette.TEXT_PRIMARY;
+	static final int TEXT_DIM = FluvialUiPalette.TEXT_SECONDARY;
+	static final int TEXT_DONE = StatusTone.READY.accent;
+	static final int TEXT_NOTE = StatusTone.STALE.accent;
+	static final int TEXT_REFUSED = StatusTone.REFUSED.accent;
 
 	private HydrologyPalette() {
 	}
@@ -29,6 +33,7 @@ final class HydrologyPalette {
 	static int state(HydrologySnapshot.State state) {
 		return switch (state) {
 			case READY -> 0xFF4FB548;
+			case QUICK_HYDROLOGY -> 0xFF29B7A5;
 			case COMPUTING -> 0xFFF0B03A;
 			case QUEUED -> 0xFF5DA9E8;
 			case UNCOMPUTED -> 0xFFB7A57C;
@@ -48,8 +53,45 @@ final class HydrologyPalette {
 		};
 	}
 
-	/** The colour of a state's text and badges: the map colour itself, which already reads on the dark panels. */
+	/** A creation row: a deferred neighbour in the colour of ground not computed yet, a skipped one in the refusal colour. */
+	static int neighbor(HydrologySnapshot.NeighborState state) {
+		return switch (state) {
+			case DEFERRED -> state(HydrologySnapshot.State.UNCOMPUTED);
+			case REFUSED -> state(HydrologySnapshot.State.REFUSED);
+		};
+	}
+
+	/** A landmass state's tone: its word and icon. The map, its legend and a row's stripe keep the state's own hue. */
+	static StatusTone tone(HydrologySnapshot.State state) {
+		return switch (state) {
+			case READY, QUICK_HYDROLOGY -> StatusTone.READY;
+			case COMPUTING -> StatusTone.COMPUTING;
+			case QUEUED -> StatusTone.QUEUED;
+			case UNCOMPUTED, TEMPORARILY_UNAVAILABLE -> StatusTone.IDLE;
+			case REFUSED -> StatusTone.REFUSED;
+			case DAMAGED -> StatusTone.DAMAGED;
+		};
+	}
+
+	/** The colour of a state's word: its tone's accent, which reads on the slate panels and the dark list. */
 	static int stateText(HydrologySnapshot.State state) {
-		return state(state);
+		return tone(state).accent;
+	}
+
+	/** The colour of a creation row's text: the word of the landmass state it stands for, as {@link #neighbor} is its hue. */
+	static int neighborText(HydrologySnapshot.NeighborState state) {
+		return switch (state) {
+			case DEFERRED -> stateText(HydrologySnapshot.State.UNCOMPUTED);
+			case REFUSED -> stateText(HydrologySnapshot.State.REFUSED);
+		};
+	}
+
+	/** The tone of an outcome line, on the screen and in its notice. */
+	static StatusTone feedback(HydrologyControls.Tone tone) {
+		return switch (tone) {
+			case DONE -> StatusTone.READY;
+			case NOTE -> StatusTone.STALE;
+			case REFUSED -> StatusTone.REFUSED;
+		};
 	}
 }

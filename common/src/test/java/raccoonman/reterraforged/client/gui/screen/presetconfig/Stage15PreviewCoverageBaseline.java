@@ -158,7 +158,7 @@ public final class Stage15PreviewCoverageBaseline {
 		return fixture(preparation, vertical, false, () -> {});
 	}
 
-	private static Fixture fixture(RealisticPreparation preparation, boolean vertical, boolean islet, Runnable onTileRead) {
+	static Fixture fixture(RealisticPreparation preparation, boolean vertical, boolean islet, Runnable onTileRead) {
 		int origin = -160, spacing = 8, nodes = 40;
 		var header = new StoredForm.Header(origin, origin, spacing, nodes, nodes, 63.0, new ReadParameters());
 		int entries = StoredForm.EDGE * StoredForm.EDGE;
@@ -225,7 +225,7 @@ public final class Stage15PreviewCoverageBaseline {
 		}
 	}
 
-	private record Fixture(FluvialReader reader, FluvialResult result) implements AutoCloseable {
+	record Fixture(FluvialReader reader, FluvialResult result) implements AutoCloseable {
 		@Override
 		public void close() {
 			this.result.release();

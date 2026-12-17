@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.backend.HydrologyBackendDecision;
 import raccoonman.reterraforged.world.worldgen.hydrology.backend.HydrologyBackendType;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
@@ -36,10 +37,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.IslandRepor
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.GeodesicCost;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationLattice;
 
-/** Preview request payload: manifest, preparation diagnostics, and the canonical V3 metadata tail. */
+/** Preview request payload: computation profile, manifest, preparation diagnostics, and the canonical V3 metadata tail. */
 public final class PreviewRequestIndexArtifact implements ArtifactSerializer<FluvialPreparationResult> {
 	public static final int SEMANTIC_VERSION = 1;
-	static final int DISPATCH_SEMANTIC_VERSION = 2;
+	private static final int DISPATCH_SEMANTIC_VERSION = 3;
+	private static final int PROFILED_MEMBER_VERSION = 3;
+	private static final int PROFILED_REQUEST_VERSION = 4;
 	private static final int MAGIC = 0x52545052;
 	private static final int MAXIMUM_BYTES = 16 * 1024 * 1024;
 	private static final int MAXIMUM_SKIPS = 256;
@@ -58,19 +61,30 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 	private final long worldSeed;
 	private final ArtifactFingerprint inputFingerprint;
 	private final ArtifactFingerprint shapingFingerprint;
+	private final boolean hasDispatch;
+	private final ComputationProfile profile;
 	private final int version;
 
 	public PreviewRequestIndexArtifact(Path storeDirectory, long worldSeed, ArtifactFingerprint input, ArtifactFingerprint shaping) {
-		this(storeDirectory, worldSeed, input, shaping, SEMANTIC_VERSION);
+		this(storeDirectory, worldSeed, input, shaping, false, ComputationProfile.STANDARD);
 	}
 
-	PreviewRequestIndexArtifact(Path storeDirectory, long worldSeed, ArtifactFingerprint input, ArtifactFingerprint shaping, int version) {
+	PreviewRequestIndexArtifact(Path storeDirectory, long worldSeed, ArtifactFingerprint input, ArtifactFingerprint shaping,
+		boolean hasDispatch, ComputationProfile profile) {
 		this.storeDirectory = Objects.requireNonNull(storeDirectory);
 		this.worldSeed = worldSeed;
 		this.inputFingerprint = Objects.requireNonNull(input);
 		this.shapingFingerprint = Objects.requireNonNull(shaping);
-		this.version = version;
+		this.hasDispatch = hasDispatch;
+		this.profile = Objects.requireNonNull(profile);
+		if (profile.equals(ComputationProfile.STANDARD)) {
+			this.version = hasDispatch ? DISPATCH_SEMANTIC_VERSION : SEMANTIC_VERSION;
+		} else {
+			this.version = hasDispatch ? PROFILED_REQUEST_VERSION : PROFILED_MEMBER_VERSION;
+		}
 	}
+
+	int version() { return this.version; }
 
 	@Override
 	public int maximumPayloadBytes() {
@@ -96,7 +110,8 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 		}
 		WorldFluvialManifest.V3 manifest = value.manifest();
 		requireReportCount(value.islands().size(), manifest);
-		requireCanonicalMetadata(manifest, value.canonicalLandmasses());
+		var metadata = value.canonicalLandmasses();
+		this.requireCanonicalMetadata(manifest, metadata);
 		if (value.elapsedMillis() < 0 || value.skippedCandidates().size() > MAXIMUM_SKIPS
 			|| value.resolutionGeodesicCosts().size() > MAXIMUM_COSTS) {
 			throw new ArtifactRejectedException("Preview request index diagnostic counts or elapsed time are invalid");
@@ -104,9 +119,12 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 
 		ArtifactKey key = manifest.key();
 		byte[] manifestBytes = this.manifestSerializer(key).serialize(manifest);
-		DataOutputStream output = new DataOutputStream(new PayloadOutput(stream));
+		PayloadOutput payload = new PayloadOutput(stream);
+		DataOutputStream output = new DataOutputStream(payload);
 		output.writeInt(MAGIC);
 		output.writeInt(this.version);
+		boolean profiled = !this.profile.equals(ComputationProfile.STANDARD);
+		if (profiled) this.profile.write(output);
 		output.writeByte(key.kind().id());
 		output.writeInt(key.semanticVersion());
 		output.write(key.fingerprint().bytes());
@@ -131,13 +149,16 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 			output.writeLong(cost.discoveryNanos());
 			output.writeLong(cost.multisourceNanos());
 		}
-		if (this.version == DISPATCH_SEMANTIC_VERSION) {
+		if (this.hasDispatch) {
 			var dispatch = value.dispatch();
 			if (dispatch == null) throw new ArtifactRejectedException("Preview request is missing its dispatch receipt");
 			writeDispatch(output, dispatch);
 		}
 		try {
-			CanonicalLandmassFile.write(output, manifest, value.canonicalLandmasses());
+			// Every member in this receipt shares the outer profile. The V3 tail carries descriptors and geometry.
+			if (!CanonicalLandmassFile.tryWriteV3(output, manifest, metadata, this.profile, payload.remaining)) {
+				throw new ArtifactRejectedException("Preview request index exceeds its payload limit");
+			}
 		} catch (IllegalArgumentException invalid) {
 			throw new ArtifactRejectedException("Preview request index canonical metadata is invalid", invalid);
 		}
@@ -156,6 +177,12 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 			if (version != this.version) {
 				throw new UnsupportedArtifactVersionException("Preview request index", "payload", version, this.version);
 			}
+			boolean profiled = !this.profile.equals(ComputationProfile.STANDARD);
+			if (profiled) {
+				var profile = ComputationProfile.read(input);
+				profile.requireSupported("Preview request index");
+				if (!profile.equals(this.profile)) throw new ArtifactRejectedException("Preview request index has a different computation profile");
+			}
 			var manifest = this.readManifest(input, frame);
 			long elapsedMillis = input.readLong();
 			if (elapsedMillis < 0) throw new ArtifactRejectedException("Preview request index elapsed time is invalid");
@@ -169,9 +196,10 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 			}
 			List<SkippedCandidate> skipped = readSkips(input, frame);
 			Map<String, GeodesicCost> costs = readCosts(input, frame);
-			var dispatch = this.version == DISPATCH_SEMANTIC_VERSION ? readDispatch(input) : null;
+			var dispatch = this.hasDispatch ? readDispatch(input) : null;
 			Map<String, CanonicalLandmassFile.Prepared> metadata = CanonicalLandmassFile.read(frame, manifest);
-			requireCanonicalMetadata(manifest, metadata);
+			if (profiled) metadata = withProfile(metadata, this.profile);
+			this.requireCanonicalMetadata(manifest, metadata);
 			if (frame.remaining() != 0) throw new EOFException();
 			return new FluvialPreparationResult(this.storeDirectory, manifest, reports, elapsedMillis, skipped, metadata, costs, dispatch);
 		} catch (EOFException truncated) {
@@ -181,11 +209,20 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 		}
 	}
 
+	private static Map<String, CanonicalLandmassFile.Prepared> withProfile(Map<String, CanonicalLandmassFile.Prepared> metadata,
+		ComputationProfile profile) {
+		var result = new LinkedHashMap<String, CanonicalLandmassFile.Prepared>();
+		metadata.forEach((id, prepared) -> result.put(id,
+			new CanonicalLandmassFile.Prepared(prepared.descriptor(), prepared.nodeBudget(), prepared.geometryKeys(), profile)));
+		return result;
+	}
+
 	private static void writeDispatch(DataOutputStream output, FluvialPreparationDispatch dispatch) throws IOException {
 		output.writeByte(dispatch.requestedCount());
 		output.writeByte(dispatch.verifiedCount());
 		output.writeInt(dispatch.timeBudgetSeconds());
 		output.writeByte(dispatch.stopReason().ordinal());
+		output.writeBoolean(dispatch.neighborDiscoveryComplete());
 		output.writeByte(dispatch.deferredIslands().size());
 		for (var island : dispatch.deferredIslands()) {
 			writeDomainId(output, island.domainId());
@@ -200,8 +237,9 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 		int verified = input.readUnsignedByte();
 		int seconds = input.readInt();
 		int reason = input.readUnsignedByte();
+		int complete = input.readUnsignedByte();
 		int count = input.readUnsignedByte();
-		if (reason >= STOP_REASONS.length || count > FluvialPreparationDispatch.MAXIMUM_DEFERRED_ISLANDS) {
+		if (complete > 1 || reason >= STOP_REASONS.length || count > FluvialPreparationDispatch.MAXIMUM_DEFERRED_ISLANDS) {
 			throw new ArtifactRejectedException("Preview request dispatch stop reason or deferred count is invalid");
 		}
 		var deferred = new ArrayList<DeferredIsland>(count);
@@ -213,7 +251,7 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 			if (quality >= QUALITIES.length) throw new ArtifactRejectedException("Preview request deferred quality is invalid");
 			deferred.add(new DeferredIsland(id, x, z, QUALITIES[quality]));
 		}
-		return new FluvialPreparationDispatch(requested, verified, seconds, STOP_REASONS[reason], deferred);
+		return new FluvialPreparationDispatch(requested, verified, seconds, STOP_REASONS[reason], deferred, complete == 1);
 	}
 
 	private WorldFluvialManifestSerializer.V3 manifestSerializer(ArtifactKey key) {
@@ -365,7 +403,7 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 		}
 	}
 
-	private static void requireCanonicalMetadata(WorldFluvialManifest.V3 manifest, Map<String, CanonicalLandmassFile.Prepared> metadata)
+	private void requireCanonicalMetadata(WorldFluvialManifest.V3 manifest, Map<String, CanonicalLandmassFile.Prepared> metadata)
 		throws ArtifactRejectedException {
 		if (metadata.size() != manifest.islandCount()) {
 			throw new ArtifactRejectedException("Preview request index canonical metadata does not cover every manifest island");
@@ -375,6 +413,9 @@ public final class PreviewRequestIndexArtifact implements ArtifactSerializer<Flu
 			var prepared = metadata.get(island.domainId());
 			if (prepared == null || prepared.geometryKeys().isEmpty()) {
 				throw new ArtifactRejectedException("Preview request index canonical metadata lacks island geometry");
+			}
+			if (!prepared.profile().equals(this.profile)) {
+				throw new ArtifactRejectedException("Preview request index canonical metadata disagrees with the computation profile");
 			}
 			String islandPreset = prepared.descriptor().presetFingerprint().value();
 			if (!ArtifactFingerprint.parse(islandPreset).value().equals(islandPreset) || (preset != null && !preset.equals(islandPreset))) {

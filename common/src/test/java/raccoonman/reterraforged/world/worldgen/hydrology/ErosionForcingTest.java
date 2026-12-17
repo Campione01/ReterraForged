@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -107,13 +108,14 @@ class ErosionForcingTest {
 	}
 
 	@Test
-	void productionKeepsTheSettingsIdentityOfTheBuildBeforeItAndAControlForcingHasItsOwn() {
+	void productionIdentityIncludesRound6SettingsAndAControlForcingHasItsOwn() {
 		FluvialErosionSettings settings = FluvialErosionSettings.makeDefault();
-		// The canonical identity as the 4.1 build computed it: production's forcing must not move it (decision 19 recomputes the
-		// landmasses of such a world; the algorithm version tells them apart).
-		var bytes = ByteBuffer.allocate(40);
+		// The production identity includes the five Round 6 defaults and the default runoff profile.
+		byte[] settingsSuffix = "round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1".getBytes(StandardCharsets.UTF_8);
+		var bytes = ByteBuffer.allocate(40 + settingsSuffix.length);
 		bytes.putInt(0x52544653).putInt(CanonicalSettingsFingerprint.VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
 		bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed);
+		bytes.put(settingsSuffix);
 		assertEquals(ArtifactFingerprint.hash(bytes.array()), CanonicalSettingsFingerprint.of(settings));
 		assertEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION));
 		assertNotEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.A));

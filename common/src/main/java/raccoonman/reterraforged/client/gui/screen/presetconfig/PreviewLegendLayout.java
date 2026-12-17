@@ -4,12 +4,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.ToIntFunction;
 
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
 import raccoonman.reterraforged.client.gui.screen.LineBreaking;
 
 final class PreviewLegendLayout {
 	static final int LINE_HEIGHT = 10;
-	static final int INSET = 2;
-	static final float LATIN_SCALE = 0.55F;
+	// The text's inset from the sides of its well, and the well's padding above the first line and below the last glyph.
+	static final int INSET = 4;
+	static final int WELL_PAD = 3;
 	// How tall a line's glyphs are in GUI pixels, in either font.
 	static final int GLYPH_HEIGHT = 8;
 	private static final String ELLIPSIS = "\u2026";
@@ -17,16 +19,9 @@ final class PreviewLegendLayout {
 	private PreviewLegendLayout() {
 	}
 
-	/**
-	 * The scale of the legend text under a preview. Latin labels are drawn at 0.55 and others at full size, as on a 3840 x 2400 screen,
-	 * but never below 2/guiScale, up to full size. There a pixel of the default font covers two whole screen pixels, and one of the
-	 * Unicode font, which draws every non-Latin glyph, one, so the glyphs stay sharp and at least 16 screen pixels tall.
-	 */
+	/** The scale of the legend text under a preview: Latin labels at a size on whole screen pixels, any other script at full size. */
 	static float scale(List<String> labels, double guiScale) {
-		boolean latin = labels.stream().allMatch(label -> label.chars().allMatch(c -> c >= 0x20 && c <= 0x7E));
-		float base = latin ? LATIN_SCALE : 1.0F;
-		float floor = (float) Math.min(1.0, 2.0 / Math.max(1.0, guiScale));
-		return Math.max(base, floor);
+		return FluvialText.integerSafeScale(FluvialText.ascii(labels), guiScale);
 	}
 
 	/** How tall the legend's glyphs are on screen, in screen pixels, at this scale. */

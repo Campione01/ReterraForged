@@ -74,6 +74,7 @@ public class RTFNeoForge {
     }
 
     private static void registerHydrologyPayloads(RegisterPayloadHandlersEvent event) {
+        // Negotiate requests and updates together so older decoders never receive new reason tags.
         event.registrar(HydrologyPayloads.PROTOCOL_VERSION).optional()
             .playToServer(HydrologyStatusRequestV1.TYPE, HydrologyStatusRequestV1.CODEC, (payload, context) -> {
                 ServerPlayer player = (ServerPlayer) context.player();

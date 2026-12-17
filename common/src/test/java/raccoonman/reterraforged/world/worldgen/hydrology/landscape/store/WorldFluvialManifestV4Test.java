@@ -23,6 +23,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
@@ -44,6 +45,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4.Island;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4.Source;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile.Prepared;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
 
 class WorldFluvialManifestV4Test {
 	private static final String DIMENSION = "minecraft:overworld";
@@ -154,10 +156,12 @@ class WorldFluvialManifestV4Test {
 				return super.read(bytes, offset, Math.min(length, 7));
 			}
 		}, manifest);
+		assertEquals(FastMode.PRESET, found.fastMode());
 		assertEquals(fixture.islands().stream().map(Island::domainId).toList(), new ArrayList<>(found.prepared().keySet()));
 		for (Island island : fixture.islands()) {
 			Prepared expected = fixture.prepared().get(island.domainId()), actual = found.prepared().get(island.domainId());
 			assertEquals(island.nodeBudget(), actual.nodeBudget());
+			assertEquals(ComputationProfile.STANDARD, actual.profile());
 			assertEquals(expected.geometryKeys(), actual.geometryKeys());
 			FineOnlyStoreTest.assertDescriptor(expected.descriptor(), actual.descriptor());
 		}
@@ -166,6 +170,50 @@ class WorldFluvialManifestV4Test {
 		assertThrows(UnsupportedOperationException.class, found.geometry()::clear);
 		assertThrows(UnsupportedOperationException.class, found.prepared()::clear);
 		assertArrayEquals(encoded, write(fixture.islands(), found.prepared(), found.geometry()));
+	}
+
+	@Test
+	void profileMetadataReadsTheFutureModeIndependentlyAndRejectsNewerVersions() throws Exception {
+		var fixture = fixture();
+		var firstId = fixture.islands().getFirst().domainId();
+		var secondId = fixture.islands().get(1).domainId();
+		var prepared = new LinkedHashMap<>(fixture.prepared());
+		var member = prepared.get(firstId);
+		prepared.put(firstId, new Prepared(member.descriptor(), member.nodeBudget(), member.geometryKeys(), ComputationProfile.FAST));
+		var output = new ByteArrayOutputStream();
+		var digest = CanonicalLandmassFile.writeV4(output, EXPLORATION, fixture.islands(), prepared, fixture.geometry(), FastMode.FAST);
+		byte[] encoded = output.toByteArray();
+		assertEquals(CanonicalLandmassFile.VERSION_V5, ByteBuffer.wrap(encoded).getInt(Integer.BYTES));
+		var manifest = manifest(fixture.islands(), digest);
+		var found = CanonicalLandmassFile.readV4(data(encoded), manifest);
+		assertEquals(FastMode.FAST, found.fastMode());
+		assertEquals(ComputationProfile.FAST, found.prepared().get(firstId).profile());
+		assertEquals(ComputationProfile.STANDARD, found.prepared().get(secondId).profile());
+
+		int firstProfile;
+		try (var input = data(encoded)) {
+			input.skipNBytes(2 * Integer.BYTES);
+			FluvialTransportIdentity.read(input);
+			input.readUnsignedByte(); // Future mode.
+			input.readUnsignedByte(); // Island count.
+			int proofs = input.readUnsignedShort();
+			input.skipNBytes((long) proofs * EnvelopeRef.WIRE_BYTES + LandmassEntry.DOMAIN_ID_LENGTH + Byte.BYTES + Integer.BYTES);
+			firstProfile = encoded.length - input.available();
+		}
+		byte[] futureRevision = encoded.clone();
+		ByteBuffer.wrap(futureRevision).putInt(firstProfile + Integer.BYTES, ComputationProfile.FAST.revision() + 1);
+		var profileFailure = assertThrows(UnsupportedArtifactVersionException.class, () ->
+			CanonicalLandmassFile.readV4(data(futureRevision), manifest(fixture.islands(), hashOf(futureRevision))));
+		assertEquals(ComputationProfile.FAST.revision() + 1, profileFailure.foundVersion());
+		assertEquals(ComputationProfile.FAST.revision(), profileFailure.supportedVersion());
+
+		byte[] futureVersion = encoded.clone();
+		ByteBuffer.wrap(futureVersion).putInt(Integer.BYTES, CanonicalLandmassFile.VERSION_V5 + 1);
+		var formatFailure = assertThrows(UnsupportedArtifactVersionException.class, () ->
+			CanonicalLandmassFile.readV4(data(futureVersion), manifest(fixture.islands(), hashOf(futureVersion))));
+		assertEquals("format", formatFailure.layer());
+		assertEquals(CanonicalLandmassFile.VERSION_V5 + 1, formatFailure.foundVersion());
+		assertEquals(CanonicalLandmassFile.VERSION_V5, formatFailure.supportedVersion());
 	}
 
 	@Test

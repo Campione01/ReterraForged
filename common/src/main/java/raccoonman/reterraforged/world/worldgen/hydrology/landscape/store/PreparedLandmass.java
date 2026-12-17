@@ -4,8 +4,10 @@ import java.util.Objects;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
@@ -20,13 +22,31 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * @param stored the solved stored form, of the stored-form version this build writes
  * @param storedFormHash the solver's content hash of {@code stored}; the read-back of the written files is compared with it
  * @param inputContentHash the hash of the sampled input the solve started from, kept in the raster header as provenance
+ * @param rills the explicitly authored plan, including an empty plan for a landmass with no accepted courses
+ * @param profile the computation profile of the solved stored form
  */
-public record PreparedLandmass(Details details, StoredForm stored, ArtifactFingerprint storedFormHash, ArtifactFingerprint inputContentHash) {
+public record PreparedLandmass(Details details, StoredForm stored, ArtifactFingerprint storedFormHash, ArtifactFingerprint inputContentHash,
+	@Nullable RillPlan rills, ComputationProfile profile) {
+	public PreparedLandmass(Details details, StoredForm stored, ArtifactFingerprint storedFormHash, ArtifactFingerprint inputContentHash) {
+		this(details, stored, storedFormHash, inputContentHash, null, ComputationProfile.STANDARD);
+	}
+
+	public PreparedLandmass(Details details, StoredForm stored, ArtifactFingerprint storedFormHash, ArtifactFingerprint inputContentHash,
+		@Nullable RillPlan rills) {
+		this(details, stored, storedFormHash, inputContentHash, rills, ComputationProfile.STANDARD);
+	}
+
+	public PreparedLandmass(Details details, StoredForm stored, ArtifactFingerprint storedFormHash, ArtifactFingerprint inputContentHash,
+		ComputationProfile profile) {
+		this(details, stored, storedFormHash, inputContentHash, null, profile);
+	}
+
 	public PreparedLandmass {
 		Objects.requireNonNull(details);
 		Objects.requireNonNull(stored);
 		Objects.requireNonNull(storedFormHash);
 		Objects.requireNonNull(inputContentHash);
+		if (profile == null || !profile.supported()) throw new IllegalArgumentException("Unsupported computation profile");
 	}
 
 	/**

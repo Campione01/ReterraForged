@@ -14,18 +14,157 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+
+import raccoonman.reterraforged.test.TestDeadlines;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 
 /**
  * The shared account of flood workspaces: a workspace is admitted beside every other live one, nothing already allocated is
  * counted twice, a junior gives way to a senior and never the other way round, and a closed reservation is a release. The waits
  * are measured with the test's own clock: no test sleeps.
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class HeapReservationsTest {
 	private static final long MIB = 1L << 20, SECOND = TimeUnit.SECONDS.toNanos(1);
 	private static final HeapReservations.Snapshot NOTHING = HeapReservations.Snapshot.EMPTY;
 
 	private static HeapReservations account() { return new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {})); }
+
+	@Test
+	void idleOwnerSeesItsActualReferenceArrayUntilIndexRetirement() {
+		var vm = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+		int width = Boolean.parseBoolean(vm.getVMOption("UseCompressedOops").getValue()) ? 4 : 8;
+		long max = 8L << 30, bytes = 8 * MIB;
+		var free = new AtomicLong(max);
+		var heap = new HeapReservations(new AdmissionCollector(() -> 0L, () -> {}), () -> 0L, max, free::get);
+		try (var owner = heap.open()) {
+			owner.admitSolve(bytes, bytes, 0, 0, max, NOTHING, 0, 0, true, 0,
+				new raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.IndexCost(bytes, 0));
+			var routes = new Object[65536];
+			owner.liveWorkspace(true, new int[16], (Object) routes);
+			free.set(Origin.OTHER.headroom(max) + bytes - 64 - routes.length * (long) width);
+			assertTrue(heap.underPressureFor(Thread.currentThread()));
+			free.incrementAndGet();
+			assertFalse(heap.underPressureFor(Thread.currentThread()));
+			assertTrue(heap.underPressure());
+			owner.liveWorkspace(true, null);
+			assertFalse(heap.underPressureFor(Thread.currentThread()));
+		}
+	}
+
+	@Test
+	void geometryIsNotChargedTwiceOrBorrowedToGuaranteeTheFuture() {
+		long max = 8L << 30;
+		long headroom = Origin.EDITOR.headroom(max);
+		var free = new AtomicLong(headroom + 2968 * MIB);
+		var account = new HeapReservations(new AdmissionCollector(() -> 0, () -> {}), () -> 0, max, free::get);
+		try (var owner = account.open(Origin.EDITOR)) {
+			var first = new HeapReservations.Handoff(5000 * MIB, 2936 * MIB, 2000 * MIB);
+			var decision = owner.bind(first, 6600 * MIB, 5800 * MIB, NOTHING, false, true);
+			assertFalse(decision.refused());
+			assertFalse(decision.guaranteed());
+			assertEquals(4968 * MIB, decision.reading().available());
+			assertFalse(owner.bind(first, 5000 * MIB, 5800 * MIB, NOTHING, false, true).guaranteed());
+			assertTrue(owner.bind(first, 6600 * MIB, 5000 * MIB - 1, NOTHING, false, true).refused());
+			free.set(headroom + 2936 * MIB - 1);
+			assertTrue(owner.bind(first, 6600 * MIB, 5800 * MIB, NOTHING, false, true).refused());
+			free.set(headroom + 4600 * MIB);
+			assertFalse(owner.bind(first, 6600 * MIB + 1, 6800 * MIB, NOTHING, false, true).guaranteed());
+			assertTrue(owner.bind(first, 6600 * MIB, 6800 * MIB, NOTHING, false, true).guaranteed());
+		}
+	}
+
+	@Test
+	void liveRouteReferencesCreditOnlyThePhysicalSlotWidth() {
+		assertEquals(4, HeapReservations.referenceBytes(true));
+		assertEquals(8, HeapReservations.referenceBytes(false));
+	}
+
+	@Test
+	void savedBaselinesReleaseColumnsOnlyAfterSuccessfulRenewalOrClose() {
+		var reservations = account();
+		HeapReservations.Snapshot second;
+		try (var owner = reservations.open()) {
+			owner.admitSolve(8 * MIB, 8 * MIB, 0, 0, 8 * MIB, NOTHING, MIB, 0, true, MIB);
+			owner.liveWorkspace(new int[8], new float[8]);
+			var first = reservations.snapshot();
+			assertTrue(first.hasLiveWorkspace());
+			// A peer can retain a different published baseline for the same allocation window.
+			HeapReservations.Snapshot peerBaseline;
+			try (var peer = reservations.open()) {
+				peer.admit(MIB, MIB, 16 * MIB, first);
+				peerBaseline = reservations.snapshot();
+				assertTrue(peerBaseline.hasLiveWorkspace());
+			}
+			assertThrows(HeapReservations.Shortage.class,
+				() -> owner.admitSolve(9 * MIB, 9 * MIB, 0, 0, 8 * MIB, first, MIB, 0, true, MIB));
+			assertTrue(first.hasLiveWorkspace());
+			owner.admitSolve(8 * MIB, 8 * MIB, 0, 0, 8 * MIB, first, MIB, 0, true, MIB);
+			assertFalse(first.hasLiveWorkspace());
+			assertFalse(peerBaseline.hasLiveWorkspace());
+			owner.liveWorkspace(new int[16]);
+			second = reservations.snapshot();
+			assertTrue(second.hasLiveWorkspace());
+			assertFalse(peerBaseline.hasLiveWorkspace(), "an old baseline must not follow the new columns");
+		}
+		assertFalse(second.hasLiveWorkspace());
+	}
+
+	@Test
+	void bindingProtectsOnlyItsOwnIslandAcrossRenewalsAndSeniorFloods() {
+		long initial = 300 * MIB, upper = 600 * MIB, limit = 1000 * MIB;
+		var free = new AtomicLong(limit);
+		var ledger = new HeapReservations(new AdmissionCollector(() -> 0, () -> {}), () -> 0, limit, free::get);
+		try (var senior = ledger.open(); var island = ledger.open(Origin.EDITOR)) {
+			island.admitSolve(initial, initial, 0, 0, limit, NOTHING);
+			free.set(100 * MIB + initial - 1);
+			assertTrue(island.bind(initial, upper, 0, limit, NOTHING, true).refused());
+			free.incrementAndGet();
+			var uncertain = island.bind(initial, upper, 0, limit, NOTHING, false);
+			assertFalse(uncertain.refused());
+			assertFalse(uncertain.guaranteed());
+			assertEquals(initial, island.bytes());
+			free.set(100 * MIB + upper - 32 * MIB);
+			assertTrue(island.bind(initial, upper, 32 * MIB, limit, NOTHING, true).guaranteed());
+			assertEquals(upper, island.bytes());
+			free.set(limit);
+			assertThrows(HeapReservations.Shortage.class, () -> senior.admitFlood(401 * MIB, 401 * MIB, 0, limit, NOTHING));
+			senior.admitFlood(150 * MIB, 150 * MIB, 0, limit, NOTHING);
+			assertNull(island.revoked());
+			free.set(0);
+			island.admitSolve(initial, initial, 0, 0, 0, NOTHING);
+			assertEquals(upper, island.bytes());
+			island.handoffPublication(initial, 4 * MIB, 0, MIB, 0, NOTHING);
+			island.retainedPages(5 * MIB);
+			assertTrue(island.reservePublication(299 * MIB, 0, MIB, 0, NOTHING));
+			assertFalse(island.reservePublication(1, 0, MIB, 0, NOTHING));
+			island.handoffPublication(initial, 0, 0, MIB, 0, NOTHING);
+			assertEquals(upper, island.bytes());
+			assertEquals(750 * MIB, ledger.reserved());
+		}
+		assertEquals(0, ledger.reserved());
+	}
+
+	@Test
+	void sourceLimitsApplyToForecastAndReservationAtTheSameByte() {
+		long max = 8L << 30;
+		var collector = new AdmissionCollector(() -> 0, () -> {});
+		var reservations = new HeapReservations(collector, System::nanoTime, max, () -> max);
+		for (var origin : Origin.values()) {
+			long limit = origin == Origin.EDITOR ? 7_730_941_132L : 6_871_947_673L;
+			if (origin == Origin.EDITOR) assertEquals(limit, reservations.editorForecast(limit, true).available());
+			assertEquals(max, origin.heapFor(limit));
+			assertEquals(max + 1, origin.heapFor(limit + 1));
+			try (var owner = reservations.open(origin)) {
+				owner.admitSolve(limit, limit, 0, 0, max, NOTHING);
+				var shortfall = assertThrows(HeapReservations.Shortage.class,
+					() -> owner.admitSolve(limit + 1, limit + 1, 0, 0, max, NOTHING));
+				assertEquals(limit, shortfall.available());
+			}
+		}
+	}
 
 	@Test
 	void projectedLimitCountsMeasuredUseAndOnlyTheOutstandingPartOfLiveWorkspaces() {
@@ -53,6 +192,23 @@ class HeapReservationsTest {
 		}
 		assertEquals(0, reservations.live());
 		assertEquals(0, collections.get(), "pressure status no more than samples heap use");
+	}
+
+	@Test
+	void editorAdviceUsesCurrentHeapAndOutstandingPeerBytesFromTheSameReading() {
+		long max = 8L << 30;
+		var free = new AtomicLong(max);
+		var collector = new AdmissionCollector(() -> 0L, () -> {});
+		var account = new HeapReservations(collector, System::nanoTime, max, free::get);
+		collector.reread(free::get, MIB);
+		try (var peer = account.open()) {
+			peer.admitSolve(200 * MIB, 200 * MIB, 80 * MIB, 0, max, NOTHING);
+			free.set(max - 80 * MIB);
+			long expected = 7_730_941_132L - 200 * MIB;
+			assertEquals(expected, account.editorForecast(expected + 1, false).available());
+			assertEquals(1, collector.collections());
+			assertEquals(200 * MIB, account.reserved());
+		}
 	}
 
 	@Test

@@ -24,10 +24,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -37,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
@@ -48,6 +51,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtif
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
@@ -64,6 +68,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Fluvial
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavailableException;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -71,7 +80,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 /**
  * The REALISTIC landscape of one world, landmass by landmass: {@code <store root>/v5/} holds the immutable world record
  * ({@link WorldRecord}) and the mutable {@link LandmassWorldSettings}. The active artifact directory holds one self-checked
- * entry per landmass ({@link LandmassEntry}) and each READY landmass's raster and vectors. Unsealed terrain migrations use a
+ * entry per landmass ({@link LandmassEntry}) and each READY landmass's raster, vectors and optional rills. Unsealed terrain migrations use a
  * child keyed by the world identity. Entries are added while the game runs. Only
  * {@link #prepareRecompute} may remove a freshly verified corrupt explored landmass, before its replacement is computed.
  * <p>
@@ -113,6 +122,7 @@ public final class LandmassStore {
 		+ " and a seam where they meet the recomputed rivers is accepted";
 	private static final String RASTER_SUFFIX = ArtifactKey.suffix(ArtifactKind.RASTER);
 	private static final String VECTORS_SUFFIX = ArtifactKey.suffix(ArtifactKind.VECTORS);
+	private static final String RILLS_SUFFIX = ArtifactKey.suffix(ArtifactKind.RILLS);
 	private static final String DOMAIN_SUFFIX = ArtifactKey.suffix(ArtifactKind.DOMAIN);
 	private static final int LOCK_STRIPES = 256;
 	private static final int HOT_ENTRIES = 64;
@@ -140,11 +150,15 @@ public final class LandmassStore {
 		BEGIN, RASTER_PARTIAL, RASTER_STAGED, RASTER_MOVED, VECTORS_STAGED, VECTORS_MOVED, VERIFIED, ENTRY_PARTIAL, ENTRY_STAGED, ENTRY_RENAMED, PUBLISHED
 	}
 
-	/** For tests that stop or kill a writer at a step. */
+	/** For tests that interrupt a publication or refuse a read before it runs. */
 	@FunctionalInterface
 	interface Probe {
 		void at(Step step, String domainId);
+
+		default void beforeRead(ReadStep step) throws IOException {}
 	}
+
+	enum ReadStep { COMMIT, ADOPT, REPAIR, READY, INDEX, REPAIR_HEADER, REPAIR_VECTORS, REPAIR_SCAN, ORPHAN_SCAN }
 
 	enum RepairStep { VERIFIED, ARTIFACT_REMOVED, ENTRY_REMOVED }
 
@@ -165,7 +179,10 @@ public final class LandmassStore {
 	}
 
 	/** A raster without an entry, by what its unverified header says. */
-	public record Orphan(String domainId, ArtifactKey raster, int storedFormVersion, int prodAlgorithmVersion) {
+	public record Orphan(String domainId, ArtifactKey raster, int storedFormVersion, int prodAlgorithmVersion, ComputationProfile profile) {
+		public Orphan(String domainId, ArtifactKey raster, int storedFormVersion, int prodAlgorithmVersion) {
+			this(domainId, raster, storedFormVersion, prodAlgorithmVersion, ComputationProfile.STANDARD);
+		}
 	}
 
 	/** What the store knows of one landmass. */
@@ -224,6 +241,10 @@ public final class LandmassStore {
 	private final LinkedHashMap<String, Slot> hotEntries = new LinkedHashMap<>();
 	private long hotEntryBytes;
 	private final Object[] locks = new Object[LOCK_STRIPES];
+	private static final ReentrantLock[] PUBLICATION_LOCKS = new ReentrantLock[LOCK_STRIPES];
+	static {
+		Arrays.setAll(PUBLICATION_LOCKS, index -> new ReentrantLock());
+	}
 	private final String[] screenChanges = new String[SCREEN_CHANGE_HISTORY];
 	private long screenRevision;
 	private final Object settingsLock = new Object();
@@ -320,9 +341,17 @@ public final class LandmassStore {
 
 		/** Check the advertised lattice before decoding or allocating its tiles. */
 		public void requireRaster(WorldFluvialManifestV4.Island island, RasterContainer.Header header) throws IOException {
+			this.requireRaster(island, header, ComputationProfile.STANDARD);
+		}
+
+		public void requireRaster(WorldFluvialManifestV4.Island island, RasterContainer.Header header, ComputationProfile expectedProfile) throws IOException {
+			header.profile().requireSupported("Fluvial raster");
 			if (!hasLattice(header, island.lattice()) || !header.domainId().equals(island.domainId())
 				|| !header.storedFormHash().equals(island.storedFormHash())) {
 				throw new IOException("The raster header does not match the manifest island " + island.domainId());
+			}
+			if (!header.profile().equals(expectedProfile)) {
+				throw new IOException("The raster computation profile does not match the manifest island " + island.domainId());
 			}
 		}
 
@@ -348,7 +377,8 @@ public final class LandmassStore {
 			LandmassEntry entry = LandmassEntry.ready(this.identityKey, id, LandmassEntry.Origin.SEEDED, ordinal, island.nodeBudget(),
 				coarseLand, new LandmassEntry.StoredFormRef(header.storedFormVersion(), header.prodAlgorithmVersion(),
 					island.raster().key(), island.vectors().key(), island.storedFormHash(), index.leadBytes(), index.leadHash()),
-				lattice, island.ownedBox(), island.enclosed(), island.riverContinents().stream().mapToLong(Long::longValue).toArray(), descriptor);
+				lattice, island.ownedBox(), island.enclosed(), island.riverContinents().stream().mapToLong(Long::longValue).toArray(), descriptor,
+				island.rills() == null ? null : island.rills().key(), header.profile());
 			try {
 				requireHeader(entry, header, this.identity);
 			} catch (StoredLandmassException failure) {
@@ -437,7 +467,7 @@ public final class LandmassStore {
 					island.storedFormHash(), index.leadBytes(), index.leadHash()),
 				new LandmassEntry.Lattice(island.originX(), island.originZ(), island.width(), island.height(), island.spacing()),
 				new LandmassEntry.OwnedBox(island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ()), island.enclosed(),
-				island.riverContinents(), descriptor);
+				island.riverContinents(), descriptor, island.rills());
 			return this.writeSeed(entry);
 		}
 
@@ -481,6 +511,11 @@ public final class LandmassStore {
 		}
 
 		private LandmassEntry writeSeed(LandmassEntry entry) throws IOException {
+			if (entry.rills() != null) {
+				var artifacts = HydrologyArtifactStore.at(this.directory, LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE,
+					HydrologyArtifactStore.Mode.WORLD);
+				RillPlanArtifact.read(artifacts, entry.rills(), entry.domainId(), entry.storedForm().storedFormHash());
+			}
 			Path target = this.directory.resolve(entry.fileName());
 			StoreFiles.move(StoreFiles.stage(this.directory, entry.fileName(), entry.serialize(), null), target);
 			this.seeded.add(entry);
@@ -489,10 +524,14 @@ public final class LandmassStore {
 
 		/** Writes the player's settings (the quality follows the preset), then the world record; with it the store is complete. */
 		public WorldRecord finish() throws IOException {
+			return this.finish(LandmassWorldSettings.FastMode.PRESET);
+		}
+
+		public WorldRecord finish(LandmassWorldSettings.FastMode fastMode) throws IOException {
 			if (this.finished) {
 				throw new IllegalStateException("The world record is written once");
 			}
-			LandmassWorldSettings.defaults().save(this.directory);
+			LandmassWorldSettings.defaults().withFastMode(fastMode).save(this.directory);
 			List<WorldRecord.Seeded> named = new ArrayList<>();
 			for (LandmassEntry entry : this.seeded) {
 				named.add(new WorldRecord.Seeded(entry.domainId(), entry.hash()));
@@ -588,6 +627,71 @@ public final class LandmassStore {
 		}
 	}
 
+	// A failed allocation says nothing about the bytes on disk. The solver's HeapRefusal
+	// is package-private, so match its exact binary type, never an exception message.
+	private static final String HEAP_REFUSAL = LandmassPreparation.class.getName() + "$HeapRefusal";
+
+	private static @Nullable Throwable memoryCause(@Nullable Throwable failure) {
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+			if (cause instanceof OutOfMemoryError || cause instanceof HeapReservations.Shortage
+				|| cause instanceof MemoryRefusedException || cause instanceof NotEnoughMemoryException
+				|| cause instanceof GeodesicOwnershipStore.MemoryRefusedException
+				|| cause instanceof LandmassUnavailableException unavailable && unavailable.memoryRefusal()
+				|| cause instanceof FluvialPreparationRefusedException refused && refused.kind() == FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY
+				|| cause instanceof FluvialOverlayUnavailableException overlay && overlay.reason() == Reason.NOT_ENOUGH_MEMORY
+				|| cause.getClass().getName().equals(HEAP_REFUSAL)) return cause;
+		}
+		return null;
+	}
+
+	/** Keep a read failure out of corruption, repair and replacement decisions. The original
+	 * entry refusal must still reach the existing collection decision outside the store lock. */
+	static void rethrowReadAbort(@Nullable Throwable failure) {
+		Throwable cause = memoryCause(failure);
+		if (cause == null) {
+			for (Throwable interrupted = failure; interrupted != null; interrupted = interrupted.getCause()) {
+				if (interrupted instanceof CancellationException cancelled) throw cancelled;
+				if (interrupted instanceof InterruptedException || interrupted instanceof java.io.InterruptedIOException
+					|| interrupted instanceof java.nio.channels.ClosedByInterruptException) {
+					throw (CancellationException) new CancellationException("Landmass read interrupted").initCause(interrupted);
+				}
+			}
+			return;
+		}
+		if (cause instanceof OutOfMemoryError exhausted) throw exhausted;
+		if (cause instanceof RuntimeException refused) throw refused;
+		if (cause instanceof NotEnoughMemoryException exhausted) {
+			throw LandmassUnavailableException.memory(exhausted.getMessage(), exhausted.requiredBytes(), failure);
+		}
+		if (cause instanceof GeodesicOwnershipStore.MemoryRefusedException geometry) {
+			throw LandmassUnavailableException.memory(geometry.getMessage(), geometry.requiredBytes(), failure);
+		}
+		if (cause instanceof FluvialPreparationRefusedException refused) {
+			var original = refused.canonicalRefusal();
+			if (original != null && original.memory() != null) {
+				throw LandmassUnavailableException.memory(refused.getMessage(), original.memory().requiredBytes(), failure);
+			}
+			if (refused.memory() != null) {
+				throw LandmassUnavailableException.memory(refused.getMessage(), Math.multiplyExact(refused.memory().requiredMiB(), 1L << 20), failure);
+			}
+		}
+		throw LandmassUnavailableException.memory(cause.getMessage(), failure);
+	}
+
+	/** A session refusal can be typed even when the failing layer has no exact byte count. */
+	public static boolean isMemoryFailure(@Nullable Throwable failure) {
+		return memoryCause(failure) != null;
+	}
+
+	/** At a world or repository boundary, retain the full cause chain for the session refusal. */
+	public static void checkOpenMemory(Throwable failure) throws FluvialOverlayUnavailableException {
+		if (failure instanceof FluvialOverlayUnavailableException unavailable && unavailable.reason() == Reason.NOT_ENOUGH_MEMORY) throw unavailable;
+		if (memoryCause(failure) != null) {
+			throw new FluvialOverlayUnavailableException(Reason.NOT_ENOUGH_MEMORY,
+				"Not enough memory to read the REALISTIC landscape in this session", failure);
+		}
+	}
+
 	@FunctionalInterface
 	private interface Read<T, X extends Exception> {
 		T run() throws X;
@@ -617,6 +721,9 @@ public final class LandmassStore {
 			store = admitted(admission, admission.freeHeap(), () -> openOnce(storeRoot, expected, expectedDomain, expectedTransport, warn, admission, predecessors));
 		} catch (MemoryRefusedException refused) {
 			throw notEnoughMemory(storeRoot.toString(), refused);
+		} catch (FluvialOverlayUnavailableException | RuntimeException | OutOfMemoryError failure) {
+			checkOpenMemory(failure);
+			throw failure;
 		}
 		for (Path leftover : store.leftovers) {
 			warn.accept("An interrupted REALISTIC landmass write left " + leftover + "; it is not part of the landscape and is not used");
@@ -652,6 +759,7 @@ public final class LandmassStore {
 			requireSealedIdentity(world, expected, expectedTransport, where);
 			LandmassStore store = construct(storeRoot, expected, world, warn, admission);
 			store.requireCanonicalIdentityOnce(expected, Objects.requireNonNull(expectedDomain));
+			store.recoverPendingCommits(where);
 			store.verifySeeded(where);
 			store.verifySealedCoverage(where);
 			return store;
@@ -674,6 +782,7 @@ public final class LandmassStore {
 		WorldRecord current = store.dropStaleSeeds(where);
 		if (current != world) store = construct(storeRoot, expected, current, warn, admission);
 		if (expectedDomain != null) store.requireCanonicalIdentityOnce(expected, expectedDomain);
+		store.recoverPendingCommits(where);
 		store.verifySeeded(where);
 		return store;
 	}
@@ -783,6 +892,7 @@ public final class LandmassStore {
 			try {
 				payload = this.artifacts.readRequired(stored.vectors(), VECTOR_IDENTITY);
 			} catch (UnsupportedArtifactVersionException unsupported) {
+				rethrowReadAbort(unsupported);
 				throw unsupported(id, StoredLandmassException.Part.VECTORS, unsupported.layer(), unsupported.foundVersion(), unsupported.supportedVersion());
 			}
 			if (!id.equals(payload.domainId()) || !stored.raster().fingerprint().equals(payload.rasterFingerprint())) {
@@ -868,6 +978,7 @@ public final class LandmassStore {
 			}
 			return staleForm(entry);
 		} catch (StoredLandmassException failure) {
+			rethrowReadAbort(failure);
 			return olderEntryFormat(failure) && trailerIs(this.directory.resolve(LandmassEntry.fileName(seed.domainId())), seed.entryHash()) ? failure.detail() : null;
 		}
 	}
@@ -887,7 +998,7 @@ public final class LandmassStore {
 	 * newer), or null.
 	 */
 	static @Nullable String staleForm(LandmassEntry entry) {
-		if (!entry.ready()) return null;
+		if (!entry.ready() || !entry.profile().equals(ComputationProfile.STANDARD)) return null;
 		LandmassEntry.StoredFormRef stored = entry.storedForm();
 		int raster = stored.raster().semanticVersion(), vectors = stored.vectors().semanticVersion();
 		boolean reads = StoredFormReaders.reads(stored.storedFormVersion(), stored.prodAlgorithmVersion());
@@ -901,11 +1012,14 @@ public final class LandmassStore {
 	// An entry file whose checksum holds and whose format an older build wrote.
 	private static boolean olderEntryFormat(StoredLandmassException failure) {
 		return failure.reason() == StoredLandmassException.Reason.UNSUPPORTED_VERSION && failure.part() == StoredLandmassException.Part.ENTRY
-			&& failure.versionDirection() == VersionDirection.OLDER;
+			&& failure.versionDirection() == VersionDirection.OLDER
+			// An earlier FAST computation profile can still own generated terrain; refuse it without discarding the entry.
+			&& !(failure.getCause() instanceof UnsupportedArtifactVersionException);
 	}
 
 	private static boolean staleRaster(RasterContainer.Header header) {
-		return !StoredFormReaders.reads(header.storedFormVersion(), header.prodAlgorithmVersion())
+		return header.profile().equals(ComputationProfile.STANDARD)
+			&& !StoredFormReaders.reads(header.storedFormVersion(), header.prodAlgorithmVersion())
 			&& !StoredFormReaders.newer(header.storedFormVersion(), header.prodAlgorithmVersion());
 	}
 
@@ -1028,6 +1142,9 @@ public final class LandmassStore {
 			});
 		} catch (MemoryRefusedException refused) {
 			throw notEnoughMemory(this.root.toString(), refused);
+		} catch (FluvialOverlayUnavailableException | RuntimeException | OutOfMemoryError failure) {
+			checkOpenMemory(failure);
+			throw failure;
 		}
 	}
 
@@ -1161,6 +1278,11 @@ public final class LandmassStore {
 		return this.seeded;
 	}
 
+	/** The immutable seed index verified at open. Every other committed entry is explored. */
+	public Set<String> seededIds() {
+		return this.seededSlots.keySet();
+	}
+
 	/** The temporary files found when the store was opened. They are never used and never removed. */
 	public List<Path> leftovers() {
 		return this.leftovers;
@@ -1291,6 +1413,7 @@ public final class LandmassStore {
 
 	private ScreenEntry screenEntry(String id, @Nullable LandmassEntry entry, @Nullable StoredLandmassException failure) {
 		if (failure != null) {
+			rethrowReadAbort(failure);
 			ScreenEntryState state = olderEntryFormat(failure) ? ScreenEntryState.STALE
 				: failure.reason() == StoredLandmassException.Reason.CORRUPT ? ScreenEntryState.DAMAGED : ScreenEntryState.UNAVAILABLE;
 			return new ScreenEntry(id, entry, state);
@@ -1359,7 +1482,8 @@ public final class LandmassStore {
 				for (var path : paths) {
 					String name = path.getFileName().toString();
 					String id = name.substring(0, name.length() - LandmassEntry.FILE_SUFFIX.length());
-					if (!imported.contains(id) && !explored.contains(id)) {
+					if (!imported.contains(id) && !explored.contains(id) && (!LandmassEntry.isDomainId(id)
+						|| !this.hasPendingCommit(id) && LandmassCommitReceipt.read(this.directory, id, this.world.identityKey()) == null)) {
 						throw new IOException("an explored landmass has no committed coverage receipt: " + name);
 					}
 				}
@@ -1377,7 +1501,10 @@ public final class LandmassStore {
 			synchronized (this.lock(id)) {
 				try {
 					var entry = this.readEntry(id);
-					if (entry != null && entry.ready()) this.reader(entry);
+					if (entry != null && entry.ready()) {
+						this.reader(entry);
+						this.readRills(entry);
+					}
 					return entry;
 				} catch (StoredLandmassException invalid) {
 					throw new IOException(invalid.getMessage(), invalid);
@@ -1391,9 +1518,21 @@ public final class LandmassStore {
 		if (slot != null) {
 			return slot.lookup();
 		}
+		if (this.world.seal() != null && this.hasPendingCommit(id)) return Lookup.ABSENT;
 		List<Orphan> found = this.orphanTable().get(id);
+		if (found != null) {
+			for (Orphan orphan : found) {
+				if (!orphan.profile().supported()) {
+					return new Slot(null, incompatibleProfile(id, StoredLandmassException.Part.RASTER, orphan.profile()), 0).lookup();
+				}
+			}
+		}
 		if (this.world.seal() != null && (LandmassCommitReceipt.read(this.directory, id, this.world.identityKey()) != null
 			|| found != null && !found.isEmpty())) {
+			// The entry and its receipt can arrive between the first read and the artifact scan.
+			Slot published = this.slotLocked(id);
+			if (published != null) return published.lookup();
+			if (this.hasPendingCommit(id)) return Lookup.ABSENT;
 			return new Slot(null, corrupt(id, StoredLandmassException.Part.ENTRY,
 				"committed coverage or a published artifact exists without its complete sealed entry", null), 0).lookup();
 		}
@@ -1446,8 +1585,13 @@ public final class LandmassStore {
 					this.requireCommittedReceipt(entry);
 				}
 			} catch (StoredLandmassException failure) {
+				rethrowReadAbort(failure);
 				if (this.world.seal() == null && olderEntryFormat(failure)) {
 					this.discardStale(id, null, failure.detail());
+					return null;
+				}
+				// An entry and the sealed coverage receipt are published separately. A reader does not join the writer.
+				if (this.world.seal() != null && failure.reason() == StoredLandmassException.Reason.CORRUPT && this.hasPendingCommit(id)) {
 					return null;
 				}
 				slot = new Slot(null, failure, 0);
@@ -1514,19 +1658,40 @@ public final class LandmassStore {
 
 	/**
 	 * Builds the read layer of a READY landmass. Index-only: the raster's lead is read and compared with the hash in the entry, the
-	 * vectors are read whole; no tile is read. The cost is the same the first time and after the caller dropped an earlier
+	 * vectors and any companion are read whole; no tile is read. The cost is the same the first time and after the caller dropped an earlier
 	 * {@link Opened}, and does not grow with the raster.
 	 *
 	 * @throws StoredLandmassException the landmass cannot be used; no other landmass is affected
 	 */
 	public Opened open(LandmassEntry entry, int cacheTiles) throws StoredLandmassException {
+		this.requireEntryIdentity(entry);
+		StoredFormReader reader = this.reader(entry);
+		RasterContainer.VerifiedIndex index = this.requireArtifacts(entry, false);
+		RillPlan rills = this.readRills(entry);
+		return new Opened(entry, reader.open(this.artifacts, this.rasterPath(entry), index, entry, cacheTiles).withRills(rills));
+	}
+
+	/** Reads the committed companion. Entries without a reference have no authored rills. */
+	public RillPlan readRills(LandmassEntry entry) throws StoredLandmassException {
+		this.requireEntryIdentity(entry);
+		ArtifactKey key = entry.rills();
+		if (key == null) return RillPlan.EMPTY;
+		try {
+			directStoreFile(this.directory, key.fileName());
+			return RillPlanArtifact.read(this.artifacts, key, entry.domainId(), entry.storedForm().storedFormHash());
+		} catch (UnsupportedArtifactVersionException version) {
+			rethrowReadAbort(version);
+			throw unsupported(entry.domainId(), StoredLandmassException.Part.RILLS, version.layer(), version.foundVersion(), version.supportedVersion());
+		} catch (IOException failure) {
+			throw corrupt(entry.domainId(), StoredLandmassException.Part.RILLS, failure.getMessage(), failure);
+		}
+	}
+
+	private void requireEntryIdentity(LandmassEntry entry) throws StoredLandmassException {
 		if (!entry.identityKey().equals(this.world.identityKey()) || entry.descriptor() != null && entry.descriptor().seed() != this.world.seed()) {
 			throw new StoredLandmassException(entry.domainId(), StoredLandmassException.Reason.BOUND_ELSEWHERE, StoredLandmassException.Part.ENTRY,
 				"the entry belongs to another world, seed, preset or settings", null);
 		}
-		StoredFormReader reader = this.reader(entry);
-		RasterContainer.VerifiedIndex index = this.requireArtifacts(entry, false);
-		return new Opened(entry, reader.open(this.artifacts, this.rasterPath(entry), index, entry, cacheTiles));
 	}
 
 	/** {@link #commit(PreparedLandmass, HydrologyParallelism, BooleanSupplier)} on the calling thread alone, never cancelled. */
@@ -1565,9 +1730,10 @@ public final class LandmassStore {
 		}
 		LandmassEntry.Lattice lattice = lattice(header);
 		StoredFormFiles.Written keys = StoredFormFiles.keys(this.world.seed(), this.world.inputFingerprint(), this.world.settingsFingerprint(), id, header,
-			prepared.storedFormHash());
+			prepared.storedFormHash(), prepared.profile());
+		ArtifactKey rills = prepared.rills() == null ? null : RillPlanArtifact.key(id, prepared.storedFormHash(), prepared.rills());
 		StoredFormReader reader = StoredFormReaders.require(id, header.version, StoredFormFiles.PROD_ALGORITHM_VERSION);
-		List<WorldFluvialManifestV4.EnvelopeRef> coverage = List.of();
+		List<WorldFluvialManifestV4.EnvelopeRef> coverage;
 		if (this.world.seal() != null) {
 			if (geometry.isEmpty()) throw new IOException("Sealed READY landmass is missing committed geometry: " + id);
 			var proofs = new ArrayList<WorldFluvialManifestV4.EnvelopeRef>();
@@ -1578,27 +1744,46 @@ public final class LandmassStore {
 				proofs.add(WorldFluvialManifestV4.EnvelopeRef.of(this.artifacts.verifyRequired(key, null)));
 			}
 			coverage = List.copyOf(proofs);
+		} else {
+			coverage = List.of();
 		}
 		Probe probe = this.probe;
-		synchronized (this.lock(id)) {
+		return this.withPublicationLock(id, () -> {
 			Lookup current = this.lookupLocked(id);
 			if (current.state() == State.DAMAGED) {
 				throw current.failure();
 			}
 			if (current.state() == State.COMMITTED) {
 				LandmassEntry existing = current.entry();
-				if (existing.ready() && existing.storedForm().raster().equals(keys.raster())) {
-					this.requireSameIdentity(existing, details.coarseLand(), details.descriptor());
-					return new Committed(existing, false, false, false);
+				if (existing.ready()) {
+					boolean sameRaster = existing.storedForm().raster().equals(keys.raster());
+					boolean sameProfile = existing.profile().equals(prepared.profile());
+					// A race across profiles keeps the winner's companion with its raster. A same-profile retry must name the same companion.
+					if ((sameRaster || details.descriptor() != null || !sameProfile) && (!sameProfile || Objects.equals(existing.rills(), rills))) {
+						this.requireSameIdentity(existing, details.coarseLand(), details.descriptor());
+						if (sameRaster && sameProfile) {
+							this.requireArtifacts(existing, false);
+							this.readRills(existing);
+						} else {
+							this.verifyReadyContent(existing, this.rasterPath(existing));
+						}
+						return new Committed(existing, false, false, false);
+					}
 				}
 				throw new StoredLandmassException(id, StoredLandmassException.Reason.CONFLICT, StoredLandmassException.Part.ENTRY,
 					"the landmass is already committed in another form; it is not computed again", null);
 			}
+			// Complete orphan files skip raster staging, including its cancellation checks.
+			checkCommitCancelled(cancelled);
 			this.refuseOtherRaster(id, current.orphans(), keys.raster());
 			probe.at(Step.BEGIN, id);
-			Path raster = this.directory.resolve(keys.raster().fileName()), vectors = this.directory.resolve(keys.vectors().fileName());
+			// A sealed entry needs its coverage receipt, and a FAST entry must retain its profile through a switch and restart.
+			boolean recoverable = this.world.seal() != null || !prepared.profile().equals(ComputationProfile.STANDARD);
+			Path raster = recoverable && current.state() == State.ABSENT ? PendingLandmassCommit.raster(this.directory, id)
+				: this.directory.resolve(keys.raster().fileName());
+			Path vectors = this.directory.resolve(keys.vectors().fileName());
 			boolean rasterWritten = false, vectorsWritten = false;
-			if (!Files.exists(raster)) {
+			if (!Files.exists(raster) || recoverable && current.state() == State.ABSENT) {
 				this.writeRaster(prepared, keys, raster, parallelism, cancelled, probe);
 				rasterWritten = true;
 			}
@@ -1608,8 +1793,10 @@ public final class LandmassStore {
 			}
 			StoredFormReader.Content content;
 			try {
+				this.probe.beforeRead(ReadStep.COMMIT);
 				content = reader.verifyContent(this.artifacts, raster, keys.raster(), keys.vectors());
 			} catch (IOException | RuntimeException unreadable) {
+				rethrowReadAbort(unreadable);
 				if (rasterWritten && vectorsWritten) {
 					throw new IOException("Landmass " + id + " did not read back as it was written: " + unreadable.getMessage(), unreadable);
 				}
@@ -1625,24 +1812,36 @@ public final class LandmassStore {
 					vectorsWritten = true;
 				}
 				try {
+					this.probe.beforeRead(ReadStep.COMMIT);
 					content = reader.verifyContent(this.artifacts, raster, keys.raster(), keys.vectors());
-				} catch (RuntimeException failure) {
+				} catch (IOException | RuntimeException failure) {
+					rethrowReadAbort(failure);
+					if (failure instanceof IOException io) throw io;
 					throw new IOException("Landmass " + id + " did not read back as it was written: " + failure.getMessage(), failure);
 				}
 			}
 			if (content.ownedBox() == null) {
 				throw new IOException("Landmass " + id + " owns no node");
 			}
-			probe.at(Step.VERIFIED, id);
+			checkCommitCancelled(cancelled);
+			if (rills != null) this.writeRills(prepared, rills);
 			RasterContainer.Header written = content.raster().header();
 			LandmassEntry entry = LandmassEntry.ready(this.world.identityKey(), id, LandmassEntry.Origin.EXPLORED, -1, details.nodeBudget(), details.coarseLand(),
 				new LandmassEntry.StoredFormRef(written.storedFormVersion(), written.prodAlgorithmVersion(), keys.raster(), keys.vectors(), prepared.storedFormHash(),
 					content.raster().leadBytes(), content.raster().leadHash()),
-				lattice, content.ownedBox(), details.enclosed(), details.riverContinents(), details.descriptor());
+				lattice, content.ownedBox(), details.enclosed(), details.riverContinents(), details.descriptor(), rills, prepared.profile());
 			requireHeader(entry, written, this.identity);
-			this.commitEntry(entry, probe, coverage);
+			if (recoverable) {
+				PendingLandmassCommit pending = new PendingLandmassCommit(entry, coverage);
+				pending.publish(this.directory);
+				probe.at(Step.VERIFIED, id);
+				this.finishPendingCommit(pending, probe);
+			} else {
+				probe.at(Step.VERIFIED, id);
+				this.commitEntry(entry, probe, coverage);
+			}
 			return new Committed(entry, rasterWritten, vectorsWritten, true);
-		}
+		});
 	}
 
 	/**
@@ -1665,7 +1864,7 @@ public final class LandmassStore {
 			throw new IllegalArgumentException("The refusal " + refusal.kind() + " depends on this machine or session; it is not stored");
 		}
 		LandmassEntry entry = LandmassEntry.legacyRivers(this.world.identityKey(), domainId, nodeBudget, coarseLand, refusal.kind(), refusal.detail(), descriptor);
-		synchronized (this.lock(domainId)) {
+		return this.withPublicationLock(domainId, () -> {
 			Lookup current = this.lookupLocked(domainId);
 			if (current.state() == State.DAMAGED) {
 				throw current.failure();
@@ -1681,7 +1880,7 @@ public final class LandmassStore {
 			this.refuseOtherRaster(domainId, current.orphans(), null);
 			this.commitEntry(entry, this.probe);
 			return entry;
-		}
+		});
 	}
 
 	/**
@@ -1710,7 +1909,7 @@ public final class LandmassStore {
 		String id = details.domainId();
 		this.requireExploration(id);
 		this.requireDescriptorSeed(details.descriptor());
-		synchronized (this.lock(id)) {
+		return this.withPublicationLock(id, () -> {
 			Lookup current = this.lookupLocked(id);
 			if (current.state() == State.DAMAGED) {
 				throw current.failure();
@@ -1733,7 +1932,9 @@ public final class LandmassStore {
 			StoredFormReader.Content content;
 			ArtifactKey vectors;
 			try {
+				this.probe.beforeRead(ReadStep.ADOPT);
 				peeked = RasterContainer.peekHeader(raster, orphan.raster(), LIMITS);
+				if (!peeked.profile().supported()) throw incompatibleProfile(id, StoredLandmassException.Part.RASTER, peeked.profile());
 				vectors = new ArtifactKey(ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION,
 					HydrologyArtifactFingerprints.vectors(orphan.raster().fingerprint(), peeked.storedFormHash()));
 				content = reader.verifyContent(this.artifacts, raster, orphan.raster(), vectors);
@@ -1751,14 +1952,14 @@ public final class LandmassStore {
 					new LandmassEntry.StoredFormRef(header.storedFormVersion(), header.prodAlgorithmVersion(), orphan.raster(), vectors, header.storedFormHash(),
 						content.raster().leadBytes(), content.raster().leadHash()),
 					new LandmassEntry.Lattice((int) header.originX(), (int) header.originZ(), header.width(), header.height(), (int) header.spacing()),
-					content.ownedBox(), details.enclosed(), details.riverContinents(), details.descriptor());
+					content.ownedBox(), details.enclosed(), details.riverContinents(), details.descriptor(), header.profile());
 			} catch (IllegalArgumentException invalid) {
 				throw corrupt(id, StoredLandmassException.Part.RASTER, "the raster left without an entry cannot be described: " + invalid.getMessage(), invalid);
 			}
 			requireHeader(entry, header, this.identity);
 			this.commitEntry(entry, this.probe);
 			return entry;
-		}
+		});
 	}
 
 	private void requireDescriptorSeed(@Nullable HydrologyDomainDescriptor descriptor) {
@@ -1791,8 +1992,10 @@ public final class LandmassStore {
 	public Lookup prepareRecompute(String domainId, StoredLandmassException observed) throws IOException, StoredLandmassException {
 		requireId(domainId);
 		Objects.requireNonNull(observed);
-		if (this.world.seal() != null || !domainId.equals(observed.domainId()) || observed.reason() != StoredLandmassException.Reason.CORRUPT) throw observed;
-		synchronized (this.lock(domainId)) {
+		rethrowReadAbort(observed);
+		if (this.world.seal() != null || !domainId.equals(observed.domainId()) || observed.reason() != StoredLandmassException.Reason.CORRUPT
+			|| observed.part() == StoredLandmassException.Part.RILLS) throw observed;
+		return this.withPublicationLock(domainId, () -> {
 			this.requireRepairWorld(domainId);
 			for (WorldRecord.Seeded seeded : this.world.seeded()) {
 				if (seeded.domainId().equals(domainId)) {
@@ -1815,6 +2018,7 @@ public final class LandmassStore {
 					this.protectRepairArtifacts(entry, new LinkedHashSet<>());
 					this.requireArtifacts(entry, true);
 					try {
+						this.probe.beforeRead(ReadStep.REPAIR);
 						reader.verifyContent(this.artifacts, this.rasterPath(entry), entry.storedForm().raster(), entry.storedForm().vectors());
 					} catch (IOException | RuntimeException invalid) {
 						requireRepairableRead(invalid);
@@ -1825,7 +2029,10 @@ public final class LandmassStore {
 				this.recordScreenChange(domainId);
 				return new Lookup(State.COMMITTED, entry, List.of(), null);
 			} catch (StoredLandmassException failure) {
-				if (failure.reason() != StoredLandmassException.Reason.CORRUPT) throw failure;
+				if (failure.reason() != StoredLandmassException.Reason.CORRUPT || entry != null && entry.rills() != null) {
+					rethrowReadAbort(failure);
+					throw failure;
+				}
 				requireRepairableRead(failure);
 				damage = failure;
 			}
@@ -1834,6 +2041,7 @@ public final class LandmassStore {
 			this.findRepairArtifacts(domainId, artifacts);
 			Path entryPath = this.repairPath(LandmassEntry.fileName(domainId));
 			RepairProbe probe = this.repairProbe;
+			if (Thread.currentThread().isInterrupted()) throw new CancellationException("Landmass repair interrupted");
 			this.cacheSlot(domainId, new Slot(null, damage, 0));
 			try {
 				probe.at(RepairStep.VERIFIED, domainId);
@@ -1851,7 +2059,7 @@ public final class LandmassStore {
 			} finally {
 				this.recordScreenChange(domainId);
 			}
-		}
+		});
 	}
 
 	private void requireRepairWorld(String id) throws IOException, StoredLandmassException {
@@ -1883,7 +2091,9 @@ public final class LandmassStore {
 			byte[] prefix = input.readNBytes(8);
 			if (prefix.length == 8 && ByteBuffer.wrap(prefix).getInt() == 0x5254464C) {
 				int version = ByteBuffer.wrap(prefix).getInt(4);
-				if (version != LandmassEntry.VERSION) throw unsupported(id, StoredLandmassException.Part.ENTRY, "entry", version, LandmassEntry.VERSION);
+				if (version != LandmassEntry.VERSION && version != LandmassEntry.PROFILE_VERSION) {
+					throw unsupported(id, StoredLandmassException.Part.ENTRY, "entry", version, LandmassEntry.VERSION);
+				}
 			}
 		}
 		long size = Files.size(path);
@@ -1904,6 +2114,7 @@ public final class LandmassStore {
 
 	private void protectRepairArtifacts(LandmassEntry entry, Set<Path> targets) throws IOException, StoredLandmassException {
 		String id = entry.domainId();
+		requireStandardRepair(id, entry.profile());
 		this.reader(entry);
 		LandmassEntry.StoredFormRef stored = entry.storedForm();
 		ArtifactKey vectors = new ArtifactKey(ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION,
@@ -1916,6 +2127,7 @@ public final class LandmassStore {
 		if (Files.exists(raster, LinkOption.NOFOLLOW_LINKS)) {
 			protectArtifactVersion(id, raster, stored.raster(), StoredLandmassException.Part.RASTER);
 			try {
+				this.probe.beforeRead(ReadStep.REPAIR_HEADER);
 				RasterContainer.Header header = RasterContainer.peekHeader(raster, stored.raster(), LIMITS);
 				this.requireRepairRaster(id, stored.raster(), header);
 			} catch (IOException | RuntimeException damagedHeader) {
@@ -1936,8 +2148,10 @@ public final class LandmassStore {
 					key = new ArtifactKey(ArtifactKind.RASTER, RasterContainer.SEMANTIC_VERSION,
 						ArtifactFingerprint.parse(name.substring(0, name.length() - RASTER_SUFFIX.length())));
 					if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+					this.probe.beforeRead(ReadStep.REPAIR_SCAN);
 					header = RasterContainer.peekHeader(file, key, LIMITS);
 				} catch (IOException | RuntimeException unidentified) {
+					rethrowReadAbort(unidentified);
 					// This file cannot be attributed to the requested id; leave it and every other landmass alone.
 					continue;
 				}
@@ -1953,15 +2167,22 @@ public final class LandmassStore {
 	}
 
 	private void requireRepairRaster(String id, ArtifactKey key, RasterContainer.Header header) throws StoredLandmassException {
+		requireStandardRepair(id, header.profile());
 		// A raster of an older build is stale work of this landmass (decision 19), removed with the rest; a newer one is protected.
 		if (!staleRaster(header)) StoredFormReaders.require(id, header.storedFormVersion(), header.prodAlgorithmVersion());
-		ArtifactFingerprint fingerprint = HydrologyArtifactFingerprints.raster(this.world.seed(), this.world.inputFingerprint(), this.world.settingsFingerprint(),
-			header.domainId(), header.prodAlgorithmVersion(), header.storedFormVersion(), header.originX(), header.originZ(), header.spacing(), header.width(),
-			header.height(), header.storedFormHash());
+		ArtifactFingerprint fingerprint = StoredFormFiles.rasterFingerprint(this.world.seed(), this.world.inputFingerprint(), this.world.settingsFingerprint(), header);
 		if (!id.equals(header.domainId()) || !key.fingerprint().equals(fingerprint) || header.seaLevel() != this.identity.seaLevel()
 			|| header.unitsPerNormalized() != this.identity.unitsPerNormalized()) {
 			throw new StoredLandmassException(id, StoredLandmassException.Reason.BOUND_ELSEWHERE, StoredLandmassException.Part.RASTER,
 				"the raster is not proven to belong to this landmass and world", null);
+		}
+	}
+
+	private static void requireStandardRepair(String id, ComputationProfile profile) throws StoredLandmassException {
+		if (!profile.supported()) throw incompatibleProfile(id, StoredLandmassException.Part.RASTER, profile);
+		if (!profile.equals(ComputationProfile.STANDARD)) {
+			throw new StoredLandmassException(id, StoredLandmassException.Reason.CONFLICT, StoredLandmassException.Part.RASTER,
+				"damaged FAST artifacts retain their committed computation profile", null);
 		}
 	}
 
@@ -1970,12 +2191,14 @@ public final class LandmassStore {
 		if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return;
 		protectArtifactVersion(id, path, vectors, StoredLandmassException.Part.VECTORS);
 		try {
+			this.probe.beforeRead(ReadStep.REPAIR_VECTORS);
 			var payload = this.artifacts.readRequired(vectors, VECTOR_IDENTITY);
 			if (!id.equals(payload.domainId()) || !raster.fingerprint().equals(payload.rasterFingerprint())) {
 				throw new StoredLandmassException(id, StoredLandmassException.Reason.BOUND_ELSEWHERE, StoredLandmassException.Part.VECTORS,
 					"the vectors belong to another landmass or raster", null);
 			}
 		} catch (UnsupportedArtifactVersionException unsupported) {
+			rethrowReadAbort(unsupported);
 			throw unsupported(id, StoredLandmassException.Part.VECTORS, unsupported.layer(), unsupported.foundVersion(), unsupported.supportedVersion());
 		} catch (IOException | RuntimeException damagedVectors) {
 			requireRepairableRead(damagedVectors);
@@ -2008,13 +2231,16 @@ public final class LandmassStore {
 				if (key.kind() == ArtifactKind.RASTER && prefix.length >= ArtifactStreams.HEADER_BYTES + 8 && prefix[7] == CompressionCodec.NONE.id()
 					&& ByteBuffer.wrap(prefix).getInt(ArtifactStreams.HEADER_BYTES) == 0x52544652) {
 					int payload = ByteBuffer.wrap(prefix).getInt(ArtifactStreams.HEADER_BYTES + 4);
-					if (payload != RasterContainer.SEMANTIC_VERSION) throw unsupported(id, part, "raster payload", payload, RasterContainer.SEMANTIC_VERSION);
+					if (payload != RasterContainer.SEMANTIC_VERSION && payload != RasterContainer.PROFILE_PAYLOAD_VERSION) {
+						throw unsupported(id, part, "raster payload", payload, RasterContainer.SEMANTIC_VERSION);
+					}
 				}
 			}
 			ArtifactStreams.Header header;
 			try {
 				header = ArtifactStreams.parseHeader(prefix, key, LIMITS);
 			} catch (IOException | RuntimeException malformed) {
+				rethrowReadAbort(malformed);
 				return; // A malformed envelope is checked as corruption by the subsequent read.
 			}
 			// This public availability check must escape the corruption catches: missing codecs never authorize deletion.
@@ -2022,7 +2248,14 @@ public final class LandmassStore {
 		}
 	}
 
+	private static void checkCommitCancelled(BooleanSupplier cancelled) {
+		if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+			throw new CancellationException("Landmass publication cancelled");
+		}
+	}
+
 	private static void requireRepairableRead(Throwable failure) throws IOException {
+		rethrowReadAbort(failure);
 		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
 			if (cause instanceof UnsupportedArtifactVersionException
 				|| cause instanceof FileSystemException && !(cause instanceof NoSuchFileException)) {
@@ -2061,12 +2294,14 @@ public final class LandmassStore {
 							if (entry.ready()) {
 								referenced.add(entry.storedForm().raster().fileName());
 								referenced.add(entry.storedForm().vectors().fileName());
+								if (entry.rills() != null) referenced.add(entry.rills().fileName());
 							}
 						}
 					} catch (StoredLandmassException failure) {
+						rethrowReadAbort(failure);
 						listed.add(new Listed(id, null, failure));
 					}
-				} else if (name.endsWith(RASTER_SUFFIX) || name.endsWith(VECTORS_SUFFIX)) {
+				} else if (name.endsWith(RASTER_SUFFIX) || name.endsWith(VECTORS_SUFFIX) || name.endsWith(RILLS_SUFFIX)) {
 					artifactFiles.add(file);
 				} else if ((name.endsWith(DOMAIN_SUFFIX) && ArtifactKey.isFileName(name))
 					|| name.equals(GeodesicOwnershipStore.INDEX_DIRECTORY) && Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -2133,7 +2368,7 @@ public final class LandmassStore {
 			return cancelled.getAsBoolean();
 		};
 		Path temporary = RasterContainer.stage(this.directory, keys.raster(),
-			StoredFormFiles.rasterHeader(id, this.identity.unitsPerNormalized(), prepared.inputContentHash(), form.header, prepared.storedFormHash()),
+			StoredFormFiles.rasterHeader(id, this.identity.unitsPerNormalized(), prepared.inputContentHash(), form.header, prepared.storedFormHash(), prepared.profile()),
 			StoredFormFiles.rasterTiles(form), LIMITS, parallelism, watched);
 		try {
 			probe.at(Step.RASTER_STAGED, id);
@@ -2157,6 +2392,129 @@ public final class LandmassStore {
 			throw failure;
 		}
 		probe.at(Step.VECTORS_MOVED, id);
+	}
+
+	private void writeRills(PreparedLandmass prepared, ArtifactKey key) throws IOException {
+		String id = prepared.details().domainId();
+		Path target = this.directory.resolve(key.fileName());
+		if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+			var serializer = new RillPlanArtifact(key, id, prepared.storedFormHash());
+			Path temporary = StoreFiles.stage(this.directory, key.fileName(), serializer.frame(prepared.rills(), LIMITS), null);
+			try {
+				StoreFiles.move(temporary, target);
+			} catch (IOException | RuntimeException | Error failure) {
+				StoreFiles.discard(temporary, failure);
+				throw failure;
+			}
+		}
+		directStoreFile(this.directory, key.fileName());
+		RillPlanArtifact.read(this.artifacts, key, id, prepared.storedFormHash());
+	}
+
+	private void recoverPendingCommits(String where) throws FluvialOverlayUnavailableException {
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(this.directory, "*" + PendingLandmassCommit.SUFFIX)) {
+			for (Path file : files) {
+				String name = file.getFileName().toString();
+				String id = name.substring(0, name.length() - PendingLandmassCommit.SUFFIX.length());
+				if (!LandmassEntry.isDomainId(id)) continue;
+				var publication = this.publicationLock(id);
+				if (!publication.tryLock()) continue;
+				try {
+					this.recoverPendingCommit(id);
+				} finally {
+					publication.unlock();
+				}
+			}
+		} catch (StoredLandmassException invalid) {
+			if (invalid.reason() == StoredLandmassException.Reason.UNSUPPORTED_VERSION) {
+				throw FluvialOverlayUnavailableException.unsupportedVersion(invalid.detail(), invalid.versionDirection());
+			}
+			Reason reason = invalid.reason() == StoredLandmassException.Reason.BOUND_ELSEWHERE ? Reason.BOUND_ELSEWHERE : Reason.CORRUPT;
+			throw new FluvialOverlayUnavailableException(reason, "could not recover a landmass in " + where + ": " + invalid.detail(), invalid);
+		} catch (IOException invalid) {
+			throw new FluvialOverlayUnavailableException(Reason.CORRUPT, "could not recover a landmass in " + where + ": " + invalid.getMessage(), invalid);
+		}
+	}
+
+	private boolean hasPendingCommit(String id) {
+		return Files.exists(PendingLandmassCommit.path(this.directory, id), LinkOption.NOFOLLOW_LINKS);
+	}
+
+	// The intent is written after all named artifacts verify. A restart uses its entry and geometry, irrespective of settings.
+	private void recoverPendingCommit(String id) throws IOException, StoredLandmassException {
+		Path journal = PendingLandmassCommit.path(this.directory, id);
+		if (!Files.exists(journal, LinkOption.NOFOLLOW_LINKS)) return;
+		PendingLandmassCommit pending;
+		try {
+			this.admitEntryRead(id, Files.size(journal));
+			pending = PendingLandmassCommit.read(this.directory, id, this.world.identityKey());
+		} catch (UnsupportedArtifactVersionException version) {
+			throw unsupported(id, StoredLandmassException.Part.ENTRY, version.layer(), version.foundVersion(), version.supportedVersion());
+		}
+		if (pending == null) return;
+		Path raster = this.rasterPath(pending.entry());
+		Path source = Files.exists(raster) ? raster : PendingLandmassCommit.raster(this.directory, id);
+		this.verifyReadyContent(pending.entry(), source);
+		for (var proof : pending.geometry()) {
+			if (!proof.equals(WorldFluvialManifestV4.EnvelopeRef.of(this.artifacts.verifyRequired(proof.key(), null)))) {
+				throw corrupt(id, StoredLandmassException.Part.ENTRY, "the geometry proof of interrupted publication does not match", null);
+			}
+		}
+		this.finishPendingCommit(pending, this.probe);
+	}
+
+	private void finishPendingCommit(PendingLandmassCommit pending, Probe probe) throws IOException, StoredLandmassException {
+		LandmassEntry entry = pending.entry();
+		String id = entry.domainId();
+		this.requireExploration(id);
+		this.requireDescriptorSeed(entry.descriptor());
+		LandmassEntry existing = this.readEntry(id);
+		if (existing != null && !existing.equals(entry)) {
+			throw new StoredLandmassException(id, StoredLandmassException.Reason.CONFLICT, StoredLandmassException.Part.ENTRY,
+				"the interrupted publication names a different committed entry", null);
+		}
+		Path raster = this.rasterPath(entry);
+		if (!Files.exists(raster)) {
+			StoreFiles.move(PendingLandmassCommit.raster(this.directory, id), raster);
+		}
+		StoreFiles.force(raster);
+		StoreFiles.force(this.directory.resolve(entry.storedForm().vectors().fileName()));
+		if (entry.rills() != null) StoreFiles.force(directStoreFile(this.directory, entry.rills().fileName()));
+		if (existing == null) {
+			this.commitEntry(entry, probe, pending.geometry());
+		} else {
+			StoreFiles.force(this.directory.resolve(entry.fileName()));
+			if (this.world.seal() != null) {
+				synchronized (this) {
+					LandmassCommitReceipt.of(entry, pending.geometry()).publish(this.directory);
+				}
+			}
+			this.cacheSlot(id, new Slot(entry, null, entry.serialize().length));
+			this.recordScreenChange(id);
+		}
+		Files.deleteIfExists(PendingLandmassCommit.path(this.directory, id));
+	}
+
+	private void verifyReadyContent(LandmassEntry entry, Path raster) throws StoredLandmassException {
+		String id = entry.domainId();
+		var stored = entry.storedForm();
+		var reader = this.reader(entry);
+		try {
+			this.probe.beforeRead(ReadStep.READY);
+			var content = reader.verifyContent(this.artifacts, raster, stored.raster(), stored.vectors());
+			var index = content.raster();
+			if (index.leadBytes() != stored.rasterLeadBytes() || !index.leadHash().equals(stored.rasterLeadHash())
+				|| !entry.ownedBox().equals(content.ownedBox())) {
+				throw corrupt(id, StoredLandmassException.Part.RASTER, "the verified artifacts differ from the entry", null);
+			}
+			requireHeader(entry, index.header(), this.identity);
+		} catch (UnsupportedArtifactVersionException version) {
+			rethrowReadAbort(version);
+			throw unsupported(id, StoredLandmassException.Part.RASTER, version.layer(), version.foundVersion(), version.supportedVersion());
+		} catch (IOException | RuntimeException invalid) {
+			throw corrupt(id, StoredLandmassException.Part.RASTER, "the prepared artifacts cannot be verified: " + invalid.getMessage(), invalid);
+		}
+		this.readRills(entry);
 	}
 
 	// The commit point and what follows it. The caller holds the landmass's lock and has found no entry.
@@ -2204,6 +2562,7 @@ public final class LandmassStore {
 	// A raster of this landmass under another key was written by another computation of it (another solver, other lattice rules).
 	private void refuseOtherRaster(String id, List<Orphan> found, @Nullable ArtifactKey mine) throws StoredLandmassException {
 		for (Orphan orphan : found) {
+			if (!orphan.profile().supported()) throw incompatibleProfile(id, StoredLandmassException.Part.RASTER, orphan.profile());
 			if (!orphan.raster().equals(mine)) {
 				throw new StoredLandmassException(id, StoredLandmassException.Reason.CONFLICT, StoredLandmassException.Part.RASTER,
 					"the store holds the raster " + orphan.raster().fileName() + " of this landmass (stored form " + orphan.storedFormVersion() + " of algorithm "
@@ -2284,15 +2643,21 @@ public final class LandmassStore {
 		}
 		RasterContainer.VerifiedIndex index;
 		try {
+			this.probe.beforeRead(ReadStep.INDEX);
 			index = wholeEnvelope ? RasterContainer.openIndex(raster, stored.raster(), HydrologyArtifactCodecs.production(), LIMITS)
 				: RasterContainer.openIndexOnly(raster, stored.raster(), LIMITS, stored.rasterLeadBytes(), stored.rasterLeadHash());
 		} catch (IOException | RuntimeException failure) {
+			if (failure instanceof UnsupportedArtifactVersionException version) {
+				rethrowReadAbort(failure);
+				throw unsupported(id, StoredLandmassException.Part.RASTER, version.layer(), version.foundVersion(), version.supportedVersion());
+			}
 			throw corrupt(id, StoredLandmassException.Part.RASTER, "the landscape file " + stored.raster().fileName() + " is damaged: " + failure.getMessage(), failure);
 		}
 		if (index.leadBytes() != stored.rasterLeadBytes() || !index.leadHash().equals(stored.rasterLeadHash())) {
 			throw corrupt(id, StoredLandmassException.Part.RASTER, "the header and tile index of " + stored.raster().fileName() + " are not the ones its entry names", null);
 		}
 		requireHeader(entry, index.header(), this.identity);
+		if (wholeEnvelope) this.readRills(entry);
 		return index;
 	}
 
@@ -2306,11 +2671,10 @@ public final class LandmassStore {
 		LandmassEntry.StoredFormRef stored = entry.storedForm();
 		LandmassEntry.Lattice lattice = entry.lattice();
 		String name = stored.raster().fileName();
-		ArtifactFingerprint fingerprint = HydrologyArtifactFingerprints.raster(identity.seed(), identity.inputFingerprint(), identity.settingsFingerprint(),
-			raster.domainId(), raster.prodAlgorithmVersion(), raster.storedFormVersion(), raster.originX(), raster.originZ(), raster.spacing(), raster.width(),
-			raster.height(), raster.storedFormHash());
+		if (!raster.profile().supported()) throw incompatibleProfile(id, StoredLandmassException.Part.RASTER, raster.profile());
+		ArtifactFingerprint fingerprint = StoredFormFiles.rasterFingerprint(identity.seed(), identity.inputFingerprint(), identity.settingsFingerprint(), raster);
 		if (raster.storedFormVersion() != stored.storedFormVersion() || raster.prodAlgorithmVersion() != stored.prodAlgorithmVersion()
-			|| !raster.domainId().equals(id) || !raster.storedFormHash().equals(stored.storedFormHash()) || !hasLattice(raster, lattice)
+			|| !raster.profile().equals(entry.profile()) || !raster.domainId().equals(id) || !raster.storedFormHash().equals(stored.storedFormHash()) || !hasLattice(raster, lattice)
 			|| !stored.raster().fingerprint().equals(fingerprint)) {
 			throw corrupt(id, StoredLandmassException.Part.RASTER, "the landscape file " + name + " does not match its entry", null);
 		}
@@ -2350,9 +2714,17 @@ public final class LandmassStore {
 			table = this.orphans;
 		}
 		if (table == null) return;
-		List<Orphan> found = this.scanOrphans(id).get(id);
-		if (found == null) table.remove(id);
-		else table.put(id, found);
+		try {
+			List<Orphan> found = this.scanOrphans(id).get(id);
+			if (found == null) table.remove(id);
+			else table.put(id, found);
+		} catch (IOException | RuntimeException | Error failure) {
+			// The entry is gone. A scan from before its removal cannot prove absence.
+			synchronized (this) {
+				if (this.orphans == table) this.orphans = null;
+			}
+			throw failure;
+		}
 	}
 
 	private Map<String, List<Orphan>> scanOrphans() throws IOException {
@@ -2369,8 +2741,10 @@ public final class LandmassStore {
 				try {
 					key = new ArtifactKey(ArtifactKind.RASTER, RasterContainer.SEMANTIC_VERSION,
 						ArtifactFingerprint.parse(name.substring(0, name.length() - RASTER_SUFFIX.length())));
+					this.probe.beforeRead(ReadStep.ORPHAN_SCAN);
 					header = RasterContainer.peekHeader(file, key, LIMITS);
 				} catch (IOException | RuntimeException unreadable) {
+					rethrowReadAbort(unreadable);
 					continue;
 				}
 				String id = header.domainId();
@@ -2381,7 +2755,8 @@ public final class LandmassStore {
 					continue;
 				}
 				if (!Files.exists(this.directory.resolve(LandmassEntry.fileName(id)))) {
-					table.computeIfAbsent(id, unused -> new CopyOnWriteArrayList<>()).add(new Orphan(id, key, header.storedFormVersion(), header.prodAlgorithmVersion()));
+					table.computeIfAbsent(id, unused -> new CopyOnWriteArrayList<>())
+						.add(new Orphan(id, key, header.storedFormVersion(), header.prodAlgorithmVersion(), header.profile()));
 				}
 			}
 		}
@@ -2404,6 +2779,30 @@ public final class LandmassStore {
 		return this.locks[(hash ^ (hash >>> 16)) & (LOCK_STRIPES - 1)];
 	}
 
+	private ReentrantLock publicationLock(String id) {
+		int hash = 31 * this.directory.toAbsolutePath().normalize().hashCode() + id.hashCode();
+		return PUBLICATION_LOCKS[(hash ^ (hash >>> 16)) & (LOCK_STRIPES - 1)];
+	}
+
+	@FunctionalInterface
+	private interface Publication<T> {
+		T run() throws IOException, StoredLandmassException;
+	}
+
+	// Writers take the session stripe first. Ordinary readers use only their own session's stripe.
+	private <T> T withPublicationLock(String id, Publication<T> operation) throws IOException, StoredLandmassException {
+		synchronized (this.lock(id)) {
+			var publication = this.publicationLock(id);
+			publication.lock();
+			try {
+				this.recoverPendingCommit(id);
+				return operation.run();
+			} finally {
+				publication.unlock();
+			}
+		}
+	}
+
 	private static LandmassEntry.Lattice lattice(StoredForm.Header header) {
 		if (header.originX != Math.rint(header.originX) || header.originZ != Math.rint(header.originZ) || header.spacing != Math.rint(header.spacing)
 			|| Math.abs(header.originX) > Integer.MAX_VALUE || Math.abs(header.originZ) > Integer.MAX_VALUE || header.spacing > Integer.MAX_VALUE) {
@@ -2419,7 +2818,17 @@ public final class LandmassStore {
 	}
 
 	private static StoredLandmassException corrupt(String id, StoredLandmassException.Part part, String detail, @Nullable Throwable cause) {
+		rethrowReadAbort(cause);
 		return new StoredLandmassException(id, StoredLandmassException.Reason.CORRUPT, part, detail, cause);
+	}
+
+	private static StoredLandmassException incompatibleProfile(String id, StoredLandmassException.Part part, ComputationProfile profile) {
+		try {
+			profile.requireSupported("Fluvial raster");
+		} catch (UnsupportedArtifactVersionException version) {
+			return StoredLandmassException.unsupportedProfile(id, part, version);
+		}
+		throw new IllegalArgumentException("Expected an unsupported computation profile");
 	}
 
 	private static StoredLandmassException unsupported(String id, StoredLandmassException.Part part, String what, int found, int supported) {

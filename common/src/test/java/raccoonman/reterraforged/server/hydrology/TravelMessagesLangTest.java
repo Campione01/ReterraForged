@@ -31,8 +31,8 @@ class TravelMessagesLangTest {
 			"水文传送：无法准备目的地。"),
 		new Row("complete", "Hydrology travel complete.",
 			"水文传送完成。"),
-		new Row("rejected", "Hydrology travel: the server rejected the prepared transfer.",
-			"水文传送：服务器拒绝了已准备好的传送。"));
+		new Row("rejected", "Hydrology travel: refused by the server.",
+			"水文传送：服务器拒绝了此次传送。"));
 
 	@Test
 	void eachTravelLineIsInBothLanguageFiles() throws IOException {

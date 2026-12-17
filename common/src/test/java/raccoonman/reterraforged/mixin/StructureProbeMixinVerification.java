@@ -12,7 +12,6 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -27,10 +26,8 @@ import sun.misc.Unsafe;
 public final class StructureProbeMixinVerification {
 
 	private static final String LEVELGEN = "net.minecraft.world.level.levelgen.";
-	private static final String STRUCTURE = LEVELGEN + "structure.Structure";
 	private static final String RTF = "raccoonman.reterraforged.";
 	private static final String TILE = RTF + "world.worldgen.densityfunction.tile.";
-	private static final String PROBE = RTF + "world.worldgen.structure.StructureProbe";
 	private static final String FIXTURE = "com.localcompat.rtfstructureprobe.test.";
 
 	public static void main(String[] args) throws Exception {
@@ -46,14 +43,13 @@ public final class StructureProbeMixinVerification {
 		phase.setAccessible(true);
 		phase.invoke(null, MixinEnvironment.Phase.DEFAULT);
 		var composed = new LinkedHashMap<String, byte[]>();
-		for(String name : new String[] {LEVELGEN + "NoiseChunk", STRUCTURE + "Check", LEVELGEN + "RandomState"}) {
+		for(String name : new String[] {LEVELGEN + "NoiseChunk", LEVELGEN + "RandomState"}) {
 			try(InputStream input = StructureProbeMixinVerification.class.getResourceAsStream('/' + name.replace('.', '/') + ".class")) {
 				require(input != null, "Missing host class " + name);
 				composed.put(name, transformer.transformClassBytes(name, name, input.readAllBytes()));
 			}
 		}
 		String noiseRedirect = verifyNoiseChunk(composed.get(LEVELGEN + "NoiseChunk"));
-		verifyStructureCheck(composed.get(STRUCTURE + "Check"));
 
 		var isolated = Class.forName(FIXTURE + "CompositionTests$Isolated").getDeclaredConstructor(Map.class, Function.class);
 		isolated.setAccessible(true);
@@ -64,37 +60,14 @@ public final class StructureProbeMixinVerification {
 
 	private static String verifyNoiseChunk(byte[] bytes) {
 		var owner = node(bytes);
-		String probeOwner = PROBE.replace('.', '/');
-		var redirect = owner.methods.stream().filter(method -> calls(method, probeOwner, "bypass") == 1).toList();
-		require(redirect.size() == 1, "Expected one merged RTF router redirect");
-		var handler = redirect.getFirst();
+		String tiles = (TILE + "TileCache").replace('.', '/');
+		var redirects = owner.methods.stream()
+			.filter(method -> calls(method, tiles, "provideAtChunk") == 1).toList();
+		require(redirects.size() == 1, "Expected one merged RTF router redirect using the authoritative tile path");
+		var handler = redirects.getFirst();
 		require(owner.methods.stream().filter(method -> method.name.equals("<init>"))
 			.mapToLong(method -> calls(method, owner.name, handler.name)).sum() == 1, "Expected one NoiseChunk constructor redirect");
-		int bypass = Arrays.asList(handler.instructions.toArray()).indexOf(callStream(handler)
-			.filter(call -> call.owner.equals(probeOwner) && call.name.equals("bypass")).findFirst().orElseThrow());
-		boolean earlyReturn = false;
-		for(int i = 0; i < handler.instructions.size(); i++) {
-			int opcode = handler.instructions.get(i).getOpcode();
-			if(opcode == Opcodes.PUTFIELD) break;
-			if(i > bypass && opcode == Opcodes.ARETURN) earlyReturn = true;
-		}
-		require(earlyReturn, "Probe must return before the first RTF state assignment");
 		return handler.name;
-	}
-
-	private static void verifyStructureCheck(byte[] bytes) {
-		var owner = node(bytes);
-		String probeOwner = PROBE.replace('.', '/');
-		var scope = owner.methods.stream().filter(method -> calls(method, probeOwner, "enter") == 1).toList();
-		require(scope.size() == 1, "Expected one merged structure scope handler");
-		var handler = scope.getFirst();
-		var original = owner.methods.stream().filter(method -> method.name.equals("canCreateStructure")).findFirst().orElseThrow();
-		require(calls(original, owner.name, handler.name) == 1
-			&& calls(original, STRUCTURE.replace('.', '/'), "findValidGenerationPoint") == 0,
-			"Expected one scoped generation-point query in canCreateStructure");
-		require(calls(handler, STRUCTURE.replace('.', '/'), "findValidGenerationPoint") == 1
-			&& calls(handler, probeOwner, "exit") == 2 && !handler.tryCatchBlocks.isEmpty(),
-			"Expected the original query and scope cleanup on success and failure");
 	}
 
 	private static void verifyRouting(ClassLoader loader, String redirect) throws Exception {
@@ -105,7 +78,6 @@ public final class StructureProbeMixinVerification {
 		Class<?> tilesType = loader.loadClass(TILE + "TileCache");
 		Class<?> tileType = loader.loadClass(TILE + "Tile");
 		Class<?> recordingType = loader.loadClass(FIXTURE + "exec.RecordingTileCache");
-		Class<?> scope = loader.loadClass(PROBE);
 		Object recording = allocate(recordingType);
 		set(tilesType, recording, "tileSize", 3);
 		Object cache = allocate(cacheType);
@@ -131,35 +103,19 @@ public final class StructureProbeMixinVerification {
 		set(stateType, state, "generatorContext", context);
 		Method handler = chunkType.getDeclaredMethod(redirect, stateType, int.class, stateType, int.class, int.class);
 		handler.setAccessible(true);
-		Method enter = scope.getMethod("enter"), exit = scope.getMethod("exit");
-
-		Object ordinary = sample(chunkType, handler, state, router, 1);
-		require(provides.get() == 1 && lookups.get() == 0 && get(chunkType, ordinary, "randomState") == state,
-			"Outside scope must keep the ordinary tile path");
-		enter.invoke(null);
-		try {
-			Object cold = sample(chunkType, handler, state, router, 1);
-			require(provides.get() == 1 && lookups.get() == 1, "Cold one-column probe must not fetch a tile");
-			for(String field : new String[] {"randomState", "chunk", "cache2d"}) {
-				require(get(chunkType, cold, field) == null, "Cold probe assigned " + field);
-			}
-
-			Class<?> entryType = loader.loadClass(TILE + "TileCache$Entry");
-			Object entry = allocate(entryType);
-			set(entryType, entry, "tile", tile);
-			Object cached = loader.loadClass(RTF + "concurrent.cache.CacheEntry").getMethod("supply", java.util.concurrent.Future.class)
-				.invoke(null, CompletableFuture.completedFuture(entry));
-			long key = (long) loader.loadClass(RTF + "world.worldgen.util.PosUtil").getMethod("pack", int.class, int.class).invoke(null, 7, 15);
-			map.getClass().getMethod("put", long.class, Object.class).invoke(map, key, cached);
-			sample(chunkType, handler, state, router, 1);
-			require(provides.get() == 2 && lookups.get() == 2, "Cached probe must use the ordinary tile path");
-			sample(chunkType, handler, state, router, 4);
-			require(provides.get() == 3 && lookups.get() == 2, "Full chunk must not use the probe lookup");
-		} finally {
-			exit.invoke(null);
-		}
+		Object cold = sample(chunkType, handler, state, router, 1);
+		require(provides.get() == 1 && lookups.get() == 0 && get(chunkType, cold, "randomState") == state,
+			"A cold one-column sample must use the ordinary tile path");
+		Class<?> entryType = loader.loadClass(TILE + "TileCache$Entry");
+		Object entry = allocate(entryType);
+		set(entryType, entry, "tile", tile);
+		Object cached = loader.loadClass(RTF + "concurrent.cache.CacheEntry").getMethod("supply", java.util.concurrent.Future.class)
+			.invoke(null, CompletableFuture.completedFuture(entry));
+		long key = (long) loader.loadClass(RTF + "world.worldgen.util.PosUtil").getMethod("pack", int.class, int.class).invoke(null, 7, 15);
+		map.getClass().getMethod("put", long.class, Object.class).invoke(map, key, cached);
 		sample(chunkType, handler, state, router, 1);
-		require(provides.get() == 4 && lookups.get() == 2, "Exiting scope must restore the ordinary tile path");
+		sample(chunkType, handler, state, router, 4);
+		require(provides.get() == 3 && lookups.get() == 0, "Warm and full-chunk samples use the same tile path");
 	}
 
 	private static Object sample(Class<?> type, Method handler, Object state, Object router, int cells) throws Exception {

@@ -3,8 +3,10 @@ package raccoonman.reterraforged.mixin;
 import java.util.function.Predicate;
 
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import net.minecraft.core.Holder;
@@ -20,15 +22,47 @@ import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.Structure.GenerationContext;
 import net.minecraft.world.level.levelgen.structure.Structure.GenerationStub;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.StructureType;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.structure.FluvialStructureFootprint;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
 
 @Mixin(Structure.class)
 public class MixinStructure {
+
+	@ModifyVariable(method = "findValidGenerationPoint", at = @At("HEAD"), argsOnly = true)
+	private GenerationContext reterraforged$allowBuriedTreasureOnRtfShores(GenerationContext generation) {
+		if (!reterraforged$isBuriedTreasure((Structure) (Object) this)
+				|| !((Object) generation.randomState() instanceof RTFRandomState state)) {
+			return generation;
+		}
+		GeneratorContext context = state.generatorContext();
+		if (context == null) return generation;
+
+		// Retain the same biome predicate, generation point, and structure rules for both prediction and actual starts.
+		return new GenerationContext(generation.registryAccess(), generation.chunkGenerator(), generation.biomeSource(),
+			generation.randomState(), generation.structureTemplateManager(), generation.random(), generation.seed(),
+			generation.chunkPos(), generation.heightAccessor(), biome -> generation.validBiome().test(biome)
+				|| reterraforged$isTreasureShore(context, generation.chunkPos()));
+	}
+
+	@Unique
+	private static boolean reterraforged$isBuriedTreasure(Structure structure) {
+		return structure.type() == StructureType.BURIED_TREASURE;
+	}
+
+	@Unique
+	private static boolean reterraforged$isTreasureShore(GeneratorContext context, ChunkPos chunk) {
+		Cell cell = new Cell();
+		context.lookup.applyCell(cell.reset(), chunk.getMiddleBlockX(), chunk.getMiddleBlockZ(), false);
+		if (cell.height < context.levels.water(-8) || cell.height > context.levels.water(8)) return false;
+		return cell.terrain.isCoast() || cell.terrain == TerrainType.ISLAND_BEACH || cell.terrain.isShallowOcean();
+	}
 
 	@Inject(
 		at = @At("HEAD"), 

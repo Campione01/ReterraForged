@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -81,11 +82,7 @@ class MirrorExplorationHintsTest {
 				}
 				assertTrue(session.tick());
 				session.startAhead(List.of(new PlayerMotion.Sample(new Object(), new Object(), blockX + 1.5, blockZ + 4.5)));
-				long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-				while (owner.pendingRequests() != 0 && System.nanoTime() - deadline < 0) {
-					Thread.sleep(10L);
-				}
-				assertEquals(0, owner.pendingRequests());
+				TestDeadlines.await(() -> owner.pendingRequests() == 0, 5, TimeUnit.SECONDS, "player start-ahead requests did not settle");
 				var status = owner.status();
 				assertTrue(status.paused());
 				assertEquals(1, status.queued());

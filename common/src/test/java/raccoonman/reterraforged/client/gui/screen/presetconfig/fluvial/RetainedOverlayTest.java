@@ -45,6 +45,9 @@ public class RetainedOverlayTest {
 		Object scratch = wrapper.newScratch();
 		assertSame(delegate.scratch, scratch);
 		assertSame(delegate.lease, wrapper.retain(0.0F, 0.0F, 1.0F, 1.0F), "a preview read holds the delegate's own lease");
+		assertSame(delegate.lease, wrapper.retainRange(16_777_217, -4, 16_777_219, 12));
+		assertSame(FluvialOverlay.RangeStatus.NO_EFFECT, wrapper.classifyRange(16_777_217, -4, 16_777_219, 12));
+		assertSame(delegate, wrapper.searchOwner());
 		wrapper.intersects(0.0F, 0.0F, 1.0F, 1.0F);
 		wrapper.owns(1.0F, 2.0F);
 		wrapper.suppressesLegacyRivers(cell, 1.0F, 2.0F);
@@ -58,7 +61,7 @@ public class RetainedOverlayTest {
 		wrapper.bindLandTemperature(land);
 		assertSame(land, wrapper.landTemperature(), "the lake climate rule reads the delegate's land");
 		wrapper.release();
-		assertEquals(List.of("newScratch", "retain", "intersects", "owns", "suppressesLegacyRivers", "mark", "compose", "markScratch",
+		assertEquals(List.of("newScratch", "retain", "retainRange", "classifyRange", "searchOwner", "intersects", "owns", "suppressesLegacyRivers", "mark", "compose", "markScratch",
 			"composeScratch", "hardFaceLayers", "keepsSurface", "bindLandTemperature",
 			"landTemperature"), delegate.calls);
 	}
@@ -74,6 +77,32 @@ public class RetainedOverlayTest {
 		public ReadLease retain(float minX, float minZ, float maxX, float maxZ) {
 			this.calls.add("retain");
 			return this.lease;
+		}
+
+		@Override
+		public ReadLease retainRange(int minX, int minZ, int maxX, int maxZ) {
+			assertEquals(16_777_217, minX);
+			assertEquals(-4, minZ);
+			assertEquals(16_777_219, maxX);
+			assertEquals(12, maxZ);
+			this.calls.add("retainRange");
+			return this.lease;
+		}
+
+		@Override
+		public RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
+			assertEquals(16_777_217, minX);
+			assertEquals(-4, minZ);
+			assertEquals(16_777_219, maxX);
+			assertEquals(12, maxZ);
+			this.calls.add("classifyRange");
+			return RangeStatus.NO_EFFECT;
+		}
+
+		@Override
+		public FluvialOverlay searchOwner() {
+			this.calls.add("searchOwner");
+			return this;
 		}
 
 		@Override

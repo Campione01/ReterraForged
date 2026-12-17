@@ -25,12 +25,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Land;
 
-@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class LazyFluvialSuspensionTest {
 	final AtomicReference<LandmassWorldSettings> settings = new AtomicReference<>(LandmassWorldSettings.defaults());
 	final CooperativeSource source = new CooperativeSource();
@@ -43,7 +48,7 @@ class LazyFluvialSuspensionTest {
 			this.overlay.close();
 		}
 		for (Thread asker : this.askers) {
-			asker.join(10000L);
+			TestDeadlines.join(asker, 10, TimeUnit.SECONDS);
 			assertFalse(asker.isAlive(), "a query survived overlay close");
 		}
 	}
@@ -54,12 +59,35 @@ class LazyFluvialSuspensionTest {
 	}
 
 	@Test
-	void workForwardsSuspendLiveWorkersPriorityAndRetainsItsOriginalBudget() throws Exception {
+	void queuedWorkReadsBothSettingsWhenAdmittedAndRetainsThemInFlight() throws Exception {
+		Land land = this.source.add(1, 0, 0);
+		Control control = this.source.controls.get(land.start);
+		this.settings.set(this.settings.get().withPaused(true));
+		LazyFluvialOverlay overlay = this.overlay();
+		request(overlay, land, LandmassPriority.FAR_VIEW);
+		await(() -> LazyExplorationTest.state(overlay, land) == ExplorationStatus.State.QUEUED, "the landmass is queued");
+		assertEquals(0, control.calls.get());
+
+		this.settings.set(this.settings.get().withFastMode(FastMode.FAST).withQuality(FluvialQuality.DETAILED).withPaused(false));
+		overlay.settingsChanged();
+		assertTrue(TestDeadlines.await(control.entered, 20, TimeUnit.SECONDS));
+		assertEquals(ComputationProfile.FAST, control.work.profile());
+		assertEquals(FluvialQuality.DETAILED.nodeBudget(), control.work.nodeBudget());
+
+		this.settings.set(this.settings.get().withFastMode(FastMode.STANDARD).withQuality(FluvialQuality.DRAFT));
+		assertEquals(ComputationProfile.FAST, control.work.profile());
+		assertEquals(FluvialQuality.DETAILED.nodeBudget(), control.work.nodeBudget());
+		control.finish.countDown();
+		await(() -> ready(overlay, land), "the original computation finishes");
+	}
+
+	@Test
+	void workForwardsSuspendLiveWorkersPriorityAndRetainsItsOriginalSettings() throws Exception {
 		Land land = this.source.add(1, 0, 0);
 		Control control = this.source.controls.get(land.start);
 		LazyFluvialOverlay overlay = this.overlay();
 		request(overlay, land, LandmassPriority.PREGENERATION);
-		assertTrue(control.entered.await(20, TimeUnit.SECONDS));
+		assertTrue(TestDeadlines.await(control.entered, 20, TimeUnit.SECONDS));
 		await(() -> control.allowance.get() == 3, "the initial allowance reaches the source");
 		LandmassSource.Work work = control.work;
 		Thread originalThread = control.thread;
@@ -67,6 +95,7 @@ class LazyFluvialSuspensionTest {
 		assertEquals(4, work.threadPriority());
 		assertEquals(4, control.thread.getPriority());
 		assertEquals(FluvialQuality.BALANCED.nodeBudget(), work.nodeBudget());
+		assertEquals(ComputationProfile.STANDARD, work.profile());
 		await(() -> status(overlay, land).computeMillis() > 0L, "the running body records elapsed time");
 		ExplorationStatus.Entry beforePause = status(overlay, land);
 		this.settings.set(this.settings.get().withPaused(true));
@@ -82,7 +111,7 @@ class LazyFluvialSuspensionTest {
 		assertEquals(0, work.checkpoint(false));
 		assertEquals(1, control.calls.get());
 		assertEquals(1, status(overlay, land).starts());
-		this.settings.set(this.settings.get().withWorkers(2, 6).withQuality(FluvialQuality.DETAILED));
+		this.settings.set(this.settings.get().withWorkers(2, 6).withQuality(FluvialQuality.DETAILED).withFastMode(FastMode.FAST));
 		overlay.settingsChanged();
 		overlay.idle(true);
 		this.settings.set(this.settings.get().withPaused(false));
@@ -92,6 +121,7 @@ class LazyFluvialSuspensionTest {
 		assertSame(originalThread, control.thread);
 		assertEquals(6, work.workers());
 		assertEquals(FluvialQuality.BALANCED.nodeBudget(), work.nodeBudget(), "suspension restarted the budget selection");
+		assertEquals(ComputationProfile.STANDARD, work.profile(), "suspension restarted the computation profile selection");
 		ExplorationStatus.Entry resumed = status(overlay, land);
 		assertSame(ExplorationStatus.State.COMPUTING, resumed.state());
 		assertEquals("LIVE", resumed.stage());
@@ -113,7 +143,7 @@ class LazyFluvialSuspensionTest {
 		Control first = this.source.controls.get(arrival.start), second = this.source.controls.get(blocking.start);
 		LazyFluvialOverlay overlay = this.overlay();
 		request(overlay, arrival, LandmassPriority.ARRIVAL);
-		assertTrue(first.entered.await(20, TimeUnit.SECONDS));
+		assertTrue(TestDeadlines.await(first.entered, 20, TimeUnit.SECONDS));
 		AtomicReference<Object> answer = new AtomicReference<>();
 		Thread asker = new Thread(() -> {
 			try {
@@ -124,14 +154,14 @@ class LazyFluvialSuspensionTest {
 		}, "suspension-blocking-query");
 		this.askers.add(asker);
 		asker.start();
-		assertTrue(second.entered.await(20, TimeUnit.SECONDS));
+		assertTrue(TestDeadlines.await(second.entered, 20, TimeUnit.SECONDS));
 		assertSame(ExplorationStatus.State.QUEUED, status(overlay, arrival).state());
 		assertEquals(0, first.work.checkpoint(false));
 		assertFalse(first.work.cancelled());
 		assertEquals(11, second.work.workers());
 		assertEquals(1, overlay.status().computing());
 		second.finish.countDown();
-		asker.join(20000L);
+		TestDeadlines.join(asker, 20, TimeUnit.SECONDS);
 		assertEquals(Boolean.TRUE, answer.get());
 		await(() -> status(overlay, arrival).state() == ExplorationStatus.State.COMPUTING, "arrival resumes after the blocking query");
 		assertEquals(1, status(overlay, arrival).starts());
@@ -148,7 +178,7 @@ class LazyFluvialSuspensionTest {
 		Control control = this.source.controls.get(land.start);
 		LazyFluvialOverlay overlay = this.overlay();
 		request(overlay, land, LandmassPriority.FAR_VIEW);
-		assertTrue(control.entered.await(20, TimeUnit.SECONDS));
+		assertTrue(TestDeadlines.await(control.entered, 20, TimeUnit.SECONDS));
 		this.settings.set(this.settings.get().withPaused(true));
 		overlay.settingsChanged();
 		await(() -> overlay.status().computing() == 0, "the source is suspended");

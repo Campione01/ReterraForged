@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -14,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 import io.netty.channel.local.LocalAddress;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -23,14 +25,19 @@ import net.minecraft.world.entity.PortalProcessor;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.Vec3;
+import raccoonman.reterraforged.RTFCommon;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyStatusRequest;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.FrameTimingV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.IdleSettingsV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.RuntimeStatusV2;
 import raccoonman.reterraforged.server.ExplorationHooks;
 import raccoonman.reterraforged.server.hydrology.WorldHydrology;
+import raccoonman.reterraforged.server.hydrology.HydrologyService;
+import raccoonman.reterraforged.server.hydrology.HydrologyPermissions;
 import raccoonman.reterraforged.server.hydrology.WorldArrivals;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
@@ -125,6 +132,45 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	}
 
 	private final Map<Object, Session> sessions = new ConcurrentHashMap<>();
+	private final Map<MinecraftServer, FixedStatus> fixed = new ConcurrentHashMap<>();
+
+	private static final class FixedStatus {
+		private final FluvialWorldSession world;
+		private final long id = HydrologyService.nextStatusSessionId();
+		private final HydrologySnapshot snapshot;
+		private final HydrologySnapshot detailedSnapshot;
+		private long sequence;
+
+		FixedStatus(FluvialWorldSession world) {
+			this.world = world;
+			int ready = world.store().seeded().size();
+			var activity = new HydrologySnapshot.Activity(false, false, 0, 0, 0, 0, 0, 0, ready, ready, 0, 0);
+			boolean fixedSet = world.policy() == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY;
+			this.snapshot = new HydrologySnapshot(activity, null, List.of(), null, true, List.of(), List.of(),
+				world.neighborDiscoveryComplete(), List.of(), fixedSet);
+			this.detailedSnapshot = new HydrologySnapshot(activity, null, List.of(), null, true, List.of(), List.of(),
+				world.neighborDiscoveryComplete(), WorldHydrology.preparationNeighbors(world.preparationDispatch(), ignored -> false), fixedSet);
+		}
+
+		void status(HydrologyStatusRequest request, boolean detailed, Consumer<HydrologyUpdate> send) {
+			if (request.action() != HydrologyStatusRequest.Action.CLOSE) {
+				send.accept(new HydrologyUpdate(this.id, request.viewId(), ++this.sequence, detailed ? this.detailedSnapshot : this.snapshot));
+			}
+		}
+	}
+
+	static void attachFixed(@Nullable Object server, FluvialWorldSession world) {
+		if (server instanceof MinecraftServer minecraft) {
+			INSTANCE.fixed.put(minecraft, new FixedStatus(world));
+			ExplorationHooks.install(INSTANCE);
+		}
+	}
+
+	static void detachFixed(FluvialWorldSession world) {
+		INSTANCE.fixed.forEach((server, status) -> {
+			if (status.world == world) INSTANCE.fixed.remove(server, status);
+		});
+	}
 
 	private RealisticExploration() {
 	}
@@ -251,9 +297,13 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 
 	@Override
 	public boolean hydrologyStatus(ServerPlayer player, HydrologyStatusRequest request, Consumer<HydrologyUpdate> send) {
-		WorldHydrology hydrology = this.hydrology(player.serverLevel().getServer());
+		MinecraftServer server = player.serverLevel().getServer();
+		WorldHydrology hydrology = this.hydrology(server);
 		if (hydrology == null) {
-			return false;
+			var status = this.fixed.get(server);
+			if (status == null) return false;
+			status.status(request, HydrologyPermissions.canControl(player.createCommandSourceStack()), send);
+			return true;
 		}
 		hydrology.status(player, request, send);
 		return true;
@@ -283,6 +333,60 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	public int hydrologyCommandStatus(CommandSourceStack source, String after) {
 		WorldHydrology hydrology = this.hydrology(source.getServer());
 		return hydrology == null ? -1 : hydrology.commandStatus(source, after);
+	}
+
+	@Override
+	public int hydrologyCommandExport(CommandSourceStack source, boolean allReady, Set<String> ids) {
+		MinecraftServer server = source.getServer();
+		var live = this.sessions.get(server);
+		var fixedStatus = this.fixed.get(server);
+		FluvialWorldSession world = live != null ? live.landscape : fixedStatus == null ? null : fixedStatus.world;
+		if (world == null) return -1;
+		ExportSelection selection;
+		try {
+			selection = allReady ? ExportSelection.all() : ExportSelection.explored(ids);
+		} catch (IllegalArgumentException invalid) {
+			source.sendFailure(Component.translatableWithFallback("reterraforged.server.hydrology.export.invalidSelection",
+				"Invalid selection of explored hydrology islands."));
+			return 0;
+		}
+		world.exportService().export(selection, server.registryAccess()).whenCompleteAsync((result, failure) -> {
+			if (failure != null) {
+				RTFCommon.LOGGER.warn("Hydrology export failed", failure);
+				source.sendFailure(Component.translatableWithFallback("reterraforged.server.hydrology.export.failed",
+					"Hydrology export failed."));
+			} else if (result instanceof ExportResult.Published published) {
+				source.sendSuccess(() -> Component.translatableWithFallback("reterraforged.server.hydrology.export.published",
+					"Exported %s ready landmasses to %s.", published.readyIslands(),
+					"exports/reterraforged/" + published.output().getFileName()), false);
+			} else if (result instanceof ExportResult.Refused refused) {
+				RTFCommon.LOGGER.info("Hydrology export refused ({}): {}", refused.reason(), refused.detail());
+				source.sendFailure(exportRefusalMessage(refused));
+			}
+		}, server::execute);
+		return 1;
+	}
+
+	private static Component exportRefusalMessage(ExportResult.Refused refused) {
+		return switch (refused.reason()) {
+			case LIMIT_EXCEEDED -> {
+				var limit = refused.limit().orElseThrow();
+				yield Component.translatableWithFallback("reterraforged.server.hydrology.export.limit",
+					"Hydrology export exceeded a limit (%s, maximum %s).", limit.actual(), limit.maximum());
+			}
+			case UNKNOWN_OR_UNREADY_ISLAND -> Component.translatableWithFallback("reterraforged.server.hydrology.export.notReady",
+				"A selected island is unknown or its hydrology is not ready.");
+			case SNAPSHOT_INVALID -> Component.translatableWithFallback("reterraforged.server.hydrology.export.snapshotInvalid",
+				"The hydrology export snapshot could not be verified.");
+			case TERRAIN_UNPORTABLE -> Component.translatableWithFallback("reterraforged.server.hydrology.export.terrainUnportable",
+				"This world's terrain settings cannot be included in a hydrology datapack.");
+			case IN_PROGRESS -> Component.translatableWithFallback("reterraforged.server.hydrology.export.busy",
+				"A hydrology export is already in progress.");
+			case WORLD_CLOSED -> Component.translatableWithFallback("reterraforged.server.hydrology.export.worldClosed",
+				"The world closed before the hydrology export could finish.");
+			case IO -> Component.translatableWithFallback("reterraforged.server.hydrology.export.failed",
+				"Hydrology export failed.");
+		};
 	}
 
 	@Override

@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.world.level.biome.Biome;
 import raccoonman.reterraforged.concurrent.Resource;
 import raccoonman.reterraforged.concurrent.SimpleResource;
@@ -8,6 +10,8 @@ import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.fakewater.FakeWaterBiomeTarget;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 
 public class Cell {
     /** Only height and terrain classification are consumed for the coastal profile's original surface. */
@@ -72,8 +76,15 @@ public class Cell {
     public float fluvialWaterLevel;
     public byte fluvialTerraceLevel;
     public boolean fluvialGorgeWall;
+    // The filtered terrain before a dry active bank was composed, for ordinary rock exposure.
+    public float fluvialBankBaseHeight = Float.NaN;
+    public float fluvialBankBaseGradient;
     // A lake cell far enough inside its lake to take the river climate (FluvialMarks.afterClimate).
     public boolean fluvialRiverClimate;
+    // The exact bed and water top of a narrow overlay channel, sampled at its block coordinates.
+    // Height retains the baseline terrain used by the coarse density and climate samplers.
+    public @Nullable RillPlan.Column fluvialRill;
+    public @Nullable BlockFacts.Column fluvialBlock;
     // Land biome of a lake, sampled before its optional river climate is applied.
     public Biome fluvialLakeLandBiome;
 
@@ -126,7 +137,11 @@ public class Cell {
         this.fluvialWaterLevel = other.fluvialWaterLevel;
         this.fluvialTerraceLevel = other.fluvialTerraceLevel;
         this.fluvialGorgeWall = other.fluvialGorgeWall;
+        this.fluvialBankBaseHeight = other.fluvialBankBaseHeight;
+        this.fluvialBankBaseGradient = other.fluvialBankBaseGradient;
         this.fluvialRiverClimate = other.fluvialRiverClimate;
+        this.fluvialRill = other.fluvialRill;
+        this.fluvialBlock = other.fluvialBlock;
         this.fluvialLakeLandBiome = other.fluvialLakeLandBiome;
     }
 

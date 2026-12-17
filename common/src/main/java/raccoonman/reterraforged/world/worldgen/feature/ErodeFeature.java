@@ -32,6 +32,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.feature.ErodeFeature.Config;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
@@ -72,6 +73,7 @@ public class ErodeFeature extends Feature<Config> {
 					
 					Cell cell = tileChunk.getCell(x, z);
 					int scaledY = levels.scale(cell.height);
+					if (fluvial != null && hasDressedSurface(cell, scaledY, chunk)) continue;
 					int surfaceY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
 					Holder<Biome> biome = level.getBiome(pos.set(worldX, surfaceY, worldZ));
 					
@@ -98,6 +100,13 @@ public class ErodeFeature extends Feature<Config> {
 		}
 	}
 	
+	static boolean hasDressedSurface(Cell cell, int floorY, ChunkAccess chunk) {
+		var exact = cell.fluvialBlock;
+		return exact != null && exact.solidTopY() == floorY
+			&& (exact.materialDepth() > 0 || exact.bareBedrock() || !exact.layers().isEmpty() || !exact.faces().isEmpty())
+			&& FluvialReader.materialFits(exact, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight());
+	}
+
 	// TODO expose this to config
 	@Deprecated(forRemoval = true)
 	private static Noise makeDesertErosionVariance(Levels levels) {
@@ -214,13 +223,18 @@ public class ErodeFeature extends Feature<Config> {
         }
 	}
 	
-    private static BlockState getMaterial(Config config, Noise rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
+    static BlockState getMaterial(Config config, Noise rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
     	int x = pos.getX();
     	int z = pos.getZ();
-        float height = cell.height + rand.compute(x, z, 0) * config.heightModifier();
-        float steepness = cell.gradient + rand.compute(x, z, 1) * config.slopeModifier();
+        float heightNoise = rand.compute(x, z, 0) * config.heightModifier();
+        float slopeNoise = rand.compute(x, z, 1) * config.slopeModifier();
+        float height = cell.height + heightNoise;
+        float steepness = cell.gradient + slopeNoise;
+        boolean hasSubstrate = Float.isFinite(cell.fluvialBankBaseHeight);
+        float rockHeight = hasSubstrate ? cell.fluvialBankBaseHeight + heightNoise : height;
+        float rockSlope = hasSubstrate ? cell.fluvialBankBaseGradient + slopeNoise : steepness;
 
-        if (steepness > config.rockSteepness() || height > ColumnDecorator.sampleNoise(x, z, config.rockVar(), config.rockMin())) {
+        if (rockSlope > config.rockSteepness() || rockHeight > ColumnDecorator.sampleNoise(x, z, config.rockVar(), config.rockMin())) {
             return rock(middle);
         }
 

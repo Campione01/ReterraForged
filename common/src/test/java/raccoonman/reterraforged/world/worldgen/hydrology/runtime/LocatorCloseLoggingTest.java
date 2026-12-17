@@ -23,8 +23,12 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+import raccoonman.reterraforged.test.TestDeadlines;
+
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class LocatorCloseLoggingTest {
 	private static final String MESSAGE = "A REALISTIC landmass could not be asked for ahead of its use: ";
 	private static final String LOOKUP_FAILED = "Geodesic lookup is unavailable: null";
@@ -88,7 +92,7 @@ class LocatorCloseLoggingTest {
 				};
 				try (var overlay = new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false), source, new LocalSeaRules(768, 512), 256, 1)) {
 					overlay.request(0, 0, 0, 0, priority);
-					assertTrue(entered.await(10, TimeUnit.SECONDS), "The " + priority + " locator did not start");
+					assertTrue(TestDeadlines.await(entered, 10, TimeUnit.SECONDS), "The " + priority + " locator did not start");
 				}
 			}
 		} finally {

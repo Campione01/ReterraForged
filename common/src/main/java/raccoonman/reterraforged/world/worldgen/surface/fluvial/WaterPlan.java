@@ -21,11 +21,22 @@ public final class WaterPlan {
 	private final int[] surface = new int[COLUMNS];
 	private final int[] sealBottom = new int[COLUMNS];
 	private final int[] sealTop = new int[COLUMNS];
-	private final byte[][] profile = new byte[COLUMNS][];
+	private final byte[][] profile;
+	// Q4 only: a contiguous source prefix, a falling run, and one tip code.
+	private final int[] sourceTop, high;
+	private final byte[] tips;
 	private final BitSet keepLiquid = new BitSet();
 	private boolean empty = true;
 
 	WaterPlan(int minBlockX, int minBlockZ) {
+		this(minBlockX, minBlockZ, false);
+	}
+
+	WaterPlan(int minBlockX, int minBlockZ, boolean trial) {
+		this.profile = trial ? null : new byte[COLUMNS][];
+		this.sourceTop = trial ? new int[COLUMNS] : null;
+		this.high = trial ? new int[COLUMNS] : null;
+		this.tips = trial ? new byte[COLUMNS] : null;
 		this.minBlockX = minBlockX;
 		this.minBlockZ = minBlockZ;
 		Arrays.fill(this.sealTop, -1);
@@ -41,6 +52,22 @@ public final class WaterPlan {
 
 	void setProfile(int column, byte[] blocks) {
 		this.profile[column] = blocks;
+	}
+
+	void trialProfile(int column, int sources, int top, byte tip) {
+		this.sourceTop[column] = sources;
+		this.high[column] = top;
+		this.tips[column] = tip;
+	}
+
+	/** Q4 never marks keepLiquid, so the BitSet retains only its initial word. */
+	public static long aprioriTrialBytes() {
+		return 128 + 48 + 48 + 3L * (32 + COLUMNS) + 6L * (32 + 4 * COLUMNS);
+	}
+
+	public long actualTrialBytes() {
+		if (this.profile != null) throw new IllegalStateException("Not a trial plan");
+		return aprioriTrialBytes();
 	}
 
 	void keepLiquid(int column) {
@@ -98,11 +125,19 @@ public final class WaterPlan {
 	 * stone beds. A copy.
 	 */
 	public byte[] profile(int column) {
-		return this.profile[column] == null ? new byte[0] : this.profile[column].clone();
+		if (this.profile != null) return this.profile[column] == null ? new byte[0] : this.profile[column].clone();
+		if (!hasWater(column)) return new byte[0];
+		byte[] result = new byte[this.high[column] - this.bed[column]];
+		int prefix = this.sourceTop[column] - this.bed[column];
+		Arrays.fill(result, 0, prefix, SOURCE);
+		Arrays.fill(result, prefix, result.length, FALLING);
+		result[result.length - 1] = this.tips[column];
+		return result;
 	}
 
 	/** The highest settled water or ice block of a water column: its {@link #surface}, or higher under a fall, or lower where water drains. */
 	public int waterTop(int column) {
+		if (this.profile == null) return hasWater(column) ? this.high[column] : this.bed[column];
 		return this.bed[column] + (this.profile[column] == null ? 0 : this.profile[column].length);
 	}
 
@@ -131,12 +166,28 @@ public final class WaterPlan {
 		return this.sealTop[column] >= this.sealBottom[column];
 	}
 
+	/** No profile copies in the verification loop. All warm tip fields are canonical. */
+	public boolean sameProfile(int column, WaterPlan other) {
+		if (this.profile != null && other.profile != null) return Arrays.equals(this.profile[column], other.profile[column]);
+		if (this.profile != null || other.profile != null) return Arrays.equals(profile(column), other.profile(column));
+		if (!hasWater(column) || !other.hasWater(column)) return hasWater(column) == other.hasWater(column);
+		return this.high[column] - this.bed[column] == other.high[column] - other.bed[column]
+			&& this.sourceTop[column] - this.bed[column] == other.sourceTop[column] - other.bed[column]
+			&& this.tips[column] == other.tips[column];
+	}
+
+	private boolean sameProfiles(WaterPlan other) {
+		if (this.profile != null && other.profile != null) return Arrays.deepEquals(this.profile, other.profile);
+		for (int i = 0; i < COLUMNS; i++) if (!sameProfile(i, other)) return false;
+		return true;
+	}
+
 	@Override
 	public boolean equals(Object other) {
 		return other instanceof WaterPlan plan && plan.minBlockX == this.minBlockX && plan.minBlockZ == this.minBlockZ
 			&& Arrays.equals(plan.type, this.type) && Arrays.equals(plan.landform, this.landform) && Arrays.equals(plan.bed, this.bed)
 			&& Arrays.equals(plan.surface, this.surface) && Arrays.equals(plan.sealBottom, this.sealBottom)
-			&& Arrays.equals(plan.sealTop, this.sealTop) && Arrays.deepEquals(plan.profile, this.profile) && plan.keepLiquid.equals(this.keepLiquid);
+			&& Arrays.equals(plan.sealTop, this.sealTop) && sameProfiles(plan) && plan.keepLiquid.equals(this.keepLiquid);
 	}
 
 	@Override
@@ -151,7 +202,7 @@ public final class WaterPlan {
 			if (this.hasWater(column) || this.hasSeal(column)) {
 				text.append(' ').append(column % CHUNK_SIZE).append(',').append(column / CHUNK_SIZE).append(':').append(this.type(column));
 				if (this.hasWater(column)) {
-					text.append(' ').append(this.bed[column]).append('-').append(this.surface[column]).append(" settled ").append(Arrays.toString(this.profile[column]));
+					text.append(' ').append(this.bed[column]).append('-').append(this.surface[column]).append(" settled ").append(Arrays.toString(profile(column)));
 				}
 				if (this.hasSeal(column)) {
 					text.append(" seal ").append(this.sealBottom[column]).append('-').append(this.sealTop[column]);

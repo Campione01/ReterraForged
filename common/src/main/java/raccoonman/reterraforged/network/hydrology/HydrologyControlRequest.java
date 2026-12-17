@@ -11,7 +11,7 @@ public record HydrologyControlRequest(long requestId, long sessionId, Control co
 		}
 	}
 
-	public sealed interface Control permits SetPaused, SetStartAhead, SetWorkers, SetQuality, PregenerateLandmass, Pregenerate, Cancel {
+	public sealed interface Control permits SetPaused, SetStartAhead, SetWorkers, SetQuality, SetFastMode, PregenerateLandmass, Pregenerate, Cancel {
 	}
 
 	public record SetPaused(boolean paused) implements Control {
@@ -36,6 +36,12 @@ public record HydrologyControlRequest(long requestId, long sessionId, Control co
 	public record SetQuality(HydrologySnapshot.Quality quality) implements Control {
 		public SetQuality {
 			Objects.requireNonNull(quality, "quality");
+		}
+	}
+
+	public record SetFastMode(HydrologySnapshot.FastMode fastMode) implements Control {
+		public SetFastMode {
+			Objects.requireNonNull(fastMode, "fastMode");
 		}
 	}
 

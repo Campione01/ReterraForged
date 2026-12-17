@@ -40,6 +40,17 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
+	public ReadLease retainRange(int minX, int minZ, int maxX, int maxZ) {
+		return this.owner().retainRange(minX, minZ, maxX, maxZ);
+	}
+
+	@Override
+	public RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
+		FluvialOverlay owner = this.borrow.overlay();
+		return owner == null ? RangeStatus.NEEDS_PREPARATION : owner.classifyRange(minX, minZ, maxX, maxZ);
+	}
+
+	@Override
 	public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 		return this.owner().intersects(minX, minZ, maxX, maxZ);
 	}
@@ -104,5 +115,15 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	@Override
 	public void request(int minX, int minZ, int maxX, int maxZ, Priority priority) {
 		FluvialOverlay.request(this.owner(), minX, minZ, maxX, maxZ, priority);
+	}
+
+	@Override
+	public FluvialOverlay searchOwner() {
+		return this.owner().searchOwner();
+	}
+
+	@Override
+	public void requireSearchReady(int x, int z) {
+		if (this.owner() instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
 	}
 }

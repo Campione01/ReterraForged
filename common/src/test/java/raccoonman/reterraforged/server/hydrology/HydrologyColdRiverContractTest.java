@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -52,18 +53,18 @@ class HydrologyColdRiverContractTest {
 			return vectorsAtWestEdge(ORIGIN, 5);
 		}, (id, hash) -> null); var server = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("cold-river-test-server").factory())) {
 			try {
-				Thread serverThread = server.submit(Thread::currentThread).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+				Thread serverThread = TestDeadlines.get(server.submit(Thread::currentThread), TIMEOUT_SECONDS, TimeUnit.SECONDS);
 				var request = server.submit(() -> details.tile(ORIGIN, List.of(source), true, Set.of()));
-				assertTrue(entered.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "No cold river decode started");
+				assertTrue(TestDeadlines.await(entered, TIMEOUT_SECONDS, TimeUnit.SECONDS), "No cold river decode started");
 				assertNotSame(serverThread, decode.get().thread());
 				assertEquals(source.id(), decode.get().id());
 				assertEquals(source.entryHash(), decode.get().hash());
-				HydrologyRiverTile pending = request.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+				HydrologyRiverTile pending = TestDeadlines.get(request, TIMEOUT_SECONDS, TimeUnit.SECONDS);
 				assertEquals(Detail.PARTIAL, pending.detail());
 				assertTrue(pending.segments().isEmpty());
 				release.countDown();
 				var ready = server.submit(() -> awaitAvailable(details, ORIGIN, List.of(source)))
-					.get(TIMEOUT_SECONDS + 1, TimeUnit.SECONDS);
+					.get(TestDeadlines.nanos(TIMEOUT_SECONDS + 1, TimeUnit.SECONDS), TimeUnit.NANOSECONDS);
 				assertEquals(List.of(clippedAtWestEdge(5)), ready.segments());
 			} finally {
 				release.countDown();
@@ -188,7 +189,7 @@ class HydrologyColdRiverContractTest {
 		}, (id, hash) -> vectorsAtWestEdge(ORIGIN, 9))) {
 			try {
 				details.tile(ORIGIN, sources, true, residentIds);
-				assertTrue(entered.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+				assertTrue(TestDeadlines.await(entered, TIMEOUT_SECONDS, TimeUnit.SECONDS));
 				var pending = details.tile(ORIGIN, sources, true, residentIds);
 				assertEquals(Detail.PARTIAL, pending.detail());
 				assertEquals(List.of(clippedAtWestEdge(9)), pending.segments());
@@ -224,7 +225,7 @@ class HydrologyColdRiverContractTest {
 		}, vectors -> 128 * MIB)) {
 			try {
 				details.tile(ORIGIN, sources, true, residentIds);
-				assertTrue(firstLookup.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+				assertTrue(TestDeadlines.await(firstLookup, TIMEOUT_SECONDS, TimeUnit.SECONDS));
 				assertEquals(Detail.PARTIAL, details.tile(ORIGIN, sources, true, residentIds).detail());
 				live.set(null);
 				release.countDown();
@@ -299,7 +300,7 @@ class HydrologyColdRiverContractTest {
 
 	private static void awaitRelease(CountDownLatch release) {
 		try {
-			assertTrue(release.await(2 * TIMEOUT_SECONDS, TimeUnit.SECONDS), "The test did not release the blocked decode");
+			assertTrue(TestDeadlines.await(release, 2 * TIMEOUT_SECONDS, TimeUnit.SECONDS), "The test did not release the blocked decode");
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new AssertionError("The blocked decode was interrupted", e);
@@ -326,7 +327,7 @@ class HydrologyColdRiverContractTest {
 	private static HydrologyRiverTile awaitAvailable(ColdRiverDetails details, Key key, List<Source> sources, Set<String> residentIds) throws InterruptedException {
 		long start = System.nanoTime();
 		HydrologyRiverTile tile = details.tile(key, sources, true, residentIds);
-		while (tile.detail() != Detail.AVAILABLE && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)) {
+		while (tile.detail() != Detail.AVAILABLE && System.nanoTime() - start < TestDeadlines.nanos(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
 			Thread.sleep(5);
 			tile = details.tile(key, sources, true, residentIds);
 		}

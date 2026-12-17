@@ -2,13 +2,20 @@ package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
+import java.nio.ReadOnlyBufferException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,8 +24,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.backend.HydrologyBackendDecision;
 import raccoonman.reterraforged.world.worldgen.hydrology.backend.HydrologyBackendType;
@@ -94,6 +103,62 @@ class PreviewRequestIndexArtifactTest {
 		assertEquals(expected.islands(), restored.islands());
 		assertEquals(List.of(), restored.skippedCandidates());
 		assertEquals(Map.of(), restored.resolutionGeodesicCosts());
+	}
+
+	@Test
+	void sharedProfileKeepsTheV3TailAndChargesEveryFrameAndGeometryKey() throws IOException {
+		var result = result(2);
+		byte[] expected = CanonicalLandmassFile.serialize(result.manifest(), result.canonicalLandmasses());
+		var fast = new LinkedHashMap<String, CanonicalLandmassFile.Prepared>();
+		result.canonicalLandmasses().forEach((id, member) -> fast.put(id, new CanonicalLandmassFile.Prepared(
+			member.descriptor(), member.nodeBudget(), member.geometryKeys(), ComputationProfile.FAST)));
+		assertThrows(IllegalArgumentException.class, () -> CanonicalLandmassFile.serialize(result.manifest(), fast));
+		var tail = new ByteArrayOutputStream();
+		assertTrue(CanonicalLandmassFile.tryWriteV3(tail, result.manifest(), fast, ComputationProfile.FAST, expected.length));
+		assertArrayEquals(expected, tail.toByteArray());
+		assertFalse(CanonicalLandmassFile.tryWriteV3(OutputStream.nullOutputStream(), result.manifest(), fast,
+			ComputationProfile.FAST, expected.length - 1));
+	}
+
+	@Test
+	void refusesTheFirstOversizedDescriptorBeforeStreamingItsArrays() throws IOException {
+		var codec = new PreviewRequestIndexArtifact(STORE, SEED, INPUT, SHAPING, false, ComputationProfile.FAST);
+		int oneNode = codec.serialize(fastResult(1)).length;
+		// Each additional sample adds one long to each of the three arrays, with no change in the receipt prefix.
+		int nodes = 2 + (codec.maximumPayloadBytes() - oneNode) / (3 * Long.BYTES);
+		var excessive = fastResult(nodes);
+		var written = new ByteArrayOutputStream();
+		var failure = assertThrows(ArtifactRejectedException.class, () -> codec.writeTo(excessive, written));
+		assertEquals("Preview request index exceeds its payload limit", failure.getMessage());
+		assertTrue(written.size() < oneNode, "the oversized descriptor must be refused before emitting its masks");
+	}
+
+	@Test
+	void streamingAProfiledMemberDoesNotCopyAnyDescriptorArray() throws IOException {
+		var threads = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
+		assumeTrue(threads != null && threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+			"requires per-thread allocation counts");
+		var codec = new PreviewRequestIndexArtifact(STORE, SEED, INPUT, SHAPING, false, ComputationProfile.FAST);
+		var sink = OutputStream.nullOutputStream();
+		codec.writeTo(fastResult(1), sink);
+		var large = fastResult(1 << 18);
+		long before = threads.getCurrentThreadAllocatedBytes();
+		codec.writeTo(large, sink);
+		long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+		assertTrue(allocated >= 0 && allocated < (1L << 20), () -> "allocated " + allocated + " bytes for three 2 MiB masks");
+	}
+
+	@Test
+	void descriptorCursorsCannotMutateOrConsumeTheStoredArrays() {
+		var descriptor = descriptor(256, LandmassKind.COARSE);
+		for (var view : List.of(descriptor.coarseLandMaskView(), descriptor.coastlineView(), descriptor.outletBoundaryView())) {
+			assertThrows(ReadOnlyBufferException.class, () -> view.put(0, -1L));
+			assertFalse(view.hasArray());
+			assertEquals(HydrologyDomainDescriptor.pack(1, 0), view.get());
+		}
+		assertEquals(1, descriptor.coarseLandMaskView().remaining());
+		assertEquals(1, descriptor.coastlineView().remaining());
+		assertEquals(1, descriptor.outletBoundaryView().remaining());
 	}
 
 	@Test
@@ -287,9 +352,23 @@ class PreviewRequestIndexArtifactTest {
 	}
 
 	private static HydrologyDomainDescriptor descriptor(int anchor, LandmassKind kind) {
+		return descriptor(anchor, kind, new long[] { HydrologyDomainDescriptor.pack(anchor / kind.spacing(), 0) });
+	}
+
+	private static FluvialPreparationResult fastResult(int nodes) {
+		var original = result(1);
+		long[] mask = new long[nodes];
+		Arrays.setAll(mask, index -> HydrologyDomainDescriptor.pack(1, index));
+		var descriptor = descriptor(256, LandmassKind.COARSE, mask);
+		String id = descriptor.id().value();
+		var member = original.canonicalLandmasses().get(id);
+		return withMetadata(original, Map.of(id, new CanonicalLandmassFile.Prepared(descriptor, member.nodeBudget(),
+			member.geometryKeys(), ComputationProfile.FAST)));
+	}
+
+	private static HydrologyDomainDescriptor descriptor(int anchor, LandmassKind kind, long[] mask) {
 		var land = new HydrologyBounds(anchor, 0, anchor, 0);
 		var sampled = land.expand(192);
-		long[] mask = { HydrologyDomainDescriptor.pack(anchor / kind.spacing(), 0) };
 		long hash = HydrologyDomainIntegrity.hash(SEED, DOMAIN_PRESET.value(), kind.identityVersion(), anchor, 0,
 			land, sampled, kind.spacing(), 16, 2, mask, mask, mask);
 		return new HydrologyDomainDescriptor(domainId(anchor, kind), SEED, DOMAIN_PRESET, kind.identityVersion(), anchor, 0,

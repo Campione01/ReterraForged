@@ -9,12 +9,26 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 
 /** A preparation request receipt. Each deferred row captures the inputs for one canonical landmass. */
 public record FluvialPreparationDispatch(int requestedCount, int verifiedCount, int timeBudgetSeconds, StopReason stopReason,
-	List<DeferredIsland> deferredIslands) {
+	List<DeferredIsland> deferredIslands, boolean neighborDiscoveryComplete, List<BudgetRefusal> budgetRefusals) {
+	public static final int MAXIMUM_BUDGET_REFUSALS = 64;
+
+	public FluvialPreparationDispatch(int requestedCount, int verifiedCount, int timeBudgetSeconds, StopReason stopReason,
+		List<DeferredIsland> deferredIslands, boolean neighborDiscoveryComplete) {
+		this(requestedCount, verifiedCount, timeBudgetSeconds, stopReason, deferredIslands, neighborDiscoveryComplete, List.of());
+	}
+
 	public static final int MAXIMUM_DEFERRED_ISLANDS = FluvialErosionSettings.MAXIMUM_COMPUTED_ISLANDS_MAX - 1;
+
+	public FluvialPreparationDispatch(int requestedCount, int verifiedCount, int timeBudgetSeconds, StopReason stopReason,
+		List<DeferredIsland> deferredIslands) {
+		this(requestedCount, verifiedCount, timeBudgetSeconds, stopReason, deferredIslands, true);
+	}
 
 	public FluvialPreparationDispatch {
 		Objects.requireNonNull(stopReason);
 		deferredIslands = List.copyOf(deferredIslands);
+		budgetRefusals = List.copyOf(budgetRefusals);
+		if (budgetRefusals.size() > MAXIMUM_BUDGET_REFUSALS) throw new IllegalArgumentException("Too many budget refusals");
 		if (requestedCount < 1 || requestedCount > FluvialErosionSettings.MAXIMUM_COMPUTED_ISLANDS_MAX
 			|| verifiedCount < 1 || verifiedCount > requestedCount || deferredIslands.size() > requestedCount - verifiedCount
 			|| timeBudgetSeconds < 0) {
@@ -38,6 +52,28 @@ public record FluvialPreparationDispatch(int requestedCount, int verifiedCount, 
 		var ids = new HashSet<String>();
 		for (var island : deferredIslands) {
 			if (!ids.add(island.domainId())) throw new IllegalArgumentException("Duplicate deferred landmass " + island.domainId());
+		}
+		for (var refusal : budgetRefusals) {
+			if (!ids.add(refusal.domainId())) throw new IllegalArgumentException("Duplicate preparation neighbor " + refusal.domainId());
+		}
+	}
+
+	FluvialPreparationDispatch withBudgetRefusals(List<BudgetRefusal> refusals) {
+		return new FluvialPreparationDispatch(this.requestedCount, this.verifiedCount, this.timeBudgetSeconds, this.stopReason,
+			this.deferredIslands, this.neighborDiscoveryComplete, refusals);
+	}
+
+	/**
+	 * An identified neighbor left to RTF's own rivers: its whole-landmass lattice exceeded the selected node budget, or, when
+	 * {@code uncertified}, its adaptive drainage support could not be certified.
+	 */
+	public record BudgetRefusal(String domainId, int anchorX, int anchorZ, boolean uncertified) {
+		public BudgetRefusal(String domainId, int anchorX, int anchorZ) {
+			this(domainId, anchorX, anchorZ, false);
+		}
+
+		public BudgetRefusal {
+			if (domainId == null || !domainId.matches("[0-9a-f]{32}")) throw new IllegalArgumentException("Invalid refused landmass id");
 		}
 	}
 

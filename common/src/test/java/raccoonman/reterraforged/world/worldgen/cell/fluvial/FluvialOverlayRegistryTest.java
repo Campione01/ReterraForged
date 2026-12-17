@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import com.google.gson.JsonElement;
 import com.mojang.serialization.JsonOps;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -95,7 +96,18 @@ class FluvialOverlayRegistryTest {
 	}
 
 	@Test
-	void anyPresetDifferenceIsAMismatch() {
+	void theFutureFastPreferenceDoesNotChangeLookup() {
+		FluvialOverlayRegistry registry = this.registry();
+		TestOverlay overlay = new TestOverlay();
+		Preset fast = decodedCopy(realistic);
+		fast.fluvialErosion().fastMode = true;
+		registry.register(overlay, SEED, FluvialOverlayRegistry.OVERWORLD, fast, null);
+		assertSame(overlay, registry.lookup(realistic, LOW));
+		assertSame(overlay, registry.lookup(decodedCopy(fast), LOW));
+	}
+
+	@Test
+	void otherPresetDifferencesAreMismatches() {
 		FluvialOverlayRegistry registry = this.registry();
 		registry.register(new TestOverlay(), SEED, FluvialOverlayRegistry.OVERWORLD, realistic, null);
 		List<Consumer<Preset>> changes = List.of(
@@ -187,9 +199,9 @@ class FluvialOverlayRegistryTest {
 		FluvialOverlayRegistry registry = this.registry();
 		Object server = new Object();
 		registry.register(new TestOverlay(), SEED, FluvialOverlayRegistry.OVERWORLD, realistic, server);
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+		long deadline = System.nanoTime() + TestDeadlines.nanos(30, TimeUnit.SECONDS);
 		while (registry.liveRegistrations() > 0) {
-			assertTrue(System.nanoTime() < deadline, "the registry pins an overlay nobody holds");
+			assertTrue(System.nanoTime() < deadline, "the registry pins an overlay nobody holds; " + TestDeadlines.load());
 			System.gc();
 			Thread.sleep(50);
 		}
@@ -226,7 +238,7 @@ class FluvialOverlayRegistryTest {
 			}
 			start.countDown();
 			for (Future<?> future : futures) {
-				future.get(60, TimeUnit.SECONDS);
+				TestDeadlines.get(future, 60, TimeUnit.SECONDS);
 			}
 		} finally {
 			pool.shutdownNow();

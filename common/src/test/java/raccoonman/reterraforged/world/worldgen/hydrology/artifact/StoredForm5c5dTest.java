@@ -27,11 +27,15 @@ import org.junit.jupiter.params.provider.EnumSource;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.NamedArray;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.Vectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SharedReaderIdentity;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -45,6 +49,72 @@ class StoredForm5c5dTest {
 		"layerThickness", "cliffSlope", "talusSlope");
 
 	enum Profile { ABSENT, UNCHECKED, POPULATED }
+
+	@Test
+	void sparseOwnershipSurvivesStoredFormsWithAndWithoutExactColumns(@TempDir Path directory) throws Exception {
+		var base = branchForm();
+		var one = BlockFacts.EMPTY.withUnattachedRuns(1, sink -> sink.add(3, 4, 9));
+		byte[] smallest = base.withBlockFacts(one).adaptiveFacts().encode();
+		assertArrayEquals(ownershipPayload(-1, 1, 3, 4, 9), smallest);
+		assertTrue(AdaptiveFacts.decode(smallest).blockFacts().unattachedAt(8, 3));
+
+		var spans = BlockFacts.EMPTY.withUnattachedRuns(3, sink -> {
+			sink.add(3, 4, 9);
+			sink.add(3, 14, 15);
+			sink.add(7, 1, 6);
+		});
+		var column = new BlockFacts.Column(12, 5, 2, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY,
+			Round6Contracts.Material.BASE, 0, -1, false, -1, null, List.of());
+		var withColumn = spans.withColumns(List.of(column));
+		assertTrue(withColumn.ownershipOnly().columns().isEmpty());
+		assertTrue(withColumn.ownershipOnly().unattachedAt(1, 7));
+		var plain = base.withBlockFacts(BlockFacts.of(List.of(column))).adaptiveFacts().encode();
+		var mixed = base.withBlockFacts(withColumn).adaptiveFacts().encode();
+		assertEquals(1, ByteBuffer.wrap(plain).getInt(24));
+		assertEquals(~1, ByteBuffer.wrap(mixed).getInt(24));
+		assertArrayEquals(Arrays.copyOfRange(plain, 28, plain.length), Arrays.copyOfRange(mixed, 28, plain.length));
+		assertFalse(AdaptiveFacts.decode(plain).blockFacts().unattachedAt(4, 3));
+
+		var store = store(directory);
+		var form = base.withBlockFacts(withColumn);
+		var keys = write(store, form);
+		try (var raster = store.openRaster(keys.raster())) {
+			var eager = StoredFormFiles.read(store, LIMITS, keys.raster(), keys.vectors());
+			var lazy = readLazy(store, keys, raster);
+			for (var read : List.of(eager.blockFacts(), lazy.adaptiveFacts().blockFacts())) {
+				assertEquals(new Bounds(1, 3, 15, 8), read.unattachedBounds());
+				assertTrue(read.unattachedAt(8, 3));
+				assertFalse(read.unattachedAt(9, 3));
+				assertFalse(read.unattachedAt(4, 4));
+				assertTrue(read.touchesUnattached(1, 4, 2, 8));
+				assertFalse(read.touchesUnattached(9, 3, 14, 8));
+				assertNull(read.column(8, 3));
+				assertEquals(column, read.column(12, 5));
+			}
+		}
+	}
+
+	@Test
+	void invalidUnattachedSectionsAndOutOfLatticeExtentsAreRejected() {
+		for (int[] tail : new int[][] {
+			{-1, 0}, {-1, Integer.MAX_VALUE, 0, 1, 2}, {-1, 2, 0, 1, 2},
+			{-1, 1, 0, 2, 2}, {-1, 1, Integer.MAX_VALUE, 1, 2},
+			{-1, 2, -1, -3, 1, -1, 1, 2}, {-1, 2, -1, -3, 1, -1, 0, 2}, {-1, 2, 2, 1, 3, 1, 1, 3}
+		}) {
+			assertThrows(IllegalArgumentException.class, () -> AdaptiveFacts.decode(ownershipPayload(tail)));
+		}
+		var base = branchForm();
+		var out = AdaptiveFacts.decode(ownershipPayload(-1, 1, 8, -3, 1));
+		assertTrue(out.blockFacts().unattachedAt(-3, 8));
+		assertThrows(IllegalArgumentException.class, () -> base.withBlockFacts(out.blockFacts()));
+	}
+
+	private static byte[] ownershipPayload(int... tail) {
+		var bytes = ByteBuffer.allocate((6 + tail.length) * Integer.BYTES);
+		bytes.putInt(AdaptiveFacts.VERSION).position(6 * Integer.BYTES);
+		for (int value : tail) bytes.putInt(value);
+		return bytes.array();
+	}
 
 	@ParameterizedTest
 	@EnumSource(Profile.class)
@@ -419,7 +489,7 @@ class StoredForm5c5dTest {
 			new byte[] {ChannelVectors.END_OCEAN}, new float[0], new int[0], 0, 0, cells, cells, offsets,
 			new int[offsets[offsets.length - 1]]);
 		return new StoredForm(header, new StoredForm.Tile[] {ownedTile()},
-			StoredFormCoreAccess.withShoulder(line, new float[] {250, 250}));
+			StoredFormCoreAccess.withShoulder(line, new float[] {250, 250})).withCurrentVersion();
 	}
 
 	private static StoredForm branchForm() {
@@ -430,7 +500,7 @@ class StoredForm5c5dTest {
 			new byte[] {ChannelVectors.END_OCEAN, ChannelVectors.END_JOIN},
 			new byte[] {ChannelVectors.KIND_ACTIVE, ChannelVectors.KIND_OPEN_BRANCH}, new int[] {-1, 0}, new float[] {0, .25f},
 			new float[0], new int[0], 0, 0, 2, 2, new int[] {0, 3, 3, 3, 3}, new int[] {0, 1, 3});
-		return new StoredForm(header, new StoredForm.Tile[] {ownedTile()}, branch);
+		return new StoredForm(header, new StoredForm.Tile[] {ownedTile()}, branch).withCurrentVersion();
 	}
 
 	private static StoredForm.Tile ownedTile() {
@@ -442,7 +512,7 @@ class StoredForm5c5dTest {
 
 	private static StoredForm withRead(StoredForm form, ReadParameters read) {
 		var h = form.header;
-		var header = new StoredForm.Header(h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, read);
+		var header = new StoredForm.Header(h.version, h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, read);
 		return new StoredForm(StoredFormCoreAccess.withTerrace(header, h.terraceDrainage), form.tiles, form.vectors, form.captures);
 	}
 
@@ -488,7 +558,7 @@ class StoredForm5c5dTest {
 			}
 			tiles[tx] = tile;
 		}
-		return new StoredForm(header, tiles, vectors(header, packed));
+		return new StoredForm(header, tiles, vectors(header, packed)).withCurrentVersion();
 	}
 
 	private static ChannelVectors vectors(StoredForm.Header header, boolean packed) {

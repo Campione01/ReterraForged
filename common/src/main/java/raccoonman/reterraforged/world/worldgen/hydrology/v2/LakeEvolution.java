@@ -1,5 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * Lakes drain as their rims incise. Every node on a lake's rim (the outlet included) and every lake node gets an incision
  * floor {@code level0 - lakeDrainMax}; the threshold-slope collapse may still undercut it. When any rim node of a lake has
@@ -46,6 +49,12 @@ public final class LakeEvolution {
         parent = new int[n];
         mark = new byte[n];
     }
+
+    // Available between lake passes on this solve. Flood writes every parent and height it reads.
+    // Both lake passes and planation leave the mark column clear for the next borrower.
+    int[] scratchNodes() { return parent; }
+    float[] scratchHeights() { return fill; }
+    byte[] scratchMarks() { return mark; }
 
     /** Sets the incision floor of every lake node and rim node. Called once after conditioning. */
     public static void initFloors(ErosionState st, ErosionParameters p) {
@@ -133,6 +142,10 @@ public final class LakeEvolution {
             SedimentTransport.capLakes(st, p, region, regionSize);
         }
         st.lakesChanged = true;
+        for (int q = 0; q < regionSize; q++) {
+            int node = region[q];
+            if (st.lakeId[node] < 0) st.releaseSubmergedBed(node);
+        }
         clearFloors(st, regionSize, rimSize);
         for (int q = 0; q < regionSize; q++) mark[region[q]] = 0;
         for (int q = 0; q < rimSize; q++) mark[rim[q]] = 0;
@@ -157,11 +170,16 @@ public final class LakeEvolution {
     }
 
     int relevel(ErosionState st, boolean[] footprint) {
+        return relevel(st, footprint, null);
+    }
+
+    int relevel(ErosionState st, boolean[] footprint, FlowRouting committed) {
         lastDropped = 0;
         lastNoOps = 0;
-        int lakes = st.lakeCount;
-        if (lakes == 0) return 0;
+        if (st.lakeCount == 0) return 0;
         lastDropped = dropAboveLevel(st, footprint);
+        if (committed != null && lastDropped != 0) splitLakeSpills(st, committed);
+        int lakes = st.lakeCount;
         float[] sill = new float[lakes];
         int[] sillNode = new int[lakes];
         java.util.Arrays.fill(sill, Float.POSITIVE_INFINITY);
@@ -247,6 +265,140 @@ public final class LakeEvolution {
         return count;
     }
 
+    /**
+     * Realize the existing lake relevel rule at its certified outlet. Raising the water plane only to
+     * the computed minimax label preserves the flood: every route through that lake already pays that
+     * level before reaching a terminal. The epsilon grade stays inside the wet solver workspace.
+     */
+    static int alignEpochSpills(ErosionState st, EpochDrainage topology, FlowRouting routing) {
+        return alignEpochSpills(st, topology, routing, st.joinWetFringe);
+    }
+
+    static int alignEpochSpills(ErosionState st, EpochDrainage topology, FlowRouting routing, boolean joinFringe) {
+        int raised = 0;
+        for (int q = 0; q < routing.stackSize; q++) {
+            int i = routing.stack[q];
+            int lake = st.lakeId[i];
+            int receiver = routing.receiver[i];
+            if (lake < 0) {
+                if (!joinFringe || receiver < 0) continue;
+                lake = st.lakeId[receiver];
+                if (lake < 0 || !joinSubmergedFringe(st, topology, i, lake)) continue;
+            }
+            if (st.lakeId[receiver] != lake && topology.spill(i) > st.lakeLevel[lake]) {
+                st.lakeLevel[lake] = topology.spill(i);
+                raised++;
+            }
+            st.z[i] = Math.nextUp(Math.max(st.z[receiver], st.lakeLevel[lake]));
+        }
+        if (joinFringe) closeSubmergedPits(st, topology, routing);
+        if (raised != 0) st.lakesChanged = true;
+        return raised;
+    }
+
+    private static void closeSubmergedPits(ErosionState st, EpochDrainage topology, FlowRouting routing) {
+        if (st.alluvium == null) return;
+        int[] offsets = st.lattice.offset;
+        var fringeReceivers = new HashMap<Integer, Integer>();
+        for (int q = 0; q < routing.stackSize; q++) {
+            int wet = routing.stack[q];
+            int lake = st.lakeId[wet];
+            if (lake < 0) continue;
+            for (int offset : offsets) {
+                int node = wet + offset;
+                if (!st.active(node) || st.lakeId[node] >= 0 || !(st.z[node] < st.lakeLevel[lake])
+                    || topology.basinKey(node) != topology.basinKey(wet) || hasRawDescent(st, node, offsets)
+                    || !outletRouteAvoids(routing, fringeReceivers, st.lakeOutlet[lake], node)
+                    || !joinSubmergedFringe(st, topology, node, lake)) continue;
+                fringeReceivers.put(node, wet);
+                st.z[node] = Math.nextUp(Math.max(st.z[wet], st.lakeLevel[lake]));
+            }
+        }
+    }
+
+    /** A wet path must pass its registered outlet before it reaches a dry candidate. */
+    private static boolean outletRouteAvoids(FlowRouting routing, Map<Integer, Integer> fringeReceivers,
+                                             int outlet, int candidate) {
+        // A lateral claim replaces just its own certified edge. Earlier claims stay in the forest.
+        for (int node = outlet; node >= 0; node = fringeReceivers.getOrDefault(node, routing.receiver[node])) {
+            if (node == candidate) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasRawDescent(ErosionState st, int node, int[] offsets) {
+        for (int offset : offsets) if (st.z[node + offset] < st.z[node]) return true;
+        return false;
+    }
+
+    /** Use the certified wet receiver and transfer existing represented cover into the wet bed. */
+    private static boolean joinSubmergedFringe(ErosionState st, EpochDrainage topology, int node, int lake) {
+        float plane = st.lakeLevel[lake];
+        if (st.alluvium == null || st.lakeBedFill == null || st.lakeBedFill[node] != 0f
+            || (st.flags[node] & NodeFlags.LAKE_OUTLET) != 0 || !(st.z[node] < plane)
+            || topology.spill(node) != plane) return false;
+
+        float cover = st.alluvium[node];
+        if (!st.preserveSubmergedBed(node, st.z[node], cover)) return false;
+        st.lakeId[node] = lake;
+        st.flags[node] = (byte) ((st.flags[node] & ~(NodeFlags.FILLED | NodeFlags.FLOODPLAIN)) | NodeFlags.LAKE);
+        st.lakeBedFill[node] = cover;
+        st.alluvium[node] = 0f;
+        st.deposited[node] = 0f;
+        st.lakesChanged = true;
+        st.fringeChanged = true;
+        return true;
+    }
+
+    /**
+     * A bed rising above the water can cut one lake into several components. The first member of a component
+     * in the committed downstream-first stack has a former receiver outside it. That receiver is adjacent and
+     * was already connected to a legal outlet. Use it for a detached component's first spill.
+     */
+    private void splitLakeSpills(ErosionState st, FlowRouting committed) {
+        int oldCount = st.lakeCount;
+        boolean[] visitedLake = new boolean[oldCount];
+        for (int at = 0; at < committed.stackSize; at++) {
+            int node = committed.stack[at];
+            int old = st.lakeId[node];
+            if (old < 0 || old >= oldCount || mark[node] != 0) continue;
+            int outlet = committed.receiver[node];
+            int previous = st.lakeOutlet[old];
+            int used = 1;
+            comp[0] = node;
+            mark[node] = DONE;
+            boolean touchesPrevious = false;
+            for (int q = 0; q < used; q++) {
+                int i = comp[q];
+                for (int offset : lattice.offset) {
+                    int j = i + offset;
+                    touchesPrevious |= j == previous;
+                    if (st.lakeId[j] != old || mark[j] != 0) continue;
+                    if (used == comp.length) comp = java.util.Arrays.copyOf(comp, used * 2);
+                    mark[j] = DONE;
+                    comp[used++] = j;
+                }
+            }
+            if ((visitedLake[old] || !touchesPrevious) &&
+                (outlet < 0 || mark[outlet] == DONE && st.lakeId[outlet] == old)) {
+                throw new IllegalStateException("disconnected lake has no committed receiver");
+            }
+            if (!visitedLake[old]) {
+                visitedLake[old] = true;
+                if (!touchesPrevious) {
+                    if (previous >= 0 && st.active(previous)) st.flags[previous] &= ~NodeFlags.LAKE_OUTLET;
+                    st.lakeOutlet[old] = outlet;
+                    if (st.active(outlet)) st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
+                }
+            } else {
+                int fresh = st.addLake(st.lakeLevel[old], outlet);
+                for (int q = 0; q < used; q++) st.lakeId[comp[q]] = fresh;
+                if (st.active(outlet)) st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
+            }
+        }
+        for (int i = 0; i < committed.stackSize; i++) mark[committed.stack[i]] = 0;
+    }
+
     /** Lake nodes the last {@link #relevel} took out of their lake (bed above the level), and its re-levellings that changed nothing. */
     public int lastDropped;
     public int lastNoOps;
@@ -271,6 +423,7 @@ public final class LakeEvolution {
             st.flags[i] &= ~NodeFlags.LAKE;
             st.lakeId[i] = -1;
             st.z[i] = bed[i];
+            st.releaseSubmergedBed(i);
             // 5b: such a node holds no bed fill (the rescale cut every fill to level - lakeFillDepth - bed before this).
             dropped++;
         }

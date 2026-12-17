@@ -24,21 +24,22 @@ class UncoveredLandAuditTest {
     private static final CanonicalLandmassResolver.Limits LIMITS = CanonicalLandmassResolver.Limits.PRODUCTION;
 
     @Test
-    void closedUnownedAreaAboveRetired65536ThresholdIsReportedNotStopped() {
+    void closedIndependentAreaAboveRetired65536ThresholdIsReportedNotStopped() {
         var terrain = terrain((x, z) -> x == 0 && z == 0 || x == 784 && z >= 16 && z <= 300 * 16);
         var result = measure(terrain, SMALL);
         assertTrue(result.observationCompleted());
         assertFalse(result.coverageViolation());
         assertEquals(16, result.spacing());
-        assertEquals(1, result.unownedComponentCount());
-        assertEquals(76_800, result.unownedAreaBlocksSquared());
-        assertEquals(76_800, result.largestUnownedAreaBlocksSquared());
+        assertEquals(0, result.unownedComponentCount());
+        assertEquals(1, result.fineOnlyLandmassCount());
+        assertEquals(76_800, result.fineOnlyAreaBlocksSquared());
+        assertFalse(result.components().getFirst().ownedByAuditedLandmass());
         assertEquals(new HydrologyBounds(784, 16, 784, 4800), result.components().getFirst().bounds());
         assertTrue(result.components().getFirst().bounds().maxZ() > result.observationBounds().maxZ());
     }
 
     @Test
-    void fullClosuresOnEitherSideOf400000AreCountedOnceWithoutThresholdStops() {
+    void fullClosuresOnEitherSideOfTheRetired400000ThresholdAreCountedOnce() {
         var terrain = terrain((x, z) -> x == 0 && z == 0
             || x == 784 && z >= 16 && z <= 1562 * 16
             || x == 816 && z >= 16 && z <= 1563 * 16);
@@ -46,24 +47,30 @@ class UncoveredLandAuditTest {
         var result = measure(terrain, lattice);
         assertTrue(result.observationCompleted());
         assertFalse(result.coverageViolation());
-        assertEquals(1, result.unownedComponentCount());
-        assertEquals(399_872, result.unownedAreaBlocksSquared());
-        assertEquals(1, result.fineOnlyLandmassCount());
-        assertEquals(java.util.List.of(400_128L), result.fineOnlyAreasBlocksSquared());
-        assertNotNull(result.components().stream().filter(c -> c.disposition() == FineLandComponents.Disposition.FINE_ONLY)
-            .findFirst().orElseThrow().fineOnlyId());
+        assertEquals(0, result.unownedComponentCount());
+        assertEquals(2, result.fineOnlyLandmassCount());
+        assertEquals(java.util.List.of(399_872L, 400_128L), result.fineOnlyAreasBlocksSquared());
+        var ids = result.components().stream().map(UncoveredLandAudit.Component::fineOnlyId).toList();
+        ids.forEach(id -> assertNotNull(id));
+        assertEquals(2L, ids.stream().distinct().count());
     }
 
     @Test
-    void wholeAttachedIsletCrossing768UsesTheFinalLatticeNotTheInitialEstimate() {
+    void independentIsletCrossing768UsesItsOwnFinalLatticeForCoverage() {
         var terrain = terrain((x, z) -> x == 0 && z == 0 || z == 16 && x >= 752 && x <= 800);
-        var narrow = measure(terrain, SMALL);
+        var coarse = measure(terrain, SMALL);
+        assertTrue(coarse.observationCompleted());
+        assertFalse(coarse.coverageViolation());
+        assertFalse(coarse.components().getFirst().ownedByAuditedLandmass());
+        var owner = descriptor(terrain, 752, 16);
+        var narrow = UncoveredLandAudit.measure(owner, SMALL, terrain, () -> false, LIMITS);
         assertTrue(narrow.coverageViolation());
         assertFalse(narrow.observationCompleted());
         assertEquals(4, narrow.observedOwnedOutsideFinalNodes());
-        assertEquals(FineLandComponents.Disposition.ATTACHED, narrow.components().getFirst().disposition());
+        assertEquals(FineLandComponents.Disposition.FINE_ONLY, narrow.components().getFirst().disposition());
+        assertTrue(narrow.components().getFirst().ownedByAuditedLandmass());
         var finalLattice = new PreparationLattice(0, 0, 16, 51, 3, true);
-        var complete = measure(terrain, finalLattice);
+        var complete = UncoveredLandAudit.measure(owner, finalLattice, terrain, () -> false, LIMITS);
         assertTrue(complete.observationCompleted());
         assertFalse(complete.coverageViolation());
         assertEquals(1024, complete.components().getFirst().areaBlocksSquared());
@@ -85,9 +92,11 @@ class UncoveredLandAuditTest {
         var terrain = terrain((x, z) -> x == 0 && z == 0 || x == -784 && z == -16 || x == -800 && z == -32 || x == 1600 && z == 16);
         var result = measure(terrain, SMALL);
         assertTrue(result.observationCompleted());
-        assertEquals(2, result.unownedComponentCount());
-        assertEquals(512, result.unownedAreaBlocksSquared());
-        assertEquals(256, result.largestUnownedAreaBlocksSquared());
+        assertEquals(0, result.unownedComponentCount());
+        assertEquals(2, result.fineOnlyLandmassCount());
+        assertEquals(512, result.fineOnlyAreaBlocksSquared());
+        assertEquals(java.util.List.of(256L, 256L), result.fineOnlyAreasBlocksSquared());
+        assertEquals(2L, result.components().stream().map(UncoveredLandAudit.Component::fineOnlyId).distinct().count());
     }
 
     @Test

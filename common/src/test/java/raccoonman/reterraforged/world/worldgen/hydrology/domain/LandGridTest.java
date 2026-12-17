@@ -17,14 +17,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 
 /**
  * The shared 16-grid LAND bits give every flood the region a plain flood over the terrain gives, with or without a sampling pool,
  * and a flood never waits for the pool: not in its queue, not for a pass a worker has started.
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LandGridTest {
 	/** An island of about 20,000 grid nodes with sea holes and a long peninsula, crossing many 32-node tiles. */
 	static boolean land(int gx, int gz) {
@@ -87,7 +90,7 @@ class LandGridTest {
 		TerrainSurfaceSampler asking = (x, z, out) -> {
 			// The flood's first own sample waits until the worker is inside the pass of the start's tile.
 			if (first.getAndSet(false)) {
-				try { assertTrue(workerInside.await(30, TimeUnit.SECONDS), "the worker started the tile's pass"); }
+				try { assertTrue(TestDeadlines.await(workerInside, 30, TimeUnit.SECONDS), "the worker started the tile's pass"); }
 				catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			}
 			TERRAIN.sample(x, z, out);

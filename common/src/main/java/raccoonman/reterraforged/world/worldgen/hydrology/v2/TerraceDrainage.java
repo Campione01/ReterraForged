@@ -24,6 +24,9 @@ public final class TerraceDrainage {
     public interface HeightSource {
         float height(int x, int z);
 
+        /** Optionally prepare exact frames before this coordinator's first reads. */
+        default void prefillFrames(int x0, int z0, int stride, int tilesX, int tilesZ) {}
+
         /**
          * Fills the caller-owned array with the exact {@link #height(int, int)} samples for this square.
          * Samples are written in row-major order at {@code destination[z * edge + x]}, with x and z
@@ -102,7 +105,7 @@ public final class TerraceDrainage {
 
     private static StoredForm with(StoredForm form, TerraceDrainage drainage) {
         StoredForm.Header h = form.header;
-        var header = new StoredForm.Header(h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, h.read, drainage);
+        var header = h.withTerraceDrainage(drainage);
         return new StoredForm(header, form.tiles, form.vectors, form.captures);
     }
 

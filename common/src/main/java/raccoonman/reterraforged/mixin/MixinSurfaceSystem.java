@@ -89,7 +89,8 @@ class MixinSurfaceSystem {
 			GeneratorContext context = state.generatorContext();
 			if (context != null && context.fluvialOverlay() != null) {
 				SurfaceRules.Context surfaceContext = (SurfaceRules.Context) input;
-				return FluvialSurfaceRule.wrap((SurfaceRules.SurfaceRule) base, context, surfaceContext.chunk.getPos(), this.defaultBlock);
+				return FluvialSurfaceRule.wrap((SurfaceRules.SurfaceRule) base, context, surfaceContext.chunk,
+					this.defaultBlock, surfaceContext.biomeGetter);
 			}
 		}
 		return base;

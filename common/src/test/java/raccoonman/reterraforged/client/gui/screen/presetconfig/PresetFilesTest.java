@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -44,6 +45,24 @@ class PresetFilesTest {
 		assertTrue(PresetFiles.isTemporary(Path.of(temporary)), "the write goes to a temporary name: " + temporary);
 		assertEquals("replace " + temporary + " -> Mine.json", storage.operations.get(1));
 		assertFalse(entry.isDirty(), "a save makes the written preset the saved copy");
+	}
+
+	@Test
+	void aFileSystemWithoutAnAtomicReplaceFailsTheSaveInsteadOfMovingInTwoSteps() {
+		List<String> moves = new java.util.ArrayList<>();
+		IOException failure = assertThrows(IOException.class, () -> PresetFiles.replaceAtomically(Path.of("a.tmp"), TARGET, (source, target, options) -> {
+			moves.add(java.util.Arrays.toString(options));
+			if (java.util.Arrays.asList(options).contains(java.nio.file.StandardCopyOption.ATOMIC_MOVE)) {
+				throw new java.nio.file.AtomicMoveNotSupportedException(source.toString(), target.toString(), "other volume");
+			}
+		}));
+		assertEquals(List.of("[ATOMIC_MOVE, REPLACE_EXISTING]"), moves, "no second, non-atomic move");
+		assertTrue(failure.getCause() instanceof java.nio.file.AtomicMoveNotSupportedException);
+		assertTrue(failure.getMessage().contains("Mine.json"), failure.getMessage());
+
+		List<String> atomic = new java.util.ArrayList<>();
+		assertDoesNotThrow(() -> PresetFiles.replaceAtomically(Path.of("a.tmp"), TARGET, (source, target, options) -> atomic.add(target.toString())));
+		assertEquals(List.of(TARGET.toString()), atomic);
 	}
 
 	@Test

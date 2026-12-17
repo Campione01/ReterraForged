@@ -1,5 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.cell.terrain.populator;
 
+import java.util.function.Supplier;
+
+import com.google.common.base.Suppliers;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
@@ -11,9 +15,15 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.noise.module.TerrainNoiseBounds;
 
 public class ArchipelagoPopulator implements CellPopulator {
+	private static final int MASK_RANGE = 1 << 16;
+	private static final NoiseRange MASK_AXIS = new NoiseRange(-MASK_RANGE, MASK_RANGE);
+	private static final NoiseRange.Box MASK_BOX = new NoiseRange.Box(MASK_AXIS, MASK_AXIS);
+	private final Supplier<Boolean> finiteMasks;
 	private IslandSettings settings;
 	private Levels levels;
 	private ControlPoints controlPoints;
@@ -92,10 +102,68 @@ public class ArchipelagoPopulator implements CellPopulator {
 		this.islandWeirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.source();
 		this.beachErosion = Erosion.LEVEL_4.source();
 		this.beachWeirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.source();
+		this.finiteMasks = Suppliers.memoize(() -> this.finiteMasks(MASK_BOX));
 	}
 
 	public boolean isEnhanced() {
 		return this.enhanced;
+	}
+
+	/** Either zero mask is sufficient to rule out every island column in the box. */
+	public boolean inactive(NoiseRange.Box terrainBox) {
+		if (!(terrainBox.within(MASK_RANGE) ? this.finiteMasks.get() : this.finiteMasks(terrainBox))) return false;
+		float threshold = NoiseUtil.clamp(1.0F - this.settings.islandDensity * 0.8F, 0.05F, 0.98F);
+		if (!Float.isFinite(threshold)) return false;
+		return NoiseRange.bound(this.densityNoise, terrainBox, 0).hi() <= threshold
+			|| NoiseRange.bound(this.sizeNoise, terrainBox, 0).hi() <= 0.5F;
+	}
+
+	/** Bound the actual product of the shape and density masks, including the submerged island shelf. */
+	public boolean remainsSubmerged(NoiseRange.Box box, float oceanHigh, float water, boolean geometry) {
+		// Even a zero mask multiplies the other mask at the point sampler. Certify both inputs,
+		// including the optional beach perturbation, before taking a zero-factor shortcut.
+		if (!(box.within(MASK_RANGE) ? this.finiteMasks.get() : this.finiteMasks(box))) return false;
+		float threshold = NoiseUtil.clamp(1.0F - this.settings.islandDensity * 0.8F, 0.05F, 0.98F);
+		if (!Float.isFinite(threshold)) return false;
+		var density = NoiseRange.bound(this.densityNoise, box, 0);
+		if (density.hi() <= threshold) return true;
+		var size = NoiseRange.bound(this.sizeNoise, box, 0);
+		if (size.hi() <= 0.5F) return true;
+		if (!density.finite() || !size.finite()) return false;
+		float fade = NoiseUtil.clamp((1.0F - threshold) * 0.5F, 0.04F, 0.12F);
+		float alpha = smoothUpper(0.5F, 1, size.hi()) * smoothUpper(threshold, threshold + fade, density.hi());
+		if (alpha <= 0.001F) return true;
+		float width = NoiseUtil.clamp(Math.max(0.05F, this.settings.beachWidth), 0.05F, 0.45F);
+		float shelfEnd = NoiseUtil.clamp(width * 0.65F, 0.04F, 0.35F);
+		if (!geometry || !(alpha <= shelfEnd) || !Float.isFinite(this.settings.beachCoverage)
+				|| !Float.isFinite(this.levels.ground)) return false;
+		// beachEnd is strictly above shelfEnd. A geometry sample never enters the mountain branch
+		// here and its beach alpha is exactly zero. The shelf and optional coastal fade are lerps
+		// between nonnegative finite heights. Allow the cubic weight and both rounded lerps to overshoot.
+		int depth = Math.max(2, Math.round(4.0F + this.settings.offshoreDepth * 10.0F));
+		float high = Math.max(oceanHigh, this.levels.water(-depth));
+		return high + 64 * Math.ulp(4 * Math.max(high, water)) <= water;
+	}
+
+	private boolean finiteMasks(NoiseRange.Box box) {
+		return TerrainNoiseBounds.of(this.densityNoise, box, 0, false).finite()
+			&& TerrainNoiseBounds.of(this.sizeNoise, box, 0, false).finite()
+			&& (!this.enhanced || TerrainNoiseBounds.of(this.beachVariance, box, 0, false).finite());
+	}
+
+	private static float smoothUpper(float low, float high, float value) {
+		float alpha = NoiseUtil.clamp((value - low) / (high - low), 0, 1);
+		return NoiseRange.hermite(new NoiseRange(0, alpha)).hi();
+	}
+
+	/** A legacy island skips overground terrain. The enhanced fade is exactly zero past its upper endpoint. */
+	public float overgroundCutoff() {
+		if (!this.enhanced) return Float.NEGATIVE_INFINITY;
+		if (this.settings.generationMode != IslandGenerationMode.ENHANCED) return Float.POSITIVE_INFINITY;
+		float oceanEnd = Math.max(this.controlPoints.deepOcean, this.controlPoints.islandCoast);
+		float start = Math.min(this.controlPoints.deepOcean, oceanEnd - IslandGenerationPolicy.MIN_FADE_WIDTH);
+		float end = Math.max(oceanEnd, this.coastalJoinEnd);
+		return end > start && Float.isFinite(end - start) ? end : Float.POSITIVE_INFINITY;
 	}
 
 	@Override

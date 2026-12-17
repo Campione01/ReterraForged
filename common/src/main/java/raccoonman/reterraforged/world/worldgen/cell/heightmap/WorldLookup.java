@@ -7,6 +7,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
@@ -66,6 +67,13 @@ public class WorldLookup {
 
 	private boolean sample(Cell cell, int x, int z, boolean load, boolean applyClimate) {
 		this.requireLiveOwner();
+		if (this.overlay != null && HydrologySearch.active(this.overlay)) {
+			HydrologySearch.checkTime();
+			if (this.computeCached(cell, x, z)) return true;
+			if (this.overlay instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
+			if (load) throw HydrologySearch.unavailable();
+			return this.compute(cell, x, z, applyClimate);
+		}
 		if (load && this.computeAccurate(cell, x, z)) {
 			return true;
 		}

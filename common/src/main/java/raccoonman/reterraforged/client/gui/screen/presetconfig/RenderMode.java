@@ -4,6 +4,8 @@ import java.awt.Color;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 
 public enum RenderMode {
@@ -126,7 +128,24 @@ public enum RenderMode {
             float brightness = 0.8F;
             return rgba(cell.terrain.getRenderHue(), saturation, brightness);
         }
-    };
+    },
+    FLUVIAL_EROSION,
+    FLUVIAL_LANDFORM,
+    FLUVIAL_PALEOCHANNEL,
+    FLUVIAL_DEPOSIT,
+    // Where the water goes: channels by how much they carry, the depressions that hold lakes, and the river mouths.
+    FLUVIAL_FLOW;
+
+    static final int FLOW_LAND = rgba(55, 61, 65);
+    static final int FLOW_SEA = rgba(28, 42, 66);
+    static final int FLOW_LAKE = rgba(168, 98, 222);
+    static final int FLOW_WETLAND = rgba(104, 88, 126);
+    static final int FLOW_OUTLET = rgba(246, 212, 58);
+    // Channel widths from one block to this many map from the dimmest to the brightest channel colour, on a log scale.
+    static final double FLOW_FULL_WIDTH = 32.0;
+    // Runoff areas in square blocks span several orders of magnitude, so the same colour ramp runs on a log scale between these two.
+    static final double FLOW_DIM_AREA = 1024.0;
+    static final double FLOW_FULL_AREA = 4194304.0;
 
     public int getColor(Cell cell, Levels levels) {
         if (!this.handlesWater() && cell.height < levels.water) {
@@ -141,7 +160,57 @@ public enum RenderMode {
         return getColor(cell, levels, scale, bias);
     }
 
-    public abstract int getColor(Cell cell, Levels levels, float scale, float bias);
+    public int getColor(Cell cell, Levels levels, float scale, float bias) {
+        return HYPSOMETRIC.getColor(cell, levels, scale, bias);
+    }
+
+    boolean fluvialFacts() {
+        return this == FLUVIAL_EROSION || this == FLUVIAL_LANDFORM || this == FLUVIAL_PALEOCHANNEL || this == FLUVIAL_DEPOSIT
+            || this == FLUVIAL_FLOW;
+    }
+
+    /** A channel of this width in blocks; the width stands for how much water it carries, since wider channels carry more. */
+    static int flowChannel(double width) {
+        return flowChannel(width, Float.NaN);
+    }
+
+    /** A channel by the area that drains into it; without a usable area it falls back to its width. */
+    static int flowChannel(double width, float runoffArea) {
+        double t;
+        if (Float.isFinite(runoffArea) && runoffArea > 0.0F) {
+            t = Math.min(1.0, Math.max(0.0, Math.log(runoffArea / FLOW_DIM_AREA) / Math.log(FLOW_FULL_AREA / FLOW_DIM_AREA)));
+        } else {
+            t = Double.isFinite(width) && width > 1.0 ? Math.min(1.0, Math.log(width) / Math.log(FLOW_FULL_WIDTH)) : 0.0;
+        }
+        return rgba((int) Math.round(38 + (92 - 38) * t), (int) Math.round(118 + (238 - 118) * t), (int) Math.round(128 + (250 - 128) * t));
+    }
+
+    int fluvialColor(PreviewProjection.Pixel pixel) {
+        return switch (this) {
+            case FLUVIAL_EROSION -> intensity(pixel.erosionDepth(), 16, 230, 88, 52);
+            case FLUVIAL_DEPOSIT -> intensity(pixel.deposited(), 6, 238, 193, 65);
+            case FLUVIAL_PALEOCHANNEL -> pixel.relict() == Round6Contracts.NO_KEY ? rgba(55, 61, 65)
+                : intensity(Double.isFinite(pixel.relictEdge()) ? 1.0 - Math.min(0.0, pixel.relictEdge()) : 1.0, 6, 189, 116, 221);
+            case FLUVIAL_LANDFORM -> switch (pixel.legend()) {
+                case BED_GRAVEL -> rgba(144, 156, 160);
+                case BEDROCK_GORGE_WALL -> rgba(98, 102, 113);
+                case COLLUVIAL_SLOPE, TALUS -> rgba(162, 118, 88);
+                case ALLUVIAL_PLAIN -> rgba(108, 161, 107);
+                case TERRACE_GRAVEL -> rgba(213, 163, 101);
+                case OXBOW_WETLAND, WETLAND_MUD -> rgba(67, 143, 145);
+                case DRY_PALEOCHANNEL -> rgba(178, 114, 207);
+                default -> rgba(55, 61, 65);
+            };
+            // The flow view needs a pixel's neighbours and its channel width; ReadyPreviewFacts colours it for the whole frame.
+            default -> throw new IllegalArgumentException("Mode has no fluvial colour");
+        };
+    }
+
+    private static int intensity(double value, int full, int red, int green, int blue) {
+        double t = Math.min(1.0, Math.max(0.0, value / full));
+        return rgba((int) Math.round(55 + (red - 55) * t), (int) Math.round(61 + (green - 61) * t),
+            (int) Math.round(65 + (blue - 65) * t));
+    }
 
     public boolean handlesWater() {
         return false;

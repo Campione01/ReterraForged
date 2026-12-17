@@ -16,14 +16,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+
+import raccoonman.reterraforged.test.TestDeadlines;
 
 /**
  * The overlay's locate lock: a cell's discovery (a region flood included) runs outside it, so a slow discovery never holds back an
  * unrelated cell; merging the discovered plans and publishing the cell happen under it, first writer wins.
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class OverlayLocateLockTest {
 	private static final class SlowSource implements LandmassSource {
+		final CountDownLatch slowEntered = new CountDownLatch(1);
 		final CountDownLatch otherDone = new CountDownLatch(1);
 		final AtomicBoolean lockHeldDuringDiscovery = new AtomicBoolean();
 		final AtomicInteger discoveries = new AtomicInteger();
@@ -39,7 +44,8 @@ class OverlayLocateLockTest {
 			if (Thread.holdsLock(this.locateLock)) this.lockHeldDuringDiscovery.set(true);
 			if (cellX == 0 && cellZ == 0) {
 				// The slow cell: a first touch flooding its region, still running while the other cell is discovered.
-				try { assertTrue(this.otherDone.await(20, TimeUnit.SECONDS), "the unrelated cell waited behind the slow one"); }
+				this.slowEntered.countDown();
+				try { assertTrue(TestDeadlines.await(this.otherDone, 20, TimeUnit.SECONDS), "the unrelated cell waited behind the slow one"); }
 				catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			}
 			return new CellDiscovery(List.of(), null, ExactOwnership.constant(16, CellDiscovery.UNOWNED));
@@ -67,10 +73,10 @@ class OverlayLocateLockTest {
 			ExecutorService pool = Executors.newSingleThreadExecutor();
 			try {
 				var slow = pool.submit(() -> discover.invoke(overlay, 0, 0));
-				while (source.discoveries.get() == 0) Thread.onSpinWait();
+				assertTrue(TestDeadlines.await(source.slowEntered, 20, TimeUnit.SECONDS), "the slow discovery never started");
 				discover.invoke(overlay, 1000, 0);
 				source.otherDone.countDown();
-				slow.get(30, TimeUnit.SECONDS);
+				TestDeadlines.get(slow, 30, TimeUnit.SECONDS);
 			} finally {
 				source.otherDone.countDown();
 				pool.shutdownNow();

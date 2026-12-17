@@ -18,16 +18,15 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Fl
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput.BoundaryMode;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 
 final class LatticeSampler {
 	private static final int BAND_ROWS = 8;
-	private static final int DRIVER_SPACING = 64;
+	private static final int DRIVER_SPACING = ClimateRunoffControls.STEP;
 	private static final int GROUND_BYTES_PER_NODE = Float.BYTES + Byte.BYTES + Long.BYTES;
-	// An owned block rounds to its nearest node, but the reader samples floor(u)-1 through floor(u)+2.
-	private static final int READER_SPLINE_MARGIN_NODES = 2;
 
 	private LatticeSampler() {
 	}
@@ -40,11 +39,23 @@ final class LatticeSampler {
 		}
 	}
 
-	record SampledLattice(PreparationLattice lattice, Sampled sampled, int growthSteps) {
+	record SampledLattice(PreparationLattice lattice, Sampled sampled, int growthSteps, ClimateRunoffControls climate) {
+		SampledLattice(PreparationLattice lattice, Sampled sampled, int growthSteps) {
+			this(lattice, sampled, growthSteps, null);
+		}
+	}
+
+	@FunctionalInterface
+	interface ClimateProducer {
+		ClimateRunoffControls build(Heightmap heightmap, PreparationLattice lattice, LatticeClimateSamples samples);
 	}
 
 	static final class SamplingMetrics {
+		private final ClimateProducer climate;
 		private long coverageNanos;
+
+		SamplingMetrics() { this(null); }
+		SamplingMetrics(ClimateProducer climate) { this.climate = climate; }
 
 		long coverageNanos() { return this.coverageNanos; }
 	}
@@ -220,6 +231,7 @@ final class LatticeSampler {
 		int driverHeight = drivers.height();
 		float[] coarseErodibility = new float[drivers.nodes()];
 		float[] coarseRain = new float[drivers.nodes()];
+		var staged = metrics == null || metrics.climate == null ? null : LatticeClimateSamples.forLattice(lattice, driverWidth, driverHeight);
 		bands.forRows(driverHeight, (from, to) -> {
 			var sample = new FluvialDriverSampler.Sample();
 			try (var resource = Cell.getResource()) {
@@ -233,15 +245,17 @@ final class LatticeSampler {
 						int n = j * driverWidth + i;
 						coarseErodibility[n] = Drivers.erodibility(sample.terrainClass());
 						coarseRain[n] = Drivers.rain(sample.moisture(), Drivers.MOISTURE_LOW, Drivers.MOISTURE_HIGH);
+						if (staged != null) staged.store(n, sample, cell.biome, units, heightmap.levels().waterY);
 					}
 				}
 			}
 			reports.sampled((long) (to - from) * driverWidth);
 		});
 
+		var climate = staged == null ? null : metrics.climate.build(heightmap, lattice, staged);
 		int[] nearestX = new int[lattice.width()];
 		for (int i = 0; i < nearestX.length; i++) nearestX[i] = driverIndex(lattice.blockX(i), drivers.originX(), driverWidth);
-		float[] erodibility = new float[lattice.nodes()];
+		float[] erodibility = staged == null ? new float[lattice.nodes()] : staged.erodibility;
 		float[] rain = new float[lattice.nodes()];
 		bands.forRows(lattice.height(), (from, to) -> {
 			for (int j = from; j < to; j++) {
@@ -260,7 +274,7 @@ final class LatticeSampler {
 		var kinds = ground.kinds();
 		var sampled = new Sampled(ground.elevation(), kinds.nodeKind(), kinds.owned(), erodibility, rain,
 			kinds.riverContinents(), kinds.landNodes(), seaLevel, units, geometry == null ? BoundaryMode.LEGACY_CUT : BoundaryMode.OWNED_DIVIDE);
-		return new SampledLattice(lattice, sampled, ground.growthSteps());
+		return new SampledLattice(lattice, sampled, ground.growthSteps(), climate);
 	}
 
 	private static Ground sampleGround(Heightmap heightmap, PreparationLattice lattice, long[] coarseLand, int coarseSpacing,
@@ -268,7 +282,7 @@ final class LatticeSampler {
 		LongPredicate alreadyOwned, float water, int units, float seaLevel, LatticeGrowth growth, GrowthPreflight preflight, LandmassOwnership geometry)
 		throws FluvialPreparationRefusedException {
 		GroundBuffers ground = new GroundBuffers(lattice);
-		sampleStrip(heightmap, ground, null, bands, cancelled, reports, water, units);
+		sampleStrip(heightmap, ground, null, bands, cancelled, reports, water, units, geometry);
 		if (geometry != null) clipLand(ground, null, geometry, cancelled);
 		if (growth == null) {
 			return new Ground(lattice, ground.elevation(), NodeKindBuilder.build(lattice, ground.elevation(), ground.candidates(),
@@ -281,7 +295,7 @@ final class LatticeSampler {
 			landNodes += NodeKindBuilder.completePartition(lattice, ground.candidates(), cancelled, contact);
 			checkCanonicalExtent(contact, lattice, geometry.seedBounds());
 		}
-		int clearance = NodeKindBuilder.ringNodes(lattice.spacing()) + READER_SPLINE_MARGIN_NODES;
+		int clearance = NodeKindBuilder.clearanceNodes(lattice.spacing());
 		contact.requireClearance(lattice, clearance);
 		int growthSteps = 0;
 		while (contact.hit()) {
@@ -293,7 +307,7 @@ final class LatticeSampler {
 			Footprint old = Footprint.of(current, next);
 			reports.replan((long) next.nodes() - current.nodes() + DriverGrid.of(next).nodes());
 			ground = ground.resize(next, old, cancelled);
-			sampleStrip(heightmap, ground, old, bands, cancelled, reports, water, units);
+			sampleStrip(heightmap, ground, old, bands, cancelled, reports, water, units, geometry);
 			if (geometry != null) clipLand(ground, old, geometry, cancelled);
 			contact.shift(old.x(), old.z());
 			landNodes += NodeKindBuilder.continueFlood(next, ground.candidates(), old.x(), old.z(), old.width(), old.height(), cancelled, contact);
@@ -327,13 +341,16 @@ final class LatticeSampler {
 					continue;
 				}
 				int n = j * lattice.width() + i;
-				if (candidates[n] == NodeKindBuilder.CANDIDATE && !geometry.land(lattice.blockX(i), z)) candidates[n] = 0;
+				if (candidates[n] == DIRECT_LAND) candidates[n] = NodeKindBuilder.CANDIDATE;
+				else if (candidates[n] == NodeKindBuilder.CANDIDATE && !geometry.land(lattice.blockX(i), z)) candidates[n] = 0;
 			}
 		}
 	}
 
+	private static final byte DIRECT_LAND = 3;
+
 	private static void sampleStrip(Heightmap heightmap, GroundBuffers ground, Footprint old, Bands bands,
-		BooleanSupplier cancelled, SamplingProgress reports, float water, int units) {
+		BooleanSupplier cancelled, SamplingProgress reports, float water, int units, LandmassOwnership geometry) {
 		PreparationLattice lattice = ground.lattice();
 		int width = lattice.width();
 		float shallowOcean = heightmap.controlPoints().shallowOcean;
@@ -341,6 +358,7 @@ final class LatticeSampler {
 		bands.forRows(lattice.height(), (from, to) -> {
 			try (var resource = coastal ? Resource.<Cell>empty() : Cell.getResource()) {
 				Cell cell = coastal ? new Cell.GeometrySample() : resource.get();
+				var witness = new raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler.Sample();
 				long count = 0;
 				for (int j = from; j < to; j++) {
 					checkCancelled(cancelled);
@@ -359,7 +377,8 @@ final class LatticeSampler {
 						if (!Float.isFinite(base)) throw new IllegalStateException("Non-finite terrain elevation at " + x + ", " + z);
 						ground.elevation()[n] = base;
 						if (cell.continentEdge > shallowOcean && cell.height > water) {
-							ground.candidates()[n] = NodeKindBuilder.CANDIDATE;
+							byte direct = geometry == null ? 0 : geometry.directLand(x, z, witness);
+							ground.candidates()[n] = direct > 0 ? DIRECT_LAND : direct < 0 ? 0 : NodeKindBuilder.CANDIDATE;
 							ground.riverMaps()[n] = HydrologyDomainDescriptor.pack(cell.continentX, cell.continentZ);
 						}
 					}

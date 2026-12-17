@@ -15,6 +15,7 @@ import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
@@ -105,9 +106,9 @@ class FluvialPreparationServiceTest {
 		var closed = new AtomicInteger();
 		var progress = new ArrayList<FluvialPreparationProgress>();
 		Path first = directory.resolve("canonical-1"), second = directory.resolve("canonical-4");
-		var serial = CanonicalWorldFixture.service(store(first), 1, () -> 256L << 20, land, closed);
+		var serial = CanonicalWorldFixture.service(store(first), 1, () -> 512L << 20, land, closed);
 		var a = serial.prepare(request, () -> false, progress::add);
-		var b = CanonicalWorldFixture.service(store(second), 4, () -> 256L << 20, land, closed).prepare(request, () -> false, ignored -> {});
+		var b = CanonicalWorldFixture.service(store(second), 4, () -> 512L << 20, land, closed).prepare(request, () -> false, ignored -> {});
 		assertEquals(a.manifestKey(), b.manifestKey());
 		assertEquals(snapshot(first), snapshot(second));
 		assertEquals(1, a.canonicalLandmasses().size());
@@ -116,7 +117,7 @@ class FluvialPreparationServiceTest {
 		assertEquals(fineOnly ? LandmassKind.FINE_ONLY : LandmassKind.COARSE, prepared.descriptor().canonicalKind().orElseThrow());
 		assertEquals(FluvialQuality.DETAILED.nodeBudget(), prepared.nodeBudget());
 		assertThrows(UnsupportedOperationException.class, () -> a.canonicalLandmasses().clear());
-		var direct = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20, land, closed);
+		var direct = CanonicalWorldFixture.preparation(preset, SEED, () -> 512L << 20, land, closed);
 		BlockPos point = fineOnly ? new BlockPos(16, 0, 16) : BlockPos.ZERO;
 		var resolved = assertInstanceOf(LandmassPreparation.Resolved.class, direct.resolve(point, PreparationWork.fixed(1, 4, () -> false)));
 		assertEquals(prepared.descriptor().id(), resolved.descriptor().id());
@@ -274,6 +275,37 @@ class FluvialPreparationServiceTest {
 	}
 
 	@Test
+	void editorAdviceAndStartRespectTheInjectedHeapBudget(@TempDir Path directory) throws Exception {
+		var preset = canonicalRequest(FluvialQuality.DRAFT, false).preset();
+		preset.fluvialErosion().fastMode = false;
+		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
+		long peak = 512L << 20, pending = 2L << 20;
+		var budget = new AtomicLong(peak + pending);
+		var service = CanonicalWorldFixture.service(store(directory), 1, budget::get,
+			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
+		var account = new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {}), System::nanoTime, HEAP, () -> HEAP);
+		service.forecastForTest(account, input -> new FullModeMemoryForecast.Peak(peak, 0L));
+		service.computeForTest((plan, ordinal) -> {
+			throw new AssertionError("Start must refuse before solving");
+		});
+
+		var expected = new FluvialPreparationRefusedException.Forecast(6656, 6144, false);
+		try (var peer = account.open()) {
+			peer.admit(pending, pending, HEAP, account.snapshot());
+			assertNull(service.estimateEditor(request, () -> false, null).orElseThrow().advice());
+			budget.decrementAndGet();
+			var advice = service.estimateEditor(request, () -> false, null).orElseThrow().advice();
+			assertNotNull(advice);
+			assertEquals(expected, advice.forecast());
+		}
+		budget.set(peak - 1);
+		var failure = assertThrows(IOException.class, () -> service.prepare(request, () -> false, ignored -> {}));
+		var refusal = FluvialPreparationRefusedException.find(failure);
+		assertNotNull(refusal);
+		assertEquals(expected, refusal.forecast());
+	}
+
+	@Test
 	void preflightRefusesBeforeSamplingAndRecommendsTheHighestFittingQuality(@TempDir Path directory) throws Exception {
 		var preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
@@ -296,7 +328,7 @@ class FluvialPreparationServiceTest {
 			new HydrologyBounds(-2816, -5632, 39936, 31488), new long[0]);
 		var best = FluvialQuality.DETAILED;
 		var plans = List.of(domain.plan(best.nodeBudget()));
-		long required = (32L << 20) + 370L * plans.getFirst().nodes();
+		long required = (32L << 20) + 365L * plans.getFirst().nodes();
 		assertEquals(required, FluvialPreparationService.requiredHeap(plans.getFirst().nodes()));
 		assertDoesNotThrow(() -> FluvialPreparationService.preflight(List.of(domain), plans, best, required));
 		var under = assertThrows(FluvialPreparationRefusedException.class,

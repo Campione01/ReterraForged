@@ -2,8 +2,7 @@ package raccoonman.reterraforged.world.worldgen.cell.fluvial;
 
 /**
  * Values of {@link raccoonman.reterraforged.world.worldgen.cell.Cell#fluvialLandform}. Bytes rather than an enum: the cell
- * default is 0 without touching this class, so a generator without an overlay never loads it, and the values match the
- * landform raster of the hydrology artifact.
+ * default is 0 without touching this class, so a generator without an overlay never loads it.
  */
 public final class FluvialLandform {
 	public static final byte NONE = 0;
@@ -16,11 +15,13 @@ public final class FluvialLandform {
 	public static final byte BANK = 6;
 	/** Owned ground below sea level: the noise stage's sea covers it (the read layer's SEA). */
 	public static final byte SEA = 7;
+	/** A narrow channel from the prepared block-column plan. */
+	public static final byte RILL = 8;
 
 	private FluvialLandform() {
 	}
 
 	public static boolean holdsWater(byte landform) {
-		return landform == CHANNEL || landform == LAKE;
+		return landform == CHANNEL || landform == LAKE || landform == RILL;
 	}
 }

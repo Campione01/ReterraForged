@@ -907,9 +907,10 @@ class FluvialWorldPreflightTest {
 		String domainId = descriptor.id().value();
 		var identity = FluvialRepository.Identity.of(fixture.preset, RealIslandFixture.SEED);
 		var store = new HydrologyArtifactStore(this.scratch.resolve("prepared"), FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
-		// Only the transport identity changes here; the preflight still reads the existing solved payload.
+		// Stage the existing solved terrain in the current writer's stored form for this preflight fixture.
 		var written = StoredFormFiles.write(store, RealIslandFixture.SEED, identity.inputFingerprint(), identity.settingsFingerprint(), domainId,
-			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ), fixture.result.stored);
+			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ),
+			fixture.result.stored.withCurrentVersion());
 		var island = new WorldFluvialManifest.IslandEntryV3(0, domainId, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
 			fixture.originX, fixture.originZ, fixture.width, fixture.height, fixture.spacing, fixture.box[0], fixture.box[1], fixture.box[2], fixture.box[3],
 			true, fixture.riverContinents);

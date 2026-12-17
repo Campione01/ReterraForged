@@ -58,7 +58,7 @@ class CanonicalFixedCoverageTest {
 	}
 
 	@Test
-	void completeGeodesicFringeAndIsletArePlannedBeforeSampling() throws Exception {
+	void completeGeodesicFringeAndConnectedLobeArePlannedBeforeSampling() throws Exception {
 		Set<Long> visits = ConcurrentHashMap.newKeySet();
 		var heightmap = terrain(visits, CanonicalFixedCoverageTest::connectedFringe);
 		var descriptor = resolved(heightmap, 0, 0);
@@ -78,14 +78,16 @@ class CanonicalFixedCoverageTest {
 
 	@Test
 	void differentPlansNeverDuplicateForeignLand() throws Exception {
-		var left = sample(terrain(ConcurrentHashMap.newKeySet()), WEST, descriptor(0, WEST), 1);
-		var right = sample(terrain(ConcurrentHashMap.newKeySet()), EAST, descriptor(512, EAST), 4);
+		var terrain = terrain(ConcurrentHashMap.newKeySet());
+		var left = sample(terrain, WEST, descriptor(0, WEST), 1);
+		var right = sample(terrain, EAST, descriptor(512, EAST), 4);
 		assertEquals(EAST, right.lattice());
 		assertEquals(0, right.growthSteps());
 		assertNode(right, 512, 0, HydrologyInput.LAND, 1);
 		assertNode(right, 128, 0, HydrologyInput.FOREIGN_LAND, 0);
 		assertNode(right, 192, 32, HydrologyInput.FOREIGN_LAND, 0);
-		assertNode(left, 192, 32, HydrologyInput.LAND, 1);
+		assertNode(left, 192, 32, HydrologyInput.FOREIGN_LAND, 0);
+		assertEquals(LandmassKind.FINE_ONLY, resolved(terrain, 192, 32).canonicalKind().orElseThrow());
 		for (int z = -128; z <= 128; z += 8) {
 			for (int x = 64; x <= 128; x += 8) {
 				int leftOwns = left.sampled().owned()[index(left.lattice(), x, z)];
@@ -124,13 +126,17 @@ class CanonicalFixedCoverageTest {
 	}
 
 	@Test
-	void wholeIsletCrossingTheAttachmentRadiusIsInTheCandidateBeforeSampling() throws Exception {
+	void detachedFineIslandCrossingTheFormerAttachmentRadiusIsPlannedAsAWhole() throws Exception {
 		var terrain = terrain(ConcurrentHashMap.newKeySet(), (x, z) -> Math.abs(x) <= 16 && Math.abs(z) <= 16
 			|| x >= 736 && x <= 880 && z >= 48 && z <= 80);
-		var descriptor = resolved(terrain, 0, 0);
+		var coarse = resolved(terrain, 0, 0);
+		var descriptor = resolved(terrain, 736, 64);
+		assertNotEquals(coarse.id(), descriptor.id());
+		assertEquals(LandmassKind.FINE_ONLY, descriptor.canonicalKind().orElseThrow());
+		assertEquals(descriptor.id(), resolved(terrain, 880, 64).id());
 		var geometry = new LandmassOwnership(descriptor, TerrainSurfaceSampler.heightmap(terrain), () -> false);
 		geometry.prepare();
-		assertTrue(geometry.seedBounds().maxX() >= 880);
+		assertEquals(new HydrologyBounds(736, 48, 880, 80), geometry.seedBounds());
 		var candidate = PreparationLattice.coverageCandidate(geometry.seedBounds(), 100_000, WEST.spacing()).orElseThrow();
 		var result = samplePrepared(terrain, candidate, descriptor, 4, 100_000, geometry, new LatticeSampler.SamplingMetrics());
 		assertEquals(candidate, result.lattice());
@@ -275,7 +281,9 @@ class CanonicalFixedCoverageTest {
 	}
 
 	private static boolean connectedFringe(int x, int z) {
-		return x >= -16 && x <= 152 && Math.abs(z) <= 8 || x >= 80 && x <= 96 && z >= 72 && z <= 88;
+		return x >= -16 && x <= 152 && Math.abs(z) <= 8
+			|| x == 80 && z >= 8 && z <= 72
+			|| x >= 80 && x <= 96 && z >= 72 && z <= 88;
 	}
 
 	private static Heightmap terrain(Set<Long> visits, BiPredicate<Integer, Integer> isLand) {
@@ -303,14 +311,15 @@ class CanonicalFixedCoverageTest {
 	}
 
 	private static void assertCompleteFringe(LatticeSampler.SampledLattice result) {
-		// Check every raw 8-grid node of both fixture rectangles, including the fringe beyond the 16-grid seed bounds.
+		// Check the two rectangles and their fixed-grid connection, including the fringe beyond the seed bounds.
 		for (int z = -8; z <= 8; z += 8) {
 			for (int x = -16; x <= 152; x += 8) assertNode(result, x, z, HydrologyInput.LAND, 1);
 		}
+		for (int z = 16; z <= 64; z += 8) assertNode(result, 80, z, HydrologyInput.LAND, 1);
 		for (int z = 72; z <= 88; z += 8) {
 			for (int x = 80; x <= 96; x += 8) assertNode(result, x, z, HydrologyInput.LAND, 1);
 		}
-		assertEquals(75, result.sampled().landNodes());
+		assertEquals(82, result.sampled().landNodes());
 	}
 
 	private static void assertNode(LatticeSampler.SampledLattice result, int x, int z, byte kind, int owned) {

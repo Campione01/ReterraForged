@@ -86,6 +86,18 @@ public record Terrace(Noise input, Noise ramp, Noise cliff, Noise rampHeight, fl
         }
         return array;
 	}
+
+	NoiseRange heightBounds() {
+		if (this.steps.length < 2 || this.steps.length > 1024) return NoiseRange.UNKNOWN;
+		float previous = 0;
+		for (Step step : this.steps) {
+			if (step == null || !(step.value >= previous && step.upperBound > step.lowerBound)
+					|| !Float.isFinite(step.upperBound - step.lowerBound)) return NoiseRange.UNKNOWN;
+			previous = step.value;
+		}
+		// With ramp, cliff and rampHeight in [0,1], both blends move towards the next step.
+		return new NoiseRange(0, previous + 8 * Math.ulp(4 * previous));
+	}
 	
 	private record Step(float value, float lowerBound, float upperBound) {
 	

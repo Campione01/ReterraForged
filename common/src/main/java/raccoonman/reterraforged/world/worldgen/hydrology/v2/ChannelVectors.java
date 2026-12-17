@@ -63,6 +63,15 @@ public final class ChannelVectors {
     public final int[] cellStart;
     public final int[] cellSegment;
 
+    // Only build() owns all its arrays from construction through publication. Constructors
+    // accepting caller-owned arrays cannot assume that they stay frozen between readers.
+    final ReaderCache readerCache;
+    static final class ReaderCache {
+        volatile FluvialReader.Derived latest;
+        FluvialReader.Account account;
+        long bytes() { return 32; }
+    }
+
     ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order, int[] receiving,
                    byte[] end, float[] lakeLevel, int[] lakeNodes, double originX, double originZ, int cellsX, int cellsZ,
                    int[] cellStart, int[] cellSegment) {
@@ -80,6 +89,15 @@ public final class ChannelVectors {
     ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order, int[] receiving,
                    byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes, double originX,
                    double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder) {
+        this(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel, lakeNodes,
+            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null);
+    }
+
+    private ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
+                   int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes,
+                   double originX, double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder,
+                   ReaderCache readerCache) {
+        this.readerCache = readerCache;
         if (shoulder != null && shoulder.length != x.length) throw new IllegalArgumentException("gorge shoulder shape");
         this.shoulder = shoulder;
         this.kind = kind;
@@ -207,6 +225,74 @@ public final class ChannelVectors {
             + (shoulder == null ? 0L : 4L * shoulder.length);
     }
 
+    // At admission neither an area ratio nor THIN_MAX_LENGTH bounds the resampled
+    // vertices or their total cell coverage. Use the representation ceilings until
+    // the producer can supply counts. All array lengths below are nonnegative ints.
+    static int indexCells(int width, int height, double spacing) {
+        if (width <= 0 || height <= 0 || !(spacing > 0) || !Double.isFinite(spacing)) {
+            throw new IllegalArgumentException("invalid vector lattice");
+        }
+        long x = Math.addExact(1L, (long) Math.ceil((width - 1) * spacing / INDEX_CELL));
+        long z = Math.addExact(1L, (long) Math.ceil((height - 1) * spacing / INDEX_CELL));
+        return Math.toIntExact(Math.multiplyExact(x, z));
+    }
+
+    public static long aprioriVectorIndexBytes(int width, int height, double spacing) {
+        return actualVectorIndexBytes(indexCells(width, height, spacing), Integer.MAX_VALUE);
+    }
+
+    /** Both primitive index columns, including the last prefix entry. */
+    public static long actualVectorIndexBytes(int cells, int references) {
+        if (cells <= 0 || references < 0) throw new IllegalArgumentException("invalid vector index counts");
+        return Math.addExact(AdaptiveLeaves.arrayBytes(4L * Math.addExact(cells, 1)),
+            AdaptiveLeaves.arrayBytes(4L * references));
+    }
+
+    public static long aprioriVertexBitmapBytes() {
+        return actualVertexBitmapBytes(Integer.MAX_VALUE);
+    }
+
+    /** Both pinned and keep, before thinning. They are retired by the first upgrade. */
+    public static long actualVertexBitmapBytes(int fullVertices) {
+        if (fullVertices < 0) throw new IllegalArgumentException("negative dense vertex count");
+        return 2 * (32 + AdaptiveLeaves.arrayBytes(8L * Math.ceilDiv(fullVertices, Long.SIZE)));
+    }
+
+    public static long aprioriVectorScratchBytes() {
+        return actualVectorScratchBytes(Integer.MAX_VALUE, Integer.MAX_VALUE - 1, true);
+    }
+
+    /** Additional dense columns live across compaction, including the two bitmaps. */
+    public static long actualVectorScratchBytes(int fullVertices, int streams, boolean shoulders) {
+        if (streams < 0) throw new IllegalArgumentException("negative stream count");
+        long flags = actualVertexBitmapBytes(fullVertices);
+        return flags + AdaptiveLeaves.arrayBytes(4L * Math.addExact(streams, 1))
+            + (shoulders ? 6L : 5L) * AdaptiveLeaves.arrayBytes(4L * fullVertices);
+    }
+
+    public static long aprioriVectorBytes(int width, int height, double spacing) {
+        int max = Integer.MAX_VALUE;
+        return retainedBytes(max, max - 1, max, true, true, true, aprioriVectorIndexBytes(width, height, spacing));
+    }
+
+    /** One frozen vector set including the index and optional cache slot. The cached
+     * reader derivative, if any, is charged once by FluvialReader. */
+    public static long actualVectorBytes(ChannelVectors vectors) {
+        return retainedBytes(vectors.x.length, vectors.streamCount, vectors.lakeCount, vectors.shoulder != null,
+            vectors.kind != null, vectors.readerCache != null,
+            actualVectorIndexBytes(vectors.cellStart.length - 1, vectors.cellSegment.length));
+    }
+
+    private static long retainedBytes(int vertices, int streams, int lakes, boolean shoulders, boolean relicts,
+                                      boolean cache, long index) {
+        // Each product uses at most six columns of a given width and int-sized lengths.
+        long stream = AdaptiveLeaves.arrayBytes(4L * streams);
+        long end = AdaptiveLeaves.arrayBytes(streams);
+        return 192 + (cache ? 32 : 0) + index + (shoulders ? 6L : 5L) * AdaptiveLeaves.arrayBytes(4L * vertices)
+            + AdaptiveLeaves.arrayBytes(4L * Math.addExact(streams, 1)) + 2 * stream + end
+            + (relicts ? 2 * stream + end : 0) + 2 * AdaptiveLeaves.arrayBytes(4L * lakes);
+    }
+
     /** Largest distance of a dropped vertex from the chord of its kept neighbours, blocks (revision 4: 0.15, was 0.05;
      * depth 0.05, was 0.01; width 0.1, was 0.02). */
     static final double THIN_POSITION = 0.15;
@@ -225,6 +311,29 @@ public final class ChannelVectors {
 
     static double bankReach(ReadParameters rp, double w, double halfWidth) {
         return halfWidth + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks) + rp.waterSearch + 1.0;
+    }
+
+    /** Float stations used by both the writer and terminal checks. The latter vary depth as they cut the bed. */
+    static void storeActive(double[][] rows, int offset, float[] x, float[] z, float[] water, float[] depth, float[] width) {
+        float prev = Float.POSITIVE_INFINITY;
+        for (int q = 0; q < rows[0].length; q++) {
+            int g = offset + q;
+            x[g] = (float) rows[0][q];
+            z[g] = (float) rows[1][q];
+            // Rounding to float must not make a level rise downstream.
+            water[g] = Math.min((float) rows[2][q], prev);
+            prev = water[g];
+            if (depth != null) depth[g] = (float) (rows[2][q] - rows[3][q]);
+            width[g] = (float) rows[4][q];
+        }
+    }
+
+    static final class VertexBits {
+        private final long[] words;
+        VertexBits(int vertices) { words = new long[Math.ceilDiv(vertices, Long.SIZE)]; }
+        void set(int q) { words[q >>> 6] |= 1L << q; }
+        boolean get(int q) { return (words[q >>> 6] & (1L << q)) != 0; }
+        long bytes() { return 32 + AdaptiveLeaves.arrayBytes(8L * words.length); }
     }
 
     static ChannelVectors build(ChannelNetwork net, ErosionState st, ReadParameters rp, double originX, double originZ) {
@@ -290,26 +399,28 @@ public final class ChannelVectors {
             order[s] = sm.order;
             receiving[s] = sm.receivingStream;
             end[s] = last.oceanMouth ? END_OCEAN : last.lakeMouth ? END_LAKE : END_JOIN;
-            float prev = Float.POSITIVE_INFINITY;
-            for (int q = 0; q < sm.x.length; q++) {
-                int g = fullStart[s] + q;
-                fx[g] = (float) sm.x[q];
-                fz[g] = (float) sm.z[q];
-                // Rounding to float must not make a level rise downstream.
-                float wl = Math.min((float) sm.water[q], prev);
-                fwater[g] = wl;
-                prev = wl;
-                fdepth[g] = (float) (sm.water[q] - sm.bed[q]);
-                fwidth[g] = (float) sm.width[q];
-            }
+            storeActive(ChannelNetwork.profile(sm), fullStart[s], fx, fz, fwater, fdepth, fwidth);
         }
         // Vertices a tributary ends on stay (the tributary's last vertex is a copy of one of its receiver's vertices).
-        boolean[] pinned = new boolean[full];
+        var pinned = new VertexBits(full);
         if (fshoulder != null) {
             for (int q = 0; q < full; q++) if (Float.isFinite(fshoulder[q])) {
-                pinned[q] = true;
-                if (q > 0) pinned[q - 1] = true;
-                if (q + 1 < full) pinned[q + 1] = true;
+                pinned.set(q);
+                if (q > 0) pinned.set(q - 1);
+                if (q + 1 < full) pinned.set(q + 1);
+            }
+        }
+        if (net.params.c4Hydraulics) {
+            for (int s = 0; s < active; s++) {
+                var stream = net.streams.get(s);
+                for (int q = 0, span = 0; q < stream.param.length; q++) {
+                    double at = stream.param[q];
+                    while (span < stream.phaseLinks.size() && stream.phaseLinks.get(span).end() < at) span++;
+                    if (at <= stream.headTaperEnd || at >= stream.terminalRepairStart
+                            || q >= stream.mouthVertex || span < stream.phaseLinks.size() && stream.phaseLinks.get(span).start() <= at) {
+                        pinned.set(fullStart[s] + q);
+                    }
+                }
             }
         }
         for (int s = 0; s < streams; s++) {
@@ -317,25 +428,25 @@ public final class ChannelVectors {
             if (r < 0) continue;
             int lastQ = fullStart[s + 1] - 1;
             for (int q = fullStart[r]; q < fullStart[r + 1]; q++) {
-                if (fx[q] == fx[lastQ] && fz[q] == fz[lastQ]) pinned[q] = true;
+                if (fx[q] == fx[lastQ] && fz[q] == fz[lastQ]) pinned.set(q);
             }
         }
-        boolean[] keep = new boolean[full];
+        var keep = new VertexBits(full);
         int[] start = new int[streams + 1];
         for (int s = 0; s < streams; s++) {
             int a = fullStart[s];
             int b = fullStart[s + 1] - 1;
-            keep[a] = true;
-            keep[b] = true;
+            keep.set(a);
+            keep.set(b);
             int i = a;
             while (i < b) {
                 int k = i + 1;
-                while (k < b && !pinned[k] && chordFits(fx, fz, fwater, fdepth, fwidth, i, k + 1)) k++;
-                keep[k] = true;
+                while (k < b && !pinned.get(k) && chordFits(fx, fz, fwater, fdepth, fwidth, i, k + 1)) k++;
+                keep.set(k);
                 i = k;
             }
             int kept = 0;
-            for (int q = a; q <= b; q++) if (keep[q]) kept++;
+            for (int q = a; q <= b; q++) if (keep.get(q)) kept++;
             start[s + 1] = start[s] + kept;
         }
         int total = start[streams];
@@ -346,7 +457,7 @@ public final class ChannelVectors {
         float[] width = new float[total];
         float[] shoulder = fshoulder == null ? null : new float[total];
         for (int q = 0, g = 0; q < full; q++) {
-            if (!keep[q]) continue;
+            if (!keep.get(q)) continue;
             x[g] = fx[q];
             z[g] = fz[q];
             water[g] = fwater[q];
@@ -363,12 +474,13 @@ public final class ChannelVectors {
         Lattice lat = st.lattice;
         int cellsX = (int) Math.ceil((lat.width - 1) * lat.spacing / INDEX_CELL) + 1;
         int cellsZ = (int) Math.ceil((lat.height - 1) * lat.spacing / INDEX_CELL) + 1;
-        int[] count = new int[cellsX * cellsZ + 1];
+        int[] count = new int[Math.addExact(Math.multiplyExact(cellsX, cellsZ), 1)];
         for (int pass = 0; pass < 2; pass++) {
-            int[] fill = pass == 1 ? new int[cellsX * cellsZ] : null;
+            int direction = pass == 0 ? 1 : -1;
             int[] seg = pass == 1 ? new int[count[cellsX * cellsZ]] : null;
-            for (int s = 0; s < streams; s++) {
-                for (int q = start[s]; q + 1 < start[s + 1]; q++) {
+            for (int s = pass == 0 ? 0 : streams - 1; s >= 0 && s < streams; s += direction) {
+                int first = start[s], last = start[s + 1] - 2;
+                for (int q = pass == 0 ? first : last; q >= first && q <= last; q += direction) {
                     double r = reach(rp, Math.max(width[q], width[q + 1]));
                     int ax = Math.max(0, (int) Math.floor((Math.min(x[q], x[q + 1]) - r - originX) / INDEX_CELL));
                     int bx = Math.min(cellsX - 1, (int) Math.floor((Math.max(x[q], x[q + 1]) + r - originX) / INDEX_CELL));
@@ -378,16 +490,19 @@ public final class ChannelVectors {
                         for (int cx = ax; cx <= bx; cx++) {
                             int c = cz * cellsX + cx;
                             if (pass == 0) count[c + 1]++;
-                            else seg[count[c] + fill[c]++] = q;
+                            else seg[--count[c + 1]] = q;
                         }
                     }
                 }
             }
             if (pass == 0) {
-                for (int c = 0; c < cellsX * cellsZ; c++) count[c + 1] += count[c];
+                for (int c = 0; c < cellsX * cellsZ; c++) count[c + 1] = Math.addExact(count[c + 1], count[c]);
             } else {
+                // Each former end now points to its cell's first segment, including empty cells.
+                System.arraycopy(count, 1, count, 0, count.length - 1);
+                count[count.length - 1] = seg.length;
                 return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel,
-                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder);
+                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache());
             }
         }
         throw new IllegalStateException();

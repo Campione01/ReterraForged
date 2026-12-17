@@ -9,8 +9,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
@@ -20,17 +23,18 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactSerial
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /**
  * Opens a stored REALISTIC result (manifest v3, one raster and one vectors file per island) as one {@link RealisticFluvialOverlay}.
@@ -42,8 +46,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * use. Nothing is registered anywhere, nothing in the store is written, repaired or removed (the store is opened read-only).
  * <p>
  * Failures carry the reason a player can act on: BOUND_ELSEWHERE when the files belong to another seed, preset, settings or world
- * height; UNSUPPORTED_VERSION for a stored-form or producer version this build does not read; CORRUPT for anything missing,
- * damaged or inconsistent, with the file and the check in the message.
+ * height; UNSUPPORTED_VERSION for a stored-form, producer or profile version this build does not read; CORRUPT for anything missing,
+ * damaged or inconsistent, with the file and the check in the message. A read refused for heap is NOT_ENOUGH_MEMORY for this session.
  * <p>
  * No file stays open: each raster is verified once and only its header and tile index are kept; a tile load opens the file, reads
  * its tile and closes it again. So the store's files can be replaced or removed while an overlay lives (on Windows an open handle
@@ -92,20 +96,51 @@ public final class FluvialRepository {
 	private FluvialRepository() {
 	}
 
+	enum Part { MANIFEST, IDENTITY, PAYLOAD, RASTER, VECTORS }
+
+	@FunctionalInterface
+	interface Read<T> {
+		T run() throws IOException, FluvialOverlayUnavailableException;
+	}
+
+	/** The same failure classification for opening, verifying and checking a cached island. */
+	static class Reader {
+		<T> T read(Part part, ArtifactKey key, @Nullable String island, Read<T> source) throws FluvialOverlayUnavailableException {
+			try {
+				return source.run();
+			} catch (IOException | RuntimeException | OutOfMemoryError failure) {
+				LandmassStore.checkOpenMemory(failure);
+				if (failure instanceof UnsupportedArtifactVersionException version) {
+					if (part == Part.RASTER) throw unsupportedRaster(key, version);
+					if (part == Part.VECTORS) throw unsupportedVersion(version.getMessage(), version);
+				}
+				String detail = switch (part) {
+					case MANIFEST -> "the landscape manifest " + key.fileName() + " is missing or damaged: ";
+					case IDENTITY, PAYLOAD -> "the landscape manifest " + key.fileName() + " is damaged: ";
+					case RASTER -> "the landscape file " + key.fileName() + " is damaged: ";
+					case VECTORS -> "the channel vectors " + key.fileName() + " of island " + island + " cannot be used: ";
+				};
+				throw corrupt(detail + failure.getMessage(), failure);
+			}
+		}
+	}
+
+	private static final Reader FILES = new Reader();
+
 	/**
 	 * @param storeRoot the store's root; the files are in its {@code v1/} directory
 	 * @param cacheTiles decoded tiles each island's cache may hold
 	 */
 	public static Opened open(Path storeRoot, ArtifactKey manifestKey, Identity expected, int cacheTiles) throws FluvialOverlayUnavailableException {
-		return load(storeRoot, manifestKey, expected, cacheTiles, true);
+		return load(storeRoot, manifestKey, expected, cacheTiles, true, FILES);
 	}
 
 	/** Every check of {@link #open}, then everything is closed again; nothing is kept. */
 	public static WorldFluvialManifest.V3 verify(Path storeRoot, ArtifactKey manifestKey, Identity expected) throws FluvialOverlayUnavailableException {
-		return load(storeRoot, manifestKey, expected, 1, false).manifest();
+		return load(storeRoot, manifestKey, expected, 1, false, FILES).manifest();
 	}
 
-	private static Opened load(Path storeRoot, ArtifactKey manifestKey, Identity expected, int cacheTiles, boolean keep)
+	static Opened load(Path storeRoot, ArtifactKey manifestKey, Identity expected, int cacheTiles, boolean keep, Reader files)
 		throws FluvialOverlayUnavailableException {
 		if (manifestKey == null || manifestKey.kind() != ArtifactKind.MANIFEST || manifestKey.semanticVersion() != WorldFluvialManifest.V3.SEMANTIC_VERSION) {
 			throw new FluvialOverlayUnavailableException(Reason.UNSUPPORTED_VERSION, "the landscape names a manifest "
@@ -115,18 +150,22 @@ public final class FluvialRepository {
 		HydrologyArtifactStore store;
 		try {
 			store = new HydrologyArtifactStore(storeRoot, LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
+		} catch (RuntimeException | OutOfMemoryError failure) {
+			LandmassStore.checkOpenMemory(failure);
+			throw failure;
 		} catch (IOException failure) {
+			LandmassStore.checkOpenMemory(failure);
 			throw corrupt("the landscape store " + storeRoot + " cannot be opened: " + failure.getMessage(), failure);
 		}
-		WorldFluvialManifest.V3 manifest = readManifest(store, manifestKey, expected);
+		WorldFluvialManifest.V3 manifest = readManifest(store, manifestKey, expected, files);
 		List<RealisticFluvialOverlay.Island> islands = new ArrayList<>();
 		for (WorldFluvialManifest.IslandEntryV3 entry : manifest.islands()) {
-			var verified = verifyIsland(store, manifest, entry, expected);
+			var verified = verifyIsland(store, manifest, entry, expected, files);
 			if (keep) {
 				RasterTileCache tiles = new RasterTileCache(verified.path(), verified.raster(), cacheTiles);
 				var reader = verified.reader();
-				islands.add(new RealisticFluvialOverlay.Island(new FluvialReader(reader.header(), tiles, reader.channels()), entry.ownedMinX(), entry.ownedMinZ(),
-					entry.ownedMaxX(), entry.ownedMaxZ(), entry.riverContinents(), tiles));
+				islands.add(new RealisticFluvialOverlay.Island(reader.reader(tiles), entry.ownedMinX(), entry.ownedMinZ(),
+					entry.ownedMaxX(), entry.ownedMaxZ(), entry.riverContinents(), tiles, verified.rills()));
 			}
 		}
 		RealisticFluvialOverlay overlay = keep ? new RealisticFluvialOverlay(islands, expected.unitsPerNormalized()) : null;
@@ -136,45 +175,46 @@ public final class FluvialRepository {
 	/** Applies the same raster and vector admission as the READY reader to one checked preview manifest member. */
 	public static RasterContainer.Header verifyCachedIsland(HydrologyArtifactStore store, WorldFluvialManifest.V3 manifest,
 		WorldFluvialManifest.IslandEntryV3 entry, Identity expected) throws FluvialOverlayUnavailableException {
-		return verifyIsland(store, manifest, entry, expected).raster().header();
+		return verifyIsland(store, manifest, entry, expected, FILES).raster().header();
 	}
 
-	private record VerifiedIsland(Path path, RasterContainer.VerifiedIndex raster, StoredFormFiles.ReaderData reader) {}
+	private record VerifiedIsland(Path path, RasterContainer.VerifiedIndex raster, StoredFormFiles.ReaderData reader, RillPlan rills) {}
 
 	private static VerifiedIsland verifyIsland(HydrologyArtifactStore store, WorldFluvialManifest.V3 manifest,
-		WorldFluvialManifest.IslandEntryV3 entry, Identity expected) throws FluvialOverlayUnavailableException {
+		WorldFluvialManifest.IslandEntryV3 entry, Identity expected, Reader files) throws FluvialOverlayUnavailableException {
 		ArtifactKey rasterKey = entry.rasterKey();
 		Path path = store.directory().resolve(rasterKey.fileName());
 		if (!Files.isRegularFile(path)) {
 			throw corrupt("the landscape file " + rasterKey.fileName() + " of island " + entry.domainId() + " is missing", null);
 		}
-		RasterContainer.VerifiedIndex raster;
-		try {
-			raster = RasterContainer.openIndex(path, rasterKey, HydrologyArtifactCodecs.production(), LIMITS);
+		var raster = files.read(Part.RASTER, rasterKey, entry.domainId(), () -> {
+			var index = RasterContainer.openIndex(path, rasterKey, HydrologyArtifactCodecs.production(), LIMITS);
 			store.markUsed(rasterKey);
-		} catch (IOException | RuntimeException failure) {
-			throw corrupt("the landscape file " + rasterKey.fileName() + " is damaged: " + failure.getMessage(), failure);
-		}
+			return index;
+		});
 		RasterContainer.Header header = raster.header();
 		requireRaster(manifest, entry, header, expected);
-		try {
+		return files.read(Part.VECTORS, entry.vectorsKey(), entry.domainId(), () -> {
 			var stored = StoredFormFiles.readHeader(header);
-			return new VerifiedIsland(path, raster, StoredFormFiles.readReaderData(store, rasterKey, entry.vectorsKey(), header, stored));
-		} catch (IOException | RuntimeException failure) {
-			throw corrupt("the channel vectors " + entry.vectorsKey().fileName() + " of island " + entry.domainId() + " cannot be used: "
-				+ failure.getMessage(), failure);
-		}
+			var rills = entry.rills() == null ? RillPlan.EMPTY : RillPlanArtifact.read(store, entry.rills(), entry.domainId(), entry.storedFormHash());
+			return new VerifiedIsland(path, raster, StoredFormFiles.readReaderData(store, rasterKey, entry.vectorsKey(), header, stored), rills);
+		});
 	}
 
 	// The identity fields are read before the payload is interpreted, so another world's or a newer build's manifest is reported
 	// as such and not as damage.
-	private static WorldFluvialManifest.V3 readManifest(HydrologyArtifactStore store, ArtifactKey key, Identity expected) throws FluvialOverlayUnavailableException {
-		byte[] payload;
-		try {
-			payload = store.readRequired(key, RAW);
-		} catch (IOException | RuntimeException failure) {
-			throw corrupt("the landscape manifest " + key.fileName() + " is missing or damaged: " + failure.getMessage(), failure);
-		}
+	private static WorldFluvialManifest.V3 readManifest(HydrologyArtifactStore store, ArtifactKey key, Identity expected, Reader files)
+		throws FluvialOverlayUnavailableException {
+		byte[] payload = files.read(Part.MANIFEST, key, null, () -> store.readRequired(key, RAW));
+		files.read(Part.IDENTITY, key, null, () -> {
+			requireIdentity(payload, expected);
+			return null;
+		});
+		return files.read(Part.PAYLOAD, key, null,
+			() -> new WorldFluvialManifestSerializer.V3(key, expected.seed(), expected.inputFingerprint(), expected.settingsFingerprint()).deserialize(payload));
+	}
+
+	private static void requireIdentity(byte[] payload, Identity expected) throws IOException, FluvialOverlayUnavailableException {
 		try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(payload))) {
 			input.readInt();
 			int version = input.readInt();
@@ -197,33 +237,24 @@ public final class FluvialRepository {
 			if (!ArtifactFingerprint.ofBytes(settings).equals(expected.settingsFingerprint())) {
 				throw boundElsewhere("the landscape was prepared with other REALISTIC hydrology settings than this world's");
 			}
-		} catch (IOException | RuntimeException failure) {
-			throw corrupt("the landscape manifest " + key.fileName() + " is damaged: " + failure.getMessage(), failure);
-		}
-		try {
-			return new WorldFluvialManifestSerializer.V3(key, expected.seed(), expected.inputFingerprint(), expected.settingsFingerprint()).deserialize(payload);
-		} catch (IOException | RuntimeException failure) {
-			throw corrupt("the landscape manifest " + key.fileName() + " is damaged: " + failure.getMessage(), failure);
 		}
 	}
 
 	private static void requireRaster(WorldFluvialManifest.V3 manifest, WorldFluvialManifest.IslandEntryV3 island, RasterContainer.Header raster,
 		Identity expected) throws FluvialOverlayUnavailableException {
 		String name = island.rasterKey().fileName();
-		boolean storedFormDiffers = raster.storedFormVersion() != StoredFormFiles.STORED_FORM_VERSION;
-		if (storedFormDiffers || raster.prodAlgorithmVersion() != StoredFormFiles.PROD_ALGORITHM_VERSION) {
-			boolean newer = storedFormDiffers ? raster.storedFormVersion() > StoredFormFiles.STORED_FORM_VERSION
-				: raster.prodAlgorithmVersion() > StoredFormFiles.PROD_ALGORITHM_VERSION;
-			throw FluvialOverlayUnavailableException.unsupportedVersion("the landscape file " + name + " holds stored form "
-				+ raster.storedFormVersion() + " of algorithm " + raster.prodAlgorithmVersion() + " (this build reads " + StoredFormFiles.STORED_FORM_VERSION
-				+ " of " + StoredFormFiles.PROD_ALGORITHM_VERSION + ")", newer ? VersionDirection.NEWER : VersionDirection.OLDER);
+		try {
+			raster.profile().requireSupported("Fluvial raster");
+			StoredFormFiles.requireReadableProducer("Fluvial raster", raster.storedFormVersion(), raster.prodAlgorithmVersion());
+		} catch (UnsupportedArtifactVersionException failure) {
+			throw unsupportedRaster(island.rasterKey(), failure);
 		}
-		ArtifactFingerprint fingerprint = HydrologyArtifactFingerprints.raster(manifest.worldSeed(), manifest.inputFingerprint(), manifest.settingsFingerprint(),
-			raster.domainId(), raster.prodAlgorithmVersion(), raster.storedFormVersion(), raster.originX(), raster.originZ(), raster.spacing(), raster.width(),
-			raster.height(), raster.storedFormHash());
+		ArtifactFingerprint fingerprint = StoredFormFiles.rasterFingerprint(manifest.worldSeed(), manifest.inputFingerprint(),
+			manifest.settingsFingerprint(), raster);
 		if (!raster.domainId().equals(island.domainId()) || !raster.storedFormHash().equals(island.storedFormHash()) || raster.originX() != island.originX()
 			|| raster.originZ() != island.originZ() || raster.spacing() != island.spacing() || raster.width() != island.width()
-			|| raster.height() != island.height() || !island.rasterFingerprint().equals(fingerprint)) {
+			|| raster.height() != island.height() || !island.rasterFingerprint().equals(fingerprint)
+			|| (raster.profile().isFast() && !island.enclosed())) {
 			throw corrupt("the landscape file " + name + " does not match its manifest entry for island " + island.domainId(), null);
 		}
 		if (raster.unitsPerNormalized() != expected.unitsPerNormalized()) {
@@ -233,6 +264,15 @@ public final class FluvialRepository {
 		if (raster.seaLevel() != expected.seaLevel()) {
 			throw boundElsewhere("the landscape was prepared for sea level " + raster.seaLevel() + ", this world's is " + expected.seaLevel());
 		}
+	}
+
+	private static FluvialOverlayUnavailableException unsupportedRaster(ArtifactKey key, UnsupportedArtifactVersionException failure) {
+		return unsupportedVersion("the landscape file " + key.fileName() + ": " + failure.getMessage(), failure);
+	}
+
+	private static FluvialOverlayUnavailableException unsupportedVersion(String detail, UnsupportedArtifactVersionException failure) {
+		VersionDirection direction = failure.foundVersion() > failure.supportedVersion() ? VersionDirection.NEWER : VersionDirection.OLDER;
+		return FluvialOverlayUnavailableException.unsupportedVersion(detail, direction);
 	}
 
 	private static FluvialOverlayUnavailableException corrupt(String detail, Throwable cause) {

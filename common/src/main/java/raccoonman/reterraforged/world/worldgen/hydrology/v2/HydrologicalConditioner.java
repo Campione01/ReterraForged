@@ -88,6 +88,7 @@ public final class HydrologicalConditioner {
         for (int i = 0; i < n; i++) {
             parent[i] = -1;
             if ((flags[i] & NodeFlags.BASE) == 0) continue;
+            if (p.epochFlow && st.terminal(i) == Round6Contracts.Terminal.NONE) continue;
             int x = i % w;
             int zz = i / w;
             boolean touchesActive = false;
@@ -135,7 +136,8 @@ public final class HydrologicalConditioner {
                     // A sink of a star-shaped lake may breach even from a filled cell: such basins are often entered through a
                     // small filled depression on their rim, which would otherwise pass its fill on to the whole basin.
                     int cut = breach && (level <= surface[c] || shaping)
-                        ? breach(c, sj, z, fill, surface, parent, flags, eps, maxDepth, maxLength, !shaping, p.lakeMinDepth) : -1;
+                        ? breach(c, sj, z, fill, surface, parent, flags, eps, maxDepth, maxLength, !shaping, p.lakeMinDepth,
+                            st.epochWriteMask) : -1;
                     if (cut >= 0) {
                         breaches++;
                         breachedNodes += cut;
@@ -143,12 +145,12 @@ public final class HydrologicalConditioner {
                         fill[j] = sj;
                         heap.push(sj, j);
                     } else {
-                        z[j] = Math.max(sj, z[c] + eps);
+                        gradeToParent(st, j, sj, z[c], eps);
                         fill[j] = level;
                         pitQueue[pitTail++] = j;
                     }
                 } else {
-                    z[j] = Math.max(sj, z[c] + eps);
+                    gradeToParent(st, j, sj, z[c], eps);
                     fill[j] = sj;
                     heap.push(sj, j);
                 }
@@ -161,6 +163,14 @@ public final class HydrologicalConditioner {
         return report;
     }
 
+    private static void gradeToParent(ErosionState st, int node, float ground, float lower, float epsilon) {
+        float grade = Math.max(ground, lower + epsilon);
+        if (st.epochWriteMask != null && Float.floatToRawIntBits(grade) != Float.floatToRawIntBits(ground)) {
+            st.admitDrainageWrite(node);
+        }
+        st.z[node] = grade;
+    }
+
     /**
      * Breach-before-fill (after Lindsay 2016): node j at {@code sj} is not above node c, so instead of filling j, cut the flood
      * path from c toward the outlet: it ends at the first node already below the minimal (epsilon-step) cut, and the cut
@@ -170,7 +180,7 @@ public final class HydrologicalConditioner {
      * the depression must be filled instead.
      */
     private static int breach(int c, float sj, float[] z, float[] fill, float[] surface, int[] parent, byte[] flags,
-                              float eps, double maxDepth, int maxLength, boolean linear, double shallowCut) {
+                              float eps, double maxDepth, int maxLength, boolean linear, double shallowCut, EpochWriteMask mask) {
         float t = sj - eps;
         int u = c;
         int len = 0;
@@ -184,7 +194,7 @@ public final class HydrologicalConditioner {
             u = parent[u];
         }
         if (u < 0) return -1;
-        if (!linear || len > maxLength) return cutMinimal(c, sj, z, fill, surface, parent, flags, eps, maxDepth, len);
+        if (!linear || len > maxLength) return cutMinimal(c, sj, z, fill, surface, parent, flags, eps, maxDepth, len, mask);
         double end = z[u];
         double step = (sj - end) / (len + 1);
         u = c;
@@ -195,7 +205,10 @@ public final class HydrologicalConditioner {
         u = c;
         for (int k = 0; k < len; k++) {
             float cut = (float) (sj - (k + 1) * step);
-            if (cut < z[u]) z[u] = cut;
+            if (cut < z[u]) {
+                if (mask != null) mask.admitDrainage(u);
+                z[u] = cut;
+            }
             fill[u] = z[u];
             flags[u] |= NodeFlags.BREACHED;
             u = parent[u];
@@ -233,7 +246,7 @@ public final class HydrologicalConditioner {
      * straight grade would cut far below the valley floor in its upper part.
      */
     private static int cutMinimal(int c, float sj, float[] z, float[] fill, float[] surface, int[] parent, byte[] flags,
-                                  float eps, double maxDepth, int len) {
+                                  float eps, double maxDepth, int len, EpochWriteMask mask) {
         float t = sj - eps;
         int u = c;
         for (int k = 0; k < len; k++) {
@@ -244,7 +257,10 @@ public final class HydrologicalConditioner {
         t = sj - eps;
         u = c;
         for (int k = 0; k < len; k++) {
-            if (t < z[u]) z[u] = t;
+            if (t < z[u]) {
+                if (mask != null) mask.admitDrainage(u);
+                z[u] = t;
+            }
             fill[u] = z[u];
             flags[u] |= NodeFlags.BREACHED;
             t -= eps;
@@ -292,7 +308,9 @@ public final class HydrologicalConditioner {
             boolean lake = p.isLake(maxDepth, tail, cellArea);
             if (lake) {
                 int outlet = start;
-                while (outlet >= 0 && depression(st, surface, fill, outlet)) outlet = parent[outlet];
+                while (outlet >= 0 && (p.epochFlow ? component[outlet] == id : depression(st, surface, fill, outlet))) {
+                    outlet = parent[outlet];
+                }
                 if (lakeCount == levels.length) {
                     levels = java.util.Arrays.copyOf(levels, lakeCount * 2);
                     outlets = java.util.Arrays.copyOf(outlets, lakeCount * 2);

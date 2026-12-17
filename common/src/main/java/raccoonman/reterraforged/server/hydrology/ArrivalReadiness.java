@@ -7,8 +7,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
@@ -16,6 +18,7 @@ import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.ReadLease;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOverlay.ArrivalCoordinator;
 
 /** Prepares arrival read leases off-thread and hands them to the owning server tick for a single transfer. */
 public final class ArrivalReadiness<A, K> implements AutoCloseable {
@@ -42,9 +45,49 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 
 	public ArrivalReadiness(LongSupplier nanoTime) {
 		this.nanoTime = Objects.requireNonNull(nanoTime);
+		var ids = new AtomicInteger();
 		this.coordinators = new ThreadPoolExecutor(MAX_COORDINATORS, MAX_COORDINATORS, 30L, TimeUnit.SECONDS,
-			new ArrayBlockingQueue<>(MAX_PENDING_REQUESTS), Thread.ofPlatform().daemon().name("RTF arrival readiness ", 1).factory());
+			new ArrayBlockingQueue<>(MAX_PENDING_REQUESTS), task -> new Coordinator(task, ids.incrementAndGet()));
 		this.coordinators.allowCoreThreadTimeOut(true);
+	}
+
+	// A cancellation can race discovery or a progress callback. Revoke the active requests before the
+	// interrupt, without waiting for the preparer to unwind or interrupting any shared computation.
+	private static final class Coordinator extends Thread implements ArrivalCoordinator {
+		private final List<Runnable> withdrawals = new ArrayList<>();
+		private boolean cancelled;
+
+		Coordinator(Runnable task, int id) {
+			super(task, "RTF arrival readiness " + id);
+			this.setDaemon(true);
+		}
+
+		void beginArrival() {
+			synchronized (this.withdrawals) {
+				this.cancelled = false;
+			}
+		}
+
+		@Override
+		public ReadLease onArrivalCancellation(Runnable withdraw) {
+			synchronized (this.withdrawals) {
+				if (this.cancelled) throw new CancellationException("Arrival cancelled");
+				this.withdrawals.add(withdraw);
+			}
+			return () -> {
+				synchronized (this.withdrawals) {
+					this.withdrawals.remove(withdraw);
+				}
+			};
+		}
+
+		void cancelArrival() {
+			synchronized (this.withdrawals) {
+				this.cancelled = true;
+				this.withdrawals.forEach(Runnable::run);
+				this.withdrawals.clear();
+			}
+		}
 	}
 
 	/**
@@ -196,6 +239,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 			this.terminal.pollFirstEntry();
 		}
 		if (request.runner != null) {
+			request.runner.cancelArrival();
 			request.runner.interrupt();
 		} else if (request.state == State.QUEUED) {
 			this.coordinators.remove(request);
@@ -243,7 +287,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 		private final long ttlNanos;
 		private final Callable<ReadLease> prepare;
 		private State state = State.QUEUED;
-		private @Nullable Thread runner;
+		private @Nullable Coordinator runner;
 		private @Nullable ReadLease lease;
 
 		private Request(A actor, K target, long started, long ttlNanos, Callable<ReadLease> prepare) {
@@ -265,7 +309,8 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 					ArrivalReadiness.this.retireLocked(this, State.CANCELLED);
 					return;
 				}
-				this.runner = Thread.currentThread();
+				this.runner = (Coordinator) Thread.currentThread();
+				this.runner.beginArrival();
 				this.state = State.WARMING;
 			}
 			ReadLease result = null;

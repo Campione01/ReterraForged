@@ -11,6 +11,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyAvailability;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologyScreenHook;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologyStatusRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.RuntimeStatusV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
@@ -140,6 +141,9 @@ final class HydrologyViewSession {
 			return;
 		}
 		this.model.accept(update);
+		if (update.body() instanceof HydrologySnapshot) {
+			this.controls.snapshotArrived();
+		}
 		if (update.body() instanceof HydrologyUpdate.Availability) {
 			this.follow(this.model.availability());
 		}

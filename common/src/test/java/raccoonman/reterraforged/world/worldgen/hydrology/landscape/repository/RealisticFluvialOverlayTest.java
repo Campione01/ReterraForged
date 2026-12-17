@@ -220,10 +220,18 @@ class RealisticFluvialOverlayTest {
 		fixture.reader.sample(x, z, base * (double) fixture.levels.worldHeight, sample);
 	}
 
-	static void assertComposed(Cell cell, BlockSample sample, String where) {
-		assertBits((float) (sample.height / fixture.levels.worldHeight), cell.height, "height" + where);
-		assertEquals(RealisticFluvialOverlay.landform(sample.landform), cell.fluvialLandform, "landform" + where);
-		float water = sample.landform == BlockSample.CHANNEL || sample.landform == BlockSample.LAKE ? (float) (sample.water / fixture.levels.worldHeight) : 0.0F;
+	static void assertComposed(Cell cell, FluvialReader reader, int x, int z, BlockSample sample, String where) {
+		double seaLevel = reader.header().seaLevel;
+		int units = fixture.levels.worldHeight;
+		double sampledHeight = sample.height;
+		byte landform = RealisticFluvialOverlay.landform(sample);
+		float water = FluvialLandform.holdsWater(landform) ? (float) (sample.water / units) : 0.0F;
+		double height = RealisticFluvialOverlay.shoreHeight(reader, x, z, sample, cell.beachNoise * units);
+		assertBits((float) (height / units), cell.height, "height" + where);
+		if (height != sampledHeight) {
+			landform = height < seaLevel ? FluvialLandform.SEA : FluvialLandform.NONE;
+		}
+		assertEquals(landform, cell.fluvialLandform, "landform" + where);
 		assertBits(water, cell.fluvialWaterLevel, "water level" + where);
 	}
 
@@ -264,10 +272,10 @@ class RealisticFluvialOverlayTest {
 						assertTrue(uncachedMarkBase != null, "uncached cell not marked" + where);
 						assertBits(reference.height, uncachedMarkBase, "uncached mark sees the base terrain" + where);
 						expect(x, z, composeBase, sample);
-						assertComposed(cell, sample, " (tile)" + where);
+						assertComposed(cell, fixture.reader, x, z, sample, " (tile)" + where);
 						boolean absolute = sample.absolute;
 						expect(x, z, reference.height, sample);
-						assertComposed(plain, sample, " (uncached)" + where);
+						assertComposed(plain, fixture.reader, x, z, sample, " (uncached)" + where);
 						// Protection: whatever mark found absolute keeps its base through the filters, so both paths agree there.
 						expect(x, z, markBase, sample);
 						if (sample.absolute) {
@@ -365,7 +373,7 @@ class RealisticFluvialOverlayTest {
 					cell.height = base;
 					overlay.compose(cell, x, z);
 					winner.sample(x, z, base * (double) fixture.levels.worldHeight, expected);
-					assertBits((float) (expected.height / fixture.levels.worldHeight), cell.height, "order " + order + " at " + x + "," + z);
+					assertComposed(cell, winner, x, z, expected, " order " + order + " at " + x + "," + z);
 					decided[order]++;
 				}
 			}
@@ -401,9 +409,10 @@ class RealisticFluvialOverlayTest {
 
 	@Test
 	void farFromActionTheHeightIsUntouched() {
-		// A correction of zero converts back to the very same float, whatever the base.
+		// Away from the shallow shore and the fluvial landforms, a zero correction preserves the exact input height.
 		BlockSample sample = new BlockSample();
 		Cell cell = new Cell();
+		double seaLevel = fixture.reader.header().seaLevel;
 		int untouched = 0;
 		for (int z = fixture.box[1]; z <= fixture.box[3]; z += 5) {
 			for (int x = fixture.box[0]; x <= fixture.box[2]; x += 5) {
@@ -413,13 +422,14 @@ class RealisticFluvialOverlayTest {
 				fixture.heightmap.applyTerrain(cell.reset(), x, z);
 				float base = cell.height;
 				expect(x, z, base, sample);
-				if (sample.correction == 0.0 && !sample.absolute) {
+				if (sample.correction == 0.0 && !sample.absolute && Math.abs(sample.height - seaLevel) > 2.0) {
 					fixture.overlay.compose(cell, x, z);
 					assertBits(base, cell.height, "zero correction moved the height at " + x + "," + z);
 					untouched++;
 				}
 			}
 		}
+		assertTrue(untouched > 0, "fixture has ordinary terrain outside the shoreline band");
 		System.out.printf("[reader] owned cells with a zero correction, bit-identical after compose: %d%n", untouched);
 	}
 

@@ -2,6 +2,8 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Objects;
 
@@ -27,6 +29,20 @@ public record FluvialPreparationResult(Path storeDirectory, WorldFluvialManifest
 				throw new IllegalArgumentException("Preparation dispatch differs from verified coverage");
 			}
 			var verified = manifest.islands();
+			if (!skippedCandidates.isEmpty() && dispatch.budgetRefusals().isEmpty()) {
+				var used = new HashSet<String>();
+				for (var entry : verified) used.add(entry.domainId());
+				for (var deferred : dispatch.deferredIslands()) used.add(deferred.domainId());
+				var refusals = new ArrayList<FluvialPreparationDispatch.BudgetRefusal>();
+				for (var candidate : skippedCandidates) {
+					boolean uncertified = candidate.reason() == SkipReason.ADAPTIVE_SUPPORT_UNCERTIFIED;
+					if ((candidate.reason() == SkipReason.NEEDS_CUT_LATTICE || uncertified) && candidate.domainId() != null && used.add(candidate.domainId())) {
+						refusals.add(new FluvialPreparationDispatch.BudgetRefusal(candidate.domainId(), candidate.x(), candidate.z(), uncertified));
+						if (refusals.size() == FluvialPreparationDispatch.MAXIMUM_BUDGET_REFUSALS) break;
+					}
+				}
+				if (!refusals.isEmpty()) dispatch = dispatch.withBudgetRefusals(refusals);
+			}
 			for (var deferred : dispatch.deferredIslands()) {
 				for (var entry : verified) {
 					if (entry.domainId().equals(deferred.domainId())) {
@@ -57,6 +73,8 @@ public record FluvialPreparationResult(Path storeDirectory, WorldFluvialManifest
 		this(storeDirectory, manifest, islands, elapsedMillis, List.of(), Map.of());
 	}
 
+	public boolean neighborDiscoveryComplete() { return this.dispatch == null || this.dispatch.neighborDiscoveryComplete(); }
+
 	public Path storeRoot() { return this.storeDirectory.toAbsolutePath().getParent(); }
 	public ArtifactKey manifestKey() { return this.manifest.key(); }
 	public long worldSeed() { return this.manifest.worldSeed(); }
@@ -73,11 +91,16 @@ public record FluvialPreparationResult(Path storeDirectory, WorldFluvialManifest
 		return skipped.stream().filter(skip -> skip.reason() == SkipReason.TOO_LARGE).toList();
 	}
 
+	/** Preview request indexes store these ordinals. Append new reasons at the end. */
 	public enum SkipReason {
 		NO_LAND_NEAR_CENTER, DOMAIN_NOT_ENCLOSED, OCEAN_GUARD_BAND_UNPROVED, NEEDS_CUT_LATTICE, DISCOVERY_FAILED,
 		REQUEST_LIMIT, NO_COASTAL_BASIN, NO_OWNED_LAND,
 		/** Land beyond the fixed identity limits: it keeps RTF's own terrain, in the editor and in the world. */
-		TOO_LARGE
+		TOO_LARGE,
+		/** The full-mode native column index overflowed even though the lattice fit the node budget. */
+		FULL_MODE_TOO_LARGE,
+		/** The solver could not certify adaptive drainage support for this neighbor. */
+		ADAPTIVE_SUPPORT_UNCERTIFIED
 	}
 
 	/** Block coordinates of the snapped land anchor, or of the searched centre when no anchor was found. */

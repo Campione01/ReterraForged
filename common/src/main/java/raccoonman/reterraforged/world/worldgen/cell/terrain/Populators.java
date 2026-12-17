@@ -63,6 +63,20 @@ public class Populators {
 		}
 		return new OceanPopulator(TerrainType.DEEP_OCEAN, height, seabedLimit);
 	}
+
+	/** Global upper bound for makeDeepOcean. Its clamped noise signals are in [0,1]. */
+	public static boolean deepOceanIsSubmerged(float water, int depth) {
+		return deepOceanUpper(water, depth) <= water;
+	}
+
+	public static float deepOceanUpper(float water, int depth) {
+		if (!(water > 0 && water <= 1)) return Float.NaN;
+		float high = Math.max(water * 0.7F + water * 0.2F, water * 0.7F + water * 0.15F);
+		// Linear blend rounds b-a, then its product by t in [0,1], then the addition.
+		float blended = high + 4 * Math.ulp(high);
+		float scale = Math.max(0, depth) / (float) WorldSettings.Properties.DEFAULT_OCEAN_DEPTH;
+		return Math.max(0, blended * scale + water * (1.0F - scale));
+	}
     
 	public static CellPopulator makeShallowOcean(Levels levels) {
 		 return new OceanPopulator(TerrainType.SHALLOW_OCEAN, Noises.constant(levels.water(-7)));

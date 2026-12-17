@@ -4,7 +4,9 @@ import java.io.IOException;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -28,9 +30,15 @@ public interface LandmassKeeper extends AutoCloseable {
 	 * @param nodeBudget the node budget it was computed or refused with; 0 when unknown
 	 * @param storedFormHash the content hash of its stored form, when it is ready
 	 * @param bytes the size of its files, 0 when it has none, -1 when unknown
+	 * @param profile the actual solver of the committed island, independent of current settings
 	 */
 	record Kept(@Nullable RealisticFluvialOverlay.Island island, @Nullable LandmassSource.Refused refusal, boolean damaged, boolean recalled, int nodeBudget,
-		@Nullable String storedFormHash, long bytes) {
+		@Nullable String storedFormHash, long bytes, ComputationProfile profile) {
+		public Kept(@Nullable RealisticFluvialOverlay.Island island, @Nullable LandmassSource.Refused refusal, boolean damaged,
+				boolean recalled, int nodeBudget, @Nullable String storedFormHash, long bytes) {
+			this(island, refusal, damaged, recalled, nodeBudget, storedFormHash, bytes, ComputationProfile.STANDARD);
+		}
+
 		private static final Kept ORPHANED = new Kept(null, null, false, true, 0, null, -1L);
 
 		/**
@@ -62,6 +70,14 @@ public interface LandmassKeeper extends AutoCloseable {
 	 */
 	@Nullable
 	Kept recall(LandmassSource.Plan plan) throws IOException;
+
+	/** A recall that can report that a previously committed STANDARD domain was cleared for recomputation. */
+	record Recall(@Nullable Kept kept, boolean standardRepair) {
+	}
+
+	default Recall recallForComputation(LandmassSource.Plan plan) throws IOException {
+		return new Recall(this.recall(plan), false);
+	}
 
 	/**
 	 * Keeps a computed landmass and returns its read layer.
@@ -99,8 +115,8 @@ public interface LandmassKeeper extends AutoCloseable {
 				if (box == null) {
 					throw new IOException("Landmass " + plan.id() + " owns no node");
 				}
-				return new Kept(new RealisticFluvialOverlay.Island(new FluvialReader(stored.header, stored.source(), stored.vectors), box[0], box[1], box[2], box[3],
-					computed.riverContinents()), null, false, false, nodeBudget, computed.storedFormHash().value(), 0L);
+				return new Kept(new RealisticFluvialOverlay.Island(new FluvialReader(stored), box[0], box[1], box[2], box[3],
+					computed.riverContinents(), null, computed.rills() == null ? RillPlan.EMPTY : computed.rills()), null, false, false, nodeBudget, computed.storedFormHash().value(), 0L, computed.profile());
 			}
 
 			@Override

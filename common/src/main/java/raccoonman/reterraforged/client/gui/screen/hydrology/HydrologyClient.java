@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
-import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.ToIntFunction;
@@ -18,6 +17,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.WrappedToast;
 import raccoonman.reterraforged.client.gui.screen.LineBreaking;
 import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.client.telemetry.FrameTimingReporter;
@@ -30,9 +30,10 @@ import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 
 /** Where the client opens the hydrology screen from: the mod list's entry, in the menus or in game. */
 public final class HydrologyClient {
-	/** A pregeneration's outcome stays as long as the game's own notifications. */
 	static final SystemToast.SystemToastId OUTCOME_TOAST = new SystemToast.SystemToastId(10_000L);
-	/** The width SystemToast.multiline splits its message to, at spaces only; lines no wider pass through as they are. */
+	/** A pregeneration's outcome stays as long as the game's own notifications. */
+	static final long OUTCOME_MILLIS = 10_000L;
+	/** The width the notice splits its message to, at spaces only; lines no wider pass through as they are. */
 	static final int TOAST_TEXT_WIDTH = 200;
 
 	private static HydrologyScreenHook hook = new UnboundHook(() -> Minecraft.getInstance().getConnection() != null);
@@ -60,7 +61,7 @@ public final class HydrologyClient {
 	}
 
 	/** @param toast shows the outcome of a pregeneration that ended while no hydrology screen was open: where, then what became of it */
-	static HydrologyConnectionHook bind(HydrologyConnectionHook.Transport transport, Executor gameThread, BiConsumer<Component, Component> toast) {
+	static HydrologyConnectionHook bind(HydrologyConnectionHook.Transport transport, Executor gameThread, HydrologyRequests.Toaster toast) {
 		HydrologyConnectionHook bound = new HydrologyConnectionHook(transport, gameThread);
 		HydrologyRequests kept = new HydrologyRequests(transport::connection, toast, Util::getMillis);
 		bound.whenUnheard(kept::unheard);
@@ -116,14 +117,15 @@ public final class HydrologyClient {
 		return of == hook && of instanceof HydrologyConnectionHook ? requests : new HydrologyRequests();
 	}
 
-	/** The outcome of a pregeneration that ended while no hydrology screen was open, under the screen's own name. */
-	static void toast(Component where, Component outcome) {
+	/** The outcome of a pregeneration that ended while no hydrology screen was open, under the screen's own name, as its notice. */
+	static void toast(Component where, Component outcome, HydrologyControls.Tone tone) {
 		Minecraft minecraft = Minecraft.getInstance();
 		Locale locale = RealisticRefusalScreen.locale(minecraft.getLanguageManager().getSelected());
 		List<String> lines = toastLines(where.getString(), outcome.getString(), minecraft.font::width, TOAST_TEXT_WIDTH, locale);
-		minecraft.getToasts().addToast(SystemToast.multiline(minecraft, OUTCOME_TOAST,
-			Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_OUTCOME_TOAST), Component.literal(String.join("\n", lines))));
+		minecraft.getToasts().addToast(WrappedToast.of(minecraft.font, OUTCOME_TOAST, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_OUTCOME_TOAST),
+			Component.literal(String.join("\n", lines)), minecraft.getWindow().getGuiScaledWidth(), HydrologyPalette.feedback(tone)).lasting(OUTCOME_MILLIS));
 	}
+
 
 	/**
 	 * The toast's message lines: where the request was asked for, then what became of it, each on lines of its own. A part wider

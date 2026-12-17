@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.concurrent.ThreadPools;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
@@ -66,10 +67,11 @@ class BackgroundPoolTest {
 				});
 			}
 			try {
-				assertTrue(occupied.await(30, TimeUnit.SECONDS), "background pool occupied");
+				assertTrue(TestDeadlines.await(occupied, 30, TimeUnit.SECONDS), "background pool occupied");
 				prediction.cache.queueAtChunk(CHUNK_X + 64, CHUNK_Z);
 				assertEquals(batches, background.getQueue().size(), "the prediction tile waits in the background queue");
-				Tile ahead = CompletableFuture.supplyAsync(() -> server.cache.provideAtChunk(CHUNK_X + 64, CHUNK_Z)).get(120, TimeUnit.SECONDS);
+				Tile ahead = TestDeadlines.get(CompletableFuture.supplyAsync(() -> server.cache.provideAtChunk(CHUNK_X + 64, CHUNK_Z)),
+					120, TimeUnit.SECONDS);
 				assertNotNull(ahead, "the real tile was generated while prediction was blocked");
 				assertEquals(batches, background.getQueue().size(), "the prediction tile is still waiting");
 			} finally {
@@ -85,8 +87,8 @@ class BackgroundPoolTest {
 	@Test
 	void backgroundThreadsAreDaemonsAtWorkerPriorityThatEndWhenIdle() throws Exception {
 		ThreadPoolExecutor background = ThreadPools.BACKGROUND;
-		Thread worker = CompletableFuture.supplyAsync(Thread::currentThread, ThreadPools.WORLD_GEN).get(30, TimeUnit.SECONDS);
-		Thread thread = CompletableFuture.supplyAsync(Thread::currentThread, background).get(30, TimeUnit.SECONDS);
+		Thread worker = TestDeadlines.get(CompletableFuture.supplyAsync(Thread::currentThread, ThreadPools.WORLD_GEN), 30, TimeUnit.SECONDS);
+		Thread thread = TestDeadlines.get(CompletableFuture.supplyAsync(Thread::currentThread, background), 30, TimeUnit.SECONDS);
 		assertTrue(thread.getName().startsWith("RTF background worker #"), thread.getName());
 		assertTrue(thread.isDaemon(), "a background thread must not keep the JVM alive");
 		// A lower priority is opt-in (-Dreterraforged.backgroundPriority): it trades latency for the risk of a
@@ -99,11 +101,7 @@ class BackgroundPoolTest {
 
 	private static long settledCompleted(ThreadPoolExecutor pool) throws InterruptedException {
 		// A worker counts a task as completed just after the task's future completes.
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-		while (pool.getActiveCount() > 0 || !pool.getQueue().isEmpty()) {
-			assertTrue(System.nanoTime() < deadline, "pool did not settle");
-			Thread.sleep(5);
-		}
+		TestDeadlines.await(() -> pool.getActiveCount() == 0 && pool.getQueue().isEmpty(), 30, TimeUnit.SECONDS, "pool did not settle");
 		return pool.getCompletedTaskCount();
 	}
 }

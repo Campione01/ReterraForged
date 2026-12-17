@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.CopyOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -17,7 +18,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.stream.JsonWriter;
 
 import net.minecraft.util.GsonHelper;
-import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 
@@ -85,11 +85,27 @@ final class PresetFiles {
 		return name.startsWith(".") && name.endsWith(TEMPORARY_SUFFIX);
 	}
 
+	/**
+	 * Moves {@code source} over {@code target} in one step. A file system that cannot do that fails the save instead of moving in
+	 * two steps, which could leave the preset half replaced; the old file stays as it was.
+	 */
+	static void replaceAtomically(Path source, Path target, Mover mover) throws IOException {
+		try {
+			mover.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		} catch (AtomicMoveNotSupportedException unsupported) {
+			throw new IOException("Cannot replace " + target.getFileName() + " in one step here; the saved preset is unchanged", unsupported);
+		}
+	}
+
+	interface Mover {
+		void move(Path source, Path target, CopyOption... options) throws IOException;
+	}
+
 	interface Storage {
 		/** Creates the file with these bytes; the file must not exist yet. */
 		void write(Path path, byte[] bytes) throws IOException;
 
-		/** Moves {@code source} over {@code target}, atomically when the file system can. */
+		/** Moves {@code source} over {@code target} in one step, or fails and leaves {@code target} as it was. */
 		void replace(Path source, Path target) throws IOException;
 
 		void deleteIfExists(Path path) throws IOException;
@@ -110,12 +126,7 @@ final class PresetFiles {
 
 		@Override
 		public void replace(Path source, Path target) throws IOException {
-			try {
-				Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-			} catch (AtomicMoveNotSupportedException unsupported) {
-				RTFCommon.LOGGER.warn("Atomic replace is not supported for {}; replacing it in place", target);
-				Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-			}
+			replaceAtomically(source, target, Files::move);
 		}
 
 		@Override

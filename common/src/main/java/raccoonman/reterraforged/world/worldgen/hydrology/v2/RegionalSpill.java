@@ -442,18 +442,26 @@ final class RegionalSpill {
             for (int i = 0; i < n; i++) {
                 merge(work.values[from + i], out[i].plate[0], out[i].plate[1], out[i].differs, out[i].connected, next);
             }
+            if ("drainageJoins".equals(workers.stage()) && read <= selected) {
+                PublicationProgress.report(workers.control(), PublicationProgress.Step.JOIN_BUILD, read, selected);
+            }
         }
         workers.phase(null);
     }
 
     private void load(int[] panels, int from, int n) {
         if (raw == null) return;
+        prefillFrames();
         for (int i = 0; i < n; i++) {
             if (raw[i] == null || raw[i].length != cells) raw[i] = new float[cells];
             int p = panels[from + i];
             workers.base().loadFrame(grid.x0() + p % grid.tilesX() * grid.stride(),
                 grid.z0() + p / grid.tilesX() * grid.stride(), edge, raw[i]);
         }
+    }
+
+    private void prefillFrames() {
+        workers.base().prefillFrames(grid.x0(), grid.z0(), grid.stride(), grid.tilesX(), grid.tilesZ());
     }
 
     private Scratch take() {
@@ -719,6 +727,9 @@ final class RegionalSpill {
                 results[i] = null;
                 if (result != null) merge.accept(result);
             }
+            if (panels == needed && "drainageJoins".equals(workers.stage())) {
+                PublicationProgress.report(workers.control(), PublicationProgress.Step.JOIN_RECOVER, from + n, panels.length);
+            }
         }
         workers.phase(null);
     }
@@ -745,6 +756,7 @@ final class RegionalSpill {
         if (!inSet[index]) throw new IllegalArgumentException("Panel outside the read set");
         float[] frame = null;
         if (raw != null) {
+            prefillFrames();
             if (raw[0] == null || raw[0].length != cells) raw[0] = new float[cells];
             frame = raw[0];
             workers.base().loadFrame(grid.x0() + tx * grid.stride(), grid.z0() + tz * grid.stride(), edge, frame);

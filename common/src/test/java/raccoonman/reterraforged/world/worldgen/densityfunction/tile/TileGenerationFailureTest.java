@@ -1,12 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction.tile;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.ArrayDeque;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
@@ -16,15 +14,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import net.minecraft.world.level.levelgen.DensityFunction.SinglePointContext;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.concurrent.pool.ArrayPool;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 
@@ -36,12 +38,12 @@ class TileGenerationFailureTest {
 	}
 
 	@Test
-	void aFailedWorldTileBatchClearsTheWorkerCacheAndRecyclesItsTile() throws Exception {
+	void aFailedWorldTileBatchAllowsAnotherWorkerSampleAndRecyclesItsTile() throws Exception {
 		assertWorkerFailureCleanup(false);
 	}
 
 	@Test
-	void aFailedZoomedTileBatchClearsTheWorkerCacheAndRecyclesItsTile() throws Exception {
+	void aFailedZoomedTileBatchAllowsAnotherWorkerSampleAndRecyclesItsTile() throws Exception {
 		assertWorkerFailureCleanup(true);
 	}
 
@@ -70,12 +72,20 @@ class TileGenerationFailureTest {
 		GeneratorContext context = context(1, overlay);
 		try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
 			context.generator.setExecutor(worker);
-			ThreadLocal<?> sampler = (ThreadLocal<?>) TileCacheFixtures.field(CellSampler.class, "CELL").get(null);
-			Callable<?> cachedCell = sampler::get;
-			Object previous = worker.submit(cachedCell).get(30, TimeUnit.SECONDS);
+			WorldLookup lookup = new WorldLookup(context) {
+				@Override
+				public boolean applyCell(Cell cell, int x, int z, boolean load, boolean climate) {
+					cell.height = first.get() == null ? 0.25F : 0.75F;
+					cell.terrain = TerrainType.ISLAND_BEACH;
+					return false;
+				}
+			};
+			var sampler = new CellSampler(() -> lookup, CellSampler.Field.HEIGHT);
+			var point = new SinglePointContext(0, 64, 0);
+			assertEquals(0.25D, TestDeadlines.get(worker.submit(() -> sampler.compute(point)), 30, TimeUnit.SECONDS));
 			CompletableFuture<Tile> failed = generate(context.generator, zoomed);
 			assertSame(fault, assertThrows(CompletionException.class, failed::join).getCause());
-			assertNotSame(previous, worker.submit(cachedCell).get(30, TimeUnit.SECONDS));
+			assertEquals(0.75D, TestDeadlines.get(worker.submit(() -> sampler.compute(point)), 30, TimeUnit.SECONDS));
 			assertEquals(0.0F, first.get().height);
 			try (Tile retry = generate(context.generator, zoomed).join()) {
 				assertSame(first.get(), retry.getBacking()[0]);

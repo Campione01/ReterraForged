@@ -253,7 +253,7 @@ public final class RealisticCreatePreflight {
 	 * from a fresh repository, a pack the configuration neither enables nor disables can be enabled automatically, and one whose
 	 * features are not enabled is dropped. The configuration is copied, since the load adds the mod packs to the one it is given.
 	 */
-	static CloseableResourceManager loadedPacks(PackRepository fresh, WorldDataConfiguration configuration) {
+	public static CloseableResourceManager loadedPacks(PackRepository fresh, WorldDataConfiguration configuration) {
 		DataPackConfig packs = configuration.dataPacks();
 		WorldDataConfiguration copy = new WorldDataConfiguration(new DataPackConfig(packs.getEnabled(), packs.getDisabled()), configuration.enabledFeatures());
 		return new WorldLoader.PackConfig(fresh, copy, false, false).createResourceManager().getSecond();

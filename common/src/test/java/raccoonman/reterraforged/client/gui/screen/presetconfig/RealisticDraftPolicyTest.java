@@ -54,7 +54,7 @@ class RealisticDraftPolicyTest {
 		FluvialDraft before = RealisticPreparation.draft(preset, 42);
 		assertEquals(from, before.policy());
 		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
-			before.islands(), before.policy()));
+			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds()));
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {
 			coordinator.updateDraft(true, before);
@@ -101,6 +101,40 @@ class RealisticDraftPolicyTest {
 			assertFalse(RealisticPreparation.draft(preset, 42).sameIdentity(result.identity()));
 		} finally {
 			preparation.close();
+		}
+	}
+
+	@Test
+	void fastRillsAndRequestBudgetEachMakeAReadyResultStale() {
+		var preset = realistic(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY);
+		var before = RealisticPreparation.draft(preset, 42);
+		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
+			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds()));
+		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
+		try {
+			coordinator.updateDraft(true, before);
+			coordinator.start((draft, progress) -> new FluvialComputation.Job() {
+				@Override public CompletableFuture<FluvialResult> completion() { return CompletableFuture.completedFuture(held); }
+				@Override public void cancel() { }
+			});
+			coordinator.frameShown(false, "content");
+			coordinator.frameShown(true, "content");
+			assertEquals(FluvialPreviewState.READY, coordinator.state());
+
+			var fast = preset.copy();
+			fast.fluvialErosion().fastMode = !before.fastMode();
+			var rills = preset.copy();
+			rills.rivers().rillsEnabled = !before.rillsEnabled();
+			for (var after : List.of(RealisticPreparation.draft(fast, 42), RealisticPreparation.draft(rills, 42),
+				RealisticPreparation.draft(preset, 42, new raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions(10)))) {
+				coordinator.updateDraft(true, after);
+				assertEquals(FluvialPreviewState.STALE, coordinator.state());
+				assertNull(coordinator.readyResult(after));
+				coordinator.updateDraft(true, before);
+				assertSame(held, coordinator.readyResult(before));
+			}
+		} finally {
+			coordinator.close();
 		}
 	}
 

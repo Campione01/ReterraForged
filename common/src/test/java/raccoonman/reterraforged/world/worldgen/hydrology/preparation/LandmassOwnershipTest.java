@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,6 +17,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmas
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainResolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 
@@ -117,18 +119,27 @@ class LandmassOwnershipTest {
 	}
 
 	@Test
-	void finePatchesWithoutTheirOwnCoarseNodeAreRetainedAndSeaStopsAt768() throws Exception {
+	void independentFineLandKeepsItsWetTerminalAndCoarseSeaStopsAt768() throws Exception {
 		BiPredicate<Integer, Integer> land = (x, z) -> Math.abs(x) <= 16 && Math.abs(z) <= 16
 			|| x >= 736 && x <= 752 && Math.abs(z) <= 8;
 		var terrain = terrain(land, true);
 		var descriptor = resolve(terrain, 0, 0);
-		assertEquals(descriptor.id(), resolve(terrain, 744, 0).id());
-		var result = sample(descriptor, terrain, land);
-		assertEquals(HydrologyInput.LAND, result.nodeKind()[index(744, 0)]);
-		assertEquals(1, result.owned()[index(744, 0)]);
-		// Attached islet LAND reaches the lattice; the normal ocean ring still uses the coarse-site radius.
-		assertEquals(1, result.owned()[index(768, 0)]);
-		assertEquals(0, result.owned()[index(776, 0)]);
+		var islet = resolve(terrain, 744, 0);
+		assertEquals(LandmassKind.FINE_ONLY, islet.canonicalKind().orElseThrow());
+		assertNotEquals(descriptor.id(), islet.id());
+		var coarse = sample(descriptor, terrain, land);
+		var fine = sample(islet, terrain, land);
+		assertEquals(0, coarse.owned()[index(744, 0)]);
+		assertEquals(HydrologyInput.LAND, fine.nodeKind()[index(744, 0)]);
+		assertEquals(1, fine.owned()[index(744, 0)]);
+		assertEquals(HydrologyInput.OCEAN, fine.nodeKind()[index(760, 0)]);
+		assertEquals(0, fine.owned()[index(760, 0)], "a guarded wet terminal does not grant a marine write");
+		var coarseGeometry = new LandmassOwnership(descriptor, terrain, () -> false);
+		var fineGeometry = new LandmassOwnership(islet, terrain, () -> false);
+		assertTrue(coarseGeometry.sea(768, 0));
+		assertFalse(fineGeometry.sea(768, 0));
+		assertFalse(coarseGeometry.sea(776, 0));
+		assertTrue(fineGeometry.sea(776, 0));
 	}
 
 	@Test
@@ -196,7 +207,7 @@ class LandmassOwnershipTest {
 			elevation[n] = onLand ? .75F : .25F;
 			if (onLand && geometry.land(x, z)) candidates[n] = NodeKindBuilder.CANDIDATE;
 		}
-		int count = NodeKindBuilder.initialFlood(LATTICE, candidates, descriptor.coarseLandMask(), 256,
+		int count = NodeKindBuilder.initialFlood(LATTICE, candidates, descriptor.coarseLandMask(), descriptor.coarseSpacing(),
 			descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), () -> false, null);
 		count += NodeKindBuilder.completePartition(LATTICE, candidates, () -> false, null);
 		return NodeKindBuilder.classify(LATTICE, elevation, candidates, riverMaps, .5F, () -> false, ignored -> false, count, geometry);

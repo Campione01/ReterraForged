@@ -37,7 +37,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StaleLandmassRecomputeTest {
 	private static final long SEED = 42L;
-	private static final int OLDER = StoredFormFiles.PROD_ALGORITHM_VERSION - 1;
+	private static final int OLDER = OlderBuildFiles.UNREADABLE_OLDER_ALGORITHM;
 	private static final CanonicalWorldFixture.Land LAND = (x, z) -> Math.abs(x) <= 400 && Math.abs(z) <= 400;
 	@TempDir
 	static Path temp;

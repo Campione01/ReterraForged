@@ -5,6 +5,8 @@ import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
+import raccoonman.reterraforged.world.worldgen.noise.module.TerrainNoiseBounds;
 
 public class Blender implements CellPopulator {
 	private Noise control;
@@ -52,5 +54,21 @@ public class Blender implements CellPopulator {
 		if (select < this.midpoint) {
 			cell.terrain = lowerType;
 		}
+	}
+
+	public NoiseRange selection(NoiseRange.Box box, boolean local) {
+		return TerrainNoiseBounds.of(this.control, box, 0, local);
+	}
+
+	public NoiseRange heightBounds(NoiseRange lower, NoiseRange upper, NoiseRange select) {
+		if (!select.finite()) return NoiseRange.UNKNOWN;
+		if (select.hi() < this.blendLower) return lower;
+		if (select.lo() > this.blendUpper) return upper;
+		if (!(this.blendRange > 0) || !Float.isFinite(this.blendRange)) return NoiseRange.UNKNOWN;
+		var alpha = select.minus(NoiseRange.point(this.blendLower)).divide(this.blendRange).clamp(0, 1);
+		var blended = lower.blend(upper, alpha);
+		if (select.lo() < this.blendLower) blended = blended.hull(lower);
+		if (select.hi() > this.blendUpper) blended = blended.hull(upper);
+		return blended;
 	}
 }

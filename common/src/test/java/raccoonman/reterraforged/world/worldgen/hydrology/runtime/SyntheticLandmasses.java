@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
@@ -47,6 +48,7 @@ final class SyntheticLandmasses implements LandmassSource {
 		volatile CountDownLatch gate;
 		final AtomicInteger computes = new AtomicInteger(), stopped = new AtomicInteger();
 		final List<Integer> budgets = new CopyOnWriteArrayList<>(), workers = new CopyOnWriteArrayList<>();
+		final List<ComputationProfile> profiles = new CopyOnWriteArrayList<>();
 		volatile Work running;
 
 		Land(int group, long[] nodes, int ownedMinX, int ownedMinZ, int ownedMaxX, int ownedMaxZ, double raise, long... continents) {
@@ -165,6 +167,7 @@ final class SyntheticLandmasses implements LandmassSource {
 		Land land = this.landOf(plan.start());
 		int count = land.computes.incrementAndGet();
 		land.budgets.add(work.nodeBudget());
+		land.profiles.add(work.profile());
 		land.workers.add(work.workers());
 		land.running = work;
 		this.order.add(plan.start());

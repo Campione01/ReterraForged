@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
+import java.nio.LongBuffer;
 import java.util.Arrays;
 import java.util.Optional;
 
@@ -39,6 +40,11 @@ public record HydrologyDomainDescriptor(
 		return this.coarseLandMask.clone();
 	}
 
+	/** Canonical descriptors use fixed-grid face midpoints. Legacy descriptors use land-side samples. */
+	public boolean hasGuardedOutlets() { return this.outletBoundary.length != 0; }
+
+	public long coastalBytes() { return 8L * (this.coastline.length + (long) this.outletBoundary.length); }
+
 	@Override
 	public long[] coastline() {
 		return this.coastline.clone();
@@ -47,6 +53,17 @@ public record HydrologyDomainDescriptor(
 	@Override
 	public long[] outletBoundary() {
 		return this.outletBoundary.clone();
+	}
+
+	/** Independent read-only cursors for streaming the immutable arrays without copying them. */
+	public LongBuffer coarseLandMaskView() { return LongBuffer.wrap(this.coarseLandMask).asReadOnlyBuffer(); }
+	public LongBuffer coastlineView() { return LongBuffer.wrap(this.coastline).asReadOnlyBuffer(); }
+	public LongBuffer outletBoundaryView() { return LongBuffer.wrap(this.outletBoundary).asReadOnlyBuffer(); }
+
+	public boolean hasValidContentHash() {
+		return this.contentHash == HydrologyDomainIntegrity.hash(this.seed, this.presetFingerprint.value(), this.algorithmVersion,
+			this.canonicalAnchorX, this.canonicalAnchorZ, this.landBounds, this.samplingBounds, this.coarseSpacing,
+			this.refinementSpacing, this.oceanGuardCells, this.coarseLandMask, this.coastline, this.outletBoundary);
 	}
 
 	/** For FINE_ONLY, coarseLandMask is the complete 16-grid identity mask; the existing serialized field is retained. */

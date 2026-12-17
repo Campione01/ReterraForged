@@ -19,6 +19,18 @@ final class NodeHeap {
         return size;
     }
 
+    void reportFloodWorkspace(SolveControl control, byte[] closed, float[] level) {
+        control.liveWorkspace(nodes, keys, closed, level);
+    }
+
+    float firstKey() {
+        return keys[0];
+    }
+
+    void clear() {
+        size = 0;
+    }
+
     private boolean less(float ka, int na, float kb, int nb) {
         return ka < kb || (ka == kb && na < nb);
     }

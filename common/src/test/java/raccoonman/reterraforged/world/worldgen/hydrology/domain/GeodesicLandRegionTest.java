@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.IncompleteReason;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 
@@ -242,26 +243,26 @@ class GeodesicLandRegionTest {
 				}
 				terrain.sample(x, z, out);
 			}, () -> false, Limits.PRODUCTION, ignored -> {}).orElseThrow());
-			assertTrue(active.await(5, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(active, 5, TimeUnit.SECONDS));
 			var waiting = new CountDownLatch(1);
 			var second = pool.submit(() -> assertThrows(CancellationException.class,
 				() -> cache.regionAt(16, 0, terrain, () -> { waiting.countDown(); return cancelWaiting.get(); }, Limits.PRODUCTION, ignored -> {})));
-			assertTrue(waiting.await(5, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(waiting, 5, TimeUnit.SECONDS));
 			cancelWaiting.set(true);
-			second.get(5, TimeUnit.SECONDS);
+			TestDeadlines.get(second, 5, TimeUnit.SECONDS);
 			release.countDown();
-			assertEquals(2, first.get(5, TimeUnit.SECONDS).nodeCount());
+			assertEquals(2, TestDeadlines.get(first, 5, TimeUnit.SECONDS).nodeCount());
 			assertEquals(1, cache.stats().buildCount());
 		} finally {
 			release.countDown();
 			pool.shutdownNow();
-			assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.awaitTermination(pool, 5, TimeUnit.SECONDS));
 		}
 	}
 
 	private static void await(CountDownLatch gate) {
 		try {
-			if (!gate.await(5, TimeUnit.SECONDS)) throw new AssertionError("fixture gate timed out");
+			if (!TestDeadlines.await(gate, 5, TimeUnit.SECONDS)) throw new AssertionError("fixture gate timed out");
 		} catch (InterruptedException stopped) {
 			Thread.currentThread().interrupt();
 			throw new CancellationException("fixture interrupted");

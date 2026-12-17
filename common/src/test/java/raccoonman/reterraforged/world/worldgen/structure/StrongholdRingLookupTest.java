@@ -20,9 +20,11 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.DensityFunction;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -35,7 +37,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SpawnIsland
  * overlay, no tile), outside it gives the world's own cells with the overlay; the boundary holds per thread and through the cell
  * the density functions keep per thread; and only the strongholds' searches in a REALISTIC world are wrapped.
  */
-@Timeout(value = 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = TestDeadlines.WATCHDOG_MULTIPLIER * 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class StrongholdRingLookupTest {
 	static RealIslandFixture fixture;
 	static GeneratorContext withOverlay, off;
@@ -116,7 +119,7 @@ class StrongholdRingLookupTest {
 		Thread ring = new Thread(() -> searched.set(inRingSearch(lookup, () -> {
 			inside.countDown();
 			try {
-				release.await(60, TimeUnit.SECONDS);
+				TestDeadlines.await(release, 60, TimeUnit.SECONDS);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
@@ -124,11 +127,11 @@ class StrongholdRingLookupTest {
 			return cell(lookup, point[0], point[1]).height;
 		})), "ring-search");
 		ring.start();
-		assertTrue(inside.await(60, TimeUnit.SECONDS));
+		assertTrue(TestDeadlines.await(inside, 60, TimeUnit.SECONDS));
 		assertFalse(StrongholdRingLookup.placing(), "a ring search on another thread scoped this one");
 		assertEquals(cell(withOverlay.lookup, point[0], point[1]).height, cell(lookup, point[0], point[1]).height, 0.0F, "this thread lost the overlay");
 		release.countDown();
-		ring.join(60000L);
+		TestDeadlines.join(ring, 60, TimeUnit.SECONDS);
 		assertEquals(cell(off.lookup, point[0], point[1]).height, searched.get(), 0.0F);
 	}
 

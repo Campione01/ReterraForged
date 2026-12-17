@@ -14,6 +14,7 @@ import raccoonman.reterraforged.world.worldgen.noise.domain.Domain;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domains;
 import raccoonman.reterraforged.world.worldgen.noise.module.Line;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 import raccoonman.reterraforged.world.worldgen.util.Seed;
@@ -124,6 +125,134 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
             this.apply(cell, x, z);
             return cell.continentEdge;
         }
+    }
+
+    /** Certifies the open ocean branch before either bay remap can run. */
+    public boolean belowDeepOcean(NoiseRange.Box blocks) {
+        return belowShelf(blocks, this.controlPoints.deepOcean);
+    }
+
+    /** All native remaps leave an unshaped edge below shallowOcean intact. */
+    public boolean belowShelf(NoiseRange.Box blocks, float threshold) {
+        return threshold > 0 && threshold <= this.controlPoints.shallowOcean
+            && this.controlPoints.inland > this.controlPoints.shallowOcean && this.controlPoints.coast >= this.controlPoints.shallowOcean
+            && edgeLimit(blocks, threshold, false) < threshold;
+    }
+
+    public boolean aboveInland(NoiseRange.Box blocks, float threshold) {
+        return threshold >= this.controlPoints.inland && lowerCoastEdge(blocks, threshold) > threshold;
+    }
+
+    /** A finite result encloses the remapped edge from below on the entire native rectangle. */
+    public float lowerCoastEdge(NoiseRange.Box blocks, float threshold) {
+        return threshold >= this.controlPoints.shallowOcean ? edgeLimit(blocks, threshold, true) : Float.NaN;
+    }
+
+    private float edgeLimit(NoiseRange.Box blocks, float threshold, boolean land) {
+        if (getClass() != AdvancedContinentGenerator.class || !Float.isFinite(this.jitter)) return Float.NaN;
+        float corner = getEdgeValue(blocks.x().lo(), blocks.z().lo());
+        if (land ? !(corner > threshold) : !(corner < threshold)) return Float.NaN;
+        var warped = Domains.warpedBounds(this.warp, blocks, 0);
+        if (warped == null) return Float.NaN;
+        var box = warped.scale(this.frequency);
+        if (!box.within(1 << 20)) return Float.NaN;
+        int x0 = NoiseUtil.floor(box.x().lo()), x1 = NoiseUtil.floor(box.x().hi());
+        int z0 = NoiseUtil.floor(box.z().lo()), z1 = NoiseUtil.floor(box.z().hi());
+        if (x1 - x0 > 2 || z1 - z0 > 2) return Float.NaN;
+        float limit = land ? Float.POSITIVE_INFINITY : 0;
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                // Negative integral coordinates use the lower cell in NoiseUtil.floor. Closed
+                // intersections include either side of every tie while keeping the actual stencil.
+                var piece = x0 == x1 && z0 == z1 ? box : new NoiseRange.Box(
+                    box.x().intersect(new NoiseRange(x, x + 1)), box.z().intersect(new NoiseRange(z, z + 1)));
+                float edge = edgeLimit(piece, x, z, threshold, land);
+                if (!Float.isFinite(edge)) return Float.NaN;
+                limit = land ? Math.min(limit, edge) : Math.max(limit, edge);
+            }
+        }
+        return limit;
+    }
+
+    private float edgeLimit(NoiseRange.Box box, int cellX, int cellZ, float threshold, boolean land) {
+        float bestUpper = Float.POSITIVE_INFINITY;
+        for (int z = cellZ - 1; z <= cellZ + 1; z++) {
+            for (int x = cellX - 1; x <= cellX + 1; x++) bestUpper = Math.min(bestUpper, centreDistance(box, x, z).hi());
+        }
+        if (!Float.isFinite(bestUpper) || bestUpper >= Float.MAX_VALUE) return Float.NaN;
+        float limit = land ? Float.POSITIVE_INFINITY : 0;
+        for (int z = cellZ - 1; z <= cellZ + 1; z++) {
+            for (int x = cellX - 1; x <= cellX + 1; x++) {
+                if (centreDistance(box, x, z).lo() > bestUpper) continue;
+                if (this.shouldSkip(x, z)) {
+                    if (land) return Float.NaN;
+                    continue;
+                }
+                float raw = this.getUnshapedDistanceValue(x, z, bisectorBound(box, x, z, land));
+                float edge = land ? lowerRemap(box, raw, threshold) : raw;
+                if (land ? !(edge > threshold) : !(edge < threshold)) return Float.NaN;
+                limit = land ? Math.min(limit, edge) : Math.max(limit, edge);
+            }
+        }
+        return limit;
+    }
+
+    private float lowerRemap(NoiseRange.Box box, float low, float threshold) {
+        float shallow = this.controlPoints.shallowOcean, inland = this.controlPoints.inland;
+        if (low >= inland) return low;
+        if (!(low > threshold && shallow >= 0 && inland > shallow && inland <= 1)) return Float.NaN;
+        var cliff = NoiseRange.bound(this.cliffNoise, box, 0);
+        if (!cliff.finite() || cliff.lo() < 0 || cliff.hi() > 1) return Float.NaN;
+        // A saturated cliff is an exact identity, including both float subtractions in the two lerps.
+        if (cliff.lo() == 1) return low;
+        var distance = new NoiseRange(low, inland);
+        float legacyLow = inland;
+        for (int pass = 0; pass < 2; pass++) {
+            var alpha = distance.divide(inland).clamp(0, 1);
+            // A rounded first lerp could just exceed inland. In the second pass, replacing any
+            // alpha > 1 by 1 preserves a lower bound because distance - distance*cliff >= 0.
+            distance = distance.times(cliff).blend(distance, alpha);
+            if (!distance.finite()) return Float.NaN;
+            legacyLow = Math.min(legacyLow, distance.lo());
+            if (!this.continuousCoast && !(legacyLow > threshold)) return Float.NaN;
+        }
+        if (!this.continuousCoast) return legacyLow;
+        // Both passes run in continuous-coast mode. Its additional joined shore can only lift the edge.
+        var offset = new NoiseRange(low, inland).minus(NoiseRange.point(shallow));
+        var weight = cliff.blend(NoiseRange.point(1), offset.divide(inland - shallow));
+        float shore = shallow + offset.times(weight).lo();
+        float joined = Math.min(shore, shallow + (inland - shallow) * 0.25F);
+        return Math.min(inland, Math.max(distance.lo(), joined));
+    }
+
+    private NoiseRange centreDistance(NoiseRange.Box box, int x, int z) {
+        var v = NoiseUtil.cell(this.seed, x, z);
+        return box.x().minus(NoiseRange.point(x + v.x() * this.jitter)).square()
+            .plus(box.z().minus(NoiseRange.point(z + v.y() * this.jitter)).square());
+    }
+
+    private float bisectorBound(NoiseRange.Box box, int x, int z, boolean lowerBound) {
+        var v = NoiseUtil.cell(this.seed, x, z);
+        float ax = x + v.x() * this.jitter, az = z + v.y() * this.jitter;
+        float nearest = Float.MAX_VALUE;
+        for (int j = z - 1; j <= z + 1; j++) {
+            for (int i = x - 1; i <= x + 1; i++) {
+                if (i == x && j == z) continue;
+                var w = NoiseUtil.cell(this.seed, i, j);
+                float bx = i + w.x() * this.jitter, bz = j + w.y() * this.jitter;
+                float mx = midPoint(ax, bx), mz = midPoint(az, bz);
+                // Match the intermediate float additions in getDistance and getDistance2Line.
+                float dx = (mx + -(bz - az)) - mx, dz = (mz + (bx - ax)) - mz;
+                var along = box.x().minus(NoiseRange.point(mx)).times(dx)
+                    .plus(box.z().minus(NoiseRange.point(mz)).times(dz)).divide(dx * dx + dz * dz);
+                var ox = NoiseRange.point(mx).plus(along.times(dx));
+                var oz = NoiseRange.point(mz).plus(along.times(dz));
+                var distance = box.x().minus(ox).square().plus(box.z().minus(oz).square());
+                if (distance.finite()) nearest = Math.min(nearest, lowerBound ? distance.lo() : distance.hi());
+                else if (lowerBound) return 0;
+            }
+        }
+        return nearest;
     }
     
     @Override

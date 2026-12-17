@@ -19,8 +19,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.zip.CRC32C;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
@@ -35,20 +37,27 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContaine
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer.TileMetadata;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.NamedArray;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.Vectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 class RasterContainerTest {
 	private static final ArtifactCompressionRegistry CODECS = HydrologyArtifactCodecs.production();
 	private static final ArtifactLimits LIMITS = ArtifactLimits.TEST;
 	private static final String DOMAIN = "1234567890abcdef1234567890abcdef";
-	private static final ArtifactKey RASTER = new ArtifactKey(ArtifactKind.RASTER, 1, ArtifactFingerprint.hashUtf8("raster fixture"));
-	private static final ArtifactKey VECTORS = new ArtifactKey(ArtifactKind.VECTORS, 1, ArtifactFingerprint.hashUtf8("vectors fixture"));
+	private static final ArtifactKey RASTER = new ArtifactKey(ArtifactKind.RASTER, RasterContainer.SEMANTIC_VERSION,
+		ArtifactFingerprint.hashUtf8("raster fixture"));
+	private static final ArtifactKey VECTORS = new ArtifactKey(ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION,
+		ArtifactFingerprint.hashUtf8("vectors fixture"));
 	private static final int ENVELOPE = 88;
 	private static final int INDEX_ENTRY = 18;
 	private static final int EDGE = 133;
 	private static final int NODES = EDGE * EDGE;
 	private static final int[] PRESENT = {0, 1, 5};
 	private static final int LAST = PRESENT[PRESENT.length - 1];
-	private static final Header HEADER = new Header(2, 2, DOMAIN, -192.25, 384.5, 12.0, 257, 129, 63.5,
+	private static final Header HEADER = new Header(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION,
+		DOMAIN, -192.25, 384.5, 12.0, 257, 129, 63.5,
 		List.of(new ReadParameter("waterSearch", 16.0), new ReadParameter("edgeDepth__", -0.0)),
 		192, 128, 2, 3, 3, 2, ArtifactFingerprint.hashUtf8("stored"), ArtifactFingerprint.hashUtf8("input"));
 
@@ -102,6 +111,315 @@ class RasterContainerTest {
 	}
 
 	@Test
+	void rasterGrantsCoverLayerJoinAndCodecOverlapWithoutChangingBytes() throws IOException {
+		int first = 2 * EDGE + 2;
+		byte[] flags = new byte[NODES];
+		flags[first] = 3;
+		short[] lake = new short[NODES];
+		lake[first] = 4;
+		byte[] rock = new byte[NODES];
+		new Random(31415).nextBytes(rock);
+		long key = 385L << 32;
+		var joins = new RasterContainer.JoinedColumns(new long[] {key, key + 1, key + 2}, new double[] {1.25, -0.0, -5.75});
+		Tile tile = new Tile(new short[NODES], flags, new short[NODES], lake, rock, new byte[NODES], new byte[NODES],
+			new float[NODES], new short[NODES], joins);
+		List<Long> grants = new ArrayList<>();
+		Path path = this.directory.resolve("joined.raster");
+		RasterContainer.write(path, RASTER, HEADER, observed((x, z) -> x == 0 && z == 0 ? tile : null, grants::add), LIMITS);
+
+		// Independently reproduce the full nine-layer frame and all six directory entries.
+		int raw = 1 + 16 * NODES + 4 + 3 * 16;
+		ByteBuffer plain = ByteBuffer.allocate(raw);
+		plain.put((byte) 0xff);
+		plain.position(1 + 2 * NODES).put(flags);
+		plain.putShort(1 + 5 * NODES + 2 * first, (short) 4);
+		plain.position(1 + 7 * NODES).put(rock);
+		plain.position(1 + 16 * NODES).putInt(3);
+		for (int i = 0; i < 3; i++) plain.putLong(joins.keys()[i]).putDouble(joins.heights()[i]);
+		byte[] compressed = deflate(plain.array());
+		byte[] header = referenceHeader();
+		int offset = header.length + 6 * INDEX_ENTRY;
+		ByteBuffer payload = ByteBuffer.allocate(offset + compressed.length);
+		payload.put(header).putLong(offset).putInt(compressed.length).putInt(crc(compressed));
+		payload.putShort((short) (RasterContainer.HAS_WATER | RasterContainer.HAS_FLOOR));
+		payload.position(offset).put(compressed);
+		assertArrayEquals(encode(RASTER, payload.array(), CompressionCodec.NONE), Files.readAllBytes(path));
+
+		long entry = 128 + array(INDEX_ENTRY);
+		long directory = entry + array(8);
+		long capacity = array(raw + raw / 128 + 1024);
+		long retained = directory + 64 + capacity;
+		long peak = retained + 96 + 32 + 512 + array(8192) + array(raw);
+		assertEquals(List.of(directory + 64 + 96 + 32, peak, retained, entry), grants.subList(2, 6));
+		assertEquals(0L, grants.getLast());
+		try (RasterContainer raster = open(path)) {
+			grants.clear();
+			Tile decoded = raster.readTile(0, 0, grants::add);
+			long base = 512 + array(1) + array(compressed.length);
+			long layers = 96 + 4 * array(2 * NODES) + 4 * array(NODES) + array(4 * NODES);
+			long fixed = base + array(16 * NODES + 4) + array(9 * 8) + layers;
+			long joined = 32 + 2 * array(3 * 8);
+			long readPeak = fixed + array(3 * 16) + joined;
+			assertEquals(List.of(base, fixed, readPeak, layers + joined), grants);
+			assertEquals(layers + joined, decoded.bytes());
+			assertArrayEquals(joins.keys(), decoded.joins().keys());
+			assertArrayEquals(joins.heights(), decoded.joins().heights());
+			grants.clear();
+			assertThrows(IllegalStateException.class, () -> raster.readTile(0, 0, bytes -> {
+				grants.add(bytes);
+				if (bytes == readPeak) throw new IllegalStateException("denied joins");
+			}));
+			assertEquals(List.of(base, fixed, readPeak, 0L), grants);
+		}
+	}
+
+	private static StoredForm singleRow(int width, StoredForm.Tile... tiles) {
+		var core = new StoredForm.Header(StoredForm.VERSION, 0, 0, 1, width, 1, 63, new ReadParameters());
+		int cells = Math.ceilDiv(width - 1, ChannelVectors.INDEX_CELL) + 1;
+		float[] f = new float[0];
+		int[] empty = new int[0];
+		var vectors = ChannelVectors.of(new int[] {0}, f, f, f, f, f, empty, empty, new byte[0], f, empty, 0, 0,
+			cells, 1, new int[cells + 1], empty);
+		return new StoredForm(core, tiles, vectors);
+	}
+
+	@Test
+	void packedJoinsRemainChargedEvenWhenTheCodecWouldRejectThem() {
+		var limits = new ArtifactLimits(1000, 19);
+		var joins = new RasterContainer.JoinedColumns(new long[] {0}, new double[] {-0.0});
+		var full = new Tile(new short[NODES], new byte[NODES], new short[NODES], new short[NODES], new byte[NODES],
+			new byte[NODES], new byte[NODES], new float[NODES], new short[NODES], joins);
+		full.flags()[2 * EDGE + 2] = 3;
+		full.lake()[2 * EDGE + 2] = 1;
+		var form = singleRow(1, StoredFormFiles.toStoredTile(0, 0, full));
+		long base = array(8) + 128 + 4 * array(2 * NODES) + 5 * array(NODES) + array(4 * NODES);
+		long actual = RasterContainer.actualRasterColumnsBytes(form);
+		assertEquals(base + 32 + 2 * array(8), actual);
+		long bound = RasterContainer.aprioriRasterColumnsBytes(1, 1, 1, limits);
+		assertEquals(base + 32 + 2 * array(4 * 8), bound);
+		assertTrue(bound >= actual);
+		assertThrows(IllegalArgumentException.class, () -> RasterContainer.actualWriteBytes(form, 1, limits));
+		assertThrows(IllegalArgumentException.class, () -> RasterContainer.actualReadBytes(form, limits));
+	}
+
+	@Test
+	void composedRasterBoundsCoverBatchOverlapAndVerification() throws IOException {
+		int first = 2 * EDGE + 2;
+		byte[] flags = new byte[NODES];
+		flags[first] = 3;
+		short[] lake = new short[NODES];
+		lake[first] = 1;
+		var joins = new RasterContainer.JoinedColumns(new long[] {0, 1}, new double[] {0.25, -0.0});
+		var full = new Tile(new short[NODES], flags, new short[NODES], lake, new byte[NODES], new byte[NODES],
+			new byte[NODES], new float[NODES], new short[NODES], joins);
+		var tiles = new StoredForm.Tile[33];
+		tiles[0] = StoredFormFiles.toStoredTile(0, 0, full);
+		for (int x : new int[] {1, 32}) {
+			byte[] owned = new byte[NODES];
+			owned[first] = 1;
+			tiles[x] = new StoredForm.Tile(x, 0, new short[NODES], null, owned, null);
+		}
+		var form = singleRow(4097, tiles);
+		var core = form.header;
+		var header = StoredFormFiles.rasterHeader(DOMAIN, 192, HEADER.inputContentHash(), core, HEADER.storedFormHash());
+		long allLayers = 128 + 4 * array(2 * NODES) + 5 * array(NODES) + array(4 * NODES);
+		long minimal = 128 + array(2 * NODES) + array(NODES);
+		long columns = RasterContainer.actualRasterColumnsBytes(form);
+		assertEquals(array(33 * 8) + allLayers + 32 + 2 * array(2 * 8) + 2 * minimal, columns);
+		long maximum = RasterContainer.aprioriRasterColumnsBytes(core.width, core.height, core.spacing, LIMITS);
+		// The last one-column interior admits four joins, the 32 full-width interiors admit 258 each.
+		assertEquals(array(33 * 8) + 33 * allLayers + 32 * (32 + 2 * array(258 * 8)) + 32 + 2 * array(4 * 8), maximum);
+		assertTrue(columns < maximum);
+		var parallel = new HydrologyParallelism() {
+			@Override public int workers() { return 64; }
+			@Override public void forEach(int from, int to, BooleanSupplier cancelled, RangeTask task) { task.run(from, to); }
+		};
+		var path = this.directory.resolve("composed.raster");
+		List<Long> grants = new ArrayList<>();
+		RasterContainer.write(path, RASTER, header, observed(StoredFormFiles.rasterTiles(form), grants::add), LIMITS, parallel, () -> false);
+		long write = RasterContainer.actualWriteBytes(form, parallel.workers(), LIMITS);
+		assertEquals(grants.stream().mapToLong(Long::longValue).max().orElseThrow(), write);
+		assertTrue(RasterContainer.actualWriteBytes(form, 1, LIMITS) < write);
+		// A full slot has at most (128 + 1) * (1 + 1) joins at this spacing.
+		int upperRaw = 1 + 16 * NODES + 4 + 16 * 258;
+		long upperSlot = 64 + 96 + 32 + 512 + array(8192) + array(upperRaw) + array(upperRaw + upperRaw / 128 + 1024);
+		long upper = RasterContainer.aprioriWriteBytes(core.width, core.height, core.spacing, LIMITS);
+		assertEquals(128 + array(INDEX_ENTRY) + array(8 * 32) + 32 * upperSlot, upper);
+		assertTrue(write < upper);
+		try (var raster = open(path)) {
+			grants.clear();
+			Tile decoded = raster.readTile(0, 0, grants::add);
+			long read = RasterContainer.actualReadBytes(form, LIMITS);
+			int raw = 1 + 16 * NODES + 4 + 16 * 2;
+			long blob = array(raster.tileMetadata(0, 0).length());
+			assertEquals(grants.get(2) - blob + array(raw + raw / 128 + 1024), read);
+			assertTrue(read >= decoded.bytes() + 2 * array(NODES));
+			assertTrue(read < RasterContainer.aprioriReadBytes(core.width, core.height, core.spacing, LIMITS));
+			long retained = RasterContainer.actualRetainedIndexBytes(form);
+			long opening = RasterContainer.actualIndexBytes(form);
+			assertTrue(retained >= array(33 * INDEX_ENTRY));
+			assertTrue(opening >= retained + array(RasterContainer.MAXIMUM_HEADER_BYTES) + array(raster.index().leadBytes()));
+			assertTrue(opening <= RasterContainer.aprioriIndexBytes(core.width, core.height));
+			assertTrue(retained <= RasterContainer.aprioriRetainedIndexBytes(core.width, core.height));
+		}
+		assertThrows(IllegalArgumentException.class, () -> RasterContainer.actualWriteBytes(form, 0, LIMITS));
+		assertThrows(IllegalArgumentException.class, () -> RasterContainer.actualReadBytes(form, new ArtifactLimits(1000, 32)));
+		assertThrows(IllegalArgumentException.class, () -> RasterContainer.aprioriIndexBytes(65536, 65536));
+		assertThrows(IllegalArgumentException.class, () -> RasterContainer.aprioriReadBytes(1, 1, Double.NaN, LIMITS));
+		assertTrue(RasterContainer.aprioriWriteBytes(4097, 128, 1e6, ArtifactLimits.PREVIEW) > Integer.MAX_VALUE);
+	}
+
+	@Test
+	void verifiedIndexReservesOverlapBeforeReadingAndTransfersOnlyDecodedTile() throws IOException {
+		byte[] flags = new byte[NODES];
+		flags[2 * EDGE + 2] = 1;
+		long key = 385L << 32;
+		var joins = new RasterContainer.JoinedColumns(new long[] {key, key + 1}, new double[] {-0.0, 2.25});
+		Tile source = new Tile(new short[NODES], flags, null, null, null, null, null, null, null, joins);
+		Path path = this.directory.resolve("indexed.raster");
+		RasterContainer.write(path, RASTER, HEADER, (x, z) -> x == 0 && z == 0 ? source : null, LIMITS);
+		var index = RasterContainer.openIndex(path, RASTER, CODECS, LIMITS);
+		long base = 512 + array(1) + array(index.tileMetadata(0, 0).length());
+		long layers = 96 + array(2 * NODES) + array(NODES);
+		long fixed = base + array(3 * NODES + 4) + array(9 * 8) + layers;
+		long joined = 32 + 2 * array(2 * 8);
+		long peak = fixed + array(2 * 16) + joined;
+		List<Long> grants = new ArrayList<>();
+		Path missing = this.directory.resolve("absent.raster");
+		assertNull(index.readTile(missing, 1, 0, grants::add));
+		assertEquals(List.of(0L), grants);
+		grants.clear();
+		// A denied initial grant must win even over an unreadable file.
+		assertThrows(IllegalStateException.class, () -> index.readTile(missing, 0, 0, bytes -> {
+			grants.add(bytes);
+			if (bytes == base) throw new IllegalStateException("denied blob");
+		}));
+		assertEquals(List.of(base, 0L), grants);
+		grants.clear();
+		assertThrows(IllegalStateException.class, () -> index.readTile(path, 0, 0, bytes -> {
+			grants.add(bytes);
+			if (bytes == peak) throw new IllegalStateException("denied joins");
+		}));
+		assertEquals(List.of(base, fixed, peak, 0L), grants);
+		grants.clear();
+		Tile decoded = index.readTile(path, 0, 0, grants::add);
+		assertEquals(List.of(base, fixed, peak, layers + joined), grants);
+		assertEquals(layers + joined, decoded.bytes());
+		assertTileEquals(index.readTile(path, 0, 0), decoded);
+		assertArrayEquals(joins.keys(), decoded.joins().keys());
+		assertArrayEquals(joins.heights(), decoded.joins().heights());
+	}
+
+	@Test
+	void directCancellationPrecedesFirstRasterFetch() {
+		var header = new Header(HEADER.storedFormVersion(), HEADER.prodAlgorithmVersion(), DOMAIN, 0, 0, 1, 1, 1, 63,
+			List.of(), 192, 128, 2, 3, 1, 1, HEADER.storedFormHash(), HEADER.inputContentHash());
+		List<String> trace = new ArrayList<>();
+		// 4762d9fa: write, direct executor, then the worker before its first tile access.
+		assertThrows(CancellationException.class, () -> RasterContainer.write(this.directory.resolve("cancel.raster"), RASTER, header,
+			(x, z) -> {
+				trace.add("fetch");
+				throw new IOException("unexpected tile access");
+			}, LIMITS, HydrologyParallelism.direct(), () -> {
+				trace.add("check");
+				return trace.size() == 3;
+			}));
+		assertEquals(List.of("check", "check", "check"), trace);
+	}
+
+	@Test
+	void firstRasterSourceFailureFollowsWorkerOrder() {
+		var header = new Header(HEADER.storedFormVersion(), HEADER.prodAlgorithmVersion(), DOMAIN, 0, 0, 1, 129, 1, 63,
+			List.of(), 192, 128, 2, 3, 2, 1, HEADER.storedFormHash(), HEADER.inputContentHash());
+		List<Integer> fetched = new ArrayList<>();
+		List<Long> grants = new ArrayList<>();
+		HydrologyParallelism reversed = new HydrologyParallelism() {
+			@Override public int workers() { return 2; }
+			@Override public void forEach(int from, int to, BooleanSupplier cancelled, RangeTask task) {
+				for (int i = to - 1; i >= from; i--) task.run(i, i + 1);
+			}
+		};
+		// 4762d9fa: the first dispatched range fails before the lower coordinate is requested.
+		var source = observed((x, z) -> {
+			fetched.add(x);
+			throw new IOException("failed tile " + x);
+		}, grants::add);
+		var failure = assertThrows(IOException.class, () -> RasterContainer.write(this.directory.resolve("failure.raster"),
+			RASTER, header, source, LIMITS, reversed, () -> false));
+		assertEquals("failed tile 1", failure.getMessage());
+		assertEquals(List.of(1), fetched);
+		assertEquals(0L, grants.getLast());
+	}
+
+	@Test
+	void rasterBatchesStayBoundedAndReleaseGrantsOnRefusal() throws IOException {
+		var header = new Header(HEADER.storedFormVersion(), HEADER.prodAlgorithmVersion(), DOMAIN, 0, 0, 1, 4097, 1, 63,
+			List.of(), 192, 128, 2, 3, 33, 1, HEADER.storedFormHash(), HEADER.inputContentHash());
+		Tile tile = new Tile(new short[NODES], new byte[NODES], null, null);
+		tile.flags()[2 * EDGE + 2] = 1;
+		var tiles = new StoredForm.Tile[33];
+		tiles[0] = StoredFormFiles.toStoredTile(0, 0, tile);
+		tiles[32] = StoredFormFiles.toStoredTile(32, 0, tile);
+		var frozen = StoredFormFiles.rasterTiles(singleRow(4097, tiles));
+		List<Integer> fetched = new ArrayList<>();
+		var source = new RasterContainer.TileSource() {
+			@Override public StoredForm frozenForm() { return frozen.frozenForm(); }
+			@Override public Tile tile(int tx, int tz) throws IOException {
+				fetched.add(tx);
+				return frozen.tile(tx, tz);
+			}
+		};
+		List<Integer> batches = new ArrayList<>();
+		HydrologyParallelism reversed = new HydrologyParallelism() {
+			@Override public int workers() { return 64; }
+			@Override public void forEach(int from, int to, BooleanSupplier cancelled, RangeTask task) {
+				batches.add(to - from);
+				for (int i = to - 1; i >= from; i--) task.run(i, i + 1);
+			}
+		};
+		Path direct = this.directory.resolve("direct.raster");
+		Path parallel = this.directory.resolve("parallel.raster");
+		RasterContainer.write(direct, RASTER, header, (x, z) -> x == 0 || x == 32 ? tile : null, LIMITS);
+		List<Long> grants = new ArrayList<>();
+		RasterContainer.write(parallel, RASTER, header, observed(source, grants::add), LIMITS, reversed, () -> false);
+		assertArrayEquals(Files.readAllBytes(direct), Files.readAllBytes(parallel));
+		assertEquals(List.of(32, 1), batches);
+		assertEquals(33, fetched.size());
+		for (int i = 0; i < 32; i++) assertEquals(31 - i, fetched.get(i));
+		assertEquals(32, fetched.getLast());
+		int raw = 1 + 3 * NODES;
+		long peak = 128 + array(INDEX_ENTRY) + array(32 * 8) + 64 + 96 + 512
+			+ array(8192) + array(raw) + array(raw + raw / 128 + 1024);
+		assertEquals(peak, grants.get(3));
+		assertEquals(peak - array(32 * 8) + array(8), grants.get(7));
+		assertEquals(0L, grants.getLast());
+		batches.clear();
+		fetched.clear();
+		grants.clear();
+		var denied = observed(source, bytes -> {
+			grants.add(bytes);
+			if (bytes == peak) throw new IllegalStateException("denied batch");
+		});
+		assertThrows(IllegalStateException.class, () -> RasterContainer.write(parallel, RASTER, header, denied, LIMITS, reversed, () -> false));
+		assertTrue(batches.isEmpty());
+		assertTrue(fetched.isEmpty());
+		assertEquals(0L, grants.getLast());
+		assertArrayEquals(Files.readAllBytes(direct), Files.readAllBytes(parallel));
+	}
+
+	private static RasterContainer.TileSource observed(RasterContainer.TileSource source, StoredFormFiles.GrantObserver grant) {
+		return new RasterContainer.TileSource() {
+			@Override public StoredForm frozenForm() { return source.frozenForm(); }
+			@Override public Tile tile(int tx, int tz) throws IOException { return source.tile(tx, tz); }
+			@Override public StoredFormFiles.GrantObserver observer() { return grant; }
+		};
+	}
+
+	private static long array(int bytes) {
+		return 32 + ((bytes + 15L) & ~15L);
+	}
+
+	@Test
 	void concurrentReadsUseIndependentPositionsAndDecodedArrays() throws Exception {
 		Fixture fixture = fixture();
 		try (RasterContainer raster = open(fixture.path()); var threads = Executors.newFixedThreadPool(8)) {
@@ -150,7 +468,14 @@ class RasterContainerTest {
 	void rejectsCorruptContainerHeaderWithRepairedEnvelope() throws IOException {
 		byte[] payload = fixture().payload();
 		assertInnerOpenRejected(flip(payload, 0), "magic");
-		assertInnerOpenRejected(withInt(payload, 4, 2), "version 2 is unsupported");
+		int unsupportedVersion = RasterContainer.PROFILE_PAYLOAD_VERSION + 1;
+		byte[] future = withInt(payload, Integer.BYTES, unsupportedVersion);
+		var failure = assertThrows(UnsupportedArtifactVersionException.class, () -> {
+			try (RasterContainer ignored = openRepaired(future)) { }
+		});
+		assertEquals("payload", failure.layer());
+		assertEquals(unsupportedVersion, failure.foundVersion());
+		assertEquals(RasterContainer.PROFILE_PAYLOAD_VERSION, failure.supportedVersion());
 		assertInnerOpenRejected(flip(payload, 18, 0x7f), "identity");
 		assertInnerOpenRejected(withLong(payload, 66, Double.doubleToRawLongBits(Double.POSITIVE_INFINITY)), "geometry");
 		assertInnerOpenRejected(withInt(payload, 74, Integer.MAX_VALUE), "geometry");
@@ -234,13 +559,17 @@ class RasterContainerTest {
 	@Test
 	void rejectsTileFrameTrailingDataLayerMaskAndInconsistentFlags() throws IOException {
 		Fixture fixture = fixture();
-		byte[] raw = referenceTile(fixture.tiles()[LAST]);
-		byte[] blob = deflate(raw);
+		byte[] blob;
+		try (RasterContainer raster = open(fixture.path())) {
+			blob = frame(fixture.payload(), metadata(raster, LAST));
+		}
+		byte[] raw = inflate(blob);
 		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, Arrays.copyOf(blob, blob.length + 1)))) {
 			assertTileRejected(raster, LAST, "frame is incomplete or has trailing data");
 		}
+		// The mask claims a belt correction layer whose samples are absent.
 		try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, deflate(flip(raw, 0, 64))))) {
-			assertTileRejected(raster, LAST, "unknown layer flags");
+			assertTileRejected(raster, LAST, "inflated length does not match its layers");
 		}
 		byte[] absentLake = Arrays.copyOf(raw, raw.length - 2 * NODES);
 		absentLake[0] &= ~2;
@@ -305,7 +634,8 @@ class RasterContainerTest {
 		byte[] envelope = encode(VECTORS, payload, CompressionCodec.DEFLATE);
 		assertEnvelopeRejected(flip(envelope, ENVELOPE), VECTORS);
 		assertVectorsRejected(flip(payload, 0), "magic");
-		assertVectorsRejected(withInt(payload, 4, 2), "version 2 is unsupported");
+		int unsupportedVersion = VectorsArtifactSerializer.SEMANTIC_VERSION + 1;
+		assertVectorsRejected(withInt(payload, Integer.BYTES, unsupportedVersion), "version " + unsupportedVersion + " is unsupported");
 		assertVectorsRejected(withInt(payload, 74, -1), "array count");
 		assertVectorsRejected(flip(payload, 80, 0x7f), "array name");
 		assertVectorsRejected(flip(payload, 81, 0x7f), "array type");
@@ -346,9 +676,9 @@ class RasterContainerTest {
 		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 		try (DataOutputStream out = new DataOutputStream(bytes)) {
 			out.writeInt(0x52544652);
-			out.writeInt(1);
-			out.writeInt(2);
-			out.writeInt(2);
+			out.writeInt(RasterContainer.SEMANTIC_VERSION);
+			out.writeInt(StoredFormFiles.STORED_FORM_VERSION);
+			out.writeInt(StoredFormFiles.PROD_ALGORITHM_VERSION);
 			out.writeUTF(DOMAIN);
 			out.writeDouble(-192.25);
 			out.writeDouble(384.5);
@@ -394,7 +724,7 @@ class RasterContainerTest {
 		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 		try (DataOutputStream out = new DataOutputStream(bytes)) {
 			out.writeInt(0x52544656);
-			out.writeInt(1);
+			out.writeInt(VectorsArtifactSerializer.SEMANTIC_VERSION);
 			out.writeUTF(DOMAIN);
 			out.write(RASTER.fingerprint().bytes());
 			out.writeInt(6);

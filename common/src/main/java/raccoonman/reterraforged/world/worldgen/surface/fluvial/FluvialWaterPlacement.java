@@ -22,6 +22,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBClimateSampler;
 
@@ -42,12 +44,14 @@ public final class FluvialWaterPlacement {
 	 * @return whether a block changed
 	 */
 	public static boolean place(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context, BlockState stone) {
-		WaterPlan plan = planFor(chunk, biomes, context);
-		return plan != null && apply(chunk, biomes, plan, stone);
+		if (context.fluvialOverlay() == null) return false;
+		var facts = new BedFacts(chunk.getPos());
+		WaterPlan plan = planFor(chunk, biomes, context, facts);
+		return plan != null && apply(chunk, biomes, plan, stone, facts);
 	}
 
 	/** The chunk's plan, or null before any lookup without an overlay or out of its reach, and null when it plans nothing. */
-	private static WaterPlan planFor(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context) {
+	private static WaterPlan planFor(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context, BedFacts facts) {
 		FluvialOverlay overlay = context.fluvialOverlay();
 		if (overlay == null) {
 			return null;
@@ -55,7 +59,7 @@ public final class FluvialWaterPlacement {
 		if (!reaches(overlay, chunk.getPos())) {
 			return null;
 		}
-		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(biomes));
+		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(biomes), facts);
 		return plan.isEmpty() ? null : plan;
 	}
 
@@ -96,11 +100,12 @@ public final class FluvialWaterPlacement {
 			Climate.Sampler sampler = tileClimate(router, stateSampler, region);
 			beyond = biomes.withDifferentSource((x, y, z) -> source.getNoiseBiome(x, y, z, sampler));
 		}
-		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(beyond));
+		var facts = new BedFacts(chunk.getPos());
+		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(beyond), facts);
 		if (plan.isEmpty()) {
 			return false;
 		}
-		boolean changed = apply(chunk, beyond, plan, stone);
+		boolean changed = apply(chunk, beyond, plan, stone, facts);
 		if (chunk instanceof FluvialPlanSlot slot && hasSeals(plan)) {
 			slot.reterraforged$setWaterPlan(plan);
 		}
@@ -284,25 +289,56 @@ public final class FluvialWaterPlacement {
 
 	/** The plan of the chunk at (minBlockX, minBlockZ), from cached tiles where present and the uncached path elsewhere. */
 	public static WaterPlan plan(GeneratorContext context, int minBlockX, int minBlockZ, FluvialWaterPlanner.Freezer freezer) {
+		return plan(context, minBlockX, minBlockZ, freezer, null);
+	}
+
+	private static WaterPlan plan(GeneratorContext context, int minBlockX, int minBlockZ, FluvialWaterPlanner.Freezer freezer,
+			@Nullable BedFacts facts) {
 		WorldLookup lookup = context.lookup;
 		Cell scratch = new Cell();
 		return FluvialWaterPlanner.plan(context.levels, (x, z) -> {
 			lookup.applyCell(scratch.reset(), x, z, false, false);
+			if (facts != null && scratch.fluvialBlock != null) facts.record(x, z, scratch.fluvialBlock);
 			return scratch;
 		}, minBlockX, minBlockZ, freezer);
 	}
 
+	static final class BedFacts {
+		private final int x0, z0;
+		private BlockFacts.Column[] columns;
+
+		BedFacts(ChunkPos pos) {
+			this.x0 = pos.getMinBlockX();
+			this.z0 = pos.getMinBlockZ();
+		}
+
+		void record(int x, int z, BlockFacts.Column column) {
+			if (column.wet() == Round6Contracts.WetKind.DRY
+					|| (!column.bareBedrock() && column.material() == Round6Contracts.Material.BASE)) return;
+			int dx = x - this.x0, dz = z - this.z0;
+			if (dx < 0 || dx >= WaterPlan.CHUNK_SIZE || dz < 0 || dz >= WaterPlan.CHUNK_SIZE) return;
+			if (this.columns == null) this.columns = new BlockFacts.Column[WaterPlan.COLUMNS];
+			this.columns[WaterPlan.column(dx, dz)] = column;
+		}
+
+		BlockFacts.Column at(int i) { return this.columns == null ? null : this.columns[i]; }
+	}
+
 	/**
-	 * Writes a plan into its chunk: first the seals (air to stone), then each water column's settled blocks from the block above its
-	 * bed (source, flowing or falling water at the planned level, ice where the game would freeze the exposed source) whatever the
-	 * noise stage left there; only bedrock is never replaced. Nothing else can be in the way yet, as this runs before features and
-	 * structures. Then gravel on each wetted bed whose block below is solid, so the gravel cannot fall. Every water block written is
+	 * Writes a plan into its chunk: open the narrow rill grooves and place the seals, then each water column's settled blocks from
+	 * the block above its bed (source, flowing or falling water at the planned level, ice where the game would freeze the exposed
+	 * source) whatever the noise stage left there. Bedrock is preserved. Beds with exact material facts are dressed by the surface
+	 * rule. Other wetted beds receive gravel where the block below is solid. Every water block written is
 	 * marked for post-processing, which gives it one fluid tick when the chunk is promoted. Sources restored in place of
 	 * ineligible ice are free to flow when that tick runs.
 	 *
 	 * @return whether a block changed
 	 */
 	public static boolean apply(ChunkAccess chunk, BiomeManager biomes, WaterPlan plan, BlockState stone) {
+		return apply(chunk, biomes, plan, stone, null);
+	}
+
+	static boolean apply(ChunkAccess chunk, BiomeManager biomes, WaterPlan plan, BlockState stone, @Nullable BedFacts facts) {
 		BlockState source = Blocks.WATER.defaultBlockState();
 		BlockState ice = Blocks.ICE.defaultBlockState();
 		BlockState gravel = Blocks.GRAVEL.defaultBlockState();
@@ -311,11 +347,15 @@ public final class FluvialWaterPlacement {
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		boolean changed = false;
 		for (int column = 0; column < WaterPlan.COLUMNS; column++) {
-			if (!plan.hasSeal(column)) {
+			boolean rill = plan.landform(column) == FluvialLandform.RILL;
+			if (!rill && !plan.hasSeal(column)) {
 				continue;
 			}
 			int x = plan.minBlockX() + column % WaterPlan.CHUNK_SIZE;
 			int z = plan.minBlockZ() + column / WaterPlan.CHUNK_SIZE;
+			if (rill) {
+				changed |= FluvialRillPlacement.open(chunk, pos, x, z, plan.bed(column), plan.waterTop(column), stone);
+			}
 			for (int y = Math.max(minY, plan.sealBottom(column)); y <= Math.min(maxY, plan.sealTop(column)); y++) {
 				if (chunk.getBlockState(pos.set(x, y, z)).isAir()) {
 					chunk.setBlockState(pos, stone, false);
@@ -337,6 +377,9 @@ public final class FluvialWaterPlacement {
 				}
 				BlockState current = chunk.getBlockState(pos.set(x, y, z));
 				if (current.is(Blocks.BEDROCK)) {
+					if (plan.landform(column) == FluvialLandform.RILL) {
+						FluvialRillPlacement.reportBlockedWater(x, y, z);
+					}
 					continue;
 				}
 				int level = WaterPlan.level(blocks[k]);
@@ -353,9 +396,19 @@ public final class FluvialWaterPlacement {
 				}
 			}
 			int bed = plan.bed(column);
+			var exact = facts == null ? null : facts.at(column);
+			if (exact != null && bed >= minY && exact.solidTopY() == bed && exact.waterTopY() <= maxY
+					&& exact.waterTopY() == plan.surface(column)) {
+				// The surface rule reads the planned level even when a fall changes the settled water profile.
+				continue;
+			}
 			boolean restoresShallowSource = blocks.length == 1 && blocks[0] == WaterPlan.SOURCE_OVER_UNCHANGED_BED;
-			if (!restoresShallowSource && bed - 1 >= minY && bed + 1 <= maxY && chunk.getBlockState(pos.set(x, bed, z)) == stone
-				&& chunk.getBlockState(pos.set(x, bed + 1, z)).is(Blocks.WATER) && isSolid(chunk.getBlockState(pos.set(x, bed - 1, z)))) {
+			if (restoresShallowSource || bed - 1 < minY || bed + 1 > maxY || chunk.getBlockState(pos.set(x, bed, z)) != stone) {
+				continue;
+			}
+			BlockState cover = chunk.getBlockState(pos.set(x, bed + 1, z));
+			boolean frozenShallowBed = blocks.length == 1 && blocks[0] == WaterPlan.ICE && cover.is(Blocks.ICE);
+			if ((cover.is(Blocks.WATER) || frozenShallowBed) && isSolid(chunk.getBlockState(pos.set(x, bed - 1, z)))) {
 				chunk.setBlockState(pos.set(x, bed, z), gravel, false);
 				changed = true;
 			}

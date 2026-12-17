@@ -3,6 +3,9 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+import org.jetbrains.annotations.Nullable;
 
 /** Caller-owned controls. Nonblocking probes may come from workers; only a quiescent coordinator may await admission. */
 public interface PreparationWork {
@@ -10,6 +13,12 @@ public interface PreparationWork {
 	/** Zero means yield for a probe; an awaiting call returns a positive live worker allowance or throws on cancellation. */
 	int checkpoint(boolean await);
 	int threadPriority();
+
+	/** Optional preview-only handoff of the final routing array. The receiver may retain it read-only. */
+	default @Nullable Consumer<float[]> previewFlow() { return null; }
+
+	/** The editor tracks native bands and publication batches. Runtime telemetry keeps its existing stages. */
+	default boolean reportNativeProgress() { return false; }
 
 	static PreparationWork fixed(int workers, int priority, BooleanSupplier cancelled) {
 		if (workers < 1 || priority < Thread.MIN_PRIORITY || priority > Thread.MAX_PRIORITY) {

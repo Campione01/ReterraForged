@@ -20,9 +20,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.pool.ArrayPool;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
@@ -30,7 +32,8 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class FarViewFlightCancellationTest {
 	@Test
 	void interruptedFarViewLeavesTheSharedFlightForRealWorldGeneration() throws Exception {
@@ -50,7 +53,7 @@ class FarViewFlightCancellationTest {
 					}
 				});
 				Thread realThread = Thread.ofPlatform().daemon().name("real-world-waiter").start(real);
-				assertTrue(world.begun.await(20, TimeUnit.SECONDS), "the real query started the solve");
+				assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "the real query started the solve");
 
 				var prediction = new FutureTask<Double>(() -> {
 					try (var scope = FluvialQueryOrigin.farView()) {
@@ -74,7 +77,7 @@ class FarViewFlightCancellationTest {
 				assertEquals(0, landmass.stopped.get());
 
 				world.gate.countDown();
-				assertEquals(102.0, real.get(20, TimeUnit.SECONDS), 0.0);
+				assertEquals(102.0, TestDeadlines.get(real, 20, TimeUnit.SECONDS), 0.0);
 				assertTrue(realInterrupted.get(), "the real reader restores its interrupt after getting the result");
 				try (var scope = FluvialQueryOrigin.farView()) {
 					assertEquals(102.0, composedHeight(overlay), 0.0);
@@ -133,7 +136,7 @@ class FarViewFlightCancellationTest {
 	}
 
 	private static void assertInterrupted(FutureTask<?> query, AtomicBoolean interrupted) {
-		var stopped = assertThrows(ExecutionException.class, () -> query.get(2, TimeUnit.SECONDS),
+		var stopped = assertThrows(ExecutionException.class, () -> TestDeadlines.get(query, 2, TimeUnit.SECONDS),
 			"the interrupted prediction must exit before the shared work is released");
 		assertInstanceOf(CancellationException.class, stopped.getCause());
 		assertTrue(interrupted.get(), "the prediction preserves the interrupted flag");

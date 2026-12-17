@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.hydrology;
 
+import java.util.List;
 import java.util.function.IntUnaryOperator;
 
 /**
@@ -22,6 +23,10 @@ record HydrologyLayout(int width, int height, Rect content, Rect map, Rect legen
 	/** Below this side the map is left out and the right column takes the whole width. */
 	static final int MIN_MAP = 96;
 	static final int GAP_BELOW_MAP = 4;
+	/** Done is this wide, narrower on a narrow screen so that Export and its gap still fit on its left, but never under the minimum. */
+	static final int DONE_WIDTH = 200;
+	static final int MIN_DONE_WIDTH = 100;
+	private static final int EXPORT_ROOM = HydrologyScreen.EXPORT_WIDTH + 8;
 
 	record Rect(int x, int y, int width, int height) {
 		static final Rect EMPTY = new Rect(0, 0, 0, 0);
@@ -41,6 +46,26 @@ record HydrologyLayout(int width, int height, Rect content, Rect map, Rect legen
 
 	boolean mapShown() {
 		return this.map.width() > 0;
+	}
+
+	/** How far a chassis reaches past the content: a pixel short of the header and footer separators and of the margins. */
+	static final int CHASSIS_OUT = 3;
+
+	/**
+	 * The deep-slate chassis round the map with its legend and round the status, tabs and tab body; with no map, or a message in
+	 * place of everything, one round the whole content. They only frame what is there: nothing moves for them.
+	 */
+	List<Rect> chassis(boolean contentOnly) {
+		int top = this.content.y() - CHASSIS_OUT;
+		int height = this.content.height() + 2 * CHASSIS_OUT;
+		if (contentOnly || !this.mapShown()) {
+			return List.of(new Rect(this.content.x() - CHASSIS_OUT, top, this.content.width() + 2 * CHASSIS_OUT, height));
+		}
+		// The gap between the map and the column holds both inner edges and a pixel or two of the dimmed world between them.
+		int inner = Math.min(CHASSIS_OUT, (this.status.x() - this.map.right() - 1) / 2);
+		Rect left = new Rect(this.content.x() - CHASSIS_OUT, top, this.map.width() + CHASSIS_OUT + inner, height);
+		int rightX = this.status.x() - inner;
+		return List.of(left, new Rect(rightX, top, this.content.right() + CHASSIS_OUT - rightX, height));
 	}
 
 	/**
@@ -72,7 +97,8 @@ record HydrologyLayout(int width, int height, Rect content, Rect map, Rect legen
 		Rect status = new Rect(columnX, content.y(), columnWidth, counters ? STATUS_HEIGHT : COMPACT_STATUS_HEIGHT);
 		Rect tabs = new Rect(columnX, status.bottom() + 2, columnWidth, ROW + 4);
 		Rect body = new Rect(columnX, tabs.bottom() + 4, columnWidth, content.bottom() - tabs.bottom() - 4);
-		Rect done = new Rect(width / 2 - 100, height - FOOTER + (FOOTER - ROW) / 2, 200, ROW);
+		int doneWidth = Math.max(MIN_DONE_WIDTH, Math.min(DONE_WIDTH, 2 * (width / 2 - margin - EXPORT_ROOM)));
+		Rect done = new Rect(width / 2 - doneWidth / 2, height - FOOTER + (FOOTER - ROW) / 2, doneWidth, ROW);
 		return new HydrologyLayout(width, height, content, map, legend, status, counters, tabs, body, done);
 	}
 }

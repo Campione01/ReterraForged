@@ -42,10 +42,12 @@ final class BeltPlaning {
         if (drawing == null) return report;
         Lattice grid = st.lattice;
         FlowRouting routing = solved.routing;
+        var writeMask = st.epochWriteMask;
         // In downstream-first order, each cut retains a descent on its pre-existing receiver.
         for (int at = 0; at < routing.stackSize; at++) {
             int i = routing.stack[at];
             if (drawing.swept[i] == 0 || net.nodeOrder[i] != 0 || !movable(st, i)) continue;
+            if (writeMask != null && !writeMask.containsCommittedLand(i)) continue;
             if (net.terraces != null && net.terraces.leftFloors != null && net.terraces.leftFloors.get(i)) continue;
             int river = drawing.owner[i];
             if (river < 0) continue;

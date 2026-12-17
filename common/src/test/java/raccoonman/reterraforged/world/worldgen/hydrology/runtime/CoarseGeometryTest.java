@@ -9,10 +9,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.InputRules;
 
@@ -72,7 +74,7 @@ class CoarseGeometryTest {
 		}
 		go.countDown();
 		for (Thread thread : threads) {
-			thread.join();
+			TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
 		}
 		assertEquals(0, wrong.get());
 		assertEquals(1L, bitmap.filledPages());

@@ -1,12 +1,14 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.landscape.store;
 
+import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles.arrayBytes;
+
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -15,8 +17,8 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -50,6 +52,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCod
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles.GrantObserver;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CoarseLandObservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
@@ -68,7 +71,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCo
  * <p>
  * <b>Locks.</b> Readers run on every chunk thread, so nothing slow happens under a lock they take. The monitor guards only the
  * in-memory view (the catalog, the page and owner caches, the publication in flight) and is held for map operations alone: never
- * during file I/O, decoding or merging. Writers (a publication, a refusal, a recovery, a rebuild from geometry) are serialised by
+ * during file I/O, decoding or merging. Writers (a publication, a refusal, a derived page build) are serialised by
  * the write lock, taken before the monitor and never under it; a reader takes it only to load a catalog nobody has loaded yet or
  * to rebuild a damaged derived file. A publication prepares and writes everything up to the catalog rename against the old view,
  * which readers keep using; then the view changes in one step under the monitor (the new catalog and the publication's
@@ -76,7 +79,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCo
  * in memory from the page as it was and the projection.
  * <p>
  * A live checkpoint forces the verified geometry and the staged catalog. Page and owner files are recoverable projections.
- * The import path retains its durable pending record, and live worlds can recover pending records written by older builds.
+ * The import path records a durable intent. Queries only use a catalog that already committed that intent.
  */
 public final class GeodesicOwnershipStore implements AutoCloseable {
 	public static final String INDEX_DIRECTORY = "geodesic-index-v1";
@@ -110,6 +113,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	private final long seed;
 	private final IslandDomainFingerprint preset;
 	private final LongSupplier availableHeap;
+	private final GrantObserver observer;
 	private final @Nullable AdmissionCollector collector;
 	private final boolean checkpointed;
 	/** Serialises writers. Taken before the monitor, never under it. */
@@ -130,8 +134,6 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	/** Counts cache insertions (under the monitor). A hit stamps its entry with it; the entry with the oldest stamp is dropped first. */
 	private volatile long cacheClock;
 	private long ownerBytes;
-	// Guarded by the write lock: geometry a recovery has decoded and its next steps need again.
-	private @Nullable GeodesicOwnership prefetched;
 	private final LongAdder geometryLoads = new LongAdder(), pageReads = new LongAdder(), pageRebuilds = new LongAdder(), catalogReads = new LongAdder(),
 		catalogRebuilds = new LongAdder(), ownerReads = new LongAdder(), coarseSamples = new LongAdder();
 	private volatile boolean closed, readersStopping, projectionWritesStopped;
@@ -142,7 +144,13 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	 * admission collection once and reads free heap again before it refuses.
 	 */
 	public GeodesicOwnershipStore(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed, IslandDomainFingerprint preset) {
-		this(artifacts, worldIdentityKey, seed, preset, AdmissionCollector::freeHeap, AdmissionCollector.shared());
+		this(artifacts, worldIdentityKey, seed, preset, GrantObserver.NONE);
+	}
+
+	/** A scoped publisher supplies its synchronous workspace grant. A shared store needs a grant per calling thread. */
+	public GeodesicOwnershipStore(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed, IslandDomainFingerprint preset,
+		GrantObserver observer) {
+		this(artifacts, worldIdentityKey, seed, preset, AdmissionCollector::freeHeap, AdmissionCollector.shared(), false, observer);
 	}
 
 	/**
@@ -157,7 +165,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	/** A live world's index. The verified ownership and its catalog form the durable checkpoint. */
 	public static GeodesicOwnershipStore checkpointed(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed,
 		IslandDomainFingerprint preset, LongSupplier availableHeap) {
-		return new GeodesicOwnershipStore(artifacts, worldIdentityKey, seed, preset, availableHeap, null, true);
+		return checkpointed(artifacts, worldIdentityKey, seed, preset, availableHeap, GrantObserver.NONE);
+	}
+
+	public static GeodesicOwnershipStore checkpointed(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed,
+		IslandDomainFingerprint preset, LongSupplier availableHeap, GrantObserver observer) {
+		return new GeodesicOwnershipStore(artifacts, worldIdentityKey, seed, preset, availableHeap, null, true, observer);
 	}
 
 	GeodesicOwnershipStore(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed, IslandDomainFingerprint preset, LongSupplier availableHeap) {
@@ -166,12 +179,13 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 
 	GeodesicOwnershipStore(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed, IslandDomainFingerprint preset, LongSupplier availableHeap,
 		@Nullable AdmissionCollector collector) {
-		this(artifacts, worldIdentityKey, seed, preset, availableHeap, collector, false);
+		this(artifacts, worldIdentityKey, seed, preset, availableHeap, collector, false, GrantObserver.NONE);
 	}
 
 	private GeodesicOwnershipStore(HydrologyArtifactStore artifacts, ArtifactFingerprint worldIdentityKey, long seed, IslandDomainFingerprint preset,
-		LongSupplier availableHeap, @Nullable AdmissionCollector collector, boolean checkpointed) {
+		LongSupplier availableHeap, @Nullable AdmissionCollector collector, boolean checkpointed, GrantObserver observer) {
 		this.collector = collector;
+		this.observer = Objects.requireNonNull(observer);
 		this.checkpointed = checkpointed;
 		this.artifacts = Objects.requireNonNull(artifacts);
 		this.worldIdentityKey = Objects.requireNonNull(worldIdentityKey);
@@ -197,12 +211,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		this.check();
 		long[] keys = patch.bucketKeys();
 		if (64L + 40L * keys.length > MAX_REFUSED_BYTES - 1024) return false;
-		ByteArrayOutputStream payload = new ByteArrayOutputStream();
-		try (DataOutputStream out = new DataOutputStream(payload)) { writeRefusal(out, patch, keys); }
-		String name = ArtifactFingerprint.hash(payload.toByteArray()).value() + ".refused";
+		MessageDigest hash = ArtifactFingerprint.sha256();
+		try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), hash))) { writeRefusal(out, patch, keys); }
+		String name = ArtifactFingerprint.ofBytes(hash.digest()).value() + ".refused";
 		this.writeLock.lock();
 		try {
-			this.writeFrame(this.refusedDirectory, name, REFUSED_MAGIC, out -> writeRefusal(out, patch, keys));
+			this.writeFrame(this.refusedDirectory, name, REFUSED_MAGIC, 18L + 40L * keys.length, out -> writeRefusal(out, patch, keys));
 		} finally { this.unlockWrite(); }
 		return true;
 	}
@@ -268,6 +282,74 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		return 3L * Integer.BYTES + ArtifactFingerprint.BYTE_LENGTH + Long.BYTES + 2 + 64 + record + ArtifactFingerprint.BYTE_LENGTH;
 	}
 
+	/**
+	 * One serial staged geometry write including its typed readback, or the later direct verification read. At the
+	 * guarantee point use each already closed ownership in LandmassOwnership.geometryArtifacts() and take the maximum.
+	 * A missing certificate cannot be inferred from the solve lattice. Its input retention stays with the caller.
+	 * This is additional Java workspace only. Native compression, the key list, derived index projections and arbitrary
+	 * old files (which need GeodesicOwnershipCodec.requiredReadHeapBytes) have separate admission.
+	 */
+	public static long aprioriGeometryWorkspaceBytes(GeodesicOwnership ownership) {
+		return geometryWorkspaceBytes(ownership);
+	}
+
+	/** At composition use the actual Computed.geometryArtifacts() entries. Their encoded lengths are still unknown. */
+	public static long actualGeometryWorkspaceBytes(GeodesicOwnership ownership) {
+		return geometryWorkspaceBytes(ownership);
+	}
+
+	/**
+	 * For a subsequent direct read of that same immutable staged artifact, once its verified header is available.
+	 * Only ArtifactStreams.EncodedPayload shrinks. Keep the full write grant through its internal readback.
+	 */
+	public static long actualGeometryWorkspaceBytes(GeodesicOwnership ownership, ArtifactStreams.Header verified) {
+		if (!ownership.key().equals(verified.key()) || verified.encodedLength() <= 0
+			|| verified.codec() != CompressionCodec.DEFLATE && verified.codec() != CompressionCodec.NONE
+			|| verified.codec() == CompressionCodec.NONE && verified.encodedLength() != verified.uncompressedLength()
+			|| verified.uncompressedLength() > GeodesicOwnershipCodec.MAXIMUM_BYTES
+			|| verified.uncompressedLength() != geometryPayloadLength(ownership)) {
+			throw new IllegalArgumentException("Header does not match staged geodesic geometry");
+		}
+		long encodedBuffer = arrayBytes(Math.min(1L << 20, verified.encodedLength()));
+		return Math.addExact(Math.subtractExact(actualGeometryWorkspaceBytes(ownership), arrayBytes(1L << 20)), encodedBuffer);
+	}
+
+	/** GeodesicOwnershipCodec.writeTo and the nested length-prefixed DomainArtifactSerializer frames, without clones. */
+	private static long geometryPayloadLength(GeodesicOwnership ownership) {
+		long nodes = ownership.region().nodeCount(), sources = ownership.region().coarseSourceCount();
+		int preset = utfBytes(ownership.presetFingerprint().value());
+		// Three magic/version fields, bounds, four region counts, five observation fields, seed, UTF and fingerprint.
+		long fixed = 16L * Integer.BYTES + Long.BYTES + Short.BYTES + preset + ArtifactFingerprint.BYTE_LENGTH;
+		long tables = 16L * nodes + 12L * sources + 8L * ownership.coarseObservations().wordCount();
+		long bytes = Math.addExact(fixed + tables, 8L * (sources == 0 ? nodes : sources));
+		for (var descriptor : ownership.owners()) {
+			long frame = Integer.BYTES + 96L + utfBytes(descriptor.id().value()) + preset;
+			bytes = Math.addExact(bytes, Math.addExact(frame, descriptor.coastalBytes()));
+		}
+		return bytes;
+	}
+
+	/**
+	 * Streaming write, typed readback and re-serialization of a known certificate. The input is already owned by the
+	 * caller. Region closure and the second source-owner array are disjoint. A source-free mask covers all nodes,
+	 * otherwise the masks partition the sources. Count descriptor copies, including coastline and outlets, without
+	 * calling the cloning accessors. The stream buffers are those of ArtifactStreams and GeodesicOwnership.key.
+	 */
+	public static long geometryWorkspaceBytes(GeodesicOwnership ownership) {
+		long nodes = ownership.region().nodeCount(), sources = ownership.region().coarseSourceCount();
+		// Each primitive count is an int. These fixed-width products and their table sum fit in a long.
+		long tables = arrayBytes(8L * nodes) + 2L * arrayBytes(4L * nodes) + arrayBytes(8L * sources) + arrayBytes(4L * sources)
+			+ Math.max(arrayBytes(4L * nodes) + arrayBytes(nodes), arrayBytes(4L * sources))
+			+ arrayBytes(8L * ownership.coarseObservations().wordCount());
+		long values = 8L * (sources == 0 ? nodes : sources);
+		for (var descriptor : ownership.owners()) values = Math.addExact(values, descriptor.coastalBytes());
+		// Each of the three long arrays per owner adds at most 32 header bytes and eight bytes of padding.
+		long descriptors = Math.addExact(Math.multiplyExact(4L, values), (1024L + 4L * 3 * 40) * ownership.ownerCount());
+		long streams = arrayBytes(ArtifactStreams.HEADER_BYTES) + arrayBytes(1L << 20) + 2L * arrayBytes(64L << 10)
+			+ arrayBytes(1L) + (128L << 10) + (sources == 0 ? 8L << 20 : 0L);
+		return Math.addExact(Math.addExact(tables, streams), descriptors);
+	}
+
 	public record Point(ArtifactKey regionKey, @Nullable HydrologyDomainDescriptor owner, @Nullable Long coarseSite, int distanceSteps) {
 		public ArtifactKey key() { return this.regionKey; }
 	}
@@ -307,31 +389,26 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		this.writeLock.lock();
 		try {
 			// A later scoped writer may have appended geometry since this instance last published.
-			Catalog before = this.refreshCatalog();
-			ArtifactKey key = ownership.key();
+			CatalogEntry entry = CatalogEntry.of(ownership);
+			Catalog before = this.refreshCatalog(entry);
+			ArtifactKey key = entry.key;
 			if (before.entries.containsKey(key.fingerprint().value())) {
 				if (frame != null) throw new IOException("The import already published " + key.fileName());
-				this.geometryLocked(key);
+				this.readGeometry(key);
 				return key;
 			}
 			Projection projection = new Projection(ownership, this.worldIdentityKey);
-			CatalogEntry entry = CatalogEntry.of(ownership);
 			List<Long> touched = touched(entry);
 			// Validate every affected page before leaving an intent or writing any new semantic geometry.
 			for (long page : touched) this.merged(this.page(page, before, !this.checkpointed), page, projection);
 			boolean committing = false;
 			try {
 				if (!this.checkpointed) {
-					this.writeFrame(this.directory, PENDING, PENDING_MAGIC, out -> writeEntry(out, entry));
+					this.writeFrame(this.directory, PENDING, PENDING_MAGIC, 64L, out -> writeEntry(out, entry));
 					this.probe.accept(Stage.INTENT_WRITTEN);
 				}
 				this.check();
-				if (frame == null) {
-					this.writeGeometry(ownership);
-				} else {
-					StoreFiles.move(frame, direct(this.artifactDirectory, key.fileName()));
-					this.geometryLocked(key);
-				}
+				this.writeGeometry(ownership, frame);
 				if (this.checkpointed) {
 					// A READY receipt or the catalog may refer to the final geometry name after this checkpoint.
 					this.check();
@@ -523,8 +600,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 
 	/** Reads the complete geometry; under no lock, so a large read holds up nobody. */
 	public GeodesicOwnership load(ArtifactKey key) throws IOException {
+		return this.load(key, this.observer);
+	}
+
+	public GeodesicOwnership load(ArtifactKey key, GrantObserver observer) throws IOException {
 		this.check();
-		return this.readGeometry(key);
+		return this.readGeometry(key, observer);
 	}
 
 	public Optional<GeodesicOwnership> findContaining(int blockX, int blockZ) throws IOException {
@@ -571,7 +652,6 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 
 	private void unlockWrite() {
 		if (this.writeLock.getHoldCount() == 1) {
-			this.prefetched = null;
 			if (this.closed) synchronized (this) {
 				this.catalog = null;
 				this.publishing = null;
@@ -600,13 +680,11 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	/** Under the write lock: the geometry a recovery has just decoded, or a fresh read. */
-	private GeodesicOwnership geometryLocked(ArtifactKey key) throws IOException {
-		requireKey(key);
-		if (this.prefetched != null && this.prefetched.key().equals(key)) return this.prefetched;
-		return this.readGeometry(key);
+	private GeodesicOwnership readGeometry(ArtifactKey key) throws IOException {
+		return this.readGeometry(key, this.observer);
 	}
 
-	private GeodesicOwnership readGeometry(ArtifactKey key) throws IOException {
+	private GeodesicOwnership readGeometry(ArtifactKey key, GrantObserver observer) throws IOException {
 		requireKey(key);
 		Path path = direct(this.artifactDirectory, key.fileName());
 		ArtifactStreams.Header header = this.geometryHeader(path, key);
@@ -622,8 +700,11 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		long required = codec.requiredReadHeapBytes(header, prefix), available = Math.max(0L, this.availableHeap.getAsLong());
 		if (required > available && this.collector != null) available = this.collector.reread(this.availableHeap, required);
 		if (required > available) throw new MemoryRefusedException(required, available);
-		this.geometryLoads.increment();
-		return this.artifacts.readRequired(key, codec);
+		try {
+			observer.resize(required);
+			this.geometryLoads.increment();
+			return this.artifacts.readRequired(key, codec);
+		} finally { observer.resize(0L); }
 	}
 
 	public static final class MemoryRefusedException extends IOException {
@@ -636,24 +717,24 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		public long availableBytes() { return this.availableBytes; }
 	}
 
-	private void writeGeometry(GeodesicOwnership ownership) throws IOException {
+	private void writeGeometry(GeodesicOwnership ownership, @Nullable Path frame) throws IOException {
 		ArtifactKey key = ownership.key();
 		Path path = direct(this.artifactDirectory, key.fileName());
-		if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-			ArtifactStreams.Header header = this.geometryHeader(path, key);
-			try { this.geometryLocked(key); return; }
-			catch (UnsupportedArtifactVersionException | GeodesicOwnershipCodec.ProtectedGeometryException | MemoryRefusedException future) { throw future; }
-			catch (IOException invalid) {
-				// Only an envelope naming this exact canonical payload can be repaired from the complete supplied value.
-				byte[] payload = new GeodesicOwnershipCodec(key, this.seed, this.preset).serialize(ownership);
-				if (!header.payloadHash().equals(ArtifactFingerprint.hash(payload))) throw new ProtectedData("Existing geometry does not name this canonical payload", invalid);
+		if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+			if (frame == null) {
+				HydrologyArtifactStore writer = HydrologyArtifactStore.at(this.artifactDirectory, LandmassStore.LIMITS,
+					HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE, HydrologyArtifactStore.Mode.PREVIEW);
+				try {
+					this.observer.resize(geometryWorkspaceBytes(ownership));
+					writer.writeUntilCancelled(key, ownership, new GeodesicOwnershipCodec(key, this.seed, this.preset),
+						() -> this.closed || Thread.currentThread().isInterrupted());
+				} finally { this.observer.resize(0L); }
+			} else {
+				StoreFiles.move(frame, path);
 			}
 		}
-		HydrologyArtifactStore writer = HydrologyArtifactStore.at(this.artifactDirectory, LandmassStore.LIMITS, HydrologyArtifactCodecs.production(),
-			CompressionCodec.DEFLATE, HydrologyArtifactStore.Mode.PREVIEW);
-		writer.writeUntilCancelled(key, ownership, new GeodesicOwnershipCodec(key, this.seed, this.preset),
-			() -> this.closed || Thread.currentThread().isInterrupted());
-		this.geometryLocked(key);
+		// A prior attempt may already have installed the frame. Validate it before advancing the catalog.
+		this.readGeometry(key);
 	}
 
 	private ArtifactStreams.Header geometryHeader(Path path, ArtifactKey key) throws IOException {
@@ -687,8 +768,20 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	 * Under the write lock, before a publication: the catalog as the files have it now. When another writer appended since this
 	 * instance last looked, it becomes the view, and the cached pages it leaves valid stay.
 	 */
-	private Catalog refreshCatalog() throws IOException {
-		Catalog found = this.readCatalog();
+	private Catalog refreshCatalog(CatalogEntry requested) throws IOException {
+		Catalog found = this.readCommittedCatalog();
+		if (found == null) {
+			// Establish the first commit point before a geometry file or an intent can be left behind.
+			found = new Catalog(new TreeMap<>());
+			this.writeCatalog(found);
+		}
+		var intent = this.readPublicationIntent();
+		if (intent != null) {
+			var committed = found.entries.get(intent.key.fingerprint().value());
+			if (!intent.equals(committed) && (committed != null || !intent.equals(requested))) {
+				throw new ProtectedData("Geodesic publication does not match the requested region: " + intent.key.fileName());
+			}
+		}
 		synchronized (this) {
 			Catalog current = this.catalog;
 			if (current != null && current.entries.equals(found.entries)) return current;
@@ -703,18 +796,51 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		}
 	}
 
-	/** Under the write lock: reads the catalog file, rebuilding it from the geometry when it is missing or damaged, and completes or retires a pending publication. */
 	private Catalog readCatalog() throws IOException {
+		Catalog found = this.readCommittedCatalog();
+		if (found == null) return new Catalog(new TreeMap<>());
+		var intent = this.readPublicationIntent();
+		if (intent != null && !intent.equals(found.entries.get(intent.key.fingerprint().value()))) {
+			throw new ProtectedData("Uncommitted geodesic publication: " + intent.key.fileName());
+		}
+		return found;
+	}
+
+	/** A missing catalog represents an empty view only in a store with no publication evidence. */
+	private @Nullable Catalog readCommittedCatalog() throws IOException {
 		this.check();
-		Catalog found;
 		Path path = direct(this.directory, CATALOG);
 		try {
 			this.catalogReads.increment();
-			found = this.readCatalogFrame(path, MAX_CATALOG_BYTES, MAX_REGIONS, false);
-		} catch (NoSuchFileException | CorruptDerived rebuild) {
-			found = this.rebuildCatalog();
+			return this.readCatalogFrame(path, MAX_CATALOG_BYTES, MAX_REGIONS, false);
+		} catch (NoSuchFileException absent) {
+			if (!this.isUnpublished()) throw absent;
+			return null;
 		}
-		return this.recoverPending(found);
+	}
+
+	private boolean isUnpublished() throws IOException {
+		if (!Files.notExists(this.directory.resolve(PENDING), LinkOption.NOFOLLOW_LINKS)
+			|| !Files.notExists(this.pagesDirectory, LinkOption.NOFOLLOW_LINKS)
+			|| !Files.notExists(this.ownersDirectory, LinkOption.NOFOLLOW_LINKS)) return false;
+		// A first lookup may precede the first publication, including in a store with recorded refusals.
+		// Existing geometry without a catalog is an incomplete store, even when no page was written.
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(this.artifactDirectory, "*" + DOMAIN_SUFFIX)) {
+			return !files.iterator().hasNext();
+		} catch (NoSuchFileException emptyDirectory) {
+			return true;
+		}
+	}
+
+	private @Nullable CatalogEntry readPublicationIntent() throws IOException {
+		Path pending = direct(this.directory, PENDING);
+		try (DataInputStream input = this.readFrame(pending, PENDING_MAGIC, 4096)) {
+			CatalogEntry intent = readEntry(input);
+			end(input);
+			return intent;
+		} catch (NoSuchFileException absent) {
+			return null;
+		}
 	}
 
 	private Catalog readCatalogFrame(Path path, int maximumBytes, int maximumRegions, boolean passive) throws IOException {
@@ -731,111 +857,8 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		}
 	}
 
-	private Catalog rebuildCatalog() throws IOException {
-		this.catalogRebuilds.increment();
-		synchronized (this) { this.pages.clear(); }
-		TreeMap<String, CatalogEntry> entries = new TreeMap<>();
-		Catalog recovered = new Catalog(entries);
-		ArtifactKey aborted = null;
-		boolean retiredIntent = false;
-		Path pending = direct(this.directory, PENDING);
-		try (DataInputStream input = this.readFrame(pending, PENDING_MAGIC, 4096)) {
-			CatalogEntry intent = readEntry(input); end(input);
-			Path path = direct(this.artifactDirectory, intent.key.fileName());
-			if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-				this.geometryHeader(path, intent.key);
-				try {
-					this.prefetched = this.geometryLocked(intent.key);
-					if (!CatalogEntry.of(this.prefetched).equals(intent)) throw new ProtectedData("Pending geometry differs from its intent");
-				} catch (UnsupportedArtifactVersionException | GeodesicOwnershipCodec.ProtectedGeometryException | ProtectedData | MemoryRefusedException protectedData) {
-					throw protectedData;
-				} catch (IOException incomplete) {
-					aborted = intent.key;
-					Files.deleteIfExists(pending);
-					retiredIntent = true;
-				}
-			} else {
-				Files.deleteIfExists(pending);
-				retiredIntent = true;
-			}
-		} catch (NoSuchFileException absent) { }
-		try (DirectoryStream<Path> files = Files.newDirectoryStream(this.artifactDirectory, "*" + DOMAIN_SUFFIX)) {
-			for (Path path : files) {
-				this.check();
-				String name = path.getFileName().toString();
-				if (!ArtifactKey.isFileName(name)) continue;
-				ArtifactKey key;
-				try (InputStream input = Files.newInputStream(direct(this.artifactDirectory, name))) {
-					byte[] prefix = input.readNBytes(12);
-					if (prefix.length < 12 || ByteBuffer.wrap(prefix).getInt() != 0x52544648) throw new ProtectedData("Unrecognized domain artifact during catalog recovery");
-					int semantic = ByteBuffer.wrap(prefix).getInt(8);
-					if (semantic < RULE) continue;
-					GeodesicOwnershipCodec.requireVersion(semantic, RULE, "artifact semantic version");
-					key = new ArtifactKey(ArtifactKind.DOMAIN, RULE, ArtifactFingerprint.parse(name.substring(0, 64)));
-				}
-				if (key.equals(aborted)) continue;
-				GeodesicOwnership ownership = this.geometryLocked(key);
-				if (entries.size() == MAX_REGIONS) throw new IOException("Geometry catalog exceeds its format bound");
-				CatalogEntry entry = CatalogEntry.of(ownership);
-				Projection projection = new Projection(ownership, this.worldIdentityKey);
-				Object nextTag = new Object();
-				for (long pageKey : touched(entry)) {
-					Page page = this.merged(this.page(pageKey, recovered, false), pageKey, projection);
-					var candidates = new ArrayList<>(recovered.candidates(pageKey));
-					candidates.add(entry);
-					candidates.sort(Comparator.comparing(value -> value.key.fingerprint().value()));
-					page.dependency = dependency(pageKey, candidates); page.catalogTag = nextTag;
-					synchronized (this) { this.cachePage(pageKey, page); }
-				}
-				entries.put(key.fingerprint().value(), entry);
-				recovered = new Catalog(entries, nextTag);
-				this.prefetched = ownership;
-			}
-		}
-		if (entries.isEmpty() && Files.isDirectory(this.pagesDirectory, LinkOption.NOFOLLOW_LINKS)) {
-			try (DirectoryStream<Path> pages = Files.newDirectoryStream(this.pagesDirectory, "*.page")) {
-				if (pages.iterator().hasNext()) throw new IOException("Derived geodesic pages remain but no complete geometry can restore their catalog");
-			}
-		}
-		if (!entries.isEmpty() || retiredIntent) this.writeCatalog(recovered);
-		return recovered;
-	}
-
-	private Catalog recoverPending(Catalog before) throws IOException {
-		Path pending = direct(this.directory, PENDING);
-		CatalogEntry intent;
-		try (DataInputStream input = this.readFrame(pending, PENDING_MAGIC, 4096)) { intent = readEntry(input); end(input); }
-		catch (NoSuchFileException absent) { return before; }
-		CatalogEntry committed = before.entries.get(intent.key.fingerprint().value());
-		if (committed != null) {
-			if (!committed.equals(intent)) throw new ProtectedData("Pending geometry bounds differ from its committed catalog entry");
-			Files.deleteIfExists(pending);
-			return before;
-		}
-		Path geometry = direct(this.artifactDirectory, intent.key.fileName());
-		if (!Files.exists(geometry, LinkOption.NOFOLLOW_LINKS)) { Files.deleteIfExists(pending); return before; }
-		this.geometryHeader(geometry, intent.key);
-		GeodesicOwnership ownership;
-		try { ownership = this.geometryLocked(intent.key); }
-		catch (UnsupportedArtifactVersionException | GeodesicOwnershipCodec.ProtectedGeometryException | MemoryRefusedException unsupported) { throw unsupported; }
-		catch (IOException incomplete) { Files.deleteIfExists(pending); return before; }
-		if (!CatalogEntry.of(ownership).equals(intent)) throw new ProtectedData("Pending geometry differs from its bound intent");
-		this.prefetched = ownership;
-		Projection projection = new Projection(ownership, this.worldIdentityKey);
-		for (long page : touched(intent)) this.merged(this.page(page, before, true), page, projection);
-		this.writeOwners(ownership);
-		Catalog after = before.add(intent);
-		this.writeCatalog(after);
-		synchronized (this) {
-			this.retagUnaffected(after, intent);
-			for (long page : touched(intent)) this.pages.remove(page);
-		}
-		Files.deleteIfExists(pending);
-		return after;
-	}
-
 	private void writeCatalog(Catalog catalog) throws IOException {
-		this.writeFrame(this.directory, CATALOG, CATALOG_MAGIC, out -> {
+		this.writeFrame(this.directory, CATALOG, CATALOG_MAGIC, 4L + 64L * catalog.entries.size(), out -> {
 			out.writeInt(catalog.entries.size());
 			for (CatalogEntry entry : catalog.entries.values()) writeEntry(out, entry);
 		});
@@ -964,7 +987,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			this.check();
 			Projection projection = decoded.get(entry.key);
 			if (projection == null) {
-				GeodesicOwnership ownership = this.geometryLocked(entry.key);
+				GeodesicOwnership ownership = this.readGeometry(entry.key);
 				if (!CatalogEntry.of(ownership).equals(entry)) throw new IOException("Geometry catalog bounds do not match the complete artifact");
 				projection = new Projection(ownership, this.worldIdentityKey);
 				decoded.put(entry.key, projection);
@@ -1019,7 +1042,11 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private Page merged(Page previous, long pageKey, Projection projection) throws IOException {
-		return merge(previous, pageKey, projection, this::check);
+		try {
+			boolean fine = previous.region != null || projection.nodes.containsKey(pageKey);
+			this.observer.resize(Page.arrayCapacity(previous.region != null) + Page.arrayCapacity(fine));
+			return merge(previous, pageKey, projection, this::check);
+		} finally { this.observer.resize(0L); }
 	}
 
 	@FunctionalInterface
@@ -1131,6 +1158,9 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		long[] source;
 		int pointCount;
 		Page(ArtifactFingerprint dependency) { this.dependency = dependency; }
+		static long arrayCapacity(boolean fine) {
+			return 2L * arrayBytes(4L * Long.BYTES) + (fine ? 3L * arrayBytes(4L * POINTS) + arrayBytes(8L * POINTS) : 0L);
+		}
 		void allocate() {
 			if (this.region != null) return;
 			this.region = new int[POINTS]; this.owner = new int[POINTS]; this.distance = new int[POINTS]; this.source = new long[POINTS];
@@ -1167,8 +1197,9 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private Page readPage(long pageKey, boolean passive) throws IOException {
-		try (DataInputStream input = this.readFrame(direct(this.pagesDirectory, pageName(pageKey)), PAGE_MAGIC, MAX_PAGE_BYTES, passive)) {
+		try (var input = this.readFrame(direct(this.pagesDirectory, pageName(pageKey)), PAGE_MAGIC, MAX_PAGE_BYTES, passive)) {
 			if (input.readInt() != x(pageKey) || input.readInt() != z(pageKey)) throw new CorruptDerived("Geodesic page coordinates differ from its name");
+			input.include(Page.arrayCapacity(false));
 			Page page = new Page(GeodesicOwnershipCodec.fingerprint(input));
 			for (int i = 0; i < 4; i++) page.known[i] = input.readLong();
 			for (int i = 0; i < 4; i++) {
@@ -1183,7 +1214,10 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 				if (!page.regionOrdinals.containsKey(ref.geometry) || page.ownerOrdinal(ref) != i) throw new CorruptDerived("Invalid page owner palette");
 			}
 			int count = boundedCount(input, POINTS, 24), previous = -1;
-			if (count != 0) page.allocate();
+			if (count != 0) {
+				input.include(Page.arrayCapacity(true));
+				page.allocate();
+			}
 			for (int i = 0; i < count; i++) {
 				int index = input.readInt(), region = input.readInt(), owner = input.readInt();
 				long source = input.readLong();
@@ -1201,11 +1235,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			page.pointCount = count;
 			end(input);
 			return page;
-		} catch (EOFException | IllegalArgumentException truncated) { throw new CorruptDerived("Invalid geodesic page body", truncated); }
+		} catch (EOFException | IllegalArgumentException truncated) { throw invalidPayload("Invalid geodesic page body", truncated); }
 	}
 
 	private void writePage(long pageKey, Page page) throws IOException {
-		this.writeFrame(this.pagesDirectory, pageName(pageKey), PAGE_MAGIC, out -> {
+		long payload = 116L + 32L * page.regions.size() + 108L * page.ownerRefs.size() + 24L * page.pointCount;
+		this.writeFrame(this.pagesDirectory, pageName(pageKey), PAGE_MAGIC, payload, out -> {
 			out.writeInt(x(pageKey)); out.writeInt(z(pageKey)); out.write(page.dependency.bytes());
 			for (long word : page.known) out.writeLong(word);
 			for (long word : page.land) out.writeLong(word);
@@ -1234,12 +1269,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		return count;
 	}
 	private static ArtifactFingerprint dependency(long page, List<CatalogEntry> entries) throws IOException {
-		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-		try (DataOutputStream out = new DataOutputStream(bytes)) {
+		MessageDigest hash = ArtifactFingerprint.sha256();
+		try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), hash))) {
 			out.writeLong(page); out.writeInt(entries.size());
 			for (CatalogEntry entry : entries) writeEntry(out, entry);
 		}
-		return ArtifactFingerprint.hash(bytes.toByteArray());
+		return ArtifactFingerprint.ofBytes(hash.digest());
 	}
 
 	private record OwnerRef(ArtifactFingerprint fingerprint, String id, long contentHash, ArtifactKey geometry, int ordinal) { }
@@ -1279,24 +1314,46 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private void writeOwners(GeodesicOwnership geometry) throws IOException {
-		for (int i = 0; i < geometry.ownerCount(); i++) {
-			if (this.projectionWritesStopped) return;
-			this.check();
-			HydrologyDomainDescriptor descriptor = geometry.owner(i);
-			this.writeOwner(this.reference(descriptor, geometry.key(), i), descriptor);
-		}
+		if (this.projectionWritesStopped) return;
+		// The validated partition gives exact mask lengths without copying a descriptor to ask its size.
+		long counts = arrayBytes(4L * geometry.ownerCount());
+		try {
+			this.observer.resize(counts);
+			int[] masks = new int[geometry.ownerCount()];
+			int sources = geometry.region().coarseSourceCount();
+			if (sources == 0) masks[0] = geometry.region().nodeCount();
+			for (int i = 0; i < sources; i++) {
+				if ((i & 1023) == 0) this.check();
+				masks[geometry.sourceOwnerOrdinal(i)]++;
+			}
+			GrantObserver nested = bytes -> this.observer.resize(Math.addExact(counts, bytes));
+			for (int i = 0; i < geometry.ownerCount(); i++) {
+				if (this.projectionWritesStopped) return;
+				this.check();
+				HydrologyDomainDescriptor descriptor = geometry.owner(i);
+				this.writeOwner(this.reference(descriptor, geometry.key(), i), descriptor, masks[i], nested);
+			}
+		} finally { this.observer.resize(0L); }
 	}
-	private void writeOwner(OwnerRef ref, HydrologyDomainDescriptor descriptor) throws IOException {
+	private void writeOwner(OwnerRef ref, HydrologyDomainDescriptor descriptor, int maskNodes, GrantObserver observer) throws IOException {
 		Path path = direct(this.ownersDirectory, ref.fingerprint.value() + ".owner");
-		try { this.readOwner(ref); return; }
+		try { this.readOwner(ref, observer); return; }
 		catch (NoSuchFileException | CorruptDerived missing) { }
 		catch (ProtectedData | UnsupportedArtifactVersionException protectedCache) {
 			if (this.checkpointed) return;
 			throw protectedCache;
 		}
-		byte[] payload = new DomainArtifactSerializer().serialize(descriptor);
-		this.writeFrame(this.ownersDirectory, path.getFileName().toString(), OWNER_MAGIC, out -> {
-			out.write(ref.fingerprint.bytes()); out.writeUTF(ref.id); out.writeLong(ref.contentHash); out.writeInt(payload.length); out.write(payload);
+		long id = utfBytes(ref.id);
+		long descriptorBytes = 96L + id + utfBytes(descriptor.presetFingerprint().value()) + 8L * maskNodes + descriptor.coastalBytes();
+		long record = ArtifactFingerprint.BYTE_LENGTH + Short.BYTES + id + Long.BYTES + Integer.BYTES + descriptorBytes;
+		// The serializer holds a mask, coastline and outlet copy at the same time. Only the two coastal lengths
+		// combined are public, so allow for the extra aligned word when both lengths are odd.
+		long copies = arrayBytes(8L * maskNodes) + arrayBytes(descriptor.coastalBytes()) + arrayBytes(0) + 16L;
+		this.writeFrame(this.ownersDirectory, path.getFileName().toString(), OWNER_MAGIC, record, copies, observer, out -> {
+			out.write(ref.fingerprint.bytes()); out.writeUTF(ref.id); out.writeLong(ref.contentHash);
+			if (!new DomainArtifactSerializer().tryWriteLengthPrefixedTo(descriptor, out, Integer.BYTES + descriptorBytes)) {
+				throw new IOException("Derived geodesic frame exceeds its format bound");
+			}
 		});
 	}
 	private HydrologyDomainDescriptor owner(OwnerRef ref) throws IOException {
@@ -1307,7 +1364,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			return cached.descriptor;
 		}
 		CachedOwner loaded;
-		try { loaded = this.readOwner(ref); }
+		try { loaded = this.readOwner(ref, this.observer); }
 		catch (NoSuchFileException | CorruptDerived | ProtectedData | UnsupportedArtifactVersionException rebuild) {
 			if (!this.checkpointed && (rebuild instanceof ProtectedData || rebuild instanceof UnsupportedArtifactVersionException)) throw rebuild;
 			loaded = this.rebuildOwner(ref);
@@ -1336,31 +1393,41 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	private CachedOwner rebuildOwner(OwnerRef ref) throws IOException {
 		this.lockForRead(this.writeLock);
 		try {
-			GeodesicOwnership geometry = this.geometryLocked(ref.geometry);
+			GeodesicOwnership geometry = this.readGeometry(ref.geometry);
 			if (ref.ordinal >= geometry.ownerCount()) throw new IOException("Descriptor palette ordinal is outside its complete geometry");
 			HydrologyDomainDescriptor descriptor = geometry.owner(ref.ordinal);
 			this.requireOwner(ref, descriptor);
-			this.writeOwner(ref, descriptor);
-			return new CachedOwner(descriptor, 512L + 8L * descriptor.coarseLandMask().length);
+			int sources = geometry.region().coarseSourceCount();
+			int mask = sources == 0 ? geometry.region().nodeCount() : 0;
+			for (int i = 0; i < sources; i++) if (geometry.sourceOwnerOrdinal(i) == ref.ordinal) mask++;
+			this.writeOwner(ref, descriptor, mask, this.observer);
+			return new CachedOwner(descriptor, 512L + 8L * mask);
 		} finally { this.unlockWrite(); }
 	}
 
-	private CachedOwner readOwner(OwnerRef ref) throws IOException {
+	private CachedOwner readOwner(OwnerRef ref, GrantObserver observer) throws IOException {
 		this.ownerReads.increment();
-		try (DataInputStream input = this.readFrame(direct(this.ownersDirectory, ref.fingerprint.value() + ".owner"), OWNER_MAGIC, MAX_OWNER_BYTES)) {
+		try (var input = this.readFrame(direct(this.ownersDirectory, ref.fingerprint.value() + ".owner"), OWNER_MAGIC, MAX_OWNER_BYTES, false, observer)) {
 			if (!GeodesicOwnershipCodec.fingerprint(input).equals(ref.fingerprint) || !input.readUTF().equals(ref.id) || input.readLong() != ref.contentHash) {
 				throw new CorruptDerived("Descriptor record differs from its palette reference");
 			}
 			int size = input.readInt();
 			if (size < 1 || size > MAX_OWNER_BYTES || size != input.available()) throw new CorruptDerived("Invalid descriptor record length");
+			// The enclosing frame stays live through the nested payload copy, descriptor construction and validation.
+			input.include(arrayBytes(size) + 3L * (size + 3L * 40));
 			byte[] payload = new byte[size]; input.readFully(payload);
 			HydrologyDomainDescriptor descriptor;
 			try { descriptor = GeodesicOwnershipCodec.readDescriptor(payload); }
 			catch (UnsupportedArtifactVersionException unsupported) { throw unsupported; }
-			catch (IOException | IllegalArgumentException corrupt) { throw new CorruptDerived("Invalid descriptor record payload", corrupt); }
+			catch (IOException | IllegalArgumentException corrupt) { throw invalidPayload("Invalid descriptor record payload", corrupt); }
 			this.requireOwner(ref, descriptor);
 			return new CachedOwner(descriptor, size + 512L);
-		} catch (EOFException | IllegalArgumentException corrupt) { throw new CorruptDerived("Invalid descriptor record", corrupt); }
+		} catch (EOFException | IllegalArgumentException corrupt) { throw invalidPayload("Invalid descriptor record", corrupt); }
+	}
+	private static CorruptDerived invalidPayload(String message, Throwable cause) {
+		// A refused grant while decoding a valid projection must never authorize its replacement.
+		LandmassStore.rethrowReadAbort(cause);
+		return new CorruptDerived(message, cause);
 	}
 	private void requireOwner(OwnerRef ref, HydrologyDomainDescriptor descriptor) throws IOException {
 		if (descriptor.seed() != this.seed || !descriptor.presetFingerprint().equals(this.preset)) throw new ProtectedData("Descriptor record belongs to another terrain world");
@@ -1426,30 +1493,46 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	@FunctionalInterface private interface Payload { void write(DataOutputStream output) throws IOException; }
-	private void writeFrame(Path parent, String name, int magic, Payload payload) throws IOException {
+	private void writeFrame(Path parent, String name, int magic, long length, Payload payload) throws IOException {
+		this.writeFrame(parent, name, magic, length, 0L, this.observer, payload);
+	}
+
+	private void writeFrame(Path parent, String name, int magic, long length, long extra, GrantObserver observer, Payload payload) throws IOException {
 		this.check();
 		boolean projection = this.checkpointed && (magic == PAGE_MAGIC || magic == OWNER_MAGIC);
 		if (projection && this.projectionWritesStopped) return;
 		requireDirectory(parent);
 		Path target = direct(parent, name);
 		if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-			try (DataInputStream ignored = this.readFrame(target, magic, frameLimit(magic))) { }
+			try (var ignored = this.readFrame(target, magic, frameLimit(magic), false, observer)) { }
 			catch (CorruptDerived ownDamage) { /* A recognized, same-world derived frame may be replaced. */ }
 			catch (ProtectedData | UnsupportedArtifactVersionException protectedCache) {
 				if (projection) return;
 				throw protectedCache;
 			}
 		}
-		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-		try (DataOutputStream output = new DataOutputStream(bytes)) {
-			output.writeInt(magic); output.writeInt(VERSION); output.writeInt(RULE); output.write(this.worldIdentityKey.bytes());
-			output.writeLong(this.seed); output.writeUTF(this.preset.value());
-			payload.write(output);
-			if (bytes.size() > frameLimit(magic) - ArtifactFingerprint.BYTE_LENGTH) throw new IOException("Derived geodesic frame exceeds its format bound");
-			output.write(ArtifactFingerprint.hash(bytes.toByteArray()).bytes());
-		}
-		Path staged = StoreFiles.stage(parent, name, bytes.toByteArray(), null, !projection);
+		long size = Math.addExact(length, 3L * Integer.BYTES + 2L * ArtifactFingerprint.BYTE_LENGTH
+			+ Long.BYTES + Short.BYTES + utfBytes(this.preset.value()));
+		if (size > frameLimit(magic)) throw new IOException("Derived geodesic frame exceeds its format bound");
+		Path staged;
 		try {
+			observer.resize(Math.addExact(FrameOutput.bytes(size), extra));
+			var frame = new FrameOutput(Math.toIntExact(size));
+			try (var output = new DataOutputStream(frame)) {
+				output.writeInt(magic); output.writeInt(VERSION); output.writeInt(RULE); output.write(this.worldIdentityKey.bytes());
+				output.writeLong(this.seed); output.writeUTF(this.preset.value());
+				payload.write(output);
+				if (output.size() != size - ArtifactFingerprint.BYTE_LENGTH) throw new IOException("Wrong geodesic frame payload length");
+				output.write(checksum(frame.data, output.size()));
+			}
+			staged = StoreFiles.stage(parent, name, frame.data, null, !projection);
+		} catch (IOException | RuntimeException | Error failure) {
+			try { observer.resize(0L); }
+			catch (RuntimeException | Error release) { if (release != failure) failure.addSuppressed(release); }
+			throw failure;
+		}
+		try {
+			observer.resize(0L);
 			this.files.writeLock().lock();
 			try {
 				this.check();
@@ -1463,13 +1546,63 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			if (!projection && (!this.checkpointed || magic != CATALOG_MAGIC)) StoreFiles.force(target);
 		} catch (IOException | RuntimeException | Error failure) { StoreFiles.discard(staged, failure); throw failure; }
 	}
-	private DataInputStream readFrame(Path path, int magic, int maximum) throws IOException {
+	/** The exact frame, including its checksum. No buffer growth or snapshot is needed for hashing or staging. */
+	private static final class FrameOutput extends OutputStream {
+		final byte[] data;
+		private int position;
+
+		FrameOutput(int size) { this.data = new byte[size]; }
+		static long bytes(long size) { return Math.addExact(32L, arrayBytes(size)); }
+		long bytes() { return bytes(this.data.length); }
+		@Override public void write(int value) throws IOException {
+			if (this.position == this.data.length) throw new IOException("Wrong geodesic frame payload length");
+			this.data[this.position++] = (byte) value;
+		}
+		@Override public void write(byte[] data, int offset, int length) throws IOException {
+			if (length > this.data.length - this.position) throw new IOException("Wrong geodesic frame payload length");
+			System.arraycopy(data, offset, this.data, this.position, length);
+			this.position += length;
+		}
+	}
+
+	/** Frame bytes remain granted until the decoder has finished, including any overlapping array copies. */
+	private static final class FrameInput extends DataInputStream {
+		private final GrantObserver observer;
+		private final int size;
+
+		FrameInput(byte[] data, GrantObserver observer) {
+			super(new ByteArrayInputStream(data, 0, Math.max(0, data.length - ArtifactFingerprint.BYTE_LENGTH)));
+			this.observer = observer;
+			this.size = data.length;
+		}
+		static long bytes(long size) { return Math.addExact(32L, arrayBytes(size)); }
+		long bytes() { return bytes(this.size); }
+		void include(long extra) { this.observer.resize(Math.addExact(this.bytes(), extra)); }
+		@Override public void close() throws IOException {
+			try { super.close(); } finally { this.observer.resize(0L); }
+		}
+	}
+
+	/** The modified UTF-8 payload written by DataOutputStream.writeUTF, excluding its two-byte prefix. */
+	private static int utfBytes(String text) {
+		int bytes = 0;
+		for (int i = 0; i < text.length(); i++) {
+			char c = text.charAt(i);
+			bytes += c >= 1 && c <= 0x7F ? 1 : c <= 0x7FF ? 2 : 3;
+		}
+		return bytes;
+	}
+
+	private FrameInput readFrame(Path path, int magic, int maximum) throws IOException {
 		return this.readFrame(path, magic, maximum, false);
 	}
 
-	private DataInputStream readFrame(Path path, int magic, int maximum, boolean passive) throws IOException {
+	private FrameInput readFrame(Path path, int magic, int maximum, boolean passive) throws IOException {
+		return this.readFrame(path, magic, maximum, passive, this.observer);
+	}
+
+	private FrameInput readFrame(Path path, int magic, int maximum, boolean passive, GrantObserver observer) throws IOException {
 		direct(path.getParent(), path.getFileName().toString());
-		byte[] bytes;
 		var readers = this.files.readLock();
 		if (passive) {
 			if (!readers.tryLock()) throw new IOException("Geodesic projection is being published");
@@ -1477,11 +1610,26 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			this.lockForRead(readers);
 		}
 		try {
-			long size = Files.size(path);
-			if (size > maximum || size < 12) throw new ProtectedData("Unrecognized geodesic derived frame length");
-			bytes = Files.readAllBytes(path);
-		} finally { readers.unlock(); }
-		DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes, 0, Math.max(0, bytes.length - ArtifactFingerprint.BYTE_LENGTH)));
+			byte[] bytes;
+			try {
+				long size = Files.size(path);
+				if (size > maximum || size < 12) throw new ProtectedData("Unrecognized geodesic derived frame length");
+				observer.resize(FrameInput.bytes(size));
+				bytes = new byte[Math.toIntExact(size)];
+				try (var source = new DataInputStream(Files.newInputStream(path))) {
+					source.readFully(bytes);
+					if (source.read() != -1) throw new IOException("Geodesic frame changed during read");
+				}
+			} finally { readers.unlock(); }
+			return this.verifyFrame(bytes, magic, observer);
+		} catch (IOException | RuntimeException | Error failure) {
+			observer.resize(0L);
+			throw failure;
+		}
+	}
+
+	private FrameInput verifyFrame(byte[] bytes, int magic, GrantObserver observer) throws IOException {
+		var input = new FrameInput(bytes, observer);
 		try {
 			if (input.readInt() != magic) throw new ProtectedData("Unknown geodesic derived frame");
 			GeodesicOwnershipCodec.requireVersion(input.readInt(), VERSION, "derived format");
@@ -1491,7 +1639,9 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			}
 		} catch (EOFException unknown) { throw new ProtectedData("Truncated geodesic binding cannot be safely replaced", unknown); }
 		int body = bytes.length - ArtifactFingerprint.BYTE_LENGTH;
-		if (!Arrays.equals(checksum(bytes, body), Arrays.copyOfRange(bytes, body, bytes.length))) throw new CorruptDerived("Derived geodesic checksum failed");
+		if (!Arrays.equals(checksum(bytes, body), 0, ArtifactFingerprint.BYTE_LENGTH, bytes, body, bytes.length)) {
+			throw new CorruptDerived("Derived geodesic checksum failed");
+		}
 		return input;
 	}
 	private static int frameLimit(int magic) {
@@ -1500,8 +1650,9 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 	private static void end(DataInputStream input) throws IOException { if (input.read() != -1) throw new CorruptDerived("Trailing derived geodesic data"); }
 	private static byte[] checksum(byte[] bytes, int length) {
-		try { MessageDigest digest = MessageDigest.getInstance("SHA-256"); digest.update(bytes, 0, length); return digest.digest(); }
-		catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+		MessageDigest digest = ArtifactFingerprint.sha256();
+		digest.update(bytes, 0, length);
+		return digest.digest();
 	}
 	private static Path direct(Path parent, String name) throws IOException {
 		Path root = parent.toAbsolutePath().normalize(), path = root.resolve(name).normalize();

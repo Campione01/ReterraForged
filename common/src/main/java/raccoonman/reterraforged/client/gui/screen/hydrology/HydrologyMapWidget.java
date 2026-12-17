@@ -2,10 +2,13 @@ package raccoonman.reterraforged.client.gui.screen.hydrology;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.ToIntFunction;
 
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
@@ -13,6 +16,7 @@ import org.lwjgl.glfw.GLFW;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
 
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -24,6 +28,12 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialPanel;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiSprites;
+import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
@@ -33,6 +43,11 @@ import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
  * without a drag, or Enter on the keyboard cross, picks the block under it. The screen notices a moved view on its next tick.
  */
 final class HydrologyMapWidget extends AbstractWidget {
+	/** The note strip's offset from the map's corner, clear of the frame's brass mark. */
+	static final int NOTE_INSET = 6;
+	/** A narrow map's note wraps rather than hiding its end, to the previews' strip limit; the 115 px map of a 480x270 screen needs three. */
+	static final int NOTE_LINES = 3;
+
 	interface Listener {
 		/** A block was picked by a click or by Enter on the keyboard cross. */
 		void picked(int blockX, int blockZ);
@@ -129,16 +144,43 @@ final class HydrologyMapWidget extends AbstractWidget {
 		}
 		graphics.disableScissor();
 		Font font = Minecraft.getInstance().font;
+		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
 		if (!anyTile) {
-			graphics.drawCenteredString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_LOADING), x + this.width / 2, y + this.height / 2 - 4, HydrologyPalette.TEXT_DIM);
+			FluvialText.drawCentered(canvas, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_LOADING).getString(), x + this.width / 2,
+				y + this.height / 2 - 4, this.width - 8, HydrologyPalette.TEXT_DIM);
+		}
+		// The map's frame is the previews' own: brass corners on the slate edge; keyboard focus still shows as the white outline.
+		canvas.sprite(FluvialUiSprites.PANEL_FRAME, x - 1, y - 1, this.width + 2, this.height + 2);
+		if (keyboard) {
+			graphics.renderOutline(x - 1, y - 1, this.width + 2, this.height + 2, HydrologyPalette.CURSOR);
 		}
 		Component badge = this.badge(visible);
 		if (badge != null) {
-			int w = font.width(badge) + 6;
-			graphics.fill(x + 2, y + 2, x + 2 + Math.min(w, this.width - 4), y + 13, HydrologyPalette.PANEL);
-			graphics.drawString(font, badge, x + 5, y + 4, HydrologyPalette.TEXT_NOTE);
+			// Detail still to come: a strip in the idle state's tone, inside the frame's corner.
+			Locale locale = RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
+			List<String> lines = noteLines(font::width, badge.getString(), this.width, locale);
+			int w = noteWidth(font::width, lines, this.width);
+			FluvialPanel.drawStrip(canvas, x + NOTE_INSET, y + NOTE_INSET, w, FluvialPanel.stripHeight(lines.size()), StatusTone.IDLE, Util.getMillis());
+			for (int i = 0; i < lines.size(); i++) {
+				canvas.text(lines.get(i), x + NOTE_INSET + FluvialPanel.STRIP_TEXT_X, y + NOTE_INSET + FluvialPanel.STRIP_TEXT_TOP + i * FluvialPanel.STRIP_LINE,
+					StatusTone.IDLE.badgeText);
+			}
 		}
-		graphics.renderOutline(x - 1, y - 1, this.width + 2, this.height + 2, keyboard ? HydrologyPalette.CURSOR : HydrologyPalette.PANEL_EDGE);
+	}
+
+	/** The note's lines on a map this wide: wrapped at the language's breaks, the last cut only when even three do not hold it. */
+	static List<String> noteLines(ToIntFunction<String> width, String text, int mapWidth, Locale locale) {
+		return FluvialText.wrap(width, text, noteTextWidth(mapWidth), NOTE_LINES, locale).lines();
+	}
+
+	/** The strip's width: its widest line with the strip's margins, never past the frame's inset. */
+	static int noteWidth(ToIntFunction<String> width, List<String> lines, int mapWidth) {
+		int widest = lines.stream().mapToInt(width).max().orElse(0);
+		return Math.min(mapWidth - 2 * NOTE_INSET, FluvialPanel.STRIP_TEXT_X + widest + 5);
+	}
+
+	private static int noteTextWidth(int mapWidth) {
+		return mapWidth - 2 * NOTE_INSET - FluvialPanel.STRIP_TEXT_X - 5;
 	}
 
 	// One line about missing detail in view: river detail still loading or not resident, or owners not yet known.

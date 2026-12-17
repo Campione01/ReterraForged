@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -123,7 +124,7 @@ final class SolvedLandmasses implements LandmassSource {
 			begun.countDown();
 		}
 		try {
-			if (gate != null && !gate.await(60, TimeUnit.SECONDS)) {
+			if (gate != null && !TestDeadlines.await(gate, 60, TimeUnit.SECONDS)) {
 				throw new LandmassUnavailableException("the held computation was never released");
 			}
 		} catch (InterruptedException interrupted) {

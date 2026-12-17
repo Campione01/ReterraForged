@@ -4,6 +4,7 @@ import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Predicate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public interface LongMap<T> {
     int size();
@@ -19,6 +20,11 @@ public interface LongMap<T> {
     void put(long key, T value);
     
     T get(long key);
+
+    /** Read without waiting, distinguishing a temporarily unavailable map from a missing key. */
+    default T getIfAvailable(long key, Supplier<? extends RuntimeException> unavailable) {
+        throw unavailable.get();
+    }
     
     T computeIfAbsent(long key, LongFunction<T> computer);
     

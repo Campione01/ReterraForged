@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -32,10 +33,13 @@ import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.RangeStatus;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
@@ -49,7 +53,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSource.
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSource.Refused;
 
 /** Runtime discovery and publication, using deterministic plans without a resolver or on-disk store. */
-@Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 30 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class LandmassFineExplorationTest {
 	@Test
 	void aCellDiscoveryCopiesItsPlansAndOverrides() {
@@ -142,6 +147,48 @@ class LandmassFineExplorationTest {
 		assertThrows(IllegalArgumentException.class, () -> ExactOwnership.fromBlocks(16, owners, new boolean[255]));
 		assertThrows(IllegalArgumentException.class,
 			() -> new ExactOwnership(16, new int[] {0}, new String[] {UNOWNED}, new boolean[] {true}));
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {0, -16})
+	void classifyRangeSeparatesCoverageFromPreparationAndDoesNotPublish(int origin) throws Exception {
+		var owner = land(1, LandmassKind.COARSE, 0, 0, origin, 2, null);
+		var suppression = land(2, LandmassKind.COARSE, 1, 0, origin, 3, null);
+		var fine = land(3, LandmassKind.FINE_ONLY, 0, 0, origin, 5, null);
+		String[] owners = blocks(16, UNOWNED);
+		owners[0] = owners[1] = owner.plan.id();
+		boolean[] flags = new boolean[256];
+		flags[1] = true;
+		var source = new Source(16, (x, z) -> x == origin / 16
+			? new CellDiscovery(List.of(owner.plan, suppression.plan, fine.plan), null, ExactOwnership.fromBlocks(16, owners, flags))
+			: new CellDiscovery(List.of(), null, ExactOwnership.constant(16, UNOWNED)), owner, suppression, fine);
+		int edge = origin + 16;
+		try (var overlay = source.overlay(); var lease = overlay.retainRange(origin, 0, edge, 0)) {
+			assertEquals(RangeStatus.NEEDS_PREPARATION, FluvialOverlay.classifyRange(overlay, origin, 0, edge, 0));
+			assertNull(overlay.discoveredLandmassIds(origin, 0, edge, 0));
+			assertTrue(source.discoveries.isEmpty());
+			assertEquals(0, overlay.pendingRequests());
+
+			overlay.requestDiscovery(origin, 0, edge, 0);
+			await(() -> overlay.discoveredLandmassIds(origin, 0, edge, 0) != null && overlay.pendingRequests() == 0);
+			assertEquals(RangeStatus.NO_EFFECT, overlay.classifyRange(origin + 2, 0, edge, 0));
+			assertEquals(RangeStatus.NEEDS_PREPARATION, overlay.classifyRange(origin, 0, edge, 0));
+			assertEquals(Set.of(owner.plan.id(), suppression.plan.id()), overlay.discoveredLandmassIds(origin, 0, edge, 0));
+			assertEquals(0, overlay.stats().flightCount());
+			assertEquals(0, overlay.stats().cellsResolved());
+
+			FluvialOverlay.request(overlay, origin, 0, origin, 0, FluvialOverlay.Priority.PREGENERATION);
+			await(() -> overlay.classifyRange(origin, 0, origin, 0) == RangeStatus.DECISIONS_READY);
+			assertEquals(RangeStatus.NEEDS_PREPARATION, overlay.classifyRange(origin + 1, 0, edge, 0));
+			FluvialOverlay.request(overlay, origin + 1, 0, edge, 0, FluvialOverlay.Priority.PREGENERATION);
+			await(() -> overlay.classifyRange(origin, 0, edge, 0) == RangeStatus.DECISIONS_READY);
+			assertEquals(1, owner.computes());
+			assertEquals(1, suppression.computes());
+			assertEquals(0, fine.computes());
+			assertEquals(0, overlay.stats().waitCount());
+			assertEquals(0, overlay.stats().cellsResolved());
+			assertEquals(RangeStatus.NO_EFFECT, overlay.classifyRange(origin + 2, 0, edge, 0));
+		}
 	}
 
 	@ParameterizedTest
@@ -616,7 +663,7 @@ class LandmassFineExplorationTest {
 			if (x == 20) {
 				begun.countDown();
 				try {
-					new CountDownLatch(1).await(15, TimeUnit.SECONDS);
+					TestDeadlines.await(new CountDownLatch(1), 15, TimeUnit.SECONDS);
 					throw new AssertionError("background discovery was not stopped");
 				} catch (InterruptedException stopped) {
 					interrupted.set(true);
@@ -628,7 +675,7 @@ class LandmassFineExplorationTest {
 		try (var overlay = source.overlay()) {
 			assertTrue(overlay.owns(0, 0));
 			overlay.request(5120, 0, 5120, 0, LandmassPriority.PREGENERATION);
-			assertTrue(begun.await(5, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(begun, 5, TimeUnit.SECONDS));
 			assertFalse(overlay.ready(5120, 0, 5120, 0), "ready must not wait on the active discovery");
 			overlay.close();
 			assertTrue(interrupted.get());
@@ -696,9 +743,7 @@ class LandmassFineExplorationTest {
 	}
 
 	private static void await(BooleanSupplier condition) throws InterruptedException {
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-		while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5);
-		assertTrue(condition.getAsBoolean(), "the background work did not become ready");
+		TestDeadlines.await(condition, 10, TimeUnit.SECONDS, "the background work did not become ready");
 	}
 
 	private record FakeLand(Plan plan, SyntheticLandmasses.Land synthetic) {

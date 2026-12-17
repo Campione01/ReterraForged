@@ -55,6 +55,7 @@ public record FluvialSettingDescriptor(
 
 	public static Optional<String> validate(FluvialErosionSettings settings) {
 		if (settings.quality == null) return Optional.of("quality is required");
+		if (settings.runoffProfile == null) return Optional.of("runoffProfile is required");
 		for (FluvialSettingDescriptor descriptor : SETTINGS) {
 			if (!descriptor.valid(descriptor.get(settings))) {
 				return Optional.of(descriptor.id + " is outside its supported range");

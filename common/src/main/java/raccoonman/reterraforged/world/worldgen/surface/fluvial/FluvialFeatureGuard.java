@@ -34,7 +34,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
  * the sea's level down, over a river mouth too, and would fill the channel's bed. The game's
  * seagrass, tall seagrass and kelp do not see flowing water in a wetted column as water ({@link #hidesFlowingWater}), so they grow
  * in still (source) water only and never turn a planned flowing block into a source; nor still water with flowing or falling water
- * within one block, so no plant stands in a pocket beside a cascade. Everything else is left alone (disks, lily
+ * within one block, so no plant stands in a pocket beside a cascade. A rill's narrow source is also kept clear. Everything else is left alone (disks, lily
  * pads, ores). Only wetted columns are asked, and only the overlay's own cells are wetted, so nothing outside the overlay's land is
  * touched. Callers reach this class only past a null check of the context's fluvial overlay.
  */
@@ -71,23 +71,28 @@ public final class FluvialFeatureGuard {
 	/**
 	 * The state the game's water plants (seagrass, tall seagrass, kelp) see at pos: air instead of water in a wetted column where that
 	 * water flows or falls, or where flowing or falling water lies within one block of it (the 26 blocks around), so they are not
-	 * placed there; every other state as it is. A source with no such water around is passed after reading those blocks, without a
-	 * lookup.
+	 * placed there. A still source in a rill uses its prepared wet mark. Other still sources need no terrain-height lookup.
 	 */
 	public static BlockState hidesFlowingWater(GeneratorContext context, BlockGetter level, BlockPos pos, BlockState state) {
-		if (!state.is(Blocks.WATER) || state.getFluidState().isSource() && !flowsNear(level, pos)) {
+		if (!state.is(Blocks.WATER)) {
 			return state;
 		}
 		FluvialOverlay overlay = context.fluvialOverlay();
 		if (overlay == null || !overlay.intersects(pos.getX(), pos.getZ(), pos.getX(), pos.getZ())) {
 			return state;
 		}
-		return wetted(context, new Cell(), pos.getX(), pos.getZ()) ? Blocks.AIR.defaultBlockState() : state;
+		Cell cell = new Cell();
+		if (state.getFluidState().isSource() && !flowsNear(level, pos)) {
+			int x = pos.getX(), z = pos.getZ();
+			if (overlay.owns(x, z)) overlay.mark(cell, x, z);
+			return cell.fluvialLandform == FluvialLandform.RILL ? Blocks.AIR.defaultBlockState() : state;
+		}
+		return wetted(context, cell, pos.getX(), pos.getZ()) ? Blocks.AIR.defaultBlockState() : state;
 	}
 
 	/**
 	 * Whether the surface stage's frozen-ocean iceberg pillar (SurfaceSystem.frozenOceanExtension) must skip column (x, z): one the
-	 * read layer gives to a CHANNEL or a LAKE, which includes a mouth's band over the sea. The pillar turns water below the sea's
+	 * read layer gives to fluvial water, which includes a mouth's band over the sea. The pillar turns water below the sea's
 	 * level into packed ice and snow, and it runs after the water is placed; the open sea keeps its icebergs. The cell is read from
 	 * its tile, whatever the cache holds (the landforms of water are the position's).
 	 */
@@ -98,7 +103,7 @@ public final class FluvialFeatureGuard {
 		}
 		Cell cell = new Cell();
 		context.lookup.applyCell(cell, x, z, true, false);
-		return cell.fluvialLandform == FluvialLandform.CHANNEL || cell.fluvialLandform == FluvialLandform.LAKE;
+		return FluvialLandform.holdsWater(cell.fluvialLandform);
 	}
 
 	/** Whether one of the 26 blocks around pos holds flowing or falling water. */

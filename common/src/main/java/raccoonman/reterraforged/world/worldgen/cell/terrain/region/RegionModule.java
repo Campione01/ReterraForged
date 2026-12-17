@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell.terrain.region;
 
+import java.util.function.Function;
+
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
@@ -9,7 +11,8 @@ import raccoonman.reterraforged.world.worldgen.noise.domain.Domain;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domains;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 import raccoonman.reterraforged.world.worldgen.noise.function.EdgeFunction;
-import raccoonman.reterraforged.world.worldgen.noise.module.Noises;	
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
 public class RegionModule implements CellPopulator {
     private int seed;
@@ -141,6 +144,63 @@ public class RegionModule implements CellPopulator {
         float vecX = cellX + vec.x() * 0.7F;
         float vecY = cellY + vec.y() * 0.7F;
         return DistanceFunction.NATURAL.apply(vecX - px, vecY - py);
+    }
+
+    public record Heights(NoiseRange selected, NoiseRange edge) {}
+
+    /** Enclose both nearest-site order statistics and retain each site that can actually win. */
+    public Heights heightBounds(NoiseRange.Box blocks, RegionSelector selector, Function<CellPopulator, NoiseRange> heights) {
+        var warped = Domains.warpedBounds(this.warp, blocks, 0);
+        if (warped == null) return null;
+        var box = warped.scale(this.frequency);
+        if (!box.within(1 << 20)) return null;
+        int x0 = NoiseUtil.floor(box.x().lo()), x1 = NoiseUtil.floor(box.x().hi());
+        int z0 = NoiseUtil.floor(box.z().lo()), z1 = NoiseUtil.floor(box.z().hi());
+        if (x0 == x1 && z0 == z1) return heightBounds(box, x0, z0, selector, heights);
+        if (x1 - x0 > 2 || z1 - z0 > 2) return null;
+        Heights all = null;
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                var piece = new NoiseRange.Box(box.x().intersect(new NoiseRange(x, x + 1)),
+                    box.z().intersect(new NoiseRange(z, z + 1)));
+                var sites = heightBounds(piece, x, z, selector, heights);
+                if (sites == null) return null;
+                all = all == null ? sites : new Heights(all.selected.hull(sites.selected), all.edge.hull(sites.edge));
+            }
+        }
+        return all;
+    }
+
+    private Heights heightBounds(NoiseRange.Box box, int x0, int z0, RegionSelector selector, Function<CellPopulator, NoiseRange> heights) {
+        float firstLow = Float.MAX_VALUE, secondLow = Float.MAX_VALUE;
+        float firstHigh = Float.MAX_VALUE, secondHigh = Float.MAX_VALUE;
+        var distances = new NoiseRange[9];
+        for (int i = 0; i < distances.length; i++) {
+            int x = x0 - 1 + i % 3, z = z0 - 1 + i / 3;
+            Vec2f v = NoiseUtil.cell(this.seed, x, z);
+            var dx = NoiseRange.point(x + v.x() * 0.7F).minus(box.x());
+            var dz = NoiseRange.point(z + v.y() * 0.7F).minus(box.z());
+            var distance = absolute(dx).plus(absolute(dz)).plus(dx.square().plus(dz.square()));
+            distances[i] = distance;
+            secondLow = Math.min(secondLow, Math.max(firstLow, distance.lo()));
+            firstLow = Math.min(firstLow, distance.lo());
+            secondHigh = Math.min(secondHigh, Math.max(firstHigh, distance.hi()));
+            firstHigh = Math.min(firstHigh, distance.hi());
+        }
+        if (!(secondLow > 0)) return null;
+        NoiseRange selected = null;
+        for (int i = 0; i < distances.length; i++) {
+            if (distances[i].lo() > firstHigh) continue;
+            float id = this.cellValue(this.seed, x0 - 1 + i % 3, z0 - 1 + i / 3);
+            var site = heights.apply(selector.get(id));
+            selected = selected == null ? site : selected.hull(site);
+        }
+        return new Heights(selected, new NoiseRange(this.edgeValue(firstHigh, secondLow), this.edgeValue(firstLow, secondHigh)));
+    }
+
+    private static NoiseRange absolute(NoiseRange a) {
+        return new NoiseRange(a.lo() <= 0 && a.hi() >= 0 ? 0 : Math.min(Math.abs(a.lo()), Math.abs(a.hi())),
+            Math.max(Math.abs(a.lo()), Math.abs(a.hi())));
     }
 
     void applySite(Cell cell, int cellX, int cellY) {

@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystems;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.DosFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -27,6 +30,8 @@ import java.util.zip.ZipFile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 import com.mojang.serialization.Lifecycle;
 
@@ -86,27 +91,34 @@ class RealisticPublicationTest {
 	void aPresetWithRealisticOffKeepsApplyPresetAndNothingElse() {
 		Preset flat = Presets.makeRTFDefault();
 		List<String> calls = new ArrayList<>();
-		assertTrue(DoneRouting.done(flat, () -> calls.add("applyPreset"), () -> {
+		assertTrue(DoneRouting.done(flat, () -> calls.add("applyPreset"), failure -> calls.add("failed"), () -> {
 			calls.add("realistic");
 			return false;
 		}), "the editor closes as before");
 		assertEquals(List.of("applyPreset"), calls);
 
-		assertTrue(DoneRouting.done(flat, () -> {
+		assertFalse(DoneRouting.done(flat, () -> {
 			throw new IOException("export failed");
-		}, () -> {
+		}, failure -> calls.add("failed: " + failure.getMessage()), () -> {
 			calls.add("realistic");
 			return false;
-		}), "an applyPreset failure is printed and the editor closes, as before");
-		assertEquals(List.of("applyPreset"), calls);
-
-		Preset realistic = Presets.makeRTFDefault();
-		realistic.rivers().hydrologyMode = HydrologyMode.REALISTIC;
-		assertFalse(DoneRouting.done(realistic, () -> calls.add("applyPreset"), () -> {
+		}), "a failed applyPreset keeps the editor open, so Done saves nothing");
+		assertFalse(DoneRouting.done(flat, () -> {
+			throw new IllegalStateException("reload refused");
+		}, failure -> calls.add("failed: " + failure.getMessage()), () -> {
 			calls.add("realistic");
 			return false;
 		}));
-		assertEquals(List.of("applyPreset", "realistic"), calls, "REALISTIC goes through the transaction only");
+		assertEquals(List.of("applyPreset", "failed: export failed", "failed: reload refused"), calls);
+
+		Preset realistic = Presets.makeRTFDefault();
+		realistic.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		assertFalse(DoneRouting.done(realistic, () -> calls.add("applyPreset"), failure -> calls.add("failed"), () -> {
+			calls.add("realistic");
+			return false;
+		}));
+		assertEquals(List.of("applyPreset", "failed: export failed", "failed: reload refused", "realistic"), calls,
+			"REALISTIC goes through the transaction only");
 	}
 
 	@Test
@@ -174,7 +186,9 @@ class RealisticPublicationTest {
 		assertFalse(host.closed);
 
 		Preset flat = Presets.makeRTFDefault();
-		assertTrue(DoneRouting.done(flat, () -> {}, () -> {
+		assertTrue(DoneRouting.done(flat, () -> {}, failure -> {
+			throw new AssertionError("FLAT Done failed", failure);
+		}, () -> {
 			throw new AssertionError("FLAT Done must not publish a REALISTIC result or rewrite the seed");
 		}));
 		assertEquals("old seed words", host.state.getSeed());
@@ -187,6 +201,44 @@ class RealisticPublicationTest {
 		this.publication.publish(this.host, result(FluvialBundle.File.ofBytes("binding.bin", bytes("B"))), SEED);
 		assertEquals(DatapackPublicationTransaction.State.APPLYING, this.publication.transaction().state());
 		assertTrue(this.host.forced, "tryApplyNewDataPacks would skip an unchanged selection");
+	}
+
+	@Test
+	void anUnsupportedAtomicInstallLeavesThePreviousPackIntact() throws IOException {
+		Files.writeString(this.output(), "previous");
+		try (var archive = FileSystems.newFileSystem(this.directory.resolve("staging.zip"), Map.of("create", "true"))) {
+			Path staged = archive.getPath("/preset.zip");
+			Files.writeString(staged, "replacement");
+			assertThrows(AtomicMoveNotSupportedException.class, () -> DatapackZipPublication.install(staged, this.output()));
+			assertEquals("previous", Files.readString(this.output()));
+			assertEquals("replacement", Files.readString(staged));
+			assertEquals(0, this.backups());
+		}
+	}
+
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	void failedReadOnlyInstallsPreserveTheTargetAndLeaveNoBackups() throws IOException {
+		Path output = Files.writeString(this.output(), "previous");
+		Files.setAttribute(output, "dos:readonly", true);
+		try {
+			for (int attempt = 0; attempt < 2; attempt++) {
+				Path staged = Files.writeString(DatapackZipPublication.stagedPath(output), "replacement");
+				assertThrows(IOException.class, () -> DatapackZipPublication.install(staged, output));
+				assertEquals("previous", Files.readString(output));
+				assertTrue(Files.readAttributes(output, DosFileAttributes.class).isReadOnly());
+				assertEquals("replacement", Files.readString(staged));
+				assertEquals(0, this.backups(), "failed installation must remove its backup");
+			}
+		} finally {
+			// Let the fixture cleanup work even when the regression leaves a read-only backup.
+			String backupPrefix = "." + output.getFileName() + ".backup-";
+			try (var paths = Files.list(this.directory)) {
+				for (Path file : paths.filter(path -> path.equals(output) || path.getFileName().toString().startsWith(backupPrefix)).toList()) {
+					Files.setAttribute(file, "dos:readonly", false);
+				}
+			}
+		}
 	}
 
 	@Test

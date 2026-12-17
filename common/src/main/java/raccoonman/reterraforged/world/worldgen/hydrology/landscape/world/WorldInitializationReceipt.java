@@ -30,9 +30,23 @@ final class WorldInitializationReceipt {
 		return Files.exists(path(storeRoot), LinkOption.NOFOLLOW_LINKS);
 	}
 
+	static Path pendingPath(Path storeRoot) {
+		return storeRoot.resolve(".initialization-pending");
+	}
+
 	static void require(Path storeRoot, WorldRecord world) throws IOException {
+		require(storeRoot, world, false);
+	}
+
+	/** Returns true only for a verified receipt still awaiting publication after the directory move. */
+	static boolean require(Path storeRoot, WorldRecord world, boolean allowPending) throws IOException {
 		var path = path(storeRoot);
-		if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException("The world initialization receipt is missing");
+		boolean pending = !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
+		if (pending) {
+			if (!allowPending || !Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException("The world initialization receipt is missing");
+			path = pendingPath(storeRoot);
+			if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException("The world initialization receipt is missing");
+		}
 		byte[] found;
 		try (var input = Files.newInputStream(path)) {
 			found = input.readNBytes(FILE_BYTES + 1);
@@ -40,23 +54,22 @@ final class WorldInitializationReceipt {
 		if (!Arrays.equals(encode(world), found)) {
 			throw new IOException("The initialization receipt does not bind the committed world record and bundle");
 		}
+		return pending;
 	}
 
-	static void publish(Path storeRoot, WorldRecord world) throws IOException {
-		var target = path(storeRoot);
-		if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("The world already has an initialization receipt");
-		byte[] encoded = encode(world);
-		var temporary = Files.createTempFile(target.getParent(), "." + target.getFileName() + ".", ".tmp");
-		try {
-			try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
-				var bytes = ByteBuffer.wrap(encoded);
-				while (bytes.hasRemaining()) channel.write(bytes);
-				channel.force(true);
-			}
-			Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
-		} finally {
-			Files.deleteIfExists(temporary);
+	/** The private staging directory and its complete receipt become visible in the same atomic move. */
+	static void stage(Path staging, WorldRecord world) throws IOException {
+		var bytes = ByteBuffer.wrap(encode(world));
+		try (var channel = FileChannel.open(pendingPath(staging), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+			while (bytes.hasRemaining()) channel.write(bytes);
+			channel.force(true);
 		}
+	}
+
+	static void publish(Path storeRoot) throws IOException {
+		var target = path(storeRoot);
+		if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("The world already has an initialization receipt");
+		Files.move(pendingPath(storeRoot), target, StandardCopyOption.ATOMIC_MOVE);
 	}
 
 	private static byte[] encode(WorldRecord world) throws IOException {

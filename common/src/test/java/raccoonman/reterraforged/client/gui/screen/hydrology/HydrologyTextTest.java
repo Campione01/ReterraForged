@@ -18,6 +18,7 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.TranslationCoverageTestAccess;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Landmass;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.IdleReason;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 
@@ -41,6 +42,53 @@ class HydrologyTextTest {
 		assertEquals("12", HydrologyText.millions(12 << 20));
 		assertEquals("1.5", HydrologyText.millions(3 << 19));
 		assertEquals("01000000", HydrologyText.shortId("01" + "0".repeat(29) + "1"));
+	}
+
+	@Test
+	void drainageStageAdvancesEvenWhenTheOverallPercentageStaysAtNinetyFive() {
+		Component drainage = Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_STAGE_PREFIX + "CONDITIONING");
+		Component overall = Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_OVERALL, 95);
+		assertEquals(HydrologyRows.join(List.of(
+			Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_DETAIL_STAGE_PROGRESS, "5%"),
+			Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT, "2:05"), drainage, overall)),
+			HydrologyRows.landmassLine(draining(954, 50, 125_000), ZoneOffset.UTC));
+		assertEquals(HydrologyRows.join(List.of(
+			Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_DETAIL_STAGE_PROGRESS, "100%"),
+			Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT, "0:01"), drainage, overall)),
+			HydrologyRows.landmassLine(draining(956, 1000, 1), ZoneOffset.UTC));
+	}
+
+	@Test
+	void narrowEtaKeepsHoursAndMinutesWhileTheHoverKeepsSeconds() {
+		var longRun = draining(954, 1000, 4_354_000);
+		var full = HydrologyRows.landmassLine(longRun, ZoneOffset.UTC);
+		var compact = HydrologyRows.landmassLine(longRun, ZoneOffset.UTC, true);
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT, "1:12:34"),
+			full.getSiblings().get(2));
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT,
+			Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_HOURS_MINUTES, 1L, 12L)), compact.getSiblings().get(2));
+		assertEquals(Component.literal("100%"), compact.getSiblings().getFirst());
+		assertEquals(HydrologyText.compactRemaining(3_600_000),
+			HydrologyRows.landmassLine(draining(954, 50, 3_600_000), ZoneOffset.UTC, true).getSiblings().get(2));
+		var shortRun = draining(954, 50, 3_599_999);
+		assertEquals(HydrologyRows.landmassLine(shortRun, ZoneOffset.UTC),
+			HydrologyRows.landmassLine(shortRun, ZoneOffset.UTC, true));
+	}
+
+	@Test
+	void runningRowsOmitUnknownMeasurementsAndKeepTheFinalSecond() {
+		assertEquals(HydrologyRows.join(List.of(HydrologyText.stage(HydrologySnapshot.Stage.CONDITIONING))),
+			HydrologyRows.landmassLine(draining(954, -1, -1), ZoneOffset.UTC));
+		assertNull(HydrologyText.remaining(-1));
+		for (long millis : new long[] {0, 1, 999, 1000}) {
+			assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT, "0:01"), HydrologyText.remaining(millis));
+		}
+	}
+
+	private static Landmass draining(int overall, int stage, long remaining) {
+		return new Landmass("0".repeat(32), null, null, HydrologySnapshot.State.COMPUTING, HydrologySnapshot.QueueState.NONE,
+			null, HydrologySnapshot.Stage.CONDITIONING, overall, 0, null, 0, -1, -1, -1, HydrologySnapshot.Reason.NONE,
+			HydrologySnapshot.Origin.LIVE, stage, remaining);
 	}
 
 	@Test

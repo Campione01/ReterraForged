@@ -1,16 +1,22 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
+
+import raccoonman.reterraforged.test.TestDeadlines;
 
 /**
  * Review A M3 and delta item 3: the process-wide admission collection runs at most once per interval, plus one early
@@ -24,6 +30,50 @@ class AdmissionCollectorTest {
 	void theIntervalIsThirtySecondsAndTheFloorFive() {
 		assertEquals(TimeUnit.SECONDS.toNanos(30), AdmissionCollector.INTERVAL_NANOS);
 		assertEquals(TimeUnit.SECONDS.toNanos(5), AdmissionCollector.FLOOR_NANOS);
+	}
+
+	@Test
+	void wideEpochUsesItsOneCoveredCollectionAtTheFloor() {
+		var clock = new AtomicLong();
+		var heap = new AtomicLong(2_076_000_000L);
+		long required = 837_183_917L;
+		var collector = new AdmissionCollector(GraphAdmissionFixture.boundedClock(clock, 32), () -> heap.set(2_076_000_000L));
+		collector.reread(heap::get, required);
+		heap.set(769_462_617L);
+		clock.set(AdmissionCollector.FLOOR_NANOS - 4);
+		assertThrows(CancellationException.class, () -> collector.awaitCoveredFloor(required, () -> true));
+		var checks = new AtomicLong();
+		collector.awaitCoveredFloor(required, () -> {
+			checks.incrementAndGet();
+			clock.incrementAndGet();
+			return false;
+		});
+		assertTrue(checks.get() >= 4, "the final cancellation check alone cannot reach the floor");
+		assertEquals(2_076_000_000L, collector.reread(heap::get, required));
+		assertEquals(2, collector.collections());
+		heap.set(769_462_617L);
+		collector.awaitCoveredFloor(required, () -> { throw new AssertionError("early collection already taken"); });
+		assertEquals(769_462_617L, collector.reread(heap::get, required));
+	}
+
+	@Test
+	void largeReleaseWaitsForTheFloorEvenAfterCoveredCollectionWasSpent() {
+		var clock = new AtomicLong();
+		var collector = new AdmissionCollector(GraphAdmissionFixture.boundedClock(clock, 32), () -> {});
+		collector.reread(() -> AMPLE, AMPLE);
+		clock.set(TimeUnit.SECONDS.toNanos(5));
+		collector.reread(() -> SHORT, AMPLE);
+		assertEquals(2, collector.collections());
+		clock.set(TimeUnit.SECONDS.toNanos(6));
+		collector.noteRelease(AdmissionCollector.LARGE_RELEASE_BYTES);
+		clock.set(TimeUnit.SECONDS.toNanos(7));
+		collector.awaitCoveredFloor(AMPLE, () -> {
+			clock.updateAndGet(now -> Math.min(TimeUnit.SECONDS.toNanos(10), now + TimeUnit.SECONDS.toNanos(1)));
+			return false;
+		});
+		assertEquals(TimeUnit.SECONDS.toNanos(10), clock.get());
+		collector.reread(() -> AMPLE, AMPLE);
+		assertEquals(3, collector.collections());
 	}
 
 	@Test
@@ -142,34 +192,38 @@ class AdmissionCollectorTest {
 
 	@Test
 	void concurrentRefusalsShareOneCollectionAndReadAfterIt() throws Exception {
+		int callers = 8;
+		var collecting = new CountDownLatch(1);
+		var competing = new CountDownLatch(callers - 1);
 		var done = new AtomicBoolean();
-		var collector = new AdmissionCollector(System::nanoTime, () -> {
+		var collector = new AdmissionCollector(() -> 0L, () -> {
+			collecting.countDown();
 			try {
-				Thread.sleep(100);
+				assertTrue(TestDeadlines.await(competing, 10, TimeUnit.SECONDS), "refusals arrived during the first collection");
 			} catch (InterruptedException interrupted) {
 				Thread.currentThread().interrupt();
+				throw new AssertionError(interrupted);
 			}
 			done.set(true);
 		});
-		var start = new CountDownLatch(1);
-		List<Thread> threads = new ArrayList<>();
-		List<Long> seen = java.util.Collections.synchronizedList(new ArrayList<>());
-		for (int i = 0; i < 8; i++) {
-			var thread = new Thread(() -> {
-				try {
-					start.await();
-				} catch (InterruptedException interrupted) {
-					return;
-				}
-				seen.add(collector.reread(() -> done.get() ? AMPLE : SHORT, AMPLE));
-			});
-			thread.start();
-			threads.add(thread);
+		var pool = Executors.newFixedThreadPool(callers);
+		try {
+			List<Future<Long>> results = new ArrayList<>();
+			results.add(pool.submit(() -> collector.reread(() -> done.get() ? AMPLE : SHORT, AMPLE)));
+			assertTrue(TestDeadlines.await(collecting, 10, TimeUnit.SECONDS), "the first refusal started the collection");
+			for (int i = 1; i < callers; i++) {
+				results.add(pool.submit(() -> {
+					competing.countDown();
+					return collector.reread(() -> done.get() ? AMPLE : SHORT, AMPLE);
+				}));
+			}
+			List<Long> seen = new ArrayList<>();
+			for (var result : results) seen.add(TestDeadlines.get(result, 10, TimeUnit.SECONDS));
+			assertEquals(1, collector.collections());
+			assertEquals(callers, seen.size());
+			assertTrue(seen.stream().allMatch(value -> value == AMPLE), "a refusal arriving during the collection reads after it: " + seen);
+		} finally {
+			pool.shutdownNow();
 		}
-		start.countDown();
-		for (Thread thread : threads) thread.join(10_000);
-		assertEquals(1, collector.collections());
-		assertEquals(8, seen.size());
-		assertTrue(seen.stream().allMatch(value -> value == AMPLE), "a refusal arriving during the collection reads after it: " + seen);
 	}
 }

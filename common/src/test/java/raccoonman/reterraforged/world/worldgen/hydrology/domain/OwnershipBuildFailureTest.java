@@ -9,7 +9,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 
@@ -17,7 +19,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegi
  * One ownership is built per region at a time, by a future the others wait for. A build that fails (reviewer mutant R06) must
  * leave no future behind: the next request for the region builds the ownership itself, on the region the failed request flooded.
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class OwnershipBuildFailureTest {
 	private static final long SEED = 7L;
 	private static final IslandDomainFingerprint FINGERPRINT = new IslandDomainFingerprint("2".repeat(64));

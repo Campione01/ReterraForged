@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -25,6 +26,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.EffectiveFluvialSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
@@ -45,8 +47,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Fl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModeProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Scope;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationWork;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -90,6 +92,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     private final AtomicInteger active = new AtomicInteger();
     private final CoarseLandBitmap bitmap;
     private final long seed;
+    private final boolean presetFastMode;
     private final IslandDomainFingerprint fingerprint;
     private final LinkedHashMap<String, Plan> plans = new LinkedHashMap<>();
     /** In the store, handed to the publisher, or given up by it until the next clear. */
@@ -111,6 +114,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     /** A computation's end asked for the clear; it runs as soon as nobody is inside and nothing is queued for the store. */
     private boolean clearWanted;
     private volatile @Nullable GeodesicOwnershipStore geometryStore;
+    private volatile @Nullable LandmassStore landmassStore;
     private volatile boolean sealedCoverage;
     /** The landmass the attached store seeded first: the spawn landmass of the world's prepared landscape. */
     private volatile @Nullable String seededSpawn;
@@ -127,7 +131,11 @@ public final class CanonicalLandmassSource implements LandmassSource {
     private volatile LongSupplier storeHeap = AdmissionCollector::freeHeap, publisherClock = System::nanoTime;
 
     public CanonicalLandmassSource(Preset preset, HolderGetter<Noise> noises, long seed) {
-        this(preset, seed, openProbe(preset, noises, seed), new LandmassPreparation(preset.copy(), noises, seed));
+        this(preset, noises, seed, false);
+    }
+
+    public CanonicalLandmassSource(Preset preset, HolderGetter<Noise> noises, long seed, boolean authorRills) {
+        this(preset, seed, openProbe(preset, noises, seed), new LandmassPreparation(preset.copy(), noises, seed, authorRills));
     }
 
     private static GeneratorContext openProbe(Preset preset, HolderGetter<Noise> noises, long seed) {
@@ -158,6 +166,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
         this.preparation = Objects.requireNonNull(preparation);
         this.terrain = TerrainSurfaceSampler.heightmap(probe.generator.getHeightmap());
         this.seed = seed;
+        this.presetFastMode = preset.fluvialErosion().fastMode;
         this.fingerprint = IslandDomainFingerprint.from(preset);
         this.bitmap = new CoarseLandBitmap((x, z) -> {
             check();
@@ -186,12 +195,15 @@ public final class CanonicalLandmassSource implements LandmassSource {
         }
         // The store first: a publication object is made only once the publisher is there, and takes the store when it is made.
         this.geometryStore = geometry;
+        this.landmassStore = store;
         this.sealedCoverage = store.world().seal() != null;
         this.seededSpawn = store.world().seeded().isEmpty() ? null : store.world().seeded().getFirst().domainId();
         this.publisher = new StorePublisher(PUBLISHER_THREAD, this::publicationsSettled, this.publisherClock);
     }
 
     public CoarseLandBitmap bitmap() { return this.bitmap; }
+
+    HeapReservations reservations() { return this.reservations; }
 
     /** The same effective snapshot used when a live flight chooses its preparation budget. */
     public EffectiveFluvialSettings effectiveSettings(int nodeBudget) {
@@ -223,6 +235,16 @@ public final class CanonicalLandmassSource implements LandmassSource {
     @Override public boolean supportsCellDiscovery() { return true; }
     @Override public int discoveryCellSize() { return FINE; }
     @Override public boolean supportsInPlaceSuspension() { return true; }
+    @Override public boolean presetFastMode() { return this.presetFastMode; }
+
+    @Override
+    public boolean hasStoredStandard(String domainId) {
+        var store = this.landmassStore;
+        if (store == null) return false;
+        var saved = store.screenEntry(domainId);
+        return saved != null && saved.state() == LandmassStore.ScreenEntryState.CURRENT && saved.entry() != null
+            && saved.entry().ready() && saved.entry().profile().equals(ComputationProfile.STANDARD);
+    }
 
     @Override
     public List<Plan> locate(int gx, int gz) {
@@ -245,8 +267,8 @@ public final class CanonicalLandmassSource implements LandmassSource {
     }
 
     /**
-     * The canonical owner of raw LAND at a block, as cell discovery labels it (the store's saved owners first, then the topology
-     * every lookup shares): its id, {@link CellDiscovery#UNOWNED} when the land has no owner, null when a fixed limit refused it.
+     * The canonical owner of raw LAND for a spawn anchor. Distant hillslope witnesses are not canonical attachments.
+     * Returns its id, {@link CellDiscovery#UNOWNED} for an unowned block, or null after a fixed-limit refusal.
      */
     public @Nullable String landOwner(int x, int z) {
         return withLookup(lookup -> lookup.landOwner(x, z));
@@ -434,6 +456,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
             int fineSea = -1;
             String[] owners = new String[FINE * FINE];
             boolean[] coarseSeaSuppression = new boolean[owners.length];
+            BitSet unattached = null;
             for (int dz = 0; dz < FINE; dz++) for (int dx = 0; dx < FINE; dx++) {
                 checkDiscovery();
                 int px = Math.addExact(x, dx), pz = Math.addExact(z, dz);
@@ -441,8 +464,16 @@ public final class CanonicalLandmassSource implements LandmassSource {
                 if (sample.land()) {
                     Site found;
                     try {
-                        var representative = resolver().projectKnownLand(px, pz, this::hasOwnedSample);
-                        found = representative == null ? null : point(representative.x(), representative.z());
+                        var witness = resolver().witnessForKnownLand(px, pz, this::hasOwnedSample);
+                        if (witness instanceof CanonicalLandmassResolver.UnattachedWitness far) {
+                            // The native census takes this branch only when the nearest aligned sample is not LAND.
+                            // A distant refusal has no owner to certify a hillslope in its stored product.
+                            found = far.nearestIsLand() ? null : point(far.x(), far.z());
+                            if (found != null && found.owner() != null) {
+                                if (unattached == null) unattached = new BitSet();
+                                unattached.set(dz * FINE + dx);
+                            } else found = null;
+                        } else found = witness == null ? null : point(witness.x(), witness.z());
                     } catch (FineDiscoveryLimitException | LandmassLimitException limit) {
                         publishLater(null);
                         found = Site.REFUSED;
@@ -485,7 +516,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
                     }
                 }
             }
-            return new CellDiscovery(new ArrayList<>(relevant.values()), null, ExactOwnership.fromBlocks(FINE, owners, coarseSeaSuppression));
+            return new CellDiscovery(new ArrayList<>(relevant.values()), null, ExactOwnership.fromBlocks(FINE, owners, coarseSeaSuppression, unattached));
         }
 
         /** A conservative proof for both possible raw LAND and SEA branches, with no terrain sampling. */
@@ -738,7 +769,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
         if (out == null) return;
         var topology = this.preparation.topology();
         for (var patch : topology.refused().patches()) {
-            if (this.publishedRefusals.add(patch) && !out.submit(new RefusalPublication(patch))) {
+            // At most one distinct mask per refused node. Do not allocate and sort bucketKeys just to count them.
+            long maskBytes = Math.multiplyExact((long) patch.nodeCount(), 32L + Long.BYTES * RefusedLand.Patch.MASK_WORDS);
+            if (this.publishedRefusals.add(patch) && !out.submit(new RefusalPublication(patch), maskBytes)) {
                 this.publishedRefusals.remove(patch);
                 return;
             }
@@ -749,7 +782,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     }
 
     private boolean handOver(StorePublisher out, GeodesicOwnership ownership) {
-        if (!this.publishedGeometry.add(ownership.key()) || out.submit(new GeometryPublication(ownership))) return true;
+        if (!this.publishedGeometry.add(ownership.key()) || out.submit(new GeometryPublication(ownership), ownership.retainedBytes())) return true;
         this.publishedGeometry.remove(ownership.key());
         return false;
     }
@@ -781,8 +814,10 @@ public final class CanonicalLandmassSource implements LandmassSource {
         public void over(@Nullable Throwable failure) {
             if (failure == null) return;
             var region = this.ownership.region();
+            var key = this.ownership.key();
+            var published = publishedGeometry;
             gaveUp("the geometry of the land region at " + region.anchorBlockX() + ", " + region.anchorBlockZ(), failure,
-                () -> publishedGeometry.remove(this.ownership.key()));
+                () -> published.remove(key));
         }
     }
 
@@ -873,7 +908,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
                 try {
                     restore(geometry, plan, work);
                 } catch (LandmassUnavailableException refused) {
-                    if (!admitAgain(refused)) throw refused;
+                    if (!admitAgain(refused, work)) throw refused;
                     retry(refused, () -> {
                         restore(geometry, plan, work);
                         return null;
@@ -883,15 +918,20 @@ public final class CanonicalLandmassSource implements LandmassSource {
             var effective = this.effectiveSettings(work.nodeBudget()).effective();
             FluvialQuality quality = effective.namedQuality().orElse(null);
             LandmassPreparation.QualityRule rule = quality == null ? new LandmassPreparation.Budget(effective.nodeBudget()) : new LandmassPreparation.Named(quality);
-            var planning = this.preparation.plan(plan.identity(), rule);
+            ComputationProfile profile = work.profile();
+            var planning = this.preparation.plan(plan.identity(), rule, profile);
             if (planning instanceof LandmassPreparation.Refused refused) return refusal(refused);
             var control = new PreparationWork() {
+                @Override public boolean reportNativeProgress() { return !profile.isFast(); }
                 @Override public int checkpoint(boolean await) { return work.checkpoint(await); }
                 @Override public int threadPriority() { return work.threadPriority(); }
                 @Override public boolean cancelled() { return CanonicalLandmassSource.this.cancelled() || work.cancelled(); }
             };
-            var result = this.preparation.compute((LandmassPreparation.Plan) planning, control,
-                progress -> work.progress(progress.stage().name(), progress.totalProgress()), null, this.reservations);
+            var samplingPlan = (LandmassPreparation.Plan) planning;
+            var result = this.preparation.compute(samplingPlan, control,
+                profile.isFast() ? progress -> work.progress(progress.stage().name(), progress.totalProgress())
+                    : FullModeProgress.forLandmass(samplingPlan, effective, work.workers(), work::activeNanos, work::progress),
+                null, this.reservations);
             if (result instanceof LandmassPreparation.Refused refused) return refusal(refused);
             if (result instanceof LandmassPreparation.Cancelled) throw new CancellationException("Landmass computation cancelled");
             var computed = (LandmassPreparation.Computed) result;
@@ -901,6 +941,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
                 try {
                     for (var ownership : computed.geometryArtifacts()) geometry.publish(ownership);
                 } catch (IOException failure) {
+                    StoredLandmassKeeper.checkMemoryFailure(failure);
                     throw new UncheckedIOException("Cannot publish geometry for " + plan.id(), failure);
                 }
                 durableGeometry = computed.geometryArtifacts().stream().map(GeodesicOwnership::key).distinct().toList();
@@ -912,7 +953,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
             }
             return new Computed(computed.stored(), computed.storedFormHash(), computed.inputContentHash(), computed.lattice().enclosed(),
                 computed.riverContinents(), new Timing(computed.timings().totalMillis(), computed.timings().sampleMillis(), computed.timings().solveMillis(), 0,
-                    computed.timings().finishMillis()), durableGeometry);
+                    computed.timings().finishMillis()), durableGeometry, computed.rills(), samplingPlan.profile());
         } finally {
             // With a store, memory holds the topology only for the computations and lookups that use it: the store answers the rest.
             synchronized (this.topologyUse) {
@@ -931,13 +972,24 @@ public final class CanonicalLandmassSource implements LandmassSource {
      */
     @Override
     public boolean admitAgain(LandmassUnavailableException refused) {
-        if (!refused.memoryRefusal() || this.closed.get()) return false;
-        if (refused.getCause() instanceof HeapReservations.Shortage shortage) {
-            // Serialised behind the floods that held the heap: wait, outside every lock, until they have ended.
-            if (!this.reservations.awaitRoom(shortage, this::cancelled, FLOOD_ROOM_WAIT_NANOS)) return false;
-        }
+        return admitAgain(refused, null);
+    }
+
+    private boolean admitAgain(LandmassUnavailableException refused, @Nullable Work work) {
+        if (refused.requiredHeapBytes() < 0 || this.closed.get()) return false;
+        if (refused.getCause() instanceof HeapReservations.Shortage shortage && !awaitRoom(shortage, work)) return false;
         LongSupplier heap = refused.getCause() instanceof GeodesicOwnershipStore.MemoryRefusedException ? this.storeHeap : this.availableHeap;
         return this.admission.reread(heap, refused.requiredHeapBytes()) >= refused.requiredHeapBytes();
+    }
+
+    private boolean awaitRoom(HeapReservations.Shortage shortage, @Nullable Work work) {
+        if (work == null) return this.reservations.awaitRoom(shortage, this::cancelled, FLOOD_ROOM_WAIT_NANOS);
+        BooleanSupplier cancelled = () -> this.cancelled() || work.cancelled();
+        return this.reservations.awaitRoom(shortage, cancelled, FLOOD_ROOM_WAIT_NANOS, wait -> LandmassScheduler.awaitRestoreRoom(() -> {
+            boolean room = wait.getAsBoolean();
+            if (cancelled.getAsBoolean()) throw new CancellationException("Landmass computation cancelled");
+            return room;
+        }));
     }
 
     /**
@@ -978,14 +1030,24 @@ public final class CanonicalLandmassSource implements LandmassSource {
         this.storeHeap = Objects.requireNonNull(heap);
     }
 
-    private static Refused refusal(LandmassPreparation.Refused refused) {
-        if (refused.scope() != Scope.WORLD) {
+    static LandmassUnavailableException memoryFailure(LandmassPreparation.Refused refused) {
+        var memory = Objects.requireNonNull(refused.memory());
+        return LandmassUnavailableException.memory(refused.kind() + ": " + refused.message(), memory.requiredBytes(), memory.shortage());
+    }
+
+    static Refused refusal(LandmassPreparation.Refused refused) {
+        if (!refused.reproducible()) {
             String message = refused.kind() + ": " + refused.message();
-            var memory = refused.memory();
-            if (memory != null) throw LandmassUnavailableException.memory(message, memory.requiredBytes(), memory.shortage());
+            if (refused.memory() != null) throw memoryFailure(refused);
+            if (refused.kind() == LandmassPreparation.FailureKind.NOT_ENOUGH_MEMORY) {
+                throw LandmassUnavailableException.memory(message, null);
+            }
+            if (refused.kind() == LandmassPreparation.FailureKind.ADAPTIVE_SUPPORT_UNCERTIFIED) {
+                throw LandmassUnavailableException.arcStorage(message);
+            }
             throw new LandmassUnavailableException(message);
         }
-        return new Refused(refused.kind().name(), refused.message());
+        return new Refused(refused.kind().name(), refused.message(), refused.kind());
     }
 
     private static long availableHeap() { return AdmissionCollector.freeHeap(); }
@@ -993,8 +1055,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     private static void add(Map<String, Plan> plans, Plan plan) { plans.putIfAbsent(plan.id(), plan); }
     private static LandmassUnavailableException unavailable(IOException cause) {
         String message = "Geodesic lookup is unavailable: " + cause.getMessage();
-        if (cause instanceof GeodesicOwnershipStore.MemoryRefusedException memory) return LandmassUnavailableException.memory(message, memory.requiredBytes(), cause);
-        return new LandmassUnavailableException(message, cause);
+        return StoredLandmassKeeper.unavailable(message, cause);
     }
     private boolean cancelled() { return this.closed.get() || Thread.currentThread().isInterrupted(); }
     private void check() { if (cancelled()) throw new CancellationException("Landmass source closed"); }
@@ -1026,6 +1087,17 @@ public final class CanonicalLandmassSource implements LandmassSource {
 
     /** Lookups in flight now. */
     int activeLookups() { return this.active.get(); }
+
+    HeapReservations.@Nullable Reservation reserveReadback(Computed computed, Runnable releaseCaches) {
+        if (this.landmassStore == null) return null;
+        return LandmassPreparation.reserveReadback(this.reservations, StoredLandmassKeeper.publicationBytes(computed),
+            this.availableHeap, this.admission, releaseCaches);
+    }
+
+    long publicationBytes() {
+        var out = this.publisher;
+        return out == null ? 0 : out.retainedBytes();
+    }
 
     /** Test hook: what the publisher has done so far; all zero without a store. */
     StorePublisher.Counts publications() {

@@ -18,12 +18,15 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeUnit;
 
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
@@ -35,7 +38,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandma
  * {@link FluvialOverlay} alone; the listener that hears every wait for a landmass on the thread that waited (the server thread's
  * waits are logged from it); and a start-ahead distance of 0, which the store's settings define as none.
  */
-@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class WiredOverlayTest {
 	final List<LazyFluvialOverlay> overlays = new ArrayList<>();
 	final List<Thread> threads = new ArrayList<>();
@@ -44,7 +48,7 @@ class WiredOverlayTest {
 	void close() throws InterruptedException {
 		this.overlays.forEach(LazyFluvialOverlay::close);
 		for (Thread thread : this.threads) {
-			thread.join(20000L);
+			TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
 			assertFalse(thread.isAlive(), thread.getName() + " still waits after its overlay was closed");
 		}
 	}
@@ -93,9 +97,15 @@ class WiredOverlayTest {
 		Land p = world.add(land(1, 0, 0, 2.0)), q = world.add(land(2, 40, 0, 3.0)), failing = world.add(land(3, 0, 40, 4.0)), r = world.add(land(4, -40, 0, 5.0));
 		failing.mode = Mode.UNAVAILABLE;
 		LazyFluvialOverlay overlay = this.keep(world.overlay(LocalSeaRules.PROVISIONAL, 1));
+		var enteredWait = new CountDownLatch(1);
 		List<Heard> heard = new CopyOnWriteArrayList<>();
 		List<String> located = new CopyOnWriteArrayList<>();
 		overlay.onWait(new LazyFluvialOverlay.WaitListener() {
+			@Override
+			public void waiting(LazyFluvialOverlay.Landmass landmass, long found, boolean point) {
+				enteredWait.countDown();
+			}
+
 			@Override
 			public void waited(LazyFluvialOverlay.Landmass landmass, long nanos, boolean point, @Nullable Throwable failure) {
 				heard.add(new Heard(Thread.currentThread().getName(), landmass.start(), nanos, point, failure));
@@ -112,11 +122,11 @@ class WiredOverlayTest {
 		Thread asking = new Thread(() -> answer.set(owns(overlay, p)), "the-asking-thread");
 		this.threads.add(asking);
 		asking.start();
-		await(() -> state(overlay, p) == ExplorationStatus.State.COMPUTING, "P is being computed");
+		assertTrue(TestDeadlines.await(enteredWait, 20, TimeUnit.SECONDS), "the asking thread did not start waiting");
 		long held = System.nanoTime();
 		Thread.sleep(150L);
 		p.gate.countDown();
-		asking.join(20000L);
+		TestDeadlines.join(asking, 20, TimeUnit.SECONDS);
 		assertEquals(Boolean.TRUE, answer.get());
 		assertEquals(1, heard.size(), heard.toString());
 		Heard first = heard.get(0);
@@ -158,7 +168,6 @@ class WiredOverlayTest {
 		assertEquals(0, ahead.ringBlocks());
 		ahead.players(List.of(new StartAhead.Player(10.0, -20.0, 5.0, 0.0)));
 		assertEquals(0, overlay.pendingRequests(), "start-ahead asked although the settings say none");
-		Thread.sleep(100L);
 		assertEquals(0, world.locates.get(), "start-ahead located land although the settings say none");
 		assertTrue(overlay.landmasses().isEmpty());
 		// A jump is not "ahead of a player": its target is asked for whatever the distance.

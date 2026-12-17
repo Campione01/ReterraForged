@@ -6,6 +6,7 @@ import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 
@@ -20,6 +21,9 @@ public final class PresetEditorSession implements AutoCloseable {
 	@Nullable
 	private RealisticPreparation preparation;
 	private boolean closed;
+	@Nullable
+	private Object announced;
+	FluvialPreparationOptions preparationOptions = FluvialPreparationOptions.DEFAULT;
 
 	PresetEditorSession(FluvialPreviewCoordinator coordinator, Supplier<RealisticPreparation> preparations) {
 		this.coordinator = coordinator;
@@ -49,6 +53,18 @@ public final class PresetEditorSession implements AutoCloseable {
 
 	public synchronized boolean closed() {
 		return this.closed;
+	}
+
+	/**
+	 * Whether this failure has not been announced yet, and from now on it has. The coordinator keeps its failure for every editor
+	 * screen of this Create World, so the memory of what was announced is kept here, with it.
+	 */
+	boolean announce(Object failure) {
+		if (failure == this.announced) {
+			return false;
+		}
+		this.announced = failure;
+		return true;
 	}
 
 	/** An editor screen closed: its result stays for the next one, but a run nobody can follow any more is cancelled. */

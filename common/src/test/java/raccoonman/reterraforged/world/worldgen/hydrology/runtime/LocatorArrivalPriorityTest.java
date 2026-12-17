@@ -13,12 +13,15 @@ import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 
+@ExtendWith(TestDeadlines.class)
 class LocatorArrivalPriorityTest {
 	@Test
-	@Timeout(20)
+	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
 	void anArrivalIsAdmittedAndLocatedWhileTheBackgroundQueueIsFull() throws Exception {
 		var backgroundEntered = new CountDownLatch(1);
 		var arrivalEntered = new CountDownLatch(1);
@@ -61,12 +64,12 @@ class LocatorArrivalPriorityTest {
 		var overlay = new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false), source, LocalSeaRules.PROVISIONAL, 256, 1);
 		try (overlay) {
 			request(overlay, 0, LandmassPriority.FAR_VIEW);
-			assertTrue(backgroundEntered.await(4, TimeUnit.SECONDS), "the background request must hold its locator");
+			assertTrue(TestDeadlines.await(backgroundEntered, 4, TimeUnit.SECONDS), "the background request must hold its locator");
 			int cap = LazyFluvialOverlay.MAX_PENDING_REQUESTS;
 			IntStream.range(1, cap + 200).parallel().forEach(cell -> request(overlay, cell, LandmassPriority.PREGENERATION));
 			assertEquals(cap - 1, overlay.pendingRequests(), "parallel background requests must leave one arrival place");
 			request(overlay, -1, LandmassPriority.ARRIVAL);
-			assertTrue(arrivalEntered.await(3, TimeUnit.SECONDS), "an arrival should reach discovery while the background locator is held");
+			assertTrue(TestDeadlines.await(arrivalEntered, 3, TimeUnit.SECONDS), "an arrival should reach discovery while the background locator is held");
 			assertEquals(cap, overlay.pendingRequests());
 			request(overlay, -1, LandmassPriority.ARRIVAL);
 			request(overlay, -2, LandmassPriority.ARRIVAL);
@@ -77,7 +80,7 @@ class LocatorArrivalPriorityTest {
 	}
 
 	@Test
-	@Timeout(20)
+	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
 	void aRealReaderPromotesTheSharedPredictionFlight() throws Exception {
 		var world = new SyntheticLandmasses();
 		var landmass = world.add(LazyFluvialOverlayTest.a());
@@ -91,7 +94,7 @@ class LocatorArrivalPriorityTest {
 					}
 				});
 				Thread.ofPlatform().daemon().start(prediction);
-				assertTrue(world.begun.await(4, TimeUnit.SECONDS));
+				assertTrue(TestDeadlines.await(world.begun, 4, TimeUnit.SECONDS));
 				assertEquals(LandmassPriority.FAR_VIEW, overlay.status().landmasses().getFirst().priority());
 
 				var real = new FutureTask<>(() -> overlay.owns(0, 0));
@@ -99,8 +102,8 @@ class LocatorArrivalPriorityTest {
 				await(() -> overlay.status().landmasses().getFirst().priority() == LandmassPriority.BLOCKING,
 					"the real reader should promote the existing flight");
 				world.gate.countDown();
-				assertTrue(prediction.get(4, TimeUnit.SECONDS));
-				assertTrue(real.get(4, TimeUnit.SECONDS));
+				assertTrue(TestDeadlines.get(prediction, 4, TimeUnit.SECONDS));
+				assertTrue(TestDeadlines.get(real, 4, TimeUnit.SECONDS));
 				assertEquals(1, landmass.computes.get());
 			} finally {
 				world.gate.countDown();

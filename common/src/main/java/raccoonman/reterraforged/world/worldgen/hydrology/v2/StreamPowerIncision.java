@@ -59,6 +59,7 @@ public final class StreamPowerIncision {
         float eps = p.epsilon;
         float[] alluvium = st.alluvium;
         float[] supply = st.supply;
+        var drivers = st.epochWriteMask == null ? null : st.epochDrivers;
         double cover = p.coverRatio;
         double maxDrop = 0.0;
         double volume = 0.0;
@@ -67,6 +68,10 @@ public final class StreamPowerIncision {
         for (int q = routing.chunkStart[chunk], e = routing.chunkStart[chunk + 1]; q < e; q++) {
             int i = stack[q];
             if ((flags[i] & NodeFlags.FIXED) != 0) continue;
+            if (!st.epochLandAllowed(i)) {
+                lastDrop[i] = 0f;
+                continue;
+            }
             int r = recv[i];
             double d = dist[dir[i]];
             double zr = z[r];
@@ -82,7 +87,10 @@ public final class StreamPowerIncision {
                 if (softCap) f *= Math.max(0.0, 1.0 - (z0[i] - zi) / maxIncision);
                 double h = alluvium == null ? 0.0 : alluvium[i];
                 if (h > 0.0) {
-                    double fs = f * cover;
+                    // Supply controls detachment of the existing cover. The rock retains its own rate once exposed.
+                    double relativeRate = drivers == null ? cover
+                        : 1.0 + (cover - 1.0) * (0.5 + 0.5 * Math.clamp(drivers.sedimentSupply(i), 0f, 1f));
+                    double fs = f * relativeRate;
                     double zs = (zi + fs * floor) / (1.0 + fs);
                     if (zi - zs <= h) {
                         zNew = zs;

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -19,29 +20,37 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.ObjLongConsumer;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderGetter;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewPreparationCache;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewFlowArea;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainResolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandSamplers;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
@@ -52,10 +61,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFl
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch.DeferredIsland;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch.StopReason;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationResult.SkipReason;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationResult.SkippedCandidate;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationDomains.Domain;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -65,6 +76,7 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 public final class FluvialPreparationService {
 	private static final Logger LOGGER = LogManager.getLogger("ReTerraForged");
 	private static final AtomicInteger RUN_IDS = new AtomicInteger();
+	private static final LongSupplier JVM_HEAP = FluvialPreparationService::availableHeap;
 	private static final int PRIORITY = Thread.NORM_PRIORITY - 1;
 	static final int BYTES_PER_NODE = SolveBackends.BYTES_PER_NODE;
 	static final long IO_HEADROOM = 32L * 1024 * 1024;
@@ -75,6 +87,14 @@ public final class FluvialPreparationService {
 	private final ContextFactory contexts;
 	private final boolean legacyReference;
 	private final LongSupplier nanoTime;
+	private HeapReservations forecastHeap = HeapReservations.shared();
+
+	private FullModeMemoryForecast forecastModel = FullModeMemoryForecast.MODEL;
+
+	void forecastForTest(HeapReservations account, FullModeMemoryForecast model) {
+		this.forecastHeap = account;
+		this.forecastModel = model;
+	}
 	private volatile java.util.function.@org.jetbrains.annotations.Nullable BiFunction<LandmassPreparation.Plan, Integer, LandmassPreparation.Computation> computeForTest;
 
 	/**
@@ -84,6 +104,13 @@ public final class FluvialPreparationService {
 	void computeForTest(java.util.function.@org.jetbrains.annotations.Nullable BiFunction<LandmassPreparation.Plan, Integer, LandmassPreparation.Computation> outcome) {
 		this.computeForTest = outcome;
 	}
+
+	private @Nullable ObjLongConsumer<String> publicationProbe;
+
+	void publicationForTest(ObjLongConsumer<String> probe) {
+		this.publicationProbe = probe;
+	}
+
 	private final AtomicBoolean running = new AtomicBoolean();
 
 	public FluvialPreparationService(Path previewStoreRoot) throws IOException {
@@ -97,7 +124,7 @@ public final class FluvialPreparationService {
 
 	/** Use the same preview store for preparation, pinning, and cache maintenance. */
 	public FluvialPreparationService(HydrologyArtifactStore store, int workers) {
-		this(store, workers, FluvialPreparationService::availableHeap);
+		this(store, workers, JVM_HEAP);
 	}
 
 	/** The supplied byte count sets the heap budget used by preflight for each run. */
@@ -224,6 +251,10 @@ public final class FluvialPreparationService {
 		}
 	}
 
+	public @Nullable PreviewFlowArea readPreviewFlow(ArtifactKey raster) {
+		return PreviewFlowArea.read(this.store, raster);
+	}
+
 	public WorldFluvialBinding exportBundle(Path datapackOutputRoot, FluvialPreparationResult ready) throws IOException {
 		if (!this.store.directory().equals(ready.storeDirectory())) throw new IOException("Fluvial result belongs to another preview store");
 		if (!ready.canonicalLandmasses().isEmpty()) {
@@ -243,13 +274,171 @@ public final class FluvialPreparationService {
 		return this.runCanonical(request, cancelled, progress, name, work);
 	}
 
+	/**
+	 * Cold wall-time scenarios for a full-mode editor request before Start. Call on a cancellable background thread.
+	 * Uses Start's resolved ownership and lattice limits, including border samples where growth can change admission.
+	 * No solve, native census, artifact lookup, staging or publication occurs. An empty result means this producer
+	 * or mode has no full-mode model.
+	 * Spawn-first includes just the first island. For a fixed set, the central scenario determines which
+	 * islands start before the deadline. The island in progress can finish after the deadline.
+	 */
+	public Optional<FullModePreparationEstimate.Preflight> estimateFullMode(FluvialPreparationRequest request,
+		BooleanSupplier cancelled) throws FluvialPreparationRefusedException {
+		return estimateFullMode(request, cancelled, null);
+	}
+
+	/**
+	 * The editor can also check a held result against the actual primary chosen by Start. Only a
+	 * successful plan supplies evidence. Quick Hydrology needs just that island and has no forecast.
+	 */
+	public Optional<FullModePreparationEstimate.Preflight> estimateFullMode(FluvialPreparationRequest request,
+		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
+		return estimateEditor(request, cancelled, primary).map(EditorEstimate::time);
+	}
+
+	public record EditorEstimate(FullModePreparationEstimate.Preflight time, @Nullable FluvialPreparationRefusedException advice) {}
+
+	/** A low-memory hint does not invalidate an otherwise complete time estimate. */
+	public Optional<EditorEstimate> estimateEditor(FluvialPreparationRequest request,
+		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
+		Objects.requireNonNull(request);
+		Objects.requireNonNull(cancelled);
+		Preset preset = request.preset();
+		var settings = preset.fluvialErosion();
+		if (this.legacyReference || preset.rivers().hydrologyMode != HydrologyMode.REALISTIC || settings.fastMode && primary == null) {
+			return Optional.empty();
+		}
+		BooleanSupplier stopping = () -> Thread.currentThread().isInterrupted() || cancelled.getAsBoolean();
+		LatticeSampler.checkCancelled(stopping);
+		int count = request.spawnFirst() || settings.fastMode ? 1 : settings.effectiveMaximumComputedIslands(preset.world().continent.continentType);
+		var profile = settings.fastMode ? ComputationProfile.FAST : ComputationProfile.STANDARD;
+		var context = this.contexts.create(preset, request.noises(), request.worldSeed());
+		try {
+			CanonicalStart start;
+			try (var samplers = this.preflightSamplers(count)) {
+				start = this.planCanonical(request, preset, context, profile, count, stopping, samplers,
+					() -> LatticeSampler.checkCancelled(stopping), () -> {});
+			}
+			LatticeSampler.checkCancelled(stopping);
+			if (primary != null) primary.accept(start.discovery().plans().getFirst().descriptor().id().value());
+			if (settings.fastMode) return Optional.empty();
+			int budget = count == 1 ? 0 : request.options().timeBudgetSeconds();
+			var estimates = schedule(request, start.discovery().plans(), settings.quality).stream()
+				.map(FullModePreparationEstimate.Schedule::estimate).toList();
+			var dispatch = FullModePreparationEstimate.dispatch(estimates, this.workers, settings.quality, budget);
+			var advice = request.origin() == Origin.EDITOR
+				? editorMemory(context, start.preparation(), start.discovery().plans().subList(0, dispatch.islands().size()), null)
+				: null;
+			return Optional.of(new EditorEstimate(dispatch, advice));
+		} finally {
+			context.close();
+		}
+	}
+
+	// Islands run serially. The timing estimate is advisory. Start obtains a fresh reading
+	// after verifying the cache entries, including any neighbors a quick cache hit can expose.
+	record StartWindow(LandmassPreparation.Plan primary, BooleanSupplier expired) {}
+
+	private @Nullable FluvialPreparationRefusedException editorMemory(GeneratorContext context, LandmassPreparation preparation,
+		List<LandmassPreparation.Plan> plans, @Nullable StartWindow start) {
+		if (plans.isEmpty()) return null;
+		var placement = FullModeMemoryForecast.Placement.from(context);
+		var inputs = plans.stream().map(plan -> preparation.memoryInput(plan, this.workers, placement)).toList();
+		return editorMemory(inputs, this.forecastHeap, this.forecastModel, start, this.availableHeap);
+	}
+
+	static @Nullable FluvialPreparationRefusedException editorMemory(List<FullModeMemoryForecast.Input> inputs,
+		HeapReservations reservations, FullModeMemoryForecast model, @Nullable StartWindow start) {
+		return editorMemory(inputs, reservations, model, start, JVM_HEAP);
+	}
+
+	private static @Nullable FluvialPreparationRefusedException editorMemory(List<FullModeMemoryForecast.Input> inputs,
+		HeapReservations reservations, FullModeMemoryForecast model, @Nullable StartWindow start, LongSupplier availableHeap) {
+		long peak = 0L, primaryPeak = 0L;
+		for (var input : inputs) {
+			long bytes = model.estimate(input).bytes();
+			if (start != null && input.plan() == start.primary()) primaryPeak = bytes;
+			peak = Math.max(peak, bytes);
+		}
+		var reading = reservations.editorForecast(peak, start != null);
+		if (availableHeap != JVM_HEAP) {
+			// Admission applies the editor margin only to live heap. Both limits share the same pending reservations.
+			long live = reading.maxHeap() - reading.used() - Origin.EDITOR.headroom(reading.maxHeap());
+			long fixed = Math.max(0L, availableHeap.getAsLong());
+			if (fixed < live) {
+				long pending = live - reading.available();
+				reading = new HeapReservations.Forecast(peak, fixed - pending, reading.maxHeap(), reading.used(), reading.collected());
+			}
+		}
+		if (peak <= reading.available()) return null;
+		// Verification, forecasting or collection can consume the remaining dispatch time.
+		// A cached primary is absent from the cold set. Never reread the heap or charge it.
+		if (start != null && start.expired().getAsBoolean()) {
+			if (primaryPeak == 0 || primaryPeak <= reading.available()) return null;
+			reading = reading.withPeak(primaryPeak);
+		}
+		if (start != null) reading.warn("LATTICE");
+		return FluvialPreparationRefusedException.memoryForecast(reading.minimumHeap(Origin.EDITOR), reading.maxHeap(), false);
+	}
+
+	private List<FullModePreparationEstimate.Schedule> schedule(FluvialPreparationRequest request,
+		List<LandmassPreparation.Plan> plans, FluvialQuality quality) {
+		var effective = request.effectiveSettings().effective();
+		int workers = Math.min(this.workers, HydrologyWorkers.capacity());
+		return plans.stream().map(plan -> FullModePreparationEstimate.schedule(
+			plan, effective.round6().landscapeAge(), effective.runoffProfile(),
+			workers, quality)).toList();
+	}
+
+	/** Keep metered neighbor searches serial. For one island the caller counts as one worker. */
+	@Nullable LandSamplers preflightSamplers(int islands) {
+		return islands == 1 && this.workers > 1 ? new LandSamplers(this.workers - 1, PRIORITY, "RTF-Fluvial-Preflight") : null;
+	}
+
+	private record CanonicalStart(@Nullable BlockPos selectedSpawn, LandmassPreparation preparation,
+		PreparationDomains.CanonicalDiscovery discovery) {}
+
+	private CanonicalStart planCanonical(FluvialPreparationRequest request, Preset preset, GeneratorContext context,
+		ComputationProfile profile, int requestedCount, BooleanSupplier cancelled, @Nullable LandSamplers samplers,
+		Runnable checkpoint, Runnable anchorLocated)
+		throws FluvialPreparationRefusedException {
+		Heightmap heightmap = context.generator.getHeightmap();
+		var sampler = TerrainSurfaceSampler.heightmap(heightmap);
+		SpawnType spawnType = preset.world().properties.spawnType;
+		BlockPos selectedSpawn = spawnType == SpawnType.USER_SELECTED ? spawnType.getSearchCenter(context) : null;
+		if (selectedSpawn != null) {
+			var sample = new TerrainSurfaceSampler.Sample();
+			sampler.sample(selectedSpawn.getX(), selectedSpawn.getZ(), sample);
+			if (!sample.land()) throw FluvialPreparationRefusedException.spawnNotOnLand();
+		}
+		BlockPos center = request.spawnSearchCenter();
+		if (center == null) center = selectedSpawn != null ? selectedSpawn : spawnType.getSearchCenter(context);
+		var preparation = new LandmassPreparation(preset, request.noises(), request.worldSeed(), this.availableHeap,
+			() -> this.contexts.create(preset, request.noises(), request.worldSeed()), request.forcing(), request.overrides(),
+			request.authorRills(), profile.isFast() ? Origin.OTHER : request.origin());
+		// Publish under the identity of the forcing and settings the preparation solves with.
+		var effective = request.effectiveSettings();
+		if (preparation.forcing() != request.forcing() || !preparation.settingsFingerprint().equals(request.settingsFingerprint())
+			|| !effective.sameEffectiveTuple(preparation.effectiveSettings(effective.effective().nodeBudget()))) {
+			throw new IllegalStateException("The landmass preparation's forcing or settings identity differs from the request's");
+		}
+		// Fill only tiles the resolver has already entered. The caller samples any missing bit itself.
+		if (samplers != null) preparation.topology().samplingPool(samplers, 0);
+		anchorLocated.run();
+		var discovery = PreparationDomains.discoverCanonical(heightmap, sampler, center, selectedSpawn, request.worldSeed(),
+			IslandDomainFingerprint.from(preset), preparation, effective.effective().namedQuality().orElseThrow(), profile,
+			requestedCount,
+			cancelled, checkpoint);
+		return new CanonicalStart(selectedSpawn, preparation, discovery);
+	}
+
 	private FluvialPreparationResult runCanonical(FluvialPreparationRequest request, BooleanSupplier cancelled,
 		Consumer<FluvialPreparationProgress> progress, String name, PreparationWork work) throws IOException {
 		var tracker = new PreparationProgressTracker(progress, this.workers, this.nanoTime);
 		var run = new Run(tracker, cancelled, work);
 		HydrologyArtifactStore staging = null;
-		PreviewPreparationCache cache = null;
-		try {
+		FluvialPreparationResult published = null;
+		try (var cleanup = new ReadyLeases.Cleanup(); var leases = new ReadyLeases(this.publicationProbe)) {
 			run.control.check();
 			Preset preset = request.preset();
 			run.step(Stage.ANCHOR, 0.0);
@@ -257,12 +446,14 @@ public final class FluvialPreparationService {
 				throw new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.MODE_OFF, "REALISTIC hydrology is turned off");
 			}
 			var settings = preset.fluvialErosion();
+			var profile = settings.fastMode ? ComputationProfile.FAST : ComputationProfile.STANDARD;
 			int requestedCount = settings.effectiveMaximumComputedIslands(preset.world().continent.continentType);
-			int timeBudgetSeconds = request.options().timeBudgetSeconds();
 			boolean spawnFirst = request.spawnFirst();
-			cache = PreviewPreparationCache.open(this.store, preset, request.noises(), request.worldSeed(), request.inputFingerprint(),
-				request.settingsFingerprint(), request.spawnSearchCenter(), spawnFirst, timeBudgetSeconds);
-			if (cache != null) {
+			int timeBudgetSeconds = spawnFirst || requestedCount == 1 ? 0 : request.options().timeBudgetSeconds();
+			var cache = PreviewPreparationCache.open(this.store, preset, request.noises(), request.worldSeed(), request.inputFingerprint(),
+				request.settingsFingerprint(), request.spawnSearchCenter(), spawnFirst, timeBudgetSeconds, profile, request.authorRills());
+			if (cache != null) cleanup.add(cache::close);
+			if (cache != null && timeBudgetSeconds == 0) {
 				var restored = cache.restoreRequest(run.control::check);
 				if (restored != null) {
 					tracker.planned(restored.islands().stream().map(IslandReport::lattice).toList());
@@ -270,6 +461,7 @@ public final class FluvialPreparationService {
 					var result = new FluvialPreparationResult(restored.storeDirectory(), restored.manifest(), restored.islands(), tracker.elapsedMillis(),
 						restored.skippedCandidates(), restored.canonicalLandmasses(), restored.resolutionGeodesicCosts(), restored.dispatch());
 					ready(tracker);
+					published = result;
 					return result;
 				}
 			}
@@ -280,58 +472,67 @@ public final class FluvialPreparationService {
 			Map<String, LandmassPreparation.GeodesicCost> resolutionCosts = Map.of();
 			var deferred = List.<DeferredIsland>of();
 			StopReason stopReason = StopReason.COMPLETED;
-			GeneratorContext context = this.contexts.create(preset, request.noises(), request.worldSeed());
-			HydrologyScheduler scheduler = null;
-			try {
-				Heightmap heightmap = context.generator.getHeightmap();
-				var sampler = TerrainSurfaceSampler.heightmap(heightmap);
-				SpawnType spawnType = preset.world().properties.spawnType;
-				BlockPos selectedSpawn = spawnType == SpawnType.USER_SELECTED ? spawnType.getSearchCenter(context) : null;
-				if (selectedSpawn != null) {
-					var sample = new TerrainSurfaceSampler.Sample();
-					sampler.sample(selectedSpawn.getX(), selectedSpawn.getZ(), sample);
-					if (!sample.land()) throw FluvialPreparationRefusedException.spawnNotOnLand();
-				}
-				BlockPos center = request.spawnSearchCenter();
-				if (center == null) center = selectedSpawn != null ? selectedSpawn : spawnType.getSearchCenter(context);
-				var preparation = new LandmassPreparation(preset, request.noises(), request.worldSeed(), this.availableHeap,
-					() -> this.contexts.create(preset, request.noises(), request.worldSeed()), request.forcing(), request.overrides());
-				// Publish under the identity of the forcing and settings the preparation solves with.
-				var effective = request.effectiveSettings();
-				if (preparation.forcing() != request.forcing() || !preparation.settingsFingerprint().equals(request.settingsFingerprint())
-					|| !effective.sameEffectiveTuple(preparation.effectiveSettings(effective.effective().nodeBudget()))) {
-					throw new IllegalStateException("The landmass preparation's forcing or settings identity differs from the request's");
-				}
-				run.step(Stage.ANCHOR, 1.0);
-				run.step(Stage.DOMAIN, 0.0);
-				var discovery = PreparationDomains.discoverCanonical(heightmap, sampler, center, selectedSpawn, request.worldSeed(),
-					IslandDomainFingerprint.from(preset), preparation, effective.effective().namedQuality().orElseThrow(),
-					requestedCount,
-					() -> cancelled.getAsBoolean() || work.cancelled(), run.control::check);
+			boolean neighborDiscoveryComplete;
+			try (var resources = new ReadyLeases.Cleanup()) {
+				var context = this.contexts.create(preset, request.noises(), request.worldSeed());
+				resources.add(context::close);
+				var start = this.planCanonical(request, preset, context, profile, requestedCount,
+					() -> cancelled.getAsBoolean() || work.cancelled(), null, run.control::check, () -> {
+						run.step(Stage.ANCHOR, 1.0);
+						run.step(Stage.DOMAIN, 0.0);
+					});
+				var selectedSpawn = start.selectedSpawn();
+				var preparation = start.preparation();
+				var discovery = start.discovery();
 				var plans = discovery.plans();
+				neighborDiscoveryComplete = discovery.neighborDiscoveryComplete();
 				resolutionCosts = discovery.geodesicCosts();
 				skipped.addAll(discovery.skipped());
 				run.step(Stage.DOMAIN, 1.0);
 				run.step(Stage.LATTICE, 0.0);
 				var planned = spawnFirst ? List.of(plans.getFirst()) : plans;
-				tracker.planned(planned.stream().map(LandmassPreparation.Plan::initialLattice).toList());
+				tracker.planned(planned.stream().map(LandmassPreparation.Plan::coverageLattice).toList());
+				if (!profile.isFast()) tracker.fullMode(schedule(request, planned, settings.quality), timeBudgetSeconds);
 				run.step(Stage.LATTICE, 1.0);
+				boolean binding = request.origin() == Origin.EDITOR && !profile.isFast();
+				boolean fixed = settings.worldPolicy == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY && !profile.isFast();
+				var verifiedMembers = new LinkedHashMap<LandmassPreparation.Plan, FluvialPreparationResult>();
+				if (binding) {
+					var cold = new ArrayList<LandmassPreparation.Plan>();
+					for (int i = 0; i < planned.size(); i++) {
+						if (i > 0 && budgetExpired(timeBudgetSeconds, tracker.elapsedMillis())) break;
+						var plan = planned.get(i);
+						var restored = cache == null ? null : cache.restoreMember(cache.member(plan, i == 0 ? selectedSpawn : null),
+							i > 0 && fixed, run.control::check);
+						if (restored != null) verifiedMembers.put(plan, restored);
+						else if (i == 0 || !budgetExpired(timeBudgetSeconds, tracker.elapsedMillis())) cold.add(plan);
+					}
+					var refusal = editorMemory(context, preparation, cold,
+						new StartWindow(plans.getFirst(), () -> budgetExpired(timeBudgetSeconds, tracker.elapsedMillis())));
+					if (refusal != null) throw refusal;
+				}
 				staging = this.store.createStaging();
-				scheduler = new HydrologyScheduler(new HydrologyScheduler.Config(name, 1, this.workers, 4, work.threadPriority()));
+				var scheduler = new HydrologyScheduler(new HydrologyScheduler.Config(name, 1, this.workers, 4, work.threadPriority()));
+				resources.first(scheduler::closeAndAwait);
 				for (int i = 0; i < plans.size(); i++) {
-					if (i > 0 && (spawnFirst || timeBudgetSeconds > 0 && tracker.elapsedMillis() >= timeBudgetSeconds * 1000L)) {
+					if (i > 0 && (spawnFirst || budgetExpired(timeBudgetSeconds, tracker.elapsedMillis()))) {
 						stopReason = spawnFirst ? StopReason.DEFERRED_TO_EXPLORATION : StopReason.TIME_BUDGET_EXHAUSTED;
-						deferred = plans.subList(i, plans.size()).stream().map(plan -> {
-							var descriptor = plan.descriptor();
-							return new DeferredIsland(descriptor.id().value(), descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), settings.quality);
-						}).toList();
+						deferred = deferredFrom(plans, i, settings.quality);
 						break;
 					}
 					var plan = plans.get(i);
-					tracker.island(i, plan.initialLattice());
 					BlockPos spawn = i == 0 ? selectedSpawn : null;
 					var member = cache == null ? null : cache.member(plan, spawn);
-					var restored = cache == null ? null : cache.restoreMember(member, run.control::check);
+					boolean allowFallback = i > 0 && fixed;
+					if (binding && member != null) run.control.check();
+					var restored = binding ? verifiedMembers.get(plan)
+						: member == null ? null : cache.restoreMember(member, allowFallback, run.control::check);
+					if (restored == null && member != null && i > 0 && budgetExpired(timeBudgetSeconds, tracker.elapsedMillis())) {
+						stopReason = StopReason.TIME_BUDGET_EXHAUSTED;
+						deferred = deferredFrom(plans, i, settings.quality);
+						break;
+					}
+					tracker.island(i, plan.coverageLattice());
 					if (restored != null) {
 						var entry = restored.manifest().islands()[0];
 						entries.add(PreviewPreparationCache.ordinal(entry, entries.size()));
@@ -343,23 +544,19 @@ public final class FluvialPreparationService {
 						continue;
 					}
 					var island = this.prepareCanonicalIsland(request, preset, context, preparation, plan, entries.size(), staging,
-						scheduler, run, work, spawn, skipped,
+						scheduler, run, work, spawn, skipped, allowFallback, leases,
 						discovery.geodesicCosts().getOrDefault(plan.descriptor().id().value(), LandmassPreparation.GeodesicCost.NONE), cache, member);
 					if (island != null) {
 						entries.add(island.entry());
 						reports.add(island.report());
-						canonical.put(plan.descriptor().id().value(), new CanonicalLandmassFile.Prepared(plan.descriptor(), plan.rule().nodeBudget(), island.geometryKeys()));
+						canonical.put(plan.descriptor().id().value(), island.canonical());
+						leases.publishedMember();
 					}
 					tracker.finishIsland();
 				}
-			} finally {
-				try {
-					if (scheduler != null) scheduler.closeAndAwait();
-				} finally {
-					context.close();
-				}
 			}
 			run.step(Stage.MANIFEST, 0.0);
+			leases.publish(entries.size(), canonical.values());
 			var manifest = WorldFluvialManifest.V3.create(request.worldSeed(), request.inputFingerprint(), request.settingsFingerprint(),
 				entries.toArray(WorldFluvialManifest.IslandEntryV3[]::new));
 			var serializer = new WorldFluvialManifestSerializer.V3(manifest.key(), request.worldSeed(), request.inputFingerprint(), request.settingsFingerprint());
@@ -372,26 +569,41 @@ public final class FluvialPreparationService {
 			for (var entry : entries) {
 				keys.add(entry.rasterKey());
 				keys.add(entry.vectorsKey());
+				if (entry.rills() != null) keys.add(entry.rills());
 			}
 			var identities = canonical.values().stream().flatMap(prepared -> prepared.geometryKeys().stream()).distinct().toList();
 			run.step(Stage.MANIFEST, 1.0);
-			var dispatch = new FluvialPreparationDispatch(requestedCount, verified.islandCount(), timeBudgetSeconds, stopReason, deferred);
+			var dispatch = new FluvialPreparationDispatch(requestedCount, verified.islandCount(), timeBudgetSeconds, stopReason, deferred, neighborDiscoveryComplete);
 			var result = new FluvialPreparationResult(this.store.directory(), verified, reports, tracker.elapsedMillis(), skipped, canonical, resolutionCosts, dispatch);
 			run.control.check();
-			this.store.publishVerified(staging, keys, manifest.key(), identities, cache == null ? java.util.Set.of() : cache.reusedFiles());
+			// A verified neighbor may have missed the time cutoff. Publish only dispatched files.
+			var reused = new java.util.HashSet<>(keys);
+			reused.addAll(identities);
+			reused.retainAll(cache == null ? java.util.Set.of() : cache.reusedFiles());
+			this.store.publishVerified(staging, keys, manifest.key(), identities, reused);
 			if (cache != null && !cancelled.getAsBoolean()) cache.publishReady(result);
 			LOGGER.info("prepared {} of {} canonical landmasses", result.islands().size(), result.consideredIslandCount());
 			ready(tracker);
+			published = result;
 			return result;
 		} catch (IOException | RuntimeException failure) {
+			if (published != null) {
+				LOGGER.warn("REALISTIC result is READY but resource cleanup failed", failure);
+				return published;
+			}
 			discardAfterFailure(staging, failure);
 			if (failure instanceof CancellationException stopping) throw stopping;
+			if (failure instanceof LandmassPreparation.HeapRefusal refused) {
+				// The memory projection has no island border, including for the final set.
+				var typed = FluvialPreparationRefusedException.canonical(refused.report(run.stage),
+					request.effectiveSettings().effective().namedQuality().orElseThrow(), 0, 0);
+				typed.initCause(refused);
+				throw typed;
+			}
 			throw new IOException("Fluvial " + run.stage.name().toLowerCase(java.util.Locale.ROOT) + ": " + failure.getMessage(), failure);
 		} catch (Error fatal) {
-			discardAfterFailure(staging, fatal);
+			if (published == null) discardAfterFailure(staging, fatal);
 			throw fatal;
-		} finally {
-			if (cache != null) cache.close();
 		}
 	}
 
@@ -403,12 +615,38 @@ public final class FluvialPreparationService {
 		}
 	}
 
+	static boolean budgetExpired(int seconds, long elapsedMillis) {
+		return seconds > 0 && elapsedMillis >= seconds * 1000L;
+	}
+
+	private static List<DeferredIsland> deferredFrom(List<LandmassPreparation.Plan> plans, int first,
+		raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality quality) {
+		return plans.subList(first, plans.size()).stream().map(plan -> {
+			var domain = plan.descriptor();
+			return new DeferredIsland(domain.id().value(), domain.canonicalAnchorX(), domain.canonicalAnchorZ(), quality);
+		}).toList();
+	}
+
+	private LandmassPreparation.Computation solveCanonical(LandmassPreparation preparation, LandmassPreparation.Plan plan,
+		int ordinal, PreparationWork work, Run run, @Nullable PreviewPreparationCache cache, ReadyLeases leases) {
+		leases.beginComputation();
+		var hook = this.computeForTest;
+		var outcome = hook == null ? null : hook.apply(plan, ordinal);
+		if (outcome != null) return outcome;
+		return preparation.computeForPublication(plan, work, run::relay, cache == null ? null : cache.preparedInputs(), leases::take);
+	}
+
 	private PreparedIsland prepareCanonicalIsland(FluvialPreparationRequest request, Preset preset, GeneratorContext context,
 		LandmassPreparation preparation, LandmassPreparation.Plan plan, int ordinal, HydrologyArtifactStore staging,
-		HydrologyScheduler scheduler, Run run, PreparationWork work, BlockPos selectedSpawn, List<SkippedCandidate> skipped,
-		LandmassPreparation.GeodesicCost resolutionCost, PreviewPreparationCache cache, PreviewPreparationCache.Member member) throws IOException {
+		HydrologyScheduler scheduler, Run run, PreparationWork work, BlockPos selectedSpawn, List<SkippedCandidate> skipped, boolean allowFallback,
+		ReadyLeases leases, LandmassPreparation.GeodesicCost resolutionCost, PreviewPreparationCache cache, PreviewPreparationCache.Member member) throws IOException {
 		var descriptor = plan.descriptor();
+		float[][] previewFlow = cache == null ? null : new float[1][];
 		var computationWork = new PreparationWork() {
+			@Override public boolean reportNativeProgress() { return true; }
+			@Override public @Nullable Consumer<float[]> previewFlow() {
+				return previewFlow == null ? null : area -> previewFlow[0] = area;
+			}
 			@Override public boolean cancelled() { return run.cancelled.getAsBoolean() || work.cancelled(); }
 			@Override public int threadPriority() { return work.threadPriority(); }
 			@Override public int checkpoint(boolean await) {
@@ -418,22 +656,23 @@ public final class FluvialPreparationService {
 				return allowance;
 			}
 		};
-		var hook = this.computeForTest;
-		var outcome = hook == null ? null : hook.apply(plan, ordinal);
-		if (outcome == null) outcome = preparation.compute(plan, computationWork, event -> {
-			if (event.stage() != Stage.READY) run.step(event.stage(), event.stageProgress());
-		}, cache == null ? null : cache.preparedInputs());
+		var outcome = this.solveCanonical(preparation, plan, ordinal, computationWork, run, cache, leases);
+		if (allowFallback && outcome instanceof LandmassPreparation.Refused refusal && refusal.reproducible()) {
+			run.control.check();
+			var retry = preparation.plan(descriptor, plan.rule(), ComputationProfile.FAST);
+			if (retry instanceof LandmassPreparation.Plan fast) {
+				plan = fast;
+				// Keep the original member key so the next STANDARD request can find the FAST replacement.
+				if (previewFlow != null) previewFlow[0] = null;
+				outcome = this.solveCanonical(preparation, fast, ordinal, computationWork, run, null, leases);
+			} else {
+				outcome = (LandmassPreparation.Refused) retry;
+			}
+		}
 		if (outcome instanceof LandmassPreparation.Cancelled stopped) throw new CancellationException("Canonical preparation cancelled at " + stopped.stage());
 		if (outcome instanceof LandmassPreparation.Refused refused) {
-			if (ordinal != 0 && (refused.kind() == LandmassPreparation.FailureKind.NO_COASTAL_BASIN
-				|| refused.kind() == LandmassPreparation.FailureKind.TOO_LARGE_FOR_BUDGET || refused.kind() == LandmassPreparation.FailureKind.TOO_LARGE)) {
-				SkipReason reason = switch (refused.kind()) {
-					case NO_COASTAL_BASIN -> SkipReason.NO_COASTAL_BASIN;
-					case TOO_LARGE -> SkipReason.TOO_LARGE;
-					default -> SkipReason.NEEDS_CUT_LATTICE;
-				};
-				skipped.add(new SkippedCandidate(descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), descriptor.id().value(), reason,
-					reason == SkipReason.TOO_LARGE ? PreparationDomains.overLimitDetail(refused) : refused.kind() + ": " + refused.message()));
+			if (ordinal != 0 && PreparationDomains.canSkipAfterSolve(refused)) {
+				skipped.add(PreparationDomains.skippedNeighbor(descriptor, refused));
 				return null;
 			}
 			throw FluvialPreparationRefusedException.canonical(refused, preset.fluvialErosion().quality, descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ());
@@ -449,12 +688,15 @@ public final class FluvialPreparationService {
 		run.step(Stage.SERIALIZING, 0.0);
 		long writeStart = System.nanoTime();
 		var files = StoredFormWriter.write(staging, request.worldSeed(), request.inputFingerprint(), request.settingsFingerprint(),
-			descriptor.id().value(), computed.unitsPerNormalized(), provenance, solved, scheduler, run.cancelled);
+			descriptor.id().value(), computed.unitsPerNormalized(), provenance, solved, scheduler, run.cancelled, plan.profile(), leases.observer("write"));
+		ArtifactKey rills = computed.rills() == null ? null
+			: RillPlanArtifact.write(staging, descriptor.id().value(), files.storedFormHash(), computed.rills(), leases.observer("rill-write"));
 		var geometryKeys = new ArrayList<ArtifactKey>();
 		for (var geometry : computed.geometryArtifacts()) {
 			run.control.check();
 			ArtifactKey key = geometry.key();
-			staging.write(key, geometry, new GeodesicOwnershipCodec(key, request.worldSeed(), descriptor.presetFingerprint()), CompressionCodec.DEFLATE);
+			leases.geometry("geometry-write", geometry, () -> staging.write(key, geometry,
+				new GeodesicOwnershipCodec(key, request.worldSeed(), descriptor.presetFingerprint()), CompressionCodec.DEFLATE));
 			geometryKeys.add(key);
 		}
 		long writeMillis = millisSince(writeStart);
@@ -467,28 +709,41 @@ public final class FluvialPreparationService {
 		StoredFormWriter.verify(staging, files, solved, (x, z) -> {
 			context.generator.getHeightmap().applyTerrainAboveWater(baseScratch.reset(), (float) x, (float) z);
 			return baseScratch.height * computed.unitsPerNormalized();
-		}, run.cancelled, descriptor.id().value(), computed.unitsPerNormalized(), provenance);
-		for (var key : geometryKeys) {
+		}, run.cancelled, descriptor.id().value(), computed.unitsPerNormalized(), provenance, plan.profile(), leases.observer("verify"));
+		for (var geometry : computed.geometryArtifacts()) {
 			run.control.check();
-			staging.readRequired(key, new GeodesicOwnershipCodec(key, request.worldSeed(), descriptor.presetFingerprint()));
+			ArtifactKey key = geometry.key();
+			leases.geometry("geometry-verify", geometry, () -> staging.readRequired(key,
+				new GeodesicOwnershipCodec(key, request.worldSeed(), descriptor.presetFingerprint())));
 		}
 		long verifyMillis = millisSince(verifyStart);
+		if (previewFlow != null && previewFlow[0] != null) {
+			var flow = takePreviewFlow(lattice, previewFlow);
+			run.control.check();
+			cache.publishFlow(files.raster(), flow);
+		}
 		long rasterBytes = Files.size(staging.directory().resolve(files.raster().fileName()));
 		long vectorsBytes = Files.size(staging.directory().resolve(files.vectors().fileName()));
 		run.step(Stage.VERIFYING, 1.0);
 		var bounds = computed.bounds();
 		var entry = new WorldFluvialManifest.IslandEntryV3(ordinal, descriptor.id().value(), files.raster().fingerprint(), files.vectors().fingerprint(),
 			files.storedFormHash(), lattice.originX(), lattice.originZ(), lattice.width(), lattice.height(), lattice.spacing(),
-			bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), lattice.enclosed(), computed.riverContinents());
+			bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), lattice.enclosed(), computed.riverContinents(), rills);
 		var timings = computed.timings();
 		var report = new IslandReport(descriptor.id().value(), lattice, computed.landNodes(), solved.excludedNodes, computed.ownership().nodes(),
 			computed.unitsPerNormalized(), computed.seaLevel(), this.backend.decision(), provenance, files.storedFormHash(), timings.sampleMillis(),
 			timings.solveMillis(), writeMillis, verifyMillis, rasterBytes, vectorsBytes, computed.growthSteps(), timings.coverageMillis(), timings.isletDiscoveryMillis(),
 			resolutionCost.totalMillis(), timings.geodesicMillis());
-		if (cache != null) {
-			cache.remember(member, entry, report, new CanonicalLandmassFile.Prepared(descriptor, plan.rule().nodeBudget(), geometryKeys), solved);
-		}
-		return new PreparedIsland(entry, report, computed.ownership(), geometryKeys);
+		var canonical = new CanonicalLandmassFile.Prepared(descriptor, plan.rule().nodeBudget(), geometryKeys, plan.profile());
+		if (member != null) cache.remember(member, entry, report, canonical, solved);
+		return new PreparedIsland(entry, report, computed.ownership(), canonical);
+	}
+
+	/** Detach the solver callback's array before validation, cancellation or cache I/O can fail. */
+	static PreviewFlowArea takePreviewFlow(PreparationLattice lattice, float[][] pending) {
+		float[] area = pending[0];
+		pending[0] = null;
+		return new PreviewFlowArea(lattice, area);
 	}
 
 	private static boolean containsSpawnLand(LandmassPreparation.Computed computed, BlockPos spawn) {
@@ -556,12 +811,14 @@ public final class FluvialPreparationService {
 				staging = this.store.createStaging();
 				scheduler = new HydrologyScheduler(new HydrologyScheduler.Config(name, 1, this.workers, 4, work.threadPriority()));
 				var previous = new ArrayList<PreparedOwnership>();
-				int solverSeed = FluvialInputFingerprint.solverSeed(request.worldSeed(), request.effectiveSettings().effective().evolutionSeed());
+				var effective = request.effectiveSettings().effective();
+				var runoffPresetFingerprint = SolveBackends.runoffPresetFingerprint(preset, effective);
+				int solverSeed = FluvialInputFingerprint.solverSeed(request.worldSeed(), effective.evolutionSeed());
 				for (int i = 0; i < domains.size(); i++) {
 					PreparationLattice lattice = lattices.get(i);
 					tracker.island(i, lattice);
-					var island = this.prepareIsland(request, preset, context, domains.get(i), lattice, solverSeed, entries.size(), staging,
-						scheduler, previous, run, name, i == 0 ? selectedSpawn : null, skipped, domains);
+					var island = this.prepareIsland(request, preset, context, domains.get(i), lattice, runoffPresetFingerprint, solverSeed,
+						entries.size(), staging, scheduler, previous, run, name, i == 0 ? selectedSpawn : null, skipped, domains);
 					if (island != null) {
 						entries.add(island.entry());
 						reports.add(island.report());
@@ -612,9 +869,9 @@ public final class FluvialPreparationService {
 	}
 
 	private PreparedIsland prepareIsland(FluvialPreparationRequest request, Preset preset, GeneratorContext context, Domain domain,
-		PreparationLattice planned, int solverSeed, int ordinal, HydrologyArtifactStore staging, HydrologyScheduler scheduler,
-		List<PreparedOwnership> previous, Run run, String name, BlockPos selectedSpawn, List<SkippedCandidate> skipped,
-		List<Domain> domains) throws IOException {
+		PreparationLattice planned, @Nullable ArtifactFingerprint runoffPresetFingerprint, int solverSeed, int ordinal,
+		HydrologyArtifactStore staging, HydrologyScheduler scheduler, List<PreparedOwnership> previous, Run run, String name,
+		BlockPos selectedSpawn, List<SkippedCandidate> skipped, List<Domain> domains) throws IOException {
 		run.step(Stage.SAMPLING, 0.0);
 		long start = System.nanoTime();
 		FluvialQuality quality = preset.fluvialErosion().quality;
@@ -635,14 +892,18 @@ public final class FluvialPreparationService {
 			return null;
 		}
 		long sampleMillis = millisSince(start);
-		var provenance = SampledInputFingerprint.of(lattice, sampled, run.cancelled);
+		var sampledInputHash = SampledInputFingerprint.of(lattice, sampled, run.cancelled);
 		var solverThreads = new SolveThreads(name + "-Solve-" + ordinal, run.control.threadPriority());
 		var control = run.control;
 		long solveStart = System.nanoTime();
 		run.step(Stage.EXCLUSION, 0.0);
 		HydrologyResult solved;
-		try (var prepared = SolveBackends.input(context, lattice, sampled, request.effectiveSettings().effective(), request.forcing(), request.overrides(),
-			solverSeed, this.workers, control, solverThreads)) {
+		var settings = request.effectiveSettings().effective();
+		var frames = TerrainBlockSource.Options.configured(request.worldSeed(),
+			request.inputFingerprint(), HeapReservations.shared(), this.availableHeap);
+		try (var prepared = SolveBackends.input(context, lattice, sampled, settings, settings.runoffProfile(),
+			request.forcing(), request.overrides(), request.worldSeed(), runoffPresetFingerprint, solverSeed, this.workers,
+			control, solverThreads, frames, null)) {
 			solved = this.backend.solve().apply(prepared.input());
 		} finally {
 			solverThreads.await();
@@ -662,6 +923,8 @@ public final class FluvialPreparationService {
 		if (lattice.enclosed() && solved.excludedNodes != 0) {
 			throw FluvialPreparationRefusedException.landExcluded(solved.excludedNodes);
 		}
+		var provenance = SampledInputFingerprint.bindRunoff(sampledInputHash, settings.runoffProfile(), solved);
+		solved = solved.withCurrentStoredFormVersion();
 		var ownership = PreparedOwnership.of(lattice, solved.stored, run.cancelled);
 		var bounds = ownership.bounds();
 		run.step(Stage.SERIALIZING, 0.0);
@@ -771,10 +1034,10 @@ public final class FluvialPreparationService {
 		if (interrupted) Thread.currentThread().interrupt();
 	}
 
-	private record PreparedIsland(WorldFluvialManifest.IslandEntryV3 entry, IslandReport report, PreparedOwnership ownership, List<ArtifactKey> geometryKeys) {
-		PreparedIsland { geometryKeys = List.copyOf(geometryKeys); }
+	private record PreparedIsland(WorldFluvialManifest.IslandEntryV3 entry, IslandReport report, PreparedOwnership ownership,
+		CanonicalLandmassFile.@Nullable Prepared canonical) {
 		PreparedIsland(WorldFluvialManifest.IslandEntryV3 entry, IslandReport report, PreparedOwnership ownership) {
-			this(entry, report, ownership, List.of());
+			this(entry, report, ownership, null);
 		}
 	}
 
@@ -788,7 +1051,15 @@ public final class FluvialPreparationService {
 		Run(PreparationProgressTracker tracker, BooleanSupplier cancelled, PreparationWork work) {
 			this.tracker = tracker;
 			this.cancelled = cancelled;
-			this.control = new SolveControlAdapter(cancelled, this::step, tracker.erosionFraction()).controlled(work);
+			this.control = new SolveControlAdapter(cancelled, this::step, tracker.erosionFraction(), tracker::checkpoint).controlled(work);
+		}
+
+		void relay(FluvialPreparationProgress event) {
+			if (event.stage() == Stage.READY) return; // The service still has to serialize and verify the island.
+			this.stage = event.stage();
+			LatticeSampler.checkCancelled(this.cancelled);
+			this.tracker.relay(event);
+			LatticeSampler.checkCancelled(this.cancelled);
 		}
 
 		void step(Stage stage, double fraction) {

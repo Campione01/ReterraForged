@@ -31,6 +31,11 @@ public interface FluvialOverlay {
 		return ReadLease.NONE;
 	}
 
+	/** Pins an inclusive block rectangle for {@link #classifyRange} and the subsequent authoritative read. */
+	default ReadLease retainRange(int minX, int minZ, int maxX, int maxZ) {
+		return this.retain(minX, minZ, maxX, maxZ);
+	}
+
 	/**
 	 * Whether a node this overlay owns may lie inside the rectangle (inclusive bounds). False lets a whole tile skip the
 	 * overlay; true is always correct.
@@ -55,8 +60,8 @@ public interface FluvialOverlay {
 	 * Runs on owned nodes after Heightmap.applyTerrain and before climate and the tile filters. May set
 	 * {@link Cell#fluvialLandform}, the terrain type (RIVER on channels wide enough for the river biome, LAKE on lakes) and
 	 * {@link Cell#erosionMask} on every cell whose height {@link #compose} will set absolutely, so the filters leave those cells
-	 * alone, all through {@link FluvialMarks}. Never writes height, riverMask or the water level. Both paths call it on the same
-	 * applyTerrain result, so they mark alike.
+	 * alone, all through {@link FluvialMarks}. May also supply water geometry without changing the filter input, as for narrow
+	 * rills. Never writes height or riverMask. Both paths call it on the same applyTerrain result, so they mark alike.
 	 */
 	void mark(Cell cell, float x, float z);
 
@@ -121,6 +126,34 @@ public interface FluvialOverlay {
 	default void release() {
 	}
 
+	/** Physical owner of this view's authoritative hydrology. */
+	default FluvialOverlay searchOwner() {
+		return this;
+	}
+
+	/** The result of inspecting a complete inclusive block rectangle without starting any hydrology work. */
+	enum RangeStatus {
+		/** Complete discovery found no owner or legacy river suppression dependency in the rectangle. */
+		NO_EFFECT,
+		/** Every relevant decision is usable. The caller still reads the authoritative terrain. */
+		DECISIONS_READY,
+		/** Some coverage or decision is unresolved or unavailable. */
+		NEEDS_PREPARATION
+	}
+
+	/**
+	 * Inspects resident decisions without starting discovery, solving, sampling terrain, reading storage or publishing a view.
+	 * Keep a {@link #retainRange} lease from before this check until the authoritative read completes. If more work is needed,
+	 * {@link #request} schedules preparation separately. A ready rectangle says nothing about reads outside its bounds.
+	 */
+	default RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
+		return this instanceof Lazy ? RangeStatus.NEEDS_PREPARATION : RangeStatus.DECISIONS_READY;
+	}
+
+	static RangeStatus classifyRange(@Nullable FluvialOverlay overlay, int minX, int minZ, int maxX, int maxZ) {
+		return overlay == null ? RangeStatus.NO_EFFECT : overlay.classifyRange(minX, minZ, maxX, maxZ);
+	}
+
 	/**
 	 * For readers that must never wait, such as a far-view predictor in an add-on context ({@code context.fluvialOverlay()}): true
 	 * when everything that can affect the rectangle of blocks (inclusive) is decided. For a non-waiting read, acquire
@@ -155,6 +188,9 @@ public interface FluvialOverlay {
 
 		/** {@link FluvialOverlay#request} for this overlay. */
 		void request(int minX, int minZ, int maxX, int maxZ, Priority priority);
+
+		/** Reads or defers this point for an active bounded server search. */
+		default void requireSearchReady(int x, int z) { }
 	}
 
 	/** How soon a {@link #request}ed rectangle is wanted, most urgent first; everything a thread waits for goes before all of them. */

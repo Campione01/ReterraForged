@@ -28,11 +28,36 @@ public final class FluvialPreparationRequest {
 	private final EffectiveFluvialSettings effectiveSettings;
 	private final FluvialPreparationOptions options;
 	private final boolean spawnFirst;
+	private final boolean authorRills;
+	enum Origin {
+		EDITOR(10), OTHER(5);
 
-	/** Ordinary editor Start. Exploration worlds leave eligible neighbors for world preparation. */
+		private final int divisor;
+
+		Origin(int divisor) { this.divisor = divisor; }
+
+		long headroom(long maxHeap) { return Math.ceilDiv(maxHeap, this.divisor); }
+
+		// Invert maxHeap - ceil(maxHeap / divisor) without rounding down.
+		long heapFor(long occupied) { return occupied + Math.ceilDiv(occupied, this.divisor - 1); }
+	}
+	private final Origin origin;
+
+	/** Core-only preparation with the editor's spawn-first dispatch policy. */
 	public FluvialPreparationRequest(Preset preset, HolderGetter<Noise> noises, long worldSeed) {
 		this(preset, noises, worldSeed, null, false, ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION,
-			FluvialPreparationOptions.DEFAULT, true);
+			FluvialPreparationOptions.DEFAULT, true, Origin.OTHER);
+	}
+
+	/** Editor Start authors rills when the frozen preset enables them. */
+	public static FluvialPreparationRequest forEditor(Preset preset, HolderGetter<Noise> noises, long worldSeed) {
+		return forEditor(preset, noises, worldSeed, FluvialPreparationOptions.DEFAULT);
+	}
+
+	public static FluvialPreparationRequest forEditor(Preset preset, HolderGetter<Noise> noises, long worldSeed,
+		FluvialPreparationOptions options) {
+		return new FluvialPreparationRequest(preset, noises, worldSeed, null, false, ErosionForcing.PRODUCTION,
+			ErosionOverrides.PRODUCTION, options, true, Origin.EDITOR);
 	}
 
 	/** Eager preparation. Pass no centre to use the snapshot's spawn type and its search centre. */
@@ -43,7 +68,7 @@ public final class FluvialPreparationRequest {
 	/** Eager preparation with a budget for dispatching additional neighbors. */
 	public FluvialPreparationRequest(Preset preset, HolderGetter<Noise> noises, long worldSeed, BlockPos spawnSearchCenter,
 		FluvialPreparationOptions options) {
-		this(preset, noises, worldSeed, spawnSearchCenter, false, ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, options, false);
+		this(preset, noises, worldSeed, spawnSearchCenter, false, ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, options, false, Origin.OTHER);
 	}
 
 	/**
@@ -56,7 +81,7 @@ public final class FluvialPreparationRequest {
 
 	static FluvialPreparationRequest control(Preset preset, HolderGetter<Noise> noises, long worldSeed, BlockPos spawnSearchCenter,
 		ErosionForcing forcing, ErosionOverrides overrides) {
-		return new FluvialPreparationRequest(preset, noises, worldSeed, spawnSearchCenter, false, forcing, overrides, FluvialPreparationOptions.DEFAULT, false);
+		return new FluvialPreparationRequest(preset, noises, worldSeed, spawnSearchCenter, false, forcing, overrides, FluvialPreparationOptions.DEFAULT, false, Origin.OTHER);
 	}
 
 	/** The unchanged legacy preparation oracle; never used by the editor or world exploration. Keeps the forcing of the request. */
@@ -67,11 +92,11 @@ public final class FluvialPreparationRequest {
 
 	static FluvialPreparationRequest legacyReference(Preset preset, HolderGetter<Noise> noises, long worldSeed, BlockPos spawnSearchCenter,
 		ErosionForcing forcing, ErosionOverrides overrides) {
-		return new FluvialPreparationRequest(preset, noises, worldSeed, spawnSearchCenter, true, forcing, overrides, FluvialPreparationOptions.DEFAULT, false);
+		return new FluvialPreparationRequest(preset, noises, worldSeed, spawnSearchCenter, true, forcing, overrides, FluvialPreparationOptions.DEFAULT, false, Origin.OTHER);
 	}
 
 	private FluvialPreparationRequest(Preset preset, HolderGetter<Noise> noises, long worldSeed, BlockPos spawnSearchCenter, boolean legacyReference,
-		ErosionForcing forcing, ErosionOverrides overrides, FluvialPreparationOptions options, boolean editorStart) {
+		ErosionForcing forcing, ErosionOverrides overrides, FluvialPreparationOptions options, boolean spawnFirstPolicy, Origin origin) {
 		this.preset = Objects.requireNonNull(preset).copy();
 		this.noises = Objects.requireNonNull(noises);
 		this.worldSeed = worldSeed;
@@ -79,11 +104,13 @@ public final class FluvialPreparationRequest {
 		this.forcing = Objects.requireNonNull(forcing);
 		this.overrides = Objects.requireNonNull(overrides);
 		this.options = Objects.requireNonNull(options);
+		this.origin = origin;
+		this.authorRills = origin == Origin.EDITOR && this.preset.rivers().rillsEnabled;
 		if (this.options.timeBudgetSeconds() < FluvialPreparationOptions.TIME_BUDGET_SECONDS_MIN) {
 			throw new IllegalArgumentException("Preparation time budget is negative");
 		}
 		var settings = this.preset.fluvialErosion();
-		this.spawnFirst = editorStart && settings.worldPolicy == FluvialWorldPolicy.FOLLOWS_EXPLORATION;
+		this.spawnFirst = spawnFirstPolicy && settings.worldPolicy == FluvialWorldPolicy.FOLLOWS_EXPLORATION;
 		this.effectiveSettings = EffectiveFluvialSettings.resolve(settings);
 		this.inputFingerprint = FluvialInputFingerprint.from(this.preset);
 		this.settingsFingerprint = legacyReference ? FluvialInputFingerprint.settings(this.preset.fluvialErosion(), forcing, overrides)
@@ -96,6 +123,8 @@ public final class FluvialPreparationRequest {
 	public ArtifactFingerprint settingsFingerprint() { return this.settingsFingerprint; }
 	public EffectiveFluvialSettings effectiveSettings() { return this.effectiveSettings; }
 	public FluvialPreparationOptions options() { return this.options; }
+	Origin origin() { return this.origin; }
+	boolean authorRills() { return this.authorRills; }
 	boolean spawnFirst() { return this.spawnFirst; }
 	ErosionForcing forcing() { return this.forcing; }
 	ErosionOverrides overrides() { return this.overrides; }

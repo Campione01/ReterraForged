@@ -19,7 +19,21 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
  * revision-1 code; they map to the same values as the matching numbers.
  */
 public final class PublicSettings {
-    public static final int MAPPING_VERSION = 2;
+    public static final int LEGACY_MAPPING_VERSION = 2;
+    public static final int MAPPING_VERSION = Round6Contracts.Settings.MAPPING_VERSION;
+
+    /** Applies the effective controls once, leaving reference profiles on their original mapping. */
+    public static ErosionParameters.Builder applyRound6(ErosionParameters.Builder builder, Round6Contracts.Settings settings) {
+        var forcing = settings.b85();
+        return builder.set("steps", Integer.toString(settings.landscapeAge()))
+            .set("upliftFactor", Double.toString(forcing.initialFactor()))
+            .set("upliftSteps", Integer.toString(forcing.returnSteps()))
+            .set("upliftAdditive", Boolean.toString(forcing.additive()))
+            .set("sedimentTicks", Integer.toString(settings.sedimentTicks()))
+            .set("meanderTicks", Integer.toString(settings.meanderTicks()))
+            .set("historyTicks", Integer.toString(settings.historyTicks()))
+            .set("densityTicks", Integer.toString(settings.densityTicks()));
+    }
 
     public static final double STRENGTH_MIN = 0.5;
     public static final double STRENGTH_MAX = 1.0;

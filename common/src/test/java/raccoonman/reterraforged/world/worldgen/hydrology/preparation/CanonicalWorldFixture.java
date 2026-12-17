@@ -20,6 +20,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtif
 
 /** Exact synthetic LAND with real preparation, drivers and solver. The caller bootstraps Minecraft and owns every context. */
 public final class CanonicalWorldFixture {
+	public static HeapReservations reservations(AdmissionCollector collector, long maxHeap, LongSupplier measuredFreeHeap) {
+		return new HeapReservations(collector, System::nanoTime, maxHeap, measuredFreeHeap);
+	}
+
 	private CanonicalWorldFixture() {}
 
 	@FunctionalInterface
@@ -80,8 +84,12 @@ public final class CanonicalWorldFixture {
 
 	/** The real default editor service, with only its call-owned terrain contexts replaced by this fixture. */
 	public static FluvialPreparationService service(HydrologyArtifactStore store, int workers, LongSupplier availableHeap, Land land, AtomicInteger closed) {
+		return service(store, workers, availableHeap, flat(land), closed);
+	}
+
+	public static FluvialPreparationService service(HydrologyArtifactStore store, int workers, LongSupplier availableHeap, Surface surface, AtomicInteger closed) {
 		return new FluvialPreparationService(store, workers, availableHeap,
-			(preset, noises, seed) -> new FixtureContext(preset, noises, seed, flat(land), closed));
+			(preset, noises, seed) -> new FixtureContext(preset, noises, seed, surface, closed));
 	}
 
 	private static final class FixtureContext extends GeneratorContext {

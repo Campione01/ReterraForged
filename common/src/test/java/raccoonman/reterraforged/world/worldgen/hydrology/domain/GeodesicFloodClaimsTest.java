@@ -24,7 +24,9 @@ import java.util.function.LongConsumer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 
@@ -34,7 +36,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegi
  * waiting flood holds no workspace, and a cancelled flood hands its region to whoever waits for it. Threads are ordered by the
  * flood's stage hook and by latches; a bounded wait only ends a test that has already failed.
  */
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class GeodesicFloodClaimsTest {
 	private static final long WAIT_SECONDS = 30;
 
@@ -61,7 +64,11 @@ class GeodesicFloodClaimsTest {
 	}
 
 	private static void await(CountDownLatch latch) {
-		try { latch.await(WAIT_SECONDS, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+		try {
+			assertTrue(TestDeadlines.await(latch, WAIT_SECONDS, TimeUnit.SECONDS), "the flood fixture gate opened");
+		} catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 	private static GeodesicLandRegion flood(GeodesicLandRegions regions, int gx, int gz, TerrainSurfaceSampler sampler) {
@@ -99,8 +106,8 @@ class GeodesicFloodClaimsTest {
 					int gx = points[i][0], gz = points[i][1];
 					results.add(pool.submit(() -> flood(regions, gx, gz, sampler)));
 				}
-				var first = results.getFirst().get(WAIT_SECONDS, TimeUnit.SECONDS);
-				for (var result : results) assertSame(first, result.get(WAIT_SECONDS, TimeUnit.SECONDS), requests + " requests");
+				var first = TestDeadlines.get(results.getFirst(), WAIT_SECONDS, TimeUnit.SECONDS);
+				for (var result : results) assertSame(first, TestDeadlines.get(result, WAIT_SECONDS, TimeUnit.SECONDS), requests + " requests");
 				assertEquals(0, holding.getCount(), "every flood held a tile at the same time");
 				assertEquals(1, regions.stats().buildCount(), requests + " requests built the region once");
 				assertEquals(0, regions.duplicateFloods());
@@ -147,10 +154,10 @@ class GeodesicFloodClaimsTest {
 			var older = pool.submit(() -> {
 				try { return flood(regions, 0, 0, held); } finally { olderStoppedOrDone.countDown(); }
 			});
-			assertTrue(olderAsked.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(olderAsked, WAIT_SECONDS, TimeUnit.SECONDS));
 			var younger = pool.submit(() -> flood(regions, 40, 10, held));
-			var region = younger.get(WAIT_SECONDS, TimeUnit.SECONDS);
-			assertSame(region, older.get(WAIT_SECONDS, TimeUnit.SECONDS));
+			var region = TestDeadlines.get(younger, WAIT_SECONDS, TimeUnit.SECONDS);
+			assertSame(region, TestDeadlines.get(older, WAIT_SECONDS, TimeUnit.SECONDS));
 			assertEquals(1, olderYields.get(), "the older flood stopped for the one that had finished its search");
 			assertEquals(1, regions.stats().buildCount());
 			assertEquals(0, regions.duplicateFloods());
@@ -203,12 +210,12 @@ class GeodesicFloodClaimsTest {
 			var older = pool.submit(() -> {
 				try { return flood(regions, 0, 0, sampler); } finally { olderSearchedOrDone.countDown(); }
 			});
-			assertTrue(olderAsked.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(olderAsked, WAIT_SECONDS, TimeUnit.SECONDS));
 			var younger = pool.submit(() -> {
 				try { return flood(regions, 40, 0, sampler); } finally { youngerStoppedOrDone.countDown(); }
 			});
-			var region = older.get(WAIT_SECONDS, TimeUnit.SECONDS);
-			assertSame(region, younger.get(WAIT_SECONDS, TimeUnit.SECONDS));
+			var region = TestDeadlines.get(older, WAIT_SECONDS, TimeUnit.SECONDS);
+			assertSame(region, TestDeadlines.get(younger, WAIT_SECONDS, TimeUnit.SECONDS));
 			assertEquals(41, region.nodeCount());
 			assertEquals(List.of("younger"), List.copyOf(yielded), "the displaced flood stopped at the end of its search");
 			assertEquals(1, regions.stats().buildCount(), "one flood published the region");
@@ -250,12 +257,12 @@ class GeodesicFloodClaimsTest {
 		ExecutorService pool = threads("older", "younger");
 		try {
 			var older = pool.submit(() -> flood(regions, 0, 0, plain));
-			assertTrue(olderHolding.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(olderHolding, WAIT_SECONDS, TimeUnit.SECONDS));
 			var younger = pool.submit(() -> {
 				try { return flood(regions, 40, 10, plain, () -> false, youngerPreflight::set); } finally { youngerStoppedOrDone.countDown(); }
 			});
-			var region = older.get(WAIT_SECONDS, TimeUnit.SECONDS);
-			assertSame(region, younger.get(WAIT_SECONDS, TimeUnit.SECONDS));
+			var region = TestDeadlines.get(older, WAIT_SECONDS, TimeUnit.SECONDS);
+			assertSame(region, TestDeadlines.get(younger, WAIT_SECONDS, TimeUnit.SECONDS));
 			assertEquals(List.of("younger"), List.copyOf(yielded), "the younger flood stopped, the older one did not");
 			assertTrue(youngerWaitsEmpty.get(), "the waiting flood reported an empty workspace: " + youngerPreflight.get());
 			assertEquals(1, regions.stats().buildCount());
@@ -313,10 +320,10 @@ class GeodesicFloodClaimsTest {
 			var islet = pool.submit(() -> {
 				try { return flood(regions, 75, 40, sampler); } finally { isletDone.countDown(); }
 			});
-			assertTrue(isletAsked.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(isletAsked, WAIT_SECONDS, TimeUnit.SECONDS));
 			var island = pool.submit(() -> flood(regions, 0, 0, sampler, giveUp::get, ignored -> {}));
-			assertEquals(9, islet.get(WAIT_SECONDS, TimeUnit.SECONDS).nodeCount());
-			var region = island.get(WAIT_SECONDS, TimeUnit.SECONDS);
+			assertEquals(9, TestDeadlines.get(islet, WAIT_SECONDS, TimeUnit.SECONDS).nodeCount());
+			var region = TestDeadlines.get(island, WAIT_SECONDS, TimeUnit.SECONDS);
 			assertTrue(region.indexOfFine(69, 40) >= 0, "the island reaches the islet's tile");
 			assertArrayEquals(LandGridTest.reference(), nodes(region));
 			assertEquals(1, islandYields.get(), "displaced once, by the islet's older flood");
@@ -352,12 +359,12 @@ class GeodesicFloodClaimsTest {
 		ExecutorService pool = threads("square", "islet");
 		try {
 			var square = pool.submit(() -> flood(regions, 0, 0, sampler));
-			assertTrue(squareSearched.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(squareSearched, WAIT_SECONDS, TimeUnit.SECONDS));
 			var islet = pool.submit(() -> {
 				try { return flood(regions, 40, 10, sampler); } finally { isletStoppedOrDone.countDown(); }
 			});
-			assertEquals(9, islet.get(WAIT_SECONDS, TimeUnit.SECONDS).nodeCount());
-			assertEquals(1024, square.get(WAIT_SECONDS, TimeUnit.SECONDS).nodeCount());
+			assertEquals(9, TestDeadlines.get(islet, WAIT_SECONDS, TimeUnit.SECONDS).nodeCount());
+			assertEquals(1024, TestDeadlines.get(square, WAIT_SECONDS, TimeUnit.SECONDS).nodeCount());
 			assertEquals(0, regions.yieldedFloods(), "the islet's flood met the square's claim on a tile the square has only SEA in");
 			assertEquals(2, regions.stats().buildCount());
 		} finally {
@@ -389,8 +396,8 @@ class GeodesicFloodClaimsTest {
 		try {
 			var a = pool.submit(() -> flood(regions, 75, 40, meeting));
 			var b = pool.submit(() -> flood(regions, 77, 42, meeting));
-			var islet = a.get(WAIT_SECONDS, TimeUnit.SECONDS);
-			assertSame(islet, b.get(WAIT_SECONDS, TimeUnit.SECONDS));
+			var islet = TestDeadlines.get(a, WAIT_SECONDS, TimeUnit.SECONDS);
+			assertSame(islet, TestDeadlines.get(b, WAIT_SECONDS, TimeUnit.SECONDS));
 			assertEquals(9, islet.nodeCount());
 			assertEquals(2, regions.stats().buildCount(), "the island once and the islet once");
 			assertEquals(0, regions.duplicateFloods());
@@ -420,10 +427,10 @@ class GeodesicFloodClaimsTest {
 		try {
 			// The held-up request's first sample is its start, before its flood's first claim.
 			var early = pool.submit(() -> flood(regions, 0, 0, slow));
-			assertTrue(heldUp.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(heldUp, WAIT_SECONDS, TimeUnit.SECONDS));
 			var region = flood(regions, 40, 10, plain);
 			published.countDown();
-			assertSame(region, early.get(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertSame(region, TestDeadlines.get(early, WAIT_SECONDS, TimeUnit.SECONDS));
 			assertEquals(1, regions.stats().buildCount(), "the held-up request did not flood the region again");
 			assertEquals(0, regions.duplicateFloods());
 		} finally {
@@ -442,7 +449,7 @@ class GeodesicFloodClaimsTest {
 		regions.probe(stage -> {
 			if (stage == FloodStage.CLAIMED_FIRST && on("first")) {
 				firstHolding.countDown();
-				try { if (!secondDone.await(WAIT_SECONDS, TimeUnit.SECONDS)) waitedInVain.set(true); }
+				try { if (!TestDeadlines.await(secondDone, WAIT_SECONDS, TimeUnit.SECONDS)) waitedInVain.set(true); }
 				catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			}
 		});
@@ -450,10 +457,10 @@ class GeodesicFloodClaimsTest {
 		ExecutorService pool = threads("first");
 		try {
 			var a = pool.submit(() -> flood(regions, 0, 0, plain));
-			assertTrue(firstHolding.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(firstHolding, WAIT_SECONDS, TimeUnit.SECONDS));
 			var b = flood(regions, 1000, 0, plain);
 			secondDone.countDown();
-			var regionA = a.get(WAIT_SECONDS, TimeUnit.SECONDS);
+			var regionA = TestDeadlines.get(a, WAIT_SECONDS, TimeUnit.SECONDS);
 			assertFalse(waitedInVain.get(), "the second flood did not finish while the first ran");
 			assertEquals(2, regions.stats().buildCount());
 			assertEquals(0, regions.yieldedFloods());
@@ -483,10 +490,10 @@ class GeodesicFloodClaimsTest {
 		ExecutorService pool = threads("older");
 		try {
 			var a = pool.submit(() -> flood(regions, 0, 0, plain, cancel::get, ignored -> {}));
-			assertTrue(olderHolding.await(WAIT_SECONDS, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(olderHolding, WAIT_SECONDS, TimeUnit.SECONDS));
 			var region = flood(regions, 1, 0, plain);
 			var failure = assertInstanceOf(java.util.concurrent.ExecutionException.class, org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
-				() -> a.get(WAIT_SECONDS, TimeUnit.SECONDS)));
+				() -> TestDeadlines.get(a, WAIT_SECONDS, TimeUnit.SECONDS)));
 			assertInstanceOf(CancellationException.class, failure.getCause());
 			assertTrue(region.indexOfFine(0, 0) >= 0);
 			assertEquals(1, regions.stats().buildCount());

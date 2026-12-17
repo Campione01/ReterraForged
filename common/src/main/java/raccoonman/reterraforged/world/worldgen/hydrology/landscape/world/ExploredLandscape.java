@@ -6,6 +6,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -21,7 +23,6 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.server.LandmassWaitGrace;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseLandBitmap;
@@ -49,6 +50,7 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 public final class ExploredLandscape implements FluvialWorldSession {
 	/** The folder beside the store's layout directory where a computation keeps its scratch files while it runs. */
 	public static final String WORK = "work";
+	private static final long LOCATION_LOG_INTERVAL = TimeUnit.SECONDS.toNanos(1);
 
 	private final LandmassStore store;
 	private @Nullable HydrologyDatapackExport exportService;
@@ -60,6 +62,7 @@ public final class ExploredLandscape implements FluvialWorldSession {
 	private final AtomicBoolean closed = new AtomicBoolean();
 	private final AtomicInteger serverThreadWaits = new AtomicInteger();
 	private final AtomicInteger activeLandmassWaits = new AtomicInteger();
+	private long lastLocationLog = System.nanoTime() - LOCATION_LOG_INTERVAL;
 	@Nullable
 	private volatile Thread serverThread;
 	// A dedicated server's: when its next tick is due, which names the tick its watchdog checks, and what that watchdog leaves out.
@@ -82,12 +85,22 @@ public final class ExploredLandscape implements FluvialWorldSession {
 		var dispatch = WorldFluvialRepositoryLoader.readPreparationDispatch(store);
 		Path work = store.root().resolve(WORK);
 		leftovers(work, warn);
-		CanonicalLandmassSource source = new CanonicalLandmassSource(preset, noises, request.seed());
+		CanonicalLandmassSource source = new CanonicalLandmassSource(preset, noises, request.seed(), authorsRills(store, preset));
 		var session = new ExploredLandscape(store, source, source.bitmap(), store.identity().unitsPerNormalized(),
 			preset.fluvialErosion().quality, cacheTiles, info, warn);
 		dispatch.ifPresent(session.overlay::installPreparationDispatch);
 		session.exportService = FluvialWorldSession.exports(store, request);
 		return session;
+	}
+
+	@Override
+	public @org.jetbrains.annotations.Nullable raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch preparationDispatch() {
+		return this.overlay.preparationDispatch();
+	}
+
+	/** A seeded companion, even an empty plan, marks a world that authors rills during exploration. */
+	static boolean authorsRills(LandmassStore store, Preset preset) {
+		return preset.rivers().rillsEnabled && store.seeded().stream().anyMatch(entry -> entry.rills() != null);
 	}
 
 	/**
@@ -319,6 +332,11 @@ public final class ExploredLandscape implements FluvialWorldSession {
 		if (Thread.currentThread() != this.serverThread) {
 			return;
 		}
+		long now = System.nanoTime();
+		if (now - this.lastLocationLog < LOCATION_LOG_INTERVAL) {
+			return;
+		}
+		this.lastLocationLog = now;
 		this.info.accept(String.format(Locale.ROOT, "REALISTIC hydrology: the server thread located %d landmass(es) around %d, %d in %.2f s, for %s", landmasses, blockX,
 			blockZ, nanos / 1e9, ServerThreadWaits.reason()));
 	}
@@ -349,7 +367,7 @@ public final class ExploredLandscape implements FluvialWorldSession {
 
 	// The store's keeper, with one line in the log for every landmass it opens, commits or refuses.
 	private static final class KeeperLog implements LandmassKeeper {
-		final LandmassStore store;
+		final Set<String> seededIds;
 		final StoredLandmassKeeper stored;
 		final Consumer<String> info;
 
@@ -359,37 +377,44 @@ public final class ExploredLandscape implements FluvialWorldSession {
 		}
 
 		KeeperLog(LandmassStore store, StoredLandmassKeeper stored, Consumer<String> info) {
-			this.store = store;
+			this.seededIds = store.seededIds();
 			this.stored = stored;
 			this.info = info;
 		}
 
 		@Override
 		public Kept recall(LandmassSource.Plan plan) throws IOException {
+			return this.recallForComputation(plan).kept();
+		}
+
+		@Override
+		public Recall recallForComputation(LandmassSource.Plan plan) throws IOException {
 			long begun = System.nanoTime();
-			Kept kept = this.stored.recall(plan);
+			Recall recalled = this.stored.recallForComputation(plan);
+			Kept kept = recalled.kept();
 			if (kept == null || kept.damaged()) {
-				return kept;
+				return recalled;
 			}
 			if (kept.orphaned()) {
 				this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d has files without an entry; it is computed to complete them", plan.id(),
 					plan.startBlockX(), plan.startBlockZ()));
 			} else if (kept.island() != null) {
-				LandmassEntry entry = this.store.lookup(plan.id()).entry();
+				String origin = this.seededIds.contains(plan.id()) ? "seeded" : "explored";
 				this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d opened from the world's store (%s, %s) in %d ms", plan.id(), plan.startBlockX(),
-					plan.startBlockZ(), entry == null ? "?" : entry.origin().name().toLowerCase(Locale.ROOT), quality(kept.nodeBudget()),
-					(System.nanoTime() - begun) / 1_000_000L));
+					plan.startBlockZ(), origin, quality(kept.nodeBudget()), (System.nanoTime() - begun) / 1_000_000L));
 			} else {
 				this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d keeps RTF's own rivers, as its entry says: %s", plan.id(), plan.startBlockX(),
 					plan.startBlockZ(), kept.refusal().kind()));
 			}
-			return kept;
+			return recalled;
 		}
 
 		@Override
 		public Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers) throws IOException, Conflict {
 			Kept kept = this.stored.keep(plan, nodeBudget, computed, workers);
-			if (!kept.damaged()) {
+			if (!kept.damaged() && kept.recalled()) {
+				this.logRacedWinner(plan, kept);
+			} else if (!kept.damaged()) {
 				this.info.accept(String.format(Locale.ROOT,
 					"REALISTIC landmass %s at %d, %d computed (%s, %d ms) and committed to the world's store: stored form %s, %d bytes", plan.id(), plan.startBlockX(),
 					plan.startBlockZ(), quality(nodeBudget), computed.timing().prepareMillis(), kept.storedFormHash(), kept.bytes()));
@@ -400,11 +425,18 @@ public final class ExploredLandscape implements FluvialWorldSession {
 		@Override
 		public Kept refuse(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Refused refusal) throws IOException, Conflict {
 			Kept kept = this.stored.refuse(plan, nodeBudget, refusal);
-			if (!kept.damaged()) {
+			if (!kept.damaged() && kept.recalled()) {
+				this.logRacedWinner(plan, kept);
+			} else if (!kept.damaged()) {
 				this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d keeps RTF's own rivers for good (%s): %s; committed to the world's store", plan.id(),
 					plan.startBlockX(), plan.startBlockZ(), refusal.kind(), refusal.detail()));
 			}
 			return kept;
+		}
+
+		private void logRacedWinner(LandmassSource.Plan plan, Kept kept) {
+			this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d opened after a concurrent commit (%s): stored form %s, %d bytes",
+				plan.id(), plan.startBlockX(), plan.startBlockZ(), quality(kept.nodeBudget()), kept.storedFormHash(), kept.bytes()));
 		}
 
 		@Override

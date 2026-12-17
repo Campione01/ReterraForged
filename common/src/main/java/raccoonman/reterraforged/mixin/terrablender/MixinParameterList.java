@@ -4,8 +4,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Desc;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -24,6 +24,7 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBTargetPoint;
 import terrablender.api.RegionType;
 import terrablender.api.Regions;
+import terrablender.worldgen.IExtendedParameterList;
 
 @Mixin(
 	value = Climate.ParameterList.class,
@@ -57,7 +58,7 @@ class MixinParameterList<T> {
 
 	@Inject(
 		at = @At("HEAD"),
-		method = "initializeForTerraBlender",
+		target = @Desc(value = "initializeForTerraBlender", args = {RegistryAccess.class, RegionType.class, long.class}),
 		require = 1	
 	)
     public void initializeForTerraBlender(RegistryAccess registryAccess, RegionType regionType, long seed, CallbackInfo callback) {
@@ -71,14 +72,16 @@ class MixinParameterList<T> {
 			}
 			this.darkerDepthsIndex = getRegionIndex(regionType, DARKER_DEPTHS_REGION);
 			this.deeperDarkerIndex = getRegionIndex(regionType, DEEPER_DARKER_REGION);
-			RTFCommon.LOGGER.info(
-				"TerraBlender diagnostic enabled: maxIndex={}, darkerdepths={}, deeperdarker={}, caveCompatibilityMode={}, directUndergroundCompat={}",
-				this.maxIndex,
-				this.darkerDepthsIndex,
-				this.deeperDarkerIndex,
-				this.caveCompatibilityMode,
-				this.isDirectUndergroundCompatEnabled()
-			);
+			if (DIAGNOSTIC_COUNTERS) {
+				RTFCommon.LOGGER.info(
+					"TerraBlender diagnostic enabled: maxIndex={}, darkerdepths={}, deeperdarker={}, caveCompatibilityMode={}, directUndergroundCompat={}",
+					this.maxIndex,
+					this.darkerDepthsIndex,
+					this.deeperDarkerIndex,
+					this.caveCompatibilityMode,
+					this.isDirectUndergroundCompatEnabled()
+				);
+			}
 		}
 //
 //    	registryAccess.lookup(RTFRegistries.PRESET).flatMap((registry) -> {
@@ -92,7 +95,7 @@ class MixinParameterList<T> {
     }
 
 	@Redirect(
-		method = "findValuePositional",
+		target = @Desc(value = "findValuePositional", args = {Climate.TargetPoint.class, int.class, int.class, int.class}, ret = Object.class),
 		at = @At(
 			value = "INVOKE",
 			target = "Lnet/minecraft/world/level/biome/Climate$ParameterList;getUniqueness(III)I"
@@ -100,17 +103,18 @@ class MixinParameterList<T> {
 		require = 0	
 	)
     public int getUniqueness(Climate.ParameterList<T> parameterList, int x, int y, int z, Climate.TargetPoint targetPoint) {
+		IExtendedParameterList<?> original = (IExtendedParameterList<?>) (Object) parameterList;
 		if((Object) targetPoint instanceof TBTargetPoint tbTargetPoint) {
 			double uniqueness = tbTargetPoint.getUniqueness();
 			if(Double.isNaN(uniqueness)) {
-				int selected = this.getUniqueness(x, y, z);
+				int selected = original.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, false);
 				return selected;
 			}
 			float depth = Climate.unquantizeCoord(targetPoint.depth());
 			boolean underground = depth >= UNDERGROUND_DEPTH_THRESHOLD || (hasUndergroundBiomeCompatTarget() && QuartPos.toBlock(y) < CAVE_BIOME_COMPAT_Y_MAX);
 			if(underground) {
-				int selected = this.getUniqueness(x, y, z);
+				int selected = original.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, true);
 				return selected;
 			}
@@ -118,7 +122,7 @@ class MixinParameterList<T> {
 			this.recordDiagnosticSelection(selected, false, false);
 			return selected;
 		} else {
-			throw new IllegalStateException();
+			return original.getUniqueness(x, y, z);
 		}
     }
 
@@ -138,11 +142,6 @@ class MixinParameterList<T> {
 			callback.setReturnValue(selected);
 		}
 	}
-
-	@Shadow
-    public int getUniqueness(int x, int y, int z) {
-    	throw new UnsupportedOperationException();
-    }
 
 	private static boolean hasUndergroundBiomeCompatTarget() {
 		Boolean target = undergroundBiomeCompatTarget;

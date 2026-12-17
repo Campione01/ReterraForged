@@ -21,7 +21,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -39,7 +41,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandma
  * The lazy overlay over hand-made landmasses ({@link SyntheticLandmasses}): where it resolves, how often it computes, what it
  * remembers, and that the local sea rules decide every block alike whatever was asked first.
  */
-@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(TestDeadlines.class)
 class LazyFluvialOverlayTest {
 	static final LocalSeaRules RULES = new LocalSeaRules(768, 512);
 	static final long KEY_A = RealisticFluvialOverlay.continentKey(7, -3), KEY_B = RealisticFluvialOverlay.continentKey(-11, 40);
@@ -113,13 +116,13 @@ class LazyFluvialOverlayTest {
 			try (var workers = Executors.newFixedThreadPool(2)) {
 				try {
 					var firstRead = workers.submit(() -> first.owns(100, 100));
-					assertTrue(world.begun.await(20, TimeUnit.SECONDS), "the first read did not enter the owner scheduler");
+					assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "the first read did not enter the owner scheduler");
 					assertEquals(LandmassPriority.BLOCKING, owner.status().landmasses().getFirst().priority());
 					var secondRead = workers.submit(() -> second.owns(104, 104));
 					await(() -> owner.stats().maxWaiting() == 2, "both reads wait on the owner's flight");
 					world.gate.countDown();
-					assertTrue(firstRead.get(20, TimeUnit.SECONDS));
-					assertTrue(secondRead.get(20, TimeUnit.SECONDS));
+					assertTrue(TestDeadlines.get(firstRead, 20, TimeUnit.SECONDS));
+					assertTrue(TestDeadlines.get(secondRead, 20, TimeUnit.SECONDS));
 					assertTrue(FluvialOverlay.ready(mirror, 96, 96, 112, 112));
 					assertEquals(1, land.computes.get());
 					assertEquals(1, owner.stats().flights().size());
@@ -147,7 +150,7 @@ class LazyFluvialOverlayTest {
 			try {
 				assertFalse(FluvialOverlay.ready(mirror, 15352, -8, 15368, 8));
 				FluvialOverlay.request(mirror, 15352, -8, 15368, 8, priority);
-				assertTrue(world.begun.await(20, TimeUnit.SECONDS), "the owner scheduler did not receive " + priority);
+				assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "the owner scheduler did not receive " + priority);
 				assertEquals(LandmassPriority.valueOf(priority.name()), owner.status().landmasses().getFirst().priority());
 				assertEquals(List.of(land.start), world.order);
 			} finally {
@@ -230,16 +233,14 @@ class LazyFluvialOverlayTest {
 			started.add(thread);
 			thread.start();
 		}
-		assertTrue(world.begun.await(20, TimeUnit.SECONDS), "no computation began");
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-		while (overlay.stats().maxWaiting() < threads && System.nanoTime() < deadline) {
-			Thread.sleep(5L);
-		}
+		assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "no computation began");
+		TestDeadlines.await(() -> overlay.stats().maxWaiting() >= threads, 20, TimeUnit.SECONDS,
+			"all queries wait for the one computation");
 		assertEquals(threads, overlay.stats().maxWaiting(), "not every thread waited for the one computation");
 		assertEquals(0, answered.get(), "a thread was answered before the landmass was computed");
 		world.gate.countDown();
 		for (Thread thread : started) {
-			thread.join(20000L);
+			TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
 			assertFalse(thread.isAlive());
 		}
 		assertEquals(threads, answered.get());
@@ -266,16 +267,13 @@ class LazyFluvialOverlayTest {
 				started.add(thread);
 				thread.start();
 			}
-			assertTrue(world.begun.await(20, TimeUnit.SECONDS), "fewer than " + limit + " computations began");
-			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-			while (overlay.stats().maxWaiting() < touches.length && System.nanoTime() < deadline) {
-				Thread.sleep(5L);
-			}
-			Thread.sleep(50L);
+			assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "fewer than " + limit + " computations began");
+			TestDeadlines.await(() -> overlay.stats().maxWaiting() >= touches.length, 20, TimeUnit.SECONDS,
+				"all queries wait for landmass computations");
 			assertEquals(limit, world.computing.get(), "computations running under a limit of " + limit);
 			world.gate.countDown();
 			for (Thread thread : started) {
-				thread.join(20000L);
+				TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
 				assertFalse(thread.isAlive());
 			}
 			assertEquals(limit, world.mostComputing.get());
@@ -513,7 +511,7 @@ class LazyFluvialOverlayTest {
 				thread.start();
 			}
 			for (Thread thread : started) {
-				thread.join(60000L);
+				TestDeadlines.join(thread, 60, TimeUnit.SECONDS);
 				assertFalse(thread.isAlive());
 			}
 			if (failed.get() != null) {

@@ -73,6 +73,12 @@ public final class GateFixtures {
     private static final List<String> failures = new ArrayList<>();
     private static int passed;
 
+    public static void assertLiftedLakeBed() {
+        GateFixturesForcing.lakeNodeAboveLevel((name, ok, detail) -> {
+            if (!ok) throw new AssertionError(name + " [" + detail + "]");
+        });
+    }
+
     public static void main(String[] args) {
         long t0 = System.nanoTime();
         GateFixtures5b.fluxOff();
@@ -3468,7 +3474,7 @@ public final class GateFixtures {
     static void publicSettings() {
         Map<String, Object> d = PublicSettings.apply(ErosionParameters.builder(), 1.0, 1.0, 1.0).build().asMap();
         Map<String, Object> c = PublicSettings.apply(ErosionParameters.builder(), 0.5, 1.0, 2.0).build().asMap();
-        boolean ok = PublicSettings.MAPPING_VERSION == 2
+        boolean ok = PublicSettings.LEGACY_MAPPING_VERSION == 2 && PublicSettings.MAPPING_VERSION == 3
             && num(d, "strength") == 3.0 && num(d, "maxIncision") == 96.0 && num(d, "channelHeadArea") == 30000.0
             && num(d, "floodplainWidthFactor") == 6.0 && num(d, "lakeMinDepth") == 8.0 && num(d, "lakeMinArea") == 9216.0
             && num(d, "lakeDrainMax") == 6.0 && num(d, "breachMaxDepth") == 24.0 && num(d, "shallowLakeAreaFactor") == 4.0
@@ -3487,7 +3493,7 @@ public final class GateFixtures {
                 rejected++;
             }
         }
-        report("public settings mapping 2: measured levels exact, network room 3.5, out of range rejected",
+        report("public settings mappings: legacy 2 and production 3, measured levels exact, network room 3.5, out of range rejected",
             ok && room && rejected == bad.length, rejected + " of " + bad.length + " rejected");
         Map<String, Object> low = PublicSettings.apply(ErosionParameters.builder(), 1.0, 1.0, 0.25).build().asMap();
         Map<String, Object> half = PublicSettings.apply(ErosionParameters.builder(), 1.0, 1.0, 0.5).build().asMap();

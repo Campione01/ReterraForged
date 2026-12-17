@@ -12,9 +12,11 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.EffectiveFluvialSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.EffectiveFluvialSettings.Round6Values;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Key;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -42,14 +44,19 @@ class EffectiveFluvialSettingsTest {
 			try (var live = new CanonicalLandmassSource(preset, noise, SEED)) {
 				// Both snapshots are the inputs to their production preparation paths.
 				int budget = settings.quality.nodeBudget();
-				assertEquals(editor.effectiveSettings(), live.effectiveSettings(budget));
-				assertEquals(edited ? 45 : 30, editor.effectiveSettings().requested().landscapeAge());
-				assertEquals(30, editor.effectiveSettings().effective().round6().landscapeAge());
-				assertEquals(edited ? 0.75 : 1.0, editor.effectiveSettings().effective().erosionStrength());
-				assertEquals(new FluvialSettingCatalog.Pending(12), editor.effectiveSettings().status(Key.LANDSCAPE_AGE));
+				var snapshot = editor.effectiveSettings();
+				var expected = edited ? new Round6Values(45, 125, 125, 75, 125) : new Round6Values(30, 100, 100, 100, 100);
+				assertEquals(snapshot, live.effectiveSettings(budget));
+				assertEquals(expected, snapshot.requested());
+				assertEquals(expected, snapshot.effective().round6());
+				assertEquals(edited ? 0.75 : 1.0, snapshot.effective().erosionStrength());
+				assertEquals(edited ? -17 : 0, snapshot.effective().evolutionSeed());
+				for (Key key : FluvialSettingCatalog.ROUND6_FIELDS) {
+					assertEquals(new FluvialSettingCatalog.Active(), snapshot.status(key), key.name());
+				}
 				settings.landscapeAge = 60;
-				assertEquals(editor.effectiveSettings(), live.effectiveSettings(budget));
-				assertEquals(edited ? 45 : 30, editor.effectiveSettings().requested().landscapeAge());
+				assertEquals(snapshot, editor.effectiveSettings());
+				assertEquals(snapshot, live.effectiveSettings(budget));
 			}
 		}
 	}
@@ -59,21 +66,24 @@ class EffectiveFluvialSettingsTest {
 		var defaults = FluvialErosionSettings.makeDefault();
 		var edited = defaults.copy();
 		editRound6(edited);
-		var old = EffectiveFluvialSettings.resolve(defaults);
-		var draft = EffectiveFluvialSettings.resolve(edited);
-		assertFalse(old.requested().equals(draft.requested()));
-		assertTrue(old.sameEffectiveTuple(draft));
+		var productionDefault = EffectiveFluvialSettings.resolve(defaults);
+		var productionEdited = EffectiveFluvialSettings.resolve(edited);
+		assertFalse(productionDefault.sameEffectiveTuple(productionEdited));
 
+		var ageOnly = defaults.copy();
+		ageOnly.landscapeAge = edited.landscapeAge;
 		var active = Set.of(Key.LANDSCAPE_AGE);
 		int budget = defaults.quality.nodeBudget();
-		var appliedDefault = EffectiveFluvialSettings.resolve(defaults, budget, active);
-		var applied = EffectiveFluvialSettings.resolve(edited, budget, active);
-		assertEquals(45, applied.effective().round6().landscapeAge());
-		assertEquals(100, applied.effective().round6().densityTicks());
-		assertEquals(new FluvialSettingCatalog.Active(), applied.status(Key.LANDSCAPE_AGE));
-		assertEquals(new FluvialSettingCatalog.Pending(12), applied.status(Key.DENSITY));
-		assertNotEquals(appliedDefault.effective(), applied.effective());
-		assertFalse(old.sameEffectiveTuple(appliedDefault));
+		var partialDefault = EffectiveFluvialSettings.resolve(defaults, budget, active);
+		var partialAgeOnly = EffectiveFluvialSettings.resolve(ageOnly, budget, active);
+		var partialEdited = EffectiveFluvialSettings.resolve(edited, budget, active);
+		assertNotEquals(partialAgeOnly.requested(), partialEdited.requested());
+		assertTrue(partialAgeOnly.sameEffectiveTuple(partialEdited));
+		assertFalse(partialDefault.sameEffectiveTuple(partialEdited));
+		assertEquals(new Round6Values(45, 100, 100, 100, 100), partialEdited.effective().round6());
+		assertEquals(new FluvialSettingCatalog.Active(), partialEdited.status(Key.LANDSCAPE_AGE));
+		assertEquals(new FluvialSettingCatalog.Pending(12), partialEdited.status(Key.DENSITY));
+		assertFalse(productionDefault.sameEffectiveTuple(partialDefault));
 	}
 
 	@Test
@@ -126,8 +136,11 @@ class EffectiveFluvialSettingsTest {
 	@Test
 	void commonShapingProjectionMatchesTheProposedM1GoldenCases() {
 		var settings = FluvialErosionSettings.makeDefault();
+		var enabled = EffectiveFluvialSettings.resolve(settings);
+		settings.runoffProfile = FluvialRunoffProfile.LEGACY;
 		var active = FluvialSettingCatalog.ROUND6_FIELDS;
 		var editor = EffectiveFluvialSettings.resolve(settings, FluvialQuality.BALANCED.nodeBudget(), active);
+		assertNotEquals(editor.worldShaping(), enabled.worldShaping());
 		assertShapingPreimage(editor,
 			"000000030000001e00000064000000640000006400000064"
 				+ "3ff00000000000003ff00000000000003ff000000000000000000000",

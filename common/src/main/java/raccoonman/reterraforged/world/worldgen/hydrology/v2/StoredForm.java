@@ -1,11 +1,13 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 
 /**
  * The stored form of a result: everything the read layer needs and nothing else. A header, square tiles of lattice rasters
  * (each self-contained for sampling: it carries the apron the cubic B-spline and the water-distance search read) and the
- * channel and lake vectors. Envelope, compression and files belong to the caller.
+ * channel and lake vectors and optional adaptive facts. Envelope, compression and files belong to the caller.
  * <p>
  * Lattice node (i, j) sits at block (originX + i * spacing, originZ + j * spacing). Tile (tx, tz) owns the nodes
  * i in [tx * TILE, tx * TILE + TILE), j likewise; its arrays have EDGE x EDGE entries, row-major, entry (a, b) holding node
@@ -36,7 +38,15 @@ public final class StoredForm {
      * stands as a cliff), absent where it would be all 0. Revision 5b keeps version 5: a tile may carry two more optional
      * rasters, alluvium and flags2 (absent where all 0, so a form without sediment is a revision-5a form bit for bit, and its
      * reading is 5a's); where they are present the reader adds the deposit rules. An optional float raster carries surviving land deposits with their solver precision. */
-    public static final int VERSION = 5;
+    public static final int LEGACY_VERSION = 5;
+    /** Delta 8 adds the optional certified adaptive facts. */
+    public static final int ADAPTIVE_VERSION = 7;
+    /** Delta 9 adds optional committed epoch history to the vectors product. */
+    public static final int EPOCH_HISTORY_VERSION = 8;
+    /** Delta 10 adds typed landform and point membership facts. */
+    public static final int PREVIOUS_VERSION = 9;
+    /** Delta 11 adds resolved exact-block column overrides. */
+    public static final int VERSION = 10;
 
     /** Cell flag bits of the stored form (one byte per node). */
     public static final int OWNED = 1;
@@ -54,6 +64,8 @@ public final class StoredForm {
 
     /** Revision 5b, second flag raster: node raised by the sediment pass by at least one block (the reader's floor rule). */
     public static final int DEPOSIT = 4;
+    /** Land admitted by an epoch mask or its certified drainage exception. */
+    public static final int WRITE_SUPPORT = 16;
     /** Revision 5b, second flag raster: node raised by sediment at all (a land deposit, a lake bed fill or a sea shoal). */
     public static final int RAISED = 64;
     /** Revision 5e, second flag raster: node cut by a committed capture (the corridor). */
@@ -86,6 +98,12 @@ public final class StoredForm {
             this(originX, originZ, spacing, width, height, seaLevel, read, null);
         }
 
+        /** Reconstructs the version of a stored artifact, including the frozen legacy form. */
+        public Header(int version, double originX, double originZ, double spacing, int width, int height, double seaLevel,
+                      ReadParameters read) {
+            this(version, originX, originZ, spacing, width, height, seaLevel, read, null, null);
+        }
+
         Header(double originX, double originZ, double spacing, int width, int height, double seaLevel, ReadParameters read,
                TerraceDrainage terraceDrainage) {
             this(originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, null);
@@ -93,9 +111,18 @@ public final class StoredForm {
 
         Header(double originX, double originZ, double spacing, int width, int height, double seaLevel, ReadParameters read,
                TerraceDrainage terraceDrainage, DrainageJoins drainageJoins) {
+            this(LEGACY_VERSION, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, drainageJoins);
+        }
+
+        private Header(int version, double originX, double originZ, double spacing, int width, int height, double seaLevel,
+                       ReadParameters read, TerraceDrainage terraceDrainage, DrainageJoins drainageJoins) {
+            if (version != VERSION && version != PREVIOUS_VERSION && version != EPOCH_HISTORY_VERSION
+                && version != ADAPTIVE_VERSION && version != LEGACY_VERSION) {
+                throw new IllegalArgumentException("unsupported stored form " + version);
+            }
             this.terraceDrainage = terraceDrainage;
             this.drainageJoins = drainageJoins;
-            this.version = VERSION;
+            this.version = version;
             this.originX = originX;
             this.originZ = originZ;
             this.spacing = spacing;
@@ -105,6 +132,21 @@ public final class StoredForm {
             this.tilesX = (width + TILE - 1) / TILE;
             this.tilesZ = (height + TILE - 1) / TILE;
             this.read = read;
+        }
+
+        public Header withTerraceDrainage(TerraceDrainage drainage) {
+            return drainage == terraceDrainage ? this
+                : new Header(version, originX, originZ, spacing, width, height, seaLevel, read, drainage, drainageJoins);
+        }
+
+        Header withDrainageJoins(DrainageJoins joins) {
+            return joins == drainageJoins ? this
+                : new Header(version, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, joins);
+        }
+
+        private Header withCurrentVersion() {
+            return version == VERSION ? this
+                : new Header(VERSION, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, drainageJoins);
         }
     }
 
@@ -265,16 +307,82 @@ public final class StoredForm {
     public final ChannelVectors vectors;
     /** Revision 5e: the committed river captures, or null when there are none (then the form is a 5b form bit for bit). */
     public final CaptureTable captures;
+    private final AdaptiveFacts adaptiveFacts;
 
     public StoredForm(Header header, Tile[] tiles, ChannelVectors vectors) {
         this(header, tiles, vectors, null);
     }
 
     public StoredForm(Header header, Tile[] tiles, ChannelVectors vectors, CaptureTable captures) {
+        this(header, tiles, vectors, captures, AdaptiveFacts.EMPTY);
+    }
+
+    public StoredForm(Header header, Tile[] tiles, ChannelVectors vectors, CaptureTable captures, AdaptiveFacts adaptiveFacts) {
         this.header = header;
         this.tiles = tiles;
         this.vectors = vectors;
         this.captures = captures;
+        this.adaptiveFacts = Objects.requireNonNull(adaptiveFacts, "adaptive facts");
+        adaptiveFacts.requireCompatible(header, vectors);
+    }
+
+    public AdaptiveFacts adaptiveFacts() {
+        return adaptiveFacts;
+    }
+
+    public EpochHistoryFacts epochHistory() {
+        return adaptiveFacts.epochHistory();
+    }
+
+    public LandformFacts landformFacts() {
+        return adaptiveFacts.landformFacts();
+    }
+
+    public BlockFacts blockFacts() {
+        return adaptiveFacts.blockFacts();
+    }
+
+    /** Marks this form for the current production writer. The decoded terrain and optional facts are shared. */
+    public StoredForm withCurrentVersion() {
+        var latest = header.withCurrentVersion();
+        return latest == header ? this : new StoredForm(latest, tiles, vectors, captures, adaptiveFacts);
+    }
+
+    /** Attaches certified facts after terrain, vectors and water joins are committed. */
+    public StoredForm withAdaptiveFacts(LakeShoreRefinement shore, List<FineCorridor.Span> fineCorridors) {
+        return withAdaptiveFacts(shore, fineCorridors, null);
+    }
+
+    public StoredForm withAdaptiveFacts(LakeShoreRefinement shore, List<FineCorridor.Span> fineCorridors,
+                                        AdaptiveDrainage.Snapshot snapshot) {
+        var facts = AdaptiveFacts.of(shore, fineCorridors, snapshot).withEpochHistory(epochHistory())
+            .withLandformFacts(landformFacts()).withBlockFacts(blockFacts());
+        var versioned = facts.isEmpty() ? header : header.withCurrentVersion();
+        return facts == adaptiveFacts ? this : new StoredForm(versioned, tiles, vectors, captures, facts);
+    }
+
+    /** Attaches immutable receipts and geometry after the last committed epoch. */
+    public StoredForm withEpochHistory(EpochHistoryFacts history) {
+        var facts = adaptiveFacts.withEpochHistory(history);
+        if (facts == adaptiveFacts) return this;
+        var versioned = history.isEmpty() ? header : header.withCurrentVersion();
+        return new StoredForm(versioned, tiles, vectors, captures, facts);
+    }
+
+    /** Attaches the compiled detailed landform and point descriptors. */
+    public StoredForm withLandformFacts(LandformFacts landforms) {
+        var facts = adaptiveFacts.withLandformFacts(landforms);
+        if (facts == adaptiveFacts) return this;
+        var versioned = landforms.isEmpty() ? header : header.withCurrentVersion();
+        return new StoredForm(versioned, tiles, vectors, captures, facts);
+    }
+
+    /** Attaches resolved integer block overrides and their material spans. */
+    public StoredForm withBlockFacts(BlockFacts blocks) {
+        var facts = adaptiveFacts.withBlockFacts(blocks);
+        if (facts == adaptiveFacts) return this;
+        var versioned = blocks.isEmpty() ? header : header.withCurrentVersion();
+        return new StoredForm(versioned, tiles, vectors, captures, facts);
     }
 
     /**
@@ -287,7 +395,7 @@ public final class StoredForm {
         for (int i = 0; i < next.length; i++) {
             if (next[i] != null) next[i] = next[i].sharing(like.tiles[i]);
         }
-        return new StoredForm(header, next, vectors, captures);
+        return new StoredForm(header, next, vectors, captures, adaptiveFacts);
     }
 
     /**

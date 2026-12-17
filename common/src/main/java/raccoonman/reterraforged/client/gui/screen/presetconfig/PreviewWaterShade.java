@@ -34,6 +34,7 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	static final double LAKE_FULL = 0.5;
 
 	private final List<RealisticFluvialOverlay.Island> islands;
+	private final RealisticFluvialOverlay.IslandOwners owners;
 	// Each island's raster tiles for its lake nodes; null where only the read layer's footprint answers.
 	private final List<TileSource> tiles;
 	private final Runnable checkCurrent;
@@ -50,6 +51,7 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	PreviewWaterShade(List<RealisticFluvialOverlay.Island> islands, List<TileSource> tiles, Runnable checkCurrent, LongConsumer spend) {
 		if (tiles.size() != islands.size()) throw new IllegalArgumentException("One tile source per island");
 		this.islands = islands;
+		this.owners = new RealisticFluvialOverlay.IslandOwners(islands);
 		this.tiles = tiles;
 		this.checkCurrent = checkCurrent;
 		this.spend = spend;
@@ -187,14 +189,16 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 				int bx = (int) x, bz = (int) z;
 				this.spend.accept(1L + indexedSegments(reader.vectors(), bx, bz));
 				// Inland water is decided before the reader's base-dependent bank/sea classification.
-				reader.sample(bx, bz, reader.header().seaLevel, this.sample);
-				if (FluvialLandform.holdsWater(RealisticFluvialOverlay.landform(this.sample)) && !this.earlierOwner(islandIndex, bx, bz)) return true;
+				reader.sampleForClassification(bx, bz, reader.header().seaLevel, this.sample);
+				if (FluvialLandform.holdsWater(RealisticFluvialOverlay.landform(this.sample)) && !this.otherOwner(islandIndex, bx, bz)) return true;
 			}
 		}
 		return false;
 	}
 
-	private boolean earlierOwner(int islandIndex, int x, int z) {
+	private boolean otherOwner(int islandIndex, int x, int z) {
+		int exact = this.owners.unattachedIndexAt(x, z);
+		if (exact >= 0) return exact != islandIndex;
 		for (int i = 0; i < islandIndex; i++) {
 			var earlier = this.islands.get(i);
 			if (x >= earlier.minX() && x <= earlier.maxX() && z >= earlier.minZ() && z <= earlier.maxZ()) {

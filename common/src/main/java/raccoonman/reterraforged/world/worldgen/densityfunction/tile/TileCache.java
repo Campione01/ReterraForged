@@ -13,6 +13,7 @@ import raccoonman.reterraforged.concurrent.cache.Cache;
 import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.cache.CacheManager;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
@@ -45,10 +46,14 @@ public class TileCache implements TileFactory {
 
 	@Nullable
 	public Tile provideIfPresent(int tileX, int tileZ) {
+		boolean search = this.generator.getFluvialOverlay() != null && HydrologySearch.active(this.generator.getFluvialOverlay());
+		if (search) HydrologySearch.checkTime();
 		try (var scope = this.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
 			if (scope != null) FluvialQueryOrigin.checkInterrupted();
 			this.requireLiveOwner();
-			CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
+			long key = PosUtil.pack(tileX, tileZ);
+			CacheEntry<Entry> entry = search ? this.cache.getIfAvailable(key, HydrologySearch::unavailable) : this.cache.get(key);
+			if (search && entry != null && !entry.isDone()) throw HydrologySearch.unavailable();
 			Tile tile = entry != null && !failed(entry) ? this.read(entry).tile : null;
 			if (scope != null) FluvialQueryOrigin.checkInterrupted();
 			return tile;
@@ -62,6 +67,11 @@ public class TileCache implements TileFactory {
 
 	@Override
 	public Tile provide(int tileX, int tileZ) {
+		if (this.generator.getFluvialOverlay() != null && HydrologySearch.active(this.generator.getFluvialOverlay())) {
+			Tile tile = this.provideIfPresent(tileX, tileZ);
+			if (tile == null) throw HydrologySearch.unavailable();
+			return tile;
+		}
 		try (var scope = this.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
 			if (scope != null) FluvialQueryOrigin.checkInterrupted();
 			this.requireLiveOwner();

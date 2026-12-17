@@ -46,6 +46,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 class FluvialFreezePolicyTest {
 	private static final Levels LEVELS = new Levels(256, 63);
@@ -207,7 +208,76 @@ class FluvialFreezePolicyTest {
 	}
 
 	@Test
-	void onlyTheIceCapChangesInTheNativeBlocksAndTerrainPlan() {
+	void preparedRillKeepsItsLiquidCapThroughTheExistingWeatherProtection() {
+		Holder<Biome> snow = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		BiomeManager manager = new BiomeManager((x, y, z) -> snow, 0L);
+		RillPlan.Column rill = new RillPlan.Column(4, 4, 191, 192);
+		BlockPos water = new BlockPos(rill.x(), rill.waterY(), rill.z());
+		BlockPos ordinary = water.east(5);
+		Cell cell = new Cell();
+		WaterPlan plan = FluvialWaterPlanner.plan(LEVELS, (x, z) -> {
+			cell.reset();
+			if (x == rill.x() && z == rill.z()) {
+				FluvialMarks.rill(cell, rill, LEVELS.scale(rill.waterY()));
+			} else if (x == ordinary.getX() && z == ordinary.getZ()) {
+				FluvialMarks.channel(cell, 1.0F);
+				cell.height = LEVELS.scale(ordinary.getY() - 1);
+				cell.fluvialWaterLevel = LEVELS.scale(ordinary.getY());
+			}
+			return cell;
+		}, 0, 0, FluvialWaterPlacement.freezer(manager));
+		var chunk = newFreezeChunk(new ChunkPos(0, 0));
+		BlockState stone = Blocks.STONE.defaultBlockState();
+		chunk.setBlockState(water.below(), stone, false);
+		chunk.setBlockState(ordinary.below(), stone, false);
+		FluvialWaterPlacement.apply(chunk, manager, plan, stone);
+		assertSame(Blocks.WATER.defaultBlockState(), chunk.getBlockState(water));
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(chunk.reader(), water));
+		assertSame(Blocks.ICE.defaultBlockState(), chunk.getBlockState(ordinary));
+
+		var tag = new CompoundTag();
+		FluvialFreezeProtection.write(chunk, tag);
+		var reloaded = newFreezeChunk(chunk.getPos());
+		reloaded.setBlockState(water, Blocks.WATER.defaultBlockState(), false);
+		FluvialFreezeProtection.read(reloaded, tag);
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(reloaded.reader(), water));
+	}
+
+	@Test
+	void frozenLakeKeepsItsBedAndFeedsTheRillAtTheOutletPlane() {
+		RillPlan.Column inlet = new RillPlan.Column(15, 4, 190, 192);
+		RillPlan.Column fall = new RillPlan.Column(16, 4, 188, 189);
+		Cell cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler columns = (x, z) -> {
+			cell.reset();
+			if (z == 4) {
+				if (x == 14) {
+					FluvialMarks.lake(cell, false, LEVELS.scale(192));
+					cell.height = LEVELS.scale(191);
+				} else if (x == inlet.x()) {
+					FluvialMarks.rill(cell, inlet, LEVELS.scale(inlet.waterY()));
+				} else if (x == fall.x()) {
+					FluvialMarks.rill(cell, fall, LEVELS.scale(fall.waterY()));
+				}
+			}
+			return cell;
+		};
+		FluvialWaterPlanner.Freezer frozen = (x, y, z) -> true;
+		WaterPlan west = FluvialWaterPlanner.plan(LEVELS, columns, 0, 0, frozen);
+		WaterPlan east = FluvialWaterPlanner.plan(LEVELS, columns, 16, 0, frozen);
+		int lakeColumn = WaterPlan.column(14, 4);
+		assertEquals(191, west.bed(lakeColumn), "an outlet supplied at the lake plane requires no deeper lake bed");
+		assertEquals(WaterPlan.ICE, west.profile(lakeColumn)[0]);
+		int inletColumn = WaterPlan.column(15, 4);
+		assertEquals(inlet.bedY(), west.bed(inletColumn));
+		assertEquals(192, west.waterTop(inletColumn), "the lake-fed crest stays liquid without moving the prepared bed");
+		assertEquals(WaterPlan.SOURCE, west.profile(inletColumn)[1]);
+		assertEquals(192, east.waterTop(WaterPlan.column(0, 4)));
+		assertEquals(193, east.sealTop(WaterPlan.column(0, 5)), "the rim uses the settled crest, including the incoming fall");
+	}
+
+	@Test
+	void theFreezePolicyChangesTheCapAndKeepsTheTerrainPlan() {
 		var taiga = biomes.getOrThrow(Biomes.TAIGA);
 		var frozenRiver = biomes.getOrThrow(Biomes.FROZEN_RIVER);
 		assertCapWitness("alpine regular-taiga river", FluvialLandform.CHANNEL, taiga, null, ALPINE_WATER, Blocks.WATER.defaultBlockState());
@@ -241,12 +311,26 @@ class FluvialFreezePolicyTest {
 		assertSameGeometry(before, after);
 		ProtoChunk oldChunk = writeNativeBlocks(manager, before);
 		ProtoChunk newChunk = writeNativeBlocks(manager, after);
-		assertSame(Blocks.ICE.defaultBlockState(), oldChunk.getBlockState(pos), name + " baseline");
+		BlockState baselineCap = oldChunk.getBlockState(pos);
+		assertSame(Blocks.ICE.defaultBlockState(), baselineCap, name + " baseline");
 		assertSame(expected, newChunk.getBlockState(pos), name + " candidate");
-		assertSame(Blocks.STONE.defaultBlockState(), oldChunk.getBlockState(pos.below()), name + " baseline bed");
-		assertSame(oldChunk.getBlockState(pos.below()), newChunk.getBlockState(pos.below()), name + " candidate bed");
-		System.out.printf("[freeze] %s at %s: %s -> %s, bed stays %s%n", name, pos,
-			oldChunk.getBlockState(pos), newChunk.getBlockState(pos), newChunk.getBlockState(pos.below()));
+		BlockPos bed = pos.below();
+		BlockState baselineBed = oldChunk.getBlockState(bed);
+		// Single-block ice now receives the gravel fallback.
+		assertSame(Blocks.GRAVEL.defaultBlockState(), baselineBed, name + " baseline bed");
+		BlockState freshCandidateBed = newChunk.getBlockState(bed);
+		BlockState candidateBed = freshCandidateBed;
+		if (expected.is(Blocks.WATER)) {
+			int column = WaterPlan.column(pos.getX(), pos.getZ());
+			assertEquals(WaterPlan.SOURCE_OVER_UNCHANGED_BED, after.profile(column)[0], name + " restored source");
+			assertSame(Blocks.STONE.defaultBlockState(), freshCandidateBed, name + " source keeps the original stone bed");
+			FluvialWaterPlacement.apply(oldChunk, manager, after, Blocks.STONE.defaultBlockState());
+			assertSame(expected, oldChunk.getBlockState(pos), name + " source over the dressed bed");
+			candidateBed = oldChunk.getBlockState(bed);
+		}
+		assertSame(baselineBed, candidateBed, name + " candidate bed");
+		System.out.printf("[freeze] %s at %s: %s -> %s, fresh candidate bed %s, dressed candidate bed %s%n", name, pos,
+			baselineCap, expected, freshCandidateBed, candidateBed);
 	}
 
 	private static void assertSameGeometry(WaterPlan before, WaterPlan after) {

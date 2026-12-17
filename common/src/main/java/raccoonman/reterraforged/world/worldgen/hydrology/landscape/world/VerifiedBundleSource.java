@@ -45,7 +45,8 @@ final class VerifiedBundleSource implements WorldFluvialRepositoryLoader.BundleS
 		}
 		boolean smallFrame = name.equals(CanonicalLandmassFile.FILE_NAME)
 			|| name.endsWith(ArtifactKey.suffix(ArtifactKind.MANIFEST))
-			|| name.endsWith(ArtifactKey.suffix(ArtifactKind.VECTORS));
+			|| name.endsWith(ArtifactKey.suffix(ArtifactKind.VECTORS))
+			|| name.endsWith(ArtifactKey.suffix(ArtifactKind.RILLS));
 		return new FrameInput(this.source.open(name), name, null, smallFrame ? this.available : 0);
 	}
 

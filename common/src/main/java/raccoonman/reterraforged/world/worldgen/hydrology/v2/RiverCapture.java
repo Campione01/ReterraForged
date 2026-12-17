@@ -5,6 +5,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /**
  * Revision 5e: river capture at a lake-update step (SPEC-V2-REV5E-DESIGN.md). Catchment labels and the links to the nearest
@@ -30,7 +32,7 @@ public final class RiverCapture {
         public int head;
         public int passVictim;
         public int passAggressor;
-        /** The capture point's area before the capture, blocks^2. */
+        /** Area moved in blocks squared. Revision 5e reports the former weighted area at the capture point. */
         public double areaMoved;
         public int oldOutlet;
         public int newOutlet;
@@ -46,6 +48,7 @@ public final class RiverCapture {
         /** The capture point's receiver before the cut (the head of the beheaded reach). */
         public int oldReceiver;
         public int[] corridor;
+        EpochEvidence epochEvidence;
         /** At the end of the run (D179): the outlet the capture point drains to, its area, the old receiver's area, the final
          * height of the pass nodes and their RTF base, and the deepest final lowering below RTF on the corridor. */
         public int endOutlet = -1;
@@ -84,12 +87,31 @@ public final class RiverCapture {
         public int skippedShared;
         public int committed;
         public double seconds;
+        boolean epochTransaction;
+        double cutCap;
+        int reverted;
+        int exactChecks;
+        int rollbackChecks;
+        int rejectedMouth;
+        int rejectedOutletArea;
+        int rejectedMaterial;
     }
 
     public static final class Report {
         public final List<Event> events = new ArrayList<>();
         public final List<StepCount> steps = new ArrayList<>();
         public double seconds;
+    }
+
+    record EpochEvidence(float oldMouthBed, float newMouthBed, double totalGeometric, double totalWeighted,
+                         double outletMovedGeometric, double outletMovedWeighted) {}
+
+    record EpochResult(StepCount count, Event event, CaptureTerrainTrial.Receipt receipt) {
+        void publish(Report report) {
+            report.steps.add(count);
+            report.seconds += count.seconds;
+            if (event != null) report.events.add(event);
+        }
     }
 
     private final Lattice lattice;
@@ -99,6 +121,14 @@ public final class RiverCapture {
 
     public RiverCapture(Lattice lattice) {
         this.lattice = lattice;
+    }
+
+    /** Revision 6 uses the exact epoch Flow and keeps the accepted event private until the enclosing epoch commits. */
+    EpochResult applyEpoch(ErosionState state, FlowRouting routing, EpochDrainage topology, ErosionParameters parameters,
+                           double scale, boolean[] touched, RowParallel workers, SolveControl control, StageTimer timer,
+                           BooleanSupplier recordAttempt, Predicate<CaptureTerrainTrial.Receipt> reserveEvent) {
+        return CaptureEpoch.apply(state, routing, topology, parameters, scale, touched, workers, control, timer,
+            recordAttempt, reserveEvent);
     }
 
     /** The surface a node has when a rescale to {@code next} follows (ErosionSolver.rescale's formula); null view = z. */
@@ -637,6 +667,14 @@ public final class RiverCapture {
             x.put("basePassVictim", e.basePassVictim);
             x.put("endPassAggressor", e.endPassAggressor);
             x.put("endDeepestBelowBase", e.endDeepestBelowBase);
+            if (e.epochEvidence != null) {
+                x.put("oldMouthBed", e.epochEvidence.oldMouthBed());
+                x.put("newMouthBed", e.epochEvidence.newMouthBed());
+                x.put("totalOutletGeometricArea", e.epochEvidence.totalGeometric());
+                x.put("totalOutletWeightedArea", e.epochEvidence.totalWeighted());
+                x.put("transferredOutletGeometricArea", e.epochEvidence.outletMovedGeometric());
+                x.put("transferredOutletWeightedArea", e.epochEvidence.outletMovedWeighted());
+            }
             ev.add(x);
         }
         m.put("table", ev);
@@ -664,6 +702,15 @@ public final class RiverCapture {
             x.put("skippedShared", c.skippedShared);
             x.put("committed", c.committed);
             x.put("seconds", c.seconds);
+            if (c.epochTransaction) {
+                x.put("cutCap", c.cutCap);
+                x.put("reverted", c.reverted);
+                x.put("exactChecks", c.exactChecks);
+                x.put("rollbackChecks", c.rollbackChecks);
+                x.put("rejectedMouth", c.rejectedMouth);
+                x.put("rejectedOutletArea", c.rejectedOutletArea);
+                x.put("rejectedMaterial", c.rejectedMaterial);
+            }
             st.add(x);
         }
         m.put("perStep", st);

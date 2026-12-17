@@ -166,7 +166,7 @@ public final class GeodesicLandRegions {
 		synchronized (this.indexLock) { return List.copyOf(this.completed); }
 	}
 	public long retainedBytes() {
-		synchronized (this.indexLock) { return BASE_BYTES + this.regionBytes + indexBytes(this.buckets.size(), this.bucketReferences) + this.refused.retainedBytes() + this.grid.retainedBytes(); }
+		synchronized (this.indexLock) { return BASE_BYTES + this.regionBytes + indexBytes(this.buckets.size(), this.bucketReferences) + this.refused.bytes() + this.grid.retainedBytes(); }
 	}
 
 	/** Drops completed results; refused land stays remembered. Timings/counters remain cumulative so callers can measure deltas. */
@@ -218,7 +218,21 @@ public final class GeodesicLandRegions {
 			Objects.requireNonNull(nearestCoarseGuard), terrain));
 	}
 
+	Optional<GeodesicLandRegion> regionAt(int blockX, int blockZ, TerrainSurfaceSampler sampler,
+		@org.jetbrains.annotations.Nullable TerrainSurfaceSampler terrain, BooleanSupplier cancelled, Limits limits,
+		LongConsumer preflight, LongConsumer nearestCoarseGuard, Runnable onClosure) {
+		return regionAt(blockX, blockZ, new Work(sampler, cancelled, limits, preflight, nearestCoarseGuard, terrain), onClosure);
+	}
+
+	GeodesicLandRegion cachedRegionAt(int blockX, int blockZ) {
+		return find(blockX / FINE_SPACING, blockZ / FINE_SPACING);
+	}
+
 	private Optional<GeodesicLandRegion> regionAt(int blockX, int blockZ, Work work) {
+		return regionAt(blockX, blockZ, work, () -> {});
+	}
+
+	private Optional<GeodesicLandRegion> regionAt(int blockX, int blockZ, Work work, Runnable onClosure) {
 		if (blockX % FINE_SPACING != 0 || blockZ % FINE_SPACING != 0) throw new IllegalArgumentException("Geodesic seed is not 16-grid aligned");
 		check(work.cancelled);
 		int gx = blockX / FINE_SPACING, gz = blockZ / FINE_SPACING;
@@ -226,6 +240,7 @@ public final class GeodesicLandRegions {
 		if (cached != null) return guardedHit(cached, gx, gz, work);
 		var refusal = this.refused.find(RefusedLand.Grid.FINE, work.limits, blockX, blockZ);
 		if (refusal != null) throw refusal.failure(blockX, blockZ);
+		onClosure.run();
 		var flood = new Flood(this.floodAges.incrementAndGet(), gx, gz);
 		try {
 			for (;;) {

@@ -83,6 +83,10 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		return this.withExtraSettings(this.fluvialErosion, overrides);
 	}
 
+	public Preset withFluvialErosion(FluvialErosionSettings settings) {
+		return this.withExtraSettings(settings, this.overworldTerrainOverrides);
+	}
+
 	private Preset withExtraSettings(FluvialErosionSettings settings, Map<ResourceLocation, OverworldTerrainOverride> overrides) {
 		return new Preset(this.world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers, this.filters, this.structures, this.miscellaneous, settings, overrides);
 	}

@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import com.google.gson.JsonObject;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
@@ -30,18 +31,25 @@ public final class CanonicalSettingsFingerprint {
         return of(settings, forcing, ErosionOverrides.PRODUCTION);
     }
 
-    /** Algorithm 9 identifies the production values; only departures are appended to the settings identity. */
+    /** The frozen settings preimage is extended when forcing, overrides or the runoff profile select different inputs. */
     public static ArtifactFingerprint of(FluvialErosionSettings settings, ErosionForcing forcing, ErosionOverrides overrides) {
         FluvialSettingDescriptor.validate(settings).ifPresent(error -> { throw new IllegalArgumentException(error); });
         var bytes = ByteBuffer.allocate(40);
-        bytes.putInt(0x52544653).putInt(VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
+		bytes.putInt(0x52544653).putInt(VERSION).putInt(FluvialInputFingerprint.publicParametersVersion(forcing));
         bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount);
         bytes.putInt(settings.evolutionSeed);
         String suffix = forcing == ErosionForcing.PRODUCTION ? "" : "erosionForcing=" + forcing.name();
+		if (forcing == ErosionForcing.PRODUCTION) {
+			suffix = "round6=" + settings.landscapeAge + "/" + settings.sedimentTicks + "/" + settings.meanderTicks
+				+ "/" + settings.historyTicks + "/" + settings.densityTicks + "\n";
+		}
         if (!overrides.values().isEmpty()) {
             JsonObject changed = new JsonObject();
             overrides.values().forEach(changed::addProperty);
             suffix += changed;
+        }
+        if (settings.runoffProfile != FluvialRunoffProfile.LEGACY) {
+            suffix += "\nrunoffProfile=" + settings.runoffProfile.getSerializedName();
         }
         if (suffix.isEmpty()) return ArtifactFingerprint.hash(bytes.array());
         byte[] extra = suffix.getBytes(StandardCharsets.UTF_8);

@@ -28,6 +28,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * heads them, and the entry or seed that build would have written for them.
  */
 public final class OlderBuildFiles {
+	/** The previous-form producer, paired with the current form to exercise Decision 19 on an unreadable combination. */
+	public static final int UNREADABLE_OLDER_ALGORITHM = StoredFormFiles.PREVIOUS_PROD_ALGORITHM_VERSION;
+
 	private OlderBuildFiles() {
 	}
 

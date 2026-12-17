@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
@@ -21,8 +23,11 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
@@ -34,6 +39,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainReso
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Kind;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Scope;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.Budget;
@@ -46,6 +52,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPre
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.Refused;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.Resolved;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.UnownedLand;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMaterialAdmissionTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage.BlockBase;
 
 /** Cheap public-contract checks; real-island stored-form and timing proofs run separately from the 512 MiB suite. */
@@ -100,13 +112,13 @@ class LandmassPreparationTest {
 		})) {
 			var first = callers.submit(() -> concurrentResolve(preparation, entered, true));
 			var second = callers.submit(() -> concurrentResolve(preparation, entered, false));
-			assertInstanceOf(Cancelled.class, first.get(15, TimeUnit.SECONDS));
-			assertInstanceOf(NotLand.class, second.get(15, TimeUnit.SECONDS));
+			assertInstanceOf(Cancelled.class, TestDeadlines.get(first, 15, TimeUnit.SECONDS));
+			assertInstanceOf(NotLand.class, TestDeadlines.get(second, 15, TimeUnit.SECONDS));
 			var both = new CountDownLatch(2);
 			var third = callers.submit(() -> concurrentResolve(preparation, both, false));
 			var fourth = callers.submit(() -> concurrentResolve(preparation, both, false));
-			assertInstanceOf(NotLand.class, third.get(15, TimeUnit.SECONDS));
-			assertInstanceOf(NotLand.class, fourth.get(15, TimeUnit.SECONDS));
+			assertInstanceOf(NotLand.class, TestDeadlines.get(third, 15, TimeUnit.SECONDS));
+			assertInstanceOf(NotLand.class, TestDeadlines.get(fourth, 15, TimeUnit.SECONDS));
 		}
 		assertInstanceOf(NotLand.class, preparation.resolve(BlockPos.ZERO, work(() -> false)));
 		assertNoOwnedThreads();
@@ -184,21 +196,50 @@ class LandmassPreparationTest {
 		assertTrue(named.initialLattice().enclosed());
 		assertTrue(named.requiredHeapBytes() > 512L << 20);
 		assertTrue(named.initialHeapBytes() < 112L << 20);
-		assertEquals((FluvialQuality.DRAFT.nodeBudget() - (long) named.initialLattice().nodes()) * 370,
+		assertEquals((FluvialQuality.DRAFT.nodeBudget() - (long) named.initialLattice().nodes()) * 365,
 			named.requiredHeapBytes() - named.initialHeapBytes());
 		var initial = named.initialLattice();
 		var grown = new PreparationLattice(initial.originX(), initial.originZ(), initial.spacing(), initial.width() + 64, initial.height(), true);
 		assertTrue(named.growthHeapBytes(initial, grown) > named.initialHeapBytes());
-		// A growth step holds both ground arrays or the grown lattice's full arrays (370 bytes per node), whichever is more.
-		assertEquals(Math.max((long) grown.nodes() * 370, 13L * (initial.nodes() + grown.nodes())) - (long) initial.nodes() * 370,
+		// A growth step holds both ground arrays or the grown lattice's full arrays (365 bytes per node), whichever is more.
+		assertEquals(Math.max((long) grown.nodes() * 365, 13L * (initial.nodes() + grown.nodes())) - (long) initial.nodes() * 365,
 			named.growthHeapBytes(initial, grown) - named.initialHeapBytes());
 		assertTrue(named.growthHeapBytes(initial, grown) <= named.requiredHeapBytes());
 		for (int budget : new int[] {250_000, 500_000, 1_000_000, 2_000_000}) {
 			var plan = assertInstanceOf(Plan.class, preparation.plan(descriptor, new Budget(budget)));
-			assertEquals((96L << 20) + 32 + 49L * 2400 + 370L * budget, plan.requiredHeapBytes());
+			assertEquals((96L << 20) + 32 + 49L * 2400 + 365L * budget, plan.requiredHeapBytes());
 			assertEquals(PreparationLattice.coverageCandidate(plan.identityBounds(), budget, 8).orElseThrow(), plan.initialLattice());
 		}
 		assertEquals(FluvialQuality.BALANCED, preset.fluvialErosion().quality);
+	}
+
+	@Test
+	void editorAuthorsRillsFromTheFrozenPresetAndPlansReserveTheirWorkspace() {
+		var preset = realistic();
+		preset.rivers().rillsEnabled = true;
+		var noises = TestContexts.noise(preset);
+		var editor = FluvialPreparationRequest.forEditor(preset, noises, SEED);
+		var coreOnly = new FluvialPreparationRequest(preset, noises, SEED);
+		assertTrue(editor.authorRills());
+		assertFalse(coreOnly.authorRills());
+		assertEquals(coreOnly.inputFingerprint(), editor.inputFingerprint());
+		assertEquals(coreOnly.settingsFingerprint(), editor.settingsFingerprint());
+		assertEquals(coreOnly.spawnFirst(), editor.spawnFirst());
+
+		var descriptor = descriptor(preset);
+		var budget = new Budget(500_000);
+		var preparation = new LandmassPreparation(preset, noises, SEED, editor.authorRills());
+		var core = new LandmassPreparation(preset, noises, SEED, coreOnly.authorRills());
+		var authoredPlan = assertInstanceOf(Plan.class, preparation.plan(descriptor, budget));
+		var corePlan = assertInstanceOf(Plan.class, core.plan(descriptor, budget));
+		assertEquals(corePlan.initialLattice(), authoredPlan.initialLattice());
+		assertTrue(authoredPlan.initialHeapBytes() > corePlan.initialHeapBytes());
+		assertThrows(IllegalArgumentException.class, () -> preparation.compute(corePlan, work(() -> false)));
+		assertThrows(IllegalArgumentException.class, () -> core.compute(authoredPlan, work(() -> false)));
+
+		preset.rivers().rillsEnabled = false;
+		assertTrue(editor.authorRills(), "changing the source preset cannot change its frozen request");
+		assertFalse(FluvialPreparationRequest.forEditor(preset, noises, SEED).authorRills());
 	}
 
 	@Test
@@ -245,6 +286,551 @@ class LandmassPreparationTest {
 	}
 
 	@Test
+	void editorForecastUsesSerialPeakAndRoundsOneByteShortUpToTheNextHalfGiB() throws Exception {
+		var preset = realistic();
+		var clock = new AtomicLong();
+		var collector = new AdmissionCollector(clock::get, () -> {});
+		var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), SEED, () -> 8L << 30,
+			() -> { throw new AssertionError("preflight entered sampling"); }, collector, Origin.EDITOR);
+		var plan = assertInstanceOf(Plan.class, preparation.plan(descriptor(preset), new Named(FluvialQuality.BALANCED)));
+		FullModeMemoryForecast.Placement placement;
+		var context = CanonicalWorldFixture.context(preset, SEED, (x, z) -> true, new AtomicInteger());
+		try {
+			placement = FullModeMemoryForecast.Placement.from(context);
+		} finally {
+			context.close();
+		}
+		int capacity = raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers.capacity();
+		var input = preparation.memoryInput(plan, capacity + 2, placement);
+		assertEquals(capacity + 2, input.workers());
+		assertEquals(capacity, input.parallelism());
+		var forecast = FullModeMemoryForecast.MODEL.estimate(input);
+		assertTrue(forecast.bytes() > plan.initialHeapBytes());
+		assertEquals(forecast.bytes() - plan.initialHeapBytes(), forecast.maximumExcessBytes());
+		long exact = forecast.bytes() + 858_993_460L;
+		var free = new AtomicLong(exact);
+		var account = new HeapReservations(collector, clock::get, 8L << 30, free::get);
+		var other = encodedDescriptor(preset, LandmassKind.COARSE, new long[]{HydrologyDomainDescriptor.pack(3, 0)});
+		var second = assertInstanceOf(Plan.class, preparation.plan(other, new Named(FluvialQuality.BALANCED)));
+		var serial = List.of(input, preparation.memoryInput(second, capacity + 2, placement));
+		FullModeMemoryForecast model = request -> new FullModeMemoryForecast.Peak(
+			request.plan() == plan ? forecast.bytes() : forecast.bytes() - 1024, 1024);
+		assertNull(FluvialPreparationService.editorMemory(serial, account, model, null));
+		assertEquals(0, collector.collections());
+		free.decrementAndGet();
+		try (var warnings = new PreparationDomainsTest.HeapWarnings()) {
+			var refusal = FluvialPreparationService.editorMemory(serial, account, model,
+				new FluvialPreparationService.StartWindow(plan, () -> false));
+			assertNotNull(refusal);
+			assertEquals(Kind.NOT_ENOUGH_MEMORY, refusal.kind());
+			assertNull(refusal.memory());
+			assertEquals(8704, refusal.forecast().requiredMiB());
+			assertEquals(8192, refusal.forecast().maximumMiB());
+			assertFalse(refusal.forecast().lowerBound());
+			warnings.assertForecast();
+		}
+		assertEquals(1, collector.collections());
+		assertEquals(0, account.live());
+
+		// The neighbor times out, but the primary is still short. Use the same reading for
+		// its warning and heap recommendation, without collecting or sampling again.
+		var reads = new AtomicInteger();
+		var timed = new HeapReservations(collector, clock::get, 8L << 30, () -> {
+			reads.incrementAndGet();
+			return exact - 1;
+		});
+		var largerNeighbor = (FullModeMemoryForecast) request -> new FullModeMemoryForecast.Peak(
+			request.plan() == plan ? forecast.bytes() : forecast.bytes() + (1L << 30), 0);
+		try (var warnings = new PreparationDomainsTest.HeapWarnings()) {
+			var refusal = FluvialPreparationService.editorMemory(serial, timed, largerNeighbor,
+				new FluvialPreparationService.StartWindow(plan, () -> true));
+			assertNotNull(refusal);
+			assertEquals(8704, refusal.forecast().requiredMiB());
+			warnings.assertReading("LATTICE", forecast.bytes(), forecast.bytes() - 1);
+			assertEquals(2, collector.collections());
+			assertEquals(3, reads.get());
+		}
+	}
+
+	@Test
+	void wideHandbackLimitsOwnerReportsToPendingCoarseStorageAndReplacesThemOnReadmission() throws Exception {
+		var frame = GraphAdmissionFixture.materialFrame(true);
+		assertEquals(2_416_017_409L, NativeAdaptivePreparation.censusColumns(frame));
+		long n = frame.nodes(), mib = 1L << 20;
+		try (var fixture = GraphAdmissionFixture.materialEpoch(true)) {
+			var graph = fixture.staged(frame);
+			var account = fixture.reservations;
+			var owner = Thread.currentThread();
+			long pending = 296 * n + 320 * mib;
+			long free = 1_717_986_919L + pending - mib;
+			// Leave just one MiB of the coarse projection unpaid. The remaining graph claim is independent.
+			fixture.free.set(8L << 30);
+			graph.admit(336 * mib, 16 * mib, 296 * n - mib, AdaptiveDrainage.Allocation.RESUME, 0, Long.MAX_VALUE);
+			assertEquals(365 * n + 336 * mib, account.reserved());
+			assertEquals(14 * n, account.settled());
+			fixture.free.set(free + 1);
+			assertTrue(account.underPressureFor(owner), "no static credit or previous live report");
+			int[] workspace = new int[512 * 1024];
+			var foreign = new FutureTask<Void>(() -> { fixture.liveWorkspace(workspace); return null; });
+			Thread.ofPlatform().start(foreign);
+			TestDeadlines.get(foreign, 2, TimeUnit.SECONDS);
+			assertTrue(account.underPressureFor(owner), "foreign report ignored");
+			fixture.liveWorkspace(workspace);
+			assertFalse(account.underPressureFor(owner));
+			assertTrue(account.underPressure());
+			fixture.free.decrementAndGet();
+			assertTrue(account.underPressureFor(owner), "graph allowance cannot fund a second MiB");
+
+			// Even an unchanged reservation starts a fresh reporting window.
+			fixture.free.set(8L << 30);
+			graph.admit(336 * mib, 16 * mib, 296 * n - mib, AdaptiveDrainage.Allocation.RESUME, 0, Long.MAX_VALUE);
+			assertEquals(365 * n + 336 * mib, account.reserved());
+			assertEquals(14 * n, account.settled());
+			fixture.free.set(free + 1);
+			assertTrue(account.underPressureFor(owner), "no static credit or previous live report");
+			assertEquals(1, fixture.collector.collections());
+		}
+	}
+
+	@Test
+	void productionGraphCancellationPollDoesNotAcknowledgeSuspension() {
+		var preset = realistic();
+		var free = new AtomicLong(2L << 30);
+		var collector = new AdmissionCollector(System::nanoTime, () -> {});
+		var account = new HeapReservations(collector, System::nanoTime, free.get(), free::get);
+		var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), SEED, () -> 2L << 30,
+			() -> CanonicalWorldFixture.context(preset, SEED, (x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96,
+				new AtomicInteger()), collector, Origin.EDITOR);
+		var descriptor = assertInstanceOf(Resolved.class, preparation.resolve(BlockPos.ZERO, work(() -> false))).descriptor();
+		var plan = assertInstanceOf(Plan.class, preparation.plan(descriptor, new Named(FluvialQuality.DRAFT)));
+		var probing = new AtomicBoolean();
+		var stopped = new AtomicBoolean();
+		var work = new PreparationWork() {
+			@Override public boolean cancelled() { return stopped.get(); }
+			@Override public int threadPriority() { return Thread.NORM_PRIORITY - 1; }
+			@Override public int checkpoint(boolean await) {
+				assertFalse(await && probing.get(), "the shared cancellation poll cannot park the solve");
+				return 1;
+			}
+		};
+		preparation.solveInputForTest(input -> {
+			// This small editor graph polls the very same callback as a wide wait on live shortage.
+			var graph = assertInstanceOf(AdaptiveDrainage.MaterialAdmission.class, input.adaptiveEpoch.domain().graphAdmission());
+			probing.set(true);
+			free.set(0);
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> graph.admit(64L << 20, 1L << 20, 0, true));
+			stopped.set(true);
+			assertThrows(CancellationException.class, () -> graph.admit(64L << 20, 1L << 20, 0, true));
+			throw new CancellationException();
+		});
+		assertInstanceOf(Cancelled.class, preparation.compute(plan, work, null, null, account));
+		assertTrue(stopped.get());
+	}
+
+	@Test
+	void onlyWideGraphProjectionWaitsAndReservesAtTheTwentyPercentBoundary() throws Exception {
+		try (var wide = new GraphAdmissionFixture()) {
+			wide.admit(true, () -> {
+				wide.clock.set(AdmissionCollector.FLOOR_NANOS);
+				return false;
+			});
+			assertEquals(2, wide.collector.collections());
+			assertEquals(GraphAdmissionFixture.AFTER, wide.free.get());
+			assertEquals(GraphAdmissionFixture.GRAPH, wide.reservations.reserved());
+		}
+
+		java.util.function.BooleanSupplier noWait = () -> { throw new AssertionError("unexpected collection wait"); };
+		try (var ordinary = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			ordinary.afterCollection = GraphAdmissionFixture.EDITOR_AFTER - 1;
+			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> ordinary.admit(false, () -> false));
+			var memory = refused.outcome().memory();
+			assertEquals(GraphAdmissionFixture.PROJECTION, memory.requiredBytes());
+			assertEquals(memory.requiredBytes() - 1, memory.availableBytes());
+			assertEquals(2, ordinary.collector.collections(), "one final collection cannot grant a missing byte");
+			assertEquals(0, ordinary.clock.get());
+		}
+		long required = GraphAdmissionFixture.PROJECTION + GraphAdmissionFixture.HELD;
+		try (var fixed = new GraphAdmissionFixture(required - 1)) {
+			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> fixed.admit(true, noWait));
+			assertEquals(required, refused.outcome().memory().requiredBytes());
+			assertEquals(1, fixed.collector.collections());
+		}
+		try (var blocked = new GraphAdmissionFixture(); var other = blocked.reservations.open()) {
+			blocked.free.set(GraphAdmissionFixture.AFTER);
+			other.admit(1L << 20, 1L << 20, blocked.free.get(), blocked.reservations.snapshot());
+			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> blocked.admit(true, noWait));
+			assertTrue(refused.outcome().memory().shortage().othersInTheWay());
+			assertEquals(1, blocked.collector.collections());
+		}
+	}
+
+	@Test
+	void deferredGraphScratchOnlyOffsetsTheLiveProjection() throws Exception {
+		long deferred = 64L << 20;
+		try (var fixture = new GraphAdmissionFixture()) {
+			fixture.free.set(GraphAdmissionFixture.AFTER - deferred);
+			fixture.resumeWithDeferredScratch(deferred);
+			assertEquals(GraphAdmissionFixture.GRAPH, fixture.reservations.reserved());
+			assertEquals(0L, fixture.reservations.settled());
+			assertEquals(1, fixture.collector.collections());
+		}
+		try (var fixed = new GraphAdmissionFixture(GraphAdmissionFixture.PROJECTION + GraphAdmissionFixture.HELD - 1)) {
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> fixed.resumeWithDeferredScratch(deferred));
+		}
+	}
+
+	@Test
+	void validationAdmitsItsIncrementButNextProposalMustPayForGrowth() throws Exception {
+		var lattice = new PreparationLattice(0, 0, 8, 257, 257, true);
+		long n = 257L * 257;
+		long graph = 13L << 20, held = 2L << 20, proofs = 1L << 20;
+		long headroom = 32L << 20, reserve = 1_717_986_919L;
+		long live = (14 + 55 + 6) * n;
+		long increment = 28 * n + 40 * 1033; // validation with no adaptive ports
+		long growth = AdaptiveMaterialAdmissionTest.denseProposalGrowth(257);
+		assertEquals((3 * 8L + 13) * n, growth);
+		assertTrue(growth > increment);
+		long validation = headroom + graph - held - proofs + increment;
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.OTHER, lattice)) {
+			var budget = fixture.staged(lattice);
+			var resume = AdaptiveDrainage.Allocation.RESUME;
+			fixture.free.set(reserve + validation - 1);
+			var shortfall = assertThrows(LandmassPreparation.HeapRefusal.class,
+				() -> budget.admit(graph, held, 6 * n, resume, proofs, increment));
+			assertEquals(validation, shortfall.outcome().memory().requiredBytes());
+			fixture.free.incrementAndGet();
+			budget.admit(graph, held, 6 * n, resume, proofs, increment);
+			assertEquals(365 * n + graph, fixture.reservations.reserved());
+			assertEquals(14 * n, fixture.reservations.settled());
+
+			// Three sparse layers and the floor record have grown beyond the validation window.
+			// Before begin() can allocate it the next proposal must restore the whole unpaid balance.
+			var next = assertThrows(LandmassPreparation.HeapRefusal.class,
+				() -> budget.admit(graph, held, 6 * n, resume, proofs, Long.MAX_VALUE));
+			long required = headroom + graph - held - proofs + 365 * n - live;
+			assertEquals(required, next.outcome().memory().requiredBytes());
+			assertTrue(required >= validation - increment + growth);
+			fixture.free.set(reserve + required);
+			budget.admit(graph, held, 6 * n, resume, proofs, Long.MAX_VALUE);
+			assertEquals(365 * n + graph, fixture.reservations.reserved());
+		}
+	}
+
+	@Test
+	void fixedCorridorTailOnlyOffsetsTheCurrentGrowthProjection() throws Exception {
+		var lattice = new PreparationLattice(0, 0, 8, 257, 257, true);
+		long mib = 1L << 20, graph = 240 * mib, tail = 124 * mib;
+		long free = 1_717_986_919L + 32 * mib + graph + mib - tail;
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.OTHER, lattice)) {
+			var budget = fixture.staged(lattice);
+			var charge = new AdaptiveDrainage.IndexCost(221 * mib, tail);
+			var resume = AdaptiveDrainage.Allocation.RESUME;
+			fixture.free.set(free - 1);
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> budget.admit(graph, 0, 0, resume, 0, mib, charge));
+			fixture.free.set(free);
+			budget.admit(graph, 0, 0, resume, 0, mib, charge);
+			assertEquals(365L * lattice.nodes() + graph, fixture.reservations.reserved());
+			assertEquals(14L * lattice.nodes(), fixture.reservations.settled());
+			assertTrue(fixture.reservations.underPressureFor(Thread.currentThread()));
+			assertFalse(fixture.publicationFits(), "the previous live tail cannot fund a publication grant");
+			var realTail = new int[(int) (tail / 4)];
+			fixture.liveWorkspace(realTail);
+			assertTrue(fixture.reservations.underPressureFor(Thread.currentThread()), "the coarse limit stays at one MiB");
+			fixture.liveIndex(realTail);
+			assertFalse(fixture.reservations.underPressureFor(Thread.currentThread()), "the separate index grant covers the tail");
+			assertTrue(fixture.reservations.underPressure());
+			fixture.liveIndex(null);
+			assertFalse(fixture.reservations.snapshot().hasLiveWorkspace());
+			assertFalse(fixture.reservations.underPressureFor(Thread.currentThread()), "retired before the next checkpoint");
+			assertTrue(fixture.reservations.underPressure());
+			assertFalse(fixture.publicationFits(), "retirement is private to the owner's scheduler");
+			fixture.free.set(GraphAdmissionFixture.AFTER);
+			budget.admit(graph, 0, 0, resume, 0, mib, charge);
+			fixture.free.set(free);
+			assertTrue(fixture.reservations.underPressureFor(Thread.currentThread()), "new grant ended retirement");
+		}
+	}
+
+	@Test
+	void deferredScratchCannotRepayTheDropInFreeHeap() throws Exception {
+		long deferred = 64L << 20;
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			fixture.free.set(GraphAdmissionFixture.EDITOR_AFTER - deferred - 1);
+			fixture.budget = GraphAdmissionFixture.PROJECTION - 1;
+			var failure = assertThrows(LandmassPreparation.HeapRefusal.class, () -> fixture.resumeWithDeferredScratch(deferred));
+			var memory = failure.outcome().memory();
+			assertEquals(GraphAdmissionFixture.PROJECTION + GraphAdmissionFixture.HELD, memory.requiredBytes());
+			assertEquals(memory.requiredBytes() - 1, memory.availableBytes());
+			assertEquals(2, fixture.collector.collections());
+		}
+	}
+
+	@Test
+	void aTightEditorProjectionCanCollectRetiredPagesButStillAcceptsTheExactLimit() throws Exception {
+		try (var editor = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			editor.free.set(GraphAdmissionFixture.EDITOR_AFTER);
+			// The previous graph has retired but the shared collector's floor has not elapsed.
+			editor.clock.set(AdmissionCollector.FLOOR_NANOS / 2);
+			editor.admit(false, () -> false);
+			editor.admit(false, () -> false);
+			assertEquals(2, editor.collector.collections());
+			assertEquals(GraphAdmissionFixture.GRAPH, editor.reservations.reserved());
+		}
+	}
+
+	@Test
+	void oneEditorHandoffNeverCollectsTwiceOrCollectsForABlockingPeer() throws Exception {
+		try (var editor = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			editor.free.set(GraphAdmissionFixture.EDITOR_AFTER);
+			editor.afterCollection = GraphAdmissionFixture.EDITOR_AFTER - 1;
+			editor.clock.set(AdmissionCollector.FLOOR_NANOS / 2);
+			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> editor.admit(false, () -> false));
+			assertEquals(GraphAdmissionFixture.PROJECTION - 1, refused.outcome().memory().availableBytes());
+			assertEquals(2, editor.collector.collections(), "initial collection and one for this handoff");
+		}
+		try (var editor = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR);
+			 var peer = editor.reservations.open(Origin.EDITOR)) {
+			editor.free.set(GraphAdmissionFixture.EDITOR_AFTER);
+			peer.admitSolve(1L << 20, 1L << 20, 0, 0, editor.free.get(), editor.reservations.snapshot());
+			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> editor.admit(false, () -> false));
+			assertTrue(refused.outcome().memory().shortage().othersInTheWay());
+			assertEquals(1, editor.collector.collections());
+		}
+	}
+
+	@Test
+	void onlyEditorRequestsMayCollectTwiceAtTheSameInstant() throws Exception {
+		var preset = realistic();
+		preset.rivers().rillsEnabled = false;
+		var noises = TestContexts.noise(preset);
+		var editor = FluvialPreparationRequest.forEditor(preset, noises, SEED);
+		var other = new FluvialPreparationRequest(preset, noises, SEED);
+		assertEquals(Origin.EDITOR, editor.origin());
+		assertEquals(Origin.OTHER, other.origin());
+		try (var play = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, other.origin());
+			 var start = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, editor.origin())) {
+			for (int i = 0; i < 2; i++) {
+				play.free.set(GraphAdmissionFixture.AFTER - 1);
+				start.free.set(GraphAdmissionFixture.EDITOR_AFTER - 1);
+				assertThrows(LandmassPreparation.HeapRefusal.class, () -> play.allocate(AdaptiveDrainage.Allocation.REQUIRED, () -> false));
+				start.allocate(AdaptiveDrainage.Allocation.REQUIRED, () -> false);
+			}
+			assertEquals(1, play.collector.collections());
+			assertEquals(3, start.collector.collections());
+			assertEquals(0, play.clock.get());
+			assertEquals(0, start.clock.get());
+		}
+	}
+
+	@Test
+	void naturalReclamationCoversTheRequiredPageInsideTheCollectionFloor() throws Exception {
+		long pending = 268_975_574L;
+		try (var fixture = new GraphAdmissionFixture(6_433_878_097L, Origin.OTHER, null,
+				owner -> owner.free.set(GraphAdmissionFixture.HEADROOM + pending))) {
+			fixture.free.set(GraphAdmissionFixture.HEADROOM + 268_838_673L);
+			var graph = fixture.staged(new PreparationLattice(0, 0, 12, 3297, 2913, true));
+			long fixed = 3_675_104_683L;
+			var scratch = AdaptiveDrainage.Allocation.OPTIONAL;
+			assertThrows(LandmassPreparation.HeapRefusal.class, () ->
+				graph.admit(fixed - (32L << 20), fixed - pending, 0, scratch, 0, Long.MAX_VALUE));
+			assertEquals(0L, fixture.clock.get(), "optional scratch must yield without waiting");
+			graph.admit(fixed - (32L << 20), fixed - pending, 0, AdaptiveDrainage.Allocation.REQUIRED, 0, Long.MAX_VALUE);
+			assertEquals(fixed - (32L << 20), fixture.reservations.reserved());
+			assertTrue(fixture.clock.get() > 0 && fixture.clock.get() < AdmissionCollector.FLOOR_NANOS);
+			assertEquals(1, fixture.collector.collections(), "no explicit collection after fixture setup");
+		}
+	}
+
+	@Test
+	void aFrameCanSpendTheFirstWakeupBeforeLockedAdmission() throws Exception {
+		var wakes = new AtomicInteger();
+		var spent = new AtomicBoolean();
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.OTHER, null, owner -> {
+			wakes.incrementAndGet();
+			owner.free.set(GraphAdmissionFixture.AFTER + 3_545_741L);
+		})) {
+			fixture.allocate(AdaptiveDrainage.Allocation.REQUIRED, () -> {
+				// Between the hint and checkProjection, the renderer allocates one frame.
+				if (wakes.get() == 1 && spent.compareAndSet(false, true)) fixture.free.addAndGet(-4_194_816L);
+				return false;
+			});
+			assertEquals(2, wakes.get());
+			assertEquals(GraphAdmissionFixture.GRAPH, fixture.reservations.reserved());
+			assertEquals(1, fixture.collector.collections());
+		}
+	}
+
+	@Test
+	void naturalRecoveryNeverAdmitsAOneByteShortfallOrSpendsTheReserve() throws Exception {
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.OTHER, null, owner -> {
+			owner.free.set(GraphAdmissionFixture.AFTER - 1);
+			owner.clock.set(AdmissionCollector.INTERVAL_NANOS);
+		})) {
+			fixture.free.addAndGet(-136_900L);
+			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () ->
+				fixture.allocate(AdaptiveDrainage.Allocation.REQUIRED, () -> false));
+			assertEquals(GraphAdmissionFixture.PROJECTION, refused.outcome().memory().requiredBytes());
+			assertEquals(GraphAdmissionFixture.PROJECTION - 1, refused.outcome().memory().availableBytes());
+			assertEquals(GraphAdmissionFixture.HELD, fixture.reservations.reserved());
+			assertEquals(1, fixture.collector.collections());
+		}
+	}
+
+	@Test
+	void refusedOptionalScratchPreservesTheNextCorridorAdmission() throws Exception {
+		// Exploration at epoch ten. Reproduce the fixed and pending demands without allocating the graph.
+		long fixed = 6_436_917_025L, margin = 32L << 20;
+		try (var fixture = new GraphAdmissionFixture(fixed)) {
+			var graph = fixture.staged(new PreparationLattice(0, 0, 12, 3297, 2913, true));
+			long scratch = 3_686_564_811L, pending = 280_923_222L;
+			fixture.free.set(GraphAdmissionFixture.HEADROOM + 279_786_209L);
+			var refusal = assertThrows(LandmassPreparation.HeapRefusal.class, () -> graph.admit(
+				scratch - margin, scratch - pending, 0, AdaptiveDrainage.Allocation.OPTIONAL, 0, Long.MAX_VALUE));
+			assertEquals(pending, refusal.outcome().memory().requiredBytes());
+			assertEquals(279_786_209L, refusal.outcome().memory().availableBytes());
+
+			long corridor = 5_451_677_529L, growth = 624_463_026L;
+			fixture.free.set(GraphAdmissionFixture.HEADROOM + growth);
+			graph.admit(corridor - margin, corridor - growth, 0, AdaptiveDrainage.Allocation.RESUME,
+				0, Long.MAX_VALUE, new AdaptiveDrainage.IndexCost(107_377_376L, 0));
+			assertEquals(corridor - margin, fixture.reservations.reserved());
+		}
+	}
+
+	@Test
+	void repeatedScratchRefusalsKeepTheOriginalBudgetAndPeerSnapshot() throws Exception {
+		long mib = 1L << 20, fixed = 6144 * mib, peerBytes = 64 * mib;
+		try (var fixture = new GraphAdmissionFixture(fixed); var peer = fixture.reservations.open()) {
+			var graph = fixture.staged(new PreparationLattice(0, 0, 8, 257, 257, true));
+			// This peer settled after the original reading. A newer snapshot would incorrectly credit it.
+			peer.admitSolve(peerBytes, peerBytes, peerBytes, 0, fixed, fixture.reservations.snapshot());
+			for (int free : new int[]{500, 400, 300}) {
+				fixture.free.set(GraphAdmissionFixture.HEADROOM + free * mib);
+				var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> graph.admit(
+					1024 * mib, 128 * mib, 0, AdaptiveDrainage.Allocation.OPTIONAL, 0, Long.MAX_VALUE));
+				assertEquals(free * mib, refused.outcome().memory().availableBytes());
+			}
+
+			long workspace = fixed - peerBytes - 32 * mib;
+			var required = AdaptiveDrainage.Allocation.REQUIRED;
+			var blocked = assertThrows(LandmassPreparation.HeapRefusal.class, () ->
+				graph.admit(workspace + 1, workspace - 200 * mib, 0, required, 0, Long.MAX_VALUE));
+			assertTrue(blocked.outcome().memory().shortage().othersInTheWay());
+			assertEquals(fixed, blocked.outcome().memory().availableBytes());
+			assertEquals(peerBytes, blocked.outcome().memory().shortage().heldByOthers());
+			graph.admit(workspace, workspace - 200 * mib, 0, required, 0, Long.MAX_VALUE);
+			assertEquals(workspace + peerBytes, fixture.reservations.reserved());
+		}
+	}
+
+	@Test
+	void optionalEditorAllocationFallsBackBeforeAnyForcedCollection() throws Exception {
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> fixture.allocate(AdaptiveDrainage.Allocation.OPTIONAL, () -> false));
+			assertEquals(1, fixture.collector.collections());
+			assertEquals(GraphAdmissionFixture.HELD, fixture.reservations.reserved());
+			assertThrows(CancellationException.class, () -> fixture.allocate(AdaptiveDrainage.Allocation.REQUIRED, () -> true));
+			assertEquals(1, fixture.collector.collections());
+		}
+	}
+
+	@Test
+	void ordinaryGraphCollectsOnceWithoutWaitingWhenFramesRefillTheHeap() throws Exception {
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			fixture.clock.set(AdmissionCollector.FLOOR_NANOS);
+			fixture.collector.reread(fixture.free::get, GraphAdmissionFixture.PROJECTION);
+			assertEquals(2, fixture.collector.collections());
+			fixture.free.addAndGet(-(151L << 20));
+			fixture.admit(false, () -> false);
+			assertEquals(3, fixture.collector.collections());
+			assertEquals(GraphAdmissionFixture.GRAPH, fixture.reservations.reserved());
+		}
+	}
+
+	@Test
+	void wideExitArrayOnlyReducesItsOwnersPendingBytesAndCannotFundPublication() throws Exception {
+		try (var fixture = GraphAdmissionFixture.materialEpoch(true)) {
+			var account = fixture.reservations;
+			var owner = Thread.currentThread();
+			fixture.admitMaterial(true);
+			int n = 3073 * 3073;
+			long pending = (365L - 14 - 55) * n + ((336L - 16) << 20);
+			long reserve = 1_717_986_919L;
+			int[] exits = new int[n];
+			fixture.allocateExits(exits);
+			fixture.liveWorkspace(exits);
+			try {
+				// The initial 34 MiB slack would cover the 32 MiB margin and 1 MiB grant
+				// only if publication incorrectly borrowed the owner's live array.
+				assertFalse(fixture.publicationFits());
+				fixture.free.set(reserve + pending - 4L * n);
+				assertTrue(account.underPressureFor(owner));
+				fixture.free.incrementAndGet();
+				assertFalse(account.underPressureFor(owner));
+				assertTrue(account.underPressure());
+
+				fixture.free.set(reserve + pending);
+				assertTrue(account.underPressure());
+				fixture.free.incrementAndGet();
+				assertFalse(account.underPressure());
+			} finally {
+				fixture.liveWorkspace(null);
+			}
+		}
+	}
+
+	@Test
+	void idleCreditExpiresOnlyOnReadmissionAndCannotFundPublication() throws Exception {
+		try (var fixture = GraphAdmissionFixture.idleEpoch()) {
+			var owner = Thread.currentThread();
+			fixture.admitIdleEpoch(500, true);
+			assertFalse(fixture.publicationFits());
+			var refusal = assertThrows(LandmassPreparation.HeapRefusal.class, () -> fixture.admitIdleEpoch(500, false));
+			assertEquals(524L << 20, refusal.outcome().memory().requiredBytes());
+			assertFalse(fixture.reservations.underPressureFor(owner));
+			fixture.admitIdleEpoch(550, false);
+			// The new pending window is 524 MiB less the 32 MiB allowance. The old one was 325 MiB.
+			fixture.free.set(1_717_986_919L + (492L << 20));
+			assertTrue(fixture.reservations.underPressureFor(owner));
+			fixture.free.incrementAndGet();
+			assertFalse(fixture.reservations.underPressureFor(owner));
+			assertTrue(fixture.reservations.underPressure());
+		}
+	}
+
+	@Test
+	void wideEditorCannotCollectAgainAfterUsingTheEarlyCollection() throws Exception {
+		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.EDITOR)) {
+			fixture.clock.set(AdmissionCollector.FLOOR_NANOS);
+			fixture.admit(true, () -> false);
+			assertEquals(2, fixture.collector.collections());
+			fixture.free.decrementAndGet();
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> fixture.admit(true, () -> false));
+			assertEquals(2, fixture.collector.collections());
+		}
+	}
+
+	@Test
+	void firstCandidateRefusalReportsSamplingBeforeItsProgressEvent() {
+		var preset = realistic();
+		var collector = new AdmissionCollector(System::nanoTime, () -> {});
+		var measured = new AtomicLong(8L << 30);
+		var account = new HeapReservations(collector, System::nanoTime, measured.get(), measured::get);
+		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 512L << 20,
+			(x, z) -> Math.abs(x) <= 32 && Math.abs(z) <= 32, new AtomicInteger(), collector);
+		var actual = assertInstanceOf(Resolved.class, preparation.resolve(BlockPos.ZERO, work(() -> false))).descriptor();
+		var plan = assertInstanceOf(Plan.class, preparation.plan(actual, new Budget(500_000)));
+		var stages = new ArrayList<Stage>();
+		preparation.arrayAdmissionsForTest(candidate -> measured.set(0L));
+		try (var warnings = new PreparationDomainsTest.HeapWarnings()) {
+			var outcome = preparation.compute(plan, work(() -> false), event -> stages.add(event.stage()), null, account);
+			assertEquals(FailureKind.NOT_ENOUGH_MEMORY, assertInstanceOf(Refused.class, outcome).kind());
+			warnings.assertSingleStage("SAMPLING");
+		}
+		assertFalse(stages.contains(Stage.SAMPLING));
+	}
+
+	@Test
 	void actualHeapRefusalPrecedesSamplingAndDoesNotChooseACoarserSpacing() {
 		var preset = realistic();
 		var heap = new AtomicLong(1);
@@ -265,35 +851,113 @@ class LandmassPreparationTest {
 	@Test
 	void heapJustUnderTheEstimateIsATypedRefusalAndTheEstimateItselfComputes() {
 		var preset = realistic();
-		var heap = new AtomicLong(256L << 20);
-		var preparation = CanonicalWorldFixture.preparation(preset, SEED, heap::get,
-			(x, z) -> Math.abs(x) <= 32 && Math.abs(z) <= 32, new AtomicInteger());
+		var heap = new AtomicLong(512L << 20);
+		var recordRefusedReads = new AtomicBoolean();
+		var reachedCensus = new AtomicBoolean();
+		var surface = CanonicalWorldFixture.flat((x, z) -> Math.abs(x) <= 32 && Math.abs(z) <= 32);
+		var preparation = CanonicalWorldFixture.preparation(preset, SEED, heap::get, (x, z, cell, water) -> {
+			if (recordRefusedReads.get() && !reachedCensus.get() && inNativeCensus()) reachedCensus.set(true);
+			return surface.apply(x, z, cell, water);
+		}, new AtomicInteger());
 		var actual = assertInstanceOf(Resolved.class, preparation.resolve(BlockPos.ZERO, work(() -> false))).descriptor();
 		var plan = assertInstanceOf(Plan.class, preparation.plan(actual, new Named(FluvialQuality.DRAFT)));
 		var admissions = new ArrayList<long[]>();
+		var heapAdmissions = new ArrayList<Long>();
+		FullModeMemoryForecast.Placement placement;
+		var context = CanonicalWorldFixture.context(preset, SEED, (x, z) -> true, new AtomicInteger());
+		try {
+			placement = FullModeMemoryForecast.Placement.from(context);
+		} finally {
+			context.close();
+		}
+		var input = preparation.memoryInput(plan, work(() -> false).checkpoint(true), placement);
+		var forecast = FullModeMemoryForecast.MODEL.estimate(input);
 		preparation.arrayAdmissionsForTest(admissions::add);
+		var beforeCensus = new AtomicLong();
+		preparation.heapAdmissionsForTest(bytes -> {
+			heapAdmissions.add(bytes);
+			if (beforeCensus.get() == 0 && StackWalker.getInstance().walk(frames -> frames.anyMatch(frame ->
+				frame.getClassName().equals(NativeAdaptivePreparation.class.getName()) && frame.getMethodName().equals("admit")))) {
+				beforeCensus.set(bytes);
+			}
+		});
 		var computed = assertInstanceOf(Computed.class, preparation.compute(plan, work(() -> false)));
-		// Every admission of the sampling arrays, measured at its call site, charges 370 bytes per node of the
+		// Every admission of the sampling arrays, measured at its call site, charges 365 bytes per node of the
 		// lattice it holds; the last one is the completed lattice the solve runs on.
 		assertFalse(admissions.isEmpty());
 		for (long[] admitted : admissions) {
-			long arrays = admitted.length == 3 ? admitted[0] * 370 : Math.max(admitted[0] * 370, 13 * (admitted[3] + admitted[0]));
+			long arrays = admitted.length == 3 ? admitted[0] * 365 : Math.max(admitted[0] * 365, 13 * (admitted[3] + admitted[0]));
 			assertEquals(arrays, admitted[1], "the arrays of an admission");
 		}
 		assertEquals(3, admissions.getLast().length);
 		assertEquals(computed.lattice().nodes(), admissions.getLast()[0]);
-		// The estimate is the largest requirement the computation admits, read from the admissions, not from a refusal.
-		long estimate = Math.max(plan.initialHeapBytes(), admissions.stream().mapToLong(admitted -> admitted[2]).max().orElseThrow());
+		// The native solve reserves additional workspace after the completed sampling arrays are admitted.
+		long estimate = heapAdmissions.stream().mapToLong(Long::longValue).max().orElseThrow();
+		for (long required : heapAdmissions) assertTrue(required <= forecast.bytes(), () -> required + " > " + forecast);
+		assertTrue(forecast.bytes() - estimate <= forecast.maximumExcessBytes());
+		assertTrue(estimate > admissions.getLast()[2]);
 		preparation.arrayAdmissionsForTest(null);
-		heap.set(estimate - 1);
+		preparation.heapAdmissionsForTest(null);
+		// A measured rollback bank can now be larger than the workspace known before
+		// census. Pin both boundaries rather than assuming their maxima coincide.
+		assertTrue(beforeCensus.get() > 0 && beforeCensus.get() <= estimate);
+		heap.set(beforeCensus.get() - 1);
+		recordRefusedReads.set(true);
 		var under = assertInstanceOf(Refused.class, preparation.compute(plan, work(() -> false)));
+		recordRefusedReads.set(false);
 		assertEquals(FailureKind.NOT_ENOUGH_MEMORY, under.kind());
 		assertEquals(Scope.MACHINE_OR_SESSION, under.scope());
-		assertEquals(estimate, under.memory().requiredBytes());
+		assertEquals(beforeCensus.get(), under.memory().requiredBytes());
 		assertEquals(Kind.NOT_ENOUGH_MEMORY, FluvialPreparationRefusedException.canonical(under, FluvialQuality.DRAFT, 0, 0).kind());
+		assertFalse(reachedCensus.get(), "known graph and provider memory must be admitted before exact block sampling");
+		if (estimate > beforeCensus.get()) {
+			heap.set(estimate - 1);
+			var later = assertInstanceOf(Refused.class, preparation.compute(plan, work(() -> false)));
+			assertEquals(FailureKind.NOT_ENOUGH_MEMORY, later.kind());
+			assertEquals(estimate, later.memory().requiredBytes());
+		}
 		heap.set(estimate);
 		assertEquals(computed.storedFormHash(), assertInstanceOf(Computed.class, preparation.compute(plan, work(() -> false))).storedFormHash());
 		assertNoOwnedThreads();
+	}
+
+	@Test
+	void exactNativeCensusUsesTwoLeafWorkersBeforeOwnershipIsCommitted() {
+		var preset = realistic();
+		var surface = CanonicalWorldFixture.flat((x, z) -> Math.abs(x) <= 64 && Math.abs(z) <= 64);
+		var leaves = ConcurrentHashMap.<Long>newKeySet();
+		var pair = new CountDownLatch(2);
+		var cancelled = new AtomicBoolean();
+		Thread coordinator = Thread.currentThread();
+		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 512L << 20, (x, z, cell, water) -> {
+			if (!cancelled.get() && leaves.size() < 2 && Thread.currentThread() != coordinator && inNativeCensus()
+				&& leaves.add(Thread.currentThread().threadId())) {
+				pair.countDown();
+				try {
+					assertTrue(pair.await(10, TimeUnit.SECONDS), "independent native row bands can be sampled concurrently");
+				} catch (InterruptedException stopped) {
+					Thread.currentThread().interrupt();
+				}
+				cancelled.set(true);
+			}
+			return surface.apply(x, z, cell, water);
+		}, new AtomicInteger());
+		var descriptor = assertInstanceOf(Resolved.class, preparation.resolve(BlockPos.ZERO, work(() -> false))).descriptor();
+		var plan = assertInstanceOf(Plan.class, preparation.plan(descriptor, new Named(FluvialQuality.DRAFT)));
+		var work = new PreparationWork() {
+			@Override public boolean cancelled() { return cancelled.get(); }
+			@Override public int threadPriority() { return Thread.NORM_PRIORITY; }
+			@Override public int checkpoint(boolean await) { return 2; }
+		};
+		var outcome = preparation.compute(plan, work);
+		assertEquals(2, leaves.size(), "the exact block census used two distinct leaves");
+		assertInstanceOf(Cancelled.class, outcome);
+	}
+
+	private static boolean inNativeCensus() {
+		return StackWalker.getInstance().walk(frames -> frames.anyMatch(frame ->
+			frame.getClassName().startsWith(NativeAdaptiveTerrain.class.getName() + "$Census")
+				|| frame.getClassName().equals(NativeAdaptiveCoverage.class.getName())));
 	}
 
 	@Test
@@ -319,7 +983,7 @@ class LandmassPreparationTest {
 				if (!await) return 0;
 				suspended.countDown();
 				try {
-					assertTrue(resume.await(20, TimeUnit.SECONDS));
+					assertTrue(TestDeadlines.await(resume, 20, TimeUnit.SECONDS));
 				} catch (InterruptedException interrupted) {
 					Thread.currentThread().interrupt();
 					throw new AssertionError(interrupted);
@@ -332,7 +996,7 @@ class LandmassPreparationTest {
 		coordinator.setDaemon(true);
 		coordinator.start();
 		try {
-			assertTrue(suspended.await(20, TimeUnit.SECONDS));
+			assertTrue(TestDeadlines.await(suspended, 20, TimeUnit.SECONDS));
 			assertEquals(1, account.live());
 			assertTrue(account.settled() > 0, "the sampled inputs are already resident");
 			long pending = account.reserved() - account.settled();
@@ -343,7 +1007,7 @@ class LandmassPreparationTest {
 			stopped.set(true);
 			resume.countDown();
 		}
-		assertInstanceOf(Cancelled.class, result.get(20, TimeUnit.SECONDS));
+		assertInstanceOf(Cancelled.class, TestDeadlines.get(result, 20, TimeUnit.SECONDS));
 		assertEquals(0, account.live());
 		assertFalse(account.underPressure());
 	}
@@ -376,10 +1040,9 @@ class LandmassPreparationTest {
 		var preset = realistic();
 		var closed = new AtomicInteger();
 		var small = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20,
-			(x, z) -> x >= 16 && x <= 128 && z >= 16 && z <= 128, closed);
-		var unowned = assertInstanceOf(UnownedLand.class, small.resolve(new BlockPos(32, 0, 32), work(() -> false)));
-		assertNotNull(unowned.closed());
-		assertTrue(unowned.closed().areaBlocksSquared() < 400_000);
+			(x, z) -> x == 17 && z == 17, closed);
+		var unowned = assertInstanceOf(UnownedLand.class, small.resolve(new BlockPos(17, 0, 17), work(() -> false)));
+		assertNull(unowned.closed(), "this LAND point has no fixed-grid component");
 		assertInstanceOf(NotLand.class, small.resolve(BlockPos.ZERO, work(() -> false)));
 		assertEquals(2, closed.get());
 
@@ -399,7 +1062,8 @@ class LandmassPreparationTest {
 			var preset = realistic();
 			var closed = new AtomicInteger();
 			CanonicalWorldFixture.Land land = fineOnly ? LandmassPreparationTest::fineIsland : (x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96;
-			var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20, land, closed);
+			// This fixture checks the completed solve; dedicated tests exercise heap refusal.
+			var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 512L << 20, land, closed);
 			BlockPos first = fineOnly ? new BlockPos(16, 0, 16) : BlockPos.ZERO;
 			BlockPos second = fineOnly ? new BlockPos(624, 0, 624) : new BlockPos(80, 0, -80);
 			var a = assertInstanceOf(Resolved.class, preparation.resolve(first, work(() -> false))).descriptor();
@@ -432,7 +1096,7 @@ class LandmassPreparationTest {
 			});
 			for (int workers : new int[] {1, 4}) {
 				var storedComplete = new AtomicBoolean();
-				var result = assertInstanceOf(Computed.class, preparation.compute(plan,
+				var outcome = preparation.compute(plan,
 					PreparationWork.fixed(workers, requested, () -> false), event -> {
 						assertEquals(requested, Thread.currentThread().getPriority());
 						if (event.stage() == Stage.STORED_FORM && event.stageProgress() == 1.0) {
@@ -442,7 +1106,9 @@ class LandmassPreparationTest {
 							assertThrows(IllegalStateException.class, () -> base.source().height(x0, z0));
 						}
 						if (event.stage() == Stage.READY) assertTrue(storedComplete.get());
-					}));
+					});
+				var result = assertInstanceOf(Computed.class, outcome,
+					() -> "fineOnly=" + fineOnly + ", workers=" + workers + ": " + outcome);
 				assertTrue(storedComplete.get());
 				assertEquals(original, caller.getPriority());
 				assertFalse(result.coreResult().empty);
@@ -470,7 +1136,7 @@ class LandmassPreparationTest {
 		var preset = realistic();
 		var closed = new AtomicInteger();
 		var oddPhase = new AtomicBoolean();
-		var heap = new AtomicLong(256L << 20);
+		var heap = new AtomicLong(512L << 20);
 		var preparation = CanonicalWorldFixture.preparation(preset, SEED, heap::get, (x, z) -> {
 			if (x % 8 != 0 || z % 8 != 0) oddPhase.set(true);
 			return Math.abs(x) <= 32 && Math.abs(z) <= 32 || x >= 0 && x <= 1024 && z >= 16 && z <= 32;
@@ -479,13 +1145,40 @@ class LandmassPreparationTest {
 		var plan = assertInstanceOf(Plan.class, preparation.plan(descriptor, new Budget(7000)));
 		assertEquals(8, plan.initialLattice().spacing());
 		assertFalse(plan.initialEstimateContainsBlock(1024, 24));
-		var result = assertInstanceOf(Computed.class, preparation.compute(plan, work(() -> false)));
-		assertEquals(12, result.lattice().spacing());
-		assertEquals(1, result.samplingAttempts(), "D11 knows the whole fixed-16 extent before allocating an 8-block candidate");
+		oddPhase.set(false);
+		var sampled = new LandmassPreparation.PreparedInputReuse() {
+			@Override
+			public LandmassPreparation.PreparedInput restore(LandmassPreparation.PreparedInputRequest request,
+				LandmassPreparation.PreparedInputAdmission admission) {
+				return null;
+			}
+
+			@Override
+			public void sampled(LandmassPreparation.PreparedInputRequest request, LandmassPreparation.PreparedInput input) {
+				var lattice = input.lattice();
+				assertEquals(12, lattice.spacing());
+				assertEquals(1, input.attempts(), "the fixed-16 extent rules out the 8-block candidate before allocation");
+				assertEquals(0, input.growthSteps());
+				assertTrue(lattice.maxX() >= 1024);
+				int tip = (24 - lattice.originZ()) / lattice.spacing() * lattice.width() + (1008 - lattice.originX()) / lattice.spacing();
+				assertEquals(HydrologyInput.LAND, input.kind()[tip]);
+				assertTrue(input.owned()[tip] != 0);
+				assertTrue(oddPhase.get(), "the accepted candidate samples the 12-block phase");
+			}
+		};
+		var capped = preparation.compute(plan, work(() -> false), null, sampled);
+		var grown = assertInstanceOf(Computed.class, capped, capped::toString);
+		assertEquals(12, grown.lattice().spacing());
+		assertTrue(grown.coversBlock(1024, 24));
+
+		var fullPlan = assertInstanceOf(Plan.class, preparation.plan(descriptor, new Budget(100_000)));
+		var outcome = preparation.compute(fullPlan, work(() -> false));
+		var result = assertInstanceOf(Computed.class, outcome, outcome::toString);
+		assertEquals(8, result.lattice().spacing());
+		assertEquals(1, result.samplingAttempts());
 		assertEquals(0, result.growthSteps());
 		assertTrue(result.coversBlock(1024, 24));
 		assertTrue(result.ownership().owns(1008, 24));
-		assertTrue(oddPhase.get(), "the accepted candidate actually samples a 12-block phase");
 
 		oddPhase.set(false);
 		heap.set(plan.initialHeapBytes());
@@ -494,29 +1187,95 @@ class LandmassPreparationTest {
 		assertEquals(Scope.MACHINE_OR_SESSION, refusal.scope());
 		assertTrue(refusal.memory().requiredBytes() > heap.get());
 		assertFalse(oddPhase.get(), "heap failure must not advance to the 12-block candidate");
-		assertEquals(3, closed.get());
+		assertEquals(4, closed.get());
 		assertNoOwnedThreads();
 	}
 
 	@Test
-	void attachedWholeIsletOutsideTheInitialEstimateAnd768ClipIsComputed() {
+	void coldSamplingSkipsTheFineLatticeRejectedByResolvedGrowth() throws FluvialPreparationRefusedException {
+		var preset = realistic();
+		preset.fluvialErosion().quality = FluvialQuality.DRAFT;
+		preset.rivers().rillsEnabled = false;
+		CanonicalWorldFixture.Land land = (x, z) -> x == 0 && z >= 0 && z <= 16
+			|| z == 16 && x >= 0 && x <= 13_752
+			|| x == 16 && z >= 16 && z <= 13_744;
+		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 1L << 30, land, new AtomicInteger());
+		TerrainSurfaceSampler terrain = (x, z, sample) -> sample.set(1, land.land(x, z) ? 1 : 0, .25F, .5F, 0, 0);
+		var plan = PreparationDomains.discoverCanonical(FluvialNeighborAnchorSampler.none(), terrain, BlockPos.ZERO,
+			BlockPos.ZERO, SEED, IslandDomainFingerprint.from(preset), preparation, FluvialQuality.DRAFT, 1, () -> false).plans().getFirst();
+
+		// The east tip needs one extra strip at spacing 8, taking 3,073,009 nodes to 3,185,201, past DRAFT's cap.
+		assertEquals(8, plan.initialLattice().spacing());
+		var expected = new PreparationLattice(-192, -192, 12, 1185, 1185, true);
+		assertEquals(expected, plan.coverageLattice());
+		var admissions = new ArrayList<Long>();
+		preparation.arrayAdmissionsForTest(admitted -> admissions.add(admitted[0]));
+		var sampled = new AtomicReference<LandmassPreparation.PreparedInput>();
+		var reuse = new LandmassPreparation.PreparedInputReuse() {
+			@Override
+			public LandmassPreparation.PreparedInput restore(LandmassPreparation.PreparedInputRequest request,
+				LandmassPreparation.PreparedInputAdmission admission) {
+				return null;
+			}
+
+			@Override
+			public void sampled(LandmassPreparation.PreparedInputRequest request, LandmassPreparation.PreparedInput input) {
+				sampled.set(input);
+				throw new CancellationException("Stop before the native solve");
+			}
+		};
+		var outcome = preparation.compute(plan, work(() -> false), null, reuse);
+		assertFalse(admissions.isEmpty());
+		for (long nodes : admissions) assertEquals(expected.nodes(), nodes, "only the accepted lattice may request arrays");
+		assertInstanceOf(Cancelled.class, outcome, outcome::toString);
+		var input = sampled.get();
+		assertNotNull(input);
+		assertEquals(expected, input.lattice());
+		assertEquals(2, input.attempts(), "the stored candidate ordinal includes the rejected fine lattice");
+		assertEquals(2, input.landNodes());
+		// Neither arm at coordinate 16 falls on the 12-block grid. Only the two points on x = 0 remain.
+		var levels = new Levels(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel);
+		for (int z : new int[] {0, 12}) {
+			int node = (z - expected.originZ()) / expected.spacing() * expected.width() - expected.originX() / expected.spacing();
+			assertEquals(HydrologyInput.LAND, input.kind()[node]);
+			assertTrue(input.owned()[node] != 0);
+			assertEquals((levels.water + (.05F + z % 7 / 4096F)) * levels.worldHeight, input.elevation()[node]);
+		}
+	}
+
+	@Test
+	void disconnectedFineIsletOutsideTheMainlandEstimateComputesIndependently() {
 		var preset = realistic();
 		var closed = new AtomicInteger();
-		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20,
-			(x, z) -> Math.abs(x) <= 32 && Math.abs(z) <= 32 || z == 16 && x >= 160 && x <= 1024, closed);
+		// The disconnected strip includes the material grid's z = 64 row and avoids the 256-block identity rows.
+		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 512L << 20,
+			(x, z) -> Math.abs(x) <= 32 && Math.abs(z) <= 32 || x >= 160 && x <= 1024 && z >= 16 && z <= 80, closed);
 		var mainland = assertInstanceOf(Resolved.class, preparation.resolve(BlockPos.ZERO, work(() -> false))).descriptor();
-		var farIslet = assertInstanceOf(Resolved.class, preparation.resolve(new BlockPos(1024, 0, 16), work(() -> false))).descriptor();
-		assertEquals(mainland.id(), farIslet.id());
-		assertEquals(mainland.contentHash(), farIslet.contentHash());
-		assertArrayEquals(new long[] {HydrologyDomainDescriptor.pack(0, 0)}, farIslet.coarseLandMask());
-		var plan = assertInstanceOf(Plan.class, preparation.plan(mainland, new Budget(20_000)));
-		assertFalse(plan.initialEstimateContainsBlock(1024, 16));
-		var result = assertInstanceOf(Computed.class, preparation.compute(plan, work(() -> false)));
-		assertTrue(result.coversBlock(1024, 16));
-		assertTrue(result.ownership().owns(1024, 16));
-		assertEquals(0, result.coreResult().excludedNodes);
-		assertEquals(1, result.samplingAttempts());
-		assertEquals(3, closed.get());
+		var nearTip = assertInstanceOf(Resolved.class, preparation.resolve(new BlockPos(160, 0, 16), work(() -> false))).descriptor();
+		var farTip = assertInstanceOf(Resolved.class, preparation.resolve(new BlockPos(1024, 0, 16), work(() -> false))).descriptor();
+		assertNotEquals(mainland.id(), farTip.id());
+		assertEquals(LandmassKind.FINE_ONLY, farTip.canonicalKind().orElseThrow());
+		assertEquals(nearTip.id(), farTip.id());
+		assertEquals(nearTip.contentHash(), farTip.contentHash());
+		assertArrayEquals(nearTip.coarseLandMask(), farTip.coarseLandMask());
+
+		var budget = new Budget(100_000);
+		var mainlandPlan = assertInstanceOf(Plan.class, preparation.plan(mainland, budget));
+		assertFalse(mainlandPlan.initialEstimateContainsBlock(1024, 16));
+		var mainlandOutcome = preparation.compute(mainlandPlan, work(() -> false));
+		var mainlandResult = assertInstanceOf(Computed.class, mainlandOutcome, mainlandOutcome::toString);
+		assertFalse(mainlandResult.ownership().owns(160, 16));
+		assertFalse(mainlandResult.ownership().owns(1024, 16));
+
+		var isletPlan = assertInstanceOf(Plan.class, preparation.plan(farTip, budget));
+		var isletOutcome = preparation.compute(isletPlan, work(() -> false));
+		var isletResult = assertInstanceOf(Computed.class, isletOutcome, isletOutcome::toString);
+		assertTrue(isletResult.coversBlock(1024, 16));
+		assertTrue(isletResult.ownership().owns(160, 16));
+		assertTrue(isletResult.ownership().owns(1024, 16));
+		assertEquals(0, isletResult.coreResult().excludedNodes);
+		assertEquals(1, isletResult.samplingAttempts());
+		assertEquals(5, closed.get());
 		assertNoOwnedThreads();
 	}
 
@@ -623,6 +1382,109 @@ class LandmassPreparationTest {
 		assertEquals(first.storedFormHash(), second.storedFormHash());
 	}
 
+	@Test
+	void invalidEpochPreservesTheCrossingDiagnosticForExploration() throws ReflectiveOperationException {
+		var preparation = smallPreparedInputFixture();
+		var plan = preparedInputPlan(preparation);
+		var cause = new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.UNCERTIFIED_CROSSING,
+			"invalid exact adaptive crossing " + new AdaptiveDrainage.Crossing(0, 0, 2, 0, 1.0F, false));
+		var constructor = ErosionSolver.InvalidEpoch.class.getDeclaredConstructor(int.class, Round6Contracts.Stage.class, RuntimeException.class);
+		constructor.setAccessible(true);
+		var epoch = constructor.newInstance(0, Round6Contracts.Stage.FLOW, cause);
+		preparation.solveInputForTest(input -> { throw epoch; });
+		var refused = assertInstanceOf(Refused.class, preparation.compute(plan, work(() -> false)));
+		assertEquals(FailureKind.ADAPTIVE_SUPPORT_UNCERTIFIED, refused.kind());
+		assertEquals(Scope.MACHINE_OR_SESSION, refused.scope());
+		assertTrue(refused.reproducible());
+		assertEquals(cause.reason().name() + ": " + cause.getMessage(), refused.preparation().coreReason());
+	}
+
+	@Test
+	void uncertifiedTerminalIsAnAdaptiveSessionRefusalOnAnEnclosedIsland() {
+		var preparation = smallPreparedInputFixture();
+		var plan = preparedInputPlan(preparation);
+		preparation.solveInputForTest(input -> {
+			assertEquals(HydrologyInput.BoundaryMode.OWNED_DIVIDE, input.boundaryMode);
+			throw new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.UNCERTIFIED_TERMINAL, "missing receiver station");
+		});
+		var refused = assertInstanceOf(Refused.class, preparation.compute(plan, work(() -> false)));
+		assertEquals(FailureKind.ADAPTIVE_SUPPORT_UNCERTIFIED, refused.kind());
+		assertEquals(Scope.MACHINE_OR_SESSION, refused.scope());
+		var failure = FluvialPreparationRefusedException.canonical(refused, FluvialQuality.DRAFT, 0, 0);
+		assertEquals(Kind.ADAPTIVE_SUPPORT_UNCERTIFIED, failure.kind());
+		assertEquals(Scope.MACHINE_OR_SESSION, failure.scope());
+		assertNull(failure.border());
+		assertEquals("UNCERTIFIED_TERMINAL: missing receiver station", failure.coreReason());
+		assertTrue(failure.getMessage().contains(failure.coreReason()));
+		FluvialPreparationRefusalsTest.assertTranslation(failure, failure);
+	}
+
+	@Test
+	void fastKeepsTheFullChargeForPlanningSamplingAndGrowth() {
+		var preparation = smallPreparedInputFixture();
+		var standard = preparedInputPlan(preparation);
+		var fast = assertInstanceOf(Plan.class, preparation.plan(standard.descriptor(), standard.rule(), ComputationProfile.FAST));
+		var lattice = standard.initialLattice();
+		var grown = new PreparationLattice(lattice.originX(), lattice.originZ(), lattice.spacing(),
+			lattice.width() + 64, lattice.height(), true);
+		assertEquals(5L * standard.rule().nodeBudget(), fast.requiredHeapBytes() - standard.requiredHeapBytes());
+		assertEquals(5L * lattice.nodes(), fast.initialHeapBytes() - standard.initialHeapBytes());
+		assertEquals(5L * grown.nodes(), fast.growthHeapBytes(lattice, grown) - standard.growthHeapBytes(lattice, grown));
+		var admissions = new java.util.ArrayList<long[]>();
+		preparation.arrayAdmissionsForTest(admissions::add);
+		var owner = new LandmassOwnership(fast.descriptor(), (x, z, sample) -> { throw new AssertionError(); }, () -> false);
+		try (var heap = preparation.new HeapAllowance(fast, new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {})))) {
+			heap.sampled(lattice, owner);
+			heap.growth(lattice, grown, 0, owner);
+		}
+		assertEquals(370L * lattice.nodes(), admissions.getFirst()[1]);
+		assertEquals(370L * grown.nodes(), admissions.getLast()[1]);
+	}
+
+	@Test
+	void fastRefusesIncompleteLatticesWithoutDecidingTheWorld() {
+		var preparation = smallPreparedInputFixture();
+		var standard = preparedInputPlan(preparation);
+		var plan = assertInstanceOf(Plan.class, preparation.plan(standard.descriptor(), standard.rule(), ComputationProfile.FAST));
+		assertEquals(ComputationProfile.STANDARD, standard.profile());
+		assertEquals(ComputationProfile.FAST, plan.profile());
+		assertEquals(standard.initialLattice(), plan.initialLattice());
+		var lattice = plan.initialLattice();
+		var cut = new PreparationLattice(lattice.originX(), lattice.originZ(), lattice.spacing(), lattice.width(), lattice.height(), false);
+		var reuse = new LandmassPreparation.PreparedInputReuse() {
+			@Override
+			public LandmassPreparation.PreparedInput restore(LandmassPreparation.PreparedInputRequest request,
+				LandmassPreparation.PreparedInputAdmission admission) throws java.io.IOException {
+				admission.admit(cut, 0);
+				int nodes = cut.nodes();
+				return new LandmassPreparation.PreparedInput(cut, new float[nodes], new byte[nodes], new byte[nodes],
+					new float[nodes], new float[nodes], new long[0], 0, 63.0F, 192, HydrologyInput.BoundaryMode.LEGACY_CUT,
+					0, 1, List.of(), new LandmassPreparation.SubgridStats(0, 0, 0));
+			}
+		};
+		preparation.solveInputForTest(input -> fail("an incomplete lattice reached the solver"));
+		var refused = assertInstanceOf(Refused.class, preparation.compute(plan, work(() -> false), null, reuse));
+		assertEquals(FailureKind.ISLAND_NOT_ENCLOSED, refused.kind());
+		assertEquals(Scope.MACHINE_OR_SESSION, refused.scope());
+		var oversized = assertInstanceOf(Refused.class, preparation.plan(plan.descriptor(), new Budget(1), plan.profile()));
+		assertEquals(FailureKind.TOO_LARGE_FOR_BUDGET, oversized.kind());
+		assertEquals(Scope.MACHINE_OR_SESSION, oversized.scope());
+	}
+
+	@Test
+	void fastNativePreparationUsesThePresetRunoffProfile() {
+		var preset = realistic();
+		preset.fluvialErosion().runoffProfile = FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1;
+		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20,
+			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
+		var standard = preparedInputPlan(preparation);
+		var plan = assertInstanceOf(Plan.class, preparation.plan(standard.descriptor(), standard.rule(), ComputationProfile.FAST));
+		preparation.solveInputForTest(input -> assertNotNull(input.climateRunoff, "FAST must use the selected climate controls"));
+		var solved = assertInstanceOf(Computed.class, preparation.compute(plan, work(() -> false)));
+		assertEquals(ComputationProfile.FAST, plan.profile());
+		assertInstanceOf(ClimateRunoffControls.Receipt.class, solved.coreResult().statistics.get("climateRunoff"));
+	}
+
 	private static LandmassPreparation smallPreparedInputFixture() {
 		return CanonicalWorldFixture.preparation(realistic(), SEED, () -> 256L << 20,
 			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
@@ -681,7 +1543,7 @@ class LandmassPreparationTest {
 			if (event.stage() == Stage.DOMAIN && event.stageProgress() == 0.0) {
 				entered.countDown();
 				try {
-					assertTrue(entered.await(10, TimeUnit.SECONDS));
+					assertTrue(TestDeadlines.await(entered, 10, TimeUnit.SECONDS));
 				} catch (InterruptedException interrupted) {
 					Thread.currentThread().interrupt();
 					throw new AssertionError(interrupted);
@@ -707,7 +1569,7 @@ class LandmassPreparationTest {
 	private static PreparationWork work(java.util.function.BooleanSupplier cancelled) {
 		return PreparationWork.fixed(1, Thread.NORM_PRIORITY - 1, cancelled);
 	}
-	private static HydrologyDomainDescriptor descriptor(Preset preset) {
+	static HydrologyDomainDescriptor descriptor(Preset preset) {
 		return resolveFixture(SEED, IslandDomainFingerprint.from(preset));
 	}
 	private static HydrologyDomainDescriptor resolveFixture(long seed, IslandDomainFingerprint fingerprint) {

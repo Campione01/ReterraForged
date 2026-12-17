@@ -80,6 +80,10 @@ public final class HydrologyArtifactFingerprints {
 		return layer("vectors", VectorsArtifactSerializer.SEMANTIC_VERSION, raster.value(), storedFormHash.value());
 	}
 
+	public static ArtifactFingerprint bindComputationProfile(String stage, ArtifactFingerprint original, int profileId, int revision) {
+		return layer(stage, 1, original.value(), Integer.toString(profileId), Integer.toString(revision));
+	}
+
 	static ArtifactFingerprint previewScope(long seed, ArtifactFingerprint terrain, ArtifactFingerprint shaping,
 		IslandDomainFingerprint domain, ArtifactFingerprint noises, String quality, int budget) {
 		return layer("preview-start", PreviewRequestIndexArtifact.SEMANTIC_VERSION, Long.toString(seed), terrain.value(),
@@ -87,10 +91,6 @@ public final class HydrologyArtifactFingerprints {
 			Integer.toString(StoredFormFiles.PROD_ALGORITHM_VERSION), Integer.toString(StoredFormFiles.STORED_FORM_VERSION),
 			Integer.toString(RasterContainer.SEMANTIC_VERSION), Integer.toString(VectorsArtifactSerializer.SEMANTIC_VERSION),
 			Integer.toString(WorldFluvialManifest.V3.SEMANTIC_VERSION));
-	}
-
-	static ArtifactKey previewIndex(String kind, ArtifactFingerprint scope, String... selection) {
-		return previewIndex(kind, PreviewRequestIndexArtifact.SEMANTIC_VERSION, scope, selection);
 	}
 
 	static ArtifactKey previewIndex(String kind, int version, ArtifactFingerprint scope, String... selection) {
@@ -125,6 +125,7 @@ public final class HydrologyArtifactFingerprints {
 			for (long continent : continents) {
 				components.add(Long.toString(continent));
 			}
+			if (island.rills() != null) components.add("rills/" + island.rills().fingerprint().value());
 		}
 		return layer("manifest", WorldFluvialManifest.V3.SEMANTIC_VERSION, components.toArray(String[]::new));
 	}

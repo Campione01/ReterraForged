@@ -40,19 +40,21 @@ class PreviewLegendLayoutTest {
 	void theDefaultFontIsRaisedInWholeTwoPixelSteps() {
 		assertEquals(1.0F, PreviewLegendLayout.scale(ENGLISH, 2), "1080p at guiScale 2 in the default font: 16 px");
 		assertEquals(2.0F / 3, PreviewLegendLayout.scale(ENGLISH, 3), 1e-6F, "1080p at guiScale 3 in the default font: 16 px");
-		assertEquals(0.55F, PreviewLegendLayout.scale(ENGLISH, 4), "guiScale 4 already reads at 17.6 px");
+		assertEquals(0.75F, PreviewLegendLayout.scale(ENGLISH, 4), "guiScale 4: three whole screen pixels a font pixel, 24 px glyphs");
 		for (double guiScale : new double[] { 2, 3 }) {
 			assertEquals(2.0, PreviewLegendLayout.scale(ENGLISH, guiScale) * guiScale, 1e-6, "guiScale " + guiScale + ": two whole screen pixels per font pixel");
 		}
 	}
 
+	// At 0.55 a font pixel of the English legend covered 3.3 screen pixels on the owner's 4K screen, so its strokes were smeared over
+	// pixel edges. Four sixths puts each on four whole screen pixels.
 	@Test
-	void theOwners4kLayoutIsUnchanged() {
-		assertEquals(0.55F, PreviewLegendLayout.scale(ENGLISH, OWNER_SCALE));
+	void theOwners4kLegendSitsOnWholeScreenPixels() {
+		assertEquals(4.0F / 6, PreviewLegendLayout.scale(ENGLISH, OWNER_SCALE), 1e-6F);
 		assertEquals(1.0F, PreviewLegendLayout.scale(CHINESE, OWNER_SCALE));
-		assertEquals(0.55F, PreviewLegendLayout.scale(List.of(KEY), OWNER_SCALE), "the key as well");
+		assertEquals(4.0F / 6, PreviewLegendLayout.scale(List.of(KEY), OWNER_SCALE), 1e-6F, "the key as well");
 		assertEquals(48.0, PreviewLegendLayout.glyphHeight(PreviewLegendLayout.scale(CHINESE, OWNER_SCALE), OWNER_SCALE), 1e-6);
-		assertEquals(26.4, PreviewLegendLayout.glyphHeight(PreviewLegendLayout.scale(ENGLISH, OWNER_SCALE), OWNER_SCALE), 1e-3);
+		assertEquals(32.0, PreviewLegendLayout.glyphHeight(PreviewLegendLayout.scale(ENGLISH, OWNER_SCALE), OWNER_SCALE), 1e-3);
 	}
 
 	// The key in the preview's corner keeps one line where it fits, and wraps rather than running past the preview where it does not.
@@ -69,13 +71,13 @@ class PreviewLegendLayoutTest {
 
 	@Test
 	void scalesOnlyAllPlainAsciiLabelsAndFitsFourLinesAtActualSize() {
-		assertEquals(0.55F, PreviewLegendLayout.scale(List.of("Area: ", "Terrain: ", "Biome: ", "Spawn: "), OWNER_SCALE));
+		assertEquals(4.0F / 6, PreviewLegendLayout.scale(List.of("Area: ", "Terrain: ", "Biome: ", "Spawn: "), OWNER_SCALE), 1e-6F);
 		float scale = PreviewLegendLayout.scale(List.of("Area: ", "Terrain: ", "\u751F\u7269\u7FA4\u7CFB\uFF1A", "Spawn: "), OWNER_SCALE);
 		assertEquals(1.0F, scale);
 		assertEquals(0.0F, PreviewLegendLayout.topOffset(40, 4, scale));
 		assertEquals(40, PreviewLegendLayout.LINE_HEIGHT * 4);
-		assertEquals(60, PreviewLegendLayout.textWidth(64, scale));
-		assertEquals(109, PreviewLegendLayout.textWidth(64, 0.55F));
+		assertEquals(56, PreviewLegendLayout.textWidth(64, scale), "4 px inside the well on each side");
+		assertEquals(84, PreviewLegendLayout.textWidth(64, 4.0F / 6));
 	}
 
 	@Test

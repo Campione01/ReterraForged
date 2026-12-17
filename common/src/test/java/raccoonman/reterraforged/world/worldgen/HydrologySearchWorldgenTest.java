@@ -1,0 +1,161 @@
+package raccoonman.reterraforged.world.worldgen;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import com.mojang.serialization.Lifecycle;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.FixedBiomeSource;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.DensityFunctions;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
+import net.minecraft.world.level.levelgen.NoiseSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.blending.Blender;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+
+class HydrologySearchWorldgenTest {
+	private static final int SEED = 42;
+	private static final int MIN_Y = 64;
+	private static final int HEIGHT = 32;
+
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void suspendedSameThreadWorldgenMatchesEveryControlBlockAndTheChannelCell() throws ReflectiveOperationException {
+		var preset = TestContexts.preset();
+		var noise = TestContexts.noise(preset);
+		var world = preset.world().properties;
+		var overlay = new SyntheticOverlay(SyntheticOverlay.Mode.FULL, 0, 0, new Levels(world.terrainScaler(), world.seaLevel));
+		var control = GeneratorContext.makeCached(preset, noise, SEED, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		var nested = GeneratorContext.makeCached(preset, noise, SEED, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		try {
+			var expected = generate(control);
+			var clock = new AtomicLong();
+			Generated actual;
+			try (var search = HydrologySearch.open(overlay, true, clock::get)) {
+				var token = HydrologySearch.token();
+				assertThrows(HydrologySearch.Unavailable.class, () -> nested.lookup.applyCell(new Cell(), 0, 0, true, true));
+				clock.set(TimeUnit.SECONDS.toNanos(1));
+				assertThrows(HydrologySearch.Limit.class, () -> nested.lookup.applyCell(new Cell(), 0, 0, false, true));
+				try (var worker = HydrologySearch.suspend()) {
+					actual = generate(nested);
+				}
+				assertTrue(HydrologySearch.owns(token));
+				assertTrue(HydrologySearch.incomplete());
+				assertThrows(HydrologySearch.Limit.class, HydrologySearch::checkTime);
+			}
+			assertFalse(HydrologySearch.active());
+			assertEquals(FluvialLandform.CHANNEL, expected.center().fluvialLandform);
+			assertEquals(overlay.channelBed(), expected.center().height);
+			assertEquals(overlay.channelWater(), expected.center().fluvialWaterLevel);
+			assertEquals(expected.center().fluvialLandform, actual.center().fluvialLandform);
+			assertEquals(expected.center().terrain, actual.center().terrain);
+			assertEquals(expected.center().height, actual.center().height);
+			assertEquals(expected.center().fluvialWaterLevel, actual.center().fluvialWaterLevel);
+			assertEquals(expected.center().temperature, actual.center().temperature);
+			assertEquals(expected.center().moisture, actual.center().moisture);
+			assertBlocksMatch(expected.chunk(), actual.chunk());
+		} finally {
+			try {
+				control.close();
+			} finally {
+				nested.close();
+			}
+		}
+	}
+
+	private static Generated generate(GeneratorContext context) throws ReflectiveOperationException {
+		var dummy = NoiseGeneratorSettings.dummy();
+		var shape = NoiseSettings.create(MIN_Y, HEIGHT, dummy.noiseSettings().noiseSizeHorizontal(), dummy.noiseSettings().noiseSizeVertical());
+		var caller = Thread.currentThread();
+		var reads = new AtomicInteger();
+		var cellHeight = new CellSampler(() -> {
+			assertSame(caller, Thread.currentThread());
+			reads.incrementAndGet();
+			return context.lookup;
+		}, CellSampler.Field.HEIGHT);
+		DensityFunction vertical = DensityFunctions.yClampedGradient(MIN_Y, MIN_Y + HEIGHT, 1.0, -1.0);
+		DensityFunction height = DensityFunctions.cache2d(cellHeight.clamp(0.0, 1.0));
+		DensityFunction density = DensityFunctions.interpolated(DensityFunctions.add(vertical,
+			DensityFunctions.mul(height, DensityFunctions.constant(0.5))));
+		DensityFunction zero = DensityFunctions.zero();
+		var router = new NoiseRouter(zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, density, zero, zero, zero);
+		var settings = new NoiseGeneratorSettings(shape, dummy.defaultBlock(), dummy.defaultFluid(), router,
+			dummy.surfaceRule(), dummy.spawnTarget(), MIN_Y, false, false, false, false);
+		var registries = VanillaRegistries.createLookup();
+		var biomes = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
+		var plains = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS).value();
+		var biome = biomes.register(Biomes.PLAINS, plains, RegistrationInfo.BUILT_IN);
+		biomes.freeze();
+		var random = RandomState.create(settings, registries.lookupOrThrow(Registries.NOISE), SEED);
+		var generator = new NoiseBasedChunkGenerator(new FixedBiomeSource(biome), Holder.direct(settings));
+		var chunk = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
+
+		// Supply the fixture's NoiseChunk so the native fill can run synchronously without a ServerLevel or structures.
+		var pickerFactory = NoiseBasedChunkGenerator.class.getDeclaredMethod("createFluidPicker", NoiseGeneratorSettings.class);
+		pickerFactory.setAccessible(true);
+		var picker = (Aquifer.FluidPicker) pickerFactory.invoke(null, settings);
+		chunk.getOrCreateNoiseChunk(ignored -> new NoiseChunk(16 / shape.getCellWidth(), random, 0, 0, shape,
+			DensityFunctions.BeardifierMarker.INSTANCE, settings, picker, Blender.empty()));
+		var fill = NoiseBasedChunkGenerator.class.getDeclaredMethod("doFill", Blender.class, StructureManager.class,
+			RandomState.class, ChunkAccess.class, int.class, int.class);
+		fill.setAccessible(true);
+		assertSame(chunk, fill.invoke(generator, Blender.empty(), null, random, chunk, MIN_Y / shape.getCellHeight(), HEIGHT / shape.getCellHeight()));
+		assertTrue(reads.get() > 0, "the native fill must read RTF cells on this thread");
+		assertSame(settings.defaultBlock(), chunk.getBlockState(new BlockPos(0, MIN_Y, 0)));
+		assertTrue(chunk.getBlockState(new BlockPos(0, MIN_Y + HEIGHT - 1, 0)).isAir());
+		var center = new Cell();
+		context.lookup.applyCell(center, 0, 0, false, true);
+		return new Generated(chunk, center);
+	}
+
+	private static void assertBlocksMatch(ProtoChunk expected, ProtoChunk actual) {
+		var pos = new BlockPos.MutableBlockPos();
+		for (int y = MIN_Y; y < MIN_Y + HEIGHT; y++) {
+			for (int z = 0; z < 16; z++) {
+				for (int x = 0; x < 16; x++) {
+					pos.set(x, y, z);
+					assertSame(expected.getBlockState(pos), actual.getBlockState(pos), () -> "block state at " + pos);
+				}
+			}
+		}
+	}
+
+	private record Generated(ProtoChunk chunk, Cell center) {}
+}

@@ -162,13 +162,15 @@ public final class HydrologyDatapackExport implements AutoCloseable {
 		new WorldFluvialManifestV4(snapshot.identity(), WorldFluvialManifestV4.Source.WORLD_SNAPSHOT,
 			snapshot.baseCount(), UNBOUND_METADATA, islands);
 		if (!selection.allReady()) {
+			var selectedExplored = new HashSet<>(selection.canonicalIds());
+			for (var island : islands.subList(0, snapshot.baseCount())) selectedExplored.remove(island.domainId());
 			var explored = new HashSet<String>();
 			for (var island : islands.subList(snapshot.baseCount(), islands.size())) explored.add(island.domainId());
-			if (!explored.containsAll(selection.canonicalIds())) {
-				String missing = selection.canonicalIds().stream().filter(id -> !explored.contains(id)).sorted().findFirst().orElseThrow();
+			if (!explored.containsAll(selectedExplored)) {
+				String missing = selectedExplored.stream().filter(id -> !explored.contains(id)).sorted().findFirst().orElseThrow();
 				throw new Refusal(ExportFailure.UNKNOWN_OR_UNREADY_ISLAND, "The selected explored island is not READY: " + missing);
 			}
-			if (!explored.equals(selection.canonicalIds())) {
+			if (!explored.equals(selectedExplored)) {
 				throw new Refusal(ExportFailure.SNAPSHOT_INVALID, "The committed view includes unselected explored islands");
 			}
 		}
@@ -315,8 +317,7 @@ public final class HydrologyDatapackExport implements AutoCloseable {
 
 		@Override
 		public ArtifactFingerprint addBundle(Path pack, WorldExportSnapshot snapshot) throws IOException {
-			return WorldFluvialBundleExporter.exportV4(pack, snapshot.artifacts(), snapshot.identity(),
-				WorldFluvialManifestV4.Source.WORLD_SNAPSHOT, snapshot.baseCount(), snapshot.islands(), snapshot.prepared()).manifestKey().fingerprint();
+			return WorldFluvialBundleExporter.exportSnapshot(pack, snapshot).manifestKey().fingerprint();
 		}
 
 		@Override

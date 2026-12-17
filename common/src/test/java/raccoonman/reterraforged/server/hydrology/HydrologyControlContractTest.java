@@ -71,6 +71,9 @@ final class HydrologyControlContractTest {
 		try (var service = new HydrologyService(world, Runnable::run, Runnable::run, Runnable::run, () -> 20)) {
 			service.status(guest, request(HydrologyStatusRequest.Action.OPEN));
 			service.control(guest, new HydrologyControlRequest(1, service.sessionId(), new SetPaused(true)));
+			service.control(guest, new HydrologyControlRequest(2, service.sessionId(),
+				new HydrologyControlRequest.SetFastMode(HydrologySnapshot.FastMode.FAST)));
+			assertEquals(Result.DENIED, ((HydrologyUpdate.ControlResult) updates.get(3).body()).code());
 			assertEquals(0, world.saves);
 			assertEquals(0, world.tiles);
 			assertEquals(0, world.rivers);
@@ -153,6 +156,169 @@ final class HydrologyControlContractTest {
 			assertEquals(0, world.saves);
 			assertEquals(Result.UNAVAILABLE, ((HydrologyUpdate.ControlResult) updates.getLast().body()).code());
 		}
+	}
+
+	// A client takes the reply to a control as the point after which snapshots show it. A projection that read the world before the
+	// control was applied must not arrive after the reply.
+	@Test
+	void aProjectionThatStartedBeforeAControlWasAnsweredIsNotDeliveredAfterTheReply() {
+		var world = new FakeWorld();
+		var updates = new ArrayList<HydrologyUpdate>();
+		var clock = new AtomicLong(20);
+		Peer peer = peer(() -> true, updates);
+		try (var service = new HydrologyService(world, Runnable::run, Runnable::run, Runnable::run, clock::get)) {
+			world.afterRead = () -> {
+				world.afterRead = null;
+				service.control(peer, new HydrologyControlRequest(1, service.sessionId(), new SetPaused(true)));
+			};
+			service.status(peer, request(HydrologyStatusRequest.Action.OPEN));
+			int reply = indexOfControlResult(updates);
+			assertTrue(reply >= 0, "the control was answered");
+			assertTrue(updates.subList(reply, updates.size()).stream().noneMatch(update -> update.body() instanceof HydrologySnapshot),
+				"the snapshot read before the write does not follow its reply");
+			service.tick();
+			var after = updates.subList(reply, updates.size()).stream().map(HydrologyUpdate::body).filter(HydrologySnapshot.class::isInstance)
+				.map(HydrologySnapshot.class::cast).toList();
+			assertEquals(1, after.size(), "the view is projected again at once");
+			assertTrue(after.getFirst().activity().paused(), "and shows the change");
+		}
+	}
+
+	// Only the peer that gets a reply holds on to it, so a write by one admin must not delay what the others see. The writer repeats a
+	// value the world already has in every round, which is the case that kept every projection from being delivered.
+	@Test
+	void anotherAdminRepeatingTheSameSettingDoesNotStarveTheOtherViews() {
+		var world = new FakeWorld();
+		var watched = new ArrayList<HydrologyUpdate>();
+		var written = new ArrayList<HydrologyUpdate>();
+		var clock = new AtomicLong(20);
+		Peer watcher = peer(() -> true, watched);
+		Peer writer = peer(() -> true, written);
+		try (var service = new HydrologyService(world, Runnable::run, Runnable::run, Runnable::run, clock::get)) {
+			service.status(watcher, request(HydrologyStatusRequest.Action.OPEN));
+			service.status(writer, request(HydrologyStatusRequest.Action.OPEN));
+			for (int round = 1; round <= 8; round++) {
+				long before = snapshots(watched).size();
+				writeDuringTheNextRead(world, service, writer, round);
+				clock.addAndGet(1_000_000_000L);
+				service.tick();
+				assertEquals(before + 1, snapshots(watched).size(), "the other view is projected in round " + round);
+			}
+		}
+	}
+
+	// The replying peer keeps writing, so its own projections keep being overtaken. After a bounded number of rounds its next write is
+	// followed by a snapshot before anything else is applied, and no snapshot that was read before its first write follows that reply.
+	@Test
+	void aPeerThatKeepsWritingStillGetsASnapshotAfterAWrite() {
+		var world = new FakeWorld();
+		var written = new ArrayList<HydrologyUpdate>();
+		var clock = new AtomicLong(20);
+		Peer writer = peer(() -> true, written);
+		try (var service = new HydrologyService(world, Runnable::run, Runnable::run, Runnable::run, clock::get)) {
+			service.status(writer, request(HydrologyStatusRequest.Action.OPEN));
+			world.riverDetail = HydrologyRiverTile.Detail.AVAILABLE;
+			int rounds = 0;
+			for (int window = 1; window <= 3; window++) {
+				int seen = snapshots(written).size();
+				for (int round = 0; round < 3; round++) {
+					writeDuringTheNextRead(world, service, writer, ++rounds);
+					clock.addAndGet(1_000_000_000L);
+					service.tick();
+				}
+				assertTrue(snapshots(written).size() > seen, "a snapshot reached the writer in rounds " + (rounds - 2) + " to " + rounds);
+				if (window == 1) {
+					assertTrue(riverDetails(written).contains(HydrologyRiverTile.Detail.AVAILABLE), "the river network reached the writer in the first window");
+				}
+			}
+			int reply = indexOfControlResult(written);
+			assertTrue(reply >= 0);
+			assertEquals(List.of(HydrologyRiverTile.Detail.PARTIAL, HydrologyRiverTile.Detail.AVAILABLE), riverDetails(written),
+				"the river network the writer got first is replaced once");
+			assertTrue(snapshots(written.subList(reply, written.size())).stream().anyMatch(snapshot -> !snapshot.tileStates().isEmpty()),
+				"tile states follow a write too");
+			assertTrue(written.subList(reply, written.size()).stream().map(HydrologyUpdate::body).filter(HydrologySnapshot.class::isInstance)
+				.map(HydrologySnapshot.class::cast).allMatch(snapshot -> snapshot.activity().paused()),
+				"nothing read before the write follows its reply");
+			assertTrue(snapshots(written).stream().skip(1).anyMatch(snapshot -> snapshot.activity().paused()));
+		}
+	}
+
+	// The map the client holds for a view is gone when it asks for another one. If it asks for the first again before the second was
+	// projected, the server must send the first again, not take it as already sent.
+	@Test
+	void aMapThatLeftTheViewAndCameBackBeforeTheOtherWasProjectedIsSentAgain() {
+		var world = new FakeWorld();
+		var updates = new ArrayList<HydrologyUpdate>();
+		var queued = new ArrayDeque<Runnable>();
+		var clock = new AtomicLong(20);
+		Peer peer = peer(() -> true, updates);
+		var other = new HydrologyMapTile.Key(1, 0);
+		try (var service = new HydrologyService(world, Runnable::run, queued::addLast, Runnable::run, clock::get)) {
+			service.status(peer, request(HydrologyStatusRequest.Action.OPEN));
+			queued.removeFirst().run();
+			assertEquals(1, tilesOf(updates, TILE).size(), "the first view got its tile");
+			service.status(peer, view(HydrologyStatusRequest.Action.REFRESH, other));
+			assertEquals(1, queued.size(), "the projection of the second view waits");
+			service.status(peer, view(HydrologyStatusRequest.Action.REFRESH, TILE));
+			queued.removeFirst().run();
+			clock.addAndGet(1_000_000_000L);
+			service.tick();
+			queued.removeFirst().run();
+			assertEquals(2, tilesOf(updates, TILE).size(), "the tile the client dropped is sent again");
+		}
+	}
+
+	private static HydrologyStatusRequest view(HydrologyStatusRequest.Action action, HydrologyMapTile.Key tile) {
+		return new HydrologyStatusRequest(1, action, null, List.of(tile), true);
+	}
+
+	private static List<HydrologyMapTile> tilesOf(List<HydrologyUpdate> updates, HydrologyMapTile.Key key) {
+		return updates.stream().map(HydrologyUpdate::body).filter(HydrologyMapTile.class::isInstance).map(HydrologyMapTile.class::cast)
+			.filter(tile -> tile.key().equals(key)).toList();
+	}
+
+	private static List<HydrologyRiverTile.Detail> riverDetails(List<HydrologyUpdate> updates) {
+		return updates.stream().map(HydrologyUpdate::body).filter(HydrologyRiverTile.class::isInstance).map(HydrologyRiverTile.class::cast)
+			.map(HydrologyRiverTile::detail).toList();
+	}
+
+	// A refused or failed control changed nothing, so nothing that was read around it is out of date.
+	@Test
+	void aControlThatChangedNothingDoesNotDropTheProjection() {
+		var world = new FakeWorld();
+		var updates = new ArrayList<HydrologyUpdate>();
+		Peer peer = peer(() -> true, updates);
+		try (var service = new HydrologyService(world, Runnable::run, Runnable::run, Runnable::run, () -> 20)) {
+			world.failSave = true;
+			world.afterRead = () -> {
+				world.afterRead = null;
+				service.control(peer, new HydrologyControlRequest(1, service.sessionId(), new SetPaused(true)));
+			};
+			service.status(peer, request(HydrologyStatusRequest.Action.OPEN));
+			assertEquals(Result.PERSISTENCE_FAILED, ((HydrologyUpdate.ControlResult) updates.get(indexOfControlResult(updates)).body()).code());
+			assertEquals(1, snapshots(updates).size(), "the projection is delivered");
+		}
+	}
+
+	private static void writeDuringTheNextRead(FakeWorld world, HydrologyService service, Peer writer, int id) {
+		var armed = new AtomicBoolean(true);
+		world.afterRead = () -> {
+			if (armed.getAndSet(false)) {
+				service.control(writer, new HydrologyControlRequest(id, service.sessionId(), new SetPaused(true)));
+			}
+		};
+	}
+
+	private static List<HydrologySnapshot> snapshots(List<HydrologyUpdate> updates) {
+		return updates.stream().map(HydrologyUpdate::body).filter(HydrologySnapshot.class::isInstance).map(HydrologySnapshot.class::cast).toList();
+	}
+
+	private static int indexOfControlResult(List<HydrologyUpdate> updates) {
+		for (int i = 0; i < updates.size(); i++) {
+			if (updates.get(i).body() instanceof HydrologyUpdate.ControlResult) return i;
+		}
+		return -1;
 	}
 
 	@Test
@@ -295,6 +461,7 @@ final class HydrologyControlContractTest {
 	private static final class FakeWorld implements HydrologyService.World {
 		int saves, tiles, rivers;
 		boolean paused, failSave;
+		Runnable afterRead;
 		HydrologyRiverTile.Detail riverDetail = HydrologyRiverTile.Detail.PARTIAL;
 
 		@Override
@@ -306,7 +473,9 @@ final class HydrologyControlContractTest {
 			var activity = new HydrologySnapshot.Activity(this.paused, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 			var settings = new HydrologySnapshot.Settings(2048, 0, 0, 2, 4, 8, 1,
 				HydrologySnapshot.Quality.PRESET, HydrologySnapshot.Quality.BALANCED, 12 << 20);
-			return new HydrologySnapshot(activity, detailed ? settings : null, List.of(), null, true, List.of(), states);
+			var snapshot = new HydrologySnapshot(activity, detailed ? settings : null, List.of(), null, true, List.of(), states);
+			if (this.afterRead != null) this.afterRead.run();
+			return snapshot;
 		}
 
 		@Override

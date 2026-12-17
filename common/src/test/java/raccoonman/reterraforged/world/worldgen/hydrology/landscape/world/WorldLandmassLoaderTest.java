@@ -107,7 +107,7 @@ class WorldLandmassLoaderTest {
 		fixtureGeometry = CanonicalRepositoryFiles.resolve(fixture);
 		descriptor = fixtureGeometry.descriptor();
 		domainId = descriptor.id().value();
-		// The canonical transport changes, not the reader fixture's stored-form bytes.
+		// Write current canonical transport around the existing reader fixture's payload.
 		files = writeFiles(temp.resolve("preview"), fixture.result.stored, domainId, FluvialRepository.Identity.of(fixture.preset, RealIslandFixture.SEED));
 		metadata = Map.of(domainId, new CanonicalLandmassFile.Prepared(descriptor, fixture.preset.fluvialErosion().quality.nodeBudget(),
 			CanonicalRepositoryFiles.writeGeometry(files.store, fixtureGeometry)));
@@ -141,7 +141,7 @@ class WorldLandmassLoaderTest {
 	private static CanonicalFiles writeFiles(Path root, StoredForm stored, String id, FluvialRepository.Identity identity) throws IOException {
 		HydrologyArtifactStore store = new HydrologyArtifactStore(root, FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
 		StoredFormFiles.Written written = StoredFormFiles.write(store, RealIslandFixture.SEED, identity.inputFingerprint(), identity.settingsFingerprint(), id,
-			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ), stored);
+			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ), stored.withCurrentVersion());
 		var island = new WorldFluvialManifest.IslandEntryV3(0, id, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
 			fixture.originX, fixture.originZ, fixture.width, fixture.height, fixture.spacing, fixture.box[0], fixture.box[1], fixture.box[2], fixture.box[3],
 			true, fixture.riverContinents);
@@ -326,7 +326,7 @@ class WorldLandmassLoaderTest {
 		assertEquals(new WorldRecord.Seal(transport, ArtifactFingerprint.hash(Files.readAllBytes(world.proof().resolve(binding)))), record.seal());
 		WorldInitializationReceipt.require(world.store(), record);
 		assertEquals(ExplorationRules.CURRENT, record.rules());
-		assertEquals(7, record.canonicalWorldRuleVersion());
+		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, record.canonicalWorldRuleVersion());
 		assertEquals(fixture.preset.fluvialErosion().quality.nodeBudget(), record.initialNodeBudget(), "the world record notes the preset's quality at creation");
 		assertTrue(opened.settings().followsPreset(), "a new world's exploration follows the preset's quality");
 		assertEquals(LandmassWorldSettings.defaults(), opened.settings());
@@ -341,7 +341,8 @@ class WorldLandmassLoaderTest {
 		assertEquals(island.rasterKey(), seeded.storedForm().raster());
 		assertEquals(island.vectorsKey(), seeded.storedForm().vectors());
 		assertEquals(island.storedFormHash(), seeded.storedForm().storedFormHash());
-		assertEquals(5, seeded.storedForm().storedFormVersion());
+		assertEquals(StoredFormFiles.STORED_FORM_VERSION, seeded.storedForm().storedFormVersion());
+		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, seeded.storedForm().prodAlgorithmVersion());
 		assertEquals(new LandmassEntry.Lattice(island.originX(), island.originZ(), island.width(), island.height(), island.spacing()), seeded.lattice());
 		assertEquals(new LandmassEntry.OwnedBox(island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ()), seeded.ownedBox());
 		assertEquals(island.enclosed(), seeded.enclosed());
@@ -613,7 +614,7 @@ class WorldLandmassLoaderTest {
 	}
 
 	@Test
-	void fineOnlyFourTransportIsAdoptedByRuleSixWithItsDetailedBudgetAndNoComputation() throws Exception {
+	void fineOnlyTransportIsAdoptedByTheCurrentRuleWithItsDetailedBudgetAndNoComputation() throws Exception {
 		// A genuine fine-only certificate over synthetic land wraps the unchanged reader payload.
 		int fineSpacing = 16, x0 = fixture.originX, z0 = fixture.originZ;
 		TerrainSurfaceSampler terrain = (x, z, sample) -> {
@@ -640,10 +641,10 @@ class WorldLandmassLoaderTest {
 		assertWorks(world.loader().load(request(world, RealIslandFixture.SEED, balanced)));
 		var store = LandmassStore.openSealed(world.store(), FluvialRepository.Identity.of(balanced, RealIslandFixture.SEED),
 			IslandDomainFingerprint.from(balanced), balancedTransport, ignored -> {});
-		assertEquals(7, store.world().canonicalWorldRuleVersion());
+		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, store.world().canonicalWorldRuleVersion());
 		assertEquals(FluvialQuality.BALANCED.nodeBudget(), store.world().initialNodeBudget());
 		var entry = store.lookup(id).entry();
-		assertEquals(4, entry.descriptor().algorithmVersion());
+		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), entry.descriptor().algorithmVersion());
 		assertEquals(FluvialQuality.DETAILED.nodeBudget(), entry.nodeBudget());
 		assertEquals(LandmassStore.State.COMMITTED, store.lookup(id).state());
 		CoarseMask fineMask = CoarseMask.of(fineSpacing, mask);

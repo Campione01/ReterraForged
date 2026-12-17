@@ -124,6 +124,8 @@ public final class FluvialWorldBinding {
 		try {
 			if (loaded.session() instanceof ExploredLandscape landscape) {
 				landscape.attach(server);
+			} else if (loaded.session() instanceof FluvialWorldSession fixed) {
+				RealisticExploration.attachFixed(server, fixed);
 			}
 			var registration = settings == null
 				? this.registry.register(overlay, request.seed(), request.dimension(), request.preset(), server)

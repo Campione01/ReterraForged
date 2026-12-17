@@ -5,7 +5,7 @@ import java.util.Optional;
 /** Explicit canonical identity namespaces; legacy descriptors are not classified from their spacing alone. */
 public enum LandmassKind {
 	COARSE(6, 256),
-	FINE_ONLY(4, 16);
+	FINE_ONLY(7, 16);
 
 	private final int identityVersion;
 	private final int spacing;

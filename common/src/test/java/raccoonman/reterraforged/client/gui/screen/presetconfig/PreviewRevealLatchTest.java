@@ -1,21 +1,30 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.toasts.Toast;
+import net.minecraft.client.gui.components.toasts.ToastComponent;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PreviewRevealLatch.Cover;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession.Placement;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialEstimateMemoryTest;
 
 /**
  * F3: a publication ends when both panes have shown the new result, and the 3D pane reports its frame while it paints. Both panes
@@ -42,6 +51,90 @@ class PreviewRevealLatchTest {
 		this.coordinator.updateDraft(true, DRAFT);
 		assertTrue(this.coordinator.start((draft, progress) -> job(CompletableFuture.completedFuture(this.result))));
 		assertEquals(FluvialPreviewState.PUBLISHING, this.coordinator.state());
+	}
+
+	@Test
+	void quickModeHidesTheOldForecastFromTheMaskAndToast() {
+		var failure = new IOException("wrapped forecast", FluvialEstimateMemoryTest.forecastRefusal());
+		var quick = new FluvialDraft(DRAFT.seed(), DRAFT.inputFingerprint(), DRAFT.settingsFingerprint(), 0, 0, false,
+			1, DRAFT.policy(), true, false, 0);
+		try (var editor = new FluvialPreviewCoordinator(Runnable::run, () -> 0L)) {
+			editor.updateDraft(true, DRAFT);
+			assertTrue(editor.start((draft, progress) -> job(CompletableFuture.failedFuture(failure))));
+			this.latch.latch(editor);
+			assertEquals(FluvialPreviewState.FAILED, this.latch.state());
+			assertSame(failure, this.latch.display().failure());
+			assertTrue(this.latch.display().draftBound(), "The matching refusal selects the draft-bound toast");
+			var toast = new PresetEditorPage.RefusalToast(editor, failure, new Toast() {
+				@Override public Visibility render(GuiGraphics graphics, ToastComponent toasts, long time) { return Visibility.SHOW; }
+			}, new EditorNoticeScope());
+			assertEquals(Toast.Visibility.SHOW, toast.render(null, null, 0));
+
+			editor.updateDraft(true, quick);
+			this.latch.latch(editor);
+			assertEquals(Cover.MASK, this.latch.cover(REALISTIC_PAGE));
+			assertEquals(FluvialPreviewState.NO_RESULT, this.latch.state(), "Quick mode has not failed");
+			assertNull(this.latch.display().failure());
+			assertFalse(this.latch.display().draftBound());
+			assertEquals("", this.latch.display().error());
+			assertEquals(Toast.Visibility.HIDE, toast.render(null, null, 1));
+			assertTrue(editor.canStart());
+			assertSame(failure, editor.failure(), "Changing drafts preserves diagnostic history");
+			assertEquals("wrapped forecast", editor.error());
+		}
+	}
+
+	@Test
+	void anAdmissionRefusalStopsExplainingTheMaskOnceTheDraftChanges() {
+		var failure = new IOException("admission", FluvialEstimateMemoryTest.admissionRefusal());
+		var quick = new FluvialDraft(DRAFT.seed(), DRAFT.inputFingerprint(), DRAFT.settingsFingerprint(), 0, 0, false,
+			1, DRAFT.policy(), true, false, 0);
+		try (var editor = new FluvialPreviewCoordinator(Runnable::run, () -> 0L)) {
+			editor.updateDraft(true, DRAFT);
+			assertTrue(editor.start((draft, progress) -> job(CompletableFuture.failedFuture(failure))));
+			this.latch.latch(editor);
+			assertEquals(FluvialPreviewState.FAILED, this.latch.state());
+			assertSame(failure, this.latch.display().failure());
+			assertTrue(this.latch.display().draftBound(), "a refusal with no forecast is still a memory refusal of this draft");
+
+			editor.updateDraft(true, quick);
+			this.latch.latch(editor);
+			assertEquals(FluvialPreviewState.NO_RESULT, this.latch.state(), "Quick mode has not failed");
+			assertNull(this.latch.display().failure());
+			assertEquals("", this.latch.display().error());
+			assertSame(failure, editor.failure(), "the diagnostic history stays");
+		}
+	}
+
+	@Test
+	void heldResultStripAndStaleMaskOnlyExplainTheirOwnStart() {
+		this.coordinator.frameShown(false, this.identity());
+		this.coordinator.frameShown(true, this.identity());
+		var failedDraft = new FluvialDraft(DRAFT.seed(), "input", "different settings", 0, 0);
+		var placement = new Placement(1, true);
+		this.coordinator.updateDraft(true, failedDraft, placement);
+		var completion = new CompletableFuture<FluvialResult>();
+		assertTrue(this.coordinator.start((draft, progress) -> job(completion)));
+		this.coordinator.updateDraft(true, DRAFT, placement);
+		var refusal = FluvialEstimateMemoryTest.forecastRefusal();
+		completion.completeExceptionally(refusal);
+		this.latch.latch(this.coordinator);
+		assertEquals(FluvialPreviewState.READY, this.latch.state());
+		assertNull(this.latch.display().failure(), "The restored result's top strip must not inherit the other draft's refusal");
+		assertEquals("", this.latch.display().error());
+		assertSame(refusal, this.coordinator.failure());
+
+		this.coordinator.updateDraft(true, failedDraft, placement);
+		this.latch.latch(this.coordinator);
+		assertEquals(FluvialPreviewState.STALE, this.latch.state());
+		assertSame(refusal, this.latch.display().failure());
+		assertTrue(this.latch.display().draftBound());
+		this.coordinator.updateDraft(true, failedDraft, new Placement(2, true));
+		this.latch.latch(this.coordinator);
+		assertEquals(FluvialPreviewState.STALE, this.latch.state());
+		assertNull(this.latch.display().failure(), "A different workspace invalidates the stale mask's forecast");
+		assertFalse(this.latch.display().draftBound());
+		assertEquals("", this.latch.display().error());
 	}
 
 	@Test
