@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Sam
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Site;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput.BoundaryMode;
 
+@NativeEvolutionFixture
 public class AdaptiveMaterialAdmissionTest {
     private static final int SIDE = 9, NODES = SIDE * SIDE;
     private static final long WIDE_NODES = 3_205L * 2_629;
@@ -341,6 +342,8 @@ public class AdaptiveMaterialAdmissionTest {
         var result = ErosionSolver.run(state, parameters, null, observer, null, false, 0, adaptive,
             plan, false, staged ? 0 : 5L * WIDE_NODES);
 
+        // Passage and collapse each have committed and pending masks. Transition has one mask.
+        long retreat = 5L * AdaptiveLeaves.arrayBytes(Long.BYTES * Math.ceilDiv(n, 64));
         assertTrue(observer.openings > parameters.steps, "both advance and rebind must notify");
         assertTrue((double) result.stepReport.get(1).get("relictCubicBlocks") > 0, () -> result.stepReport.get(1).toString());
         assertEquals(2, secondEpoch.size());
@@ -357,19 +360,18 @@ public class AdaptiveMaterialAdmissionTest {
             if (wide) assertTrue(handbacks.subList(0, handbacks.size() - 1).stream().allMatch(i -> i == Long.MAX_VALUE));
             assertTrue(handbacks.getLast() < Long.MAX_VALUE, "the belt validation is charged on both frame widths");
             long oldBasins = 880; // The write mask retains the original int[209] after rebind.
-            assertEquals((staged ? 0 : 5L * WIDE_NODES) + ErosionSolver.graphMaterial(state, result.routing, null) + oldBasins,
+            assertEquals((staged ? 0 : 5L * WIDE_NODES) + ErosionSolver.graphMaterial(state, result.routing, null) + oldBasins + retreat,
                 recorder.calls.getLast().material());
         }
         // One outlet chunk. The uplift keeps a single datum and two touched masks. Opening cover,
         // live alluvium and supply coexist with the five topology arrays.
         long loop = (9L + 8 + 9 + 4 + 2 + Float.BYTES) * n;
         long graph = (20L + 3 * Float.BYTES) * n + 2_432L + 2 * 1_072;
-        // Saved z and z0, three bitmaps and two short pages (alluvium and supply, no drop).
-        long rollback = 4L * n * Float.BYTES + 3L * Long.BYTES
-            + 3L * 256 * (Integer.BYTES + Float.BYTES) + 256L * (2 * Integer.BYTES + Float.BYTES + 1);
+        // Saved z and z0 and three bitmaps. The sparse and floor rollback pages are allocated on demand and are still empty here.
+        long rollback = 4L * n * Float.BYTES + 3L * Long.BYTES;
         long planation = 1024L * (Integer.BYTES + 2 * Float.BYTES) + 256L * (Integer.BYTES + Float.BYTES + 1);
         assertEquals(pinned.getFirst(), pinned.getLast());
-        long transaction = loop + graph + rollback + planation + pinned.getFirst();
+        long transaction = loop + graph + rollback + planation + retreat + pinned.getFirst();
         if (!staged) {
             for (int start : secondEpoch) checkStage(recorder.calls, start, "relict deposit", transaction);
             return;

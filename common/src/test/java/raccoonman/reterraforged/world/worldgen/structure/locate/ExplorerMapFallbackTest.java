@@ -128,12 +128,12 @@ class ExplorerMapFallbackTest {
 			assertEquals(0, level.tickets);
 		}
 		TestDeadlines.await(() -> {
-			level.recovery.drain(new LocateBudget(level.getServer()));
+			level.drain();
 			return level.future != null;
 		}, 5, TimeUnit.SECONDS, "waiting for the single cold candidate ticket");
 		assertEquals(1, level.tickets);
 		assertFalse(level.future.isDone());
-		level.recovery.drain(new LocateBudget(level.getServer()));
+		level.drain();
 		maps.step(ID, level);
 		assertEquals(1, level.tickets);
 		assertTrue(level.data.isEmpty());
@@ -144,7 +144,7 @@ class ExplorerMapFallbackTest {
 		chunk.setStartForStructure(treasure.value(), start);
 		level.future.complete(ChunkResult.of(chunk));
 		TestDeadlines.await(() -> {
-			level.recovery.drain(new LocateBudget(level.getServer()));
+			level.drain();
 			maps.step(ID, level);
 			return level.getMapData(ID) != null;
 		}, 5, TimeUnit.SECONDS, "waiting for the saved map target");
@@ -152,7 +152,7 @@ class ExplorerMapFallbackTest {
 		assertEquals(1, level.searches);
 		assertEquals(List.of(first, cold), level.probes);
 		set(net.minecraft.server.MinecraftServer.class, level.getServer(), "tickCount", 3);
-		level.recovery.drain(new LocateBudget(level.getServer()));
+		level.drain();
 		assertEquals(0, level.tickets);
 		var saved = maps.save(new CompoundTag(), registries);
 		var entries = saved.getList("Maps", Tag.TAG_COMPOUND);
@@ -418,11 +418,39 @@ class ExplorerMapFallbackTest {
 		var saved = maps.save(new CompoundTag(), registries);
 		level.incomplete = true;
 		maps.step(ID, level);
-		level.recovery.drain(new LocateBudget(level.getServer()));
+		level.drain();
 		assertFalse(HydrologySearch.active());
 		assertEquals(saved, maps.save(new CompoundTag(), registries));
 		level.incomplete = false;
-		level.recovery.drain(new LocateBudget(level.getServer()));
+		level.drain();
+		maps.step(ID, level);
+		assertEquals(2, level.searches);
+		var original = maps.resolveStack(PendingExplorerMaps.pendingStack(ID), level);
+		assertTrue(original.is(Items.MAP));
+		assertEquals(3, original.getCount());
+	}
+
+	@Test
+	void aBudgetSpentInsideADrainLosesNothingAndALaterDrainRestoresTheMap() throws Exception {
+		var level = level();
+		var maps = search();
+		var saved = maps.save(new CompoundTag(), registries);
+		level.incomplete = true;
+		maps.step(ID, level);
+		level.drain();
+		assertEquals(1, level.searches);
+		level.incomplete = false;
+		// The backend call uses more than the whole tick allowance, so the drain stops right after the capture.
+		level.spend = 6_000_000;
+		var budget = new LocateBudget(null, level.clock::get);
+		level.recovery.drain(budget);
+		assertFalse(budget.hasTime());
+		assertEquals(2, level.searches);
+		maps.step(ID, level);
+		assertEquals(saved, maps.save(new CompoundTag(), registries));
+		assertTrue(maps.resolveStack(PendingExplorerMaps.pendingStack(ID), level).is(Items.FILLED_MAP));
+		level.spend = 0;
+		level.drain();
 		maps.step(ID, level);
 		assertEquals(2, level.searches);
 		var original = maps.resolveStack(PendingExplorerMaps.pendingStack(ID), level);
@@ -490,6 +518,7 @@ class ExplorerMapFallbackTest {
 		int tickets;
 		List<ChunkPos> probes;
 		AtomicLong clock;
+		long spend;
 		LevelStructureLocateService recovery;
 		CompletableFuture<ChunkResult<ChunkAccess>> future;
 
@@ -553,6 +582,7 @@ class ExplorerMapFallbackTest {
 				assertTrue(LevelStructureLocateService.capture(this, origin, radius, skipKnown, Map.of(placement, Set.of(treasure)), 42));
 			}
 			this.searches++;
+			this.clock.addAndGet(this.spend);
 			if (this.direct != null && skipKnown) this.references++;
 			return this.direct;
 		}

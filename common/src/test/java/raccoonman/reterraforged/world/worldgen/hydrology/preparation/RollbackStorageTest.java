@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +15,17 @@ import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 
 class RollbackStorageTest {
+	@Test
+	void recoveryPropagatesTheOriginalChannelFailure(@TempDir Path dir) throws IOException {
+		var scratch = ScratchTestAdapter.scratch(dir);
+		var cause = new IOException("failed floor read");
+		try (var log = RollbackStorage.open(scratch, 8, (channel, data, offset) -> { throw cause; })) {
+			assertNotNull(log);
+			var failure = assertThrows(UncheckedIOException.class, () -> log.read(0, ByteBuffer.allocate(8)));
+			assertSame(cause, failure.getCause());
+		}
+	}
+
 	@Test
 	void coldPagesRespectBothCombinedDiskChecksAndReturnTheFile(@TempDir Path dir) throws IOException {
 		long page = 13 * 16384 + 12;

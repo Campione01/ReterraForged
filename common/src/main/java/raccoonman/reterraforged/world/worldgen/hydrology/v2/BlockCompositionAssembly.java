@@ -968,7 +968,7 @@ public final class BlockCompositionAssembly {
             1, source, false, source, null, List.of());
     }
 
-    private static WetKind wetKind(BlockSample sample) {
+    static WetKind wetKind(BlockSample sample) {
         if (!Double.isFinite(sample.water)) return WetKind.DRY;
         return switch (sample.landform) {
             case BlockSample.CHANNEL -> WetKind.RIVER;

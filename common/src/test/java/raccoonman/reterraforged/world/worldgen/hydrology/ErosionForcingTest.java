@@ -110,8 +110,10 @@ class ErosionForcingTest {
 	@Test
 	void productionIdentityIncludesRound6SettingsAndAControlForcingHasItsOwn() {
 		FluvialErosionSettings settings = FluvialErosionSettings.makeDefault();
-		// The production identity includes the five Round 6 defaults and the default runoff profile.
-		byte[] settingsSuffix = "round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1".getBytes(StandardCharsets.UTF_8);
+		// Pin the wire order independently of the fingerprint builder. Only production
+		// extends the Round 6 settings and runoff profile with the layered bank model.
+		byte[] settingsSuffix = ("round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1"
+			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\"}").getBytes(StandardCharsets.UTF_8);
 		var bytes = ByteBuffer.allocate(40 + settingsSuffix.length);
 		bytes.putInt(0x52544653).putInt(CanonicalSettingsFingerprint.VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
 		bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed);

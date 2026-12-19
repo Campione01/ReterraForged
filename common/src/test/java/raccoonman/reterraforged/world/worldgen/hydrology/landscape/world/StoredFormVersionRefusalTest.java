@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -33,8 +34,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredFormReaders;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
@@ -53,10 +57,34 @@ class StoredFormVersionRefusalTest {
 	@TempDir
 	Path temp;
 
+	@Test
+	void publishedAndCurrentProducersRemainReadableAcrossTheGap() throws IOException, StoredLandmassException {
+		int form = StoredFormFiles.STORED_FORM_VERSION;
+		int delivery = StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION;
+		assertEquals(delivery, StoredFormFiles.PROD_ALGORITHM_VERSION);
+		var source = new StoredForm.Header(form, -32, 64, 16, 17, 17, SEA, new ReadParameters());
+		var current = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
+		assertEquals(delivery, current.prodAlgorithmVersion());
+		for (int producer : new int[]{StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, delivery}) {
+			assertTrue(StoredFormReaders.reads(form, producer));
+			assertTrue(StoredFormReaders.require(DOMAIN, form, producer).reads(producer));
+			var encoded = producer == delivery ? current : new RasterContainer.Header(form, producer, DOMAIN, -32, 64, 16, 17, 17, SEA,
+				current.readParameters(), UNITS, StoredForm.TILE, StoredForm.APRON_LO, StoredForm.APRON_HI, 1, 1, STORED, INPUT);
+			assertEquals(form, StoredFormFiles.readHeader(encoded).version);
+		}
+	}
+
 	@ParameterizedTest
 	@MethodSource("rasterVersions")
 	void aRasterOfAnotherVersionIsRefusedByItsVersion(int storedForm, int algorithm, String layer, int found, int supported,
 		VersionDirection direction) throws IOException {
+		if (storedForm == StoredFormFiles.STORED_FORM_VERSION) {
+			assertFalse(StoredFormReaders.reads(storedForm, algorithm));
+			var refused = assertThrowsExactly(StoredLandmassException.class,
+				() -> StoredFormReaders.require(DOMAIN, storedForm, algorithm));
+			assertEquals(StoredLandmassException.Reason.UNSUPPORTED_VERSION, refused.reason());
+			assertEquals(direction, refused.versionDirection());
+		}
 		var header = header(storedForm, algorithm);
 		assertMismatch(assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> StoredFormFiles.readHeader(header)),
 			"Fluvial raster", layer, found, supported);
@@ -102,6 +130,8 @@ class StoredFormVersionRefusalTest {
 			storedFormMismatch(currentForm + 1, currentAlgorithm + 1, VersionDirection.NEWER),
 			algorithmMismatch(currentForm, StoredFormFiles.PREVIOUS_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
 			algorithmMismatch(currentForm, StoredFormFiles.MATERIAL_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
+			algorithmMismatch(currentForm, StoredFormFiles.RETREAT_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
+			algorithmMismatch(currentForm, StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
 			algorithmMismatch(currentForm, currentAlgorithm + 1, currentAlgorithm, VersionDirection.NEWER));
 	}
 

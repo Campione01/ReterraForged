@@ -317,7 +317,7 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
             };
             oceanCoverage = new InlandTerrainBounds(oceanCoverage, terrain, region, advanced, levels, controlPoints,
                 terrainFrequency, beachNoise, regionModule, terrainRegions, terrainRegionBorders, mountains, land,
-                landRecipes, archipelago, coastalProfile, legacyShoreDepth, regionCrossFade == null);
+                landRecipes, archipelago, coastalProfile, legacyShoreDepth, regionCrossFade == null, upper);
         }
         return new Heightmap(terrain, region, continent, climate, levels, controlPoints, terrainFrequency, beachNoise,
             fakeWaterBiomeResolver, HydrologyPolicy.skipsIslandRivers(islands), legacyShoreDepth, unclampedSeabed, coastalProfile, oceanCoverage);

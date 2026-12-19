@@ -11,7 +11,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePre
 
 /**
  * The full-mode estimate as the editor words it: the middle value to 5 minutes below an hour and to 10 minutes above it, the range
- * in whole hours (5 minutes below an hour), the high end always rounded up.
+ * in whole hours (5 minutes below an hour), the high end always rounded up. A shorter forecast can name a single half-minute mark.
  */
 public final class FluvialEstimateText {
 	/** Longest time shown, so a runaway forecast cannot overflow the integer arithmetic. */
@@ -36,7 +36,7 @@ public final class FluvialEstimateText {
 			return this.low != this.central || this.high != this.central;
 		}
 
-		/** True when the middle value rounds to nothing, so no figure is shown. */
+		/** True when the five-minute scale cannot show the middle value. */
 		public boolean negligible() {
 			return this.central == 0;
 		}
@@ -72,12 +72,21 @@ public final class FluvialEstimateText {
 		return (int) Math.ceil(minutes / 60.0D) * 60;
 	}
 
+	/** Give a short estimate a number only if its entire interval rounds to the same half minute. */
+	private static Component shortLine(WallSeconds seconds) {
+		long halves = Math.round(seconds.low() / 30.0);
+		if (halves == 0 || halves != Math.round(seconds.high() / 30.0)) {
+			return Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SHORT);
+		}
+		Component value = halves % 2 == 0 ? duration((int) (halves / 2))
+			: Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_MINUTES, halves / 2.0).withStyle(TIME);
+		return Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SINGLE, value);
+	}
+
 	/** The line shown above the previews for a forecast; empty text arguments never appear. */
 	public static Component line(WallSeconds seconds) {
 		Rounded rounded = round(seconds);
-		if (rounded.negligible()) {
-			return Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SHORT);
-		}
+		if (rounded.negligible()) return shortLine(seconds);
 		if (!rounded.range()) {
 			return Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SINGLE, duration(rounded.central()));
 		}
@@ -87,7 +96,7 @@ public final class FluvialEstimateText {
 	/** The same forecast without its range, for a column too narrow to hold the whole line in two rows. */
 	public static Component single(WallSeconds seconds) {
 		Rounded rounded = round(seconds);
-		return rounded.negligible() ? Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SHORT)
+		return rounded.negligible() ? shortLine(seconds)
 			: Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SINGLE, duration(rounded.central()));
 	}
 
@@ -104,7 +113,8 @@ public final class FluvialEstimateText {
 
 	private static List<Component> ready(WallSeconds seconds, int islands) {
 		Component line = islands(line(seconds), islands);
-		return round(seconds).range() ? List.of(line, islands(single(seconds), islands)) : List.of(line);
+		var rounded = round(seconds);
+		return !rounded.negligible() && rounded.range() ? List.of(line, islands(single(seconds), islands)) : List.of(line);
 	}
 
 	/** A forecast for several islands says how many its time covers; one island needs no count. */

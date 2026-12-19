@@ -21,6 +21,7 @@ public final class FullModeProgress {
 	private long started, lastAdvance;
 	private double observed, outstanding, suffix;
 	private double unmeasuredRate;
+	private boolean inTransition;
 	private double restartAt, accounted, reusedSetup;
 	private double retryFraction = -1;
 
@@ -56,7 +57,8 @@ public final class FullModeProgress {
 		if (index > 0) this.completed += this.current.total();
 		this.index = index;
 		this.current = this.plans.get(index);
-		this.unmeasuredRate = this.current.estimate().wallSeconds().unmeasuredSeconds() / this.current.total();
+		this.inTransition = false;
+		this.unmeasuredRate = this.current.pending() / this.current.total();
 		this.phase = null;
 		this.milestone = null;
 		this.reusedSetup = 0;
@@ -74,6 +76,7 @@ public final class FullModeProgress {
 	 * its remaining span. The retry also has a full 0..100% readout of its own. */
 	void restart(long elapsed, double total) {
 		this.restartAt = total;
+		this.inTransition = false;
 		this.reusedSetup = work(Stage.EXCLUSION, 0);
 		this.accounted = this.completed + this.reusedSetup;
 		this.retryFraction = 0;
@@ -91,6 +94,40 @@ public final class FullModeProgress {
 		if (fraction <= 0.5) return 0.01 * fraction;
 		if (fraction <= 0.75) return 0.005 + 0.115 * (fraction - 0.5) / 0.25;
 		return 0.12 + 0.88 * (fraction - 0.75) / 0.25;
+	}
+
+	// Stored-form milestones from SolveControlAdapter. The first shore report (.751)
+	// follows the initial shore pass. Most fixed work has drained by MEASURE, whereas
+	// RESOLVE and REPLAY still scale with the island. Interpolate both costs together.
+	double storedFraction(double raw) {
+		var timing = this.current.regular();
+		if (timing == null) return publicationFraction(raw);
+		double fixed = timing.fixedPublicationShare();
+		double previous = 0, from = 0;
+		for (var point : StoredStep.values()) {
+			double end = point.land + fixed * (point.cold - point.land);
+			if (raw <= point.at) {
+				return previous + (end - previous) * ((raw - from) / (point.at - from));
+			}
+			previous = end;
+			from = point.at;
+		}
+		return 1;
+	}
+
+	private enum StoredStep {
+		PACK(0.5, 0.005, 0.09), JOINS(0.75, 0.125, 0.43), FIRST_SHORE(0.751, 0.23, 0.72),
+		GENERATE(0.82, 0.30, 0.75), MEASURE(0.91, 0.41, 0.96), RESOLVE(0.913, 0.495, 0.96),
+		COMPOSE(0.96, 0.895, 0.96), DRY_MATERIAL(0.986, 0.90, 0.96),
+		MATERIAL(0.994, 0.945, 0.96), SETTLE(0.998, 0.965, 0.97), COMPLETE(1, 1, 1);
+
+		final double at, land, cold;
+
+		StoredStep(double at, double land, double cold) {
+			this.at = at;
+			this.land = land;
+			this.cold = cold;
+		}
 	}
 
 	double update(Stage stage, double fraction, long elapsed) {
@@ -116,15 +153,27 @@ public final class FullModeProgress {
 		if (done > this.observed || done == this.observed && stage != this.milestone) {
 			// One modeled epoch tempers the first commit. Use the same measured pace for
 			// the group, but only the unfinished part of this particular stage can age.
-			double prior = next == Stage.EVOLUTION ? evolution / this.current.estimate().epochs() : cost / 2;
+			double end = work(stage, 1) - skip;
+			double paced = cost, future = after;
+			this.inTransition = false;
+			if (stage == Stage.EVOLUTION && this.current.regular() != null && fraction < 1) {
+				double transition = this.current.regular().transition();
+				paced = evolution - transition;
+				this.inTransition = fraction >= PreparationProgressTracker.islandErosionFraction();
+				// Until the final commit the transition belongs to the protected suffix.
+				if (!this.inTransition) {
+					end = paced;
+					future += transition;
+				}
+			}
+			double prior = next == Stage.EVOLUTION ? paced / this.current.estimate().epochs() : cost / 2;
 			double pace = done == 0 ? this.unmeasuredRate
 				: (prior * this.unmeasuredRate + (elapsed - this.started) / 1000.0) / (prior + done);
-			double end = work(stage, 1) - skip;
 			this.observed = done;
 			this.milestone = stage;
 			this.lastAdvance = elapsed;
-			this.outstanding = Math.max(0, end - done) * pace;
-			this.suffix = after * this.unmeasuredRate + Math.max(0, cost - end) * pace;
+			this.outstanding = this.inTransition ? this.current.regular().transition() : Math.max(0, end - done) * pace;
+			this.suffix = future * this.unmeasuredRate + Math.max(0, paced - end) * pace;
 			if (stage == Stage.LATTICE) {
 				// Planning time has already come out of the setup allowance.
 				this.suffix -= Math.min(setup * pace, (elapsed - this.started) / 1000.0);
@@ -145,19 +194,29 @@ public final class FullModeProgress {
 	private double work(Stage stage, double fraction) {
 		double setup = this.current.setup(), evolution = this.current.evolution(), tail = this.current.publication();
 		double sampling = this.current.sampling();
+		var regular = this.current.regular();
+		double networkEnd = regular == null ? 0.002 : 0.01;
+		double writeStart = regular == null ? 0.97 : 0.93;
+		double verifyStart = regular == null ? 0.99 : 0.98;
 		// The coarse lattice is followed by a complete census of the native bands.
 		return switch (stage) {
 			case ANCHOR, DOMAIN, LATTICE -> 0;
-			case SAMPLING -> sampling * 0.1 * fraction;
-			case CENSUS -> sampling * (0.1 + 0.89 * fraction);
+			case SAMPLING -> sampling * (regular == null ? 0.1 * fraction : 0.15 + 0.20 * fraction);
+			// Regular traces include domain resolution before sampling and cold
+			// census setup before the first band reports any completed rows.
+			case CENSUS -> sampling * (regular == null ? 0.1 + 0.89 * fraction
+				: 0.35 + 0.15 * Math.min(1, 100 * fraction) + 0.49 * fraction);
 			case EXCLUSION -> sampling * (0.99 + 0.01 * fraction);
 			case CONDITIONING -> sampling + (setup - sampling) * fraction;
-			case EVOLUTION -> evolution * (fraction == 1 ? 1
-				: 0.99 * Math.min(1, fraction / PreparationProgressTracker.islandErosionFraction()));
-			case NETWORK -> tail * 0.002 * fraction;
-			case STORED_FORM -> tail * (0.002 + 0.968 * fraction);
-			case SERIALIZING -> tail * (0.97 + 0.02 * fraction);
-			case VERIFYING -> tail * (0.99 + 0.01 * fraction);
+			case EVOLUTION -> {
+				if (fraction == 1) yield evolution;
+				double part = Math.min(1, fraction / PreparationProgressTracker.islandErosionFraction());
+				yield regular == null ? evolution * (0.99 * part) : regular.committed(part * this.current.estimate().epochs());
+			}
+			case NETWORK -> tail * networkEnd * fraction;
+			case STORED_FORM -> tail * (networkEnd + (writeStart - networkEnd) * fraction);
+			case SERIALIZING -> tail * (writeStart + (verifyStart - writeStart) * fraction);
+			case VERIFYING -> tail * (verifyStart + (1 - verifyStart) * fraction);
 			default -> throw new IllegalArgumentException("Unexpected full-mode stage " + stage);
 		};
 	}
@@ -175,14 +234,17 @@ public final class FullModeProgress {
 		// Ease the countdown after half the projected time until another work sample arrives.
 		double age = (elapsed - this.lastAdvance) / 1000.0;
 		double half = this.outstanding / 2;
-		double left = age <= half ? this.outstanding - age : half * half / age;
+		// There is no intermediate work sample between the last commit and NETWORK.
+		// Spend just that interval at wall rate, never the reserved publication time.
+		double left = this.inTransition ? Math.max(0, this.outstanding - age)
+			: age <= half ? this.outstanding - age : half * half / age;
 		double suffix = this.suffix;
 		int count = this.index + 1;
 		// Predict the next start from the latest time left, on every report (including
 		// elapsed-only checkpoints). An island started before the deadline runs to completion.
 		while (count < this.plans.size()) {
 			if (this.budgetSeconds > 0 && elapsed / 1000.0 + left + suffix >= this.budgetSeconds) break;
-			suffix += this.plans.get(count++).estimate().wallSeconds().unmeasuredSeconds();
+			suffix += this.plans.get(count++).pending();
 		}
 		return new Countdown(Math.max(1_000, Math.round((suffix + left) * 1000)), Math.round(suffix * 1000), count);
 	}

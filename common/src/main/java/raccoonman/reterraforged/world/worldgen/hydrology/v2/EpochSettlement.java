@@ -45,11 +45,13 @@ final class EpochSettlement {
         var rings = planation.ringOffers(state, routing, parameters, proposal, parallel, protectedCells,
             this::bankClearance, rise);
         if (heads != null) heads.begin();
+        EvolutionMetrics.mark(proposal.transactionWorkers(), "sediment");
         timer.start("sediment");
         return new Work(transport.transportTrial(state, routing, parameters, parallel, rings, heads), rings);
     }
 
     Receipt settle(Work work, SedimentTransport.Report report, StageTimer timer) {
+        EvolutionMetrics.mark(proposal.transactionWorkers(), "rings");
         timer.start("ringSettlement");
         LateralPlanation.RingSettlement rings;
         proposal.beginRingSettlement();
@@ -64,9 +66,11 @@ final class EpochSettlement {
 
         for (var credit : rings.credits()) proposal.recordRingCredit(credit);
         var refunds = new ArrayList<>(rings.refunds());
+        EvolutionMetrics.mark(proposal.transactionWorkers(), "dryHead");
         timer.start("dryLakeHeads");
         double dry = heads == null ? 0.0 : heads.settle(refunds);
 
+        EvolutionMetrics.mark(proposal.transactionWorkers(), "refund");
         timer.start("sedimentRefunds");
         var transited = refunds.isEmpty() ? new SedimentTransport.RefundTransit(0, 0, 0, 0, 0, 0, 0)
             : refund(refunds);
@@ -108,7 +112,7 @@ final class EpochSettlement {
             @Override public double lakeRemaining(int lake) {
                 return heads == null ? Double.POSITIVE_INFINITY : heads.availableAfterDry(lake);
             }
-        });
+        }, proposal.transactionWorkers());
         return SedimentTransport.resumeRingRefunds(proposal, refunds, topology.refundRanks(), (node, offered) -> {
             var trial = ordinary.trial(node, offered);
             for (var write : trial.writes()) {

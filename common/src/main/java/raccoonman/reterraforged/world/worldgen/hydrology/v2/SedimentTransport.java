@@ -241,7 +241,8 @@ public final class SedimentTransport {
     }
 
     /** Nodes, unfilled volume, fill, cap and delta length of every lake (after lakes changed). */
-    private void measureLakes(ErosionState st, ErosionParameters p) {
+    private void measureLakes(ErosionState st, ErosionParameters p, FlowRouting routing,
+                              RowParallel parallel) {
         int lakes = st.lakeCount;
         if (lakeNodes.length < lakes) {
             int cap = Math.max(lakes, 2 * lakeNodes.length);
@@ -262,6 +263,19 @@ public final class SedimentTransport {
         java.util.Arrays.fill(lakeFilled, 0, lakes, 0.0);
         float[] bed = st.bed();
         float[] fill = st.lakeBedFill;
+        if (parallel != null && lakes > 0 && routing != null && routing.exitScratch != null
+                && routing.exitScratch.length == lattice.size && routing.chunkCount > 0
+                && routing.chunkStart[0] == 0 && routing.chunkStart[routing.chunkCount] == routing.stackSize
+                && routing.stackSize == st.activeCount + routing.outletCount) {
+            try {
+                measureLakeInventory(st, p, routing, bed, fill, parallel);
+                st.lakesChanged = false;
+                return;
+            } finally {
+                java.util.Arrays.fill(lakeExit, 0, lakes, -1);
+            }
+        }
+
         for (int i = 0; i < lattice.size; i++) {
             if ((st.flags[i] & NodeFlags.LAKE) == 0) continue;
             int id = st.lakeId[i];
@@ -275,6 +289,50 @@ public final class SedimentTransport {
             lakeLength[id] = p.lakeDeltaLength * Math.sqrt(lakeNodes[id] * lattice.cellArea());
         }
         st.lakesChanged = false;
+    }
+
+    private void measureLakeInventory(ErosionState st, ErosionParameters p, FlowRouting routing,
+                                float[] bed, float[] fill, RowParallel parallel) {
+        // lakeExit is already cleared to -1. The projection and planation
+        // passes are quiescent while the lake parent column holds next links.
+        int[] first = lakeExit;
+        int[] next = routing.exitScratch;
+        for (int i = lattice.size - 1; i >= 0; i--) {
+            if ((st.flags[i] & NodeFlags.LAKE) == 0) continue;
+            int id = st.lakeId[i];
+            if (id < 0) continue;
+            next[i] = first[id];
+            first[id] = i;
+        }
+        parallel.forTasks(routing.chunkCount, chunk -> {
+            for (int at = routing.chunkStart[chunk], end = routing.chunkStart[chunk + 1]; at < end; at++) {
+                int i = routing.stack[at];
+                if ((st.flags[i] & NodeFlags.LAKE) == 0) continue;
+                int id = st.lakeId[i];
+                if (id >= 0 && first[id] == i) measureOneLake(st, p, id, first[id], next, bed, fill);
+            }
+        });
+        // Empty lake slots also need their previous capacity and length reset.
+        // The same path handles a first member absent from the routed forest.
+        for (int id = 0; id < st.lakeCount; id++) {
+            if (lakeNodes[id] == 0) measureOneLake(st, p, id, first[id], next, bed, fill);
+        }
+    }
+
+    private void measureOneLake(ErosionState st, ErosionParameters p, int id, int first, int[] next,
+                               float[] bed, float[] fill) {
+        int nodes = 0;
+        double volume = 0.0, filled = 0.0;
+        for (int i = first; i >= 0; i = next[i]) {
+            nodes++;
+            volume += Math.max(0.0, (double) st.lakeLevel[id] - bed[i]);
+            filled += fill[i];
+        }
+        lakeNodes[id] = nodes;
+        lakeVolume[id] = volume;
+        lakeFilled[id] = filled;
+        lakeCapacity[id] = lakeCap(p, nodes, volume);
+        lakeLength[id] = p.lakeDeltaLength * Math.sqrt(nodes * lattice.cellArea());
     }
 
     @FunctionalInterface
@@ -310,7 +368,7 @@ public final class SedimentTransport {
             RingBudget rings, LakeHeadBudget heads) {
         int chunks = routing.chunkCount;
         if (pending == null) pending = new float[lattice.size];
-        if (st.lakesChanged) measureLakes(st, p);
+        if (st.lakesChanged) measureLakes(st, p, routing, parallel);
         long t0 = System.nanoTime();
         parallel.forTasks(chunks, c -> applyChunk(st, routing, p, c, rings, heads));
         long t1 = System.nanoTime();
@@ -1063,7 +1121,12 @@ public final class SedimentTransport {
     /** A trial and its settlement use the same private layers consulted by the upstream traversal. */
     OrdinaryRefunds ordinaryRefunds(ErosionState st, FlowRouting routing, ErosionParameters p,
             Round6Contracts.Topology flow, RefundScope scope) {
-        if (st.lakesChanged) measureLakes(st, p);
+        return ordinaryRefunds(st, routing, p, flow, scope, null);
+    }
+
+    OrdinaryRefunds ordinaryRefunds(ErosionState st, FlowRouting routing, ErosionParameters p,
+            Round6Contracts.Topology flow, RefundScope scope, RowParallel parallel) {
+        if (st.lakesChanged) measureLakes(st, p, routing, parallel);
         return new OrdinaryRefunds(st, routing, p, flow, scope);
     }
 

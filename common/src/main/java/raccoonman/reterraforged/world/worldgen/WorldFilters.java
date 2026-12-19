@@ -2,6 +2,8 @@ package raccoonman.reterraforged.world.worldgen;
 
 import java.util.function.IntFunction;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
@@ -11,6 +13,7 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filte
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.NoiseCorrection;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Smoothing;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Steepness;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileCost;
 
 public class WorldFilters {
     private Smoothing smoothing;
@@ -50,15 +53,20 @@ public class WorldFilters {
     }
 
     public void apply(Tile tile, boolean optionalFilters, Runnable finishTerrain) {
+        this.apply(tile, optionalFilters, finishTerrain, null);
+    }
+
+    public void apply(Tile tile, boolean optionalFilters, Runnable finishTerrain, @Nullable TileCost cost) {
         int regionX = tile.getX();
         int regionZ = tile.getZ();
         
         if (optionalFilters) {
-            this.applyOptionalFilters(tile, regionX, regionZ);
+            this.applyOptionalFilters(tile, regionX, regionZ, cost);
         }
         if (finishTerrain != null) {
             finishTerrain.run();
         }
+        if (cost != null) cost.heightReady(tile);
         this.applyRequiredFilters(tile, regionX, regionZ);
         if(optionalFilters) {
         	this.applyCorrections(tile, regionX, regionZ);
@@ -76,12 +84,18 @@ public class WorldFilters {
         this.beach.apply(map, seedX, seedZ, 1);
     }
     
-    private void applyOptionalFilters(Tile map, int seedX, int seedZ) {
+    private void applyOptionalFilters(Tile map, int seedX, int seedZ, @Nullable TileCost cost) {
         if (this.erosionIterations > 0 && this.canErode(map)) {
-            Erosion erosion = this.erosion.get(map.getBlockSize().total());
-            erosion.apply(map, seedX, seedZ, this.erosionIterations);
+            if (cost != null) cost.beginDrops();
+            this.applyErosion(map, seedX, seedZ, this.erosionIterations);
+            if (cost != null) cost.endDrops();
         }
         this.smoothing.apply(map, seedX, seedZ, this.smoothingIterations);
+    }
+
+    protected void applyErosion(Tile map, int seedX, int seedZ, int iterations) {
+        Erosion erosion = this.erosion.get(map.getBlockSize().total());
+        erosion.apply(map, seedX, seedZ, iterations);
     }
 
     private boolean canErode(Tile map) {

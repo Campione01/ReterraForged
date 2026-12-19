@@ -109,6 +109,28 @@ public class ArchipelagoPopulator implements CellPopulator {
 		return this.enhanced;
 	}
 
+	public IslandSettings censusSettings() { return this.settings; }
+	public ControlPoints censusPoints() { return this.controlPoints; }
+	public float censusJoinEnd() { return this.coastalJoinEnd; }
+	public Noise censusSize() { return this.sizeNoise; }
+	public Noise censusDensity() { return this.densityNoise; }
+
+	/** A zero mask still multiplies its other operand. Check both before using that shortcut. */
+	public boolean censusMasksFinite(NoiseRange.Box box) {
+		return box.within(MASK_RANGE) ? this.finiteMasks.get() : this.finiteMasks(box);
+	}
+
+	/** Even a fade that can only raise dry land must have a finite target. */
+	public boolean censusReliefFinite(NoiseRange.Box box) {
+		return TerrainNoiseBounds.of(this.mountainSelector, box, 0, false).finite()
+			&& TerrainNoiseBounds.of(this.volcanoSelector, box, 0, false).finite()
+			&& TerrainNoiseBounds.of(this.hillHeight, box, 0, false).finite()
+			&& TerrainNoiseBounds.of(this.ridgeHeight, box, 0, false).finite()
+			&& TerrainNoiseBounds.of(this.volcanoHeight, box, 0, false).finite()
+			&& (!this.enhanced || (TerrainNoiseBounds.of(this.mountainGullies, box, 0, false).finite()
+				&& TerrainNoiseBounds.of(this.baseTerrainDetail, box, 0, false).finite()));
+	}
+
 	/** Either zero mask is sufficient to rule out every island column in the box. */
 	public boolean inactive(NoiseRange.Box terrainBox) {
 		if (!(terrainBox.within(MASK_RANGE) ? this.finiteMasks.get() : this.finiteMasks(terrainBox))) return false;

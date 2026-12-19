@@ -33,6 +33,31 @@ class SlopeRetreatTest {
         Arrays.fill(flow.receiver, -1);
     }
 
+    @Test
+    void shoulderOnlyGivesContinuousDrySupportAndNeverCrossesALakeOrDivide() {
+        mask.begin(lattice.size);
+        mask.land().set(CENTER);
+        mask.commit();
+        state.epochRead = new ReadParameters();
+        state.placedChannelParameters = new ChannelNetwork.Parameters();
+        state.placedChannelParameters.c4Hydraulics = true;
+        flow.stack[0] = CENTER;
+        flow.stackSize = 1;
+        flow.area[CENTER] = 400000;
+        state.z[CENTER] -= 48;
+        state.lakeId[SOUTH] = 0;
+        topology.basinLabels()[CENTER - 1] = 9;
+        var original = state.z.clone();
+        SlopeRetreat.reserveShoulders(state, topology, SolveControl.NONE);
+        assertTrue(mask.transition(EAST));
+        assertFalse(mask.land().get(EAST));
+        assertFalse(mask.transition(CENTER - 1));
+        assertFalse(mask.transition(SOUTH));
+        assertFalse(mask.transition(SOUTH + 1));
+        assertTrue(mask.transitionScratch().isEmpty());
+        assertArrayEquals(original, state.z);
+    }
+
     private void diagonal() {
         mask.begin(lattice.size);
         mask.prepare(state, topology, flow, parameters, SolveControl.NONE);
@@ -46,6 +71,29 @@ class SlopeRetreatTest {
         state.z[CENTER] = 138;
         state.lastDrop[CENTER] = 2;
         state.supply[CENTER] = 2;
+    }
+
+    @Test
+    void compactPassageRetainsTheEnteringDonorAfterAnEmptyChunk() {
+        diagonal();
+        flow.stack[0] = EAST;
+        flow.stack[1] = CENTER;
+        flow.stackSize = 2;
+        flow.chunkCount = 2;
+        flow.chunkStart[1] = 1;
+        flow.chunkStart[2] = 2;
+        var lakes = new LakeEvolution(lattice);
+        float[] entering = state.z.clone();
+        try (var workers = new RowParallel(4)) {
+            int count = StreamPowerIncision.apply(state, flow, parameters,
+                new StreamPowerIncision.Report(), workers, lakes);
+            assertTrue(count == 1 && lakes.scratchNodes()[0] == CENTER);
+            SlopeRetreat.passage(state, flow, parameters, entering, SolveControl.NONE,
+                lakes.scratchNodes(), count);
+        }
+        assertTrue(mask.containsProposed(EAST));
+        assertTrue(mask.containsProposed(SOUTH));
+        assertFalse(mask.supportsRead(EAST));
     }
 
     @Test
@@ -131,5 +179,40 @@ class SlopeRetreatTest {
         assertFalse(mask.supportsRead(CENTER - W - 1));
         assertFalse(mask.supportsRead(EAST));
         assertTrue(mask.transition(CENTER - W));
+    }
+
+    @Test
+    void aSlopeOnlyDropInStoneDoesNotQualifyAsAChannelPassage() {
+        var geo = StreamPowerIncision.Geology.create(14L, state.z0);
+        var column = new StreamPowerIncision.Profile();
+        // Bare threshold grade 0.65, ordinary stone 1.0; slope failure at 0.7.
+        var p = ErosionParameters.builder().set("streamPowerThreshold", "130").build();
+        for (int x = -4096; x <= 4096; x += 64) {
+            state.epochOriginX = x;
+            column.load(geo, state, CENTER);
+            column.at(3);
+            if (column.material != 1) continue;
+            for (int fall : new int[]{20, 26}) {
+                diagonal();
+                state.z[CENTER] = 137;
+                state.z[SOUTH + 1] = 137 - fall;
+                state.criticalSlope[CENTER] = 0.7f;
+                float[] entering = state.z.clone();
+                flow.chunkCount = 1;
+                flow.chunkStart[1] = 1;
+                var lakes = new LakeEvolution(lattice);
+                try (var parallel = new RowParallel(1)) {
+                    int count = StreamPowerIncision.apply(state, flow, p, new StreamPowerIncision.Report(),
+                        parallel, lakes, null, geo);
+                    assertTrue(count == 1 && state.lastDrop[CENTER] > 0);
+                    SlopeRetreat.passage(state, flow, p, entering, SolveControl.NONE, lakes.scratchNodes(), count, geo);
+                }
+                assertTrue(mask.containsProposed(EAST) == (fall == 26));
+                assertTrue(mask.containsProposed(SOUTH) == (fall == 26));
+                mask.endEpoch();
+            }
+            return;
+        }
+        throw new AssertionError("no native stone under the cover");
     }
 }

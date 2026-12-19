@@ -92,7 +92,7 @@ final class StitchedFillPlan {
                 panels[n++] = entry.getKey();
                 reached.computeIfAbsent(entry.getKey(), k -> new HashSet<>()).addAll(entry.getValue());
             }
-            spill.recover(panels, panel -> fills(panel, round.get(panel.tz * grid.tilesX() + panel.tx)), part -> {
+            spill.recover(panels, SeamDemand.Reason.MARGIN, panel -> fills(panel, round.get(panel.tz * grid.tilesX() + panel.tx)), part -> {
                 for (int i = 0; i < part.columns.length; i++) {
                     fill(heights, part.columns[i], part.levels[i], part.ground[i], volume, deepest);
                     count[1]++;
@@ -184,7 +184,7 @@ final class StitchedFillPlan {
                 reached.computeIfAbsent(entry.getKey(), k -> new HashSet<>()).addAll(entry.getValue());
             }
             // The fills are only read here, by every worker.
-            spill.recover(panels, panel -> holes(panel, round.get(panel.tz * grid.tilesX() + panel.tx), heights, rose),
+            spill.recover(panels, SeamDemand.Reason.ENCLOSURE, panel -> holes(panel, round.get(panel.tz * grid.tilesX() + panel.tx), heights, rose),
                 found -> {
                     for (Hole piece : found) {
                         int id = pieces.size();

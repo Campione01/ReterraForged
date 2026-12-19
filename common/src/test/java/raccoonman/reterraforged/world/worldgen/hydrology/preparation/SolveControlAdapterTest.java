@@ -14,6 +14,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeEvolutionFixture;
 
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
@@ -30,6 +31,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
+@NativeEvolutionFixture
 class SolveControlAdapterTest {
 	@Test
 	void evolutionCompletesOnlyWhenTheNetworkActuallyStarts() {
@@ -225,6 +227,38 @@ class SolveControlAdapterTest {
 				}
 			};
 		};
+	}
+
+	@Test
+	void solveEndPricingPreservesMaterialHandoffAndCancellation() {
+		for (boolean cancel : new boolean[]{false, true}) {
+			var retry = new PublicationRetry();
+			var input = retry.input(cancel);
+			var gate = (NativeQ4Placement) input.q4Placement.gate();
+			var ends = new ArrayList<String>();
+			var diagnostic = new java.io.UncheckedIOException(new java.io.IOException("trace write"));
+			gate.pricing(event -> {
+				if (event.startsWith("Q4_SOLVE_END ")) {
+					ends.add(event);
+					throw diagnostic;
+				}
+			});
+			if (cancel) {
+				var failure = assertThrows(CancellationException.class, () -> HydrologySolver.solveForPreparation(input));
+				assertEquals(1, failure.getSuppressed().length);
+				assertSame(diagnostic, failure.getSuppressed()[0]);
+			} else {
+				var solved = HydrologySolver.solveForPreparation(input);
+				try {
+					assertFalse(solved.result.empty);
+					assertTrue(solved.solve.adaptiveFlow != null);
+				} finally {
+					solved.solve.releaseMaterial();
+				}
+			}
+			assertEquals(List.of("Q4_SOLVE_END attempt=2 result=" + (cancel ? "FAILED" : "PASS")), ends);
+			retry.assertRetired();
+		}
 	}
 
 	@Test

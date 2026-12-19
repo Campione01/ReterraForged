@@ -29,6 +29,8 @@ public final class StoredFormReaders {
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PORTABLE_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.COVERAGE_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.SEGMENTED_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION),
+		// Keep 22 readable and skip both unpublished producers, 23 and 24.
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION)
 	);
 

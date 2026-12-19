@@ -205,20 +205,191 @@ class ConfluenceApproachTest {
     }
 
     @Test
+    void aLevelReceiverCanAcceptAnEarlierContactWhenAllDownstreamTargetsAreCutOff() {
+        var valley = new Valley(0, BANK);
+        // The pin and all downstream targets are inaccessible. The preceding
+        // D8 vertex is on the same plane and can be reached diagonally.
+        valley.base = (x, z) -> x == 0 && z >= 0 ? Double.NaN : BANK;
+        var river = valley.extract(1);
+        var arm = river.arm();
+        var trunk = river.network().streams.get(arm.receivingStream);
+        assertTrue(arm.approachRepaired);
+        assertEquals(0, river.network().approachRefusedCount());
+        assertEquals(0, arm.x[arm.mouthVertex]);
+        assertEquals(-SPACING, arm.z[arm.mouthVertex]);
+        assertEquals(arm.z[arm.mouthVertex], trunk.z[arm.joinStation]);
+        assertEquals(arm.water[arm.mouthVertex], trunk.water[arm.joinStation]);
+        var reader = new FluvialReader(valley.pack(river.network()));
+        assertSharedWater(sample(reader, BANK, -1, -SPACING), sample(reader, BANK, 0, -SPACING));
+    }
+
+    @Test
     void anImpassableGapKeepsOnlyTheOwnedPrefixAndIsCounted() {
         var valley = new Valley(0, BANK);
         valley.base = (x, z) -> x == -15 ? Double.NaN : BANK;
-        var river = valley.extract(1);
-        var arm = river.arm();
+        var network = valley.network(1);
+        var arm = network.clippedApproaches.getFirst();
         assertTrue(arm.approachRefused);
         assertFalse(arm.approachRepaired);
-        assertEquals(1, river.network().approachRefusedCount());
+        assertEquals(1, network.approachRefusedCount());
         assertEquals(-1, arm.receivingStream);
         assertEquals(-1, arm.joinStation);
         assertEquals(-16, arm.x[arm.mouthVertex]);
         for (int i = 0; i < arm.x.length; i++) {
             assertTrue(arm.x[i] < -15);
             assertTrue(BLOCKS.solidTopY(arm.bed[i]) < BLOCKS.waterTopY(arm.water[i]));
+        }
+    }
+
+    @Test
+    void aClippedBranchAndItsDonorLeaveNoActiveWaterWithoutAnOutlet() {
+        var valley = new Valley(0, BANK);
+        byte[] kinds = new byte[GRID.size];
+        Arrays.fill(kinds, HydrologyInput.LAND);
+        kinds[node(0, 4)] = HydrologyInput.OCEAN;
+        valley.state.configureEpoch(new HydrologyInput(ORIGIN, ORIGIN, SPACING, GRID.width, GRID.height, 62,
+            valley.state.z0, kinds, valley.owned, valley.state.kRock, valley.state.rain, ErosionParameters.builder().build(),
+            valley.parameters, valley.state.epochRead, SolveControl.NONE), kinds);
+        valley.state.z[node(0, 4)] = 62;
+        valley.base = (x, z) -> x == -15 ? Double.NaN : BANK;
+        valley.link(node(-3, 1), node(-3, 0), 200_000);
+        valley.link(node(-3, 2), node(-3, 1), 200_000);
+        // A separate tributary still reaches the trunk after compaction.
+        valley.link(node(1, -2), node(0, -2), 200_000);
+        valley.link(node(2, -2), node(1, -2), 200_000);
+
+        var net = valley.network(1);
+        var form = valley.pack(net);
+        var vectors = form.vectors;
+        for (int k = 0; k < vectors.streamCount; k++) {
+            if (vectors.end[k] == ChannelVectors.END_JOIN) {
+                assertTrue(vectors.receiving[k] >= 0, "active join without a receiver");
+            }
+        }
+        assertEquals(1, net.approachRefusedCount());
+        assertEquals(2, vectors.streamCount);
+        assertEquals(ChannelVectors.END_OCEAN, vectors.end[0]);
+        assertEquals(ChannelVectors.END_JOIN, vectors.end[1]);
+        assertEquals(0, vectors.receiving[1]);
+        assertEquals(0, net.nodeOrder[node(-3, 0)]);
+        assertEquals(0, net.nodeOrder[node(-3, 1)]);
+        assertFalse(form.landformFacts().activePieces().isEmpty());
+        for (var piece : form.landformFacts().activePieces()) {
+            assertTrue(piece.stream() < 2);
+            assertTrue(piece.reach() != node(-3, 2) && piece.reach() != node(-3, 0));
+        }
+        var reader = new FluvialReader(form);
+        assertTrue(Double.isNaN(sample(reader, BANK, -24, 0).water));
+        assertTrue(Double.isNaN(sample(reader, BANK, -36, 12).water));
+        assertSharedWater(sample(reader, BANK, 1, -24), sample(reader, BANK, 0, -24));
+    }
+
+    // T follows x=0. A (west) and B (northwest) meet T at the same pin. C drains
+    // south along x=-24 into A. Both approach windows reach the gap at (-23,-8),
+    // but only B can get north of the second wall. The gap is inside C's wet band.
+    private static Valley competingArms(boolean bFirst) {
+        var valley = new Valley(0, BANK);
+        int startB = valley.flow.stackSize;
+        for (int i = 1; i <= 4; i++) valley.link(node(-i, -i), node(1 - i, 1 - i), 400_000);
+        if (bFirst) {
+            // Swap the two four-node arms without changing their geometry or drainage.
+            for (int j = startB; j < startB + 4; j++) {
+                int a = valley.flow.stack[j - 4];
+                valley.flow.stack[j - 4] = valley.flow.stack[j];
+                valley.flow.stack[j] = a;
+            }
+        }
+        valley.link(node(-2, -1), node(-2, 0), 300_000);
+        valley.link(node(-3, -1), node(-2, -1), 300_000);
+        valley.base = (x, z) -> (x == -23 && z != -8 || x == -15 && z >= -12) ? Double.NaN : BANK;
+        return valley;
+    }
+
+    private static ChannelNetwork.Stream armAt(int pin) {
+        var arm = new ChannelNetwork.Stream();
+        arm.receivingStream = 0;
+        arm.endNode = pin;
+        return arm;
+    }
+
+    private static void block(WetBandIndex bands, int arm, int obstacle) {
+        var s = new ChannelNetwork.Stream();
+        s.x = new double[] {0, 1};
+        s.z = new double[] {0, 0};
+        s.width = new double[] {2, 2};
+        bands.replace(obstacle, s);
+        assertTrue(bands.thirdStream(arm, 0, 20, 20, 0, 0));
+    }
+
+    @Test
+    void middleBlockerReturnsWhenItsOwnObstacleWithdraws() {
+        var streams = java.util.List.of(new ChannelNetwork.Stream(), armAt(0), armAt(1), armAt(2), armAt(3));
+        streams.get(4).receivingStream = 2;
+        int[] owners = {0, 0, 0, 2};
+        var losses = new ChannelNetwork.Retirements(streams, owners);
+        var bands = new WetBandIndex(1, 0);
+        block(bands, 1, 2);
+        losses.withdraw(1, bands);
+        block(bands, 2, 3);
+        losses.withdraw(2, bands);
+        losses.withdraw(3, bands);
+        assertTrue(losses.replay(streams, owners, new int[] {7, 8, 9, 1}));
+        assertTrue(losses.retired.get(3));
+        assertFalse(losses.retired.get(2));
+        assertFalse(losses.retired.get(4));
+        assertFalse(losses.replay(streams, owners, new int[] {7, 8, 9, 1}));
+    }
+
+    @Test
+    void replayRestoresOnlyLiveConfluencePins() {
+        var trunk = new ChannelNetwork.Stream();
+        trunk.junctions.set(9);
+        var streams = java.util.List.of(trunk, armAt(0), armAt(1));
+        var bands = new WetBandIndex(1, 0);
+        block(bands, 1, 2);
+        streams.get(1).approachRefused = true;
+        streams.get(1).receivingStream = -1;
+        int[] owners = {0, 0};
+        var losses = new ChannelNetwork.Retirements(streams, owners);
+        losses.withdraw(1, bands);
+        losses.withdraw(2, bands);
+        assertTrue(losses.replay(streams, owners, new int[] {10, 9}));
+        assertFalse(trunk.junctions.get(9));
+        assertTrue(trunk.junctions.get(10));
+        assertEquals(0, streams.get(1).receivingStream);
+    }
+
+    @Test
+    void aRetiringDonorCannotCloseTheOnlyDetourOfAnIndependentArm() {
+        ChannelVectors reference = null;
+        for (boolean bFirst : new boolean[] {false, true}) {
+            var valley = competingArms(bFirst);
+            var net = valley.network(1);
+            assertEquals(2, net.streams.size(), "T and B must survive, B first = " + bFirst);
+            assertEquals(1, net.approachRefusedCount());
+            assertEquals(node(-4, 0), net.clippedApproaches.getFirst().nodes[0]);
+            assertEquals(0, net.nodeOrder[node(-2, -1)]);
+            var b = net.streams.get(1);
+            assertEquals(node(-4, -4), b.nodes[0]);
+            assertEquals(0, b.receivingStream);
+            assertCardinalRepair(b, valley.base);
+            var form = valley.pack(net);
+            var vectors = form.vectors;
+            assertEquals(ChannelVectors.END_JOIN, vectors.end[1]);
+            assertEquals(0, vectors.receiving[1]);
+            var reader = new FluvialReader(form);
+            assertSharedWater(sample(reader, BANK, -24, -8), sample(reader, BANK, -23, -8));
+            assertSharedWater(sample(reader, BANK, -23, -8), sample(reader, BANK, -22, -8));
+            if (reference != null) {
+                assertArrayEquals(reference.start, vectors.start);
+                assertArrayEquals(reference.receiving, vectors.receiving);
+                assertBits(reference.x, vectors.x);
+                assertBits(reference.z, vectors.z);
+                assertBits(reference.water, vectors.water);
+                assertBits(reference.depth, vectors.depth);
+                assertBits(reference.width, vectors.width);
+            }
+            reference = vectors;
         }
     }
 
@@ -365,6 +536,36 @@ class ConfluenceApproachTest {
         assertEquals(72, BLOCKS.solidTopY(upstream.bed), "both columns must carry layer 73");
         assertTrue(BLOCKS.solidTopY(downstream.bed) < 73);
         assertEquals(73.0, upstream.bed, 1e-4, "cut only enough to share the layer");
+    }
+
+    // A stream starting on a lake's level keeps the lake profile on its first segment in the reader. Its terminal
+    // check reads the same levels: it cuts only the outlet vertex for the bend's layer below, not the lake end.
+    @Test
+    void aLakeOutletIsCertifiedAtTheLevelsTheReaderShows() {
+        for (float lake : new float[] {74.75f, 80f}) {
+            var valley = new Valley(1, BANK);
+            valley.state.addLake(lake, -1);
+            var river = valley.extract(1);
+            if (lake == 74.75f) valley.state.lakeId[PIN] = 0;
+            double[][] rows = {{0, 12, 12}, {0, 0, 12}, {74.75, 74.75, 72.25}, {73.25, 73.25, 70.75},
+                {3, 3, 3}, {3, 3, 3}, {0, 2, 4}};
+            ChannelNetwork.setProfile(river.arm(), rows);
+            river.arm().mouthVertex = 2;
+            river.arm().terminalRepairStart = 0;
+            boolean outlet = lake == 74.75f;
+            var before = new FluvialReader(valley.pack(river.network()));
+            assertEquals(outlet ? 74.75 : 73.8125, sample(before, valley.raw, 8, 0).water);
+            assertTrue(ChannelNetwork.ensureQuantizedWaterOverlap(rows, 0, BLOCKS, 2, valley.state.epochRead,
+                lake));
+            assertEquals(outlet ? 73.25 : 73.0, rows[3][0], 1e-5);
+            assertEquals(73.0, rows[3][1], 1e-5);
+            var after = new FluvialReader(valley.pack(river.network()));
+            for (int x = 0; x <= 13; x++) {
+                var column = sample(after, valley.raw, x, 0);
+                assertEquals(BlockSample.CHANNEL, column.landform);
+                assertTrue(BLOCKS.solidTopY(column.bed) < BLOCKS.waterTopY(column.water), "carried at x " + x);
+            }
+        }
     }
 
     @Test
@@ -766,7 +967,7 @@ class ConfluenceApproachTest {
         assertEquals(reader.bytes() + 2 * AdaptiveLeaves.arrayBytes(16) + AdaptiveLeaves.arrayBytes(0), growing);
         assertTrue(growing <= FluvialReader.aprioriReaderBytes(2, 2, 8, true));
         read.sideReach = 0;
-        assertEquals(reader.bytes() - AdaptiveLeaves.arrayBytes(8L * 501) - AdaptiveLeaves.arrayBytes(16)
+        assertEquals(reader.bytes() - AdaptiveLeaves.arrayBytes(8L * 501) - 3 * AdaptiveLeaves.arrayBytes(16)
             + 2 * AdaptiveLeaves.arrayBytes(0), FluvialReader.actualReaderBytes(v, read, false));
     }
 
@@ -931,14 +1132,18 @@ class ConfluenceApproachTest {
             return state.z[q] - state.z0[q];
         }
 
-        River extract(int threads) {
+        ChannelNetwork network(int threads) {
             state.q4Placement = new HydrologyInput.Q4Placement(PLACEMENT,
                 new TerraceDrainage.BlockBase(ORIGIN, ORIGIN, (x, z) -> (float) base.height(x, z)));
             var selected = ActiveChannelSelection.select(state, flow, ORIGIN, ORIGIN, parameters.areaChannel, SolveControl.NONE);
-            var network = ChannelNetwork.extract(state, flow, parameters, ORIGIN, ORIGIN, threads, null, false,
+            return ChannelNetwork.extract(state, flow, parameters, ORIGIN, ORIGIN, threads, null, false,
                 false, true, selected, null, null, base, SolveControl.NONE);
+        }
+
+        River extract(int threads) {
+            var network = network(threads);
             var arm = network.streams.stream().filter(s -> s.endNode == PIN).findFirst().orElseThrow();
-            if (!arm.approachRefused) assertTrue(arm.receivingStream >= 0);
+            assertTrue(arm.receivingStream >= 0);
             return new River(network, arm);
         }
 
@@ -955,11 +1160,46 @@ class ConfluenceApproachTest {
                 if ((state.flags[q] & NodeFlags.FLOODPLAIN) != 0) flags[q] |= StoredForm.FLOODPLAIN;
                 if (network.nodeOrder[q] != 0) flags[q] |= StoredForm.CHANNEL;
             }
-            var tiles = StoredForm.buildTiles(header, dz, elevation, flags, new short[GRID.size], new byte[GRID.size]);
+            short[] lakeIndices = new short[GRID.size];
+            for (int q = 0; q < GRID.size; q++) {
+                if (state.lakeId[q] < 0) continue;
+                flags[q] |= StoredForm.LAKE;
+                lakeIndices[q] = (short) (state.lakeId[q] + 1);
+            }
+            var tiles = StoredForm.buildTiles(header, dz, elevation, flags, lakeIndices, new byte[GRID.size]);
             var form = new StoredForm(header, tiles, ChannelVectors.build(network, state, read, ORIGIN, ORIGIN));
             var input = new HydrologyInput(ORIGIN, ORIGIN, SPACING, GRID.width, GRID.height, state.seaLevel, state.z0,
                 kind, owned, state.kRock, state.rain, ErosionParameters.builder().build(), parameters, read, SolveControl.NONE);
             return form.withLandformFacts(ValleyPointAssembly.compile(input, state, flow, network, form, SolveControl.NONE));
         }
+    }
+
+    @Test
+    void aCommittedSpillFlatCanShareOnlyItsOwnBasinsWaterLayer() {
+        var valley = new Valley(1, BANK);
+        var st = valley.state;
+        int a = node(2, 0), b = node(1, 0), lakeNode = node(2, 1);
+        int lake = st.addLake(144.4542f, -1);
+        st.lakeId[lakeNode] = lake;
+        st.flags[lakeNode] = NodeFlags.LAKE;
+        st.flags[a] |= NodeFlags.FILLED;
+        st.flags[b] |= NodeFlags.FILLED;
+        double pin = 144.44300842285156;
+        assertTrue(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin, pin, pin, BLOCKS));
+        assertFalse(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin + 0.01, pin, pin, BLOCKS));
+        assertFalse(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin, pin, pin, null));
+        st.lakeLevel[lake] = 145;
+        assertFalse(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin, pin, pin, BLOCKS));
+        st.lakeLevel[lake] = 144.4542f;
+        st.flags[a] &= ~NodeFlags.FILLED;
+        assertFalse(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin, pin, pin, BLOCKS));
+        st.flags[a] |= NodeFlags.FILLED;
+        st.lakeId[a] = lake;
+        assertFalse(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin, pin, pin, BLOCKS));
+        st.lakeId[a] = -1;
+        int[] basins = new int[GRID.size];
+        basins[lakeNode] = 1;
+        st.epochWriteMask.finish(basins);
+        assertFalse(ChannelNetwork.sharedSpillLayer(st, a, b, lakeNode, pin, pin, pin, BLOCKS));
     }
 }

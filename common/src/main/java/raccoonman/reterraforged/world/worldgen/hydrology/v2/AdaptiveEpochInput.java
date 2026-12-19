@@ -8,7 +8,18 @@ import java.util.Objects;
 
 /** Supplies exact preparation data to the optional Delta 8 epoch flow and corridor planner. */
 public record AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
-                                 CorridorCandidates corridors, double channelArea, ShoreFacts shore, ExactFinish exactFinish) {
+                                 CorridorCandidates corridors, double channelArea, ShoreFacts shore, ExactFinish exactFinish,
+                                 NativeStrata.Input strata) {
+    public AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
+                              CorridorCandidates corridors, double channelArea, ShoreFacts shore, ExactFinish exactFinish) {
+        this(domainKey, domain, surface, corridors, channelArea, shore, exactFinish, null);
+    }
+
+    public AdaptiveEpochInput withStrata(NativeStrata.Input value) {
+        return new AdaptiveEpochInput(domainKey, domain, surface, corridors, channelArea, shore, exactFinish,
+            Objects.requireNonNull(value));
+    }
+
     public AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
                               CorridorCandidates corridors, double channelArea) {
         this(domainKey, domain, surface, corridors, channelArea, null, null);

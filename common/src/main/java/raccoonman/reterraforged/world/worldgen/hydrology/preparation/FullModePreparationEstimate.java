@@ -8,14 +8,15 @@ import java.util.OptionalLong;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 
 /**
- * Cold, single-island wall time for STANDARD native preparation through publication, conditional on success.
- * The 8419df95 BALANCED seed-42 climate calibration used 16 workers and 30 committed epochs at 8 GiB.
- * R4 LEGACY committed 20. Both profiles estimate publication from NETWORK through READY. The gap from
- * the final epoch to NETWORK has no separate measurement. Worker and quality transfers describe climate
- * preparation. The publication scaling for other worker counts is a projection from measured tile CPU.
+ * Cold, single-island wall time for STANDARD preparation through publication, conditional on success.
+ * Regular routing uses separate costs for the committed epochs and the work before NETWORK.
+ * Native routing retains the 8419df95 BALANCED seed-42 climate calibration at 16 workers and 8 GiB.
+ * Native LEGACY committed 20 in R4. Both engines estimate publication from NETWORK through READY.
+ * Worker transfers for regular routing are projections from measured CPU at 16 workers.
  */
 public final class FullModePreparationEstimate {
 	private FullModePreparationEstimate() {}
@@ -55,7 +56,8 @@ public final class FullModePreparationEstimate {
 	public enum SurfaceBasis { SUPPLIED_EVALUATIONS, COARSE_LAND_AREA, REFERENCE_LAND_FRACTION }
 
 	/**
-	 * Climate uses measured setup and the middle 60% of epoch times for the central case.
+	 * The regular scenarios cover the measured phase-rate spread and worker extrapolation.
+	 * Native climate uses measured setup and the middle 60% of epoch times for the central case.
 	 * The low and high cases use the fast and slow ends of this group, adding each outer deviation once.
 	 * LEGACY repeats its R4 first-pair mean, 20-epoch mean and slowest committed epoch, respectively.
 	 * The two errors are distances from the central scenario. Coarse preflight also allows for
@@ -81,8 +83,23 @@ public final class FullModePreparationEstimate {
 		double modeledEvaluationsPerEpoch, WallSeconds wallSeconds) {}
 
 	/** Central seconds shared by the preflight and the running progress bar. Sampling is part of setup. */
-	record Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication) {
+	record Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication,
+			RegularTiming regular) {
+		Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication) {
+			this(estimate, sampling, setup, evolution, publication, null);
+		}
+
 		double total() { return estimate.wallSeconds().central(); }
+		// Regular phases have their own measured costs, including fixed startup.
+		double pending() { return regular == null ? estimate.wallSeconds().unmeasuredSeconds() : total(); }
+	}
+
+	/** The last commit leaves a separate routing, join-reference and packing interval.
+	 * Its duration does not scale with the number or observed pace of the epochs. */
+	record RegularTiming(double first, double subsequent, double transition, double fixedPublicationShare) {
+		double committed(double epochs) {
+			return Math.min(1, epochs) * first + Math.max(0, epochs - 1) * subsequent;
+		}
 	}
 
 	/** Estimates for serially dispatched islands, in dispatch order, including the worker count and quality requested. */
@@ -247,6 +264,7 @@ public final class FullModePreparationEstimate {
 
 	static Schedule schedule(Workload work, int epochs, RunoffProfile runoff, int workers, FluvialQuality quality, long[] mask) {
 		if (epochs < 1) throw new IllegalArgumentException("Epoch count must be positive");
+		if (EvolutionEngine.regularSelected()) return regular(work, epochs, runoff, workers, quality);
 		var calibration = switch (runoff) {
 			case LEGACY -> Calibration.LEGACY;
 			case CLIMATE_REDISTRIBUTED_V1 -> Calibration.CLIMATE;
@@ -320,6 +338,48 @@ public final class FullModePreparationEstimate {
 		var estimate = new Estimate(work, epochs, runoff, basis, evaluations, range);
 		// R15: the sampling/census portion of the normal setup lasted 120 s of 281 s.
 		return new Schedule(estimate, prefixes.central() * setup * (120.0 / 281.0), prefix, evolution, tail);
+	}
+
+	// cfe92120, single-island BALANCED climate, 16 workers, 8 GiB. EstimateBase (14)
+	// and Gate25 (42, 29), prepare entry to READY. Regress each interval separately
+	// in seconds per million units. Census covers the frame, regular routing visits
+	// lattice nodes, and the final survey follows land area. Only cold setup, the
+	// first commit and publication have a fitted intercept.
+	private static Schedule regular(Workload work, int epochs, RunoffProfile runoff, int workers, FluvialQuality quality) {
+		double frame = work.frameColumns() / 1_000_000;
+		double nodes = work.lattice().nodes() / 1_000_000.0;
+		boolean known = work.coarseLandPoints().isPresent();
+		double land = known ? boundedLandColumns(work) / 1_000_000 : frame * (1614.545 / 3571.131);
+		double sampling = 19.34 + 0.03432 * frame;
+		double conditioning = 1.616 * nodes;
+		double first = 1.082 + 0.4124 * nodes;
+		double subsequent = 0.182 * nodes;
+		double transition = 0.141 * frame;
+		double coldPublication = 10.565;
+		double publication = coldPublication + 0.2345 * land;
+		double reference = sampling + conditioning + first + (epochs - 1) * subsequent + transition + publication;
+
+		// Solve S + P = CPU and S + P / 16 = wall for each pooled phase.
+		// (CPU / wall - 1) / 15 is the parallel share of its 16-worker wall time.
+		double extra = 16.0 / Math.clamp(workers, 1, 16) - 1;
+		sampling *= 1 + 0.315 * extra;
+		double setup = sampling + conditioning * (1 + 0.174 * extra);
+		var rounds = new RegularTiming(first * (1 + 0.591 * extra), subsequent * (1 + 0.317 * extra),
+			transition * (1 + 0.057 * extra), coldPublication / publication);
+		double evolution = rounds.committed(epochs) + rounds.transition();
+		publication *= 1 + 0.190 * extra;
+		double central = setup + evolution + publication;
+		// Round the largest measured phase residual up to 10%. Outside the
+		// calibrated profile allow an additional transfer margin. Worker effects
+		// are projections, so include the span back to the measured concurrency.
+		boolean calibrated = known && epochs == 30 && quality == FluvialQuality.BALANCED
+			&& runoff == RunoffProfile.CLIMATE_REDISTRIBUTED_V1 && frame >= 153 && frame <= 2036;
+		double spread = reference * (calibrated ? 0.10 : 0.25) + Math.abs(central - reference);
+		var range = new WallSeconds(Math.max(0, central - spread), central, central + spread);
+		// A supplied native proof count is not work performed by RegularDrainage.
+		var basis = known ? SurfaceBasis.COARSE_LAND_AREA : SurfaceBasis.REFERENCE_LAND_FRACTION;
+		return new Schedule(new Estimate(work, epochs, runoff, basis, 0, range),
+			sampling, setup, evolution, publication, rounds);
 	}
 
 	// Ordinary frames store up to 3 GiB of 256 x 256 float pages. A coastline page takes

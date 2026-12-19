@@ -1,13 +1,18 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.*;
 
+@NativeEvolutionFixture
 class EpochWorkspaceLeaseTest {
     private static final int WIDTH = 69, HEIGHT = 9, NODES = WIDTH * HEIGHT;
     private static final long PROJECTION = AdaptiveMaterialRouting.projectionBytes(NODES, 1);
@@ -246,7 +251,9 @@ class EpochWorkspaceLeaseTest {
 
     private static final int PAGE = 16_384, FRAME = 13 * PAGE + 12;
     private static final int FLOOR_NODES = 769 * 769;
+    private static final long FLOOR_DIRECTORY = 64 + AdaptiveLeaves.arrayBytes(37L * Long.BYTES);
     private static final long SAVED_GROUND = 4L * FLOOR_NODES + 37 * Long.BYTES;
+    private static final long FULL_FLOOR_PAGE = 48 + 4 * 32 + 13L * PAGE;
     private static final Round6Contracts.EpochKey KEY = new Round6Contracts.EpochKey("pages", 15, 1);
 
     private static int rawHeight(int i) {
@@ -266,13 +273,16 @@ class EpochWorkspaceLeaseTest {
             float[] source = new float[n], restored = new float[n];
             Arrays.fill(source, empty);
             sparse.save(source, SolveControl.NONE);
-            assertEquals(0, sparse.payload());
+            long emptyLog = 32 + AdaptiveLeaves.arrayBytes(3L * Long.BYTES);
+            assertEquals(emptyLog, sparse.retainedBytes());
             for (int i = 0; i < n; i++) {
                 if (i % (PAGE / 2) != 0) source[i] = Float.intBitsToFloat(rawHeight(i));
             }
             for (int pass = 0; pass < 2; pass++) {
                 sparse.save(source, SolveControl.NONE);
-                assertEquals(8L * (pass == 0 ? n : PAGE), sparse.payload());
+                long full = 32 + 2 * AdaptiveLeaves.arrayBytes(4L * PAGE);
+                long tail = 32 + 2 * AdaptiveLeaves.arrayBytes(4L * 37);
+                assertEquals(emptyLog + (pass == 0 ? 2 * full + tail : full), sparse.retainedBytes());
                 sparse.restore(restored);
                 for (int i = 0; i < n; i++) {
                     int bits = Float.floatToRawIntBits(source[i]);
@@ -283,20 +293,33 @@ class EpochWorkspaceLeaseTest {
                 source[n - 1] = -0f;
             }
             sparse.save(null, SolveControl.NONE);
-            assertEquals(0, sparse.payload());
+            assertEquals(emptyLog, sparse.retainedBytes());
             assertEquals(empty, sparse.at(n - 1));
         }
     }
 
-    private static final class Store implements SolveControl, EpochRollbackPages.Provider {
-        long requested;
+    private static final class Store implements SolveControl, EpochRollbackPages.Provider, AdaptiveMaterialRouting.Lease {
+        long requested, material;
         int offers, closes, reads, writes;
         int corrupt = -1, cancelAfter = -1;
         boolean unavailable, cancelled, truncate;
         RuntimeException writeFailure, readFailure, closeFailure;
+        Runnable closing = () -> {};
+        int receiptRetirements, snapshotRetirements;
+        RuntimeException refundFailure, unpinFailure;
 
         @Override public boolean cancelled() { return cancelled; }
         @Override public void progress(String stage, double fraction) {}
+        @Override public void allocated(long bytes) { material += bytes; }
+        @Override public void retire(long bytes) {
+            material -= bytes;
+            if (bytes == RECEIPT) {
+                receiptRetirements++;
+                if (refundFailure != null) throw refundFailure;
+            }
+            if (bytes == AdaptiveMaterialRouting.snapshotBytes(1)) snapshotRetirements++;
+            if (bytes == AdaptiveMaterialRouting.projectionBytes(FLOOR_NODES, 1) && unpinFailure != null) throw unpinFailure;
+        }
 
         @Override public EpochRollbackPages.Segment openRollback(long bytes) {
             offers++;
@@ -327,16 +350,23 @@ class EpochWorkspaceLeaseTest {
                     assertFalse(closed);
                     closed = true;
                     closes++;
+                    closing.run();
                     if (closeFailure != null) throw closeFailure;
                 }
             };
         }
     }
 
-    private static ErosionState floors() {
+    private static ErosionState floors(int... active) {
         var grid = new Lattice(769, 769, 1);
         int n = grid.size;
-        var state = new ErosionState(grid, new float[n], new byte[n], new float[n], new float[n], 0);
+        var land = new byte[n];
+        var driver = new float[n];
+        for (int node : active) {
+            land[node] = 1;
+            driver[node] = 1;
+        }
+        var state = new ErosionState(grid, new float[n], land, driver, driver, 0);
         state.floorRecord = new FloorRecord(n, 255);
         // 32 hot pages, four cold pages, gaps across boundaries and 768 tail entries.
         for (int i = 0; i < n; i++) {
@@ -370,7 +400,10 @@ class EpochWorkspaceLeaseTest {
             assertEquals(1, store.offers);
             assertEquals(4L * FRAME, store.requested);
             assertEquals(unavailable ? 0 : 4, store.writes);
-            assertEquals(SAVED_GROUND + (unavailable ? 13L * FLOOR_NODES : 33L * 13 * PAGE + FRAME), tx.retainedRollbackBytes());
+            int tail = FLOOR_NODES % PAGE;
+            long last = 48 + 3 * AdaptiveLeaves.arrayBytes(4L * tail) + AdaptiveLeaves.arrayBytes(tail);
+            assertEquals(SAVED_GROUND + FLOOR_DIRECTORY + (unavailable ? 36 * FULL_FLOOR_PAGE + last
+                : 33 * FULL_FLOOR_PAGE + AdaptiveLeaves.arrayBytes(FRAME)), tx.retainedRollbackBytes());
             for (int i = 0; i < FLOOR_NODES; i++) state.floorRecord.put(i, 2f, -1, 2);
             store.cancelled = true;
             var primary = assertThrows(CancellationException.class, tx::commit);
@@ -410,7 +443,7 @@ class EpochWorkspaceLeaseTest {
         tx.commit();
         assertEquals(2, store.closes);
         assertEquals(0, store.reads);
-        assertEquals(SAVED_GROUND + 33L * 13 * PAGE, tx.retainedRollbackBytes());
+        assertEquals(SAVED_GROUND + FLOOR_DIRECTORY + 33 * FULL_FLOOR_PAGE, tx.retainedRollbackBytes());
         state.floorRecord = null;
         tx.begin(KEY, new SedimentTransport.Report(), false);
         assertEquals(SAVED_GROUND, tx.retainedRollbackBytes());
@@ -465,20 +498,248 @@ class EpochWorkspaceLeaseTest {
     @Test
     void abortKeepsReadAndCloseFailuresUnderTheInitiatingFailure() {
         var store = new Store();
-        var tx = transaction(floors(), store);
+        var state = floors();
+        var tx = transaction(state, store);
         tx.begin(KEY, new SedimentTransport.Report(), false);
+        state.lastDrop[1] = 3f;
+        state.floorRecord.put(1, 2f, 7, 12);
         store.readFailure = new Refused();
         store.closeFailure = new Refused();
         var primary = new CancellationException();
         tx.abort(primary);
         assertArrayEquals(new Throwable[]{store.readFailure}, primary.getSuppressed());
         assertArrayEquals(new Throwable[]{store.closeFailure}, store.readFailure.getSuppressed());
+        assertEquals(0f, state.lastDrop[1]);
+        assertEquals(rawHeight(1), Float.floatToRawIntBits(state.floorRecord.floorZ[1]));
+        assertEquals(FLOOR_NODES - 1, state.floorRecord.floorSource[1]);
+        assertEquals(2, state.floorRecord.step(1));
         assertEquals(1, store.closes);
         assertEquals(0, tx.retainedRollbackBytes());
-        tx.begin(KEY, new SedimentTransport.Report(), false);
-        assertSame(store.closeFailure, assertThrows(Refused.class, tx::commit));
-        tx.rollback();
+        // The production caller abandons the failed solve. Check the independent
+        // post-commit close on a new transaction, not on incompletely restored floors.
+        var next = floors();
+        var fresh = transaction(next, store);
+        fresh.begin(KEY, new SedimentTransport.Report(), false);
+        next.lastDrop[1] = 4f;
+        next.floorRecord.put(1, 5f, 8, 13);
+        assertDoesNotThrow(() -> fresh.commit());
+        fresh.rollback();
+        assertEquals(4f, next.lastDrop[1]);
+        assertEquals(5f, next.floorRecord.floorZ[1]);
+        assertEquals(8, next.floorRecord.floorSource[1]);
+        assertEquals(13, next.floorRecord.step(1));
+        assertEquals(1, store.reads);
         assertEquals(2, store.closes);
+    }
+
+    @Test
+    void failedColdRestoreCannotSupplyTheNextSolve() {
+        var store = new Store();
+        var input = ProposalRenewalTest.input(store);
+        var states = new ArrayList<ErosionState>();
+        var cancellation = new CancellationException("cancel inside epoch");
+        var nextAttempt = new Refused();
+        store.readFailure = new UncheckedIOException(new IOException("cold segment lost"));
+        var adaptive = ProposalRenewalTest.adaptive((total, resident, material, allocation, increment, index) -> {},
+            (state, topology) -> {
+                if (topology.key().epoch() == 0) {
+                    states.add(state);
+                    if (states.size() > 1) throw nextAttempt; // Stop as soon as the new state is observable.
+                    // Force 33 populated pages at bootstrap, before the actual proposal captures them.
+                    state.floorRecord = new FloorRecord(FLOOR_NODES, 15);
+                    for (int i = 0; i < 33 * PAGE; i++) state.floorRecord.put(i, 1f, i, 1);
+                    return;
+                }
+                assertEquals(1, topology.key().epoch());
+                state.floorRecord.put(0, 2f, 0, 2);
+                state.floorRecord.put(32 * PAGE, 2f, 0, 2);
+                throw cancellation;
+            });
+        float[] ground = new float[FLOOR_NODES], driver = new float[FLOOR_NODES];
+        byte[] kinds = new byte[FLOOR_NODES], owned = new byte[FLOOR_NODES];
+        int active = 4 * 769 + 4;
+        ground[active] = driver[active] = 1;
+        kinds[active] = HydrologyInput.LAND;
+        owned[active] = 1;
+        kinds[0] = HydrologyInput.UNOWNED_LAND;
+        var request = new HydrologyInput(0, 0, 8, 769, 769, 0, ground, kinds, owned, driver, driver,
+            input.erosion, input.network, input.read, store, null, input.boundaryMode).withAdaptiveEpoch(adaptive);
+        var stopped = assertThrows(ErosionSolver.EpochCancelled.class, () -> HydrologySolver.solveForPreparation(request));
+        assertSame(cancellation, stopped.getCause());
+        assertArrayEquals(new Throwable[]{store.readFailure}, cancellation.getSuppressed());
+        assertEquals(0, stopped.completed);
+        assertEquals(1, states.size());
+        var failed = states.getFirst();
+        assertEquals(1f, failed.floorRecord.floorZ[0]);
+        assertEquals(2f, failed.floorRecord.floorZ[32 * PAGE], "the cold page was not recovered");
+        assertEquals(1, store.reads);
+        assertEquals(1, store.closes);
+        assertSame(nextAttempt, assertThrows(Refused.class, () -> HydrologySolver.solveForPreparation(request)));
+        assertEquals(2, states.size());
+        var fresh = states.getLast();
+        assertNotSame(failed, fresh);
+        assertNotSame(failed.floorRecord, fresh.floorRecord);
+        assertTrue(fresh.floorRecord == null || fresh.floorRecord.step(32 * PAGE) == 0);
+    }
+
+    private record TerminalProposal(Store store, ErosionState state, EpochTransaction tx, ErosionSolver.Result result,
+                                    AdaptiveMaterialRouting ports, int donor, int receiver) {}
+
+    private static TerminalProposal terminal(boolean snapshot) {
+        var store = new Store();
+        // The strip's first crossing remains unlocked amidst enough floors to spill.
+        int donor = 4 * 769 + 31, receiver = donor + 1;
+        var state = floors(donor, receiver);
+        state.floorRecord.put(donor, 0, 0, 0);
+        state.floorRecord.put(receiver, 0, 0, 0);
+        state.z[donor] = 3f;
+        state.z[receiver] = 2f;
+        state.epochWriteMask = new EpochWriteMask();
+        state.alluvium = new float[FLOOR_NODES];
+        state.supply = new float[FLOOR_NODES];
+        state.supply[donor] = 0.25f;
+        var flow = new FlowRouting(state.lattice);
+        flow.receiver[donor] = receiver;
+        flow.receiver[receiver] = receiver + 1;
+        for (int i = receiver + 1; i >= donor; i--) flow.stack[flow.stackSize++] = i;
+        var strip = new Strip();
+        var domain = new Domain(new Bounds(0, 4, 68, 8), new Profile(128, 32, 4), strip, 128);
+        var base = new AdaptiveDrainage(domain, store).solveBase(new Round6Contracts.EpochKey("pages", 15, 0));
+        var ports = flow.materialPorts = AdaptiveMaterialRouting.project(base, strip, state, flow, state.z, store);
+        assertEquals(1, ports.size());
+        var topology = new EpochDrainage(state, flow);
+        var tx = new EpochTransaction(state, topology, ErosionParameters.builder().build(), store, null);
+        var result = new ErosionSolver.Result();
+        if (snapshot) ports.transfer(donor, receiver, 0.125);
+        tx.begin(new Round6Contracts.EpochKey("pages", 15, 15), result.sediment, false);
+        if (snapshot) ports.zero();
+        state.epochWriteMask.land().set(donor, receiver + 1);
+        tx.adjustMobile(donor, -0.25);
+        tx.putLayers(receiver, 2f, 0.25f);
+        result.sediment.deposited = 0.25;
+        ports.transfer(donor, receiver, 0.25);
+        topology.restorePorts(null, false); // only the entry pin still owns the projection
+        assertFalse(state.epochWriteMask.containsCommittedLand(receiver));
+        return new TerminalProposal(store, state, tx, result, ports, donor, receiver);
+    }
+
+    private static void assertPublished(TerminalProposal p, List<ErosionSolver.PortSediment> atClose) {
+        var store = p.store;
+        var state = p.state;
+        var tx = p.tx;
+        var result = p.result;
+        int donor = p.donor, receiver = p.receiver;
+        tx.rollback();
+        assertSame(atClose, result.adaptiveSediment);
+        assertEquals(0, store.receiptRetirements);
+        assertEquals(1, store.closes);
+        assertEquals(0, store.reads);
+        assertEquals(0f, state.supply[donor]);
+        assertEquals(2.25f, state.z[receiver]);
+        assertEquals(0.25f, state.alluvium[receiver]);
+        assertTrue(state.epochWriteMask.containsCommittedLand(receiver));
+        assertFalse(tx.writeAllowed(receiver));
+        assertEquals(0, p.ports.bytes());
+        assertEquals(RECEIPT, store.material);
+        assertEquals(1, result.adaptiveSediment.size());
+        var receipt = result.adaptiveSediment.getFirst();
+        assertEquals(donor, receipt.donor());
+        assertEquals(receiver, receipt.receiver());
+        assertEquals(0.25, receipt.cubicBlocks());
+        AdaptiveMaterialRouting.retireSediment(result.adaptiveSediment, store);
+        assertEquals(1, store.receiptRetirements);
+        assertEquals(0, store.material);
+    }
+
+    @Test
+    void terminalCommitKeepsMaterialMaskAndReceiptWhenCloseFails() {
+        var p = terminal(false);
+        var atClose = new ArrayList<List<ErosionSolver.PortSediment>>();
+        p.store.closing = () -> atClose.add(p.result.adaptiveSediment);
+        p.store.closeFailure = new UncheckedIOException(new IOException("floor close"));
+        assertDoesNotThrow(() -> p.tx.commit(p.result, true));
+        assertPublished(p, atClose.getFirst());
+    }
+
+    @Test
+    void assertionFromCloseIsReportedAfterReceiptHandoff() {
+        var p = terminal(false);
+        var close = new AssertionError("floor close");
+        var seen = new ArrayList<Throwable>();
+        var atClose = new ArrayList<List<ErosionSolver.PortSediment>>();
+        p.store.closing = () -> {
+            atClose.add(p.result.adaptiveSediment);
+            throw close;
+        };
+        p.tx.commit(p.result, true, (epoch, failure) -> seen.add(failure));
+        assertEquals(List.of(close), seen);
+        assertPublished(p, atClose.getFirst());
+    }
+
+    @Test
+    void loggerErrorCannotRejectAnAlreadyCommittedReceipt() {
+        var p = terminal(false);
+        var atClose = new ArrayList<List<ErosionSolver.PortSediment>>();
+        p.store.closing = () -> atClose.add(p.result.adaptiveSediment);
+        p.store.closeFailure = new Refused();
+        var logging = new AssertionError("logger unavailable");
+        p.tx.commit(p.result, true, (epoch, failure) -> { throw logging; });
+        assertArrayEquals(new Throwable[]{logging}, p.store.closeFailure.getSuppressed());
+        assertPublished(p, atClose.getFirst());
+    }
+
+    @Test
+    void fatalCloseEscapesTheOuterAbortUnchangedWithoutRefund() {
+        var p = terminal(false);
+        var fatal = new VirtualMachineError("injected fatal close") {};
+        var atClose = new ArrayList<List<ErosionSolver.PortSediment>>();
+        p.store.closing = () -> {
+            atClose.add(p.result.adaptiveSediment);
+            throw fatal;
+        };
+        var thrown = assertThrows(VirtualMachineError.class, () -> {
+            try {
+                p.tx.commit(p.result, true);
+            } catch (RuntimeException | Error failure) {
+                throw ErosionSolver.abortEpoch(p.tx, null, failure, 14, Round6Contracts.Stage.INCISION);
+            }
+        });
+        assertSame(fatal, thrown);
+        assertTrue(p.tx.retainedRollbackBytes() > 0, "outer abort did not discard a committed bank");
+        assertPublished(p, atClose.getFirst());
+    }
+
+    @Test
+    void projectionRetirementFailureStillReturnsSnapshotAndClosesSegment() {
+        var p = terminal(true);
+        var atClose = new ArrayList<List<ErosionSolver.PortSediment>>();
+        p.store.closing = () -> atClose.add(p.result.adaptiveSediment);
+        p.store.unpinFailure = new Refused();
+        p.store.closeFailure = new Refused();
+        var seen = new ArrayList<Throwable>();
+        p.tx.commit(p.result, true, (epoch, failure) -> seen.add(failure));
+        assertEquals(List.of(p.store.unpinFailure), seen);
+        assertArrayEquals(new Throwable[]{p.store.closeFailure}, p.store.unpinFailure.getSuppressed());
+        assertEquals(1, p.store.snapshotRetirements);
+        assertPublished(p, atClose.getFirst());
+    }
+
+    @Test
+    void failedReceiptRefundDoesNotReplaceCancellation() {
+        var p = terminal(false);
+        p.store.cancelled = true;
+        p.store.refundFailure = new Refused();
+        var primary = assertThrows(CancellationException.class, () -> p.tx.commit(p.result, true));
+        assertArrayEquals(new Throwable[]{p.store.refundFailure}, primary.getSuppressed());
+        assertTrue(p.result.adaptiveSediment.isEmpty());
+        p.tx.abort(primary);
+        assertEquals(1, p.store.receiptRetirements);
+        assertEquals(1, p.store.closes);
+        assertFalse(p.state.epochWriteMask.containsCommittedLand(p.receiver));
+        assertEquals(2f, p.state.z[p.receiver]);
+        assertEquals(0.25f, p.state.supply[p.donor]);
+        p.ports.retire();
+        assertEquals(0, p.store.material);
     }
 
     @Test

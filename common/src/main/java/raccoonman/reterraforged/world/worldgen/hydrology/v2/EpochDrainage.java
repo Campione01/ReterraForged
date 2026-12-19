@@ -64,6 +64,7 @@ public final class EpochDrainage implements Round6Contracts.Topology {
 
     void rebuild(Round6Contracts.EpochKey next, RowParallel workers, SolveControl control,
                  StageTimer timer, double rainMultiplier) {
+        String prior = EvolutionMetrics.mark(workers, "materialDrain");
         timer.start("epochSpill");
         dropProjection();
         AtomicBoolean hasFlat = new AtomicBoolean();
@@ -77,6 +78,7 @@ public final class EpochDrainage implements Round6Contracts.Topology {
                 level[i] = legalNode(i) ? surface(i) : UNREACHED;
             }
         });
+        EvolutionMetrics.mark(workers, "materialReceivers");
         workers.forRows(lattice.height, (from, to) -> {
             boolean flatInBand = false;
             for (int i = from * width; i < to * width; i++) {
@@ -91,9 +93,11 @@ public final class EpochDrainage implements Round6Contracts.Topology {
         flooded = false;
         flats = 0;
         if (hasFlat.get() && !rankPlateaus(control)) {
+            EvolutionMetrics.mark(workers, "materialFlood");
             int missing = refillUncertified(workers, control);
             while (missing > 0 && replaceEnclosedOutlets(control)) missing = priorityFlood(control);
             if (missing > 0) throw noOutlet(missing);
+            EvolutionMetrics.mark(workers, "materialReceivers");
             flooded = true;
             workers.forRows(lattice.height, (from, to) -> {
                 for (int i = from * width; i < to * width; i++) {
@@ -106,26 +110,34 @@ public final class EpochDrainage implements Round6Contracts.Topology {
         }
         if (flats != 0) connectRanked(workers);
         control.check();
+        EvolutionMetrics.mark(workers, "materialStack");
         timer.start("epochStack");
         flow.buildStack(state, workers);
         if (flow.stackSize != state.activeCount + flow.outletCount) {
             throw new InvalidDrainage("epoch stack does not cover the owned drainage graph");
         }
+        EvolutionMetrics.mark(workers, "materialArea");
         timer.start("epochArea");
         accumulate(workers, rainMultiplier);
+        EvolutionMetrics.mark(workers, "materialDivide");
         timer.start("epochDivides");
         label(workers, rainMultiplier, next.equals(key), control);
         key = next;
         timer.stop();
+        EvolutionMetrics.mark(workers, prior);
     }
 
     void applyAdaptive(AdaptiveDrainage.Snapshot adaptive, AdaptiveDrainage.Source source,
                        RowParallel workers, SolveControl control, StageTimer timer) {
+        EvolutionMetrics.mark(workers, "materialPorts");
         timer.start("adaptiveMaterial");
-        var next = AdaptiveMaterialRouting.project(adaptive, source, state, flow, level, control);
+        var next = AdaptiveMaterialRouting.project(adaptive, source, state, flow, level, control,
+            control instanceof AdaptiveMaterialRouting.Lease owner ? owner : AdaptiveMaterialRouting.Lease.NONE,
+            RegularPorts.borrow(adaptive, state, flow, workers, outletAreas, linkHistory));
         dropProjection();
         flow.materialPorts = next;
         if (flow.materialPorts.changed() != 0) {
+            EvolutionMetrics.mark(workers, "portStack");
             rebuildPortStack(workers);
             // Every projected edge preserves the first protected receiver, hence also its basin.
             for (int c = 0; c < flow.chunkCount; c++) {

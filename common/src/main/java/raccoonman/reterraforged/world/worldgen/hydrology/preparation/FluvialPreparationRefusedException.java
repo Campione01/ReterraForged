@@ -94,8 +94,13 @@ public final class FluvialPreparationRefusedException extends IOException {
 		return refusal;
 	}
 
+	/** Total heap allocation, including existing use and headroom, rounded up only for display. */
+	static long displayedHeapMiB(long minimumHeapBytes) {
+		return Math.ceilDiv(minimumHeapBytes, 512L << 20) * 512;
+	}
+
 	static FluvialPreparationRefusedException memoryForecast(long minimumHeapBytes, long maxHeapBytes, boolean lowerBound) {
-		var allocation = new Forecast(Math.ceilDiv(minimumHeapBytes, 512L << 20) * 512, maxHeapBytes >> 20, lowerBound);
+		var allocation = new Forecast(displayedHeapMiB(minimumHeapBytes), maxHeapBytes >> 20, lowerBound);
 		return new FluvialPreparationRefusedException(Kind.NOT_ENOUGH_MEMORY,
 			"Full-mode forecast needs at least " + allocation.requiredMiB() + " MiB of heap, configured " + allocation.maximumMiB() + " MiB",
 			null, 0, null, null, null, null, allocation);

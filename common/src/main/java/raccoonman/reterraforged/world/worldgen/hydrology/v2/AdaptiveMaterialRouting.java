@@ -14,7 +14,7 @@ final class AdaptiveMaterialRouting {
 
     record Transfer(AdaptiveDrainage.Port port, int donor, int receiver, double cubicBlocks) {}
 
-    private record Link(int donor, int receiver, int direction, double distance) {}
+    record Link(int donor, int receiver, int direction, double distance) {}
 
     /** Coordinator-only deltas. A refused reservation never becomes live. */
     interface Lease {
@@ -31,6 +31,7 @@ final class AdaptiveMaterialRouting {
     private static final int SHIFT = 8, PAGE = 1 << SHIFT, MASK = PAGE - 1;
     private final int nodes;
     private Lease lease;
+    private SolveControl reservationControl;
     private int[] byDonor; // row + 1, with zero denoting an unassigned donor
     private long[][] pages;
     private long bytes;
@@ -101,21 +102,28 @@ final class AdaptiveMaterialRouting {
     static AdaptiveMaterialRouting project(AdaptiveDrainage.Snapshot snapshot, AdaptiveDrainage.Source source,
                                            ErosionState state, FlowRouting flow, float[] spill, SolveControl control,
                                            Lease lease) {
+        return project(snapshot, source, state, flow, spill, control, lease, null);
+    }
+
+    static AdaptiveMaterialRouting project(AdaptiveDrainage.Snapshot snapshot, AdaptiveDrainage.Source source,
+                                           ErosionState state, FlowRouting flow, float[] spill, SolveControl control,
+                                           Lease lease, RegularPorts regular) {
         var projection = new AdaptiveMaterialRouting(state.lattice.size, lease);
         if (snapshot.ports().isEmpty()) return projection;
         try {
             if (flow.exitScratch != null) {
                 // Charged in the lake bank at admission. A second idle credit would count it twice.
-                projection.select(snapshot, source, state, flow, spill, flow.exitScratch, control);
+                projection.select(snapshot, source, state, flow, spill, flow.exitScratch, control, regular);
             } else {
                 int[] protectedExit = new int[state.lattice.size];
                 control.liveWorkspace(protectedExit);
                 try {
-                    projection.select(snapshot, source, state, flow, spill, protectedExit, control);
+                    projection.select(snapshot, source, state, flow, spill, protectedExit, control, regular);
                 } finally {
                     control.liveWorkspace(null);
                 }
             }
+            if (regular != null) control.check();
         } catch (RuntimeException | Error failure) {
             projection.retire();
             throw failure;
@@ -134,7 +142,18 @@ final class AdaptiveMaterialRouting {
     }
 
     private void select(AdaptiveDrainage.Snapshot snapshot, AdaptiveDrainage.Source source, ErosionState state,
-                        FlowRouting flow, float[] spill, int[] protectedExit, SolveControl control) {
+                        FlowRouting flow, float[] spill, int[] protectedExit, SolveControl control,
+                        RegularPorts regular) {
+        if (regular != null) {
+            // Borrow the coordinator control only while the regular selector can reserve pages.
+            reservationControl = control;
+            try {
+                fallback = regular.select(this, source, state, flow, spill, protectedExit, control);
+            } finally {
+                reservationControl = null;
+            }
+            return;
+        }
         // Every unlocked receiver precedes its donor. Every searched endpoint is active,
         // so neither this walk nor find() consumes an unwritten previous lake parent.
         for (int at = 0; at < flow.stackSize; at++) {
@@ -153,7 +172,7 @@ final class AdaptiveMaterialRouting {
         }
     }
 
-    private Link find(AdaptiveDrainage.Snapshot snapshot, AdaptiveDrainage.Source source, AdaptiveDrainage.Port port,
+    Link find(AdaptiveDrainage.Snapshot snapshot, AdaptiveDrainage.Source source, AdaptiveDrainage.Port port,
                       ErosionState state, FlowRouting flow, float[] spill, int[] protectedExit) {
         var from = snapshot.leaf(port.from()).bounds();
         var to = snapshot.leaf(port.to()).bounds();
@@ -240,7 +259,7 @@ final class AdaptiveMaterialRouting {
         return low <= high && high / spacing * spacing >= low;
     }
 
-    private static boolean locked(ErosionState state, int node) {
+    static boolean locked(ErosionState state, int node) {
         return !state.active(node) || (state.flags[node] & PROTECTED) != 0
             || state.floorRecord != null && state.floorRecord.step(node) != 0;
     }
@@ -276,23 +295,48 @@ final class AdaptiveMaterialRouting {
     private static int high(long word) { return (int) (word >>> 32); }
 
     private void append(AdaptiveDrainage.Port port, Link link) {
-        int page = size >>> SHIFT;
-        if ((size & MASK) == 0) {
-            // No qualifying donor means no directory, index or pages, even for many terminal ports.
-            long required = projectionBytes(nodes, Math.incrementExact(size));
-            long delta = required - bytes;
-            lease.reserveRequired(delta);
-            if (size == 0) {
-                byDonor = new int[nodes];
-                pages = new long[Math.ceilDiv(nodes, PAGE)][];
-            }
-            pages[page] = new long[WORDS * Math.min(PAGE, nodes - size)];
-            bytes = required;
-            lease.allocated(delta);
+        if ((size & MASK) == 0) allocatePage(size);
+        writeRow(size, port, link.donor(), link.receiver(), link.direction(), link.distance());
+        size++;
+    }
+
+    private void allocatePage(int first) {
+        int page = first >>> SHIFT;
+        // No qualifying donor means no directory, index or pages, even for many terminal ports.
+        long required = projectionBytes(nodes, Math.incrementExact(first));
+        long delta = required - bytes;
+        lease.reserveRequired(delta);
+        if (first == 0) {
+            byDonor = new int[nodes];
+            pages = new long[Math.ceilDiv(nodes, PAGE)][];
         }
+        pages[page] = new long[WORDS * Math.min(PAGE, nodes - first)];
+        bytes = required;
+        lease.allocated(delta);
+    }
+
+    void reserveRegularRows(int count) {
+        if (size != 0 || pages != null || count <= 0 || count > nodes)
+            throw new IllegalStateException("invalid projection reservation");
+        int needed = Math.ceilDiv(count, PAGE);
+        for (int page = 0; page < needed; page++) {
+            reservationControl.check();
+            allocatePage(page << SHIFT);
+        }
+    }
+
+    void packRegularRow(int row, AdaptiveDrainage.Port port, int donor, int receiver, int direction, double distance) {
+        if (byDonor[donor] != 0) throw new IllegalStateException("overlapping source leaves in material projection");
+        writeRow(row, port, donor, receiver, direction, distance);
+    }
+
+    void publishRegularRows(int count) { size = count; }
+
+    private void writeRow(int row, AdaptiveDrainage.Port port, int donor, int receiver, int direction, double distance) {
+        int page = row >>> SHIFT;
         var crossing = port.crossing();
         long[] data = pages[page];
-        int at = (size & MASK) * WORDS;
+        int at = (row & MASK) * WORDS;
         data[at + LEAVES] = pair(port.from(), port.to());
         data[at + START] = pair(crossing.fromX(), crossing.fromZ());
         data[at + END] = pair(crossing.toX(), crossing.toZ());
@@ -300,10 +344,10 @@ final class AdaptiveMaterialRouting {
         data[at + OUTLET] = port.outletId();
         data[at + AREA] = port.geometricArea();
         data[at + WEIGHT] = Double.doubleToRawLongBits(port.weightedArea());
-        data[at + EDGE] = pair(link.donor(), link.receiver());
-        data[at + FLAGS] = pair(crossing.fixed() ? 1 : 0, link.direction());
-        data[at + DISTANCE] = Double.doubleToRawLongBits(link.distance());
-        byDonor[link.donor()] = ++size;
+        data[at + EDGE] = pair(donor, receiver);
+        data[at + FLAGS] = pair(crossing.fixed() ? 1 : 0, direction);
+        data[at + DISTANCE] = Double.doubleToRawLongBits(distance);
+        byDonor[donor] = row + 1;
     }
 
     private static AdaptiveDrainage.Port port(long[] data, int at) {

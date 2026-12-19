@@ -597,11 +597,19 @@ class StoredFormFilesTest {
 				}
 				assertFalse(java.contains("java.io.File") || java.contains("java.nio.file"), name);
 				if (name.equals("RowParallel.java")) {
-					assertEquals(1, count(java, "Executors."));
-					assertTrue(java.contains("factory != null ? factory") && java.contains("newFixedThreadPool(threads, f)"), name);
-					assertEquals(1, count(java, "new Thread("));
+					// Both legacy and controlled batches now use the same tracked executor.
+					assertEquals(0, count(java, "Executors."), name);
+					assertFalse(java.contains("ForkJoinPool"), name);
+					assertEquals(1, count(java, "new ThreadPoolExecutor("), name);
+					assertTrue(java.contains("new ThreadPoolExecutor(allowance, allowance,") && java.contains("controlledPool(threads)"), name);
+					assertTrue(java.contains("factory != null ? factory") && java.contains("this.factory = f;"), name);
+					assertEquals(1, count(java, "factory.newThread(task)"), name);
+					assertTrue(java.contains("controlledThreads.add(thread)") && java.contains("thread.join()"), name);
+					assertTrue(java.contains("executor.shutdownNow()") && java.contains("executor.awaitTermination("), name);
+					assertEquals(1, count(java, "new Thread("), name);
 				} else {
-					assertFalse(java.contains("Executors.") || java.contains("new Thread(") || java.contains("ForkJoinPool"), name);
+					assertFalse(java.contains("Executors.") || java.contains("new Thread(")
+						|| java.contains("new ThreadPoolExecutor(") || java.contains("ForkJoinPool"), name);
 				}
 				if (name.equals("LateralPlanation.java")) {
 					assertTrue(java.contains("private final ThreadLocal<Workspace> workspace"), name);
@@ -714,6 +722,21 @@ class StoredFormFilesTest {
 									&& declaredType.toString().equals("Surface") && variable.getInitializer() instanceof NewClassTree surface
 									&& surface.getClassBody() != null
 									&& surface.getClassBody().getMembers().stream().allMatch(memberTree -> memberTree.getKind() == Tree.Kind.METHOD);
+								// Fixed enum selections, never a clock, a registry or a per-solve account.
+								case "DryBankCut.java:MODE" -> declaredType.toString().equals("DryBankCut")
+									&& initializer.equals("parse(System.getProperty(\"rtf.fluvial.sideCut\", \"section\"))");
+								case "StreamPowerIncision.java:CUT_TIME" -> declaredType.toString().equals("CutTime")
+									&& initializer.equals("CutTime.parse(System.getProperty(\"rtf.fluvial.cutTime\", \"euler\"))");
+								case "RegularGrid.java:TYPES" -> flags.contains(Modifier.PRIVATE)
+									&& declaredType.toString().equals("Terminal[]") && initializer.equals("Terminal.values()");
+								case "NativeStrata.java:GROUPS" -> flags.contains(Modifier.PRIVATE)
+									&& declaredType.toString().equals("Group[]") && variable.getInitializer() instanceof com.sun.source.tree.NewArrayTree groups
+									&& groups.getInitializers().size() == 4 && groups.getInitializers().stream().allMatch(group ->
+										group instanceof NewClassTree init && init.getIdentifier().toString().equals("Group") && init.getClassBody() == null);
+								case "NativeStrata.java:DEFAULT_TAGS" -> flags.contains(Modifier.PRIVATE)
+									&& declaredType.toString().equals("List<List<String>>")
+									&& initializer.equals("Arrays.stream(GROUPS).map((group)->Arrays.stream(group.blocks)"
+										+ ".map((m)->\"minecraft:\" + m.name().toLowerCase(Locale.ROOT)).toList()).toList()");
 								case "ClimateRunoffControls.java:PROFILE" -> flags.contains(Modifier.PRIVATE)
 									&& declaredType.toString().equals("RunoffProfile") && initializer.equals("RunoffProfile.CLIMATE_REDISTRIBUTED_V1");
 								default -> false;

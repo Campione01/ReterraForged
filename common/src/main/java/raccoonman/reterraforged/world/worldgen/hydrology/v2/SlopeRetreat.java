@@ -61,11 +61,22 @@ final class SlopeRetreat {
 
     /** Replay the incision threshold against its exact inputs, including the already lowered receiver. */
     static void passage(ErosionState state, FlowRouting flow, ErosionParameters p, float[] entering, SolveControl control) {
+        passage(state, flow, p, entering, control, flow.stack, flow.stackSize);
+    }
+
+    static void passage(ErosionState state, FlowRouting flow, ErosionParameters p, float[] entering, SolveControl control,
+                        int[] sites, int count) {
+        passage(state, flow, p, entering, control, sites, count, null);
+    }
+
+    static void passage(ErosionState state, FlowRouting flow, ErosionParameters p, float[] entering, SolveControl control,
+                        int[] sites, int count, StreamPowerIncision.Geology geology) {
+        var profile = geology == null ? null : new StreamPowerIncision.Profile();
         EpochWriteMask mask = state.epochWriteMask;
         int width = state.lattice.width;
-        for (int at = 0; at < flow.stackSize; at++) {
+        for (int at = 0; at < count; at++) {
             if ((at & 0xffff) == 0) control.check();
-            int i = flow.stack[at];
+            int i = sites[at];
             if (!state.epochLandAllowed(i) || !(state.lastDrop[i] > 0) || flow.area[i] < p.channelHeadArea) continue;
             int r = flow.receiver[i];
             if (r < 0 || state.lakeId[r] >= 0 || !state.active(r) || !state.sameEpochBasin(i, r)) continue;
@@ -73,9 +84,15 @@ final class SlopeRetreat {
             if (dx == 0 || r / width == i / width) continue;
             int a = i + dx, b = r - dx;
             if (supported(state, a) && supported(state, b)) continue;
-            double ks = p.streamPowerThreshold;
-            double exponent = p.thresholdRockExponent;
-            double threshold = exponent == 0.0 ? ks : exponent == 1.0 ? ks / state.kRock[i] : ks / Math.sqrt(state.kRock[i]);
+            // lastDrop also includes slope failure. Recover the entering
+            // material before either process, keeping the accepted receiver.
+            double k = state.kRock[i];
+            if (profile != null) {
+                profile.load(geology, state, i);
+                profile.at((double) state.z0[i] - entering[i]);
+                k *= profile.factor;
+            }
+            double threshold = StreamPowerIncision.Profile.threshold(p, k);
             double floor = state.z[r] + threshold * state.lattice.distance[flow.direction[i]] / Math.sqrt(flow.area[i]);
             if (!(entering[i] > floor) || !shoulder(state, i, a) || !shoulder(state, i, b)) continue;
             if (!supported(state, a)) mask.admitRetreat(a, EpochWriteMask.Retreat.PASSAGE);
@@ -91,7 +108,99 @@ final class SlopeRetreat {
             double dz = state.active(i) ? state.groundAt(i) - state.z0[i] : 0;
             scratch[i] = (float) (StoredForm.quantize(dz, StoredForm.DZ_QUANTUM) * StoredForm.DZ_QUANTUM);
         }
-        surface.close(control);
+        surface.finish(control, DryBankCut.MODE == DryBankCut.SECTION);
+    }
+
+    private void finish(SolveControl control, boolean reserve) {
+        if (reserve) reserveShoulders(control);
+        close(control);
+    }
+
+    // Authorise the dry continuation, not more channel incision. This uses
+    // only the committed drainage and unmodified, reachable bank material.
+    static void reserveShoulders(ErosionState state, EpochDrainage topology, SolveControl control) {
+        new SlopeRetreat(state, topology, null).reserveShoulders(control);
+    }
+
+    private void reserveShoulders(SolveControl control) {
+        var channels = state.placedChannelParameters;
+        var read = state.epochRead;
+        if (channels == null || read == null) return;
+        long start = StreamPowerIncision.Geology.cpu();
+        additions.clear();
+        int sources = 0;
+        for (int at = 0; at < topology.orderedCount(); at++) {
+            if ((at & 0x3fff) == 0) control.check();
+            int i = topology.downstreamFirst(at);
+            double area = topology.weightedArea(i);
+            if (area < channels.areaChannel || !dry(state, i) || !writes.supportsRead(i)) continue;
+            double w = channels.baseWidth(area);
+            double half = Math.max(read.minHalfWidth, w * 0.5);
+            double extent = read.sideReach + Math.max(read.minBankBlocks, w * read.bankBlendWidths);
+            double foot = state.z[i];
+            double along = 0;
+            int p = i;
+            long basin = topology.basinKey(i);
+            while (along < w) {
+                int q = topology.receiver(p);
+                if (q < 0 || !dry(state, q) || topology.basinKey(q) != basin) break;
+                double step = spacing * Math.hypot(p % width - q % width, p / width - q / width);
+                if (step <= 0) break;
+                double fraction = Math.min(1, (w - along) / step);
+                foot = Math.min(foot, state.z[p] + fraction * (state.z[q] - state.z[p]));
+                along += step;
+                p = q;
+            }
+            sources++;
+            int span = (int) Math.ceil((half + extent) / spacing + 0.5);
+            int x = i % width, z = i / width;
+            for (int dz = -span; dz <= span; dz++) {
+                int row = z + dz;
+                if (row <= 0 || row >= height - 1) continue;
+                for (int dx = -span; dx <= span; dx++) {
+                    if (x + dx <= 0 || x + dx >= width - 1) continue;
+                    int j = i + dz * width + dx;
+                    if (writes.supportsRead(j) || additions.get(j) || !available(state, j)
+                        || state.z0[j] != state.z[j] || topology.basinKey(j) != basin) continue;
+                    double relief = state.z0[j] - foot;
+                    if (relief <= 0) continue;
+                    double radius = half + Math.min(extent, relief / 3.0 + 0.5) + 0.5 * spacing;
+                    if ((dx * dx + dz * dz) * spacing * spacing > radius * radius) continue;
+                    if (connected(i, dx, dz, basin)) additions.set(j);
+                }
+            }
+        }
+        int granted = additions.cardinality();
+        for (int j = additions.nextSetBit(0); j >= 0; j = additions.nextSetBit(j + 1))
+            writes.admitRetreat(j, EpochWriteMask.Retreat.TRANSITION);
+        additions.clear();
+        if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) {
+            System.err.println("RTF_SHOULDERS sources=" + sources + " granted=" + granted
+                + " cpuNs=" + (start < 0 ? -1 : StreamPowerIncision.Geology.cpu() - start));
+        }
+    }
+
+    private boolean unprotected(int j, long basin) {
+        return dry(state, j) && topology.basinKey(j) == basin
+            && (state.minElevation == null || !Float.isFinite(state.minElevation[j]))
+            && (state.corridor == null || state.corridor[j] == 0);
+    }
+
+    private boolean connected(int i, int dx, int dz, long basin) {
+        int n = Math.max(Math.abs(dx), Math.abs(dz)), p = i;
+        for (int k = 1; k <= n; k++) {
+            int q = i + (int) Math.round(k * (double) dx / n) + width * (int) Math.round(k * (double) dz / n);
+            int stepX = q % width - p % width;
+            if (!unprotected(q, basin)) return false;
+            if (stepX != 0 && q / width != p / width
+                && (!unprotected(p + stepX, basin) || !unprotected(q - stepX, basin))) return false;
+            double rise = (double) state.z0[q] - state.z0[p];
+            double length = p / width != q / width && stepX != 0 ? spacing * Math.sqrt(2) : spacing;
+            if (Math.abs(rise) > StreamPowerIncision.Geology.HARD_SLOPE * length
+                || rise < 0 && state.z0[p] > state.z0[i]) return false;
+            p = q;
+        }
+        return true;
     }
 
     private void close(SolveControl control) {

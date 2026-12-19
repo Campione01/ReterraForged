@@ -27,6 +27,14 @@ public class Blender implements CellPopulator {
 		this.midpoint = this.blendLower + this.blendRange * split;
 	}
 
+	public Noise censusControl() { return this.control; }
+	public CellPopulator censusLower() { return this.lower; }
+	public CellPopulator censusUpper() { return this.upper; }
+	public float censusLow() { return this.blendLower; }
+	public float censusHigh() { return this.blendUpper; }
+	public float censusRange() { return this.blendRange; }
+	public float censusMidpoint() { return this.midpoint; }
+
 	@Override
 	public void apply(Cell cell, float x, float y) {
 		float select = this.control.compute(x, y, 0);

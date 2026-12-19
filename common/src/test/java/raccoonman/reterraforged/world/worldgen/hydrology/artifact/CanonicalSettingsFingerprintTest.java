@@ -6,9 +6,25 @@ import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
+import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata.Model;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 
 class CanonicalSettingsFingerprintTest {
+    @Test
+    void eachNonDefaultBankSettingSeparatesPersistedWorlds() {
+        var settings = TestContexts.preset().fluvialErosion();
+        var modes = java.util.List.of(new Model(0.20, false, "LEGACY", true),
+            new Model(0.55, false, "LEGACY", true), new Model(0.20, true, "LEGACY", true),
+            new Model(0.20, false, "SECTION", true), new Model(0.55, true, "SECTION", true),
+            new Model(0.20, false, "LEGACY", false));
+        assertEquals(modes.size(), modes.stream().map(m -> CanonicalSettingsFingerprint.of(settings,
+            ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, m)).distinct().count());
+        assertEquals(CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION,
+            Model.active()), CanonicalSettingsFingerprint.of(settings));
+    }
+
     @Test
     void detailedPreparationAndBalancedExplorationHaveTheSameShapingIdentity() {
         var detailed = TestContexts.preset();

@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Sam
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Site;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Terminal;
 
+@NativeEvolutionFixture
 public class AdaptiveFlowStorageTest {
     private static final int WEST = -128, NORTH = -4, LAST = 96;
     private static final long LEFT = (1L << 56) + 17, RIGHT = (1L << 56) + 3;
@@ -61,10 +62,9 @@ public class AdaptiveFlowStorageTest {
         var topology = new EpochDrainage(state, new FlowRouting(lattice));
         var transaction = new EpochTransaction(state, topology, ErosionParameters.builder().build(), SolveControl.NONE, null);
         var planation = new LateralPlanation(lattice);
-        long sparseLayers = 3L * 256 * (Integer.BYTES + Float.BYTES);
-        long floors = 256L * (2 * Integer.BYTES + Float.BYTES + Byte.BYTES);
+        // Empty rollback pages are allocated on demand, so only the planation knobs exist before the first save.
         long knobs = 1024L * (Integer.BYTES + 2 * Float.BYTES);
-        long initial = sparseLayers + floors + knobs;
+        long initial = knobs;
         assertEquals(initial, ErosionSolver.retainedEpochBytes(state, transaction, planation, null));
         state.lastDrop[1] = 1;
         transaction.begin(new Round6Contracts.EpochKey("wide", 30, 5), new SedimentTransport.Report(), true);

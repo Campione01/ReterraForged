@@ -125,9 +125,11 @@ public final class HeapReservations {
 		}
 
 		void warn(String stage) {
+			long minimum = minimumHeap(Origin.EDITOR);
 			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
-				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR",
-				"Landmass computation", this.peak, Math.max(0L, this.available), stage, this.maxHeap, this.used, this.collected);
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR minimumHeapBytes={} displayedHeapMiB={}",
+				"Landmass computation", this.peak, Math.max(0L, this.available), stage, this.maxHeap, this.used, this.collected,
+				minimum, FluvialPreparationRefusedException.displayedHeapMiB(minimum));
 		}
 
 		long minimumHeap(Origin origin) {
@@ -157,9 +159,13 @@ public final class HeapReservations {
 
 	// Match the reservation snapshot to the free-space reading. The discovery owner's own
 	// allocation is already included in its total raw requirement.
-	synchronized Forecast discoveryForecast(@Nullable Reservation self, long peak, long free, Snapshot baseline, boolean collected) {
+	Forecast discoveryForecast(@Nullable Reservation self, long peak, long free, Snapshot baseline, boolean collected) {
+		return forecast(self, peak, free, baseline, Origin.EDITOR, collected);
+	}
+
+	synchronized Forecast forecast(@Nullable Reservation self, long peak, long free, Snapshot baseline, Origin origin, boolean collected) {
 		long max = this.maxHeap == 0 ? Runtime.getRuntime().maxMemory() : this.maxHeap;
-		var beside = new Beside(self, 0L, free - Origin.EDITOR.headroom(max), baseline);
+		var beside = new Beside(self, 0L, free - origin.headroom(max), baseline);
 		return new Forecast(peak, beside.alone - beside.seniors - beside.juniors, max, max - free, collected);
 	}
 

@@ -136,12 +136,21 @@ public final class FineCorridor {
 
         /** Keeps the committed geometry and support, with the levels and widths of its published wet section. */
         Span withProfile(double[] water, double[] width) {
+            return withProfile(water, width, from, to);
+        }
+
+        Span withProfile(double[] water, double[] width, long publishedFrom, long publishedTo) {
             double[] result = stations.clone();
             for (int i = 0; i < size(); i++) {
                 result[STRIDE * i + 3] = water[i];
                 result[STRIDE * i + 4] = width[i];
             }
-            return restore(reach, from, to, spacing, result, area);
+            return restore(reach, publishedFrom, publishedTo, spacing, result, area);
+        }
+
+        /** Only ownership changes. All stations, the profile and the historical reach are immutable. */
+        Span withCoverage(int ordinal, int receiver, double[] projected) {
+            return restore(reach, ordinal, receiver, spacing, stations, Arrays.equals(area, projected) ? area : projected);
         }
     }
 

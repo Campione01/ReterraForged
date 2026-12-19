@@ -144,7 +144,7 @@ class FluvialReaderLeaseTest {
         var external = new Round6Contracts.PointFacts();
         try (var reader = FluvialReader.open(form, ledger)) {
             long alone = ledger.live;
-            long initial = 144 + 2 * (400 + 2 * 64 + 160) + 80 + 5 * 96 + 128 + 2 * 96;
+            long initial = 144 + 2 * (480 + 2 * 64 + 160) + 80 + 5 * 96 + 128 + 2 * 96;
             ledger.limit = alone + initial - 1;
             assertThrows(Denied.class, () -> FluvialReader.PointDetail.open(ledger));
             ledger.limit = Long.MAX_VALUE;
@@ -230,13 +230,43 @@ class FluvialReaderLeaseTest {
             assertThrows(IllegalArgumentException.class, () -> new FluvialReader(form)).getMessage());
     }
 
+    @Test void onlyAChainWithinOneStreamCanRequireACorrectionIntegral() {
+        // Each split leaves three disjoint bends in total. Only the second
+        // split puts all three on one steep stream.
+        checkCorrectionForecast(3, 1, false);
+        checkCorrectionForecast(5, 1, true);
+        checkCorrectionForecast(5, -1, false);
+    }
+
+    private static void checkCorrectionForecast(int split, double inherit, boolean changed) {
+        var read = new ReadParameters();
+        read.bendInherit = inherit;
+        var vectors = ChannelVectors.of(new int[]{0, split, 7},
+            new float[]{0, 12, 12, 24, 24, 36, 36}, new float[]{0, 0, 12, 12, 24, 24, 36},
+            new float[]{400, 352, 304, 256, 208, 160, 112}, new float[]{1, 1, 1, 1, 1, 1, 1},
+            new float[]{2, 2, 2, 2, 2, 2, 2}, new int[]{1, 1}, new int[]{-1, -1},
+            new byte[]{ChannelVectors.END_OCEAN, ChannelVectors.END_OCEAN}, new float[0], new int[0],
+            0, 0, 1, 1, new int[]{0, 5}, split == 3 ? new int[]{0, 1, 3, 4, 5} : new int[]{0, 1, 2, 3, 5});
+        var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 8, 6, 6, 62, read);
+        var reader = new FluvialReader(header, (x, z) -> null, vectors);
+        var derived = reader.derived();
+        assertEquals(3, derived.runs().runStart().length);
+        assertEquals(changed, derived.runs().dropChange() != null);
+        assertEquals(changed, derived.levelCorrection() != null);
+        assertEquals(reader.bytes(), FluvialReader.actualReaderBytes(vectors, read, false));
+        long scratch = 2 * AdaptiveLeaves.arrayBytes(8L * vectors.x.length) + (changed ? 0 : AdaptiveLeaves.arrayBytes(8L * 3));
+        assertEquals(reader.bytes() + scratch, FluvialReader.actualReaderBytes(vectors, read, true));
+    }
+
     @Test void validationAndCacheHitsFitTheirConstructionBounds() {
         var form = cached();
         var v = form.vectors;
         var external = new ChannelVectors(v.start, v.x, v.z, v.water, v.depth, v.width, v.order, v.receiving, v.end,
             v.lakeLevel, v.lakeNodes, 0, 0, v.cellsX, v.cellsZ, v.cellStart, v.cellSegment);
-        assertEquals(848, FluvialReader.actualReaderBytes(external, form.header.read, false));
-        assertEquals(976, FluvialReader.actualReaderBytes(external, form.header.read, true));
+        // Includes the two section endpoint references and the optional bank correction reference.
+        long endpoints = 2 * AdaptiveLeaves.arrayBytes(0);
+        assertEquals(880 + endpoints, FluvialReader.actualReaderBytes(external, form.header.read, false));
+        assertEquals(1008 + endpoints, FluvialReader.actualReaderBytes(external, form.header.read, true));
         var threads = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
         assumeTrue(threads != null && threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled());
         var source = form.source();
@@ -247,7 +277,7 @@ class FluvialReaderLeaseTest {
             for (int i = 0; i < batch.length; i++) batch[i] = new FluvialReader(form.header, source, vectors);
             long bytes = threads.getCurrentThreadAllocatedBytes() - before;
             assertEquals(vectors == v, batch[0].sharesDerivedWith(batch[1]));
-            assertTrue(bytes <= batch.length * (vectors == v ? 192L : 976L), () -> "allocated " + bytes + " bytes");
+            assertTrue(bytes <= batch.length * (vectors == v ? 192L : 1008L + endpoints), () -> "allocated " + bytes + " bytes");
         }
     }
 

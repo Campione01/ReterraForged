@@ -12,10 +12,13 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil.Vec2f;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domain;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domains;
+import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 import raccoonman.reterraforged.world.worldgen.noise.module.Line;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.noise.module.Perlin2;
+import raccoonman.reterraforged.world.worldgen.noise.module.RAA2D;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 import raccoonman.reterraforged.world.worldgen.util.Seed;
 
@@ -30,6 +33,7 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
     private final boolean recordContinentCell;
     
     private final boolean continuousCoast;
+    private WarpSource coastWarp;
 
     public AdvancedContinentGenerator(Seed seed, GeneratorContext context) {
         super(seed, context);
@@ -57,12 +61,20 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
         this.bayNoise = bayNoise;
     }
     
+    public Domain censusWarp() { return this.warp; }
+    public boolean recordsContinentCell() { return this.recordContinentCell; }
+
     @Override
     public void apply(Cell cell, float x, float y) {
         float wx = this.warp.getX(x, y, 0);
         float wy = this.warp.getZ(x, y, 0);
-        x = wx * this.frequency;
-        y = wy * this.frequency;
+        this.applyCensusWarped(cell, wx, wy);
+    }
+
+    /** Shared by the point sampler and the census after the two native domain offsets. */
+    public final void applyCensusWarped(Cell cell, float wx, float wy) {
+        float x = wx * this.frequency;
+        float y = wy * this.frequency;
         int xi = NoiseUtil.floor(x);
         int yi = NoiseUtil.floor(y);
         int cellX = xi;
@@ -255,6 +267,192 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
         return nearest;
     }
     
+    /** Final edge for reset cells, retaining the square's two shared block coordinates. */
+    public RAA2D affineCoast(RAA2D.Box blocks, RAA2D.Spectrum spectrum) {
+        if (getClass() != AdvancedContinentGenerator.class || blocks == null || !blocks.within(1 << 23)
+                || !(Math.abs(jitter) <= 1 && frequency > 0 && Float.isFinite(frequency))
+                || !Float.isFinite(variance) || !(controlPoints.shallowOcean >= 0
+                && controlPoints.inland > controlPoints.shallowOcean && controlPoints.inland <= 1)) {
+            return RAA2D.UNKNOWN;
+        }
+        // createWarp builds both Perlin2 axes with identical octave parameters. Share their
+        // coordinates only for that exact domain, and evaluate every octave of both axes.
+        RAA2D.Box warped;
+        var source = this.coastWarp;
+        if (source != null && source.domain() == this.warp) {
+            var axis = source.x();
+            if (axis.interpolation() != Interpolation.CURVE3 || axis.octaves() < 1 || axis.octaves() > 16
+                    || !(axis.max() > axis.min()) || !Float.isFinite(axis.max() - axis.min())
+                    || !Float.isFinite(axis.lacunarity()) || !(Math.abs(axis.gain()) <= 16)) {
+                return RAA2D.UNKNOWN;
+            }
+            spectrum.begin(blocks, axis, source.z(), source.strength());
+            warped = spectrum.extend(axis.octaves());
+        } else {
+            warped = RAA2D.warp(this.warp, blocks, 0);
+        }
+        var box = warped.scale(frequency);
+        if (!box.within(1 << 20)) return RAA2D.UNKNOWN;
+        int x0 = NoiseUtil.floor(box.x().lo()), x1 = NoiseUtil.floor(box.x().hi());
+        int z0 = NoiseUtil.floor(box.z().lo()), z1 = NoiseUtil.floor(box.z().hi());
+        if (x1 - x0 > 2 || z1 - z0 > 2) return RAA2D.UNKNOWN;
+
+        // Use every native stencil at seams, including negative integer endpoints. Keeping
+        // the full affine box for each stencil avoids reparameterizing the shared variables.
+        // Their union fits a 5x5 mask and each possible winner needs its bisectors only once.
+        int winners = 0;
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+                winners |= affineWinners(box.x(), box.z(), x, z) << (5 * (z - z0) + x - x0);
+        RAA2D raw = null;
+        for (; winners != 0; winners &= winners - 1) {
+            int bit = Integer.numberOfTrailingZeros(winners);
+            int x = x0 - 1 + bit % 5, z = z0 - 1 + bit / 5;
+            // A skipped cell stays at zero, which the remap also fixes.
+            var part = shouldSkip(x, z) ? RAA2D.point(0) : affineBisectors(box.x(), box.z(), x, z);
+            if (!part.finite()) return RAA2D.UNKNOWN;
+            raw = raw == null ? part : raw.hull(part);
+        }
+        return raw == null ? RAA2D.UNKNOWN : affineRemap(box, raw);
+    }
+
+    private int affineWinners(RAA2D x, RAA2D z, int cx, int cz) {
+        float rx = 0, rz = 0, best = Float.POSITIVE_INFINITY;
+        for (int j = cz - 1; j <= cz + 1; j++) {
+            for (int i = cx - 1; i <= cx + 1; i++) {
+                var p = NoiseUtil.cell(seed, i, j);
+                float px = i + p.x() * jitter, pz = j + p.y() * jitter;
+                float d = Line.distSq(x.c(), z.c(), px, pz);
+                if (d < best) {
+                    best = d;
+                    rx = px;
+                    rz = pz;
+                }
+            }
+        }
+        // The centre sample only chooses a competitor R. In |X-P|² - |X-R|² the
+        // quadratic cancels exactly. Reject only for a strictly positive lower bound.
+        // In the owning floor each component of either offset is <=3 (unit jitter).
+        // Each float distSq costs <5*2^-24*18 absolute error, so 2^-15 covers both
+        // rounded distances, subnormals and the double evaluation below, including ties.
+        int mask = 0;
+        double sx = (double) x.c() - rx, sz = (double) z.c() - rz;
+        for (int j = cz - 1; j <= cz + 1; j++) {
+            for (int i = cx - 1; i <= cx + 1; i++) {
+                var p = NoiseUtil.cell(seed, i, j);
+                double dx = (double) rx - (i + p.x() * jitter), dz = (double) rz - (j + p.y() * jitter);
+                double delta = dx * (2 * sx + dx) + dz * (2 * sz + dz);
+                double radius = Math.abs(dx * x.u() + dz * z.u()) + Math.abs(dx * x.v() + dz * z.v())
+                    + Math.abs(dx) * x.r() + Math.abs(dz) * z.r();
+                if (delta <= 2 * radius + 0x1p-15)
+                    mask |= 1 << (5 * (j - cz + 1) + i - cx + 1);
+            }
+        }
+        return mask;
+    }
+
+    private RAA2D affineBisectors(RAA2D x, RAA2D z, int cx, int cz) {
+        float factor = getVariedDistanceValue(cx, cz, 1);
+        if (!(factor >= 0 && factor <= 1)) return RAA2D.UNKNOWN;
+        if (factor == 0) return RAA2D.point(0);
+        double scale = Math.sqrt(factor);
+        var a = NoiseUtil.cell(seed, cx, cz);
+        float ax = cx + a.x() * jitter, az = cz + a.y() * jitter;
+        double spread = Math.abs((double) x.u()) + Math.abs((double) x.v()) + x.r()
+            + Math.abs((double) z.u()) + Math.abs((double) z.v()) + z.r();
+        double lower = Double.POSITIVE_INFINITY, upper = Double.POSITIVE_INFINITY;
+        RAA2D nearest = null;
+        for (int j = cz - 1; j <= cz + 1; j++) {
+            for (int i = cx - 1; i <= cx + 1; i++) {
+                if (i == cx && j == cz) continue;
+                var b = NoiseUtil.cell(seed, i, j);
+                float bx = i + b.x() * jitter, bz = j + b.y() * jitter;
+                float mx = midPoint(ax, bx), mz = midPoint(az, bz);
+                // The actual line includes both rounded additions in getDistance.
+                float dx = (mx + -(bz - az)) - mx, dz = (mz + (bx - ax)) - mz;
+                double len2 = (double) dx * dx + (double) dz * dz;
+                if (!(len2 >= 0x1p-20 && len2 <= 64)) return RAA2D.UNKNOWN;
+                // sqrt(fl(factor * d²)) is monotone, so take the minimum directly
+                // in length space. The ideal signed length is linear in both inputs.
+                double k = scale / Math.sqrt(len2), nx = dz * k, nz = -dx * k;
+                double px = (double) x.c() - mx, pz = (double) z.c() - mz;
+                double c = nx * px + nz * pz;
+                double u = nx * x.u() + nz * z.u(), v = nx * x.v() + nz * z.v();
+                // With U=2^-24, the dot and norm² cost <=4U|p||d| and 3U|d|².
+                // Division and scaling back give <12U|p| projection error. Adding m,
+                // subtracting X, distSq, variance multiplication and the rounded sqrt
+                // add <10U(|p|+|m|). The slack covers subnormals, double arithmetic
+                // and endpoint comparisons. fit also encloses its float coefficients.
+                double error = 32 * 0x1p-24 * (0.25 + Math.abs(px) + Math.abs(pz) + spread
+                    + Math.abs((double) mx) + Math.abs((double) mz));
+                double r = Math.abs(nx) * x.r() + Math.abs(nz) * z.r() + error;
+                double radius = Math.abs(u) + Math.abs(v) + r;
+                double lo = Math.abs(c) - radius, hi = Math.abs(c) + radius;
+                if (hi <= 0.05F) return RAA2D.point(0);
+                if (lo > upper) continue;
+                var line = RAA2D.fit(c, u, v, r).abs();
+                nearest = nearest == null || hi < lower ? line : nearest.min(line);
+                lower = Math.min(lower, lo);
+                upper = Math.min(upper, hi);
+            }
+        }
+        if (nearest == null || !nearest.finite()) return RAA2D.UNKNOWN;
+        return lower >= 0.25F ? RAA2D.point(1) : nearest.map(0.05F, 0.25F, 0.2F);
+    }
+
+    private RAA2D affineRemap(RAA2D.Box box, RAA2D raw) {
+        float shallow = controlPoints.shallowOcean, inland = controlPoints.inland;
+        if (raw.hi() <= shallow || raw.lo() >= inland) return raw;
+        var cliff = RAA2D.bound(cliffNoise, box, 0);
+        if (!cliff.finite()) return RAA2D.UNKNOWN;
+        if (cliff.lo() == 1 && cliff.hi() == 1 && (!continuousCoast || inland <= 2 * shallow)) return raw;
+        if (continuousCoast) {
+            var d = raw.clamp(shallow, inland);
+            var nativeEdge = affineCliff(affineCliff(d, cliff, inland), cliff, inland);
+            var offset = d.minus(RAA2D.point(shallow));
+            float range = inland - shallow;
+            var weight = affineLerp(cliff, RAA2D.point(1), offset.divide(range));
+            var shore = RAA2D.point(shallow).plus(offset.times(weight));
+            var join = nativeEdge.max(shore.min(RAA2D.point(shallow + range * 0.25F)));
+            return affineTails(raw, join, shallow, inland);
+        }
+
+        // The second legacy pass tests the first pass's result, including its bay.
+        RAA2D input = raw, bay = null;
+        for (int pass = 0; pass < 2; pass++) {
+            if (input.hi() <= shallow || input.lo() >= inland) return input;
+            var mid = affineCliff(input.clamp(shallow, inland), cliff, inland);
+            if (!mid.finite()) return RAA2D.UNKNOWN;
+            if (mid.lo() < shallow) {
+                if (bay == null) {
+                    bay = RAA2D.bound(this.bayNoise, box, 0).times(shallow);
+                    if (!bay.finite()) return RAA2D.UNKNOWN;
+                }
+                mid = mid.hi() < shallow ? bay : bay.hull(new RAA2D(shallow, mid.hi()));
+            }
+            input = affineTails(input, mid, shallow, inland);
+        }
+        return input;
+    }
+
+    private static RAA2D affineTails(RAA2D input, RAA2D mid, float shallow, float inland) {
+        if (!mid.finite()) return RAA2D.UNKNOWN;
+        if (input.lo() <= shallow) mid = mid.hull(new RAA2D(input.lo(), shallow));
+        if (input.hi() >= inland) mid = mid.hull(new RAA2D(inland, input.hi()));
+        return mid;
+    }
+
+    private static RAA2D affineCliff(RAA2D d, RAA2D cliff, float inland) {
+        return affineLerp(d.times(cliff), d, d.divide(inland));
+    }
+
+    private static RAA2D affineLerp(RAA2D a, RAA2D b, RAA2D t) {
+        // A rounded first pass may slightly overshoot inland. Keep that extrapolation.
+        return t.lo() >= 0 && t.hi() <= 1 ? a.blend(b, t) : a.plus(t.times(b.minus(a)));
+    }
+
+    private record WarpSource(Domain domain, Perlin2 x, Perlin2 z, float strength) {}
+
     @Override
     public long getNearestCenter(float x, float z) {
         try (Resource<Cell> resource = Cell.getResource()) {
@@ -306,11 +504,15 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
     protected Domain createWarp(Seed seed, int tectonicScale, WorldSettings.Continent continent) {
         int warpScale = NoiseUtil.round(tectonicScale * 0.225F);
         float strength = NoiseUtil.round(tectonicScale * 0.33F);
-        return Domains.domain(
-        	Noises.perlin2(seed.next(), warpScale, continent.continentNoiseOctaves, continent.continentNoiseLacunarity, continent.continentNoiseGain), 
-        	Noises.perlin2(seed.next(), warpScale, continent.continentNoiseOctaves, continent.continentNoiseLacunarity, continent.continentNoiseGain), 
-        	Noises.constant(strength)
-        );
+        Noise x = Noises.perlin2(seed.next(), warpScale, continent.continentNoiseOctaves,
+            continent.continentNoiseLacunarity, continent.continentNoiseGain);
+        Noise z = Noises.perlin2(seed.next(), warpScale, continent.continentNoiseOctaves,
+            continent.continentNoiseLacunarity, continent.continentNoiseGain);
+        Domain domain = Domains.domain(x, z, Noises.constant(strength));
+        if (this.recordContinentCell && x instanceof Perlin2 px && z instanceof Perlin2 pz) {
+            coastWarp = new WarpSource(domain, px, pz, strength);
+        }
+        return domain;
     }
     
     protected float getDistanceValue(float x, float y, int cellX, int cellY, float distance) {

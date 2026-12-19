@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate.Column;
 
@@ -395,6 +396,38 @@ public final class Q4LakePlacement {
         void resize(long bytes);
         default void proposal(long bytes) {}
         default void receipts(long bytes) {}
+        default Pricing pricing() { return null; }
+    }
+
+    /** Coordinator-only observations. No reader, proposal or admission survives through this hook. */
+    public static final class Pricing {
+        private final Consumer<String> events;
+        private long trial;
+
+        public Pricing(Consumer<String> events) { this.events = events; }
+
+        void event(String value) {
+            event(value, null);
+        }
+
+        void event(String value, Throwable primary) {
+            try {
+                events.accept(value);
+            } catch (RuntimeException | Error diagnostic) {
+                if (primary != null) {
+                    if (diagnostic != primary) primary.addSuppressed(diagnostic);
+                } else if (diagnostic instanceof Error error) {
+                    throw error;
+                } else {
+                    System.getLogger(Pricing.class.getName()).log(System.Logger.Level.WARNING,
+                        "Failed to record " + value, diagnostic);
+                }
+            }
+        }
+    }
+
+    static Pricing pricing(HydrologyInput.Q4Placement input) {
+        return input != null && input.gate() instanceof WorkspaceGrant grant ? grant.pricing() : null;
     }
 
     /** Publication took ownership of the list, or a packed refusal discarded this attempt. */
@@ -498,13 +531,38 @@ public final class Q4LakePlacement {
     static Q4PlacementGate.Admission check(ErosionState st, EpochTransaction proposal,
             SedimentTransport.LakeInletLoad load, SedimentTransport.LakeHead head,
             SedimentTransport.DryLakePatch patch, int previouslyPaid, LongConsumer retain) {
+        var workers = proposal.transactionWorkers();
+        String previousCost = EvolutionMetrics.mark(workers, "q4Trial");
+        try {
+            return checkTrial(st, proposal, load, head, patch, previouslyPaid, retain);
+        } finally {
+            EvolutionMetrics.mark(workers, previousCost);
+        }
+    }
+
+    private static Q4PlacementGate.Admission checkTrial(ErosionState st, EpochTransaction proposal,
+            SedimentTransport.LakeInletLoad load, SedimentTransport.LakeHead head,
+            SedimentTransport.DryLakePatch patch, int previouslyPaid, LongConsumer retain) {
         WorkspaceGrant grant = st.q4Placement.gate() instanceof WorkspaceGrant observer ? observer : null;
         var storage = new TrialStorage(grant, patch.cells().size(), st.lattice.size);
+        var prices = pricing(st.q4Placement);
         try {
+            if (prices != null) {
+                var key = proposal.key();
+                prices.event("Q4_TRIAL trial=" + ++prices.trial + " age=" + key.age() + " epoch=" + key.epoch()
+                    + " lake=" + head.lakeKey() + " inletNode=" + load.inlet());
+            }
             storage.begin(st.lattice.spacing);
             var admitted = scanTrial(st, proposal, load, head, patch, previouslyPaid, storage);
             if (admitted != null && retain != null) retain.accept(admitted.bytes());
+            if (prices != null) {
+                prices.event("Q4_TRIAL_END trial=" + prices.trial + (admitted == null ? " result=REJECTED"
+                    : " result=ADMITTED x=" + admitted.inlet().x() + " z=" + admitted.inlet().z()));
+            }
             return admitted;
+        } catch (RuntimeException | Error failure) {
+            if (prices != null) prices.event("Q4_TRIAL_END trial=" + prices.trial + " result=FAILED", failure);
+            throw failure;
         } finally {
             if (grant != null) grant.proposal(0);
         }
@@ -535,8 +593,8 @@ public final class Q4LakePlacement {
         try {
             var before = reader(st, scope, Map.of(), proposal.solveControl(), grant, 0);
             var after = reader(st, scope, approved, proposal.solveControl(), grant, before.bytes());
-            try (var prior = open(input, before.reader(), true, proposal.solveControl());
-                 var next = open(input, after.reader(), true, proposal.solveControl())) {
+            try (var prior = open(input, before.reader(), true, proposal.solveControl(), "BEFORE");
+                 var next = open(input, after.reader(), true, proposal.solveControl(), "AFTER")) {
                 return check(st, proposal, load, head, patch, previouslyPaid, footprint,
                     before.reader(), after.reader(), prior, next, storage);
             } catch (AdaptiveDrainage.Refusal refused) {
@@ -703,10 +761,17 @@ public final class Q4LakePlacement {
 
     static void verifyFinal(HydrologyInput.Q4Placement input, java.util.List<Q4PlacementGate.Admission> admissions,
                             FluvialReader reader, SolveControl control) {
-        try (var placed = open(input, reader, false, control)) {
+        var prices = pricing(input);
+        int index = 0;
+        try (var placed = open(input, reader, false, control, "FINAL")) {
             var sample = new BlockSample();
             var quantizer = input.gate().quantizer();
             for (var site : admissions) {
+                if (prices != null) {
+                    var inlet = site.inlet();
+                    prices.event("Q4_SITE site=" + ++index + " epoch=" + site.epoch() + " lake=" + site.lakeKey()
+                        + " x=" + inlet.x() + " z=" + inlet.z());
+                }
                 control.check();
                 if (input.filteredBase() != null) {
                     input.gate().verifyFinalNative(placed, site, control);
@@ -736,11 +801,18 @@ public final class Q4LakePlacement {
                     }
                 }
             }
+        } catch (RuntimeException | Error failure) {
+            if (prices != null) prices.event("Q4_FINAL_END site=" + index + " result="
+                + (failure instanceof Q4PlacementGate.PackedRefusal ? "PACKED_REFUSAL" : "FAILED"), failure);
+            throw failure;
         }
+        if (prices != null) prices.event("Q4_FINAL_END site=" + index + " result=PASS");
     }
 
     private static Q4PlacementGate.FilteredBase open(HydrologyInput.Q4Placement input, FluvialReader reader,
-                                                     boolean epochWindow, SolveControl control) {
+                                                     boolean epochWindow, SolveControl control, String view) {
+        var prices = pricing(input);
+        if (prices != null) prices.event("Q4_OPEN view=" + view + (epochWindow ? " trial=" + prices.trial : ""));
         if (input.filteredBase() != null) return input.filteredBase().open(reader, epochWindow, control);
         return new Q4PlacementGate.FilteredBase() {
             @Override public double height(int x, int z) { return input.exactBase().source().height(x, z); }
@@ -835,7 +907,9 @@ public final class Q4LakePlacement {
             new int[st.lakeCount], sx, sz, 1, 1, new int[2], new int[0]);
         var tiles = StoredForm.buildTiles(header, dz, height, flags, lake, new byte[n], null, flags2);
         var stored = new StoredForm(header, tiles, vectors);
-        var reader = new FluvialReader(header, stored.source(), vectors);
+        // Both trial rasters are already materialized. Passing just the tile
+        // source would allocate a deferred shoreline cache for each trial.
+        var reader = new FluvialReader(stored);
         if (grant == null) return new TrialReader(reader, 0);
         long bytes = 2 * a(4L * st.lakeCount) + a(8L * tiles.length) + reader.bytes()
             + a(4) + 9 * a(0) + a(8) + READER_OBJECTS;

@@ -19,9 +19,11 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.MemoryDecision;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeEvolutionFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 
+@NativeEvolutionFixture
 class PreparationProgressTrackerTest {
 	private static FullModePreparationEstimate.Schedule owner() {
 		var work = new FullModePreparationEstimate.Workload(new PreparationLattice(-2304, -5376, 12, 3265, 2897, true),

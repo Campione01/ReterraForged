@@ -19,6 +19,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
+import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
@@ -200,7 +201,8 @@ public final class ProvisionalLandmassSource implements LandmassSource {
 			try {
 				scratch = new HydrologyArtifactStore(root, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
 				FluvialPreparationService service = FluvialPreparationService.legacyReference(scratch, Math.max(1, work.workers()));
-				result = service.prepare(new FluvialPreparationRequest(preset, this.noises, this.seed, new BlockPos(plan.startBlockX(), 0, plan.startBlockZ())),
+				result = service.prepare(FluvialPreparationRequest.legacyReference(preset, this.noises, this.seed,
+					new BlockPos(plan.startBlockX(), 0, plan.startBlockZ()), ErosionForcing.PRODUCTION),
 					new PreparationWork() {
 						@Override
 						public int checkpoint(boolean await) {

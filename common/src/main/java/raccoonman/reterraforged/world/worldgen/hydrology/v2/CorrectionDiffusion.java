@@ -193,6 +193,12 @@ public final class CorrectionDiffusion {
 
         Report apply(Round6Contracts.Proposal p, int[] slots, java.util.BitSet banks,
                 java.util.BitSet channels, ErosionParameters params, RowParallel parallel, Provenance provenance) {
+            return apply(p, slots, banks, channels, params, parallel, provenance, null);
+        }
+
+        Report apply(Round6Contracts.Proposal p, int[] slots, java.util.BitSet banks,
+                java.util.BitSet channels, ErosionParameters params, RowParallel parallel, Provenance provenance,
+                int[] scratch) {
             if (p.stage() != Round6Contracts.Stage.SLOPE_RELAXATION || p.entryFlow().nodeCount() != lattice.size) {
                 throw new IllegalArgumentException("Paired flux requires the post-settlement lattice proposal");
             }
@@ -232,7 +238,10 @@ public final class CorrectionDiffusion {
                     }
                 });
                 p.checkCancelled();
-                return settle(p, slots, channels, params, provenance);
+                int[] faces = p instanceof EpochTransaction && slots.length >= 4096 && parallel.threads() > 1
+                    && scratch != null && scratch != slots && scratch.length >= slots.length ? scratch : null;
+                if (faces != null) prepareSettlement(p, slots, channels, params, parallel, faces);
+                return settle(p, slots, channels, params, provenance, faces);
             } finally {
                 for (int i = 0; i < marked; i++) position[slots[i]] = 0;
             }
@@ -307,25 +316,66 @@ public final class CorrectionDiffusion {
                 volume * Math.min(outgoingScale[b], incomingScale[a]);
         }
 
+        // Two bits per face: 0 absent, 1 fine, 2 coarse. Each face is limited
+        // exactly once by its west or north owner, using the frozen scales.
+        private int limitFace(Round6Contracts.Proposal p, ErosionParameters params, int i, int node, int k) {
+            double[] row = k == 0 ? east : south;
+            if (row[i] == 0) return 0;
+            int other = node + (k == 0 ? 1 : lattice.width);
+            double volume = row[i] = limited(row[i], i, position[other] - 1);
+            if (volume == 0) return 0;
+            int donor = volume > 0 ? node : other;
+            int recipient = volume > 0 ? other : node;
+            return p.drivers().bankResistance(donor) >= 0.65 &&
+                Math.abs((double) p.ground(donor) - p.ground(recipient)) / lattice.spacing >=
+                0.85 * critical(p, params, donor) ? 2 : 1;
+        }
+
+        private void prepareSettlement(Round6Contracts.Proposal p, int[] slots, java.util.BitSet channels,
+                ErosionParameters params, RowParallel parallel, int[] faces) {
+            int bands = Math.ceilDiv(slots.length, 1024);
+            parallel.forTasks(bands, band -> {
+                int start = band * 1024, end = start + Math.min(1024, slots.length - start);
+                for (int i = start; i < end; i++) {
+                    int node = slots[i];
+                    faces[i] = limitFace(p, params, i, node, 0) | (limitFace(p, params, i, node, 1) << 2);
+                }
+            });
+            // All west/north faces are now final. Reuse the two retired scale
+            // columns for the signed net and the rounded cover at this owner.
+            var flow = p.entryFlow();
+            parallel.forTasks(bands, band -> {
+                int start = band * 1024, end = start + Math.min(1024, slots.length - start);
+                for (int i = start; i < end; i++) {
+                    int node = slots[i];
+                    double net = -(east[i] + south[i] + west(node) + north(node));
+                    incomingScale[i] = net;
+                    if (net != 0.0 && !channels.get(node)) {
+                        outgoingScale[i] = (float) Math.max(0.0, p.cover(node) + net / flow.ownedArea(node));
+                    }
+                }
+            });
+        }
+
         private Report settle(Round6Contracts.Proposal p, int[] slots, java.util.BitSet channels,
-                ErosionParameters params, Provenance provenance) {
+                ErosionParameters params, Provenance provenance, int[] faces) {
             var flow = p.entryFlow();
             var ledger = p.ledger();
+            // Preserve the ledger, material credits and every floating-point
+            // reduction in slot order, east before south, then all layer writes.
             double total = 0, carry = 0, talus = 0, residual = 0;
             for (int i = 0; i < slots.length; i++) {
+                if (faces != null && faces[i] == 0) continue;
                 int node = slots[i];
                 for (int k = 0; k < 2; k++) {
-                    double[] row = k == 0 ? east : south;
-                    if (row[i] == 0) continue;
+                    int kind = faces == null ? limitFace(p, params, i, node, k) : (faces[i] >>> (2 * k)) & 3;
+                    if (kind == 0) continue;
                     int other = node + (k == 0 ? 1 : lattice.width);
-                    double volume = row[i] = limited(row[i], i, position[other] - 1);
-                    if (volume == 0) continue;
+                    double volume = k == 0 ? east[i] : south[i];
                     int donor = volume > 0 ? node : other;
                     int recipient = volume > 0 ? other : node;
                     double amount = Math.abs(volume);
-                    boolean coarse = p.drivers().bankResistance(donor) >= 0.65 &&
-                        Math.abs((double) p.ground(donor) - p.ground(recipient)) / lattice.spacing >=
-                        0.85 * critical(p, params, donor);
+                    boolean coarse = kind == 2;
                     ledger.transfer(Round6Contracts.MaterialTransfer.PAIRED_SLOPE,
                         flow.nodeKey(donor), flow.nodeKey(recipient), amount);
                     total += amount;
@@ -335,7 +385,7 @@ public final class CorrectionDiffusion {
             }
             for (int i = 0; i < slots.length; i++) {
                 int node = slots[i];
-                double net = -(east[i] + south[i] + west(node) + north(node));
+                double net = faces == null ? -(east[i] + south[i] + west(node) + north(node)) : incomingScale[i];
                 if (net == 0.0) continue;
                 if (channels.get(node)) {
                     p.adjustMobile(node, net);
@@ -343,7 +393,7 @@ public final class CorrectionDiffusion {
                 } else {
                     double area = flow.ownedArea(node);
                     float before = p.cover(node);
-                    float after = (float) Math.max(0.0, before + net / area);
+                    float after = faces == null ? (float) Math.max(0.0, before + net / area) : (float) outgoingScale[i];
                     p.putLayers(node, p.bedrock(node), after);
                     residual += ((double) after - before) * area - net;
                 }

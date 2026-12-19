@@ -78,6 +78,9 @@ public final class BlockSample {
     long depositSource;
     double laidThickness;
 
+    // Untrusted insertion point only. Every read validates against the current packed keys.
+    int nextExact;
+
     /** Last sparse-join window for this caller's reused sample. */
     DrainageTile joinTile;
     int joinZ;
@@ -104,6 +107,13 @@ public final class BlockSample {
     double sideMost;
     double sideShare;
     double sideWide;
+    // SECTION keeps the two binding segments separately from the hydrologic winner.
+    int highSegment, lowSegment;
+    double highT, highEdge, highTop, highBound;
+    double lowT, lowEdge, lowTop, lowBound;
+
+    int supportCenter;
+    boolean completeSupport;
     StoredForm.Tile rockTile;
     int rockRow;
     double rockHard;

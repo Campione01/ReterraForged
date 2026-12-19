@@ -5,6 +5,7 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredF
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -32,6 +33,7 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 	private final boolean retainFrame;
 	private final LongConsumer grant;
 	private long readerBytes, proposalBytes, receiptBytes;
+	private Q4LakePlacement.Pricing pricing;
 
 	NativeQ4Placement(Levels levels) {
 		this(levels, false);
@@ -46,6 +48,12 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 		this.retainFrame = retainFrame;
 		this.grant = grant;
 	}
+
+	void pricing(Consumer<String> event) {
+		this.pricing = event == null ? null : new Q4LakePlacement.Pricing(event);
+	}
+
+	@Override public Q4LakePlacement.Pricing pricing() { return this.pricing; }
 
 	@Override public void readers(long bytes) {
 		this.grant.accept(Math.addExact(bytes, Math.addExact(this.proposalBytes, this.receiptBytes)));

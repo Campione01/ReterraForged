@@ -529,30 +529,57 @@ public final class BlockFacts {
             return (octet(data, address(index) + FLAGS_OFFSET) & (SECTION_ONLY | MATERIAL_ONLY)) == 0;
         }
 
-        private long locate(long key) {
+        private long locate(long key, BlockSample sample) {
+            if (sample != null) {
+                int i = sample.nextExact;
+                if (i >= 0 && i <= count) {
+                    // An arbitrary hint, even from another product, is usable only
+                    // on equality or inside a proven gap of this sorted table.
+                    if (i < count) {
+                        long at = address(i);
+                        long next = wide(data, at);
+                        if (key == next) {
+                            sample.nextExact = i + 1;
+                            return at;
+                        }
+                        if (key < next && (i == 0 || key(i - 1) < key)) return -1;
+                    } else if (i == 0 || key(i - 1) < key) return -1;
+                }
+            }
             int page = Arrays.binarySearch(last, key);
             if (page < 0) page = ~page;
-            if (page == last.length) return -1;
+            if (page == last.length) {
+                if (sample != null) sample.nextExact = count;
+                return -1;
+            }
             Object rows = offsets[page];
             long base = bases[page];
             int lo = 0, hi = Math.min(PAGE_ROWS, count - (page << ROW_SHIFT));
             while (lo < hi) {
                 int mid = (lo + hi) >>> 1;
                 long at = base + relative(rows, mid), found = wide(data, at);
-                if (found == key) return at;
+                if (found == key) {
+                    if (sample != null) sample.nextExact = (page << ROW_SHIFT) + mid + 1;
+                    return at;
+                }
                 if (found < key) lo = mid + 1;
                 else hi = mid;
             }
+            if (sample != null) sample.nextExact = (page << ROW_SHIFT) + lo;
             return -1;
         }
 
         @Override public Column at(int x, int z) {
+            return at(x, z, null);
+        }
+
+        private Column at(int x, int z, BlockSample sample) {
             // Native final verification reads the same position through the reader and
             // overlay in immediate succession and checks object identity. Only the assembling
             // coordinator touches this cursor; concurrent terrain readers cannot displace it.
             boolean owner = Thread.currentThread().threadId() == coordinator;
             if (owner && recent != null && recent.x() == x && recent.z() == z) return recent;
-            long at = locate(BlockWindow.key(x, z));
+            long at = locate(BlockWindow.key(x, z), sample);
             if (at < 0) return null;
             // A tile can keep this single result after its reader lease ends.
             Column row = expand(data, at, true);
@@ -561,7 +588,7 @@ public final class BlockFacts {
         }
 
         @Override public int solidTop(int x, int z) {
-            long at = locate(BlockWindow.key(x, z));
+            long at = locate(BlockWindow.key(x, z), null);
             return at < 0 ? NO_Y : integer(data, at + Long.BYTES);
         }
 
@@ -779,18 +806,44 @@ public final class BlockFacts {
             size++;
         }
 
-        void begin(Column column, int faces, int layers) {
+        private void start(long key, long length) {
             if (closed) throw new IllegalStateException("closed exact block writer");
-            long key = column.key();
-            Section section = column.section();
-            long end = Math.addExact(position, rowBytes(section == null ? 0 : SECTION_BYTES, faces, layers));
+            long end = Math.addExact(position, length);
             if (Math.ceilDiv(end, PAGE_BYTES) > MAX_ARRAY) {
                 throw new IllegalArgumentException("exact block facts exceed the page directory");
             }
             if (offsets != null) {
                 index(key, end);
-                if (end - position > MAX_INPUT) wideInput = true;
+                if (length > MAX_INPUT) wideInput = true;
             }
+        }
+
+        // Publication merges a small set of resolved placements into an already dressed table.
+        // Copy unchanged records in their original encoding, even across different byte pages.
+        void copy(BlockFacts facts, int row) {
+            Packed source = facts.columns;
+            if (source instanceof External) {
+                add(source.get(row));
+                return;
+            }
+            long from = source.address(row);
+            long end = row + 1 == source.size() ? source.length : source.address(row + 1);
+            start(wide(source.data, from), end - from);
+            while (from < end) {
+                if (current == null || cursor == current.capacity()) extend();
+                int at = (int) from & BYTE_MASK;
+                int n = (int) Math.min(end - from, Math.min(PAGE_BYTES - at, current.capacity() - cursor));
+                current.put(cursor, source.data[(int) (from >>> BYTE_SHIFT)], at, n);
+                cursor += n;
+                position += n;
+                from += n;
+            }
+        }
+
+        void begin(Column column, int faces, int layers) {
+            long key = column.key();
+            Section section = column.section();
+            start(key, rowBytes(section == null ? 0 : SECTION_BYTES, faces, layers));
             putLong(key);
             putInt(column.solidTopY());
             putInt(column.waterTopY());
@@ -1079,6 +1132,10 @@ public final class BlockFacts {
 
     public Column column(int x, int z) {
         return columns.at(x, z);
+    }
+
+    Column column(int x, int z, BlockSample sample) {
+        return columns instanceof External ? columns.at(x, z) : columns.at(x, z, sample);
     }
 
     void requireCompatible(StoredForm.Header header) {

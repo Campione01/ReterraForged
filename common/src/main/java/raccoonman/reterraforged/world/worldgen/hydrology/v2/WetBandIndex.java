@@ -15,6 +15,7 @@ final class WetBandIndex {
     private static final double THIN_MARGIN = ChannelVectors.THIN_POSITION + 0.5 * ChannelVectors.THIN_WIDTH;
     private final Map<Long, List<Band>> cells = new HashMap<>();
     private final Map<Integer, Set<Long>> occupied = new HashMap<>();
+    private Map<Integer, Integer> firstBlocked;
     private final double minHalf;
     private final double spacing;
 
@@ -97,10 +98,15 @@ final class WetBandIndex {
 
     /** Refresh the affected stream after a cap, detour or receiving-station insertion. */
     void replace(int stream, ChannelNetwork.Stream s) {
+        Set<Long> keys = clear(stream);
+        for (int i = 0; i + 1 < s.x.length; i++) add(chord(stream, i, s.x, s.z, s.width, i, null), keys);
+    }
+
+    Set<Long> clear(int stream) {
         Set<Long> keys = occupied.computeIfAbsent(stream, unused -> new HashSet<>());
         for (long key : keys) cells.get(key).removeIf(band -> band.stream == stream);
         keys.clear();
-        for (int i = 0; i + 1 < s.x.length; i++) add(chord(stream, i, s.x, s.z, s.width, i, null), keys);
+        return keys;
     }
 
     private static int cell(double p) {
@@ -123,6 +129,19 @@ final class WetBandIndex {
         }
     }
 
+    // Once a later band disappears, both rejected and rerouted earlier approaches
+    // may have a better path. Keep just the first such user in this pass.
+    private void recordBlock(int stream, int obstacle) {
+        if (obstacle > stream) {
+            if (firstBlocked == null) firstBlocked = new HashMap<>();
+            firstBlocked.putIfAbsent(obstacle, stream);
+        }
+    }
+
+    boolean blockedBefore(int obstacle, int root) {
+        return firstBlocked != null && firstBlocked.getOrDefault(obstacle, Integer.MAX_VALUE) < root;
+    }
+
     boolean thirdStream(int stream, int receiver, int pinX, int pinZ, int x, int z) {
         return thirdStream(stream, receiver, pinX, pinZ, x, z, band -> false);
     }
@@ -142,19 +161,32 @@ final class WetBandIndex {
             if (nd >= 1) continue;
             if (band.stream != receiver) {
                 if (incomingCap.test(band)) continue;
-                if (band.normalizedDistance(pinX, pinZ) >= 1) return true;
+                if (band.normalizedDistance(pinX, pinZ) >= 1) {
+                    recordBlock(stream, band.stream);
+                    return true;
+                }
             }
             if (nd < best || nd == best && band.stream < winner) {
                 winner = band.stream;
                 best = nd;
             }
         }
-        return winner >= 0 && winner != receiver;
+        if (winner < 0 || winner == receiver) return false;
+        recordBlock(stream, winner);
+        return true;
     }
 
     boolean reservedByOther(int stream, int x, int z) {
+        return reservedByOther(stream, -1, x, z);
+    }
+
+    boolean reservedByOther(int stream, int receiver, int x, int z) {
         for (Band band : cells.getOrDefault(BlockWindow.key(cell(x), cell(z)), List.of())) {
-            if (band.stream != stream && band.distance(x, z, band.fraction(x, z)) <= reserve(band)) return true;
+            if (band.stream != stream && band.stream != receiver
+                    && band.distance(x, z, band.fraction(x, z)) <= reserve(band)) {
+                if (receiver >= 0) recordBlock(stream, band.stream);
+                return true;
+            }
         }
         return false;
     }

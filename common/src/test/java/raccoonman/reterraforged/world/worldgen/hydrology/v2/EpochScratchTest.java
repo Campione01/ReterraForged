@@ -1,6 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -83,6 +85,93 @@ class EpochScratchTest {
         // The unique deepest cell is popped last. Both heap columns must belong to the lake workspace.
         assertEquals(CENTER, lakes.scratchNodes()[0]);
         assertEquals(terrain.z[CENTER], lakes.scratchHeights()[0]);
+    }
+
+    @Test
+    void wetSelectionChecksInsideSparseBandsWithoutWaitingOnWorkers() {
+        var grid = new Lattice(513, 513, 1);
+        var terrain = state(grid, new float[grid.size]);
+        int first = grid.width + 1;
+        terrain.lakeId[first] = terrain.addLake(1f, first + 1);
+        terrain.flags[first] |= NodeFlags.LAKE;
+        terrain.z0[first] = 2f;
+        terrain.z[first] = 1f;
+        var owner = Thread.currentThread();
+        var probes = new AtomicInteger();
+        var cancelled = new CancellationException("wet selection");
+        var control = new LiveSolveControl() {
+            @Override public int checkpoint(boolean await) {
+                if (Thread.currentThread() == owner) return 2;
+                assertFalse(await);
+                // A probe at each band's entry alone cannot reach this cancellation.
+                if (probes.incrementAndGet() > LakeEvolution.bands(grid.size)) throw cancelled;
+                return 0;
+            }
+            @Override public int threadPriority() { return Thread.NORM_PRIORITY; }
+            @Override public boolean cancelled() { throw new AssertionError("use checkpoint"); }
+            @Override public void progress(String stage, double fraction) {}
+        };
+        terrain.epochWriteMask = new EpochWriteMask(grid.size);
+        terrain.epochWriteMask.begin(grid.size, control);
+        // Keep executor admission probes out of the count.
+        try (var rows = new RowParallel(2)) {
+            var lakes = new LakeEvolution(grid);
+            assertSame(cancelled, assertThrows(CancellationException.class,
+                () -> lakes.relevel(terrain, null, null, rows)));
+        }
+        assertEquals(0, terrain.lakeId[first]);
+        assertEquals(1f, terrain.z[first]);
+    }
+
+    @Test
+    void cancellationAcrossDroppedBandsRestoresTheEpochAndSubmergedBed() {
+        var grid = new Lattice(99, 99, 1);
+        var base = new float[grid.size];
+        Arrays.fill(base, 2f);
+        var terrain = state(grid, base);
+        int first = grid.width + 1;
+        int lake = terrain.addLake(1f, 1);
+        for (int i = 0; i < grid.size; i++) {
+            if (!terrain.active(i)) continue;
+            terrain.lakeId[i] = lake;
+            terrain.flags[i] |= NodeFlags.LAKE;
+            terrain.z[i] = 1f;
+        }
+        assertTrue(terrain.preserveSubmergedBed(first, 3f, 0f));
+        var heights = terrain.z.clone();
+        var flags = terrain.flags.clone();
+        var members = terrain.lakeId.clone();
+        var touched = new boolean[grid.size];
+        var owner = Thread.currentThread();
+        var control = new SolveControl() {
+            @Override public boolean cancelled() {
+                assertSame(owner, Thread.currentThread());
+                return touched[first];
+            }
+            @Override public void progress(String stage, double fraction) {}
+        };
+        terrain.epochWriteMask = new EpochWriteMask(grid.size);
+        var flow = new FlowRouting(grid);
+        var tx = new EpochTransaction(terrain, new EpochDrainage(terrain, flow), PARAMETERS, control, touched);
+        tx.begin(new Round6Contracts.EpochKey("wet", 15, 1), new SedimentTransport.Report(), false);
+        try (var rows = new RowParallel(2, null, control)) {
+            var lakes = new LakeEvolution(grid);
+            var failure = assertThrows(CancellationException.class, () -> lakes.relevel(terrain, touched, flow, rows));
+            int dropped = 0;
+            for (boolean changed : touched) if (changed) dropped++;
+            assertTrue(dropped > 0 && dropped <= 4096);
+            assertEquals(-1, terrain.lakeId[first]);
+            assertEquals(3f, terrain.z[first]);
+            assertEquals(2f, terrain.bed()[first]);
+            tx.abort(failure);
+            assertEquals(0, failure.getSuppressed().length);
+        }
+        assertArrayEquals(heights, terrain.z);
+        assertArrayEquals(flags, terrain.flags);
+        assertArrayEquals(members, terrain.lakeId);
+        assertArrayEquals(new boolean[grid.size], touched);
+        assertEquals(3f, terrain.bed()[first]);
+        assertSame(SolveControl.NONE, terrain.epochWriteMask.epochControl());
     }
 
     private static ErosionState state(Lattice lattice, float[] base) {

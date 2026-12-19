@@ -20,12 +20,13 @@ final class PublicationCounters {
 	}
 
 	static final class Phase {
+		long consumedTiles;
 		long requests, hits, sparseHits, finiteHits, misses, generated, pageAllocations, distinctTiles, uncertified, candidates;
-		double wallSeconds, cpuSeconds, generationCpuSeconds, generationWallSeconds;
+		double wallSeconds, cpuSeconds, coordinatorCpuSeconds, generationCpuSeconds, generationWallSeconds;
 	}
 
 	private final Map<String, Phase> stages = new LinkedHashMap<>();
-	private long startWall, startCpu;
+	private long startWall, startCpu, startCoordinator;
 	Phase phase;
 	BlockFacts.MaterialIo materialIo;
 	private String stage;
@@ -38,18 +39,21 @@ final class PublicationCounters {
 	boolean incompleteDistinctCount, batchedProfiles, replayDenied, replayWalk;
 
 	static long cpu() { return THREADS.isCurrentThreadCpuTimeSupported() ? THREADS.getCurrentThreadCpuTime() : 0; }
+	String name() { return this.stage; }
 	private static long process() { return PROCESS == null ? 0 : PROCESS.getProcessCpuTime(); }
 
 	void stage(String name) {
-		long wall = System.nanoTime(), cpu = process();
+		long wall = System.nanoTime(), cpu = process(), coordinator = cpu();
 		if (this.phase != null) {
 			this.phase.wallSeconds += (wall - this.startWall) / 1e9;
 			this.phase.cpuSeconds += (cpu - this.startCpu) / 1e9;
+			this.phase.coordinatorCpuSeconds += (coordinator - this.startCoordinator) / 1e9;
 		}
 		this.stage = name;
 		this.phase = name == null ? null : this.stages.computeIfAbsent(name, ignored -> new Phase());
 		this.startWall = wall;
 		this.startCpu = cpu;
+		this.startCoordinator = coordinator;
 	}
 
 	void mandatoryGrant(long grant, boolean accepted, PublicationMemory memory) {
@@ -72,7 +76,7 @@ final class PublicationCounters {
 
 	String json() {
 		long requests = 0, hits = 0, generated = 0, misses = 0, pageAllocations = 0;
-		double wall = 0, cpu = 0, tileCpu = 0, tileWall = 0;
+		double wall = 0, cpu = 0, coordinator = 0, tileCpu = 0, tileWall = 0;
 		for (var entry : this.stages.values()) {
 			requests += entry.requests;
 			hits += entry.hits;
@@ -81,16 +85,19 @@ final class PublicationCounters {
 			pageAllocations += entry.pageAllocations;
 			wall += entry.wallSeconds;
 			cpu += entry.cpuSeconds;
+			coordinator += entry.coordinatorCpuSeconds;
 			tileCpu += entry.generationCpuSeconds;
 			tileWall += entry.generationWallSeconds;
 		}
 		if (this.phase != null) {
 			wall += (System.nanoTime() - this.startWall) / 1e9;
 			cpu += (process() - this.startCpu) / 1e9;
+			coordinator += (cpu() - this.startCoordinator) / 1e9;
 		}
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("wallSeconds", wall);
 		data.put("cpuSeconds", cpu);
+		data.put("coordinatorCpuSeconds", coordinator);
 		data.put("generationCpuSeconds", tileCpu);
 		data.put("generationWallSeconds", tileWall);
 		data.put("workers", this.workers);

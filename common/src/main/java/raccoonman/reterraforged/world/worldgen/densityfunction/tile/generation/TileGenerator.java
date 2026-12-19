@@ -25,6 +25,11 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile.Chunk;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 
 public class TileGenerator {
+	/** Worker-owned filters that can poll the synchronous placement request during a pass. */
+	public interface PlacementFilters {
+		void applyPlacement(Tile tile, Runnable finishTerrain, @Nullable TileCost cost, Runnable checkCancelled);
+	}
+
 	private Heightmap heightmap;
 	private WorldFilters filters;
 	private ArrayPool<Cell> cellPool;
@@ -122,15 +127,22 @@ public class TileGenerator {
 	 * The supplied view must already cover the padded tile and must never resolve hydrology.
 	 */
 	public Tile generatePlacementBase(int tileX, int tileZ, FluvialOverlay placement, Runnable checkCancelled) {
+		return this.generatePlacementBase(tileX, tileZ, placement, checkCancelled, null);
+	}
+
+	/** Optionally observes this synchronous generation with a fresh, caller-owned cost sample. */
+	public Tile generatePlacementBase(int tileX, int tileZ, FluvialOverlay placement, Runnable checkCancelled, @Nullable TileCost cost) {
 		Objects.requireNonNull(placement);
 		Objects.requireNonNull(checkCancelled);
 		if (this.overlay != null || placement instanceof FluvialOverlay.Lazy) {
 			throw new IllegalArgumentException("Placement needs a dedicated generator and a fixed overlay");
 		}
+		if (cost != null) cost.start();
 		checkCancelled.run();
 		Tile tile = this.makeTile(tileX, tileZ);
 		boolean completed = false;
 		try {
+			if (cost != null) cost.beginTerrain();
 			int total = this.tileSizeChunks.total();
 			for (int chunkZ = 0; chunkZ < total; chunkZ += this.batchSize) {
 				for (int chunkX = 0; chunkX < total; chunkX += this.batchSize) {
@@ -145,8 +157,10 @@ public class TileGenerator {
 				}
 			}
 			checkCancelled.run();
-			this.applyFilters(tile, true, 1.0F, 0.0F, 0.0F);
+			if (cost != null) cost.inputReady(tile);
+			this.applyFilters(tile, true, 1.0F, 0.0F, 0.0F, cost, checkCancelled);
 			checkCancelled.run();
+			if (cost != null) cost.complete(tile);
 			completed = true;
 			return tile;
 		} finally {
@@ -216,7 +230,7 @@ public class TileGenerator {
 					throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
 				}
 				if (this.farView) FluvialQueryOrigin.checkInterrupted();
-				this.applyFilters(tile, applyOptionalFilters, zoom, translateX, translateZ);
+				this.applyFilters(tile, applyOptionalFilters, zoom, translateX, translateZ, null, null);
 				if (overlay != null) {
 					this.composeWithOverlay(tile, overlay, zoomed, zoom, translateX, translateZ);
 				}
@@ -341,8 +355,16 @@ public class TileGenerator {
 		}
 	}
 	
-	private void applyFilters(Tile tile, boolean applyOptionalFilters, float zoom, float translateX, float translateZ) {
-		this.filters.apply(tile, applyOptionalFilters, () -> this.finishTerrain(tile, zoom, translateX, translateZ));
+	private void applyFilters(Tile tile, boolean applyOptionalFilters, float zoom, float translateX, float translateZ,
+			@Nullable TileCost cost, @Nullable Runnable checkCancelled) {
+		Runnable finish = () -> this.finishTerrain(tile, zoom, translateX, translateZ);
+		if (checkCancelled != null && this.filters instanceof PlacementFilters placement) {
+			placement.applyPlacement(tile, finish, cost, checkCancelled);
+		} else if (cost == null) {
+			this.filters.apply(tile, applyOptionalFilters, finish);
+		} else {
+			this.filters.apply(tile, applyOptionalFilters, finish, cost);
+		}
 	}
 
 	private void finishTerrain(Tile tile, float zoom, float translateX, float translateZ) {

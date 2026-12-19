@@ -6,6 +6,12 @@ import java.util.Map;
 
 /** Sparse finishing heights at newly closed dry hollows and the gorge centreline. */
 public final class DrainageJoins {
+    /** Named island allocation for the temporary seam proof. */
+    public interface ProofOwner {
+        BlockCompositionAssembly.Lease proofLease();
+        java.io.BufferedWriter openSeamTrace();
+    }
+
     public final int dryCuts, dryLifts, outlets, gorgeCentres, gorgeLinks, gorgeCuts;
     public final int selectedFrames, sampledFrames, differingFrames, rasterFrames, vectorFrames, bandFrames;
     public final int joinTiles;
@@ -62,6 +68,10 @@ public final class DrainageJoins {
         return ((long) z << 32) | (x & 0xffffffffL);
     }
 
+    static boolean localEnabled() {
+        return "local".equals(System.getProperty("rtf.fluvial.seams", "local"));
+    }
+
     static boolean wanted(HydrologyInput in) {
         return in.blockBase != null && (in.network.entrenched || in.read.cliffBands > 0 || in.erosion.beltPlaneMax > 0);
     }
@@ -72,21 +82,51 @@ public final class DrainageJoins {
 
     static StoredForm certify(StoredForm before, StoredForm after, HydrologyInput in, StageTimer timer,
                               StitchedJoinInputs.Carry carry) {
+        var metrics = Boolean.getBoolean("rtf.fluvial.publicationMetrics") ? new SeamMetrics() : null;
+        var source = in.blockBase.source();
+        StoredForm result;
+        try (var demand = metrics != null && in.control instanceof ProofOwner owner ? SeamDemand.open(
+                StitchedJoinInputs.grid(before.header, after.header, in.blockBase), owner) : null) {
+            if (metrics != null) metrics.demand = demand;
+            if (demand != null && source instanceof TerraceDrainage.ParallelHeightSource nativeSource)
+                nativeSource.traceSeams(demand);
+            try {
+                result = certify(before, after, in, timer, carry, metrics);
+            } finally {
+                if (demand != null && source instanceof TerraceDrainage.ParallelHeightSource nativeSource)
+                    nativeSource.traceSeams(null);
+            }
+        }
+        if (metrics != null) metrics.report();
+        return result;
+    }
+
+    private static StoredForm certify(StoredForm before, StoredForm after, HydrologyInput in, StageTimer timer,
+                                      StitchedJoinInputs.Carry carry, SeamMetrics metrics) {
         in.control.progress("drainage joins", 0.0);
         var formed = new StitchedJoinInputs.ReaderSurface(after);
-        var grade = GorgeGrade.measure(formed.reader.reader(), in.blockBase.source(), in.control);
+        var demand = metrics == null ? null : metrics.demand;
+        var source = in.blockBase.source();
+        var grade = GorgeGrade.measure(formed.reader.reader(),
+            demand == null ? source : demand.points(source, SeamDemand.Reason.GORGE), in.control);
         var support = DrainageFootprint.select(before, after, in.blockBase);
         var frames = new ArrayList<Long>(support.frames().size());
         for (var frame : support.frames()) frames.add(frame.key());
         var grid = StitchedJoinInputs.grid(before.header, after.header, in.blockBase);
         if (carry != null) carry.rebase(after, grid, in.blockBase);
         StitchedFillPlan.Plan plan;
-        try (var pool = new RowParallel(in.erosion.threads, in.threadFactory, in.control)) {
-            plan = StitchedFillPlan.measure(grid, new StitchedJoinInputs.ReaderSurface(before), formed,
-                StitchedJoinInputs.panels(grid, in.blockBase, frames),
-                new RegionalSpill.Workers(pool, in.blockBase.source(), in.control, timer, "drainageJoins"),
+        boolean local = localEnabled() && in.blockBase.source() instanceof TerraceDrainage.ParallelHeightSource;
+        try (var proof = local ? new SeamProof(grid, in.erosion.threads,
+                in.control instanceof ProofOwner owner ? owner.proofLease() : BlockCompositionAssembly.Lease.none()) : null;
+             var pool = new RowParallel(in.erosion.threads, in.threadFactory, in.control)) {
+            if (metrics != null && proof != null) metrics.proof = proof.stats;
+            var selected = StitchedJoinInputs.panels(grid, in.blockBase, frames);
+            if (demand != null) demand.selection(selected);
+            plan = StitchedFillPlan.measure(grid, new StitchedJoinInputs.ReaderSurface(before), formed, selected,
+                new RegionalSpill.Workers(pool, in.blockBase.source(), in.control, timer, "drainageJoins", metrics, proof),
                 carry == null ? null : carry.cache);
         }
+        if (metrics != null) metrics.counts = plan.panels();
         var changes = new HashMap<>(grade.cuts());
         for (var edit : plan.heights().entrySet()) {
             if (changes.putIfAbsent(edit.getKey(), edit.getValue()) != null)

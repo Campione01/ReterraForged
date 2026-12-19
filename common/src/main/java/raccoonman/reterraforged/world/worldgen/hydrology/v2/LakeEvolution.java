@@ -41,6 +41,7 @@ public final class LakeEvolution {
     private int[] pit = new int[1024];
     private int[] comp = new int[1024];
     private LakeShape.Scratch shapeScratch;
+    LakeControlTrace trace;
 
     public LakeEvolution(Lattice lattice) {
         this.lattice = lattice;
@@ -55,6 +56,126 @@ public final class LakeEvolution {
     int[] scratchNodes() { return parent; }
     float[] scratchHeights() { return fill; }
     byte[] scratchMarks() { return mark; }
+
+    // This prefix is free between lake passes. A consumer must finish
+    // before update fills the region column or a later pass borrows it.
+    int[] scratchLengths() { return region; }
+
+    // Fixed output spans also work when an inline dispatch runs several bands.
+    static int bands(int n) { return Math.min(64, Math.ceilDiv(n, 1024)); }
+    static int edge(int n, int b, int bands) { return (int) ((long) n * b / bands); }
+
+    static int compact(int[] nodes, int n, int[] lengths, int bands) {
+        int size = 0;
+        for (int b = 0; b < bands; b++) {
+            int from = edge(n, b, bands);
+            if (lengths[b] != 0 && size != from) System.arraycopy(nodes, from, nodes, size, lengths[b]);
+            size += lengths[b];
+        }
+        return size;
+    }
+
+    record Wet(int size, int dropped) {}
+
+    // A band's two lists grow from opposite ends of its borrowed parent slice.
+    // All decisions use the same bed reference as the original dropAboveLevel.
+    private Wet selectWet(RowParallel workers, ErosionState st, boolean[] footprint, int[] nodes) {
+        int n = st.lattice.size, bands = bands(n);
+        float[] bed = st.bed();
+        int[] kept = region, dropped = rim;
+        var control = st.epochWriteMask == null ? SolveControl.NONE : st.epochWriteMask.epochControl();
+        var poll = new RegularPoll(control);
+        workers.forTasks(bands, b -> {
+            int from = edge(n, b, bands), to = edge(n, b + 1, bands);
+            int left = from, right = to;
+            for (int i = from; i < to; i++) {
+                if ((i & 4095) == 0) poll.check();
+                int id = st.lakeId[i];
+                if (id < 0) continue;
+                if (bed[i] > st.lakeLevel[id]) nodes[--right] = i;
+                else nodes[left++] = i;
+            }
+            kept[b] = left - from;
+            dropped[b] = to - right;
+        });
+        // All workers have joined. The epoch owns rollback of the dropped prefix, including its beds.
+        int count = 0;
+        for (int b = 0; b < bands; b++) {
+            int end = edge(n, b + 1, bands);
+            for (int q = 0; q < dropped[b]; q++) {
+                if (((count + q) & 4095) == 0) control.check();
+                int i = nodes[end - 1 - q];
+                if (footprint != null) footprint[i] = true;
+                st.flags[i] &= ~NodeFlags.LAKE;
+                st.lakeId[i] = -1;
+                st.z[i] = bed[i];
+                st.releaseSubmergedBed(i);
+            }
+            count += dropped[b];
+        }
+        if (count > 0) st.lakesChanged = true;
+        return new Wet(compact(nodes, n, kept, bands), count);
+    }
+
+    // Wet cells alone suffice for a split. For alignment also retain every possible
+    // new member, including chains whose receivers or lateral neighbours join later.
+    // Both joining paths require z < plane == spill. No dry node's z can change
+    // before its first claim. Replay both passes over this superset in stack order.
+    private int selectStack(RowParallel workers, ErosionState st, EpochDrainage topology, FlowRouting flow, boolean join, int[] nodes) {
+        int n = flow.stackSize, bands = bands(n);
+        boolean fringe = join && st.alluvium != null && st.lakeBedFill != null;
+        int[] lengths = region;
+        workers.forTasks(bands, b -> {
+            int from = edge(n, b, bands), to = edge(n, b + 1, bands);
+            int at = from;
+            for (int q = from; q < to; q++) {
+                int i = flow.stack[q];
+                if (st.lakeId[i] >= 0 || (fringe && st.z[i] < topology.spill(i))) nodes[at++] = i;
+            }
+            lengths[b] = at - from;
+        });
+        return compact(nodes, n, lengths, bands);
+    }
+
+    // Leave the old priority flood and all its downstream sediment sums in their
+    // exact input order. A negative entry is the complement of a dirty witness.
+    private int selectDirty(RowParallel workers, ErosionState st, float tolerance, boolean[] dirty, int[] nodes) {
+        int n = st.lattice.size, bands = bands(n);
+        int[] lengths = region, off = st.lattice.offset;
+        workers.forTasks(bands, b -> {
+            int from = edge(n, b, bands), to = edge(n, b + 1, bands);
+            int at = from, known = -1;
+            for (int i = from; i < to; i++) {
+                int id = st.lakeId[i];
+                if (id < 0) continue;
+                int value = i;
+                if (id != known) {
+                    float threshold = st.lakeLevel[id] - tolerance;
+                    for (int k = 0; k < 8; k++) {
+                        int j = i + off[k];
+                        if (st.lakeId[j] != id && st.active(j) && st.z[j] < threshold) {
+                            value = ~i;
+                            known = id;
+                            break;
+                        }
+                    }
+                }
+                nodes[at++] = value;
+            }
+            lengths[b] = at - from;
+        });
+        int size = compact(nodes, n, lengths, bands);
+        for (int q = 0; q < size; q++) {
+            if (nodes[q] < 0) {
+                nodes[q] = ~nodes[q];
+                if (trace != null && st.lakeId[nodes[q]] == LakeControlTrace.LAKE && !dirty[LakeControlTrace.LAKE]) {
+                    trace.drain(nodes[q], st.lakeLevel[LakeControlTrace.LAKE] - tolerance);
+                }
+                dirty[st.lakeId[nodes[q]]] = true;
+            }
+        }
+        return size;
+    }
 
     /** Sets the incision floor of every lake node and rim node. Called once after conditioning. */
     public static void initFloors(ErosionState st, ErosionParameters p) {
@@ -80,29 +201,40 @@ public final class LakeEvolution {
     }
 
     int update(ErosionState st, ErosionParameters p, boolean[] footprint) {
+        return update(st, p, footprint, null);
+    }
+
+    int update(ErosionState st, ErosionParameters p, boolean[] footprint, RowParallel workers) {
         int lakes = st.lakeCount;
         boolean[] dirty = new boolean[lakes];
         int count = 0;
         int n = lattice.size;
         int[] off = lattice.offset;
         int regionSize = 0;
-        for (int i = 0; i < n; i++) {
-            int id = st.lakeId[i];
-            if (id < 0) continue;
-            if (!dirty[id]) {
-                float threshold = st.lakeLevel[id] - DIRTY_DROP;
-                for (int k = 0; k < 8; k++) {
-                    int j = i + off[k];
-                    if (st.lakeId[j] != id && st.active(j) && st.z[j] < threshold) {
-                        dirty[id] = true;
-                        count++;
-                        break;
+        int candidates = n;
+        if (workers != null) {
+            candidates = lakes == 0 ? 0 : selectDirty(workers, st, DIRTY_DROP, dirty, parent);
+            for (boolean changed : dirty) if (changed) count++;
+        } else {
+            for (int i = 0; i < n; i++) {
+                int id = st.lakeId[i];
+                if (id < 0) continue;
+                if (!dirty[id]) {
+                    float threshold = st.lakeLevel[id] - DIRTY_DROP;
+                    for (int k = 0; k < 8; k++) {
+                        int j = i + off[k];
+                        if (st.lakeId[j] != id && st.active(j) && st.z[j] < threshold) {
+                            dirty[id] = true;
+                            count++;
+                            break;
+                        }
                     }
                 }
             }
         }
         if (count == 0) return 0;
-        for (int i = 0; i < n; i++) {
+        for (int at = 0; at < candidates; at++) {
+            int i = workers == null ? at : parent[at];
             int id = st.lakeId[i];
             if (id < 0 || !dirty[id]) continue;
             if (regionSize == region.length) region = java.util.Arrays.copyOf(region, regionSize * 2);
@@ -174,10 +306,21 @@ public final class LakeEvolution {
     }
 
     int relevel(ErosionState st, boolean[] footprint, FlowRouting committed) {
+        return relevel(st, footprint, committed, null);
+    }
+
+    int relevel(ErosionState st, boolean[] footprint, FlowRouting committed, RowParallel workers) {
         lastDropped = 0;
         lastNoOps = 0;
         if (st.lakeCount == 0) return 0;
-        lastDropped = dropAboveLevel(st, footprint);
+        int candidates = lattice.size;
+        if (workers == null) {
+            lastDropped = dropAboveLevel(st, footprint);
+        } else {
+            Wet selected = selectWet(workers, st, footprint, parent);
+            lastDropped = selected.dropped();
+            candidates = selected.size();
+        }
         if (committed != null && lastDropped != 0) splitLakeSpills(st, committed);
         int lakes = st.lakeCount;
         float[] sill = new float[lakes];
@@ -189,7 +332,8 @@ public final class LakeEvolution {
         int n = lattice.size;
         int[] off = lattice.offset;
         float[] z = st.z;
-        for (int i = 0; i < n; i++) {
+        for (int at = 0; at < candidates; at++) {
+            int i = workers == null ? at : parent[at];
             int id = st.lakeId[i];
             if (id < 0) continue;
             float zi = z[i];
@@ -203,6 +347,7 @@ public final class LakeEvolution {
                     sillNode[id] = j;
                 }
                 if (!dirty[id] && zj > above && zj < zi) {
+                    if (trace != null && id == LakeControlTrace.LAKE) trace.event("side", i, j, above);
                     dirty[id] = true;
                     count++;
                 }
@@ -210,13 +355,18 @@ public final class LakeEvolution {
         }
         for (int k = 0; k < lakes; k++) {
             float level = st.lakeLevel[k];
+            if (trace != null && k == LakeControlTrace.LAKE) {
+                trace.event(sillNode[k] < 0 ? "noSill" : dirty[k] ? "sideSill" : sill[k] > level + RISE ? "raisedSill" : "stableSill",
+                    -1, sillNode[k], level + RISE);
+            }
             if (dirty[k] || Float.isNaN(level) || sillNode[k] < 0 || !(sill[k] > level + RISE)) continue;
             dirty[k] = true;
             count++;
         }
         if (count == 0) return 0;
         if (footprint != null) {
-            for (int i = 0; i < n; i++) {
+            for (int at = 0; at < candidates; at++) {
+                int i = workers == null ? at : parent[at];
                 int id = st.lakeId[i];
                 if (id >= 0 && dirty[id] && sillNode[id] >= 0) footprint[i] = true;
             }
@@ -275,9 +425,22 @@ public final class LakeEvolution {
     }
 
     static int alignEpochSpills(ErosionState st, EpochDrainage topology, FlowRouting routing, boolean joinFringe) {
+        return alignEpochSpills(st, topology, routing, joinFringe, null, null);
+    }
+
+    static int alignEpochSpills(ErosionState st, EpochDrainage topology, FlowRouting routing, boolean joinFringe,
+                                RowParallel workers, LakeEvolution owner) {
         int raised = 0;
-        for (int q = 0; q < routing.stackSize; q++) {
-            int i = routing.stack[q];
+        var trace = owner == null ? null : owner.trace;
+        int[] stack = routing.stack;
+        int size = routing.stackSize;
+        if (owner != null && workers != null && routing.exitScratch == owner.parent) {
+            if (st.lakeCount == 0) return 0;
+            stack = owner.parent;
+            size = owner.selectStack(workers, st, topology, routing, joinFringe, stack);
+        }
+        for (int q = 0; q < size; q++) {
+            int i = stack[q];
             int lake = st.lakeId[i];
             int receiver = routing.receiver[i];
             if (lake < 0) {
@@ -285,23 +448,29 @@ public final class LakeEvolution {
                 lake = st.lakeId[receiver];
                 if (lake < 0 || !joinSubmergedFringe(st, topology, i, lake)) continue;
             }
+            if (trace != null && lake == LakeControlTrace.LAKE) trace.wet(i);
             if (st.lakeId[receiver] != lake && topology.spill(i) > st.lakeLevel[lake]) {
+                if (trace != null && lake == LakeControlTrace.LAKE) {
+                    trace.event("align", i, receiver, topology.spill(i));
+                    trace.route("align");
+                }
                 st.lakeLevel[lake] = topology.spill(i);
                 raised++;
             }
             st.z[i] = Math.nextUp(Math.max(st.z[receiver], st.lakeLevel[lake]));
         }
-        if (joinFringe) closeSubmergedPits(st, topology, routing);
+        if (joinFringe) closeSubmergedPits(st, topology, routing, stack, size);
         if (raised != 0) st.lakesChanged = true;
         return raised;
     }
 
-    private static void closeSubmergedPits(ErosionState st, EpochDrainage topology, FlowRouting routing) {
+    private static void closeSubmergedPits(ErosionState st, EpochDrainage topology, FlowRouting routing,
+                                           int[] stack, int size) {
         if (st.alluvium == null) return;
         int[] offsets = st.lattice.offset;
         var fringeReceivers = new HashMap<Integer, Integer>();
-        for (int q = 0; q < routing.stackSize; q++) {
-            int wet = routing.stack[q];
+        for (int q = 0; q < size; q++) {
+            int wet = stack[q];
             int lake = st.lakeId[wet];
             if (lake < 0) continue;
             for (int offset : offsets) {
@@ -534,6 +703,7 @@ public final class LakeEvolution {
                 }
                 int outlet = comp[0];
                 while (outlet >= 0 && mark[outlet] == DONE && st.lakeId[outlet] == Integer.MAX_VALUE) outlet = parent[outlet];
+                if (trace != null && id == LakeControlTrace.LAKE) trace.event("reflood", comp[0], outlet, level);
                 st.lakeOutlet[id] = outlet;
                 if (outlet >= 0 && st.active(outlet)) flags[outlet] |= NodeFlags.LAKE_OUTLET;
                 for (int t = 0; t < tail; t++) {

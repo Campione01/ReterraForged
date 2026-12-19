@@ -53,7 +53,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION;
+	private static final int PINNED_VERSION = StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION;
 	private record VersionPins(Map<String, String> stored, String read) {}
 
 	// Segmentation changes only the vectors transport. Both producers must keep the same stored and read hashes.
@@ -111,7 +111,7 @@ class StoredContentVersionGuardTest {
 			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"),
 		StoredFormFiles.MATERIAL_PROD_ALGORITHM_VERSION, MATERIAL_PINS,
 		StoredFormFiles.SEGMENTED_PROD_ALGORITHM_VERSION, MATERIAL_PINS,
-		PINNED_VERSION, new VersionPins(Map.of(
+		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
 			"foreign", "30723b39701e10fde8ba40eee624f32f2a861acc502ec450584931a2df3360df",
 			"foreignAndUnowned", "3aaed1d1e8e9ccfa100586ccab88ff76d9366e10c8f9c56261ce165b45427a22",
 			"islandLakes", "95cf707f75b347eeb7cdb95eabf3d3cd6383fed15c833642b5aec93bce7cea65",
@@ -120,7 +120,38 @@ class StoredContentVersionGuardTest {
 			"river", "264908428559f939a7ac242b8d3fe0bbb01ecd48a84bffd6f5fa2ef929bafadf",
 			"separated", "7ce8869271a1a8acc7b533c4443796575fc6cda46f0fadcdff5808a7523e6b07",
 			"unowned", "8c848bcab7b6219976d0df17581155a842171ab0708029f4d5711ed47160282f"),
-			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"));
+			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"),
+		// The valley wall slope retreat widens the WRITE_SUPPORT flags of the lake, island lake and river fixtures.
+		StoredFormFiles.RETREAT_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
+			"foreign", "30723b39701e10fde8ba40eee624f32f2a861acc502ec450584931a2df3360df",
+			"foreignAndUnowned", "3aaed1d1e8e9ccfa100586ccab88ff76d9366e10c8f9c56261ce165b45427a22",
+			"islandLakes", "064ccb9d97a27097baa0903eb2311a767f3c4594b286f66f291a6d2387529c55",
+			"lake", "9c6eef15f258bcc386a182d80be416ee9a6fe50eb6987752ac490f51ab430daa",
+			"mouth", "a0faf379c260160d5865f696b8e593b5ec58e714e96c28af288f8f5495faffcb",
+			"river", "140f9f36f508b52b292bbcf93e7b071ad5c7b40fe1ca79307ebc6be32f913edd",
+			"separated", "7ce8869271a1a8acc7b533c4443796575fc6cda46f0fadcdff5808a7523e6b07",
+			"unowned", "8c848bcab7b6219976d0df17581155a842171ab0708029f4d5711ed47160282f"),
+			"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6"),
+		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
+			"foreign", "ac0143631f119d2a5dc58d729bcbf47d9ded5b50d53c34bcdc0f0e9a5eb5f99d",
+			"foreignAndUnowned", "4320f7e0fedfea9741dc10e460c184b21d1c8bd65041b13dbd2995de41e6ad2c",
+			"islandLakes", "2b4d2f497226a1897efff9ed859de08e3dd5ffc5a7f3d71412acdc378957ba8d",
+			"lake", "2abc05be529a48248ab3a1b18e9b28e4f261441af51e9b75a8c89c449132373a",
+			"mouth", "75f478eb3382c7a0fa227cee97a20d1968689a41a762b50d0a34953fa2da6496",
+			"river", "5d6dd80c309122cb534af46864a74fd79f6db524f95107a22f6490daeb128657",
+			"separated", "28369401b8b6344c0804cfb8db54b67826bbf191e684675d161b616ed8fa98e4",
+			"unowned", "fa63f5e02278a9808607d4c97a9cc523bec0d712640660e3f57845ad9fc1ad49"),
+			"9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc"),
+		PINNED_VERSION, new VersionPins(Map.of(
+			"foreign", "ac0143631f119d2a5dc58d729bcbf47d9ded5b50d53c34bcdc0f0e9a5eb5f99d",
+			"foreignAndUnowned", "4320f7e0fedfea9741dc10e460c184b21d1c8bd65041b13dbd2995de41e6ad2c",
+			"islandLakes", "5faca3df099bcf20154f17c7884369ba6f37b7357be7449d83ceca0262ab41f5",
+			"lake", "2abc05be529a48248ab3a1b18e9b28e4f261441af51e9b75a8c89c449132373a",
+			"mouth", "75f478eb3382c7a0fa227cee97a20d1968689a41a762b50d0a34953fa2da6496",
+			"river", "5d6dd80c309122cb534af46864a74fd79f6db524f95107a22f6490daeb128657",
+			"separated", "28369401b8b6344c0804cfb8db54b67826bbf191e684675d161b616ed8fa98e4",
+			"unowned", "fa63f5e02278a9808607d4c97a9cc523bec0d712640660e3f57845ad9fc1ad49"),
+			"9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc"));
 	private static final String RULE = "a change of stored content or of read output is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
 
@@ -246,7 +277,7 @@ class StoredContentVersionGuardTest {
 			() -> assertTrue(mouth.unownedNodes() > 0, "another region's land lies on the mouth's lattice: " + mouth),
 			() -> assertTrue(both.unownedNodes() > 0 && both.frozenOwned() > 0, "unowned land and a foreign band on one lattice: " + both),
 			() -> assertTrue(lake.relevels() > 0, "production's forcing re-levels a lake of the lake fixture: " + lake),
-			() -> assertEquals(7, island.relevels(), "production's forcing re-levels the scaled island's lakes: " + island),
+			() -> assertEquals(20, island.relevels(), "production's forcing re-levels the scaled island's lakes: " + island),
 			() -> assertEquals(0, island.lakeNodesDropped(), "the scaled island's lakes keep their beds: " + island),
 			GateFixtures::assertLiftedLakeBed);
 	}

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@NativeEvolutionFixture
 public class ProposalRenewalTest {
     @Test
     void retryTransfersTheSameBackedGraphWithOnlyItsOwnMaterialCredit() {

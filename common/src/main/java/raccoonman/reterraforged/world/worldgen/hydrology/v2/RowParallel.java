@@ -1,14 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -21,6 +17,8 @@ import java.util.function.IntConsumer;
  * so the result is the same for any thread count and any split. Calls and closure belong to one coordinator.
  */
 public final class RowParallel implements AutoCloseable {
+    // Bound by the coordinator only for the lifetime of a fixed-epoch solve.
+    EvolutionMetrics evolutionMetrics;
     private static final int BAND_ROWS = 8;
     private static final long COORDINATOR_WAIT_MILLIS = 5L;
 
@@ -43,7 +41,6 @@ public final class RowParallel implements AutoCloseable {
 
     private final BatchExecutor shared;
     private final int threads;
-    private final ExecutorService pool;
     private final ThreadFactory factory;
     private final SolveControl control;
     private final LiveSolveControl live;
@@ -67,7 +64,7 @@ public final class RowParallel implements AutoCloseable {
     /**
      * Uses the same control as the enclosing solve. Controlled rows have fixed eight-row bands, independently of the worker
      * allowance. A {@link LiveSolveControl} is probed again at actual worker admission; only the quiescent coordinator may
-     * wait for it. Ordinary controls are checked only by the coordinator. Null retains the legacy constructor's behavior.
+     * wait for it. Ordinary controls are checked only by the coordinator. Null retains the legacy split and inline cases.
      */
     public RowParallel(int threads, ThreadFactory factory, SolveControl control) {
         if (control != null && threads < 1) throw new IllegalArgumentException("Worker count must be positive");
@@ -81,7 +78,6 @@ public final class RowParallel implements AutoCloseable {
         };
         this.factory = f;
         this.shared = factory instanceof BatchFactory batches ? Objects.requireNonNull(batches.batches(threads, control)) : null;
-        this.pool = this.shared == null && control == null && threads > 1 ? Executors.newFixedThreadPool(threads, f) : null;
     }
 
     public int threads() {
@@ -102,18 +98,17 @@ public final class RowParallel implements AutoCloseable {
             });
             return;
         }
-        if (pool == null) {
+        if (threads <= 1) {
             task.run(0, rows);
             return;
         }
         int bands = Math.min(rows, threads * 4);
-        List<Future<?>> futures = new ArrayList<>(bands);
-        for (int b = 0; b < bands; b++) {
+        if (bands == 0) return;
+        legacyTasks(bands, Math.min(bands, threads), b -> {
             int from = (int) ((long) rows * b / bands);
             int to = (int) ((long) rows * (b + 1) / bands);
-            futures.add(pool.submit(() -> task.run(from, to)));
-        }
-        await(futures);
+            task.run(from, to);
+        });
     }
 
     /** Runs tasks 0..count-1, handed out dynamically; each task must only write its own outputs. */
@@ -126,18 +121,57 @@ public final class RowParallel implements AutoCloseable {
             controlledTasks(count, task);
             return;
         }
-        if (pool == null || count <= 1) {
+        if (threads <= 1 || count <= 1) {
             for (int t = 0; t < count; t++) task.accept(t);
             return;
         }
+        legacyTasks(count, threads, task);
+    }
+
+    // Saturate at the end so late lanes cannot wrap the cursor or reopen a drained batch.
+    static int claimNext(AtomicInteger next, int count) {
+        int index = next.getAndUpdate(i -> i < count ? i + 1 : i);
+        return index < count ? index : -1;
+    }
+
+    // Keep the fixed worker count even for short batches. A failure can come from any lane while an
+    // earlier one is blocked, so never wait for individual futures in submission order.
+    private void legacyTasks(int count, int lanes, IntConsumer task) {
+        Batch batch = new Batch();
         AtomicInteger next = new AtomicInteger();
-        List<Future<?>> futures = new ArrayList<>(threads);
-        for (int w = 0; w < threads; w++) {
-            futures.add(pool.submit(() -> {
-                for (int t = next.getAndIncrement(); t < count; t = next.getAndIncrement()) task.accept(t);
-            }));
+        CountDownLatch done = new CountDownLatch(lanes);
+        Runnable worker = () -> {
+            try {
+                while (batch.failure() == null) {
+                    int index = claimNext(next, count);
+                    if (index < 0) break;
+                    task.accept(index);
+                }
+            } catch (Throwable failure) {
+                batch.fail(failure);
+            } finally {
+                done.countDown();
+            }
+        };
+        try {
+            ThreadPoolExecutor executor = controlledPool(threads);
+            for (int w = 0; w < lanes; w++) {
+                batch.checkFailure();
+                executor.execute(worker);
+            }
+            while (!done.await(COORDINATOR_WAIT_MILLIS, TimeUnit.MILLISECONDS)) batch.checkFailure();
+            batch.checkFailure();
+            return;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            batch.fail(new IllegalStateException(interrupted));
+        } catch (RuntimeException | Error failure) {
+            batch.fail(failure);
         }
-        await(futures);
+        // A rejected submission can leave unstarted lanes. Interrupt and join the actual workers
+        // before the caller can discard a partial result or release its inputs.
+        closeControlledPool();
+        throw propagate(batch.failure());
     }
 
     private void controlledTasks(int count, IntConsumer task) {
@@ -234,8 +268,7 @@ public final class RowParallel implements AutoCloseable {
         int claim() {
             Integer back = returned.pollFirst();
             if (back != null) return back;
-            int index = next.getAndIncrement();
-            return index < count ? index : -1;
+            return claimNext(next, count);
         }
 
         void giveBack(int index) {
@@ -392,26 +425,9 @@ public final class RowParallel implements AutoCloseable {
         }
     }
 
-    private static void await(List<Future<?>> futures) {
-        for (Future<?> f : futures) {
-            try {
-                f.get();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            } catch (java.util.concurrent.ExecutionException e) {
-                Throwable c = e.getCause();
-                if (c instanceof RuntimeException re) throw re;
-                if (c instanceof Error err) throw err;
-                throw new IllegalStateException(c);
-            }
-        }
-    }
-
     @Override
     public void close() {
         if (this.shared != null) this.shared.close();
-        else if (control != null) closeControlledPool();
-        else if (pool != null) pool.shutdownNow();
+        else closeControlledPool();
     }
 }

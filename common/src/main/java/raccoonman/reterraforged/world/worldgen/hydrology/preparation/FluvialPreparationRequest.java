@@ -2,6 +2,9 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import java.util.Objects;
 
+import org.apache.logging.log4j.LogManager;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -20,6 +23,7 @@ public final class FluvialPreparationRequest {
 	private final Preset preset;
 	private final HolderGetter<Noise> noises;
 	private final long worldSeed;
+	private final NativeStrata.Input strata;
 	private final BlockPos spawnSearchCenter;
 	private final ArtifactFingerprint inputFingerprint;
 	private final ArtifactFingerprint settingsFingerprint;
@@ -85,7 +89,7 @@ public final class FluvialPreparationRequest {
 	}
 
 	/** The unchanged legacy preparation oracle; never used by the editor or world exploration. Keeps the forcing of the request. */
-	static FluvialPreparationRequest legacyReference(Preset preset, HolderGetter<Noise> noises, long worldSeed, BlockPos spawnSearchCenter,
+	public static FluvialPreparationRequest legacyReference(Preset preset, HolderGetter<Noise> noises, long worldSeed, BlockPos spawnSearchCenter,
 		ErosionForcing forcing) {
 		return legacyReference(preset, noises, worldSeed, spawnSearchCenter, forcing, ErosionOverrides.PRODUCTION);
 	}
@@ -100,6 +104,10 @@ public final class FluvialPreparationRequest {
 		this.preset = Objects.requireNonNull(preset).copy();
 		this.noises = Objects.requireNonNull(noises);
 		this.worldSeed = worldSeed;
+		// SolveBackends requires a seed-matched input even without an adaptive epoch. The
+		// non-adaptive reader and the no-uplift control never consult the block registry.
+		this.strata = legacyReference || forcing != ErosionForcing.PRODUCTION
+			? NativeStrata.Input.defaults(worldSeed, NativeStrata.DEFAULT_SCALE) : freezeStrata(this.preset, worldSeed);
 		this.spawnSearchCenter = spawnSearchCenter == null ? null : spawnSearchCenter.immutable();
 		this.forcing = Objects.requireNonNull(forcing);
 		this.overrides = Objects.requireNonNull(overrides);
@@ -112,13 +120,27 @@ public final class FluvialPreparationRequest {
 		var settings = this.preset.fluvialErosion();
 		this.spawnFirst = spawnFirstPolicy && settings.worldPolicy == FluvialWorldPolicy.FOLLOWS_EXPLORATION;
 		this.effectiveSettings = EffectiveFluvialSettings.resolve(settings);
-		this.inputFingerprint = FluvialInputFingerprint.from(this.preset);
+		this.inputFingerprint = FluvialInputFingerprint.from(this.preset, this.strata);
 		this.settingsFingerprint = legacyReference ? FluvialInputFingerprint.settings(this.preset.fluvialErosion(), forcing, overrides)
 			: CanonicalSettingsFingerprint.of(this.preset.fluvialErosion(), forcing, overrides);
 	}
 
 	public Preset preset() { return this.preset.copy(); }
 	public long worldSeed() { return this.worldSeed; }
+	public NativeStrata.Input strata() { return this.strata; }
+
+	/** Use the same ordered registry holders as StrataRule, never a sorted set or a worker-time lookup. */
+	static NativeStrata.Input freezeStrata(Preset preset, long seed) {
+		return FluvialInputFingerprint.strata(preset, seed, message -> LogManager.getLogger("ReTerraForged").warn(message));
+	}
+
+	void requireCurrentInputs() {
+		if (this.forcing == ErosionForcing.PRODUCTION && (!this.inputFingerprint.equals(FluvialInputFingerprint.from(this.preset))
+			|| !this.settingsFingerprint.equals(CanonicalSettingsFingerprint.of(this.preset.fluvialErosion(), this.forcing, this.overrides)))) {
+			throw new IllegalStateException("Native strata changed after snapshot. Start a new preparation with the current tags.");
+		}
+	}
+
 	public ArtifactFingerprint inputFingerprint() { return this.inputFingerprint; }
 	public ArtifactFingerprint settingsFingerprint() { return this.settingsFingerprint; }
 	public EffectiveFluvialSettings effectiveSettings() { return this.effectiveSettings; }

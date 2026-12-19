@@ -108,6 +108,9 @@ public class V2FreezeTest {
 	private String runFixture(String name, int heapMiB, String... arguments) throws Exception {
 		// The standalone fixtures may call System.exit, so each runs in its own JVM.
 		List<String> command = TestJvm.command("v2-freeze-" + name, heapMiB);
+		// These historical mains pin the legacy bench, rock-apron and wider-side
+		// equations. Current section reads have their own versioned producer pins.
+		command.add("-Drtf.fluvial.sideCut=legacy");
 		command.add("-cp");
 		command.add(System.getProperty("java.class.path"));
 		command.add(FIXTURES + name);

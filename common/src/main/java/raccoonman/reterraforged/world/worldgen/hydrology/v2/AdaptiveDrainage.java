@@ -6,7 +6,7 @@ import java.util.Objects;
 import java.util.function.LongConsumer;
 
 /** A solve-local hierarchy over exact owned terrain and explicitly admitted terminals. */
-public final class AdaptiveDrainage {
+public final class AdaptiveDrainage extends EvolutionEngine {
     public record Profile(int coarse, int middle, int thalweg) {
         public Profile {
             if ((coarse != 128 && coarse != 256) || (middle != 32 && middle != 64)
@@ -433,10 +433,13 @@ public final class AdaptiveDrainage {
     }
 
     /** Immutable sampled Flow. Only geometry and certified contacts are shared between epochs. */
-    public static final class Snapshot implements Round6Contracts.Topology {
+    public static sealed class Snapshot implements Round6Contracts.Topology permits RegularFlow {
         private final Round6Contracts.EpochKey key;
         private final AdaptiveSurfaceSampling.Hierarchy hierarchy;
         private final AdaptiveLeafFlow.Result flow;
+
+        // The only other implementation supplies all geometry and flow columns itself.
+        Snapshot(Round6Contracts.EpochKey key) { this(key, null, null); }
 
         private Snapshot(Round6Contracts.EpochKey key, AdaptiveSurfaceSampling.Hierarchy hierarchy, AdaptiveLeafFlow.Result flow) {
             this.key = key;

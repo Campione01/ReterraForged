@@ -1,7 +1,13 @@
 package raccoonman.reterraforged.world.worldgen.hydrology;
 
+import java.util.List;
+import java.util.function.Consumer;
+
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -12,6 +18,8 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRun
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 
 public final class FluvialInputFingerprint {
@@ -24,7 +32,23 @@ public final class FluvialInputFingerprint {
 	}
 
 	public static ArtifactFingerprint from(Preset preset) {
-		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset));
+		return from(preset, strata(preset, 0L, ignored -> {}));
+	}
+
+	/** The seed is already a separate key field. Hash the same ordered inputs the request will solve. */
+	public static ArtifactFingerprint from(Preset preset, NativeStrata.Input strata) {
+		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset), strata);
+	}
+
+	public static NativeStrata.Input strata(Preset preset, long seed, Consumer<String> warning) {
+		if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC || !NativeStrata.layeredIncision()) {
+			return NativeStrata.Input.defaults(seed, NativeStrata.DEFAULT_SCALE);
+		}
+		var registry = BuiltInRegistries.BLOCK;
+		var groups = List.of(RTFBlockTags.SOIL, RTFBlockTags.SEDIMENT, RTFBlockTags.CLAY, RTFBlockTags.ROCK);
+		var tags = groups.stream().map(tag -> registry.getTag(tag).stream().flatMap(set -> set.stream())
+			.map(holder -> holder.unwrapKey().orElseThrow().location().toString()).toList()).toList();
+		return NativeStrata.Input.snapshot(seed, preset.miscellaneous().strataRegionSize, tags, warning);
 	}
 
 	/** Identity of the terrain and climate inputs sampled by the native runoff producer. */
@@ -48,10 +72,11 @@ public final class FluvialInputFingerprint {
 
 	/** The A7 input projection using the mode that the earlier preset actually selected. */
 	public static ArtifactFingerprint legacyFrom(Preset preset, IslandGenerationMode previousMode) {
-		return from(preset, 1, true, previousMode);
+		return from(preset, 1, true, previousMode, null);
 	}
 
-	private static ArtifactFingerprint from(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode) {
+	private static ArtifactFingerprint from(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode,
+			NativeStrata.Input strata) {
 		JsonObject relevant = terrainProjection(preset, version, legacyProjection, islandMode);
 		if (usesClimateRunoff(preset)) {
 			String runoffPreset = legacyProjection ? climateRunoff(preset).value() : PresetFingerprinting.sha256(relevant);
@@ -59,6 +84,18 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("runoffPreset", runoffPreset);
 		}
 		relevant.addProperty("hydrologyMode", preset.rivers().hydrologyMode.getSerializedName());
+		// Absence unambiguously means the original scale and ordered catalogue. Preserve that exact
+		// preimage, including when the registry explicitly contains the four built-in groups.
+		if (!legacyProjection && !strata.standardLayout()) {
+			JsonArray groups = new JsonArray();
+			for (var tag : strata.tags()) {
+				JsonArray entries = new JsonArray();
+				tag.forEach(entries::add);
+				groups.add(entries);
+			}
+			relevant.addProperty("strataRegionSize", strata.scale());
+			relevant.addProperty("orderedStrataTags", ArtifactFingerprint.hashUtf8(groups.toString()).value());
+		}
 		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
 	}
 
@@ -125,6 +162,10 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("runoffProfile", settings.runoffProfile.getSerializedName());
 		}
 		overrides.values().forEach(relevant::addProperty);
+		if (forcing == ErosionForcing.PRODUCTION) {
+			var model = CanonicalSettingsFingerprint.modelOverrides(NativeStrata.Model.active());
+			if (model.size() != 0) relevant.add("strata", model);
+		}
 		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
 	}
 

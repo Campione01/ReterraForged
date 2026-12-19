@@ -16,12 +16,15 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileCost;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveLakeShore.OwnedBase;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveLakeShore.SeedPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
@@ -46,6 +49,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	private final java.util.Map<String, Long> live;
 	private final LaneBudget lane;
 	private final Supplier<Renderer> factory;
+	private Supplier<Renderer> shoreFactory;
 	private Long2ObjectLinkedOpenHashMap<Page> pages = new Long2ObjectLinkedOpenHashMap<>();
 	private Long2ObjectLinkedOpenHashMap<Page> materialPages;
 	private final PublicationCounters counters = new PublicationCounters();
@@ -55,6 +59,10 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	private final boolean diagnostics = this.report || this.memoryMetrics;
 	private NativeAdaptivePlacementBase placement;
 	private OwnedBase scalar;
+	private FluvialOverlay overlay;
+	private HybridPublication hybrid;
+	private ExactDemand demand;
+	private UnitPriceTrace.View prices;
 	private Long2ObjectOpenHashMap<PublicationCounters.Phase> tilePhases = this.diagnostics ? new Long2ObjectOpenHashMap<>(4) : null;
 	private Page recent, lastMaterial;
 	private List<BlockFacts.Column> materialColumns;
@@ -67,9 +75,10 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	private long spare, optionalGrants, retainedIndex, pendingIndex, generationStart, cpuStart;
 	private long pagePayload, materialPayload, replayPayload;
 	private boolean closed;
-	private final long planLimit;
+	private long planLimit;
 	private long plannedBytes, lookupBytes, lookupPayload;
 	private boolean loading, generated, profileWalk, measuring;
+	private boolean shoreline;
 	private long plannedCandidates, consumedCandidates;
 
 	record LaneBudget(long totalBytes, long cacheBytes) {}
@@ -86,16 +95,30 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	static long pageBytes(int words) { return 768L + 12L * words; }
+	static long lightBytes(int words) { return BlockCompositionAssembly.Lease.array((long) Long.BYTES * words); }
 	static long heightBytes(long columns) { return 64L + 4L * columns; }
 	static long grant(long shortage) { return Math.max(1L << 20, shortage); }
 
-	static long boundedBytes(NativeAdaptivePlacementBase.Layout layout, long tileBytes) {
-		return workingBytes(layout.blocks(), nativeLane(tileBytes, layout), true);
+	static long boundedBytes(NativeAdaptivePlacementBase.Layout layout, long tileBytes, boolean hybrid) {
+		return workingBytes(layout.blocks(), nativeLane(tileBytes, layout), true, hybrid);
 	}
 
-	private static long workingBytes(Size size, LaneBudget lane, boolean batched) {
+	private static long plannedPage(int words, boolean light) {
+		return pageBytes(words) + heightBytes(0) + (light ? lightBytes(words) : 0);
+	}
+
+	private static long renderer(int side, LaneBudget lane, long cache, boolean hybrid) {
+		long nativeBytes = lane.totalBytes() - cache;
+		return hybrid ? Math.max(nativeBytes, LightPublicationBase.workspaceBytes(side)) : nativeBytes;
+	}
+
+	private static long firstLane(int side, LaneBudget lane, boolean hybrid) {
+		return renderer(side, lane, lane.cacheBytes(), hybrid) + lane.cacheBytes();
+	}
+
+	private static long workingBytes(Size size, LaneBudget lane, boolean batched, boolean hybrid) {
 		long area = (long) size.size() * size.size();
-		long page = pageBytes(Math.toIntExact(Math.ceilDiv(area, Long.SIZE))) + heightBytes(0);
+		long page = plannedPage(Math.toIntExact(Math.ceilDiv(area, Long.SIZE)), hybrid);
 		long dry = BlockCompositionAssembly.dryBufferBytes();
 		long batch = Math.max(PROFILE_BATCH, (dry - 16L) / (2 * Integer.BYTES));
 		// Each candidate touches at most three tiles and five columns. The prior full tail
@@ -104,7 +127,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		long pages = pageBytes(0) + (3 * batch + 1) * page;
 		long heights = Float.BYTES * (5 * batch + 2 * area);
 		long extra = batched ? PROFILE_BUFFER + pageBytes(0) + LOOKUP_TILES * (page + Float.BYTES * area) : 0;
-		return extra + dry + 16L + pages + heights + lane.totalBytes() + grant(1) - 1;
+		return extra + dry + 16L + pages + heights + firstLane(size.size(), lane, hybrid) + grant(1) - 1;
 	}
 
 	static long candidateTileLimit(int side) {
@@ -115,17 +138,18 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	static long requiredBytes(NativeAdaptivePlacementBase.Layout layout, long tileBytes, long tiles,
-		long columns, long replay, long dryBuffer) {
+		long columns, long replay, long dryBuffer, boolean hybrid) {
 		int side = layout.blocks().size();
 		int words = Math.ceilDiv(side * side, Long.SIZE);
-		long pages = tiles * (pageBytes(words) + heightBytes(0)) + Float.BYTES * columns;
+		long page = plannedPage(words, hybrid);
+		long pages = tiles * page + Float.BYTES * columns;
 		// Ordered replay reuses the drained river workers. One dry batch can touch the
 		// home, horizontal and vertical tiles per coordinate plus one retained full tail.
 		long batch = dryBuffer == 0 ? 0 : (dryBuffer - 16) / (2 * Integer.BYTES);
-		long dry = batch == 0 ? 0 : dryBuffer + pageBytes(0) + (3 * batch + 1) * (pageBytes(words) + heightBytes(0))
+		long dry = batch == 0 ? 0 : dryBuffer + pageBytes(0) + (3 * batch + 1) * page
 			+ Float.BYTES * (5 * batch + (long) side * side);
 		// The final grant may have up to one chunk of unused credit.
-		return pages + replay + dry + nativeLane(tileBytes, layout).totalBytes() + grant(1) - 1;
+		return pages + replay + dry + firstLane(side, nativeLane(tileBytes, layout), hybrid) + grant(1) - 1;
 	}
 
 	@FunctionalInterface
@@ -136,11 +160,20 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 
 	NativePublicationSurvey(GeneratorContext context, FluvialOverlay overlay, NativeAdaptivePlacementBase.Layout layout,
 		AdaptiveDrainage.Source domain, Predicate<Bounds> certifies, RowParallel rows, SolveControl control, PublicationMemory memory) {
+		this(context, overlay, layout, domain, certifies, rows, control, memory, null);
+	}
+
+	NativePublicationSurvey(GeneratorContext context, FluvialOverlay overlay, NativeAdaptivePlacementBase.Layout layout,
+		AdaptiveDrainage.Source domain, Predicate<Bounds> certifies, RowParallel rows, SolveControl control, PublicationMemory memory,
+		UnitPriceTrace.View prices) {
 		this(layout.blocks(), context.generator.getHeightmap().levels().worldHeight, domain, certifies, rows, control, memory,
 			nativeLane(context, layout),
-			() -> new Worker(context, overlay, layout), null);
-		this.placement = new NativeAdaptivePlacementBase(context, overlay, layout, control, this::scalarAdmission);
+			() -> new Worker(context, overlay, layout, prices == null ? new WorldFilters(context) : prices.filters(context)), null);
+		this.prices = prices;
+		this.shoreFactory = prices == null ? () -> new Worker(context, overlay, layout, new ShoreFilters(context)) : this.factory;
+		this.placement = new NativeAdaptivePlacementBase(context, overlay, layout, control, this::scalarAdmission, prices);
 		this.scalar = this.placement::height;
+		this.overlay = overlay;
 	}
 
 	NativePublicationSurvey(Size size, double units, AdaptiveDrainage.Source domain, Predicate<Bounds> certifies,
@@ -160,11 +193,9 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		this.lease = BlockCompositionAssembly.Lease.of(memory);
 		this.live = this.lease == BlockCompositionAssembly.Lease.none() ? null : new java.util.LinkedHashMap<>();
 		this.lane = lane;
-		this.counters.surveyLimit = memory.surveyLimit();
-		this.planLimit = this.counters.surveyLimit == Long.MAX_VALUE ? Long.MAX_VALUE
-			: this.counters.surveyLimit - workingBytes(size, lane, false);
-		this.counters.replayLimit = this.planLimit;
+		this.setLimits(memory.surveyLimit());
 		this.factory = factory;
+		this.shoreFactory = factory;
 		this.scalar = scalar;
 		this.stage("START");
 	}
@@ -318,7 +349,20 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		if (this.live == null) return;
 		if (counts instanceof BlockCompositionAssembly.Geometry value) this.geometry = value;
 		if (counts instanceof BlockCompositionAssembly.Assembled value) this.assembled = value;
+		// A count can promote an on-demand attempt to a binding guarantee. An already
+		// larger plan cannot borrow from the named parts proved by FullModeWorkspace.
+		// Keep it on demand until the excess drains. Finished has no future page growth.
+		boolean mayBind = this.hybrid != null && this.planLimit == Long.MAX_VALUE;
+		if (mayBind && !(counts instanceof BlockCompositionAssembly.Finished)) {
+			long window = workingBytes(this.size, this.lane, true, true);
+			long spare = window - workingBytes(this.size, this.lane, false, true);
+			if (this.plannedBytes + this.counters.replayBytes > spare || this.counters.reservedBytes > window) return;
+		}
 		this.lease.outputCounts(counts);
+		if (mayBind) {
+			long limit = this.memory.surveyLimit();
+			if (limit != Long.MAX_VALUE) this.setLimits(limit);
+		}
 	}
 
 	@Override public void settled() {
@@ -329,6 +373,8 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	void retainedMaterial(long bytes) {
 		this.memory.handoff(bytes, this.control::cancelled);
 		this.materialPayload = bytes;
+		// The in-world planning limit applies only after the final handoff, not to shore recovery.
+		this.setLimits(this.memory.surveyLimit());
 	}
 
 	private void require(long bytes) {
@@ -403,6 +449,67 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		}
 	}
 
+	private void setLimits(long limit) {
+		// surveyLimit is the entire remaining island envelope, including the named
+		// shore, consumed and material grants. Only the proved page window is fungible.
+		if (this.hybrid != null && limit != Long.MAX_VALUE) {
+			limit = Math.min(limit, workingBytes(this.size, this.lane, true, true));
+		}
+		this.counters.surveyLimit = limit;
+		this.planLimit = limit == Long.MAX_VALUE ? Long.MAX_VALUE
+			: limit - workingBytes(this.size, this.lane, false, this.hybrid != null);
+		this.counters.replayLimit = this.planLimit - this.plannedBytes;
+	}
+
+	void enableHybrid(GeneratorContext context, FluvialReader reader) {
+		this.hybrid = new HybridPublication(context, this.overlay, reader, this.size.size(), this, this.control);
+		this.hybrid.pricing(this.prices);
+		this.setLimits(this.memory.surveyLimit());
+		this.trace("FINAL");
+	}
+
+	private void trace(String view) {
+		if (!this.report) return;
+		this.demand = new ExactDemand(this, view, this.size, this.counters);
+		if (this.placement != null) this.placement.observe(this.demand);
+	}
+
+	/** A separate view of the unrefined overlay. A connected component may leave a
+	 * seed tile, so retain its entire core and use ordinary ordered reads beyond it. */
+	SeedPlan shoreline() {
+		this.shoreline = true;
+		this.stage("SHORE");
+		this.trace("SHORE");
+		return new SeedPlan() {
+			@Override public void seed(int x, int z, double plane) {
+				if (diagnostics) counters.phase.candidates++;
+				if (!addressable(x, z) || batchProfiles()) return;
+				var page = page(x, z, true);
+				if (page == null || page.bits[0] != 0) return;
+				if (planLimit != Long.MAX_VALUE && !plan((long) size.size() * size.size() * Float.BYTES)) return;
+				Arrays.fill(page.bits, -1L);
+			}
+
+			@Override public void renderSeeds() {
+				if (!batchProfiles()) generate(pages.values(), null);
+			}
+
+			@Override public double height(int x, int z) {
+				return NativePublicationSurvey.this.height(x, z);
+			}
+		};
+	}
+
+	@Override public boolean hybrid() { return this.hybrid != null; }
+
+	BlockFacts descriptions(BlockFacts facts, NativeQ4Placement quantizer) {
+		return this.hybrid == null ? null : this.hybrid.descriptions(facts, quantizer, this.control);
+	}
+
+	BlockFacts finish(BlockFacts facts, NativeQ4Placement quantizer) {
+		return this.hybrid == null ? facts : this.hybrid.finish(facts, quantizer, this.control);
+	}
+
 	@Override public boolean reserve(long bytes) {
 		if (bytes > this.counters.replayLimit - this.counters.replayBytes || !this.take(bytes, 0, false)) {
 			if (this.diagnostics) this.counters.replayDenied = true;
@@ -437,6 +544,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	@Override public void stage(String name) {
+		if (this.prices != null) this.prices.stage(name);
 		this.releaseMaterial();
 		if (!"MATERIAL".equals(name)) this.releaseMaterialView();
 		if (this.materialColumns != null && !"MATERIAL".equals(name)) {
@@ -462,6 +570,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 
 	private void releaseMaterial() {
 		if (this.lastMaterial != null) {
+			this.lastMaterial.retirePrice("MATERIAL_RELEASE");
 			this.spare += this.lastMaterial.bytes();
 			this.retainedPages(this.pagePayload - this.lastMaterial.payload());
 			this.lastMaterial = null;
@@ -505,7 +614,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		this.spare += count * pageBytes(words);
 		this.retainedPages(this.pagePayload - count * 12L * words);
 		this.counters.batchedProfiles = true;
-		this.counters.replayLimit = this.counters.surveyLimit - workingBytes(this.size, this.lane, true);
+		this.counters.replayLimit = this.counters.surveyLimit - workingBytes(this.size, this.lane, true, this.hybrid != null);
 		return false;
 	}
 
@@ -645,6 +754,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		long payload = this.pagePayload;
 		this.spare += pageBytes(0);
 		for (var page : this.window.values()) {
+			page.retirePrice("WINDOW_END");
 			this.spare += page.bytes();
 			payload -= page.payload();
 		}
@@ -661,6 +771,9 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				mask.failure = page.failure;
 				mask.rejected = page.rejected;
 				if (page.ready) {
+					mask.renderId = page.renderId;
+					mask.price = page.price;
+					page.price = null;
 					int count = mask.count();
 					this.require(heightBytes(count));
 					mask.values = new float[count];
@@ -670,12 +783,18 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 							mask.values[at++] = page.values[(word << 6) + Long.numberOfTrailingZeros(bits)];
 						}
 					}
+					if (page.lightBits != null) {
+						this.require(lightBytes(page.lightBits.length));
+						mask.lightBits = page.lightBits.clone();
+						this.retainedPages(this.pagePayload + (long) Long.BYTES * mask.lightBits.length);
+					}
 					mask.ready = true;
 					this.retainedPages(this.pagePayload + (long) Float.BYTES * count);
 				}
 			}
 		}
 		if (this.recent == page) this.recent = null;
+		page.retirePrice("LOOKUP_EVICTED");
 		this.spare += page.bytes();
 		this.lookupBytes -= page.bytes();
 		this.lookupPayload -= page.payload();
@@ -707,7 +826,8 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			if (page == null && planning) {
 				int words = Math.ceilDiv(this.size.size() * this.size.size(), Long.SIZE);
 				// Includes both map directories during rehash, the page, mask, rank index and work list.
-				if (this.materialPages == null && this.planLimit != Long.MAX_VALUE && !this.plan(pageBytes(words) + heightBytes(0))) return null;
+				if (this.materialPages == null && (this.planLimit != Long.MAX_VALUE || this.hybrid != null)
+						&& !this.plan(plannedPage(words, this.hybrid != null && this.hybrid.light(key)))) return null;
 				this.require(pageBytes(words));
 				page = new Page(tx, tz, key, words);
 				directory.put(key, page);
@@ -778,7 +898,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		Page page = this.page(x, z, true);
 		if (page == null) return;
 		int slot = this.index(x, z);
-		if (this.materialPages == null && this.planLimit != Long.MAX_VALUE
+		if (this.materialPages == null && (this.planLimit != Long.MAX_VALUE || this.hybrid != null)
 			&& (page.bits[slot >>> 6] & (1L << slot)) == 0 && !this.plan(Float.BYTES)) return;
 		page.bits[slot >>> 6] |= 1L << slot;
 	}
@@ -788,9 +908,9 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		return Math.floorMod(z, side) * side + Math.floorMod(x, side);
 	}
 
-	private boolean certified(Page page) {
+	boolean certified(int tx, int tz) {
 		int side = this.size.size(), border = this.size.border();
-		int x = page.x * side, z = page.z * side;
+		int x = tx * side, z = tz * side;
 		var box = new Bounds(x - border, z - border, x + side + border, z + side + border);
 		return addressable(box.x0(), box.z0()) && addressable(box.x1() - 1, box.z1() - 1) && this.certifies.test(box);
 	}
@@ -847,11 +967,18 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				int done = this.consumedCandidates == this.plannedCandidates ? total : (int) (this.consumedCandidates / scale);
 				PublicationProgress.report(this.control, PublicationProgress.Step.GENERATE, done, total);
 			}
+			if (this.prices != null && this.lastMaterial != null && (tail != null && tail.ready
+					&& tail.values.length == side * side || this.lastMaterial.key != key)) {
+				this.lastMaterial.retirePrice("MATERIAL_TAIL_REPLACED");
+			}
 			if (tail != null && tail.ready && tail.values.length == side * side) this.lastMaterial = tail;
 			else if (this.lastMaterial != null && this.lastMaterial.key != key) this.lastMaterial = null;
 		} finally {
 			// The one retained tile and any surviving diagnostic keys cross batch boundaries.
 			if (this.materialPages != null) {
+				if (this.prices != null) for (Page page : this.materialPages.values()) {
+					if (page != this.lastMaterial) page.retirePrice("BATCH_END");
+				}
 				this.materialPages = null;
 				this.recent = null;
 				this.retainedPages(permanent + this.lookupPayload + (this.lastMaterial == null ? 0 : this.lastMaterial.payload()));
@@ -873,7 +1000,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			this.control.check();
 			this.touch(page);
 			try {
-				if (!this.certified(page)) {
+				if (!this.certified(page.x, page.z)) {
 					page.rejected = true;
 					if (this.diagnostics) this.counters.phase.uncertified++;
 					continue;
@@ -885,13 +1012,18 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				continue;
 			}
 			int columns = page.count();
+			if (this.hybrid != null && this.hybrid.light(page.key)) {
+				this.require(lightBytes(page.bits.length));
+				page.lightBits = new long[page.bits.length];
+				this.retainedPages(this.pagePayload + (long) Long.BYTES * page.bits.length);
+			}
 			this.require(heightBytes(columns));
 			page.columns = columns;
 			jobs.add(page);
 		}
 		if (jobs.isEmpty()) return;
 		long cache = this.materialPages == null ? 0 : this.lane.cacheBytes();
-		long working = this.lane.totalBytes() - cache;
+		long working = renderer(this.size.size(), this.lane, cache, this.hybrid != null);
 		int lanes = 0;
 		while (lanes < Math.min(this.rows.threads(), jobs.size())) {
 			// Only a real renderer shortfall needs a new grant. Reuse the cache part of the
@@ -923,11 +1055,17 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		try {
 			for (int lane = 0; lane < lanes; lane++) {
 				this.control.check();
-				workers[lane] = this.factory.get();
+				if (this.shoreline) workers[lane] = this.shoreFactory.get();
+				else workers[lane] = this.hybrid == null ? this.factory.get() : this.hybrid.worker(this.factory);
 			}
 			for (int base = 0; base < jobs.size(); base += lanes) {
 				this.control.check();
 				int first = base, count = Math.min(lanes, jobs.size() - base);
+				if (this.prices != null) for (int i = 0; i < count; i++) {
+					Page page = jobs.get(first + i);
+					String path = this.materialPages != null ? "BATCH" : this.batchProfiles() ? "LOOKUP" : "PLAN";
+					page.price = this.prices.plan(page, this.size.size(), path);
+				}
 				this.rows.forTasks(count, i -> {
 					Page page = jobs.get(first + i);
 					long cpu = this.diagnostics ? PublicationCounters.cpu() : 0;
@@ -943,13 +1081,20 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 						if (this.diagnostics) page.cpu = PublicationCounters.cpu() - cpu;
 					}
 				});
+				if (this.prices != null) for (int i = 0; i < count; i++) {
+					Page page = jobs.get(first + i);
+					if (page.ready) page.price.publish();
+				}
 				if (this.diagnostics) for (int i = 0; i < count; i++) {
 					Page page = jobs.get(first + i);
-					this.counters.phase.generated++;
+					if (page.lightBits == null) {
+						this.counters.phase.generated++;
+						if (this.demand != null) page.renderId = this.demand.render(page.x, page.z, page.cpu);
+					}
 					this.counters.phase.generationCpuSeconds += page.cpu / 1e9;
 					if (page.ready) this.counters.storedColumns += page.values.length;
 				}
-				if (this.materialPages == null && !this.batchProfiles()) {
+				if (!this.shoreline && this.materialPages == null && !this.batchProfiles()) {
 					PublicationProgress.report(this.control, PublicationProgress.Step.GENERATE, first + count, jobs.size());
 				}
 			}
@@ -970,12 +1115,19 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	@Override public boolean finiteHeight(int x, int z) {
+		boolean finite = this.finite(x, z);
+		if (this.prices != null) this.prices.read(x, z, 2, finite ? 1.0 : Double.NaN);
+		return finite;
+	}
+
+	private boolean finite(int x, int z) {
 		long key = this.tileKey(x, z);
 		Page page = this.batchProfiles() ? this.pages.getAndMoveToLast(key) : this.pages.get(key);
 		if (this.batchProfiles()) this.recent = page;
 		// One nonfinite core cell cancels the shortcut for this entire tile. Only an actual
 		// ordered read at that cell may report the original missing-surface refusal.
-		if (page == null || !page.ready || !page.allFinite) return Double.isFinite(height(x, z));
+		if (page == null || !page.ready || !page.allFinite) return Double.isFinite(readHeight(x, z, false));
+		long start = this.demand != null && page.renderId > 0 ? PublicationCounters.cpu() : 0;
 		var site = this.domain.exactSample(x, z);
 		if (site == null || site.kind() != AdaptiveDrainage.Kind.OWNED) return false;
 		this.control.check();
@@ -986,10 +1138,33 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			phase.hits++;
 			phase.finiteHits++;
 		}
+		if (this.demand != null && page.renderId > 0) this.demand.cached(page.renderId, x, z, false, start);
+		if (page.price != null) page.price.use(x, z);
 		return true;
 	}
 
 	@Override public double height(int x, int z) {
+		double value = this.readHeight(x, z, true);
+		if (this.prices != null) this.prices.read(x, z, 1, value);
+		return value;
+	}
+
+	@Override public double candidateHeight(int x, int z, Probe probe) {
+		probe.pending = Double.NaN;
+		double value = this.readHeight(x, z, false, probe);
+		if (this.prices != null) this.prices.read(x, z, 3, value);
+		return value;
+	}
+
+	@Override public void consumeCandidate(int x, int z, double blocks) {
+		this.hybrid.consume(x, z, blocks);
+	}
+
+	private double readHeight(int x, int z, boolean numeric) {
+		return this.readHeight(x, z, numeric, null);
+	}
+
+	private double readHeight(int x, int z, boolean numeric, Probe probe) {
 		var site = this.domain.exactSample(x, z);
 		if (site == null || site.kind() != AdaptiveDrainage.Kind.OWNED) return Double.NaN;
 		this.control.check();
@@ -1005,6 +1180,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				return Double.NaN;
 			}
 			if (page.ready) {
+				long start = this.demand != null && page.renderId > 0 ? PublicationCounters.cpu() : 0;
 				int at = page.find(this.index(x, z));
 				if (at >= 0) {
 					if (this.diagnostics) {
@@ -1016,11 +1192,29 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 						throw new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.MISSING_SURFACE,
 							"Nonfinite filtered native terrain at " + x + ", " + z);
 					}
-					return raw * this.units;
+					double value = this.accept(page, this.index(x, z), x, z, raw, numeric, probe);
+					if (this.demand != null && page.renderId > 0) {
+						this.demand.cached(page.renderId, x, z, numeric || probe != null, start);
+					}
+					return value;
 				}
 			}
 		}
 		if (this.batchProfiles()) throw new IllegalStateException("missing bounded publication page");
+		if (this.hybrid != null) {
+			long key = this.tileKey(x, z);
+			if (this.hybrid.light(key)) {
+				if (page == null && !this.hybrid.certified(key, this)) return Double.NaN;
+				Page patch = this.hybrid.patch(x, z, this.control::check, this.diagnostics ? phase : null);
+				int index = HybridPublication.patchIndex(x, z);
+				float raw = patch.values[index];
+				if (!Float.isFinite(raw)) {
+					throw new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.MISSING_SURFACE,
+						"Nonfinite light placement at " + x + ", " + z);
+				}
+				return this.accept(patch, index, x, z, raw, numeric, probe);
+			}
+		}
 		if (!this.diagnostics) return this.scalar.height(x, z);
 		this.loading = this.generated = false;
 		double value = this.scalar.height(x, z);
@@ -1030,6 +1224,20 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			phase.generationCpuSeconds += (PublicationCounters.cpu() - this.cpuStart) / 1e9;
 		}
 		return value;
+	}
+
+	private double accept(Page page, int index, int x, int z, float raw, boolean numeric, Probe probe) {
+		if (page.price != null) page.price.use(x, z);
+		double blocks = raw * this.units;
+		if (this.shoreline && this.diagnostics && !page.consumed) {
+			page.consumed = true;
+			this.counters.phase.consumedTiles++;
+		}
+		if (page.lightBits != null && (page.lightBits[index >>> 6] & (1L << index)) != 0) {
+			if (numeric) this.hybrid.consume(x, z, blocks);
+			else if (probe != null) probe.pending = blocks;
+		}
+		return blocks;
 	}
 
 	private boolean scalarAdmission(Bounds bounds) {
@@ -1055,7 +1263,12 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		try {
 			this.releaseReplay();
 			this.releaseMaterialView();
+			if (this.hybrid != null) {
+				this.hybrid.close();
+				this.hybrid = null;
+			}
 			if (this.placement != null) this.placement.close();
+			if (this.demand != null) this.demand.close();
 			this.pages.clear();
 			this.window = null;
 			this.materialColumns = null;
@@ -1074,7 +1287,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			if (this.materialPayload > 0) this.memory.handoff(0, this.control::cancelled);
 			else this.memory.release();
 		}
-		if (this.report) System.err.println("RTF_PUBLICATION " + this.metrics());
+		if (this.report) System.err.println((this.shoreline ? "RTF_PLACEMENT " : "RTF_PUBLICATION ") + this.metrics());
 	}
 
 	/** One immutable rank index and one packed raw float per requested tile column. */
@@ -1082,10 +1295,16 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		final int x, z;
 		final long key;
 		final long[] bits;
+		long[] lightBits;
 		private final int[] offsets;
-		int columns;
+		int columns, renderId;
+		UnitPriceTrace.Image price;
+
+		void retirePrice(String reason) {
+			if (this.price != null) this.price.retire(reason);
+		}
 		float[] values;
-		boolean rejected, ready, allFinite, hasEdit;
+		boolean rejected, ready, allFinite, hasEdit, consumed;
 		long cpu;
 		PublicationCounters.Phase last;
 		RuntimeException failure;
@@ -1099,12 +1318,14 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		}
 
 		long bytes() {
-			return pageBytes(this.bits.length) + (this.values == null ? 0 : heightBytes(this.values.length));
+			return pageBytes(this.bits.length) + (this.values == null ? 0 : heightBytes(this.values.length))
+				+ (this.lightBits == null ? 0 : lightBytes(this.lightBits.length));
 		}
 
 		// The grant also covers headers, maps and rehash space. Credit only arrays we actually hold.
 		long payload() {
 			return (long) Long.BYTES * this.bits.length + (long) Integer.BYTES * this.offsets.length
+				+ (this.lightBits == null ? 0 : (long) Long.BYTES * this.lightBits.length)
 				+ (this.values == null ? 0 : (long) Float.BYTES * this.values.length);
 		}
 
@@ -1129,15 +1350,17 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		private final TileGenerator generator;
 		private final FluvialOverlay overlay;
 
-		Worker(GeneratorContext context, FluvialOverlay overlay, NativeAdaptivePlacementBase.Layout layout) {
-			this.filters = new WorldFilters(context);
+		Worker(GeneratorContext context, FluvialOverlay overlay, NativeAdaptivePlacementBase.Layout layout, WorldFilters filters) {
+			this.filters = filters;
 			this.generator = new TileGenerator(context.generator.getHeightmap(), this.filters,
 				layout.tileSize(), layout.borderChunks(), layout.batchCount());
 			this.overlay = overlay;
 		}
 
 		@Override public void generate(Page page, Runnable check) {
-			try (var tile = this.generator.generatePlacementBase(page.x, page.z, this.overlay, check)) {
+			var cost = page.price == null ? null : new TileCost();
+			try (var tile = this.generator.generatePlacementBase(page.x, page.z, this.overlay, check, cost)) {
+				if (cost != null) page.price.full(cost);
 				Size size = tile.getBlockSize();
 				var cells = tile.getBacking();
 				int at = 0;

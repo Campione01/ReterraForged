@@ -383,6 +383,88 @@ public class ExactProfileAssemblyTest {
     }
 
     @Test
+    void failedStationLinksReturnOnlyTheirReservation() {
+        class Account implements AdaptiveLakeShore.OwnedBase, BlockCompositionAssembly.Lease {
+            final OutOfMemoryError failure = new OutOfMemoryError("station links");
+            long pending, live;
+
+            @Override public double height(int x, int z) { return 96; }
+            @Override public void reserveRequired(String part, long bytes) {
+                if (part.equals("profile-columns")) pending += bytes;
+            }
+            @Override public void allocated(String part, long bytes) {
+                if (!part.equals("profile-columns")) return;
+                if (live != 0) throw failure;
+                pending -= bytes;
+                live += bytes;
+            }
+            @Override public void retire(String part, long bytes) {
+                if (part.equals("profile-columns")) live -= bytes;
+            }
+        }
+        var account = new Account();
+        assertSame(account.failure, assertThrows(OutOfMemoryError.class, () -> RelictMouthTest.compileOpenBranch(account)));
+        assertEquals(0, account.pending);
+        assertEquals(0, account.live);
+    }
+
+    @Test
+    void everyRadixPassChecksBothScansAndRetiresScratchOnCancellation() {
+        for (boolean hybrid : new boolean[]{false, true}) {
+            class SortProbe extends Probe implements BlockCompositionAssembly.Lease, SolveControl {
+                long scratch;
+                int checks;
+
+                SortProbe() { super(Integer.MAX_VALUE); }
+                @Override public boolean hybrid() { return hybrid; }
+                @Override public void allocated(String part, long bytes) {
+                    if (part.equals("profile-sort")) scratch += bytes;
+                }
+                @Override public void retire(String part, long bytes) {
+                    if (part.equals("profile-sort")) scratch -= bytes;
+                }
+                // The river fits one polling interval and uses six count/scatter passes.
+                @Override public boolean cancelled() { return scratch > 0 && ++checks == 12; }
+                @Override public void progress(String phase, double fraction) {}
+            }
+            var source = new SortProbe();
+            assertThrows(CancellationException.class, () -> compile(river(), source, source));
+            assertEquals(hybrid ? "RESOLVE" : "REPLAY", source.stages.getLast());
+            assertEquals(0, source.scratch);
+        }
+    }
+
+    @Test
+    void hybridContactChecksVisitATreeWithoutAnyAlignedRow() {
+        var form = confluence(true);
+        // Separate stream 1. Only the first tree owns raw row zero.
+        form.vectors.receiving[1] = -1;
+        form.vectors.x[2] = form.vectors.x[3] = 8;
+        class ContactProbe extends Probe implements BlockCompositionAssembly.Lease, SolveControl {
+            boolean gate, secondTree;
+            int checks;
+
+            ContactProbe() { super(Integer.MAX_VALUE); }
+            @Override public boolean hybrid() {
+                if (gate) secondTree = true;
+                return true;
+            }
+            @Override public void allocated(String part, long bytes) {
+                if (part.equals("profile-contacts") && stages.getLast().equals("RESOLVE")) gate = true;
+            }
+            @Override public void retire(String part, long bytes) {
+                if (part.equals("profile-contacts")) gate = false;
+            }
+            // One bed walk and two graph walks. A raw-index check misses the bed walk.
+            @Override public boolean cancelled() { return gate && secondTree && ++checks == 3; }
+            @Override public void progress(String phase, double fraction) {}
+        }
+        var source = new ContactProbe();
+        assertThrows(CancellationException.class, () -> compile(form, source, source));
+        assertFalse(source.gate);
+    }
+
+    @Test
     void replayUnwindsBetweenGrantAndAllocationAndOnResolveOrEmitFailure() {
         var form = river();
         for (String point : List.of("GRANT", "RESOLVE", "REPLAY")) {

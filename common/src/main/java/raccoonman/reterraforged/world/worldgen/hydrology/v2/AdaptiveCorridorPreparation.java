@@ -40,7 +40,11 @@ public final class AdaptiveCorridorPreparation implements AdaptiveEpochInput.Cor
         for (int from = 0; from < flow.nodeCount(); from++) {
             if ((from & 1023) == 0) control.check();
             int to = flow.receiver(from);
-            if (to < 0 || !flow.owned(from) || !flow.owned(to) || flow.weightedArea(from) < profile.areaChannel) continue;
+            if (to < 0 || !flow.owned(from) || !flow.owned(to)) continue;
+            // Below threshold, survey only a previously committed regular reach. FineCorridor.target
+            // still prevents new migration and EpochPlanform.bind checks both anchors and the basin.
+            boolean below = flow.weightedArea(from) < profile.areaChannel;
+            if (below && (!(flow instanceof RegularFlow) || !inherited.test(flow.nodeKey(from)))) continue;
             var head = materialAt(state, flow.x(from), flow.z(from));
             var tail = materialAt(state, flow.x(to), flow.z(to));
             if (head == null || tail == null) continue;
@@ -51,10 +55,11 @@ public final class AdaptiveCorridorPreparation implements AdaptiveEpochInput.Cor
                 profile.baseWidth(flow.weightedArea(to)), flow.elevation(from) - profile.freeboard,
                 flow.elevation(to) - profile.freeboard, drop / length, Math.min(head.cover(), tail.cover()),
                 Math.max(head.resistance(), tail.resistance()));
-            if (FineCorridor.target(reach, flow.weightedArea(from), profile.areaChannel) == 0 &&
+            if (!below && FineCorridor.target(reach, flow.weightedArea(from), profile.areaChannel) == 0 &&
                 !inherited.test(reach.id())) continue;
             var field = support.forEdge(flow, state, from, to);
             if (field == null) continue;
+            if (flow instanceof RegularFlow) field = new RegularCorridors.MaterialField(state, field);
             double width = Math.max(reach.startWidth(), reach.endWidth());
             double depth = profile.baseDepth(Math.max(flow.weightedArea(from), flow.weightedArea(to)), width);
             candidates.add(new AdaptiveEpochInput.Candidate(reach, field, sectionLimit, depth,

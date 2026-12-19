@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.*;
 
+@NativeEvolutionFixture
 class HydrologyMaterialReleaseTest {
     @Test
     void cancellationAtNetworkOrBeltReturnsAllMaterialBeforePublication() {

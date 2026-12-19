@@ -18,6 +18,7 @@ final class NativeCensusMetrics {
 	private static final com.sun.management.OperatingSystemMXBean PROCESS =
 		ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean bean ? bean : null;
 
+	long affineSeaColumns, affineLandColumns, exactColumns, contourReads, contourEdges;
 	long heightReads, fixedPinHeightReads, rawLandColumns, anchorLookups, unresolvedAnchorColumns, resolvedAnchors;
 	long fringeColumns, boundedTiles, boundedHits, boundedVisited, fullProjections, fullOwnerLookups, beyondLimit, closedMisses;
 	long oceanQueries, dryQueries, seaTiles, seaColumns, dryOwnedTiles, dryOwnedColumns, dryForeignTiles, dryForeignColumns;
@@ -55,6 +56,8 @@ final class NativeCensusMetrics {
 
 	@Override public String toString() {
 		return "heightReads=" + this.heightReads + " fixedPinHeightReads=" + this.fixedPinHeightReads
+			+ " affineSeaColumns=" + this.affineSeaColumns + " affineLandColumns=" + this.affineLandColumns
+			+ " exactColumns=" + this.exactColumns + " contourReads=" + this.contourReads + " contourEdges=" + this.contourEdges
 			+ " rawLandColumns=" + this.rawLandColumns + " anchorLookups=" + this.anchorLookups
 			+ " unresolvedAnchorColumns=" + this.unresolvedAnchorColumns + " resolvedAnchors=" + this.resolvedAnchors
 			+ " ownerColumnChecks=" + (this.rawLandColumns + this.unresolvedAnchorColumns) + " fringeColumns=" + this.fringeColumns

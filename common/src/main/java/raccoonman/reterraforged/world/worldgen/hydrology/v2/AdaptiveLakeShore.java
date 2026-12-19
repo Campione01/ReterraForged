@@ -11,6 +11,13 @@ public final class AdaptiveLakeShore {
         double height(int x, int z);
     }
 
+    /** The fixed overlay makes the seed coordinates knowable before any component is visited.
+     * A prefetch never consumes a survey column, settles membership or reports a deferred error. */
+    public interface SeedPlan extends OwnedBase {
+        void seed(int x, int z, double plane);
+        void renderSeeds();
+    }
+
     interface LatticeSupport {
         int lakeAt(int node);
         double plane(int lake);
@@ -86,18 +93,24 @@ public final class AdaptiveLakeShore {
                 && height < plane && sampled.relative < plane ? lake : -1;
             return new LakeShoreRefinement.Site(height, candidate, protectedDry);
         }, columnLimit, control);
-        for (int row = (int) minRow; row <= maxRow; row++) {
-            control.check();
-            for (int col = (int) minCol; col <= maxCol; col++) {
-                int node = row * header.width + col;
-                if (support.lakeAt(node) >= 0 || support.holdsDry(node)) continue;
-                int lake = adjacentLake(support, node, header.width);
-                if (lake < 0) continue;
-                int x = Math.toIntExact(originX + (long) col * spacing);
-                int z = Math.toIntExact(originZ + (long) row * spacing);
-                survey.include(x, z, lake);
+        SeedPlan plan = base instanceof SeedPlan batched ? batched : null;
+        for (int pass = plan == null ? 1 : 0; pass <= 1; pass++) {
+            for (int row = (int) minRow; row <= maxRow; row++) {
+                control.check();
+                for (int col = (int) minCol; col <= maxCol; col++) {
+                    int node = row * header.width + col;
+                    if (support.lakeAt(node) >= 0 || support.holdsDry(node)) continue;
+                    int lake = adjacentLake(support, node, header.width);
+                    if (lake < 0) continue;
+                    int x = Math.toIntExact(originX + (long) col * spacing);
+                    int z = Math.toIntExact(originZ + (long) row * spacing);
+                    if (pass == 0) plan.seed(x, z, support.plane(lake));
+                    else survey.include(x, z, lake);
+                }
+                if (pass == 1) PublicationProgress.report(control, PublicationProgress.Step.SHORE,
+                    (int) (row - minRow + 1), (int) (maxRow - minRow + 1));
             }
-            PublicationProgress.report(control, PublicationProgress.Step.SHORE, (int) (row - minRow + 1), (int) (maxRow - minRow + 1));
+            if (pass == 0) plan.renderSeeds();
         }
         return survey.finish();
     }

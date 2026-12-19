@@ -68,6 +68,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBundleVerifier;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationService;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
@@ -345,8 +346,44 @@ class RealisticEndToEndTest {
 				this.pumpUntil(() -> !this.coordinator.state().busy(), "failed run");
 				assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "the previous result stays usable");
 				assertSame(first, this.coordinator.readyResult(draft));
+				// One byte cannot fund domain discovery. The full editor reports a lower bound
+				// before a complete lattice (and therefore a full forecast) exists.
+				var full = FluvialPreparationRefusedException.find(this.coordinator.failure());
+				assertNotNull(full);
+				assertEquals(FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY, full.kind());
+				assertNull(full.memory());
+				assertNotNull(full.forecast());
+				assertTrue(full.forecast().lowerBound());
+				assertTrue(full.forecast().requiredMiB() > full.forecast().maximumMiB());
 				var words = (TranslatableContents) FluvialMessages.describe(this.coordinator.failure(), this.coordinator.error()).getContents();
-				assertEquals(RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY, words.getKey());
+				assertEquals("reterraforged.gui.fluvial.refusal.memoryForecastLowerBound", words.getKey());
+
+				// Quick Hydrology has no full-mode forecast. It reports the actual free heap
+				// for the same discovery failure without replacing the held standard result.
+				var quick = preset.copy();
+				quick.fluvialErosion().fastMode = true;
+				var quickDraft = RealisticPreparation.draft(quick, SEED);
+				this.coordinator.updateDraft(true, quickDraft);
+				assertTrue(this.coordinator.start(refused.computation(quick, noises)));
+				this.pumpUntil(() -> !this.coordinator.state().busy(), "quick memory refusal");
+				assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
+				assertNull(this.coordinator.readyResult(quickDraft));
+				assertSame(first, this.coordinator.resultFor(draft));
+				var fast = FluvialPreparationRefusedException.find(this.coordinator.failure());
+				assertNotNull(fast);
+				assertEquals(FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY, fast.kind());
+				assertNull(fast.forecast());
+				assertNotNull(fast.memory());
+				assertEquals(FluvialQuality.DRAFT, fast.memory().requestedQuality());
+				assertEquals(0L, fast.memory().availableMiB());
+				assertTrue(fast.memory().requiredMiB() > fast.memory().availableMiB());
+				assertNull(fast.memory().recommendedQuality());
+				var quickWords = (TranslatableContents) FluvialMessages.describe(this.coordinator.failure(), this.coordinator.error()).getContents();
+				assertEquals(RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY, quickWords.getKey());
+
+				this.coordinator.updateDraft(true, draft);
+				assertEquals(FluvialPreviewState.READY, this.coordinator.state());
+				assertSame(first, this.coordinator.readyResult(draft));
 			}
 		}
 		this.coordinator.close();

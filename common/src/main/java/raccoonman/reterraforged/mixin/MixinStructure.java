@@ -29,6 +29,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.structure.FluvialStructureFootprint;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
 
@@ -47,8 +48,8 @@ public class MixinStructure {
 		// Retain the same biome predicate, generation point, and structure rules for both prediction and actual starts.
 		return new GenerationContext(generation.registryAccess(), generation.chunkGenerator(), generation.biomeSource(),
 			generation.randomState(), generation.structureTemplateManager(), generation.random(), generation.seed(),
-			generation.chunkPos(), generation.heightAccessor(), biome -> generation.validBiome().test(biome)
-				|| reterraforged$isTreasureShore(context, generation.chunkPos()));
+			generation.chunkPos(), generation.heightAccessor(),
+			reterraforged$treasureBiomes(context, generation.chunkPos(), generation.validBiome()));
 	}
 
 	@Unique
@@ -57,9 +58,17 @@ public class MixinStructure {
 	}
 
 	@Unique
-	private static boolean reterraforged$isTreasureShore(GeneratorContext context, ChunkPos chunk) {
-		Cell cell = new Cell();
-		context.lookup.applyCell(cell.reset(), chunk.getMiddleBlockX(), chunk.getMiddleBlockZ(), false);
+	private static Predicate<Holder<Biome>> reterraforged$treasureBiomes(GeneratorContext context, ChunkPos chunk,
+			Predicate<Holder<Biome>> validBiome) {
+		// Both prediction and generation enter here before onTopOfChunkCenter. Keep the published tile
+		// through the later biome check even if its cache entry expires or the last feature drops it.
+		Tile tile = context.cache.provideAtChunk(chunk.x, chunk.z);
+		return biome -> validBiome.test(biome) || reterraforged$isTreasureShore(context,
+			tile.lookup(chunk.getMiddleBlockX(), chunk.getMiddleBlockZ()));
+	}
+
+	@Unique
+	private static boolean reterraforged$isTreasureShore(GeneratorContext context, Cell cell) {
 		if (cell.height < context.levels.water(-8) || cell.height > context.levels.water(8)) return false;
 		return cell.terrain.isCoast() || cell.terrain == TerrainType.ISLAND_BEACH || cell.terrain.isShallowOcean();
 	}

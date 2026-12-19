@@ -33,6 +33,8 @@ public final class AdaptiveFacts {
     private final LakeShoreRefinement lakeShore;
     private final List<FineCorridor.Span> fineCorridors;
     private final AdaptiveCoverage coverage;
+    // Regular publication owns its frozen columns independently of the live drainage graph.
+    private final boolean independentCoverage;
     private final EpochHistoryFacts epochHistory;
     private final LandformFacts landformFacts;
     private final BlockFacts blockFacts;
@@ -40,6 +42,13 @@ public final class AdaptiveFacts {
 
     private AdaptiveFacts(LakeShoreRefinement lakeShore, List<FineCorridor.Span> fineCorridors, AdaptiveCoverage coverage,
                           EpochHistoryFacts epochHistory, LandformFacts landformFacts, BlockFacts blockFacts) {
+        this(lakeShore, fineCorridors, coverage, epochHistory, landformFacts, blockFacts, false);
+    }
+
+    private AdaptiveFacts(LakeShoreRefinement lakeShore, List<FineCorridor.Span> fineCorridors, AdaptiveCoverage coverage,
+                          EpochHistoryFacts epochHistory, LandformFacts landformFacts, BlockFacts blockFacts,
+                          boolean independentCoverage) {
+        this.independentCoverage = independentCoverage;
         this.lakeShore = lakeShore;
         this.fineCorridors = List.copyOf(fineCorridors);
         this.coverage = coverage;
@@ -59,6 +68,11 @@ public final class AdaptiveFacts {
     static AdaptiveFacts of(LakeShoreRefinement shore, List<FineCorridor.Span> fineCorridors, AdaptiveDrainage.Snapshot snapshot) {
         if (shore != null && shore.size() == 0) shore = null;
         if (shore == null && fineCorridors.isEmpty() && snapshot == null) return EMPTY;
+        if (snapshot instanceof RegularFlow grid) {
+            var published = RegularCoverage.publish(grid, fineCorridors);
+            return new AdaptiveFacts(shore, published.corridors(), published.coverage(), EpochHistoryFacts.EMPTY,
+                LandformFacts.EMPTY, BlockFacts.EMPTY, true);
+        }
         return new AdaptiveFacts(shore, fineCorridors.stream().sorted(Comparator.comparingLong(FineCorridor.Span::reach)).toList(),
             snapshot == null ? null : AdaptiveCoverage.of(snapshot), EpochHistoryFacts.EMPTY, LandformFacts.EMPTY, BlockFacts.EMPTY);
     }
@@ -66,19 +80,19 @@ public final class AdaptiveFacts {
     AdaptiveFacts withEpochHistory(EpochHistoryFacts history) {
         Objects.requireNonNull(history, "epoch history");
         if (history == epochHistory || history.isEmpty() && epochHistory.isEmpty()) return this;
-        return new AdaptiveFacts(lakeShore, fineCorridors, coverage, history, landformFacts, blockFacts);
+        return new AdaptiveFacts(lakeShore, fineCorridors, coverage, history, landformFacts, blockFacts, independentCoverage);
     }
 
     AdaptiveFacts withLandformFacts(LandformFacts facts) {
         Objects.requireNonNull(facts, "landform facts");
         if (facts == landformFacts || facts.isEmpty() && landformFacts.isEmpty()) return this;
-        return new AdaptiveFacts(lakeShore, fineCorridors, coverage, epochHistory, facts, blockFacts);
+        return new AdaptiveFacts(lakeShore, fineCorridors, coverage, epochHistory, facts, blockFacts, independentCoverage);
     }
 
     AdaptiveFacts withBlockFacts(BlockFacts facts) {
         Objects.requireNonNull(facts, "block facts");
         if (facts == blockFacts || facts.isEmpty() && blockFacts.isEmpty()) return this;
-        return new AdaptiveFacts(lakeShore, fineCorridors, coverage, epochHistory, landformFacts, facts);
+        return new AdaptiveFacts(lakeShore, fineCorridors, coverage, epochHistory, landformFacts, facts, independentCoverage);
     }
 
     public LakeShoreRefinement lakeShore() {
@@ -148,7 +162,7 @@ public final class AdaptiveFacts {
         bytes = Math.addExact(bytes, LakeShoreRefinement.actualShoreBytes(facts.lakeShore));
         // Coverage, Bounds, Profile and Coverage totals, plus the frozen view or decoded pages.
         if (facts.coverage == null) return bytes;
-        long view = AdaptiveCoverage.actualLeafViewBytes(facts.coverage, graphLive);
+        long view = AdaptiveCoverage.actualLeafViewBytes(facts.coverage, graphLive && !facts.independentCoverage);
         return Math.addExact(bytes, Math.addExact(176L, view));
     }
 
@@ -180,7 +194,8 @@ public final class AdaptiveFacts {
 
     /** While the graph owns the frozen leaf columns, only their view is additional. */
     public long additionalBytes() {
-        long borrowed = coverage == null ? 0 : Math.subtractExact(coverage.bytes(), coverage.additionalBytes());
+        long borrowed = coverage == null || independentCoverage ? 0
+            : Math.subtractExact(coverage.bytes(), coverage.additionalBytes());
         return Math.subtractExact(bytes(), borrowed);
     }
 

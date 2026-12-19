@@ -30,9 +30,9 @@ import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResol
  * unit is {@code unitsPerNormalized} blocks, the context's {@code Levels.worldHeight} (never the preset's world height).
  * <p>
  * {@link #mark} samples the read layer with the cell's height before climate and filters: it sets the landform, the river or lake
- * terrain (through {@link FluvialMarks}, with the real channel width) and protects every cell the sample sets absolutely, so the
- * filters leave its height alone and {@link #compose} sees the same base on the Tile path and the uncached path. {@link #compose}
-	 * samples again with the height after the filters and writes height, landform and water level. A rill's exact bed and
+ * terrain (through {@link FluvialMarks}, with the real channel width) and protects every cell the sample sets absolutely.
+ * Certified shores are applied later: {@link #compose} uses their stored base on both paths and the caller's terrain
+ * elsewhere, then writes height, landform and water level. A rill's exact bed and
 	 * water are separate from the interpolated terrain height so the groove stays within its prepared block columns.
  */
 public final class RealisticFluvialOverlay implements FluvialOverlay {
@@ -396,15 +396,14 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 			return false;
 		}
 		BlockSample sample = (BlockSample) scratch;
-		double raw = cell.height * this.unitsPerNormalized;
-		island.reader.sample(bx, bz, raw, sample);
+		double base = island.reader.sampleForPlacement(bx, bz, cell.height * this.unitsPerNormalized, sample);
 		float height = (float) (sample.height / this.unitsPerNormalized);
 		var exact = sample.exactColumn;
 		boolean override = exact != null && exact.overridesPlacement();
 		if (override) {
 			height = WaterSurfaceResolver.encodedFloor(height, exact.solidTopY(), (int) this.unitsPerNormalized);
 			if (!Float.isFinite(height)) {
-				island.reader.sampleWithoutBlockOverrides(bx, bz, raw, sample);
+				island.reader.sampleWithoutBlockOverrides(bx, bz, base, sample);
 				height = (float) (sample.height / this.unitsPerNormalized);
 				exact = null;
 				override = false;

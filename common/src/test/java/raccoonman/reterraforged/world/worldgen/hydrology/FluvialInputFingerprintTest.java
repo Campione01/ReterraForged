@@ -35,8 +35,8 @@ class FluvialInputFingerprintTest {
 		var withoutShore = preset.copy();
 		withoutShore.world().properties.shoreDepth = 0;
 		assertEquals("46445064d8bc63561aeaebf5ab6b39b4b46ac522bb50dd9ddc66723d15d8cf59", FluvialInputFingerprint.from(withoutShore).value());
-		// Delta 12 adds the active Round 6 fields to the production settings identity.
-		assertEquals("403510865db2b942cfcadc23c433c1896c3867ccb85ddc0a3e444e2747339242", FluvialInputFingerprint.settings(preset.fluvialErosion()).value());
+		// The delivery model adds the non-legacy strata and bank settings to the production identity.
+		assertEquals("ec81d7b2253688ebdf60af87dab023833cb425cb6da69dad025fb2374d47c88a", FluvialInputFingerprint.settings(preset.fluvialErosion()).value());
 		var climate = preset.copy();
 		climate.climate().moisture.seedOffset += 1;
 		assertEquals("83478fba1858b13c7ac00a69a42faafdd54bf1e89c58e3109e8b2cbd381bed64", FluvialInputFingerprint.from(climate).value());

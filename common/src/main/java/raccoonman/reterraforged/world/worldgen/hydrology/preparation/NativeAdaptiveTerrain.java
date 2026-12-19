@@ -30,7 +30,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses.Height {
 	private static final int FINE = GeodesicLandRegion.FINE_SPACING;
 	private static final byte OWNED = 1, FOREIGN = 2, NOT_LAND = 3, UNOWNED = 4;
-	private static final byte RAW_SEA = 0, RAW_FOREIGN = 1, RAW_LAND = 2;
+	static final byte RAW_SEA = 0, RAW_FOREIGN = 1, RAW_LAND = 2;
 	private static final byte RAW_OWNED = 3, RAW_GUARD = 4;
 	private static final byte RAW_BOUNDED_OWNED = 5, RAW_BOUNDED_FOREIGN = 6, RAW_UNATTACHED = 7;
 	private static final long EMPTY_REFUSAL_BYTES = new RefusedLand().retainedBytes();
@@ -60,6 +60,7 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 	private final float water;
 	private final float shallowOcean;
 	private final RowParallel rows;
+	private final CensusMode mode;
 	private final TerrainFrameCache frames;
 	private float[] frame = new float[FRAME_COLUMNS];
 	// A seam or a corner can alternate among four disk frames for consecutive exact pass reads.
@@ -73,6 +74,13 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 	NativeAdaptiveTerrain(Heightmap heightmap, HydrologyDomainDescriptor descriptor,
 		CanonicalLandmassResolver.Scope ownerScope, SolveControl control, int workers, @Nullable ThreadFactory factory,
 		@Nullable TerrainScratch scratch) {
+		this(heightmap, descriptor, ownerScope, control, workers, factory, scratch, CensusMode.ACTIVE);
+	}
+
+	NativeAdaptiveTerrain(Heightmap heightmap, HydrologyDomainDescriptor descriptor,
+		CanonicalLandmassResolver.Scope ownerScope, SolveControl control, int workers, @Nullable ThreadFactory factory,
+		@Nullable TerrainScratch scratch, CensusMode mode) {
+		this.mode = mode;
 		this.heightmap = Objects.requireNonNull(heightmap);
 		this.descriptor = Objects.requireNonNull(descriptor);
 		this.ownerScope = Objects.requireNonNull(ownerScope);
@@ -109,6 +117,10 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 	}
 
 	Census census(Bounds bounds) {
+		return this.census(bounds, null, null);
+	}
+
+	Census census(Bounds bounds, @Nullable PreparationLattice grid, @Nullable float[] elevations) {
 		this.wideFrame = bounds.area() > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT;
 		if (bandRows(bounds) == FRAME_SIDE) {
 			// One reservation and attempt file cover the row bands and any later epoch rereads.
@@ -120,7 +132,7 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 			long bytes = Math.min(limit, across * down * FRAME_BYTES);
 			this.remember = this.frames.reservePrefill(bytes) && this.frames.admitBatch(bytes);
 		}
-		return new Census(bounds);
+		return new Census(bounds, grid, elevations);
 	}
 
 	@Override public float at(int x, int z) { return this.base(x, z); }
@@ -342,7 +354,8 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 		long anchorSlots = (long) labels * (2 + Math.ceilDiv(depth, FINE));
 		return (long) censusColumns(bounds) * (Float.BYTES + Byte.BYTES) + 4L * across * depth
 			+ 128L * tiles + 9L * anchorSlots + Math.min(Math.min(SEARCH_LANES, workers), tiles) * NativeCensusTile.SEARCH_BYTES
-			+ NativeAdaptiveCoverage.encodingWorkspace(width, depth) + 4096L + Math.ceilDiv(width, FRAME_SIDE);
+			+ NativeAdaptiveCoverage.encodingWorkspace(width, depth) + 4096L + Math.ceilDiv(width, FRAME_SIDE)
+			+ (CensusMode.ACTIVE == CensusMode.OFF ? 0L : Math.min(tiles, workers) * CensusProofLane.BYTES);
 	}
 
 	static int bandRows(Bounds bounds) {
@@ -403,7 +416,13 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 		private int fromZ, toZ, fineZ;
 		private Tile[] tiles;
 
-		private Census(Bounds bounds) {
+		private final PreparationLattice grid;
+		private final float[] elevations;
+		private CensusProofLane[] lanes;
+
+		private Census(Bounds bounds, PreparationLattice grid, float[] elevations) {
+			this.grid = grid;
+			this.elevations = elevations;
 			this.bounds = bounds;
 			this.width = bounds.x1() - bounds.x0();
 			this.across = Math.ceilDiv(this.width, CENSUS_TILE);
@@ -448,43 +467,113 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 			}));
 			this.metrics.anchorLookups += (long) fineRows * this.stride;
 			var ocean = sampledPins ? InlandTerrainBounds.oceanFor(heightmap) : null;
-			this.metrics.measure(Phase.TERRAIN, () -> rows.forTasks(this.tiles.length, task -> {
-				checkBand();
-				int i = task % this.across, j = task / this.across;
-				int x0 = this.bounds.x0() + i * CENSUS_TILE, z0 = fromZ + j * CENSUS_TILE;
-				Tile tile = new Tile(x0, z0, x0 + Math.min(CENSUS_TILE, this.bounds.x1() - x0),
-					z0 + Math.min(CENSUS_TILE, toZ - z0));
-				this.tiles[task] = tile;
-				if (sampledPins) {
-					tile.proof = this.proof(tile, x0, z0, tile.x1, tile.z1, ocean, dry);
-					if (tile.proof != null) return;
+			boolean prove = sampledPins && mode != CensusMode.OFF;
+			this.metrics.measure(Phase.TERRAIN, () -> {
+				if (prove) {
+					this.proofTerrain(ocean, dry);
+				} else {
+					rows.forTasks(this.tiles.length, task -> this.sampleTile(task, sampledPins, null, ocean, dry));
 				}
-				Cell scratch = newCell();
-				for (int z = z0; z < tile.z1; z++) this.landMasks[(z - fromZ) * this.across + i] = 0;
-				if (!sampledPins || tile.x1 - x0 <= Tile.HALF && tile.z1 - z0 <= Tile.HALF) {
-					this.samplePart(tile, i, x0, z0, tile.x1, tile.z1, null, scratch);
-					return;
-				}
-				for (int z = z0; z < tile.z1;) {
-					int endZ = z + Math.min(Tile.HALF, tile.z1 - z);
-					for (int x = x0; x < tile.x1;) {
-						int endX = tile.endX(x);
-						var proof = this.proof(tile, x, z, endX, endZ, ocean, dry);
-						if (proof != null) tile.prove(tile.part(x, z), proof);
-						this.samplePart(tile, i, x, z, endX, endZ, proof, scratch);
-						x = endX;
-					}
-					z = endZ;
-				}
-			}));
+			});
 			this.metrics.measure(Phase.DIRECT_OWNERS, () -> rows.forTasks(this.tiles.length, task -> this.applyKnown(this.tiles[task], true)));
-			this.metrics.measure(Phase.RESOLVE_ANCHORS, this::resolveAnchors);
+			this.metrics.measure(Phase.RESOLVE_ANCHORS, () -> this.resolveAnchors(prove));
 			this.metrics.measure(Phase.DIRECT_OWNERS, () -> rows.forTasks(this.tiles.length, task -> {
 				Tile tile = this.tiles[task];
 				if (tile.missingMask != 0) this.applyKnown(tile, false);
 			}));
 			this.metrics.measure(Phase.BOUNDED_OWNERS, this::boundedOwners);
 			this.metrics.measure(Phase.FULL_OWNERS, this::fullOwners);
+		}
+
+		private void proofTerrain(Heightmap.OceanCoverage ocean, NativeCensusTile.DryBox dry) {
+			if (this.lanes == null) {
+				int count = Math.min(rows.threads(), this.across * Math.ceilDiv(this.heights.length / this.width, CENSUS_TILE));
+				this.lanes = new CensusProofLane[count];
+				for (int i = 0; i < count; i++) this.lanes[i] = new CensusProofLane(heightmap, mode, this.grid, this.elevations);
+			}
+			// A live promotion can admit more workers than the initial workspace covers.
+			// As in boundedOwners, each numbered task owns its slot until the batch drains.
+			// Short batches also let a reduced allowance take effect between dispatches.
+			int slots = this.lanes.length;
+			for (int first = 0; first < this.tiles.length;) {
+				int base = first, count = Math.min(slots * 8, this.tiles.length - first);
+				rows.forTasks(Math.min(slots, count), slot -> {
+					for (int offset = slot; offset < count; offset += slots) {
+						this.sampleTile(base + offset, true, this.lanes[slot], ocean, dry);
+					}
+				});
+				first += count;
+			}
+			for (var lane : this.lanes) lane.collect(this.metrics);
+		}
+
+		private void sampleTile(int task, boolean sampledPins, @Nullable CensusProofLane lane,
+				Heightmap.OceanCoverage ocean, NativeCensusTile.DryBox dry) {
+			checkBand();
+			int i = task % this.across, j = task / this.across;
+			int x0 = this.bounds.x0() + i * CENSUS_TILE, z0 = this.fromZ + j * CENSUS_TILE;
+			Tile tile = new Tile(x0, z0, x0 + Math.min(CENSUS_TILE, this.bounds.x1() - x0),
+				z0 + Math.min(CENSUS_TILE, this.toZ - z0));
+			this.tiles[task] = tile;
+			if (sampledPins) {
+				tile.proof = this.proof(tile, x0, z0, tile.x1, tile.z1, ocean, dry);
+				if (tile.proof != null) return;
+			}
+			for (int z = z0; z < tile.z1; z++) this.landMasks[(z - this.fromZ) * this.across + i] = 0;
+			if (lane != null) {
+				this.proveTile(tile, i, ocean, dry, lane);
+				return;
+			}
+			Cell scratch = newCell();
+			if (!sampledPins || tile.x1 - x0 <= Tile.HALF && tile.z1 - z0 <= Tile.HALF) {
+				this.samplePart(tile, i, x0, z0, tile.x1, tile.z1, null, scratch);
+				return;
+			}
+			for (int z = z0; z < tile.z1;) {
+				int endZ = z + Math.min(Tile.HALF, tile.z1 - z);
+				for (int x = x0; x < tile.x1;) {
+					int endX = tile.endX(x);
+					var proof = this.proof(tile, x, z, endX, endZ, ocean, dry);
+					if (proof != null) tile.prove(tile.part(x, z), proof);
+					this.samplePart(tile, i, x, z, endX, endZ, proof, scratch);
+					x = endX;
+				}
+				z = endZ;
+			}
+		}
+
+		private void proveTile(Tile tile, int col, Heightmap.OceanCoverage ocean, NativeCensusTile.DryBox dry,
+				CensusProofLane lane) {
+			boolean full = tile.x1 - tile.x0 == CENSUS_TILE && tile.z1 - tile.z0 == CENSUS_TILE;
+			boolean single = tile.x1 - tile.x0 <= Tile.HALF && tile.z1 - tile.z0 <= Tile.HALF;
+			byte parent = lane.parent(tile.x0, tile.z0, full);
+			for (int z = tile.z0; z < tile.z1;) {
+				int endZ = z + Math.min(Tile.HALF, tile.z1 - z);
+				for (int x = tile.x0; x < tile.x1;) {
+					int endX = tile.endX(x);
+					Kind old = single ? null : this.proof(tile, x, z, endX, endZ, ocean, dry);
+					if (old != null) {
+						tile.prove(tile.part(x, z), old);
+						this.samplePart(tile, col, x, z, endX, endZ, old, null);
+					} else {
+						lane.resolve(x, z, endX - x, endZ - z, parent);
+						for (int row = z; row < endZ; row++) {
+							int at = this.index(x, row), start = (row - z) * Tile.HALF, mask = 0;
+							System.arraycopy(lane.heights, start, this.heights, at, endX - x);
+							System.arraycopy(lane.raw, start, this.kinds, at, endX - x);
+							// A positive height alone grants no owner. Only path-eligible
+							// LAND enters the immutable masks for native anchor resolution.
+							for (int i = x; i < endX; i++) {
+								if (lane.raw[start + i - x] == RAW_LAND) mask |= 1 << (i - tile.x0);
+							}
+							this.landMasks[(row - this.fromZ) * this.across + col] |= mask;
+							tile.land += Integer.bitCount(mask);
+						}
+					}
+					x = endX;
+				}
+				z = endZ;
+			}
 		}
 
 		private Kind proof(Tile tile, int x0, int z0, int x1, int z1, Heightmap.OceanCoverage ocean, NativeCensusTile.DryBox dry) {
@@ -573,7 +662,7 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 			return true;
 		}
 
-		private void resolveAnchors() {
+		private void resolveAnchors(boolean prove) {
 			for (Tile tile : this.tiles) {
 				int area = (tile.x1 - tile.x0) * (tile.z1 - tile.z0);
 				this.metrics.oceanQueries += tile.oceanQueries;
@@ -590,7 +679,10 @@ final class NativeAdaptiveTerrain implements AutoCloseable, NativeAdaptivePasses
 					this.countProof(proof, w * h, h);
 					area -= w * h;
 				}
-				this.metrics.heightReads += area;
+				if (!prove) {
+					this.metrics.heightReads += area;
+					this.metrics.exactColumns += area;
+				}
 				this.metrics.rawLandColumns += tile.land;
 				this.metrics.unresolvedAnchorColumns += tile.missingColumns;
 				int firstX = aligned(tile.x0), firstZ = aligned(tile.z0);

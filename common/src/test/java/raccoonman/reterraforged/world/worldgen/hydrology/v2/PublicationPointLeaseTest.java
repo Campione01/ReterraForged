@@ -83,7 +83,9 @@ class PublicationPointLeaseTest {
         return state;
     }
 
-    private static final long INITIAL = 144 + 2 * (400 + 2 * 64 + 160) + 80 + 5 * 96 + 128 + 2 * 96;
+    // PointDetail holds two samples. Each adds 80 reserved bytes for the SECTION
+    // bounds (eight doubles and two segment ids) and support centre/flag, with padding.
+    private static final long INITIAL = 144 + 2 * (480 + 2 * 64 + 160) + 80 + 5 * 96 + 128 + 2 * 96;
 
     private static long valleyBytes() {
         return 32 + 80 + 5 * 96 + PointMembershipIndex.capacity(9, 1, 9, false);

@@ -91,7 +91,9 @@ class CanonicalEditorAdoptionTest {
 		Path scratch = this.temp.toAbsolutePath();
 		Path log = scratch.resolve("adoption-child.log");
 		// The child inherits the guarded test JVM's Windows priority class and CPU affinity.
-		Process child = new ProcessBuilder(TestJvm.fixedBudget("editor-adoption", 768, "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + scratch, "-XX:-UsePerfData",
+		// At 768 MiB the live evolution projection can refuse this island before export.
+		// Keep real admission enabled and leave room for the detailed solve to reach the adoption checks.
+		Process child = new ProcessBuilder(TestJvm.fixedBudget("editor-adoption", 1024, "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + scratch, "-XX:-UsePerfData",
 			"-cp", System.getProperty("java.class.path"), AdoptionChild.class.getName(), scratch.toString()))
 			.directory(scratch.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
 		boolean exited;

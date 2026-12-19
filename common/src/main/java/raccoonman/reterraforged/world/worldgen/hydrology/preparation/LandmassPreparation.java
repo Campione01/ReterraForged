@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionMetrics;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
@@ -58,6 +60,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.IslandPeak.
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4LakePlacement;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochHistoryFacts;
@@ -108,6 +111,7 @@ public final class LandmassPreparation {
 	private final Supplier<GeneratorContext> contexts;
 	private final CanonicalLandmassResolver.SharedCache topology;
 	private final boolean authorRills;
+	private final NativeStrata.Input strata;
 
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed) {
 		this(preset, noises, seed, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)));
@@ -151,8 +155,14 @@ public final class LandmassPreparation {
 
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin) {
+		this(preset, noises, seed, availableHeap, contexts, forcing, overrides, authorRills, origin,
+			strataFor(preset, seed, forcing));
+	}
+
+	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
+		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin, NativeStrata.Input strata) {
 		this(preset, noises, seed, availableHeap, contexts, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)),
-			AdmissionCollector.shared(), HeapReservations.shared(), forcing, overrides, authorRills, origin);
+			AdmissionCollector.shared(), HeapReservations.shared(), forcing, overrides, authorRills, origin, strata);
 	}
 
 	/** Test hook: the admission collector replaces the process-wide one. */
@@ -182,6 +192,20 @@ public final class LandmassPreparation {
 	private LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		CanonicalLandmassResolver.SharedCache topology, AdmissionCollector admission, HeapReservations reservations,
 		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin) {
+		this(preset, noises, seed, availableHeap, contexts, topology, admission, reservations, forcing, overrides, authorRills, origin,
+			strataFor(preset, seed, forcing));
+	}
+
+	private static NativeStrata.Input strataFor(Preset preset, long seed, ErosionForcing forcing) {
+		// Match FluvialPreparationRequest: the no-uplift control never consumes native layers.
+		return forcing == ErosionForcing.PRODUCTION ? FluvialPreparationRequest.freezeStrata(preset, seed)
+			: NativeStrata.Input.defaults(seed, NativeStrata.DEFAULT_SCALE);
+	}
+
+	private LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
+		CanonicalLandmassResolver.SharedCache topology, AdmissionCollector admission, HeapReservations reservations,
+		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin, NativeStrata.Input strata) {
+		this.strata = Objects.requireNonNull(strata);
 		this.origin = origin;
 		this.preset = Objects.requireNonNull(preset);
 		this.noises = Objects.requireNonNull(noises);
@@ -191,7 +215,7 @@ public final class LandmassPreparation {
 		this.reservations = Objects.requireNonNull(reservations);
 		this.contexts = Objects.requireNonNull(contexts);
 		this.domainFingerprint = IslandDomainFingerprint.from(preset);
-		this.inputFingerprint = FluvialInputFingerprint.from(preset);
+		this.inputFingerprint = FluvialInputFingerprint.from(preset, this.strata);
 		this.forcing = Objects.requireNonNull(forcing);
 		this.overrides = Objects.requireNonNull(overrides);
 		var settings = preset.fluvialErosion();
@@ -845,6 +869,9 @@ public final class LandmassPreparation {
 			heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - HEADROOM);
 			context = this.context();
 			cleanup.first(context::close);
+			if (!fast && this.origin == Origin.OTHER && this.forcing == ErosionForcing.PRODUCTION) {
+				heap.planSurvey(this.memoryInput(plan, workers, FullModeMemoryForecast.Placement.from(context)));
+			}
 			var geometry = new LandmassOwnership(plan.descriptor, TerrainSurfaceSampler.heightmap(context.generator.getHeightmap()),
 				run.cancelled, run.control, this.topology);
 			geometry.prepare(heap::geometry);
@@ -928,7 +955,7 @@ public final class LandmassPreparation {
 					thread.setDaemon(true);
 					thread.setPriority(work.threadPriority());
 					return thread;
-				}, frames, adaptive, attempt.completed.climate())) {
+				}, frames, adaptive, attempt.completed.climate(), this.strata)) {
 				Consumer<HydrologyInput> observer = this.solveInputForTest;
 				if (observer != null) observer.accept(prepared.input());
 				if (plan.authorRills) {
@@ -1154,9 +1181,16 @@ public final class LandmassPreparation {
 
 	private void requireSnapshot() {
 		if (!this.domainFingerprint.equals(IslandDomainFingerprint.from(this.preset))
-			|| !this.inputFingerprint.equals(FluvialInputFingerprint.from(this.preset))
+			|| !this.inputFingerprint.equals(FluvialInputFingerprint.from(this.preset, this.strata))
 			|| !this.settingsFingerprint.equals(CanonicalSettingsFingerprint.of(this.preset.fluvialErosion(), this.forcing, this.overrides))) {
 			throw new IllegalStateException("LandmassPreparation requires an unchanged caller preset snapshot");
+		}
+		// A reload can invalidate this producer, but must never relabel the frozen solve.
+		if (this.forcing == ErosionForcing.PRODUCTION) {
+			var current = FluvialInputFingerprint.strata(this.preset, this.seed, ignored -> {});
+			if (current.scale() != this.strata.scale() || !current.tags().equals(this.strata.tags())) {
+				throw new IllegalStateException("Native strata changed after the landmass snapshot");
+			}
 		}
 	}
 
@@ -1320,6 +1354,7 @@ public final class LandmassPreparation {
 	/** One computation's allowance, held until its workers and context have drained. */
 	final class HeapAllowance implements AutoCloseable, PublicationMemory, PublicationCounters.GrantObserver,
 		NativePublicationSurvey.PartAdmission, NativePublicationSurvey.MaterialStorage {
+		EvolutionMetrics evolutionMetrics;
 		private final Plan plan;
 		private final HeapReservations reservations;
 		private final HeapReservations.Reservation reservation;
@@ -1422,7 +1457,7 @@ public final class LandmassPreparation {
 					Math.max(proof.trial(), Math.addExact(proof.capture(), proof.receipts())));
 				this.schedule.phase(Phase.ROLLBACK, this.proofBase, proof.rollbackBank(), this.epochs.saddleBound(), extra);
 				this.schedule.phase(Phase.NETWORK, this.proofBase, bound.index(), ChannelNetwork.aprioriNetworkWorkspaceBytes(n),
-					ChannelNetwork.aprioriNetworkColumnsBytes(n), extra);
+					ChannelNetwork.aprioriNetworkColumnsBytes(n), extra, FullModeWorkspace.VALLEY_PACK_BYTES);
 				this.schedule.phase(Phase.RILL, this.proofBase, this.plan.authorRills ? RemainingWorkspace.rillUpper(this.grid) : 0);
 				if (this.memoryMetrics) System.err.println("RTF_EROSION fluid=" + fluid + " proof=" + proof);
 			} catch (ArithmeticException unrepresentable) {
@@ -1484,6 +1519,7 @@ public final class LandmassPreparation {
 		}
 
 		@Override public void discardAttempt() {
+			this.publicationBase = 0;
 			releaseReaders();
 			long block = this.parts.bytes("block-facts");
 			if (block != 0) this.parts.retire("block-facts", block);
@@ -1681,6 +1717,9 @@ public final class LandmassPreparation {
 			long returned = Math.min(this.offered, this.reservation.optionalGrant());
 			long required = Math.addExact(overhead, Math.addExact(this.reservation.chargeBase() - returned, capacity));
 			boolean growing = capacity > this.parts.bytes();
+			// Named windows (including the pack memo and its panel pages) grow
+			// independently of admitSolve. Observe the same absolute amount as exchange.
+			if (growing) observeAdmission(required);
 			if (this.memoryMetrics && growing) {
 				System.err.println("RTF_PART phase=" + (part.equals("publication") ? this.pendingStage : part)
 					+ " attempt=" + this.attempt + " epoch=" + this.epoch + " capacity=" + capacity + " live=" + held + " returned=" + returned
@@ -1812,13 +1851,24 @@ public final class LandmassPreparation {
 				&& Thread.currentThread() == this.coordinator;
 		}
 
+		private AdmissionCollector.Reading admissionReading(long bytes, boolean force) {
+			String prior = EvolutionMetrics.admission(this.evolutionMetrics, "admissionCollection");
+			try {
+				return LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap, bytes, force);
+			} finally {
+				EvolutionMetrics.admission(this.evolutionMetrics, prior);
+			}
+		}
+
 		private void recover(HeapReservations.Shortage shortage, BooleanSupplier cancelled, boolean drained, Runnable admit) {
 			long start = this.memoryMetrics ? System.nanoTime() : 0L;
+			String previous = EvolutionMetrics.admission(this.evolutionMetrics, "admissionRecovery");
 			try {
 				this.reservation.awaitReclamation(shortage.required(), cancelled, drained, admit);
 			} catch (HeapReservations.Shortage denied) {
 				throw refusal(denied, true);
 			} finally {
+				EvolutionMetrics.admission(this.evolutionMetrics, previous);
 				if (this.memoryMetrics) System.err.println("RTF_RECOVERY epoch=" + this.epoch + " required=" + shortage.required()
 					+ " before=" + shortage.available() + " after=" + this.reservation.freeForProjection()
 					+ " elapsedNanos=" + (System.nanoTime() - start));
@@ -1864,7 +1914,7 @@ public final class LandmassPreparation {
 				boolean tight = free - pending < (256L << 20) + HEADROOM;
 				if (early == null && tight && !this.nearPressure && free >= pending && this.reservation.soleHolder()) {
 					LatticeSampler.checkCancelled(graph.cancelled());
-					early = LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap, pending, completed > 0);
+					early = admissionReading(pending, completed > 0);
 					free = this.reservation.freeForProjection();
 				}
 				this.nearPressure = free - pending < (256L << 20) + HEADROOM;
@@ -1888,7 +1938,12 @@ public final class LandmassPreparation {
 					return;
 				}
 				if (!this.naturalRecovery && projection && graph != null && graph.wide()) {
-					LandmassPreparation.this.admission.awaitCoveredFloor(shortage.required(), graph.cancelled());
+					String prior = EvolutionMetrics.admission(this.evolutionMetrics, "admissionWait");
+					try {
+						LandmassPreparation.this.admission.awaitCoveredFloor(shortage.required(), graph.cancelled());
+					} finally {
+						EvolutionMetrics.admission(this.evolutionMetrics, prior);
+					}
 				}
 				var baseline = this.reservations.snapshot();
 				boolean force = projection && graph != null && !graph.wide() && graph.editorRequired();
@@ -1896,7 +1951,7 @@ public final class LandmassPreparation {
 				boolean collected = early != null && early.collectionRequested();
 				var reading = this.naturalRecovery || collected
 					? new AdmissionCollector.Reading(freeHeapReading(), collected)
-					: LandmassPreparation.this.admission.measure(LandmassPreparation.this.availableHeap, shortage.required(), force);
+					: admissionReading(shortage.required(), force);
 				long fresh = reading.available();
 				var candidate = refreshed(baseline, fresh, liveAtThisCheck);
 				try {
@@ -2188,10 +2243,27 @@ public final class LandmassPreparation {
 			}
 		}
 
+		private long gameSurveyLimit = Long.MAX_VALUE;
+
+		// In-world admission uses the same forecast, with the owner's original
+		// free-heap reading and the game's reserve. A tight forecast only selects
+		// the bounded final survey. Actual mandatory grants still decide refusal.
+		void planSurvey(FullModeMemoryForecast.Input input) {
+			long peak = FullModeMemoryForecast.MODEL.estimate(input).bytes();
+			var reading = this.reservations.forecast(this.reservation, peak, this.fixedReading.available,
+				this.fixedReading.baseline, input.origin(), false);
+			if (reading.available() < peak) {
+				var placement = input.placement();
+				this.gameSurveyLimit = NativePublicationSurvey.boundedBytes(placement.layout(),
+					placement.tileBytes(), PublicationMode.selected() == PublicationMode.HYBRID);
+			}
+		}
+
 		@Override
 		public long surveyLimit() {
 			long held = this.reservation.guaranteedBytes();
-			return held == 0 ? Long.MAX_VALUE : held - (this.workspace + HEADROOM + this.retainedGeometry);
+			if (held != 0) return held - (this.workspace + HEADROOM + this.retainedGeometry);
+			return this.publicationBase == 0 ? Long.MAX_VALUE : this.gameSurveyLimit;
 		}
 
 		@Override
@@ -2296,6 +2368,10 @@ public final class LandmassPreparation {
 			this.reservation.admitSolve(required, workspace, this.residentArrays, HEADROOM, reading.available, reading.baseline,
 				covered, completed, staged, liveLimit, graph == null ? AdaptiveDrainage.IndexCost.NONE : graph.index());
 			this.workspace = workspace;
+			observeAdmission(Math.addExact(required, this.parts.bytes()));
+		}
+
+		private void observeAdmission(long required) {
 			var observer = LandmassPreparation.this.heapAdmissionsForTest;
 			if (observer != null) observer.accept(required);
 		}

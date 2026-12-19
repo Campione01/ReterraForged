@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochRollbackPages.SparseLayer;
 
 /** Private proposal with a reusable rollback bank for the legacy in-place stage kernels. */
@@ -20,10 +21,11 @@ final class EpochTransaction implements Round6Contracts.Proposal {
     private final float[][] original = new float[9][];
     private final EpochRollbackLayer[] backups = new EpochRollbackLayer[9];
     private final float[] shapeReference;
-    private final SparseLayer lakeFill;
-    private final SparseLayer seaFill;
-    private final SparseLayer incisionFloor;
-    private final EpochRollbackPages floors;
+    // A missing layer owns no journal. An existing but empty layer still owns its directory.
+    private SparseLayer lakeFill;
+    private SparseLayer seaFill;
+    private SparseLayer incisionFloor;
+    private EpochRollbackPages floors;
     private final Account account = new Account();
     private final Map<Integer, Double> ringMobile = new HashMap<>();
     private boolean ringSettlement;
@@ -66,8 +68,21 @@ final class EpochTransaction implements Round6Contracts.Proposal {
     private Round6Contracts.Stage stage;
     private boolean open;
 
+    private final RowParallel workers;
+    // Validation owns this column only after the earlier stock reductions join.
+    private final double[] stockSums;
+
+    RowParallel transactionWorkers() { return workers; }
+
     EpochTransaction(ErosionState state, EpochDrainage topology, ErosionParameters parameters, SolveControl control,
                      boolean[] touched) {
+        this(state, topology, parameters, control, touched, null, null);
+    }
+
+    EpochTransaction(ErosionState state, EpochDrainage topology, ErosionParameters parameters, SolveControl control,
+                     boolean[] touched, RowParallel workers, double[] stockSums) {
+        this.workers = workers;
+        this.stockSums = stockSums;
         this.state = state;
         this.topology = topology;
         this.parameters = parameters;
@@ -78,10 +93,6 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         flags = new byte[state.lattice.size];
         lakeIds = new int[state.lattice.size];
         shapeReference = new float[state.lattice.size];
-        lakeFill = new SparseLayer(state.lattice.size, 0f);
-        seaFill = new SparseLayer(state.lattice.size, 0f);
-        incisionFloor = new SparseLayer(state.lattice.size, Float.NEGATIVE_INFINITY);
-        floors = new EpochRollbackPages(state.lattice.size);
     }
 
     void begin(Round6Contracts.EpochKey next, SedimentTransport.Report sediment, boolean datumChanges) {
@@ -93,7 +104,7 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         if (open) throw new IllegalStateException("previous epoch proposal still open");
         try {
             capture(next, sediment, datumChanges, budget);
-            if (state.epochWriteMask != null) state.epochWriteMask.begin(state.lattice.size);
+            if (state.epochWriteMask != null) state.epochWriteMask.begin(state.lattice.size, control);
             topology.pinMaterial(priorPorts);
             open = true;
         } catch (RuntimeException | Error failure) {
@@ -116,17 +127,21 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         priorScale = state.adaptiveDatumScale;
         priorSlopeCover = state.finalSlopeCover;
         stage = Round6Contracts.Stage.INCISION;
-        save(0, state.z);
-        save(1, datumChanges ? state.z0 : null);
-        saveBackup(2, state.lastDrop);
-        saveBackup(3, state.alluvium);
-        saveBackup(4, state.supply);
-        save(5, state.lakeBedFill, lakeFill);
-        save(6, state.seaFill, seaFill);
-        saveBackup(7, state.deposited);
-        save(8, state.minElevation, incisionFloor);
-        System.arraycopy(state.flags, 0, flags, 0, flags.length);
-        System.arraycopy(state.lakeId, 0, lakeIds, 0, lakeIds.length);
+        if (workers == null) {
+            save(0, state.z);
+            save(1, datumChanges ? state.z0 : null);
+            saveBackup(2, state.lastDrop);
+            saveBackup(3, state.alluvium);
+            saveBackup(4, state.supply);
+            lakeFill = saveSparse(5, state.lakeBedFill, lakeFill, 0f, control);
+            seaFill = saveSparse(6, state.seaFill, seaFill, 0f, control);
+            saveBackup(7, state.deposited);
+            incisionFloor = saveSparse(8, state.minElevation, incisionFloor, Float.NEGATIVE_INFINITY, control);
+            System.arraycopy(state.flags, 0, flags, 0, flags.length);
+            System.arraycopy(state.lakeId, 0, lakeIds, 0, lakeIds.length);
+        } else {
+            captureLayers(datumChanges);
+        }
         lakeLevelStorage = state.lakeLevel;
         lakeOutletStorage = state.lakeOutlet;
         if (oldLakeLevels.length < state.lakeLevel.length) oldLakeLevels = new float[state.lakeLevel.length];
@@ -142,7 +157,14 @@ final class EpochTransaction implements Round6Contracts.Proposal {
             System.arraycopy(oldCorridor, 0, savedCorridor, 0, savedCorridor.length);
         }
         if (touched != null) System.arraycopy(touched, 0, oldTouched, 0, touched.length);
-        floors.save(state.floorRecord, control);
+        // The floor journal can lease and write a cold segment and wait at a live
+        // checkpoint. Keep it on the coordinator, after any snapshot tasks have joined.
+        if (state.floorRecord == null) {
+            floors = null;
+        } else {
+            if (floors == null) floors = new EpochRollbackPages(state.lattice.size);
+            floors.save(state.floorRecord, control);
+        }
         startReleased = sediment.released;
         startLand = sediment.deposited;
         startLake = sediment.lakeFill;
@@ -151,13 +173,44 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         report = sediment;
         startShoal = sediment.seaShoal;
         startCollapse = sediment.settleCollapse;
-        openingStock = stock();
+        openingStock = workers == null ? stock() : summedStock();
         incision = shapeCuts = shapeStart = dryBed = legacyCapture = 0.0;
         shapePending = fringeSnapshot = false;
+        wallRock = wallCover = 0.0;
         slopeCoverChange = 0.0;
         slopeMobileChange = 0.0;
         slopeRoundingBound = 0.0;
         account.clear();
+    }
+
+    // The coordinator owns the port snapshot, the lease and the open transition.
+    private void captureLayers(boolean datumChanges) {
+        workers.forTasks(12, op -> {
+            switch (op) {
+                case 0 -> {
+                    // A worker must not wait at a live checkpoint. The batch checks between tasks.
+                    lakeFill = saveSparse(5, state.lakeBedFill, lakeFill, 0f, SolveControl.NONE);
+                    seaFill = saveSparse(6, state.seaFill, seaFill, 0f, SolveControl.NONE);
+                    incisionFloor = saveSparse(8, state.minElevation, incisionFloor, Float.NEGATIVE_INFINITY, SolveControl.NONE);
+                }
+                case 1 -> stockSums[0] = sum(state.supply);
+                case 2 -> stockSums[1] = sum(state.lakeBedFill);
+                case 3 -> stockSums[2] = sum(state.seaFill);
+                case 4 -> saveBackup(2, state.lastDrop);
+                case 5 -> saveBackup(3, state.alluvium);
+                case 6 -> saveBackup(4, state.supply);
+                case 7 -> saveBackup(7, state.deposited);
+                case 8 -> save(0, state.z);
+                case 9 -> System.arraycopy(state.flags, 0, flags, 0, flags.length);
+                case 10 -> System.arraycopy(state.lakeId, 0, lakeIds, 0, lakeIds.length);
+                case 11 -> save(1, datumChanges ? state.z0 : null);
+                default -> throw new AssertionError(op);
+            }
+        });
+    }
+
+    private double summedStock() {
+        return (stockSums[0] + stockSums[1] + stockSums[2]) * state.lattice.cellArea();
     }
 
     private void discard(Throwable primary) {
@@ -165,10 +218,7 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         Arrays.fill(original, null);
         Arrays.fill(oldLayers, null);
         Arrays.fill(backups, null);
-        lakeFill.clear();
-        seaFill.clear();
-        incisionFloor.clear();
-        floors.clear();
+        lakeFill = seaFill = incisionFloor = null;
         priorSlopeCover = null;
         oldSubmergedBeds = null;
         lakeLevelStorage = null;
@@ -177,33 +227,68 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         report = null;
         endRingSettlement();
         account.clear();
-        release(primary);
+        try {
+            release(primary);
+        } finally {
+            floors = null;
+        }
     }
 
     private void release(Throwable primary) {
+        // Detach before callbacks. A failed projection retirement must not strand
+        // the independently charged snapshot or prevent the segment from closing.
+        double[] snapshot = priorTransfers;
+        priorTransfers = null;
+        priorPorts = null;
+        Throwable pending = primary;
         try {
-            releaseMaterial();
+            topology.unpinMaterial();
         } catch (RuntimeException | Error failure) {
-            if (primary == null) {
-                floors.close(failure);
-                throw failure;
-            }
-            if (failure != primary) primary.addSuppressed(failure);
+            pending = combine(pending, failure);
         }
-        floors.close(primary);
+        try {
+            AdaptiveMaterialRouting.retireSnapshot(snapshot, materialLease);
+        } catch (RuntimeException | Error failure) {
+            pending = combine(pending, failure);
+        }
+        try {
+            if (floors != null) floors.close();
+        } catch (RuntimeException | Error failure) {
+            pending = combine(pending, failure);
+        }
+        if (pending != primary) throw propagate(pending);
+    }
+
+    @SuppressWarnings("removal")
+    private static boolean fatal(Throwable failure) {
+        return failure instanceof VirtualMachineError || failure instanceof ThreadDeath;
+    }
+
+    private static Throwable combine(Throwable primary, Throwable secondary) {
+        if (primary == null || primary == secondary) return secondary;
+        if (fatal(secondary) && !fatal(primary)) {
+            secondary.addSuppressed(primary);
+            return secondary;
+        }
+        primary.addSuppressed(secondary);
+        return primary;
+    }
+
+    private static RuntimeException propagate(Throwable failure) {
+        if (failure instanceof Error error) throw error;
+        return (RuntimeException) failure;
     }
 
     // Topology restoration may itself need memory. Preserve the initiating failure,
     // even if an allocator rejects the rebuild with the same exception instance.
     void abort(Throwable primary) {
-        if (!open) {
-            discard(primary);
-            return;
-        }
+        // A failed capture already discarded its bank. A committed proposal
+        // belongs to the result even when cleanup propagated a fatal error.
+        if (!open) return;
         try {
             rollback();
         } catch (RuntimeException | Error secondary) {
-            if (secondary != primary) primary.addSuppressed(secondary);
+            if (combine(primary, secondary) != primary) throw secondary;
         }
     }
 
@@ -214,9 +299,12 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         System.arraycopy(layer, 0, oldLayers[slot], 0, layer.length);
     }
 
-    private void save(int slot, float[] layer, SparseLayer sparse) {
+    private SparseLayer saveSparse(int slot, float[] layer, SparseLayer sparse, float empty, SolveControl pages) {
         original[slot] = layer;
-        sparse.save(layer, control);
+        if (layer == null) return null;
+        if (sparse == null) sparse = new SparseLayer(layer.length, empty);
+        sparse.save(layer, pages);
+        return sparse;
     }
 
     private void saveBackup(int slot, float[] layer) {
@@ -240,19 +328,27 @@ final class EpochTransaction implements Round6Contracts.Proposal {
     long retainedRollbackBytes() {
         long bytes = rollbackLayerPayload();
         for (float[] layer : oldLayers) if (layer != null) bytes += (long) Float.BYTES * layer.length;
-        bytes += lakeFill.payload() + seaFill.payload() + incisionFloor.payload();
+        if (lakeFill != null) bytes += lakeFill.retainedBytes();
+        if (seaFill != null) bytes += seaFill.retainedBytes();
+        if (incisionFloor != null) bytes += incisionFloor.retainedBytes();
         bytes += (long) Float.BYTES * oldLakeLevels.length + (long) Integer.BYTES * oldLakeOutlets.length;
         if (oldSubmergedBeds != null) bytes += (long) (Integer.BYTES + Float.BYTES) * oldSubmergedBeds.nodes().length;
         if (savedCorridor != null) bytes += savedCorridor.length;
-        return bytes + floors.payload();
+        return floors == null ? bytes : bytes + floors.retainedBytes();
     }
 
+    float[] enteringHeights() { return oldLayers[0]; }
+
     void stage(Round6Contracts.Stage next) {
+        stage(next, null);
+    }
+
+    void stage(Round6Contracts.Stage next, int[] scratch) {
         stage = next;
         control.check();
         if (!open || state.supply == null) return;
         switch (next) {
-            case TRANSPORT -> incision = lowering(oldLayers[0]);
+            case TRANSPORT -> incision = orderedLowering(oldLayers[0], scratch, false);
             case FLOW -> {
                 if (shapePending && forcedShapeInterval()) {
                     // Unpaired kernels have no callback before relief rescaling and pit repair.
@@ -280,6 +376,32 @@ final class EpochTransaction implements Round6Contracts.Proposal {
 
     /** Both inherited optional shape kernels only lower. Their accepted cuts buy the released material. */
     void beginOptionalShape() {
+        beginOptionalShape(null);
+    }
+
+    void beginOptionalShape(LakeEvolution lakes) {
+        if (lakes != null && workers != null && workers.threads() > 1 && state.supply != null && oldLakeCount > 0) {
+            finishShape();
+            int n = lakeIds.length, parts = LakeEvolution.bands(n);
+            int[] sites = lakes.scratchNodes(), counts = lakes.scratchLengths();
+            workers.forTasks(parts, b -> {
+                int start = LakeEvolution.edge(n, b, parts), end = LakeEvolution.edge(n, b + 1, parts);
+                System.arraycopy(state.z, start, shapeReference, start, end - start);
+                int put = start;
+                for (int i = start; i < end; i++)
+                    if (lakeIds[i] >= 0 && state.lakeId[i] < 0) sites[put++] = i;
+                counts[b] = put - start;
+            });
+            state.beginOptionalShape(shapeReference);
+            for (int b = 0; b < parts; b++) {
+                int start = LakeEvolution.edge(n, b, parts);
+                for (int i = start; i < start + counts[b]; i++) dryBed += state.alluvium[sites[i]];
+            }
+            dryBed *= state.lattice.cellArea();
+            if (forcedShapeInterval()) shapeStart = stock();
+            shapePending = true;
+            return;
+        }
         state.beginOptionalShape(captureGround());
         if (state.supply == null) return;
         if (oldLakeCount > 0) {
@@ -296,6 +418,58 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         finishShape();
         System.arraycopy(state.z, 0, shapeReference, 0, shapeReference.length);
         return shapeReference;
+    }
+
+    /** The pre-planation reference is already the right snapshot wherever the
+     * ground did not change. Borrow the completed slope selection for change
+     * lists and replay just the affected nodes in the original lattice order. */
+    float[] captureSlopeGround(int[] scratch) {
+        if (!shapePending) return captureGround();
+        shapeCuts = orderedLowering(shapeReference, scratch, true);
+        shapePending = false;
+        return shapeReference;
+    }
+
+    // Both incision and optional shape use this ordered sum. Only the shape
+    // reference can be updated; the original rollback heights are read-only.
+    private double orderedLowering(float[] before, int[] scratch, boolean refresh) {
+        final int span = 8192;
+        int nodes = before.length;
+        int bands = Math.ceilDiv(nodes, span);
+        int stride = scratch == null || bands == 0 ? 0 : scratch.length / bands;
+        if (workers == null || workers.threads() <= 1 || bands < 4 || stride < 2) {
+            double volume = lowering(before);
+            if (refresh) System.arraycopy(state.z, 0, before, 0, nodes);
+            return volume;
+        }
+        float[] ground = state.z;
+        workers.forTasks(bands, band -> {
+            int first = band * span, end = first + Math.min(span, nodes - first);
+            int base = band * stride, count = 0;
+            for (int i = first; i < end; i++) {
+                float old = before[i];
+                // Keep signed-zero changes and always evaluate non-finite differences.
+                if (Float.isFinite(old) && Float.floatToRawIntBits(old) == Float.floatToRawIntBits(ground[i])) continue;
+                if (++count == stride) {
+                    count = -1; // Dense band: replay the entire interval without growing the buffer.
+                    break;
+                }
+                scratch[base + count] = i;
+            }
+            scratch[base] = count;
+        });
+        double sum = 0.0;
+        for (int band = 0; band < bands; band++) {
+            int first = band * span, base = band * stride;
+            int count = scratch[base];
+            int length = count < 0 ? Math.min(span, nodes - first) : count;
+            for (int k = 0; k < length; k++) {
+                int i = count < 0 ? first + k : scratch[base + 1 + k];
+                if ((flags[i] & NodeFlags.FIXED) == 0) sum += Math.max(0.0, (double) before[i] - ground[i]);
+                if (refresh) before[i] = ground[i];
+            }
+        }
+        return sum * state.lattice.cellArea();
     }
 
     private boolean forcedShapeInterval() {
@@ -431,14 +605,6 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         return values == null || (values[node] >= 0f && Float.isFinite(values[node]));
     }
 
-    private void releaseMaterial() {
-        double[] snapshot = priorTransfers;
-        priorTransfers = null;
-        priorPorts = null;
-        topology.unpinMaterial();
-        AdaptiveMaterialRouting.retireSnapshot(snapshot, materialLease);
-    }
-
     long entryMaterialBytes(boolean publish) {
         if (priorPorts == null) return 0L;
         long saved = priorTransfers == null ? 0 : AdaptiveMaterialRouting.snapshotBytes(priorTransfers.length);
@@ -449,26 +615,58 @@ final class EpochTransaction implements Round6Contracts.Proposal {
     // Only the final receipt escapes runFixedEpochs. Prepare it before commit so that
     // a refusal still rolls back all material writes and leaves no published columns.
     void commit(ErosionSolver.Result result, boolean terminal) {
+        commit(result, terminal, (epoch, failure) -> System.getLogger(EpochTransaction.class.getName())
+            .log(System.Logger.Level.WARNING, "Rollback cleanup failed after committing " + epoch, failure));
+    }
+
+    void commit(ErosionSolver.Result result, boolean terminal, BiConsumer<Round6Contracts.EpochKey, Throwable> warning) {
         var sediment = terminal && priorPorts != null ? priorPorts.sediment(materialLease) : null;
         try {
-            commit();
+            control.check();
+            account.checkClosed();
+            if (state.supply != null) checkBalance();
+            if (state.epochWriteMask != null) state.epochWriteMask.commit();
         } catch (RuntimeException | Error failure) {
-            if (sediment != null) AdaptiveMaterialRouting.retireSediment(sediment, materialLease);
+            if (sediment != null) {
+                try {
+                    AdaptiveMaterialRouting.retireSediment(sediment, materialLease);
+                } catch (RuntimeException | Error refund) {
+                    throw propagate(combine(failure, refund));
+                }
+            }
             throw failure;
         }
+        // The mask and material are now committed. Transfer the receipt before
+        // releasing the rollback bank so a close failure cannot trigger abort.
+        open = false;
         if (sediment != null) result.adaptiveSediment = sediment;
+        try {
+            release(null);
+        } catch (RuntimeException | Error failure) {
+            if (fatal(failure)) throw failure;
+            try {
+                warning.accept(key, failure);
+            } catch (RuntimeException | Error logging) {
+                if (combine(failure, logging) != failure) throw logging;
+            }
+        }
     }
 
     void commit() {
-        control.check();
-        account.checkClosed();
-        if (state.supply != null) checkBalance();
-        if (state.epochWriteMask != null) state.epochWriteMask.commit();
-        open = false;
-        release(null);
+        commit(null, false);
     }
 
     private double stock() {
+        if (workers != null) {
+            // Sum each whole layer in lattice order, including fixed nodes.
+            workers.forTasks(3, layer -> stockSums[layer] = sum(switch (layer) {
+                case 0 -> state.supply;
+                case 1 -> state.lakeBedFill;
+                case 2 -> state.seaFill;
+                default -> throw new AssertionError(layer);
+            }));
+            return summedStock();
+        }
         return (sum(state.supply) + sum(state.lakeBedFill) + sum(state.seaFill)) * state.lattice.cellArea();
     }
 
@@ -477,6 +675,22 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         if (layer != null) for (float value : layer) total += value;
         return total;
     }
+
+    private double balanceResidual;
+    private double wallRock, wallCover;
+
+    void beginWallExchange() {
+        if (!open || stage != Round6Contracts.Stage.SLOPE_RELAXATION) throw new IllegalStateException("wall phase");
+        finishShape();
+    }
+
+    void recordWallExchange(ValleyWallRetreat.Report wall) {
+        wallRock = wall.volume() - wall.cover();
+        wallCover = wall.deposited() - wall.cover();
+    }
+
+
+    double balanceResidual() { return balanceResidual; }
 
     /** Mobile sediment plus lake and sea deposits. Transfers within this volume cancel. */
     private void checkBalance() {
@@ -489,13 +703,14 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         }
         double cuts = account.volume(Round6Contracts.MaterialTransfer.BEDROCK_TO_MOBILE)
             + account.volume(Round6Contracts.MaterialTransfer.COVER_TO_MOBILE);
-        double inputs = incision + shapeCuts + legacyCapture + cuts + (report.settleCollapse - startCollapse + submerged) * area;
+        double inputs = wallRock + incision + shapeCuts + legacyCapture + cuts + (report.settleCollapse - startCollapse + submerged) * area;
         // Export already includes shoals. An unresolved parcel is still stored in supply.
         double netExport = (report.exported - startExport - (report.seaShoal - startShoal)) * area;
-        double outputs = (report.deposited - startLand) * area + dryBed + slopeCoverChange
+        double outputs = (report.deposited - startLand) * area + dryBed + slopeCoverChange + wallCover
             + account.volume(Round6Contracts.MaterialTransfer.RELICT) + netExport;
         double closing = stock();
         double residual = openingStock - closing + inputs - outputs;
+        balanceResidual = residual;
         double tolerance = parameters.sedimentTolerance * Math.max(1.0, report.released - startReleased) * area
             + slopeRoundingBound;
         if (!Double.isFinite(residual) || shapeCuts < -tolerance || Math.abs(residual) > tolerance) {
@@ -544,12 +759,12 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         if (oldCorridor != null) System.arraycopy(savedCorridor, 0, oldCorridor, 0, savedCorridor.length);
         if (touched != null) System.arraycopy(oldTouched, 0, touched, 0, oldTouched.length);
         try {
-            floors.restore(state.floorRecord);
+            if (floors != null) floors.restore(state.floorRecord);
         } catch (RuntimeException | Error failure) {
             try {
                 restoreTopology();
             } catch (RuntimeException | Error secondary) {
-                if (failure != secondary) failure.addSuppressed(secondary);
+                if (combine(failure, secondary) != failure) throw secondary;
             }
             throw failure;
         }

@@ -1,0 +1,163 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.v2;
+
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.util.BitSet;
+
+/**
+ * Resolve channel contact at the sampled column, not at its nearest material
+ * knot. The same thinned float vectors are used when the pack is published.
+ * The dry material stencil and eligibility of every knot are independent of
+ * this geometric outlet decision.
+ */
+final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
+    private final TerraceDrainage.HeightSource base;
+    private final ChannelVectors vectors;
+    private final BitSet dry;
+    private final double minHalfWidth;
+
+    ValleyWater(TerraceDrainage.HeightSource base, ChannelVectors vectors, double minHalfWidth) {
+        this.base = base;
+        this.vectors = vectors;
+        this.minHalfWidth = minHalfWidth;
+        dry = new BitSet(vectors.x.length);
+        if (vectors.kind != null) {
+            for (int i = 0; i < vectors.streamCount; i++) {
+                int from = vectors.start[i], to = vectors.start[i + 1];
+                byte kind = vectors.kind[i];
+                if (kind == ChannelVectors.KIND_PALEOCHANNEL
+                        || (kind == ChannelVectors.KIND_WETLAND && from < to && !(vectors.depth[from] > 0))) {
+                    dry.set(from, to);
+                }
+            }
+        }
+    }
+
+    static ValleyWater prepare(ChannelNetwork net, ValleyGradeProjection.Inputs in, ReadParameters read,
+                               TerraceDrainage.HeightSource base, int ox, int oz,
+                               ValleyGradeProjection.Workspace workspace) {
+        if (net == null || net.streams.isEmpty()) return null;
+        int i = 0;
+        while (i < in.dz().length) {
+            if ((i & 4095) == 0) in.control().check();
+            if (in.dz()[i] <= -4 && ValleyGradeProjection.dryBasis(in, i)) break;
+            i++;
+        }
+        if (i == in.dz().length) return null;
+        long mark = workspace.used();
+        var state = in.state();
+        var grid = state.lattice;
+        int cells = ChannelVectors.indexCells(grid.width, grid.height, grid.spacing);
+        int streams = net.streams.size() + net.relicts.size();
+        int vertices = 0;
+        long refs = 0;
+        for (int s = 0; s < streams; s++) {
+            in.control().check();
+            double[] x, z, widths;
+            int join = -1;
+            if (s < net.streams.size()) {
+                var river = net.streams.get(s);
+                x = river.x;
+                z = river.z;
+                widths = river.width;
+            } else {
+                var rel = net.relicts.get(s - net.streams.size());
+                x = rel.x;
+                z = rel.z;
+                widths = rel.width;
+                if (rel.kind == Planform.OPEN_BRANCH) join = rel.joinVertex;
+            }
+            vertices = Math.addExact(vertices, x.length);
+            // Charge one cell rectangle per possible segment start. A long
+            // raw link can survive thinning, but a combined chord is bounded.
+            float max = 0;
+            for (double width : widths) max = Math.max(max, (float) width);
+            double band = 2 * ChannelVectors.reach(read, max);
+            for (int k = 1; k < x.length; k++) {
+                if ((k & 4095) == 0) in.control().check();
+                double bx = x[k], bz = z[k];
+                if (k + 1 == x.length && join >= 0) {
+                    var parent = net.streams.get(net.relicts.get(s - net.streams.size()).stream);
+                    bx = parent.x[join];
+                    bz = parent.z[join];
+                }
+                long nx = extent(x[k - 1], bx, band);
+                long nz = extent(z[k - 1], bz, band);
+                refs += Math.min((long) cells, nx * nz);
+            }
+        }
+        long index = ChannelVectors.actualVectorIndexBytes(cells, (int) Math.min(Integer.MAX_VALUE, refs));
+        long scratch = ChannelVectors.actualVectorScratchBytes(vertices, streams, true);
+        workspace.claim(4096L + scratch + index + 26L * vertices + 24L * streams + 8L * state.lakeCount);
+        ChannelVectors v = ChannelVectors.build(net, state, read, ox, oz);
+        long retained = ChannelVectors.actualVectorBytes(v) + 1024 + 8L * Math.ceilDiv(v.x.length, 64);
+        workspace.restore(mark);
+        workspace.claim(retained);
+        return new ValleyWater(base, v, read.minHalfWidth);
+    }
+
+    private static long extent(double a, double b, double band) {
+        double length = Math.max(ChannelVectors.THIN_MAX_LENGTH, Math.abs((double) (float) a - (float) b));
+        return 2L + (long) Math.ceil((length + band) / ChannelVectors.INDEX_CELL);
+    }
+
+    // Keep the unmodified channel markers for authorization. The interpolation
+    // view needs only material flags: the source supplies the exact wet exits.
+    byte[] materialFlags(byte[] original, ValleyGradeProjection.Workspace workspace, SolveControl control) {
+        workspace.claim(64L + original.length);
+        byte[] flags = original.clone();
+        for (int i = 0; i < flags.length; i++) {
+            if ((i & 65535) == 0) control.check();
+            flags[i] &= ~StoredForm.CHANNEL;
+        }
+        return flags;
+    }
+
+    @Override public float height(int x, int z) {
+        return wet(x, z) ? Float.NaN : base.height(x, z);
+    }
+
+    @Override public TerraceDrainage.HeightSource pointSampler() {
+        var source = ((TerraceDrainage.ParallelHeightSource) base).pointSampler();
+        return (x, z) -> wet(x, z) ? Float.NaN : source.height(x, z);
+    }
+
+    boolean wet(int x, int z) {
+        var v = vectors;
+        int cx = (int) Math.floor((x - v.indexOriginX) / ChannelVectors.INDEX_CELL);
+        int cz = (int) Math.floor((z - v.indexOriginZ) / ChannelVectors.INDEX_CELL);
+        if (cx < 0 || cz < 0 || cx >= v.cellsX || cz >= v.cellsZ) return false;
+        int cell = cz * v.cellsX + cx;
+        for (int k = v.cellStart[cell]; k < v.cellStart[cell + 1]; k++) {
+            int q = v.cellSegment[k];
+            if (dry.get(q)) continue;
+            double ax = v.x[q], az = v.z[q];
+            double dx = v.x[q + 1] - ax, dz = v.z[q + 1] - az;
+            double len = dx * dx + dz * dz;
+            double t = len == 0 ? 0 : Math.clamp(((x - ax) * dx + (z - az) * dz) / len, 0.0, 1.0);
+            double px = ax + t * dx - x, pz = az + t * dz - z;
+            double width = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+            if (Math.sqrt(px * px + pz * pz) < Math.max(minHalfWidth, width * 0.5)) return true;
+        }
+        return false;
+    }
+
+    // Reuse is legal only for an identical partition into wet and dry points.
+    void stamp(MessageDigest sha, ByteBuffer bytes, SolveControl control) {
+        var v = vectors;
+        bytes.clear();
+        bytes.putDouble(minHalfWidth).putDouble(v.indexOriginX).putDouble(v.indexOriginZ)
+            .putInt(v.streamCount).putInt(v.x.length);
+        for (int s = 0; s < v.streamCount; s++) {
+            for (int q = v.start[s]; q < v.start[s + 1]; q++) {
+                if ((q & 4095) == 0) control.check();
+                if (bytes.remaining() < 17) {
+                    sha.update(bytes.array(), 0, bytes.position());
+                    bytes.clear();
+                }
+                bytes.putInt(s).putFloat(v.x[q]).putFloat(v.z[q]).putFloat(v.width[q]).put((byte) (dry.get(q) ? 1 : 0));
+            }
+        }
+        sha.update(bytes.array(), 0, bytes.position());
+    }
+}

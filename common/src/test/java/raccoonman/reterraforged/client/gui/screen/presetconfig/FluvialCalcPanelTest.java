@@ -302,8 +302,8 @@ class FluvialCalcPanelTest {
 	void theHoverTextHasOneMemoryLineWhileComputingOnly() throws IOException {
 		use("en_us");
 		String reserved = "Memory: reserved for the rest of this island.";
-		String notReserved = "Memory: could not be reserved in advance for the rest of this island, so the calculation may stop if memory runs out. "
-			+ "Close other programs, or use Quick Hydrology or a lower quality.";
+		String notReserved = "Memory: not reserved for this island, so calculation may stop if memory runs out. "
+			+ "Close other programs, use Quick Hydrology, or lower the quality.";
 		var guaranteed = List.of(FluvialCalcPanel.details(memoryView(FluvialPreviewState.COMPUTING, MemoryDecision.GUARANTEED)).split("\n"));
 		var onDemand = List.of(FluvialCalcPanel.details(memoryView(FluvialPreviewState.COMPUTING, MemoryDecision.ON_DEMAND)).split("\n"));
 		var unknown = List.of(FluvialCalcPanel.details(memoryView(FluvialPreviewState.COMPUTING, MemoryDecision.UNKNOWN)).split("\n"));
@@ -383,8 +383,8 @@ class FluvialCalcPanelTest {
 	void theWarningLeavesAndTheHoverLineChangesWhenTheDecisionIsUpgradedDuringTheRun() throws IOException {
 		use("en_us");
 		String reserved = "Memory: reserved for the rest of this island.";
-		String notReserved = "Memory: could not be reserved in advance for the rest of this island, so the calculation may stop if memory runs out. "
-			+ "Close other programs, or use Quick Hydrology or a lower quality.";
+		String notReserved = "Memory: not reserved for this island, so calculation may stop if memory runs out. "
+			+ "Close other programs, use Quick Hydrology, or lower the quality.";
 		var reports = new AtomicReference<Consumer<FluvialProgressSnapshot>>();
 		var completion = new CompletableFuture<FluvialResult>();
 		try (var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L)) {

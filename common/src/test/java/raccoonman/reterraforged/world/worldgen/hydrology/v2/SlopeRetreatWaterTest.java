@@ -24,15 +24,19 @@ class SlopeRetreatWaterTest {
         for (int x = 8; x < WIDTH - 1; x++) mask.admitDrainage(node(x, ROW));
         var original = scene.store(mask);
         mask.begin(WIDTH * HEIGHT);
-        mask.admitRetreat(node(7, ROW), EpochWriteMask.Retreat.PASSAGE);
+        // A dry bank beside open water is already graded to its contact ramp without support. A single
+        // admitted node cannot deepen it (its certificate stays above the ramp), the passage with its
+        // flanking nodes can.
+        for (int z = ROW - 1; z <= ROW + 1; z++) mask.admitRetreat(node(7, z), EpochWriteMask.Retreat.PASSAGE);
         mask.commit();
         mask.admitRetreat(node(10, 6), EpochWriteMask.Retreat.TRANSITION);
         var extended = scene.store(mask);
 
         try (var before = new FluvialReader(original); var after = new FluvialReader(extended)) {
             // One surveyed spring bank and the strip between the stream and the lake.
+            assertContactBank(before, 56, Z + 1);
             assertDryCut(before, after, 56, Z + 1);
-            assertDryCut(before, after, 80, 48);
+            assertLakeShore(before, after, 80, 48);
             assertSameWater(before, after);
             var prior = scene.rills(before);
             var current = scene.rills(after);
@@ -50,6 +54,25 @@ class SlopeRetreatWaterTest {
         after.sample(x, z, base(x, z), b);
         assertTrue(a.owned && b.owned && Double.isNaN(a.water) && Double.isNaN(b.water));
         assertTrue(b.sideCut > a.sideCut && b.height < a.height, "dry bank at " + x + "," + z);
+    }
+
+    // Unsupported, the bank stands on the stream's contact ramp: its top plus the side-wall slope per block.
+    private static void assertContactBank(FluvialReader reader, int x, int z) {
+        var a = new BlockSample();
+        reader.sample(x, z, base(x, z), a);
+        assertTrue(a.owned && Double.isNaN(a.water) && a.sideCut > 0, "contact bank at " + x + "," + z);
+        assertEquals(a.highTop + new ReadParameters().sideWallSlope * a.highEdge, a.height, 1e-9);
+    }
+
+    // Both reads grade the strip beside the lake to the lake level plus freeboard.
+    private static void assertLakeShore(FluvialReader before, FluvialReader after, int x, int z) {
+        var a = new BlockSample();
+        var b = new BlockSample();
+        before.sample(x, z, base(x, z), a);
+        after.sample(x, z, base(x, z), b);
+        assertTrue(a.owned && b.owned && Double.isNaN(a.water) && Double.isNaN(b.water), "lake shore at " + x + "," + z);
+        assertEquals(86 + new ReadParameters().freeboard, a.height);
+        assertEquals(a.height, b.height);
     }
 
     private static void assertSameWater(FluvialReader before, FluvialReader after) {

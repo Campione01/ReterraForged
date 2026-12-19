@@ -92,7 +92,16 @@ public final class StoredWorldExpressionTest {
 	private static final Map<Integer, String> BINDING_SHA256 = Map.of(
 		StoredFormFiles.MATERIAL_PROD_ALGORITHM_VERSION, "60dab06259e1c30f63e189c140899ff0370d0e221663236ab297d3d85ec0d6e5",
 		StoredFormFiles.SEGMENTED_PROD_ALGORITHM_VERSION, "ebd36f175d8988fca76989c0d64c51ebb48c66edf525aad12fade9685a328a68",
-		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, "4ee5e6609de95c9fc81e4e74d1a6b8d4f84f7fb1a139d16b81382557cbb970c6");
+		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, "4ee5e6609de95c9fc81e4e74d1a6b8d4f84f7fb1a139d16b81382557cbb970c6",
+		StoredFormFiles.RETREAT_PROD_ALGORITHM_VERSION, "a53be151129704c4b42046ae1f4cde31359d9090bcc0f1c33de14a303b2ce4c8",
+		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "055d32e948cfcf26f03cfa6ab625f1f31e42e62737beeb6890bcd6ec6f78c7c6",
+		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "64a5bcb14755f185dff4f38dfd2b0e48cb5bb69a7a688ce3bef9447236a2ffaf");
+	// Keep the historical LEGACY expression immutable. The same verified payload
+	// rekeyed for the current reader uses the SECTION expression.
+	private static final Map<Integer, String> OVERLAY_SHA256 = Map.of(
+		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, "7dd60a11a2e90d787d2bfb274b245f2bcd9a6447e3a65833983378d3609923ba",
+		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
+		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
 	private static final String BUMP = "bump PROD_ALGORITHM_VERSION first, then regenerate: ";
 	private static final int STORE_VERSION_OFFSET = 2 * Integer.BYTES;
@@ -117,8 +126,9 @@ public final class StoredWorldExpressionTest {
 		try (var input = resource(PIN)) {
 			expected = new String(input.readAllBytes(), StandardCharsets.US_ASCII).strip();
 		}
-		assertTrue(expected.matches("[0-9a-f]{64}"), "invalid pinned digest");
-		assertEquals(expected, importAndHash(pack, scratch.resolve("world"), binding), BUMP + "stored-world expression SHA-256");
+		assertEquals(OVERLAY_SHA256.get(StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION), expected, "archived expression");
+		assertEquals(OVERLAY_SHA256.get(StoredFormFiles.PROD_ALGORITHM_VERSION),
+			importAndHash(pack, scratch.resolve("world"), binding), BUMP + "stored-world expression SHA-256");
 	}
 
 	@Test
@@ -187,10 +197,8 @@ public final class StoredWorldExpressionTest {
 			assertEquals(new java.util.TreeSet<>(expected), new java.util.TreeSet<>(files.map(file -> file.getFileName().toString()).toList()),
 				BUMP + "the regenerated bundle holds exactly the expected files");
 		}
-		try (var input = resource(PIN)) {
-			// A text file: a checkout may give it CRLF.
-			assertEquals(new String(input.readAllBytes(), StandardCharsets.US_ASCII).strip(), Files.readString(output.resolve(PIN), StandardCharsets.US_ASCII).strip(), BUMP + PIN);
-		}
+		assertEquals(OVERLAY_SHA256.get(StoredFormFiles.PROD_ALGORITHM_VERSION),
+			Files.readString(output.resolve(PIN), StandardCharsets.US_ASCII).strip(), BUMP + PIN);
 	}
 
 	private static WorldFluvialBinding copyArchivedBundle(Path directory) throws IOException {

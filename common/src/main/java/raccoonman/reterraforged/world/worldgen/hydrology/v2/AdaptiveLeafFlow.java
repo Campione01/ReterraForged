@@ -112,8 +112,10 @@ final class AdaptiveLeafFlow {
             long stamp = routes == null ? 0 : routes.borrowRoutes();
             if (stamp == 0) routes = null;
             try {
+                EvolutionMetrics.mark(rows, "engineFlood");
                 flood(bands);
                 AdaptiveBootstrapProgress.complete(control, base ? 72 : 92);
+                EvolutionMetrics.mark(rows, "engineReceivers");
                 var flats = new AdaptiveFlatRanks(graph, flow, passes, bands, control);
                 flats.rank();
                 AdaptiveBootstrapProgress.complete(control, base ? 74 : 93);
@@ -123,13 +125,16 @@ final class AdaptiveLeafFlow {
                 if (routes != null) routes.returnRoutes(stamp);
             }
             AdaptiveBootstrapProgress.complete(control, base ? 75 : 94);
+            EvolutionMetrics.mark(rows, "engineArea");
             var order = new AdaptiveDonorOrder(graph, flow, bands, control);
             int portCount = order.build();
             order.accumulate(tree.coverage().owned(), runoffTotal);
             AdaptiveBootstrapProgress.complete(control, base ? 76 : 95);
+            EvolutionMetrics.mark(rows, "enginePorts");
             List<Port> ports = AdaptiveFlowPorts.compile(graph, flow, portCount, portCrossings, passes, budget, control);
             portCrossings.release(budget);
             AdaptiveBootstrapProgress.complete(control, base ? 77 : 96);
+            EvolutionMetrics.mark(rows, "engineSaddles");
             List<Saddle> saddles = AdaptiveFlowSaddles.compile(graph, flow, passes, budget, control, bands);
             passes.release(budget);
             AdaptiveBootstrapProgress.complete(control, base ? 79 : 97);

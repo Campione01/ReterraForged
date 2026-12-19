@@ -272,17 +272,29 @@ public final class HydrologySolver {
         var lease = release instanceof HydrologyInput.Q4Retry owner ? owner : null;
         var graph = lease != null && in.adaptiveEpoch != null ? new ErosionSolver.RetryGraph() : null;
         var material = new SolveMaterial();
+        // The second input deliberately has no gate. Keep the original observer until lease close.
+        Q4LakePlacement.Pricing prices = null;
+        int attempt = 1;
+        Throwable primary = null;
         try (lease) {
+            prices = Q4LakePlacement.pricing(in.q4Placement);
+            if (prices != null) prices.event("Q4_ATTEMPT attempt=1 q4=on");
             try {
                 return solveOnce(in, statistics, pitCheck, output, graph, material);
             } catch (Q4PlacementGate.PackedRefusal packed) {
+                if (prices != null) prices.event("Q4_PACKED_REFUSAL attempt=1", packed);
                 if (release == null || !material.discard(packed)) throw packed;
                 if (packed.getSuppressed().length != 0) rejectedWithCleanup = packed;
                 in.control.check();
                 release.run();
                 Q4LakePlacement.transferReceipts(in.q4Placement);
                 if (in.control instanceof PublicationProgress progress) progress.recalculating();
-                var ordinary = solveOnce(in.withoutQ4Placement(), statistics, pitCheck, output, graph, material);
+                var retry = in.withoutQ4Placement();
+                if (prices != null) {
+                    attempt = 2;
+                    prices.event("Q4_RETRY attempt=2 from=1 target=SOLVE_START q4=off");
+                }
+                var ordinary = solveOnce(retry, statistics, pitCheck, output, graph, material);
                 if (ordinary.statistics != null) {
                     ordinary.statistics.put("q4Admissions", List.of());
                     ordinary.statistics.put("q4PackedFallback", packed.getMessage());
@@ -294,12 +306,22 @@ public final class HydrologySolver {
                 return ordinary;
             }
         } catch (RuntimeException | Error failure) {
+            primary = failure;
             if (rejectedWithCleanup != null && rejectedWithCleanup != failure) failure.addSuppressed(rejectedWithCleanup);
             // A failed graph lease close also prevents handoff to the material caller.
             material.discard(failure);
             throw failure;
         } finally {
             java.lang.ref.Reference.reachabilityFence(graph);
+            if (prices != null) {
+                try {
+                    prices.event("Q4_SOLVE_END attempt=" + attempt + " result=" + (primary == null ? "PASS" : "FAILED"), primary);
+                } catch (RuntimeException | Error failure) {
+                    // An observer error or a failed warning can still prevent the handoff.
+                    material.discard(failure);
+                    throw failure;
+                }
+            }
         }
     }
 
@@ -333,7 +355,9 @@ public final class HydrologySolver {
             }
             var usedCorridors = in.network.c4Hydraulics && out.network != null
                 ? out.network.usedFineCorridors : out.solve.fineCorridors;
+            long coverageStart = EvolutionMetrics.startCoverage(), coverageCpu = EvolutionMetrics.coordinator();
             var stored = result.stored.withAdaptiveFacts(shore, usedCorridors, out.solve.adaptiveFlow);
+            EvolutionMetrics.coverage(coverageStart, coverageCpu, out.solve.adaptiveFlow);
             if (out.solve.epochEvents != null) {
                 var history = out.solve.epochEvents.stored();
                 var planform = out.solve.epochPlanform;
@@ -682,6 +706,10 @@ public final class HydrologySolver {
             out.joinReference = joinReference(in, st, solved, kind, frozen, rock, selection);
         }
         out.finishing.start("network");
+        if (solved.evolutionMetrics != null) {
+            solved.evolutionMetrics.finish();
+            solved.evolutionMetrics = null;
+        }
         control.progress("network", 0.0);
         boolean planeBelt = p.beltPlaneMax > 0;
         ChannelNetwork net = ChannelNetwork.extract(st, solved.routing, in.network, in.originX, in.originZ, p.threads,
@@ -932,8 +960,14 @@ public final class HydrologySolver {
             }
         }
         control.check();
-        StoredForm.Tile[] tiles = StoredForm.buildTiles(header, dz, zFinal, flags, lake, rock, alluvium, flags2, st.deposited,
-            restoration == null ? null : st.z0);
+        StoredForm.Tile[] tiles;
+        try {
+            ValleyGradeProjection.project(in, st, solved.routing, net, dz, zFinal, flags, flags2);
+            tiles = StoredForm.buildTiles(header, dz, zFinal, flags, lake, rock, alluvium, flags2, st.deposited,
+                restoration == null ? null : st.z0);
+        } finally {
+            if (restoration != null) ValleyGradeProjection.release(st, zFinal, flags);
+        }
         ChannelVectors vectors = ChannelVectors.build(net, st, vectorRead, in.originX, in.originZ);
         var stored = new StoredForm(header, tiles, vectors, StoredForm.CaptureTable.of(solved.captures));
         return new Packed(stored, keepDelta ? dz : null);

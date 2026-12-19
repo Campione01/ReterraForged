@@ -488,7 +488,10 @@ class LandmassPreparationTest {
 		long live = (14 + 55 + 6) * n;
 		long increment = 28 * n + 40 * 1033; // validation with no adaptive ports
 		long growth = AdaptiveMaterialAdmissionTest.denseProposalGrowth(257);
-		assertEquals((3 * 8L + 13) * n, growth);
+		// Four full pages and a 513-slot tail. The four directories already existed.
+		long pageHeaders = 3 * 32 + 48 + 10 * 32;
+		long tailPadding = 9 * 12 + 15; // Nine 4-byte arrays and one byte array, 16-byte alignment.
+		assertEquals((3 * 8L + 13) * n + 5 * pageHeaders + tailPadding, growth);
 		assertTrue(growth > increment);
 		long validation = headroom + graph - held - proofs + increment;
 		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.OTHER, lattice)) {

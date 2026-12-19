@@ -17,6 +17,10 @@ public class IslandBlender implements CellPopulator {
 		this.levels = levels;
 	}
 	
+	// The census binds the exact nodes and settings used by apply.
+	public CellPopulator censusBaseTerrain() { return this.baseTerrain; }
+	public ArchipelagoPopulator censusArchipelago() { return this.archipelago; }
+
 	@Override
 	public void apply(Cell cell, float x, float z) {
 		this.baseTerrain.apply(cell, x, z);

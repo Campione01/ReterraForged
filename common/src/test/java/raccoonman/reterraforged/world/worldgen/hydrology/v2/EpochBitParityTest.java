@@ -84,12 +84,12 @@ class EpochBitParityTest {
             "proposal saddles=199 stack=10748 rows=3 flow=820d35aec6e445a4b17c75e89884eaf8d5e45cd8e0af3d1cf27bc37a3f28baa7 material=529d5dfe648868e366b19c018bc05b5d3a27b1ce283f7c0bf9ac47ddba66c423",
             "adaptive base=92d7a91a817a711ea6edbbc8fd7fce72c1ea491bcef701d4aec31f9e72ff32eb proposal=c08cea06a1a1192d17ae289ba084bb190286567a346963a55d8a93452c9363c4",
             "rollback saddles=197 stack=10748 rows=4 flow=55938977b0de58bb602ba422c45d9dddea5d3f876996c0bd5949865aba9602e6 material=6c7808ba55ad1228bbe5a8714943c2eb74510301d1f8e71499edfa85757b62e0",
-            "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=22 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=ea8d9ff6a238f7e74c1dc07ccfa74aeede4128140a81d57ce9c76c38a81c40fb",
+            "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=25 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=1bad3e0aaa7aff955e777a512977b0ba523f684c9f7b79662703893895b852d7",
             "domain sha256=bf1ffe353db18dd6557e5b590b9bcee0f9a6169a1593485a947b3d6905bab058",
-            "raster sha256=2e9e2d72b4b11d08b48fddd500048034bc8ea4f4c3f5c9d911f6006f916c30dd",
-            "vectors sha256=8c3f09f80ac90089af904b863c7e34ccfada405e5cecc0cf0575efe36680f196",
-            "rills sha256=2c159904a6c2e3bb49d872d6c07c79be1bed4edda075ec03a4abe60c5a4c9185",
-            "manifest sha256=28b9064c7219649814d9ba86ce7abd70bc8c97db68ec798f5618e846098f0583"
+            "raster sha256=723c9a1238684cfac574861cf9ce54a976c6b1e401eefb1ee6441c1b030b6323",
+            "vectors sha256=76fc6d710ee25ee52a2281f583dca1fa32693f3bff8ee0c5114b66c784183891",
+            "rills sha256=95f819b8ac623344329c482106b3efc74a491a90a9a73d61309eb6ae66c1d796",
+            "manifest sha256=213435bcf7352bdc034fe64c4b08688ea5bf1e5c96b30fc3312534e2f5514540"
         ), receipts);
     }
 

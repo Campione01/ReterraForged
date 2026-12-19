@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -225,14 +226,17 @@ public final class ChannelNetwork {
         List<PhaseLink> phaseLinks = List.of();
         double headTaperEnd = Double.NEGATIVE_INFINITY;
         double terminalRepairStart = Double.POSITIVE_INFINITY;
-        final java.util.BitSet junctions = new java.util.BitSet();
+        final BitSet junctions = new BitSet();
         public double length;
         public double slope;
     }
 
+    // Keep clipped profiles for diagnostics, separate from every consumer of the active graph.
+    List<Stream> clippedApproaches = List.of();
+
     /** Number of streams whose approach had to stop before reaching its receiver. */
     public int approachRefusedCount() {
-        int count = 0;
+        int count = clippedApproaches.size();
         for (Stream s : streams) if (s.approachRefused) count++;
         return count;
     }
@@ -756,11 +760,12 @@ public final class ChannelNetwork {
                 if (coarse != null) coarse[k] = axis;
             }
             if (coarse != null) {
-                net.finishEpochApproaches(coarse, streamOfNode, indexOfNode);
+                var retired = net.finishEpochApproaches(coarse, streamOfNode, indexOfNode, routing);
+                if (retired != null) net.retireDisconnected(retired, streamOfNode, indexOfNode, channelDonors);
                 net.smoothUnbound(streamOfNode);
             }
         }
-        if (epochAxes) net.recordUsedFineCorridors();
+        if (epochAxes) net.recordUsedFineCorridors(adaptive);
         if (classifyTerraces && st.floorRecord != null) {
             net.terraces = TerraceClasses.classify(st, routing, net, streamOfNode, indexOfNode, net.nodeWater, afterBelt);
         }
@@ -790,7 +795,8 @@ public final class ChannelNetwork {
         Map<Integer, AdaptiveMaterialRouting.Transfer> ports = new HashMap<>();
         if (epochAxes && routing.materialPorts != null) {
             for (var span : spans) {
-                if (span.from() >= 0 && span.from() < adaptive.nodeCount()) ports.put((int) span.from(), null);
+                int from = RegularCorridors.slot(adaptive, span.from());
+                if (from >= 0) ports.put(from, null);
             }
             for (var transfer : routing.materialPorts.transfers()) {
                 if (ports.containsKey(transfer.port().from())) ports.put(transfer.port().from(), transfer);
@@ -799,9 +805,10 @@ public final class ChannelNetwork {
         for (FineCorridor.Span span : spans) {
             approachControl.check();
             int last = span.size() - 1;
-            if ((!epochAxes && last < 2) || span.from() < 0 || span.from() >= adaptive.nodeCount()
-                    || span.to() < 0 || span.to() >= adaptive.nodeCount()) continue;
-            int from = (int) span.from(), to = (int) span.to();
+            if (!epochAxes && last < 2) continue;
+            int from = RegularCorridors.slot(adaptive, span.from());
+            int to = RegularCorridors.slot(adaptive, span.to());
+            if (from < 0 || to < 0) continue;
             if (adaptive.nodeKey(from) != span.from() || adaptive.nodeKey(to) != span.to()
                     || adaptive.receiver(from) != to || !adaptive.owned(from) || !adaptive.owned(to)
                     || span.x(0) != adaptive.x(from) || span.z(0) != adaptive.z(from)
@@ -1053,7 +1060,7 @@ public final class ChannelNetwork {
         return out;
     }
 
-    private void recordUsedFineCorridors() {
+    private void recordUsedFineCorridors(Round6Contracts.Topology adaptive) {
         var used = new ArrayList<FineCorridor.Span>();
         for (Stream stream : streams) {
             for (PhaseLink link : stream.phaseLinks) {
@@ -1065,7 +1072,7 @@ public final class ChannelNetwork {
                     water[i] = valueAt(stream.water, stream.param, at);
                     width[i] = valueAt(stream.width, stream.param, at);
                 }
-                used.add(span.withProfile(water, width));
+                used.add(RegularCorridors.published(adaptive, span, water, width));
             }
         }
         used.sort(Comparator.comparingLong(FineCorridor.Span::reach));
@@ -1453,7 +1460,7 @@ public final class ChannelNetwork {
     private String stripColumn(int x, int z, int centre, int stream, int[] owners, double limit, boolean straight) {
         int node = nearestNode(x, z);
         if (node < 0 || !state.active(node) || state.wall(node)) return "outsideLand";
-        if ((state.flags[node] & (NodeFlags.LAKE | NodeFlags.LAKE_OUTLET)) != 0 || foreignLakeWet(x, z, -1)) return "lake";
+        if ((state.flags[node] & (NodeFlags.LAKE | NodeFlags.LAKE_OUTLET)) != 0 || foreignLakeNode(x, z, -1) >= 0) return "lake";
         if (!state.sameEpochBasin(node, centre)) return "otherBasin";
         if (owners[node] >= 0 && owners[node] != stream) return "otherStream";
         FloorRecord floor = state.floorRecord;
@@ -1589,30 +1596,186 @@ public final class ChannelNetwork {
         return state.epochRead == null ? new ReadParameters().minHalfWidth : state.epochRead.minHalfWidth;
     }
 
-    // Build each axis before testing any crossings. A later sibling's actual wet width
-    // matters at a lattice tie just as much as an earlier sibling's.
-    private void finishEpochApproaches(double[][][] coarse, int[] owners, int[] indices) {
-        approachBands = new WetBandIndex(minWetHalf(), 0);
-        for (int k = 0; k < streams.size(); k++) approachBands.replace(k, streams.get(k));
-        for (int k = 0; k < streams.size(); k++) {
-            Stream s = streams.get(k);
-            if (s.receivingStream < 0) continue;
-            Stream trunk = streams.get(s.receivingStream);
-            if (owners[s.endNode] != s.receivingStream || trunk.param.length == 0) {
-                throw new IllegalStateException("Invalid receiver for stream " + k + " at node " + s.endNode);
+    // Allocate the reverse edges only after the first failed approach. At that point
+    // the clipped stream has cleared its receiver, but its end node still names it.
+    static final class Retirements {
+        private final int[] first, next, branch;
+        final BitSet retired = new BitSet();
+        private final BitSet excluded = new BitSet();
+        private int lastBlocker = -1;
+
+        Retirements(List<Stream> streams, int[] owners) {
+            first = new int[streams.size()];
+            next = new int[streams.size()];
+            branch = new int[streams.size()];
+            Arrays.fill(first, -1);
+            for (int k = 0; k < streams.size(); k++) {
+                Stream s = streams.get(k);
+                int receiver = s.approachRefused ? owners[s.endNode] : s.receivingStream;
+                if (receiver < 0) continue;
+                next[k] = first[receiver];
+                first[receiver] = k;
             }
-            // The receiver's cap or a previous contact may have inserted new stations.
-            int station = atOrAfter(trunk.param, indices[s.endNode]);
-            s.joinStation = station;
-            double[] oldStations = trunk.param;
-            int receiver = s.receivingStream;
-            finishApproach(k, s, owners, coarse[k], reaches.get(s.reaches[0]).fromLake);
-            approachBands.replace(k, s);
-            if (trunk.param != oldStations) approachBands.replace(receiver, trunk);
         }
-        approachBands = null;
+
+        private int collect(int root) {
+            int count = 1;
+            branch[0] = root;
+            for (int i = 0; i < count; i++) {
+                for (int child = first[branch[i]]; child >= 0; child = next[child]) branch[count++] = child;
+            }
+            return count;
+        }
+
+        void withdraw(int root, WetBandIndex bands) {
+            int count = collect(root);
+            for (int i = 0; i < count; i++) {
+                int k = branch[i];
+                retired.set(k);
+                if (bands.blockedBefore(k, root)) lastBlocker = root;
+                bands.clear(k);
+            }
+        }
+
+        boolean replay(List<Stream> streams, int[] owners, int[] indices) {
+            if (lastBlocker < 0) return false;
+            // An earlier blocker may itself have failed because of a later withdrawal.
+            // Commit only the last blocking loss. Each replay still excludes a new branch.
+            int count = collect(lastBlocker);
+            for (int i = 0; i < count; i++) excluded.set(branch[i]);
+            lastBlocker = -1;
+            retired.clear();
+            retired.or(excluded);
+
+            // Receivers precede donors. Restore all live pins before geometry rounds any bends.
+            for (int k = 0; k < streams.size(); k++) {
+                if (retired.get(k)) continue;
+                Stream s = streams.get(k);
+                s.junctions.clear();
+                if (s.approachRefused) s.receivingStream = owners[s.endNode];
+                if (s.receivingStream >= 0) streams.get(s.receivingStream).junctions.set(indices[s.endNode]);
+            }
+            return true;
+        }
+    }
+
+    private BitSet finishEpochApproaches(double[][][] coarse, int[] owners, int[] indices, FlowRouting routing) {
+        Retirements losses = null;
+        do {
+            // A later sibling's actual wet width matters at a lattice tie too.
+            approachBands = new WetBandIndex(minWetHalf(), 0);
+            for (int k = 0; k < streams.size(); k++) {
+                if (losses != null && losses.retired.get(k)) continue;
+                Stream s = streams.get(k);
+                if (losses != null) {
+                    // Rebuild in receiver order, including any trunk that acquired a
+                    // contact knot. The six coarse rows alone are not a full profile.
+                    approachControl.check();
+                    s.approachRefused = s.approachRepaired = s.approachCapped = false;
+                    s.joinStation = -1;
+                    s.joinWater = Double.NaN;
+                    s.terminalRepairStart = Double.POSITIVE_INFINITY;
+                    coarse[k] = geometry(state, routing, k, gridX, gridZ, owners, indices);
+                }
+                approachBands.replace(k, s);
+            }
+            for (int k = 0; k < streams.size(); k++) {
+                Stream s = streams.get(k);
+                if (s.receivingStream < 0 || losses != null && losses.retired.get(k)) continue;
+                int receiver = s.receivingStream;
+                Stream trunk = streams.get(receiver);
+                if (owners[s.endNode] != receiver || trunk.param.length == 0) {
+                    throw new IllegalStateException("Invalid receiver for stream " + k + " at node " + s.endNode);
+                }
+                // The receiver's cap or a previous contact may have inserted new stations.
+                s.joinStation = atOrAfter(trunk.param, indices[s.endNode]);
+                double[] oldStations = trunk.param;
+                finishApproach(k, s, owners, coarse[k], reaches.get(s.reaches[0]).fromLake);
+                if (s.approachRefused) {
+                    if (losses == null) losses = new Retirements(streams, owners);
+                    losses.withdraw(k, approachBands);
+                } else {
+                    approachBands.replace(k, s);
+                }
+                if (trunk.param != oldStations) approachBands.replace(receiver, trunk);
+            }
+            approachBands = null;
+        } while (losses != null && losses.replay(streams, owners, indices));
         org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").debug(
             "Channel network streams={} approachRefused={}", streams.size(), approachRefusedCount());
+        return losses == null ? null : losses.retired;
+    }
+
+    /** A clipped prefix has no hydraulic outlet. Retire its branch once, before smoothing,
+     * raster flags, valley membership and vectors can acquire conflicting stream IDs.
+     * Keep the physical drainage graph and independent lake inlets intact. */
+    private void retireDisconnected(BitSet retired, int[] owners, int[] indices, Skeleton skeleton) {
+        var work = new ReachWork(reaches.size(), skeleton);
+        var clipped = new ArrayList<Stream>();
+        int live = 0;
+        for (int k = 0; k < streams.size(); k++) {
+            Stream s = streams.get(k);
+            if (retired.get(k)) {
+                for (int node : s.nodes) {
+                    nodeOrder[node] = 0;
+                    owners[node] = -1;
+                }
+                committedFineSpans -= s.phaseLinks.size();
+                if (s.approachRefused) {
+                    // A provisional failure can disappear when a later blocker retires.
+                    int downstream = reaches.get(s.reaches[s.reaches.length - 1]).downstreamReach;
+                    org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
+                        "Uncertified confluence stream={} receiver={} pin={} lastLegal=({}, {})",
+                        k, reaches.get(downstream).stream, s.endNode, s.x[s.mouthVertex], s.z[s.mouthVertex]);
+                    s.reaches = new int[0];
+                    clipped.add(s);
+                }
+                continue;
+            }
+            work.set(k, 0, live);
+            if (s.receivingStream >= 0) {
+                s.receivingStream = work.get(s.receivingStream, 0);
+                streams.get(s.receivingStream).junctions.set(indices[s.endNode]);
+            }
+            s.junctions.clear();
+            for (int node : s.nodes) owners[node] = live;
+            streams.set(live++, s);
+        }
+        streams.subList(live, streams.size()).clear();
+        clippedApproaches = List.copyOf(clipped);
+
+        // Reaches also follow downstream-first order. Only an inlet ending in a lake
+        // can survive the loss of its downstream reach (the lake's outlet stream).
+        int kept = 0;
+        for (int k = 0; k < reaches.size(); k++) {
+            Reach r = reaches.get(k);
+            if (retired.get(r.stream)) {
+                work.set(k, 1, -1);
+                continue;
+            }
+            r.stream = work.get(r.stream, 0);
+            if (r.downstreamReach >= 0) {
+                r.downstreamReach = work.get(r.downstreamReach, 1);
+                if (r.downstreamReach < 0) r.throughLake = false;
+            }
+            work.set(k, 1, kept);
+            nodeWater[kept] = nodeWater[k];
+            reaches.set(kept++, r);
+        }
+        reaches.subList(kept, reaches.size()).clear();
+        Arrays.fill(nodeWater, kept, nodeWater.length, null);
+        for (Stream s : streams) {
+            for (int i = 0; i < s.reaches.length; i++) s.reaches[i] = work.get(s.reaches[i], 1);
+            s.order = 0;
+        }
+        for (int[] page : work.pages) Arrays.fill(page, 0);
+        strahler(work);
+        for (Reach r : reaches) {
+            Stream s = streams.get(r.stream);
+            s.order = Math.max(s.order, r.order);
+            for (int node : r.nodes) nodeOrder[node] = (byte) Math.min(127, r.order);
+        }
+        skeleton.grant.accept(skeleton.bytes());
     }
 
     private static AdaptiveDrainage.Refusal uncertifiedTerminal(int stream, Stream channel, String reason) {
@@ -1656,8 +1819,16 @@ public final class ChannelNetwork {
                 } else {
                     rows = approach.route();
                     if (rows == null) {
-                        approach.stopAtLastLegalPixel();
-                        return;
+                        long cpu = EvolutionMetrics.coordinator();
+                        rows = approach.levelContact();
+                        if (rows == null) {
+                            approach.stopAtLastLegalPixel();
+                            return;
+                        }
+                        reach = Math.max(1.0, 0.5 * receiver.width[tributary.joinStation]);
+                        if (cpu != 0) org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info(
+                            "Level confluence stream={} x={} z={} cpuNanos={}", stream, receiver.x[tributary.joinStation],
+                            receiver.z[tributary.joinStation], EvolutionMetrics.coordinator() - cpu);
                     }
                     trunkWidth = receiver.width[tributary.joinStation];
                 }
@@ -1681,7 +1852,7 @@ public final class ChannelNetwork {
             if (start < rows[0].length - 1) {
                 Approach finalAxis = new Approach(stream, streamOfNode, fromLake, reach, rows, start);
                 if (!ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH,
-                        state.epochRead, (fx, fz, x, z) -> finalAxis.column(x, z) != null)) {
+                        state.epochRead, outletLevel(fromLake), (fx, fz, x, z) -> finalAxis.column(x, z) != null)) {
                     finalAxis.stopAtLastLegalPixel();
                     return;
                 }
@@ -1837,16 +2008,16 @@ public final class ChannelNetwork {
         return ErosionSolver.baseAt((float) raw, state.seaLevel, state.adaptiveDatumScale) + delta;
     }
 
-    /** Same nearest lake and signed, bilinear wet test as FluvialReader.lakeWet. */
-    private boolean foreignLakeWet(int x, int z, int fromLake) {
-        if (state.lakeCount == 0) return false;
+    /** Return the nearest supplying lake control for the same signed test as lakeWet. */
+    private int foreignLakeNode(int x, int z, int fromLake) {
+        if (state.lakeCount == 0) return -1;
         Lattice grid = state.lattice;
         double u = (x - gridX) / grid.spacing, v = (z - gridZ) / grid.spacing;
         int col = (int) Math.floor(u), row = (int) Math.floor(v);
         int origin = row * grid.width + col;
         u -= col;
         v -= row;
-        int lake = -1;
+        int lake = -1, source = -1;
         double nearest = Double.POSITIVE_INFINITY;
         for (int corner = 0; corner < 4; corner++) {
             int n = origin + (corner & 1) + (corner >> 1) * grid.width;
@@ -1856,13 +2027,28 @@ public final class ChannelNetwork {
             if (d < nearest) {
                 nearest = d;
                 lake = state.lakeId[n];
+                source = n;
             }
         }
-        if (lake < 0 || lake == fromLake) return false;
+        if (lake < 0 || lake == fromLake) return -1;
         double level = state.lakeLevel[lake];
         double a = lakeDifference(origin, lake, level), b = lakeDifference(origin + 1, lake, level);
         double c = lakeDifference(origin + grid.width, lake, level), d = lakeDifference(origin + grid.width + 1, lake, level);
-        return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v < 0;
+        return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v < 0 ? source : -1;
+    }
+
+    // A filled, committed spill flat can already be wet under the neighbouring
+    // lake's interpolation. Share the existing water layer only along that
+    // level contact. Neither lake membership nor the receiving pin is moved.
+    static boolean sharedSpillLayer(ErosionState st, int a, int b, int source, double upper, double lower,
+                                    double pin, Round6Contracts.Quantizer quantizer) {
+        if (quantizer == null || !Double.isFinite(pin) || upper != pin || lower != pin
+                || st.lakeId[a] >= 0 || st.lakeId[b] >= 0
+                || (st.flags[a] & st.flags[b] & NodeFlags.FILLED) == 0
+                || !st.sameEpochBasin(a, source) || !st.sameEpochBasin(b, source)) return false;
+        int lake = st.lakeId[source];
+        if (lake < 0 || !Float.isFinite(st.lakeLevel[lake])) return false;
+        return quantizer.waterTopY(st.lakeLevel[lake]) == quantizer.waterTopY((float) pin);
     }
 
     private double lakeDifference(int node, int lake, double level) {
@@ -1919,8 +2105,11 @@ public final class ChannelNetwork {
             CommittedEdge edge = edges[p.segment - start];
             boolean core = edge != null && p.distance <= CORE && edge.contains(x, z);
             if (core) {
-                if (foreignLakeWet(x, z, fromLake)
-                        || (state.wall(node) || NodeFlags.fixed(state.flags[node])) && raw < state.seaLevel) return null;
+                int source = foreignLakeNode(x, z, fromLake);
+                if (source >= 0 && (!edge.onSegment(x, z) || !sharedSpillLayer(state, edge.a, edge.b, source,
+                        line[2][p.segment], line[2][p.segment + 1], tributary.joinWater,
+                        state.q4Placement == null ? null : state.q4Placement.gate().quantizer()))) return null;
+                if ((state.wall(node) || NodeFlags.fixed(state.flags[node])) && raw < state.seaLevel) return null;
             } else if (!validBank(node, tributary.endNode, fromLake, p.distance <= CORE ? outlet : -1)) {
                 return null;
             }
@@ -2025,6 +2214,44 @@ public final class ChannelNetwork {
             return result;
         }
 
+        // On a level reach a wider downstream river can isolate the pin and every
+        // downstream target. Try the preceding two D8 stations, nearest first, without
+        // crossing a junction or borrowing a third river's existing contact at the old pin.
+        private double[][] levelContact() {
+            int pin = tributary.joinStation;
+            if (!Double.isFinite(tributary.joinWater) || line[2][last] != tributary.joinWater) return null;
+            for (int q = pin - 1; q >= 0 && trunk.param[q] >= trunk.param[pin] - 2; q--) {
+                if (trunk.water[q] != tributary.joinWater || trunk.param[q] < 0) break;
+                int node = (int) trunk.param[q];
+                if (trunk.param[q] != node) continue;
+                if (trunk.junctions.get(node)) break;
+                int x = (int) Math.round(trunk.x[q]), z = (int) Math.round(trunk.z[q]);
+                Projection p = project(line, start, x, z);
+                if (p.distance > searchReach || approachBands.reservedByOther(stream, tributary.receivingStream, x, z)) continue;
+                // Preserve the fixed prefix and grade the remaining interval directly to
+                // the existing receiver vertex. Recheck the entire tail against this pin.
+                int end = p.segment + 1;
+                if (line[0][end - 1] == trunk.x[q] && line[1][end - 1] == trunk.z[q]) continue;
+                double[][] candidate = new double[line.length][];
+                for (int i = 0; i < line.length; i++) {
+                    candidate[i] = Arrays.copyOf(line[i], end + 1);
+                    candidate[i][end] = line[i][last];
+                }
+                candidate[0][end] = trunk.x[q];
+                candidate[1][end] = trunk.z[q];
+                double radius = Math.max(1.0, 0.5 * trunk.width[q]);
+                var trial = new Approach(stream, owners, fromLake, radius, candidate, start);
+                tributary.joinStation = q;
+                if (!trial.direct()) {
+                    tributary.joinStation = pin;
+                    continue;
+                }
+                repaired("level", 0, end - start);
+                return candidate;
+            }
+            return null;
+        }
+
         private boolean fixedStart() {
             double at = line[6][start];
             if (at == 0 && fromLake >= 0) return true;
@@ -2121,13 +2348,10 @@ public final class ChannelNetwork {
                 for (int r = 2; r < line.length; r++) clipped[r][q] = p.at(line[r]);
             }
             if (state.q4Placement != null && !ensureQuantizedWaterOverlap(clipped, first,
-                    state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH, state.epochRead)) {
+                    state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH, state.epochRead, outletLevel(fromLake))) {
                 throw uncertifiedTerminal(stream, tributary, "no continuous wet layer on the clipped approach");
             }
             int end = clipped[0].length - 1;
-            org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
-                "Uncertified confluence stream={} receiver={} pin={} lastLegal=({}, {})",
-                stream, tributary.receivingStream, tributary.endNode, clipped[0][end], clipped[1][end]);
             setProfile(tributary, clipped);
             tributary.terminalRepairStart = line[6][first];
             tributary.mouthVertex = end;
@@ -2217,18 +2441,31 @@ public final class ChannelNetwork {
      * intervening pixel of a diagonal step. Drops of two or more are waterfalls. */
     static boolean ensureQuantizedWaterOverlap(double[][] rows, int start, Round6Contracts.Quantizer quantizer,
                                                double maxDepth, ReadParameters read) {
-        return ensureQuantizedWaterOverlap(rows, start, quantizer, maxDepth, read, (fx, fz, x, z) -> true);
+        return ensureQuantizedWaterOverlap(rows, start, quantizer, maxDepth, read, Float.NaN);
+    }
+
+    static boolean ensureQuantizedWaterOverlap(double[][] rows, int start, Round6Contracts.Quantizer quantizer,
+                                               double maxDepth, ReadParameters read, float outletLevel) {
+        return ensureQuantizedWaterOverlap(rows, start, quantizer, maxDepth, read, outletLevel, (fx, fz, x, z) -> true);
+    }
+
+    // The source reach knows the lake even when another lake has exactly the same level.
+    private float outletLevel(int fromLake) {
+        return fromLake < 0 ? Float.NaN : state.lakeLevel[fromLake];
     }
 
     private static boolean ensureQuantizedWaterOverlap(double[][] rows, int start, Round6Contracts.Quantizer quantizer,
-                                                      double maxDepth, ReadParameters read, TerminalApproach.LegalStep legal) {
+                                                      double maxDepth, ReadParameters read, float outletLevel,
+                                                      TerminalApproach.LegalStep legal) {
         int n = rows[0].length;
         if (start + 1 >= n) return true;
         // An incoming bend can merge into a run on the pinned terminal interval. Build the reader's
-        // bounds once over the whole stream. Bed cuts change only depth, never the runs or their levels.
+        // bounds once over the whole stream, with its lake outlet lip. Bed cuts change only depth,
+        // never the runs or their levels.
         float[] sx = new float[n], sz = new float[n], water = new float[n], width = new float[n];
         ChannelVectors.storeActive(rows, 0, sx, sz, water, null, width);
-        var runs = FluvialReader.bendRuns(read, new int[] {0, n}, sx, sz, water, width);
+        var runs = FluvialReader.bendRuns(read, new int[] {0, n}, sx, sz, water, width,
+            FluvialReader.lip(read, water[0], outletLevel) ? new boolean[]{true} : null);
         record Section(int segment, double t, double water, double centreWeight) {}
         class Spine {
             int x, z, top;

@@ -60,6 +60,20 @@ class FluvialPreparationPreviewCacheTest {
 	}
 
 	@Test
+	void changingOnlyStrataScaleCannotRestoreAnEarlierPreview() throws Exception {
+		var preset = preset();
+		var service = service(this.store());
+		var first = prepare(service, preset);
+		var changed = preset.copy();
+		changed.miscellaneous().strataRegionSize = 419;
+		var next = prepare(service, changed);
+		assertNotEquals(first.inputFingerprint(), next.inputFingerprint());
+		assertNotEquals(first.manifestKey(), next.manifestKey());
+		assertEquals(first.settingsFingerprint(), next.settingsFingerprint());
+		assertEquals(first.manifestKey(), prepare(service, preset).manifestKey());
+	}
+
+	@Test
 	void repeatedStartAfterReopeningUsesVerifiedReadyBeforeDiscovery() throws Exception {
 		var preset = preset();
 		var coldStore = this.store();

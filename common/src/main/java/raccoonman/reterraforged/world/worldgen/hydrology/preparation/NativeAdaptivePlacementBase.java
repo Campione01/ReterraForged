@@ -14,6 +14,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileCost;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Reason;
@@ -71,12 +72,16 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 	private final int cacheTiles;
 	private final LinkedHashMap<Long, float[]> heights = new LinkedHashMap<>(CACHE_TILES, 0.75F, true);
 	private volatile long tileGenerations;
+	private ExactDemand demand;
+	private final UnitPriceTrace.View prices;
+
+	void observe(ExactDemand demand) { this.demand = demand; }
 	private @Nullable TileGenerator generator;
 
 	static NativeAdaptivePlacementBase preview(GeneratorContext terrain, FluvialOverlay placement, SolveControl control) {
 		Layout layout = serverLayout(terrain);
 		return new NativeAdaptivePlacementBase(terrain, placement, layout, control, bounds -> true,
-			layout.cacheTiles(PREVIEW_CACHE_BYTES, PREVIEW_ROW_TILES));
+			layout.cacheTiles(PREVIEW_CACHE_BYTES, PREVIEW_ROW_TILES), null);
 	}
 
 	NativeAdaptivePlacementBase(GeneratorContext terrain, FluvialOverlay placement, Layout layout, SolveControl control) {
@@ -85,11 +90,17 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 
 	NativeAdaptivePlacementBase(GeneratorContext terrain, FluvialOverlay placement, Layout layout, SolveControl control,
 			Predicate<Bounds> admitsPaddedTile) {
-		this(terrain, placement, layout, control, admitsPaddedTile, layout.cacheTiles());
+		this(terrain, placement, layout, control, admitsPaddedTile, layout.cacheTiles(), null);
+	}
+
+	NativeAdaptivePlacementBase(GeneratorContext terrain, FluvialOverlay placement, Layout layout, SolveControl control,
+			Predicate<Bounds> admitsPaddedTile, UnitPriceTrace.View prices) {
+		this(terrain, placement, layout, control, admitsPaddedTile, layout.cacheTiles(), prices);
 	}
 
 	private NativeAdaptivePlacementBase(GeneratorContext terrain, FluvialOverlay placement, Layout layout, SolveControl control,
-			Predicate<Bounds> admitsPaddedTile, int cacheTiles) {
+			Predicate<Bounds> admitsPaddedTile, int cacheTiles, UnitPriceTrace.View prices) {
+		this.prices = prices;
 		this.placement = Objects.requireNonNull(placement);
 		this.control = Objects.requireNonNull(control);
 		this.admitsPaddedTile = Objects.requireNonNull(admitsPaddedTile);
@@ -102,7 +113,7 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		this.tileSide = blocks.size();
 		this.tileBorderBlocks = blocks.border();
 		this.cacheTiles = cacheTiles;
-		this.filters = new WorldFilters(terrain);
+		this.filters = prices == null ? new WorldFilters(terrain) : prices.filters(terrain);
 		this.generator = new TileGenerator(heightmap, this.filters, layout.tileSize(), layout.borderChunks(), layout.batchCount());
 	}
 
@@ -165,7 +176,12 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		if (!unaliased(x, z)) return Double.NaN;
 		int tileX = Math.floorDiv(x, this.tileSide);
 		int tileZ = Math.floorDiv(z, this.tileSide);
-		return this.height(this.tile(generator, tileX, tileZ, this.control::check), x, z);
+		long start = this.demand == null ? 0 : PublicationCounters.cpu();
+		long before = this.tileGenerations;
+		double value = this.height(this.tile(generator, tileX, tileZ, this.control::check), x, z);
+		if (this.prices != null) this.prices.scalarRead(x, z, value);
+		if (this.demand != null) this.demand.scalar(x, z, before != this.tileGenerations, Double.isFinite(value), start);
+		return value;
 	}
 
 	int tileSide() {
@@ -202,7 +218,9 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		synchronized (this.heights) {
 			float[] cached = this.heights.get(key);
 			if (cached != null) return cached;
-			reuse = this.heights.size() == this.cacheTiles ? this.heights.pollFirstEntry().getValue() : UNCERTIFIED;
+			var evicted = this.heights.size() == this.cacheTiles ? this.heights.pollFirstEntry() : null;
+			if (evicted != null && this.prices != null) this.prices.evict(evicted.getKey());
+			reuse = evicted == null ? UNCERTIFIED : evicted.getValue();
 		}
 		float[] loaded = this.load(generator, tileX, tileZ, reuse, checkCancelled);
 		synchronized (this.heights) {
@@ -230,7 +248,13 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 
 		float[] heights = reuse == UNCERTIFIED ? new float[this.tileSide * this.tileSide] : reuse;
 		this.tileGenerations++;
-		try (var tile = generator.generatePlacementBase(tileX, tileZ, this.placement, checkCancelled)) {
+		var image = this.prices == null ? null : this.prices.startScalar(tileX, tileZ);
+		var cost = image == null ? null : new TileCost();
+		try (var tile = generator.generatePlacementBase(tileX, tileZ, this.placement, checkCancelled, cost)) {
+			if (image != null) {
+				image.full(cost);
+				this.prices.scalar(key(tileX, tileZ), image);
+			}
 			var size = tile.getBlockSize();
 			var cells = tile.getBacking();
 			for (int row = 0; row < this.tileSide; row++) {
@@ -254,5 +278,6 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		}
 		this.generator = null;
 		this.filters.close();
+		if (this.prices != null) this.prices.close();
 	}
 }

@@ -6,6 +6,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationColumns;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -81,7 +82,14 @@ class FullModeWorkspaceTest {
 			var value = FullModeWorkspace.bound(graph, lattice, 4321, 0, layout, 1L << 20, false, false);
 			assertEquals(resident + 4321, value.first());
 			assertEquals(value.flow().working(), value.working());
-			assertEquals(value.index() + NativePublicationSurvey.boundedBytes(layout, 1L << 20), value.publication());
+			// The two ends of the frame are in tile -1 and 64 after shore expansion.
+			long light = HybridPublication.workspaceBytes(Math.ceilDiv(66 * 66, 64));
+			long body = Integer.MAX_VALUE - 44L * graph.leaves() - 60;
+			long consumed = PublicationColumns.storageBound(graph.owned());
+			long merge = PublicationColumns.mergeBound(graph.owned(), body);
+			assertEquals(NativePublicationSurvey.boundedBytes(layout, 1L << 20, true) + light + consumed + merge,
+				value.survey());
+			assertEquals(value.index() + value.survey(), value.publication());
 			assertTrue(value.increment() >= value.publication());
 		}
 	}
@@ -90,14 +98,16 @@ class FullModeWorkspaceTest {
 	void theFirstLaneAndReplayOverlapTheFinalGraphButExtraWorkersAreOptional() {
 		var layout = new NativeAdaptivePlacementBase.Layout(3, 2, 2);
 		long tile = 192L * 192 * (192 + 512) + (1L << 20);
-		long bytes = NativePublicationSurvey.requiredBytes(layout, tile, 2, 2048, 25088, BlockCompositionAssembly.dryBufferBytes());
+		long bytes = NativePublicationSurvey.requiredBytes(layout, tile, 2, 2048, 25088, BlockCompositionAssembly.dryBufferBytes(), false);
 		long one = 768L + 12 * 256 + 64;
 		assertEquals(2 * one + 8192 + 25088 + 8208 + 768 + 3073 * one + 4 * (5120 + 16384)
 			+ tile + 4096 + (1L << 20) - 1, bytes);
 	}
 
 	@Test
+	@org.junit.jupiter.api.parallel.ResourceLock(org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES)
 	void frozenFrameAccountsForGrowthAndChecksEachPhaseAgainstTheColdLease() {
+		TestContexts.bootstrapMinecraft();
 		var preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), 42L, true);
@@ -117,7 +127,26 @@ class FullModeWorkspaceTest {
 		long fixed = plan.growthHeapBytes(frame, grown);
 		var stages = FullModeWorkspace.project(input, grown, limits, demand, fixed);
 		long peak = stages.peak().bytes();
+		assertEquals((384L + 32L) << 20, FullModeWorkspace.VALLEY_PACK_BYTES);
+		assertEquals(stages.validation() + FullModeWorkspace.valleyEstimate(grown.spacing()), stages.packing());
+		assertTrue(peak >= stages.packing());
 		assertEquals(stages.proposal() + stages.mandatorySurvey(), stages.publication());
+		String property = "rtf.fluvial.publication";
+		String previous = System.setProperty(property, "native");
+		try {
+			var ordinary = FullModeWorkspace.project(input, grown, limits, demand, fixed);
+			long exact = Math.min(limits.columnLimit(), Math.ceilDiv(2L * demand.active(), 3));
+			long added = Math.min(exact, limits.columnLimit() - exact);
+			int words = HybridPublication.ShoreGrid.enclosing(NativeAdaptiveDrainage.frame(grown, limits), 8, 128).words();
+			long extra = HybridPublication.workspaceBytes(words) + PublicationColumns.storageBound(exact)
+				+ PublicationColumns.mergeBound(exact + added, 71 * exact + 47 * added);
+			long pages = 3073 + Math.min(exact, Math.ceilDiv(demand.active(), 1024L));
+			assertEquals(extra + pages * BlockCompositionAssembly.Lease.array(8L * 256),
+				stages.publication() - ordinary.publication());
+		} finally {
+			if (previous == null) System.clearProperty(property);
+			else System.setProperty(property, previous);
+		}
 		assertTrue(stages.validationIncrement() > 24L * grown.nodes());
 		assertTrue(stages.validation() > stages.proposal());
 		assertTrue(peak >= stages.sampling() && peak >= stages.hierarchy() && peak >= stages.flow());

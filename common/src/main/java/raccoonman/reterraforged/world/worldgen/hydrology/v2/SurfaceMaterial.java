@@ -48,6 +48,14 @@ public final class SurfaceMaterial {
     record Facts(Material primary, int depth, long source, boolean bareBedrock, WetKind wet,
                  int solidTopY, int waterFromY, int waterTopY, List<Face> faces, List<Layer> layers) {}
 
+    static BlockFacts.Column description(BlockFacts.Column row) {
+        // Dress only the existing bed surface. Its surveyed section has no cut or fill.
+        if (!row.sectionOnly() || row.material() != Material.BASE || row.bareBedrock()) return row;
+        var layer = new BlockFacts.Layer(Material.BED_GRAVEL, row.geometrySource(), row.solidTopY(), row.solidTopY());
+        return new BlockFacts.Column(row.x(), row.z(), row.solidTopY(), row.waterTopY(), row.wet(),
+            layer.material(), 1, layer.source(), false, row.geometrySource(), row.section(), row.faces(), List.of(layer), true);
+    }
+
     /** Material consumes the final accepted integer columns and has no height or water write path. */
     public static List<BlockFacts.Column> finish(StoredForm form, ErosionState state, List<BlockFacts.Column> exactRows,
                                                  AdaptiveLakeShore.OwnedBase base, Round6Contracts.Quantizer quantizer,
@@ -65,18 +73,8 @@ public final class SurfaceMaterial {
             int seen = 0;
             for (var row : exact.columns()) {
                 if ((seen++ & 1023) == 0) control.check();
-                if (row.materialOnly()) {
-                    rows.add(row);
-                    continue;
-                }
-                if (row.sectionOnly()) {
-                    // Dress only the existing bed surface. Its surveyed section has no cut or fill.
-                    if (row.material() == Material.BASE && !row.bareBedrock()) {
-                        var layer = new BlockFacts.Layer(Material.BED_GRAVEL, row.geometrySource(), row.solidTopY(), row.solidTopY());
-                        row = new BlockFacts.Column(row.x(), row.z(), row.solidTopY(), row.waterTopY(), row.wet(),
-                            layer.material(), 1, layer.source(), false, row.geometrySource(), row.section(), row.faces(), List.of(layer), true);
-                    }
-                    rows.add(row);
+                if (!row.overridesPlacement()) {
+                    rows.add(description(row));
                     continue;
                 }
                 int x = row.x(), z = row.z(), top = row.solidTopY();

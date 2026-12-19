@@ -16,11 +16,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFinger
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SeamDemand;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
 
 /** Exact block terrain on the sampled ownership mask. The solve coordinator owns this source. */
-final class TerrainBlockSource implements TerraceDrainage.HeightSource, AutoCloseable {
+final class TerrainBlockSource implements TerraceDrainage.ParallelHeightSource, AutoCloseable {
 	private static final int PREFILL_BATCH = 8;
 	private static final long PREFILL_BYTES = 32L << 20;
 	private static final long PREFILL_MARGIN = 256L << 20;
@@ -40,6 +41,9 @@ final class TerrainBlockSource implements TerraceDrainage.HeightSource, AutoClos
 	private final Cell point;
 	private boolean closed;
 	private boolean prefillTried;
+	private SeamDemand seamDemand;
+
+	@Override public void traceSeams(SeamDemand trace) { this.seamDemand = trace; }
 
 	TerrainBlockSource(Heightmap heightmap, PreparationLattice lattice, LatticeSampler.Sampled sampled,
 		int workers, SolveControl control, ThreadFactory threads) {
@@ -68,6 +72,16 @@ final class TerrainBlockSource implements TerraceDrainage.HeightSource, AutoClos
 		this.requireOpen();
 		int j = this.nearestNode(z, this.lattice.originZ(), this.lattice.height());
 		return j < 0 ? Float.NaN : this.height(this.point, x, z, j * this.lattice.width());
+	}
+
+	@Override
+	public TerraceDrainage.HeightSource pointSampler() {
+		Cell cell = this.coastal ? new Cell.GeometrySample() : new Cell();
+		return (x, z) -> {
+			this.requireOpen();
+			int j = this.nearestNode(z, this.lattice.originZ(), this.lattice.height());
+			return j < 0 ? Float.NaN : this.height(cell, x, z, j * this.lattice.width());
+		};
 	}
 
 	/** The exact unfiltered block input to RealisticFluvialOverlay's read layer. */
@@ -122,6 +136,9 @@ final class TerrainBlockSource implements TerraceDrainage.HeightSource, AutoClos
 							|| !this.frames.admitBatch((long) bytes * n)) return;
 					int frameEdge = (int) edge;
 					int start = first;
+					var trace = this.seamDemand;
+					SeamDemand.Frame[] costs = trace == null ? null : new SeamDemand.Frame[n];
+					if (costs != null) Arrays.setAll(costs, ignored -> new SeamDemand.Frame());
 					prefillRows.forRows(n * frameEdge, (from, to) -> {
 						try (var scratch = this.coastal ? Resource.<Cell>empty() : Cell.getResource()) {
 							Cell cell = this.coastal ? new Cell.GeometrySample() : scratch.get();
@@ -130,12 +147,19 @@ final class TerrainBlockSource implements TerraceDrainage.HeightSource, AutoClos
 								int rowStart = frame * frameEdge;
 								int stop = Math.min(to, rowStart + frameEdge);
 								int panel = panels[start + frame];
+								long begin = costs == null ? 0 : trace.cpu();
 								this.fillRows(cell, x0 + panel % tilesX * stride, z0 + panel / tilesX * stride,
 									frameEdge, batch[frame], row - rowStart, stop - rowStart);
+								if (costs != null) costs[frame].add(trace.cpu() - begin);
 								row = stop;
 							}
 						}
 					});
+					if (costs != null) for (int i = 0; i < n; i++) {
+						int panel = panels[start + i];
+						this.seamDemand.frame(x0 + panel % tilesX * stride, z0 + panel / tilesX * stride,
+							frameEdge, batch[i], false, true, costs[i]);
+					}
 					if (!this.frames.admitBatch((long) bytes * n)) return;
 					for (int frame = 0; frame < n; frame++) {
 						this.checkPrefill();
@@ -173,14 +197,31 @@ final class TerrainBlockSource implements TerraceDrainage.HeightSource, AutoClos
 		}
 		int count = edge * edge;
 		this.control.check();
-		if (this.frames.read(x0, z0, edge, count, destination)) return;
+		var trace = this.seamDemand;
+		var cost = trace == null ? null : new SeamDemand.Frame();
+		Thread caller = Thread.currentThread();
+		long begin = trace == null ? 0 : trace.cpu();
+		if (this.frames.read(x0, z0, edge, count, destination)) {
+			if (trace != null) {
+				cost.add(trace.cpu() - begin);
+				trace.frame(x0, z0, edge, destination, true, false, cost);
+			}
+			return;
+		}
 		this.rows.forRows(edge, (from, to) -> {
+			boolean leaf = cost != null && Thread.currentThread() != caller;
+			long taskStart = leaf ? trace.cpu() : 0;
 			try (var scratch = this.coastal ? Resource.<Cell>empty() : Cell.getResource()) {
 				Cell cell = this.coastal ? new Cell.GeometrySample() : scratch.get();
 				this.fillRows(cell, x0, z0, edge, destination, from, to);
 			}
+			if (leaf) cost.add(trace.cpu() - taskStart);
 		});
 		this.frames.remember(x0, z0, edge, count, destination);
+		if (trace != null) {
+			cost.add(trace.cpu() - begin);
+			trace.frame(x0, z0, edge, destination, false, false, cost);
+		}
 	}
 
 	private void fillRows(Cell cell, int x0, int z0, int edge, float[] destination, int from, int to) {

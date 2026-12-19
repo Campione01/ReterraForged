@@ -256,7 +256,8 @@ class DimensionContextTest {
 			assertNull(bound.session());
 			assertNotSame(owner.context().cache, alias.context().cache);
 			assertNotSame(owner.context().lookup.cacheIdentity(), alias.context().lookup.cacheIdentity());
-			assertEquals(read(owner), read(alias), "the real contexts disagree on identical terrain inputs");
+			long ownerPin = read(owner);
+			assertEquals(ownerPin, read(alias), "the real contexts disagree on identical terrain inputs");
 			assertEquals(1, landscape.overlay.binds);
 
 			mirror.bindLandTemperature(FluvialLandTemperature.of(hot));
@@ -268,6 +269,8 @@ class DimensionContextTest {
 			var reopened = openRealistic(alias, SECOND, access, hot, binding, server, overworldSettings);
 			assertNotSame(mirror, reopened.overlay());
 			assertTrue(assertInstanceOf(MirrorFluvialOverlay.class, reopened.overlay()).isLiveMirrorOf(landscape.overlay));
+			assertSame(ownerClimate, reopened.overlay().landTemperature());
+			assertEquals(ownerPin, read(alias), "the reopened mirror must read the same terrain from its new cache");
 		}
 		assertEquals(1, landscape.opened);
 		assertEquals(1, landscape.closed);
@@ -366,16 +369,26 @@ class DimensionContextTest {
 	}
 
 	private static long read(State state) {
+		var context = state.context();
+		var fields = context.generator.getHeightmap();
+		boolean filtered = context.fluvialOverlay() != null
+			&& Boolean.parseBoolean(System.getProperty("rtf.fluvial.filteredSamplers", "true"));
 		long pin = 1;
 		for (int x : new int[] {-16384, -4096, -64, 0, 1024, 16388}) {
 			int z = x / 4 * 4;
 			var point = new DensityFunction.SinglePointContext(x, 64, z);
-			var context = state.context();
-			var fields = context.generator.getHeightmap();
 			var cell = new Cell.BiomeSample();
-			context.lookup.applyCell(cell, x, z, false, true);
+			if (!filtered) context.lookup.applyCell(cell, x, z, false, true);
+			// Sample before inspecting the tile. Preloading it to compute the expectation would
+			// hide a cold fallback or a mirror routed to the owner's cache at the same seed.
+			double sampledHeight = state.router.barrierNoise().compute(point);
+			if (filtered) {
+				var tile = context.cache.provideAtChunkIfPresent(x >> 4, z >> 4);
+				assertNotNull(tile, "the router must populate its own dimension's tile at " + x + "," + z);
+				cell.copyFrom(tile.lookup(x, z));
+			}
 			assertEquals((double) CellSampler.Field.TEMPERATURE.read(cell, fields), state.router.temperature().compute(point));
-			assertEquals((double) CellSampler.Field.HEIGHT.read(cell, fields), state.router.barrierNoise().compute(point));
+			assertEquals((double) CellSampler.Field.HEIGHT.read(cell, fields), sampledHeight);
 			double height = state.router.finalDensity().compute(point);
 			pin = 31 * pin + Double.doubleToRawLongBits(height);
 		}

@@ -24,6 +24,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FineCorridor;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
@@ -62,6 +63,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	private @Nullable NativeAdaptiveTerrain terrain;
 	private @Nullable NativeAdaptiveDrainage domain;
 	private PublicationMemory publicationMemory = bytes -> false;
+	private UnitPriceTrace prices;
 	private java.util.function.BiConsumer<FullModeWorkspace.Bound, BlockCompositionAssembly.OutputDomain> binding;
 
 	void bindPeak(java.util.function.BiConsumer<FullModeWorkspace.Bound, BlockCompositionAssembly.OutputDomain> binding) { this.binding = binding; }
@@ -129,8 +131,10 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	}
 
 	static long samplingPhase(PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits, int workers) {
-		return Math.max(NativeAdaptiveDrainage.samplingBytes(lattice, limits, workers),
-			NativeAdaptiveDrainage.minimumGraphBytes(lattice, limits));
+		long census = NativeAdaptiveDrainage.samplingBytes(lattice, limits, workers);
+		// Both engines sample the same bands. Only the native engine builds the
+		// adaptive hierarchy. RegularDrainage admits its census and arena separately.
+		return EvolutionEngine.regularSelected() ? census : Math.max(census, NativeAdaptiveDrainage.minimumGraphBytes(lattice, limits));
 	}
 
 	private long workspaceBytes(HydrologyInput input) {
@@ -153,6 +157,12 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 	@Override
 	public HydrologyInput prepare(HydrologyInput input) {
+		if (UnitPriceTrace.enabled(System.getProperty(UnitPriceTrace.OPTION))) {
+			String identity = this.worldSeed + "\t" + this.descriptor.id().value() + "\t" + this.presetFingerprint.value()
+				+ "\t" + this.descriptor.algorithmVersion();
+			this.prices = UnitPriceTrace.open(BlockCompositionAssembly.Lease.of(this.publicationMemory), identity,
+				this.placementLayout, input.erosion.threads);
+		}
 		long climateControls = input.climateRunoff == null ? 0L : input.climateRunoff.retainedPayloadBytes();
 		long workspace = this.workspaceBytes(input) + runoffWorkspace(this.lattice, climateControls);
 		var terrain = this.terrain = new NativeAdaptiveTerrain(this.context.generator.getHeightmap(), this.descriptor, this.owner,
@@ -196,6 +206,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		this.publicationMemory.erosion(prepared.erosion, this.placementLayout.blocks().total());
 		if (!configured.erosion.sediment) return configured;
 		var gate = new NativeQ4Placement(this.context.levels, false, this.publicationMemory::q4Bytes);
+		if (this.prices != null) gate.pricing(this.prices::event);
 		int apron = this.placementLayout.blocks().total();
 		return configured.withQ4Placement(gate, (reader, epochWindow, control) ->
 			this.q4Placement(reader, domain, epochWindow, control), apron, new HydrologyInput.Q4Retry() {
@@ -224,7 +235,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 	@Override
 	public void close() {
-		try {
+		try (var trace = this.prices) {
 			if (this.domain != null) this.domain.releaseArcStorage();
 		} finally {
 			if (this.terrain != null) this.terrain.close();
@@ -244,12 +255,34 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	}
 
 	private LakeShoreRefinement shore(FluvialReader reader, ErosionState state, AdaptiveDrainage.Source domain, SolveControl control) {
+		if (PublicationMode.selected() == PublicationMode.HYBRID) {
+			try (var exact = this.publication(reader, domain, control, "SHORE_BATCH")) {
+				var result = AdaptiveLakeShore.recover(reader, state, exact.shoreline(), this.limits.columnLimit(), control);
+				if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) this.reportShore(result);
+				return result;
+			}
+		}
 		var timing = measure("SHORE");
 		try (var placement = this.filtered(reader, domain, control)) {
 			var result = AdaptiveLakeShore.recover(reader, state, (bx, bz) -> this.ownedHeight(domain, placement, bx, bz),
 				this.limits.columnLimit(), control);
-			if (timing != null) report(timing, placement);
+			if (timing != null) {
+				report(timing, placement);
+				this.reportShore(result);
+			}
 			return result;
+		}
+	}
+
+	private void reportShore(LakeShoreRefinement result) {
+		int side = this.placementLayout.blocks().size();
+		System.err.println("RTF_SHORE columns=" + result.size());
+		int lastX = Integer.MIN_VALUE, lastZ = Integer.MIN_VALUE;
+		for (var column : result.columns()) {
+			int x = Math.floorDiv(column.x(), side), z = Math.floorDiv(column.z(), side);
+			if (x != lastX || z != lastZ) System.err.println("RTF_SHORE_RETAINED " + x + " " + z);
+			lastX = x;
+			lastZ = z;
 		}
 	}
 
@@ -271,10 +304,11 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		var quantizer = new NativeQ4Placement(this.context.levels);
 		this.publicationMemory.frozenForm(form);
 		try (var reader = FluvialReader.open(form, BlockCompositionAssembly.Lease.of(this.publicationMemory));
-			 var exact = this.publication(reader, domain, control)) {
+			 var exact = this.publication(reader, domain, control, "FINAL")) {
 			// The four retired topology columns cannot overlap another topology until
 			// after close. Drop this credit with the held layers before a possible Q4 retry.
 			exact.retainedMaterial(ErosionSolver.publicationMaterial(state));
+			if (PublicationMode.selected() == PublicationMode.HYBRID) exact.enableHybrid(this.context, reader);
 			var composed = BlockCompositionAssembly.compile(form, state, exact, quantizer, control);
 			composed.reportSafety(state, control);
 			if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) {
@@ -283,7 +317,18 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 					+ " retainedColumns=" + composed.safetyFallbackColumns());
 			}
 			exact.stage("MATERIAL");
-			var facts = BlockFacts.of(SurfaceMaterial.finish(form, state, composed.facts().columns(), exact, quantizer, control));
+			var facts = exact.descriptions(composed.facts(), quantizer);
+			if (facts == null) {
+				facts = BlockFacts.of(SurfaceMaterial.finish(form, state, composed.facts().columns(), exact, quantizer, control));
+				var freeze = exact.hybrid() ? measure("FREEZE") : null;
+				facts = exact.finish(facts, quantizer);
+				if (freeze != null) {
+					freeze.stage(null);
+					System.err.println("RTF_MATERIAL_FREEZE " + freeze.json());
+				}
+			} else if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) {
+				System.err.println("RTF_MATERIAL fused");
+			}
 			exact.stage("SETTLE");
 			// Validate the complete form before retiring any reserved material.
 			form.withBlockFacts(facts);
@@ -292,9 +337,11 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		}
 	}
 
-	private NativePublicationSurvey publication(FluvialReader reader, AdaptiveDrainage.Source domain, SolveControl control) {
+	private NativePublicationSurvey publication(FluvialReader reader, AdaptiveDrainage.Source domain, SolveControl control,
+			String view) {
 		return new NativePublicationSurvey(this.context, this.placementOverlay(reader), this.placementLayout, domain,
-			tile -> this.placementOwned(domain, reader, tile, control), this.terrain.parallel(), control, this.publicationMemory);
+			tile -> this.placementOwned(domain, reader, tile, control), this.terrain.parallel(), control, this.publicationMemory,
+			this.prices == null ? null : this.prices.view(view));
 	}
 
 	private double ownedHeight(AdaptiveDrainage.Source domain, NativeAdaptivePlacementBase placement, int x, int z) {
@@ -307,14 +354,20 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		var timing = epochWindow ? null : measure("Q4_FINAL");
 		var baseline = this.placementOverlay(reader);
 		var placement = new NativeAdaptivePlacementBase(this.context, baseline, this.placementLayout, control,
-			tile -> (!epochWindow || epochReaderCovers(reader, tile)) && this.placementOwned(domain, reader, tile, control));
+			tile -> (!epochWindow || epochReaderCovers(reader, tile)) && this.placementOwned(domain, reader, tile, control),
+			this.prices == null ? null : this.prices.view(epochWindow ? "Q4_TRIAL" : "Q4_FINAL"));
 		var view = NativeQ4Placement.view(this.context.generator.getHeightmap(), placement, reader, baseline);
 		if (timing == null) return view;
+		var trace = PublicationMode.selected() == PublicationMode.HYBRID
+			? new ExactDemand(BlockCompositionAssembly.Lease.of(this.publicationMemory), "Q4", this.placementLayout.blocks(), timing)
+			: null;
+		placement.observe(trace);
 		return new Q4PlacementGate.FilteredBase() {
 			@Override public double height(int x, int z) { return view.height(x, z); }
 			@Override public boolean sample(int x, int z, BlockSample out) { return view.sample(x, z, out); }
 			@Override public void close() {
 				view.close();
+				if (trace != null) trace.close();
 				report(timing, placement);
 			}
 		};
@@ -331,8 +384,15 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	}
 
 	private NativeAdaptivePlacementBase filtered(FluvialReader reader, AdaptiveDrainage.Source domain, SolveControl control) {
+		boolean metrics = Boolean.getBoolean("rtf.fluvial.publicationMetrics");
+		var blocks = this.placementLayout.blocks();
 		return new NativeAdaptivePlacementBase(this.context, this.placementOverlay(reader), this.placementLayout, control,
-			tile -> this.placementOwned(domain, reader, tile, control));
+			tile -> {
+				if (!this.placementOwned(domain, reader, tile, control)) return false;
+				if (metrics) System.err.println("RTF_SHORE_LOAD " + (tile.x0() + blocks.border()) / blocks.size()
+					+ " " + (tile.z0() + blocks.border()) / blocks.size());
+				return true;
+			}, this.prices == null ? null : this.prices.view("SHORE"));
 	}
 
 	private RealisticFluvialOverlay placementOverlay(FluvialReader reader) {

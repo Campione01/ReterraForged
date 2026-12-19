@@ -1,5 +1,11 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -15,11 +21,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver.BaseFlowReuse;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionMetrics;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochRollbackPages;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.DrainageJoins;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
@@ -113,7 +121,24 @@ final class SolveControlAdapter implements SolveControl {
 	}
 
 	final class Controlled implements LiveSolveControl, BaseFlowReuse, PublicationProgress, ErosionSolver.MaterialLease,
-			FastRealistic.StackOwner, HydrologySolver.ReaderOwner, EpochRollbackPages.Provider, NetworkWorkspace.Owner {
+			FastRealistic.StackOwner, HydrologySolver.ReaderOwner, DrainageJoins.ProofOwner, EpochRollbackPages.Provider,
+			NetworkWorkspace.Owner {
+		@Override public BlockCompositionAssembly.Lease proofLease() {
+			return this.island == null ? BlockCompositionAssembly.Lease.none() : this.island;
+		}
+
+		@Override public BufferedWriter openSeamTrace() {
+			try {
+				Path file = Path.of("exact-demand.tsv");
+				boolean header = !Files.exists(file);
+				var writer = Files.newBufferedWriter(file, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+				if (header) writer.write("record\tpanel\tx\tz\tedge\treason\tcache_hit\tused\tdependency\tevaluated\tnew_coordinates\tthread_cpu_ns\n");
+				return writer;
+			} catch (IOException error) {
+				throw new UncheckedIOException(error);
+			}
+		}
+
 		@Override public void networkWindow(NetworkWorkspace window) {
 			if (this.island != null) this.island.networkWindow(window);
 		}
@@ -122,6 +147,9 @@ final class SolveControlAdapter implements SolveControl {
 		@Override public void fastStackBytes(long liveAndStack) { this.fastStack.accept(liveAndStack); }
 
 		LandmassPreparation.HeapAllowance island;
+		@Override public void observeEvolution(EvolutionMetrics clock) {
+			if (this.island != null) this.island.evolutionMetrics = clock;
+		}
 		@Override public BlockCompositionAssembly.Lease readerLease(StoredForm form) {
 			return this.island == null ? BlockCompositionAssembly.Lease.none() : this.island.readerLease(form);
 		}
@@ -173,6 +201,7 @@ final class SolveControlAdapter implements SolveControl {
 		private final Thread coordinator;
 		private boolean storedFormPacked;
 		private int publicationPoint;
+		private PublicationCounters publicationTimes;
 
 		private Controlled(PreparationWork work) {
 			this.work = work;
@@ -197,6 +226,14 @@ final class SolveControlAdapter implements SolveControl {
 
 		@Override public void progress(String stage, double fraction) {
 			this.check();
+			if ("stored form".equals(stage) && fraction == 0.0 && Boolean.getBoolean("rtf.fluvial.publicationMetrics")) {
+				this.publicationTimes = new PublicationCounters();
+				this.publicationTimes.stage("PACK");
+			}
+			// Observe the solver's existing start/end callbacks. Packing the edits follows the end callback.
+			if (this.publicationTimes != null && "drainage joins".equals(stage)) {
+				this.publicationTimes.stage(fraction == 1.0 ? "FINALIZE" : "JOINS");
+			}
 			if ("stored form".equals(stage)) {
 				// The core can still certify and pack joins after its stored form completion callback.
 				this.storedFormPacked = fraction == 1.0;
@@ -245,6 +282,11 @@ final class SolveControlAdapter implements SolveControl {
 			this.check();
 			this.storedFormPacked = false;
 			SolveControlAdapter.this.progress("stored form", 1.0);
+			if (this.publicationTimes != null) {
+				this.publicationTimes.stage(null);
+				System.err.println("RTF_PUBLICATION_PARTS " + this.publicationTimes.json());
+				this.publicationTimes = null;
+			}
 			this.check();
 		}
 	}

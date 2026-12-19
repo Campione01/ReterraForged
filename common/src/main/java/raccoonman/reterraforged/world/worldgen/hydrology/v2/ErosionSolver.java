@@ -42,6 +42,7 @@ public final class ErosionSolver {
     }
 
     public static final class Result {
+        EvolutionMetrics evolutionMetrics;
         public ErosionState state;
         public FlowRouting routing;
         public StageTimer timer;
@@ -85,7 +86,7 @@ public final class ErosionSolver {
         public AdaptiveDrainage.Snapshot adaptiveBaseFlow;
         String adaptiveBaseFingerprint;
         public AdaptiveDrainage.Snapshot adaptiveFlow;
-        AdaptiveDrainage adaptiveHierarchy;
+        EvolutionEngine adaptiveHierarchy;
         private long retainedMasks;
         EpochEventHistory epochEvents;
         EpochPlanform.Result epochPlanform;
@@ -266,6 +267,7 @@ public final class ErosionSolver {
                         valley, sediment, capture, rtf, outletRtf, touched, scale, adaptive, movingPlanform, keepBaseFlow, retainedMasks, retry,
                         topology, owner);
                 } finally {
+                    if (result.evolutionMetrics != null) owner.observeEvolution(null);
                     routing.exitScratch = null;
                     java.lang.ref.Reference.reachabilityFence(liveWork);
                 }
@@ -437,6 +439,7 @@ public final class ErosionSolver {
         default void releaseRollback() {}
         default void reserveTopology(long bytes) {}
         default void releaseTopology() {}
+        default void observeEvolution(EvolutionMetrics clock) {}
     }
 
     private static MaterialLease materialLease(SolveControl control) {
@@ -517,12 +520,22 @@ public final class ErosionSolver {
                                        long retainedMasks, RetryGraph retry, TopologyLease lease, MaterialLease owner) {
         var timer = result.timer;
         var topology = lease.topology();
-        var proposal = new EpochTransaction(st, topology, p, control, touched);
+        var maxByBand = new double[64];
+        var proposal = new EpochTransaction(st, topology, p, control, touched, parallel, maxByBand);
         var writeMask = st.epochWriteMask;
+        boolean layered = Boolean.parseBoolean(System.getProperty("rtf.fluvial.layeredIncision", "true"));
+        var geology = !layered || writeMask == null || st.epochOwned == null ? null
+            : StreamPowerIncision.Geology.create(adaptive.strata() == null
+                ? NativeStrata.Input.defaults(p.seed, NativeStrata.DEFAULT_SCALE) : adaptive.strata(), rtf);
         var settlement = valley == null ? null : new EpochSettlement(st, routing, p, topology, proposal, transport, valley);
         String domain = st.epochOriginX + "/" + st.epochOriginZ + "/" + st.lattice.spacing
             + "/" + st.lattice.width + "x" + st.lattice.height + "/" + p.seed;
         if (adaptive != null) domain = adaptive.domainKey();
+        var cuts = geology == null ? null : CutReceipt.Trace.open(domain, st, routing);
+        if (geology != null) {
+            geology.trace = cuts;
+            geology.trial = KnickpointTrial.open(domain);
+        }
         var bootstrap = new Round6Contracts.EpochKey(domain, p.steps, 0);
         st.adaptiveDatumScale = scale;
         // Only the masks follow the hierarchy beyond the loop into the belt reroute.
@@ -534,21 +547,28 @@ public final class ErosionSolver {
         long bootstrapMaterial = adaptive == null ? 0 : loopMaterial + graphMaterial(st, routing, transport);
         var progress = adaptive == null ? null : new AdaptiveBootstrapProgress(control);
         if (progress != null) progress.complete(10);
-        var hierarchy = adaptive == null ? null : retry == null ? new AdaptiveDrainage(adaptive.domain(), progress, bootstrapMaterial)
-            : retry.acquire(adaptive.domain(), progress, bootstrapMaterial, st.q4Placement != null);
+        var hierarchy = adaptive == null ? null
+            : EvolutionEngine.open(adaptive, progress, bootstrapMaterial, retry, st, topology, rtf, parallel, control);
         result.adaptiveHierarchy = hierarchy;
         if (hierarchy != null) {
             progress.complete(65);
             if (keepBaseFlow) result.adaptiveBaseFlow = hierarchy.solveBase(bootstrap, parallel, bootstrapMaterial);
             else {
                 Supplier<String> solve = () -> hierarchy.solveBase(bootstrap, parallel, bootstrapMaterial).fingerprint(control);
-                result.adaptiveBaseFingerprint = control instanceof BaseFlowReuse reuse
+                result.adaptiveBaseFingerprint = !st.regularEvolution && control instanceof BaseFlowReuse reuse
                     ? reuse.fingerprint(adaptive.domain().source(), solve) : solve.get();
             }
             progress.complete(80);
         }
+        var trace = LakeControlTrace.open(st, topology, p);
+        lakes.trace = trace;
+        if (trace != null) trace.begin(0);
         topology.rebuild(bootstrap, parallel, control, timer, 1.0);
-        alignLakeRouting(st, topology, routing, bootstrap, parallel, control, timer);
+        alignLakeRouting(st, topology, routing, bootstrap, parallel, control, timer, lakes);
+        if (trace != null) {
+            trace.route("bootstrapD8");
+            trace.sample("bootstrapD8");
+        }
         if (hierarchy != null) {
             progress.complete(82);
             var flow = hierarchy.solve(bootstrap, adaptive.surface().bind(st, topology), parallel,
@@ -562,9 +582,9 @@ public final class ErosionSolver {
             result.openingCover = SedimentTransport.initAfterBootstrap(st, p, topology, st.epochDrivers, parallel);
             timer.stop();
         }
+        if (trace != null) trace.finish("bootstrap");
         int rows = st.lattice.height;
         int stable = 0;
-        var maxByBand = new double[64];
         var captureParameters = capture == null ? p : p.toBuilder().set("dither", "0").build();
         var history = adaptive == null || !p.uplift() ? null : new EpochEventHistory(p.captureBudget);
         result.epochEvents = history;
@@ -574,8 +594,11 @@ public final class ErosionSolver {
             control.progress("erosion", 0.0);
         }
 
+        result.evolutionMetrics = EvolutionMetrics.begin(parallel);
+        if (result.evolutionMetrics != null) owner.observeEvolution(result.evolutionMetrics);
         var bank = owner == MaterialLease.Unmetered.INSTANCE ? null : new AdaptiveMemoryProjection.RollbackBank(touched != null);
         for (int epoch = 1; epoch <= p.steps; epoch++) {
+            EvolutionMetrics.mark(parallel, "other");
             var key = new Round6Contracts.EpochKey(domain, p.steps, epoch);
             double after = rtf == null ? scale : scaleAt(p, epoch);
             boolean changeDatum = after != scale;
@@ -592,9 +615,11 @@ public final class ErosionSolver {
                 hierarchy.resumeCoarse(loopMaterial + graphMaterial(st, routing, transport)
                     + retainedEpochBytes(st, proposal, planation, valley), result.adaptiveBaseFlow, null);
             }
+            EvolutionMetrics.mark(parallel, "proposal");
             timer.start("epochProposal");
             ProposalBudget reserved = null;
             try {
+                if (hierarchy != null) hierarchy.begin();
                 proposal.stage(initial);
                 if (bank != null) {
                     long live = Math.addExact(loopMaterial, retainedWork(st, planation, valley));
@@ -606,16 +631,34 @@ public final class ErosionSolver {
                 }
                 proposal.begin(key, result.sediment, changeDatum, reserved);
                 if (history != null) history.begin(key);
-                if (writeMask != null) writeMask.prepare(st, topology, routing, p, control);
+                EvolutionMetrics.mark(parallel, "eligibility");
+                if (writeMask != null) writeMask.prepare(st, topology, routing, p, control, parallel, lakes);
+                if (trace != null) trace.begin(epoch);
+                EvolutionMetrics.mark(parallel, "incision");
                 timer.start("incision");
-                // The downstream-first incision changes the receiver before its donor.
-                // Borrow lake scratch between passes to retain the exact entering donor heights.
-                if (writeMask != null) System.arraycopy(st.z, 0, lakes.scratchHeights(), 0, nodes);
-                StreamPowerIncision.apply(st, routing, p, result.incision, parallel);
-                if (writeMask != null) SlopeRetreat.passage(st, routing, p, lakes.scratchHeights(), control);
+                // Capacity is live for the whole pass. Its float column must not alias
+                // the node IDs compacted independently by each routing chunk.
+                var capacity = geology == null ? null
+                    : BankCapacity.prepare(st, routing, p, rtf, lakes.scratchHeights(), control, terminal, geology);
+                // Eligibility did not change the entering terrain. Its exact heights
+                // are already present in the transaction's immutable rollback bank.
+                if (cuts != null) cuts.begin(epoch, rtf);
+                int passages = StreamPowerIncision.apply(st, routing, p, result.incision, parallel,
+                    writeMask == null ? null : lakes, capacity, geology);
+                if (trace != null) {
+                    trace.sample("incision");
+                    trace.route("incision");
+                }
+                if (writeMask != null) SlopeRetreat.passage(st, routing, p, proposal.enteringHeights(), control,
+                    lakes.scratchNodes(), passages, geology);
 
-                proposal.stage(Round6Contracts.Stage.TRANSPORT);
+                if (capacity != null && DryBankCut.MODE == DryBankCut.SECTION) {
+                    capacity.retreat(lakes, passages, control, epoch);
+                }
+                EvolutionMetrics.mark(parallel, "transport");
+                proposal.stage(Round6Contracts.Stage.TRANSPORT, lakes.scratchNodes());
                 if (writeMask != null) writeMask.releaseInletFill(st);
+                if (trace != null) trace.sample("inlet");
                 double releasedBefore = result.sediment.released;
                 EpochSettlement.Work settlementWork = null;
                 if (settlement != null) {
@@ -625,12 +668,16 @@ public final class ErosionSolver {
                     transport.apply(st, routing, p, result.sediment, parallel);
                 }
                 proposal.stage(Round6Contracts.Stage.SETTLEMENT);
+                if (trace != null) trace.sample("transport");
+                if (cuts != null) cuts.stage("transport");
                 var paid = settlement == null ? null : settlement.settle(settlementWork, result.sediment, timer);
+                if (trace != null) trace.sample("settlement");
                 var materialPorts = routing.materialPorts;
                 double transportReleased = (result.sediment.released - releasedBefore) * st.lattice.cellArea();
+                EvolutionMetrics.mark(parallel, "shape");
                 proposal.stage(Round6Contracts.Stage.SLOPE_RELAXATION);
                 timer.start("epochShapeGuard");
-                proposal.beginOptionalShape();
+                proposal.beginOptionalShape(lakes);
                 long boundedShapeCuts;
                 try {
                     if (diffusion != null && p.diffusion > 0.0) {
@@ -644,41 +691,61 @@ public final class ErosionSolver {
                 } finally {
                     boundedShapeCuts = st.endOptionalShape();
                 }
+                if (trace != null) trace.sample("shape");
+                if (cuts != null) cuts.stage("shape");
                 CorrectionDiffusion.Paired.Report slope = null;
                 double slopeResidual = 0.0;
                 if (valley != null && p.diffusion > 0.0) {
+                    EvolutionMetrics.mark(parallel, "slopes");
                     timer.start("pairedSlope");
                     slope = valley.apply(st, routing, p, proposal, parallel);
                     slopeResidual = proposal.pairedResidual();
+                    if (trace != null) trace.sample("slopes");
+                    if (cuts != null) cuts.stage("slopes");
                 }
+                EvolutionMetrics.mark(parallel, "terrace");
                 var floorStamps = history == null || st.epochDrivers == null ? null
                     : RelictTerraceAssembly.stamp(st, proposal.entryFlow(), key, rtf, control);
+                EvolutionMetrics.mark(parallel, "uplift");
                 if (changeDatum) {
                     timer.start("upliftRescale");
-                    scale = rescale(st, p, rtf, outletRtf, touched, scale, after, result);
+                    scale = rescaleEpoch(st, p, rtf, outletRtf, touched, scale, after, result, parallel, lakes);
                     st.adaptiveDatumScale = scale;
+                    if (trace != null) trace.sample("uplift");
+                    EvolutionMetrics.mark(parallel, "unpit");
                     timer.start("upliftUnpit");
-                    result.upliftPitFixes += unpit(st, p, parallel, touched, null, lakes);
+                    result.upliftPitFixes += unpitEpoch(st, p, parallel, touched, lakes);
+                    if (trace != null) {
+                        trace.sample("unpit");
+                        trace.route("unpit");
+                    }
                 }
                 if (rtf != null && p.upliftAdditive) {
+                    EvolutionMetrics.mark(parallel, "relevel");
                     timer.start("upliftRelevel");
-                    int relevels = lakes.relevel(st, touched, routing);
+                    int relevels = lakes.relevel(st, touched, routing, parallel);
+                    if (trace != null) trace.sample("relevel");
                     result.upliftRelevels += relevels;
                     result.upliftLakeNodesDropped += lakes.lastDropped;
                     result.upliftRelevelNoOps += lakes.lastNoOps;
-                    if (relevels > 0 || lakes.lastDropped > 0) result.upliftPitFixes += unpit(st, p, parallel, touched, null, lakes);
+                    if (relevels > 0 || lakes.lastDropped > 0) result.upliftPitFixes += unpitEpoch(st, p, parallel, touched, lakes);
+                    if (trace != null) trace.sample("postRelevelUnpit");
                 }
+                EvolutionMetrics.mark(parallel, "lakes");
                 byte[] lakeBefore = epoch == p.steps && p.lakeSettleRounds > 0 ? lakeBits(st) : null;
                 if (epoch % p.lakeUpdateInterval == 0 || epoch == p.steps) {
                     timer.start("lakes");
-                    result.lakeUpdates += lakes.update(st, lakeParams(p, scale));
+                    result.lakeUpdates += lakes.update(st, lakeParams(p, scale), null, parallel);
+                    if (trace != null) trace.sample("update");
                 }
 
                 proposal.stage(Round6Contracts.Stage.FLOW);
                 topology.rebuild(key, parallel, control, timer, 1.0);
+                if (trace != null) trace.sample("rebuild");
                 if (lakeBefore != null) {
                     settleEpoch(st, p, lakes, topology, routing, parallel, timer, lakeBefore, result, control, key);
                 }
+                EvolutionMetrics.mark(parallel, "capture");
                 proposal.stage(Round6Contracts.Stage.CAPTURE);
                 RiverCapture.EpochResult acceptedCapture = null;
                 if (capture != null && history != null && history.room(Round6Contracts.EventKind.CAPTURE)) {
@@ -705,9 +772,17 @@ public final class ErosionSolver {
                     if (committed != 0) topology.rebuild(key, parallel, control, timer, 1.0);
                 }
                 proposal.stage(Round6Contracts.Stage.FINE_HISTORY);
+                if (trace != null) trace.sample("capture");
+                EvolutionMetrics.mark(parallel, "lakes");
                 timer.start("epochLakeSpills");
-                int raisedSpills = alignLakeRouting(st, topology, routing, key, parallel, control, timer);
+                int raisedSpills = alignLakeRouting(st, topology, routing, key, parallel, control, timer, lakes);
+                if (trace != null) trace.sample("align");
+                EvolutionMetrics.mark(parallel, "dryGrade");
                 var dryGrade = realizeDryRoutes(st, p, topology, routing, key, parallel, control, timer);
+                if (trace != null) {
+                    trace.route("d8");
+                    trace.sample("d8");
+                }
                 // The entry and its volume copy stay pinned through both graph
                 // solves. Only the independent terminal receipt is still pending.
                 long entry = hierarchy == null ? 0 : proposal.entryMaterialBytes(false);
@@ -718,10 +793,13 @@ public final class ErosionSolver {
                         Math.addExact(entry, routing.retainedStackScratchBytes())) : null;
                 boolean moving = history != null && movingPlanform != null && movingPlanform.active();
                 var index = hierarchy == null ? null : hierarchy.corridor(moving, lakes.scratchNodes());
+                EvolutionMetrics.mark(parallel, "routing");
                 var nextFlow = hierarchy == null ? null : hierarchy.solveTransaction(key, adaptive.surface().bind(st, topology), parallel,
                     Math.addExact(epochMaterial + graphMaterial(st, routing, transport), retainedEpochBytes(st, proposal, planation, valley)),
                     0L, validation, index, result.adaptiveBaseFlow);
                 if (nextFlow != null) topology.applyAdaptive(nextFlow, adaptive.domain().source(), parallel, control, timer);
+                if (trace != null) trace.sample("projected");
+                EvolutionMetrics.mark(parallel, "planform");
                 EpochPlanform.Result nextPlanform = result.epochPlanform;
                 java.util.List<FineCorridor.Span> nextCorridors = java.util.List.of();
                 if (nextFlow != null && moving) {
@@ -736,6 +814,7 @@ public final class ErosionSolver {
                 } else if (nextFlow != null) {
                     nextCorridors = adaptive.refine(nextFlow, st, control);
                 }
+                EvolutionMetrics.mark(parallel, "terrace");
                 var nextHistorical = result.relictTerraces;
                 if (history != null && st.epochDrivers != null) {
                     nextHistorical = RelictTerraceAssembly.advance(st, topology, proposal, history,
@@ -756,10 +835,12 @@ public final class ErosionSolver {
                         nextFlow = null;
                         index = hierarchy.corridor(nextPlanform != null, lakes.scratchNodes());
                         // The relict pass can grow the live material columns.
+                        EvolutionMetrics.mark(parallel, "routing");
                         nextFlow = hierarchy.solveTransaction(key, adaptive.surface().bind(st, topology), parallel,
                             Math.addExact(epochMaterial + graphMaterial(st, routing, transport), retainedEpochBytes(st, proposal, planation, valley)),
                             0L, validation, index, result.adaptiveBaseFlow);
                         topology.applyAdaptive(nextFlow, adaptive.domain().source(), parallel, control, timer);
+                        EvolutionMetrics.mark(parallel, "planform");
                         if (nextPlanform != null) {
                             var prepared = EpochPlanform.prepare(adaptive, nextFlow, st, nextPlanform, control);
                             nextPlanform = EpochPlanform.rebind(prepared, nextPlanform, control, index);
@@ -769,6 +850,7 @@ public final class ErosionSolver {
                         }
                     }
                 }
+                EvolutionMetrics.mark(parallel, "validation");
                 proposal.stage(Round6Contracts.Stage.VALIDATION);
                 timer.start("epochValidation");
                 double residual = proposal.transportResidual(result.sediment);
@@ -832,7 +914,12 @@ public final class ErosionSolver {
                     row.put("slopeCarryOut", proposal.pairedCarry());
                     row.put("slopeResidual", slopeResidual);
                 }
+                EvolutionMetrics.mark(parallel, "commit");
                 proposal.commit(result, epoch == p.steps);
+                if (hierarchy != null) hierarchy.commit();
+                if (capacity != null) capacity.publish(epoch, residual, proposal.balanceResidual());
+                if (geology != null) geology.publish(epoch, residual, proposal.balanceResidual());
+                EvolutionMetrics.mark(parallel, "history");
                 if (history != null) history.publish();
                 if (acceptedCapture != null) acceptedCapture.publish(result.captures);
                 result.epochPlanform = nextPlanform;
@@ -840,16 +927,21 @@ public final class ErosionSolver {
                 // The next epoch starts from committed material, routing and corridors.
                 if (epoch == p.steps) result.adaptiveFlow = nextFlow;
                 result.fineCorridors = nextCorridors;
+                EvolutionMetrics.mark(parallel, "q4Commit");
                 if (settlement != null) settlement.afterCommit(result.q4Admissions);
+                EvolutionMetrics.mark(parallel, "other");
                 incomingSlopeCarry = proposal.pairedCarry();
                 result.stepReport.add(java.util.Collections.unmodifiableMap(row));
             } catch (RuntimeException | Error failure) {
+                if (hierarchy != null) hierarchy.abort();
                 throw abortEpoch(proposal, settlement, failure, result.stepReport.size(), initial);
             } finally {
                 if (history != null) history.rollback();
                 timer.stop();
                 if (reserved != null) owner.releaseRollback();
             }
+            if (cuts != null) cuts.publish();
+            if (trace != null) trace.finish("commit");
             control.progress("erosion", epoch / (double) p.steps);
             if (log != null && (epoch == 1 || epoch % 10 == 0 || epoch == p.steps)) {
                 log.accept("committed epoch " + epoch + "/" + p.steps + " with " + routing.outletCount + " outlets");
@@ -880,6 +972,7 @@ public final class ErosionSolver {
         }
         result.stopReason = Round6Contracts.FIXED_AGE_COMPLETE;
         if (writeMask != null) {
+            EvolutionMetrics.mark(parallel, "transition");
             SlopeRetreat.transition(st, topology, lakes.scratchHeights(), control);
             writeMask.finish(topology.basinLabels());
         }
@@ -903,11 +996,11 @@ public final class ErosionSolver {
 
     private static int alignLakeRouting(ErosionState st, EpochDrainage topology, FlowRouting routing,
                                         Round6Contracts.EpochKey key, RowParallel parallel, SolveControl control,
-                                        StageTimer timer) {
+                                        StageTimer timer, LakeEvolution lakes) {
         int raised = 0;
         do {
             st.fringeChanged = false;
-            raised += LakeEvolution.alignEpochSpills(st, topology, routing);
+            raised += LakeEvolution.alignEpochSpills(st, topology, routing, st.joinWetFringe, parallel, lakes);
             if (st.fringeChanged) topology.rebuild(key, parallel, control, timer, 1.0);
         } while (st.fringeChanged);
         return raised;
@@ -967,12 +1060,14 @@ public final class ErosionSolver {
             timer.start("settle");
             int lowered = collapse(st, routing, p, exposed, result.sediment);
             if (lowered == 0) break;
+            if (lakes.trace != null) lakes.trace.sample("collapse" + round);
             result.settleRounds++;
             result.settleLowered += lowered;
             byte[] before = lakeBits(st);
-            result.settleLakeUpdates += lakes.update(st, p);
+            result.settleLakeUpdates += lakes.update(st, p, null, parallel);
             markExposed(st, before, exposed, null);
             topology.rebuild(key, parallel, control, timer, 1.0);
+            if (lakes.trace != null) lakes.trace.sample("settle" + round);
         }
         timer.stop();
     }
@@ -1115,6 +1210,16 @@ public final class ErosionSolver {
     }
 
     /** 5e step report: receivers that differ from the step before (0 at the first step), then the copy for the next. */
+    private static long unpitEpoch(ErosionState st, ErosionParameters p, RowParallel parallel,
+                                   boolean[] touched, LakeEvolution lakes) {
+        long raised = EpochUnpit.attempt(st, touched, lakes, parallel);
+        if (raised >= 0) return raised;
+        String prior = EvolutionMetrics.mark(parallel, "originalUnpit");
+        long original = unpit(st, p, parallel, touched, null, lakes);
+        EvolutionMetrics.mark(parallel, prior);
+        return original;
+    }
+
     private static int receiversChanged(FlowRouting routing, int[] previous, boolean first) {
         int changed = 0;
         int[] recv = routing.receiver;
@@ -1219,12 +1324,49 @@ public final class ErosionSolver {
     static double rescale(ErosionState st, ErosionParameters p, float[] rtf, float[] outletRtf, boolean[] touched, double from, double to,
                                   Result result) {
         if (to == from) return from;
+        rescaleBand(st, p, rtf, outletRtf, touched, from, to, 0, 1, null);
+        if (st.lakeCount > 0) rescaleLakes(st, p, result);
+        result.upliftRescales++;
+        return to;
+    }
+
+    private static double rescaleEpoch(ErosionState st, ErosionParameters p, float[] rtf, float[] outletRtf,
+                                       boolean[] touched, double from, double to,
+                                       Result result, RowParallel workers, LakeEvolution lakes) {
+        if (to == from) return from;
+        int parts = LakeEvolution.bands(st.lattice.size);
+        int[] members = st.lakeCount > 0 && st.lakeBedFill != null && st.supply != null
+            ? lakes.scratchNodes() : null;
+        int[] lengths = lakes.scratchLengths();
+        workers.forTasks(parts, b -> {
+            lengths[b] = rescaleBand(st, p, rtf, outletRtf, touched, from, to, b, parts, members);
+        });
+        if (st.lakeCount > 0) {
+            st.lakesChanged = true;
+            if (members != null) {
+                int count = LakeEvolution.compact(members, st.lattice.size, lengths, parts);
+                result.sediment.rescaleCutBack += cutBackLakeFill(st, p, members, count);
+            }
+        }
+        result.upliftRescales++;
+        return to;
+    }
+
+    // Lake levels use only the old level and immutable outlet datum, so bands can
+    // rescale their own levels while other bands are still writing heights.
+    private static int rescaleBand(ErosionState st, ErosionParameters p, float[] rtf, float[] outletRtf,
+                                   boolean[] touched, double from, double to, int b, int parts, int[] members) {
         double sea = st.seaLevel;
         double r = to / from;
         float[] z = st.z;
         float[] z0 = st.z0;
         FloorRecord floorRecord = st.floorRecord;
-        for (int i = 0; i < z.length; i++) {
+        int start = LakeEvolution.edge(z.length, b, parts);
+        int put = start;
+        for (int i = LakeEvolution.edge(z.length, b, parts), end = LakeEvolution.edge(z.length, b + 1, parts); i < end; i++) {
+            if (members != null && st.lakeId[i] >= 0 && (st.flags[i] & NodeFlags.LAKE) != 0) {
+                members[put++] = i;
+            }
             if (!st.active(i)) {
                 if (!st.wall(i) && outletRtf[i] > sea) z[i] = baseAt(outletRtf[i], sea, to);
                 continue;
@@ -1242,7 +1384,7 @@ public final class ErosionSolver {
             st.rescaleSubmergedBed(i, next, r, p.upliftAdditive);
             z0[i] = next;
         }
-        for (int k = 0; k < st.lakeCount; k++) {
+        for (int k = LakeEvolution.edge(st.lakeCount, b, parts), end = LakeEvolution.edge(st.lakeCount, b + 1, parts); k < end; k++) {
             float level = st.lakeLevel[k];
             int o = st.lakeOutlet[k];
             if (Float.isNaN(level)) continue;
@@ -1257,7 +1399,7 @@ public final class ErosionSolver {
         }
         if (st.minElevation != null) {
             float[] floor = st.minElevation;
-            for (int i = 0; i < floor.length; i++) {
+            for (int i = LakeEvolution.edge(floor.length, b, parts), end = LakeEvolution.edge(floor.length, b + 1, parts); i < end; i++) {
                 if (floor[i] == Float.NEGATIVE_INFINITY || Float.isNaN(floor[i]) || !st.active(i)) continue;
                 if (!p.upliftAdditive) {
                     floor[i] = (float) (sea + r * ((double) floor[i] - sea));
@@ -1266,9 +1408,31 @@ public final class ErosionSolver {
                 floor[i] = (float) ((double) floor[i] + ((double) baseAt(rtf[i], sea, to) - baseAt(rtf[i], sea, from)));
             }
         }
-        if (st.lakeCount > 0) rescaleLakes(st, p, result);
-        result.upliftRescales++;
-        return to;
+        return put - start;
+    }
+
+    private static double cutBackLakeFill(ErosionState st, ErosionParameters p, int[] nodes, int count) {
+        float[] fill = st.lakeBedFill;
+        float[] bed = st.bed();
+        double before = 0.0;
+        double after = 0.0;
+        // Keep every member, including zero-fill cells, in lattice order.
+        for (int q = 0; q < count; q++) {
+            int i = nodes[q];
+            int id = st.lakeId[i];
+            float f = fill[i];
+            if (f == 0f) continue;
+            before += f;
+            float keep = (float) Math.max(0.0, Math.min(f, (double) st.lakeLevel[id] - p.lakeFillDepth - bed[i]));
+            if (keep < f) {
+                st.supply[SedimentTransport.passOn(st, i)] += f - keep;
+                fill[i] = keep;
+            }
+        }
+        if (before == 0.0) return 0.0;
+        SedimentTransport.capLakes(st, p, nodes, count);
+        for (int q = 0; q < count; q++) after += fill[nodes[q]];
+        return before - after;
     }
 
     /**
@@ -1286,31 +1450,16 @@ public final class ErosionSolver {
      * excess set loose at its outlet ({@link SedimentTransport#capLakes}), as after a re-flood. Returns the fill removed.
      */
     static double cutBackLakeFill(ErosionState st, ErosionParameters p) {
-        float[] fill = st.lakeBedFill;
-        float[] bed = st.bed();
         int n = st.lattice.size;
         int[] nodes = new int[64];
         int count = 0;
-        double before = 0.0;
-        double after = 0.0;
         for (int i = 0; i < n; i++) {
             int id = st.lakeId[i];
             if (id < 0 || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             if (count == nodes.length) nodes = java.util.Arrays.copyOf(nodes, count * 2);
             nodes[count++] = i;
-            float f = fill[i];
-            if (f == 0f) continue;
-            before += f;
-            float keep = (float) Math.max(0.0, Math.min(f, (double) st.lakeLevel[id] - p.lakeFillDepth - bed[i]));
-            if (keep < f) {
-                st.supply[SedimentTransport.passOn(st, i)] += f - keep;
-                fill[i] = keep;
-            }
         }
-        if (before == 0.0) return 0.0;
-        SedimentTransport.capLakes(st, p, nodes, count);
-        for (int q = 0; q < count; q++) after += fill[nodes[q]];
-        return before - after;
+        return cutBackLakeFill(st, p, nodes, count);
     }
 
     /**
@@ -1427,8 +1576,11 @@ public final class ErosionSolver {
                 var adaptive = in.adaptiveEpoch;
                 var key = adaptive == null ? new Round6Contracts.EpochKey("belt", p.steps, p.steps)
                     : result.adaptiveFlow.key();
+                var trace = LakeControlTrace.open(result.state, topology, p);
+                if (trace != null) trace.begin(p.steps);
                 topology.rebuild(key, parallel, in.control, result.timer, 1.0);
-                alignLakeRouting(result.state, topology, result.routing, key, parallel, in.control, result.timer);
+                alignLakeRouting(result.state, topology, result.routing, key, parallel, in.control, result.timer, null);
+                if (trace != null) trace.sample("beltAlign");
                 var dryGrade = realizeDryRoutes(result.state, p, topology, result.routing,
                     key, parallel, in.control, result.timer);
                 recordDryRouteCuts(dryGrade, result.state, topology, result, null);
@@ -1455,6 +1607,7 @@ public final class ErosionSolver {
                         result.fineCorridors = result.epochPlanform.corridors();
                     }
                 }
+                if (trace != null) trace.finish("belt");
             } else {
                 route(result.state, p, result.routing, parallel, result.timer, false);
             }

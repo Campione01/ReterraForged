@@ -154,6 +154,7 @@ class HeapReservationsTest {
 		var reservations = new HeapReservations(collector, System::nanoTime, max, () -> max);
 		for (var origin : Origin.values()) {
 			long limit = origin == Origin.EDITOR ? 7_730_941_132L : 6_871_947_673L;
+			assertEquals(limit, reservations.forecast(null, limit, max, NOTHING, origin, false).available());
 			if (origin == Origin.EDITOR) assertEquals(limit, reservations.editorForecast(limit, true).available());
 			assertEquals(max, origin.heapFor(limit));
 			assertEquals(max + 1, origin.heapFor(limit + 1));

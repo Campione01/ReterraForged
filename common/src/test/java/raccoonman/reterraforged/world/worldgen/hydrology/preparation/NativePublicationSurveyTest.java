@@ -75,6 +75,52 @@ class NativePublicationSurveyTest {
 
 	private static float raw(int x, int z) { return x == 0 && z == 0 ? -0f : x * 1.25f + z / 8f; }
 
+	@Test @ResourceLock(Resources.SYSTEM_ERR)
+	void demandSeparatesPrefetchLookupAndScalarGeneration() {
+		var saved = System.err;
+		var output = new java.io.ByteArrayOutputStream();
+		System.setErr(new java.io.PrintStream(output));
+		var times = new PublicationCounters();
+		times.stage("GENERATE");
+		try (var trace = new ExactDemand(BlockCompositionAssembly.Lease.none(), "FINAL", SIZE, times)) {
+			int id = trace.render(-1, 2, 3000);
+			times.stage("MEASURE");
+			trace.cached(id, -1, 65, true, PublicationCounters.cpu());
+			times.stage("SAFETY");
+			trace.scalar(100, 31, true, true, PublicationCounters.cpu());
+		} finally {
+			System.setErr(saved);
+		}
+		String log = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+		assertTrue(log.contains("FINAL GENERATE render 1 -1 2 3000"));
+		assertTrue(log.contains("FINAL MEASURE height 1 -1 65 "));
+		assertTrue(log.contains("FINAL SAFETY scalar 2 "));
+		assertTrue(log.contains("FINAL SAFETY first 0 100 31 0"));
+	}
+
+	@Test void shoreSeedsShareExactTilesAndOnlyOrderedReadsRaiseWorkerFailures() {
+		var generated = new AtomicInteger();
+		try (var rows = new RowParallel(2);
+		     var scan = new NativePublicationSurvey(SIZE, 256, SOURCE, box -> true, rows, SolveControl.NONE,
+				ignored -> true, 8192, () -> (page, check) -> {
+					generated.incrementAndGet();
+					if (page.x == -1) throw new IllegalArgumentException("late tile");
+					for (int i = 0; i < page.values.length; i++) page.values[i] = raw(i % SIZE.size(), i / SIZE.size());
+				}, (x, z) -> 11)) {
+			var shore = scan.shoreline();
+			shore.seed(0, 0, 63);
+			shore.seed(2, 1, 63);
+			shore.seed(-1, 2, 63);
+			shore.renderSeeds();
+			assertEquals(2, generated.get());
+			assertEquals(-0.0, shore.height(0, 0));
+			assertEquals(256.0 * raw(1, 3), shore.height(1, 3));
+			assertTrue(Double.isNaN(shore.height(9, 0)));
+			assertEquals(11, shore.height(64, 1));
+			assertThrows(IllegalArgumentException.class, () -> shore.height(-1, 2));
+		}
+	}
+
 	@Test
 	void publicationProgressCountsOnlyFinishedTileBatchesOnTheCoordinator() {
 		var events = new ArrayList<Double>();
@@ -650,7 +696,7 @@ class NativePublicationSurveyTest {
 		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
 		long tile = 64L * 64 * 704 + 16L * 32 * 32 * 4;
 		long pages = 100L * (768 + 16 * 12 + 64 + 5 * 4);
-		long exact = NativePublicationSurvey.boundedBytes(layout, tile) - 12_800 - 768 - 16 * (1024 + 4096) + pages;
+		long exact = NativePublicationSurvey.boundedBytes(layout, tile, false) - 12_800 - 768 - 16 * (1024 + 4096) + pages;
 		for (long limit : new long[]{exact, exact - 1}) {
 			var memory = new PublicationMemory() {
 				long granted;
@@ -705,7 +751,7 @@ class NativePublicationSurveyTest {
 	@Test
 	void boundedHeightPlanKeepsTheFirstRendererMandatory() {
 		var limit = new PublicationMemory() {
-			@Override public long surveyLimit() { return NativePublicationSurvey.boundedBytes(NATIVE, 4L << 20); }
+			@Override public long surveyLimit() { return NativePublicationSurvey.boundedBytes(NATIVE, 4L << 20, false); }
 			@Override public boolean reserve(long bytes) { return bytes == (1L << 20); }
 		};
 		try (var rows = new RowParallel(1);
@@ -948,7 +994,7 @@ class NativePublicationSurveyTest {
 	void boundedProfileReplaysOnlyCompleteRecordingsAndNeverUsesScalar(long replayRoom) {
 		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
 		long tile = 64L * 64 * 704 + 16L * 32 * 32 * 4;
-		long minimum = NativePublicationSurvey.boundedBytes(layout, tile);
+		long minimum = NativePublicationSurvey.boundedBytes(layout, tile, false);
 		assertEquals(12_800L + 8208 + 16 + 2 * 768 + (3073L + 16) * (768 + 12 * 16 + 64)
 			+ 4L * (5120 + 18 * 1024) + tile + 4096 + (1L << 20) - 1, minimum);
 		var memory = new PublicationMemory() {

@@ -139,7 +139,7 @@ final class PreparationProgressTracker {
 				fraction = 0;
 			}
 			if (stage == Stage.SAMPLING) fraction = this.sampleFraction = Math.max(this.sampleFraction, fraction);
-			if (stage == Stage.STORED_FORM) fraction = FullModeProgress.publicationFraction(fraction);
+			if (stage == Stage.STORED_FORM) fraction = this.full.storedFraction(fraction);
 			publishFull(stage, fraction, elapsed);
 			return;
 		}

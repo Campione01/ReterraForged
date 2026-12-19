@@ -39,16 +39,24 @@ final class RegionalSpill {
     }
 
     /**
-     * The caller's pool and block base. The base is read on the calling thread only. With a timer,
+     * The caller's pool and block base. Only the coordinator loads frames; point samplers are worker-owned. With a timer,
      * the phases are booked under the stage's name and the stage resumes after each.
      */
     record Workers(RowParallel pool, TerraceDrainage.HeightSource base, SolveControl control,
-                   StageTimer timer, String stage) {
+                   StageTimer timer, String stage, SeamMetrics metrics, SeamProof proof) {
+        Workers(RowParallel pool, TerraceDrainage.HeightSource base, SolveControl control,
+                StageTimer timer, String stage) {
+            this(pool, base, control, timer, stage, null, null);
+        }
+
         Workers(RowParallel pool, TerraceDrainage.HeightSource base, SolveControl control) {
             this(pool, base, control, null, null);
         }
 
+        SeamDemand demand() { return metrics == null ? null : metrics.demand; }
+
         void phase(String name) {
+            if (metrics != null) metrics.phase(name);
             if (timer != null) timer.start(name == null ? stage : stage + "." + name);
         }
     }
@@ -297,7 +305,8 @@ final class RegionalSpill {
     static RegionalSpill measure(Grid grid, Surface earlier, Surface formed, boolean[] changed, Workers workers,
                                  Cache cache, boolean earlierIsBase) {
         var spill = new RegionalSpill(grid, earlier, formed, changed, workers, cache, earlierIsBase);
-        spill.grow();
+        if (workers.proof() == null) spill.grow();
+        else spill.growLocal(workers.proof());
         return spill;
     }
 
@@ -323,7 +332,7 @@ final class RegionalSpill {
             workers.control().check();
             int from = first, n = Math.min(batch, work.size - first);
             workers.phase("load");
-            load(work.values, from, n);
+            load(work.values, from, n, null);
             workers.phase("build");
             workers.pool().forTasks(n, i -> rebuildPanel(work.values[from + i], raw == null ? null : raw[i], out[i]));
             for (int i = 0; i < n; i++) {
@@ -397,6 +406,181 @@ final class RegionalSpill {
         return new Counts(grid.panels(), selected, read, built, needed.length);
     }
 
+    /** Only DrainageJoins opts in. The other spill clients retain their full
+     * read set for route walks and later renewals. */
+    private void growLocal(SeamProof proof) {
+        var initial = new IntList();
+        for (int p = 0; p < inSet.length; p++) {
+            if (candidate == null || candidate[p]) initial.add(p);
+        }
+        selected = initial.size;
+        complete(initial, proof);
+        var list = new IntList();
+        for (int p = 0; p < inSet.length; p++) {
+            if (inSet[p] && plate[1][p] != Plate.NONE && (differs[p] || portsDiffer(p))) list.add(p);
+        }
+        needed = list.toArray();
+    }
+
+    private void complete(IntList frontier, SeamProof proof) {
+        while (frontier.size != 0) {
+            for (int i = 0; i < frontier.size; i++) queued[frontier.values[i]] = true;
+            build(frontier.toArray(), new IntList());
+            workers.phase("solve");
+            solve(0);
+            solve(1);
+            workers.phase("prove");
+            certify(proof);
+            workers.phase("solve");
+            solve(0);
+            solve(1);
+            workers.phase(null);
+            // Identical terrain beyond the cut sees identical boundary data
+            // unless a port changed. Only then must its neighbours participate.
+            frontier = new IntList();
+            for (int p = 0; p < inSet.length; p++) {
+                if (inSet[p] || !queued[p]) continue;
+                if (proof.add[p] || portsDiffer(p)) {
+                    if (!proof.add[p]) proof.stats.propagated++;
+                    proof.stats.expanded++;
+                    frontier.add(p);
+                }
+            }
+        }
+    }
+
+    private void certify(SeamProof proof) {
+        var stats = proof.stats;
+        stats.rounds++;
+        Arrays.fill(proof.add, false);
+        int size = 0;
+        for (int p = 0; p < inSet.length; p++) {
+            if (inSet[p]) proof.panels[size++] = p;
+        }
+        // No solver reads a concurrently modified upper bound. Only the
+        // coordinator lowers seeds, in canonical panel order between batches.
+        for (int start = 0; start < size; start += batch) {
+            int first = start, n = Math.min(batch, size - first);
+            workers.control().check();
+            workers.pool().forTasks(n, i -> probe(proof.panels[first + i], proof.slots[i]));
+            for (int i = 0; i < n; i++) {
+                int p = proof.panels[first + i];
+                var slot = proof.slots[i];
+                stats.probes += slot.probes;
+                stats.memoHits += slot.memoHits;
+                stats.popped += slot.popped;
+                for (int s = 0; s < 2; s++) {
+                    if (plate[s][p] == Plate.NONE) continue;
+                    int ox = p % grid.tilesX() * grid.stride(), oz = p / grid.tilesX() * grid.stride();
+                    for (int j = 0; j < ports; j++) {
+                        float answer = slot.result[s * ports + j];
+                        if (answer == Float.POSITIVE_INFINITY) continue;
+                        if (answer == Float.NEGATIVE_INFINITY) {
+                            stats.locked++;
+                            continue;
+                        }
+                        stats.searched++;
+                        int x = ox + portX[j], z = oz + portZ[j];
+                        if (Float.isNaN(answer)) {
+                            stats.exhausted++;
+                            markNeighbours(x, z, proof.add);
+                        } else {
+                            lower(level[s], grid.id(x, z), answer);
+                        }
+                    }
+                }
+            }
+        }
+        if (stats.rounds == 1) {
+            stats.initialLocked = stats.locked;
+            stats.initialSearched = stats.searched;
+            stats.initialExhausted = stats.exhausted;
+        }
+    }
+
+    private void probe(int p, SeamProof.Slot slot) {
+        slot.probes = slot.popped = slot.memoHits = 0;
+        // Dry ground is finite. The two infinities distinguish a non-cut
+        // entry from a cut already solved at ground. NaN requests expansion.
+        Arrays.fill(slot.result, Float.POSITIVE_INFINITY);
+        int ox = p % grid.tilesX() * grid.stride(), oz = p / grid.tilesX() * grid.stride();
+        Scratch work = null;
+        try {
+            for (int s = 0; s < 2; s++) {
+                Plate face = plate[s][p];
+                if (face == Plate.NONE) continue;
+                SeamSearch search = null;
+                for (int j = 0; j < ports; j++) {
+                    float g = face.rim[j];
+                    if (Float.isNaN(g)) continue;
+                    int x = ox + portX[j], z = oz + portZ[j];
+                    if (!ownsCut(p, x, z)) continue;
+                    int at = s * ports + j;
+                    float upper = level[s][grid.id(x, z)];
+                    if (Float.floatToRawIntBits(upper) == Float.floatToRawIntBits(g)) {
+                        slot.result[at] = Float.NEGATIVE_INFINITY;
+                        continue;
+                    }
+                    if (search == null) {
+                        if (work == null) work = take();
+                        var source = workers.base() == null ? null
+                            : ((TerraceDrainage.ParallelHeightSource) workers.base()).pointSampler();
+                        if (source != null && workers.demand() != null)
+                            source = workers.demand().points(source, s == 0
+                                ? SeamDemand.Reason.BEFORE_CUT : SeamDemand.Reason.AFTER_CUT);
+                        search = work.compress.search(grid, work.sampler[s], source, workers.control(),
+                            slot, level[s], work.parent, work.panel);
+                    }
+                    slot.result[at] = search.escape(x, z, g);
+                }
+            }
+        } finally {
+            if (work != null) give(work);
+        }
+    }
+
+    /** Shared corners use the lowest included panel index exactly once. */
+    private boolean ownsCut(int panel, int x, int z) {
+        boolean open = false;
+        int stride = grid.stride();
+        for (int b = Math.max(0, (z - 1) / stride); b <= Math.min(grid.tilesZ() - 1, z / stride); b++) {
+            for (int a = Math.max(0, (x - 1) / stride); a <= Math.min(grid.tilesX() - 1, x / stride); a++) {
+                int p = b * grid.tilesX() + a;
+                if (!inSet[p]) open = true;
+                else if (p < panel) return false;
+            }
+        }
+        return open;
+    }
+
+    private void markNeighbours(int x, int z, boolean[] add) {
+        int stride = grid.stride();
+        for (int b = Math.max(0, (z - 1) / stride); b <= Math.min(grid.tilesZ() - 1, z / stride); b++) {
+            for (int a = Math.max(0, (x - 1) / stride); a <= Math.min(grid.tilesX() - 1, x / stride); a++) {
+                add[b * grid.tilesX() + a] = true;
+            }
+        }
+    }
+
+    private void requirePanels(int[] panels) {
+        var proof = workers.proof();
+        var extra = new IntList();
+        for (int p : panels) if (!inSet[p] && !proof.add[p]) {
+            proof.add[p] = true;
+            extra.add(p);
+        }
+        if (extra.size != 0) {
+            proof.stats.recovery += extra.size;
+            proof.stats.expanded += extra.size;
+            recoveringExtra = true;
+            try {
+                complete(extra, proof);
+            } finally {
+                recoveringExtra = false;
+            }
+        }
+    }
+
     private void grow() {
         var frontier = new IntList();
         for (int p = 0; p < inSet.length; p++) {
@@ -436,7 +620,7 @@ final class RegionalSpill {
             workers.control().check();
             int from = first, n = Math.min(batch, work.size - first);
             workers.phase("load");
-            load(work.values, from, n);
+            load(work.values, from, n, null);
             workers.phase("build");
             workers.pool().forTasks(n, i -> buildPanel(work.values[from + i], raw == null ? null : raw[i], out[i]));
             for (int i = 0; i < n; i++) {
@@ -449,18 +633,31 @@ final class RegionalSpill {
         workers.phase(null);
     }
 
-    private void load(int[] panels, int from, int n) {
+    private SeamDemand.Reason buildReason(int p) {
+        if (candidate == null || candidate[p]) return SeamDemand.Reason.SELECTED;
+        var proof = workers.proof();
+        if (proof == null) return SeamDemand.Reason.DRY_RIM;
+        if (recoveringExtra) return SeamDemand.Reason.RECOVERY_BUILD;
+        return proof.add[p] ? SeamDemand.Reason.CAPACITY : SeamDemand.Reason.PROPAGATION;
+    }
+
+    private boolean recoveringExtra;
+
+    private void load(int[] panels, int from, int n, SeamDemand.Reason reason) {
         if (raw == null) return;
+        if (workers.metrics() != null) workers.metrics().frames += n;
         prefillFrames();
         for (int i = 0; i < n; i++) {
             if (raw[i] == null || raw[i].length != cells) raw[i] = new float[cells];
             int p = panels[from + i];
+            if (workers.demand() != null) workers.demand().reason(reason == null ? buildReason(p) : reason);
             workers.base().loadFrame(grid.x0() + p % grid.tilesX() * grid.stride(),
                 grid.z0() + p / grid.tilesX() * grid.stride(), edge, raw[i]);
         }
     }
 
     private void prefillFrames() {
+        if (workers.proof() != null) return;
         workers.base().prefillFrames(grid.x0(), grid.z0(), grid.stride(), grid.tilesX(), grid.tilesZ());
     }
 
@@ -697,11 +894,18 @@ final class RegionalSpill {
      * workers. Results reach the calling thread in panel order.
      */
     <R> void recover(Function<Panel, R> visitor, Consumer<R> merge) {
-        recover(needed, visitor, merge);
+        recover(needed, SeamDemand.Reason.FILL, visitor, merge);
     }
 
     /** Visits the given panels of the read set in the given order, like {@link #recover(Function, Consumer)}. */
     <R> void recover(int[] panels, Function<Panel, R> visitor, Consumer<R> merge) {
+        recover(panels, SeamDemand.Reason.ROUTE, visitor, merge);
+    }
+
+    <R> void recover(int[] panels, SeamDemand.Reason reason, Function<Panel, R> visitor, Consumer<R> merge) {
+        // A margin or a hole can cross an unchanged cut. Recover the
+        // adjacent panel only when the original plan actually asks for it.
+        if (workers.proof() != null && panels != needed) requirePanels(panels);
         for (int index : panels) {
             if (!inSet[index]) throw new IllegalArgumentException("Panel outside the read set");
         }
@@ -710,7 +914,7 @@ final class RegionalSpill {
             workers.control().check();
             int from = first, n = Math.min(batch, panels.length - first);
             workers.phase("load");
-            load(panels, from, n);
+            load(panels, from, n, reason);
             workers.phase("recover");
             workers.pool().forTasks(n, i -> {
                 Scratch s = take();
@@ -747,18 +951,22 @@ final class RegionalSpill {
 
     /** False where the panel was never read: no dry route leads there, so it takes no part in any level here. */
     boolean covers(int tx, int tz) {
-        return inSet[tz * grid.tilesX() + tx];
+        int p = tz * grid.tilesX() + tx;
+        return inSet[p] || workers.proof() != null && queued[p];
     }
 
     /** Reads one covered panel on the calling thread, while no pass of the workers runs. */
     void load(int tx, int tz, Panel into) {
         int index = tz * grid.tilesX() + tx;
+        if (!inSet[index] && workers.proof() != null) requirePanels(new int[]{index});
         if (!inSet[index]) throw new IllegalArgumentException("Panel outside the read set");
         float[] frame = null;
         if (raw != null) {
+            if (workers.metrics() != null) workers.metrics().frames++;
             prefillFrames();
             if (raw[0] == null || raw[0].length != cells) raw[0] = new float[cells];
             frame = raw[0];
+            if (workers.demand() != null) workers.demand().reason(SeamDemand.Reason.ROUTE);
             workers.base().loadFrame(grid.x0() + tx * grid.stride(), grid.z0() + tz * grid.stride(), edge, frame);
         }
         Scratch s = take();

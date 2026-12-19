@@ -283,7 +283,7 @@ final class NativeAdaptiveDrainage implements AdaptiveDrainage.Source, AdaptiveS
 		this.thalweg = limits.profile().thalweg();
 		this.sampledBoundary = boundary instanceof SampledBoundary sampled ? sampled : null;
 		this.runoff = this.runoff(input);
-		var census = terrain.census(bounds);
+		var census = terrain.census(bounds, lattice, input.baseElevation);
 		this.censusMetrics = census.metrics;
 		this.coverage = new NativeAdaptiveCoverage(bounds, this.control, NativeAdaptiveTerrain.bandRows(bounds), terrain.parallel(), census.metrics, (fromZ, toZ) -> {
 			census.sampleBand(fromZ, toZ, this.sampledBoundary != null);
@@ -310,6 +310,10 @@ final class NativeAdaptiveDrainage implements AdaptiveDrainage.Source, AdaptiveS
 		var logger = org.apache.logging.log4j.LogManager.getLogger("ReTerraForged");
 		logger.info("Native coverage: {} columns, {}", bounds.area(), this.censusMetrics);
 		logger.info("Native census phase nanoseconds (wall/process/coordinator): {}", this.censusMetrics.timings());
+		if (Boolean.getBoolean("rtf.fluvial.memoryMetrics")) {
+			System.err.println("RTF_CENSUS mode=" + CensusMode.ACTIVE + " columns=" + bounds.area()
+				+ " " + this.censusMetrics + " " + this.censusMetrics.timings());
+		}
 		if (!this.hasPins) throw new Refusal(Reason.UNCERTIFIED_TERMINAL, "native exact domain contains no registered outlet");
 		this.passes = new NativeAdaptivePasses(this.coarse, this.coverage, this.control);
 		this.sea = new NativeAdaptiveSea(bounds, this.coverage, this::directSeaPin, this.control, lattice.spacing());

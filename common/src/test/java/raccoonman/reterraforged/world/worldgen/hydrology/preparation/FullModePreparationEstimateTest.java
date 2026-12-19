@@ -37,8 +37,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePre
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.SurfaceBasis;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.WallSeconds;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.Workload;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeEvolutionFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 
+@NativeEvolutionFixture
 class FullModePreparationEstimateTest {
 	private static final PreparationLattice REFERENCE = new PreparationLattice(-2496, -5376, 12, 3297, 2913, true);
 

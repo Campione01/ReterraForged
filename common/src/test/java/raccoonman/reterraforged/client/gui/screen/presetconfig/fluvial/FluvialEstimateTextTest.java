@@ -39,7 +39,21 @@ class FluvialEstimateTextTest {
 	}
 
 	@Test
-	void theCurrentDefaultForecastReadsAboutOneHourTwentyToThreeHours() {
+	void aShortForecastShowsHalfMinutesOnlyWhenBothEndsAgree() {
+		var seconds = new WallSeconds(85.488, 94.986, 104.485);
+		var ready = FluvialEstimateText.candidates(FluvialEstimateSession.State.READY, new FluvialEstimateSession.Forecast(seconds, 1));
+		assertEquals(1, ready.size());
+		for (Component line : List.of(ready.getFirst(), FluvialEstimateText.single(seconds))) {
+			assertEquals(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SINGLE, key(line));
+			var value = (Component) args(line).getFirst();
+			assertEquals(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_MINUTES, key(value));
+			assertEquals(List.of(1.5), args(value));
+		}
+		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_SHORT, key(FluvialEstimateText.line(new WallSeconds(85, 95, 105))));
+	}
+
+	@Test
+	void aLongForecastReadsAboutOneHourTwentyToThreeHours() {
 		var rounded = FluvialEstimateText.round(new WallSeconds(59.54 * 60, 82.07 * 60, 170.94 * 60));
 		assertEquals(new FluvialEstimateText.Rounded(80, 60, 180), rounded);
 		Component line = FluvialEstimateText.line(new WallSeconds(59.54 * 60, 82.07 * 60, 170.94 * 60));

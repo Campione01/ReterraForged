@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -42,9 +43,11 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlacement;
 
 class HydrologySearchWorldgenTest {
 	private static final int SEED = 42;
@@ -54,6 +57,61 @@ class HydrologySearchWorldgenTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void warmSamplersCannotSkipLazyReadinessOrTheSearchDeadline() {
+		class Decisions implements FluvialOverlay, FluvialOverlay.Lazy {
+			boolean available = true;
+			@Override public boolean owns(float x, float z) { return false; }
+			@Override public void mark(Cell cell, float x, float z) { throw new AssertionError(); }
+			@Override public boolean compose(Cell cell, float x, float z) { throw new AssertionError(); }
+			@Override public boolean ready(int x0, int z0, int x1, int z1) { return available; }
+			@Override public void request(int x0, int z0, int x1, int z1, Priority priority) { throw new AssertionError(); }
+			@Override public void requireSearchReady(int x, int z) {
+				if (!available) throw HydrologySearch.unavailable();
+			}
+		}
+		var overlay = new Decisions();
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), SEED,
+			TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		try {
+			var clock = new AtomicLong();
+			var shared = new CellSampler.Cache2d();
+			var explicit = FluvialWaterPlacement.tileCells();
+			float cold;
+			try (var search = HydrologySearch.open(overlay, true, clock::get)) {
+				cold = shared.getAndUpdate(context.lookup, 0, 0, true).height;
+				assertThrows(HydrologySearch.Unavailable.class, () -> explicit.getAndUpdate(context.lookup, 0, 0, true));
+				assertTrue(HydrologySearch.incomplete());
+			}
+			assertNull(context.cache.provideIfPresent(0, 0));
+			var reader = context.cache.provideAtChunk(0, 0).getChunkReader(0, 0);
+			var sampler = new CellSampler(() -> context.lookup, CellSampler.Field.HEIGHT);
+			var local = sampler.new CacheChunk(reader, null, 0, 0);
+			var at = new DensityFunction.SinglePointContext(0, 64, 0);
+			float formal = shared.getAndUpdate(context.lookup, 0, 0, true).height;
+			try (var search = HydrologySearch.open(overlay, false, clock::get)) {
+				assertFalse(context.lookup.applyCell(new Cell(), 0, 0, false, true));
+				assertEquals(cold, shared.getAndUpdate(context.lookup, 0, 0, true).height);
+				assertEquals(formal, explicit.getAndUpdate(context.lookup, 0, 0, true).height);
+				assertFalse(HydrologySearch.incomplete());
+				overlay.available = false;
+				assertThrows(HydrologySearch.Unavailable.class, () -> shared.getAndUpdate(context.lookup, 0, 0, true));
+				assertThrows(HydrologySearch.Unavailable.class, () -> local.compute(at));
+				assertTrue(HydrologySearch.incomplete());
+				overlay.available = true;
+				assertEquals(cold, shared.getAndUpdate(context.lookup, 0, 0, true).height);
+				clock.set(TimeUnit.SECONDS.toNanos(1));
+				assertThrows(HydrologySearch.Limit.class, () -> shared.getAndUpdate(context.lookup, 0, 0, true));
+				assertThrows(HydrologySearch.Limit.class, () -> explicit.getAndUpdate(context.lookup, 0, 0, true));
+				assertThrows(HydrologySearch.Limit.class, () -> local.compute(at));
+			}
+			assertEquals(formal, shared.getAndUpdate(context.lookup, 0, 0, true).height);
+		} finally {
+			context.close();
+		}
 	}
 
 	@Test

@@ -415,7 +415,8 @@ public final class FluvialPreparationService {
 		if (center == null) center = selectedSpawn != null ? selectedSpawn : spawnType.getSearchCenter(context);
 		var preparation = new LandmassPreparation(preset, request.noises(), request.worldSeed(), this.availableHeap,
 			() -> this.contexts.create(preset, request.noises(), request.worldSeed()), request.forcing(), request.overrides(),
-			request.authorRills(), profile.isFast() ? Origin.OTHER : request.origin());
+			request.authorRills(), profile.isFast() ? Origin.OTHER : request.origin(), request.strata());
+		request.requireCurrentInputs();
 		// Publish under the identity of the forcing and settings the preparation solves with.
 		var effective = request.effectiveSettings();
 		if (preparation.forcing() != request.forcing() || !preparation.settingsFingerprint().equals(request.settingsFingerprint())
@@ -450,6 +451,7 @@ public final class FluvialPreparationService {
 			int requestedCount = settings.effectiveMaximumComputedIslands(preset.world().continent.continentType);
 			boolean spawnFirst = request.spawnFirst();
 			int timeBudgetSeconds = spawnFirst || requestedCount == 1 ? 0 : request.options().timeBudgetSeconds();
+			request.requireCurrentInputs();
 			var cache = PreviewPreparationCache.open(this.store, preset, request.noises(), request.worldSeed(), request.inputFingerprint(),
 				request.settingsFingerprint(), request.spawnSearchCenter(), spawnFirst, timeBudgetSeconds, profile, request.authorRills());
 			if (cache != null) cleanup.add(cache::close);
@@ -903,7 +905,7 @@ public final class FluvialPreparationService {
 			request.inputFingerprint(), HeapReservations.shared(), this.availableHeap);
 		try (var prepared = SolveBackends.input(context, lattice, sampled, settings, settings.runoffProfile(),
 			request.forcing(), request.overrides(), request.worldSeed(), runoffPresetFingerprint, solverSeed, this.workers,
-			control, solverThreads, frames, null)) {
+			control, solverThreads, frames, null, null, request.strata())) {
 			solved = this.backend.solve().apply(prepared.input());
 		} finally {
 			solverThreads.await();

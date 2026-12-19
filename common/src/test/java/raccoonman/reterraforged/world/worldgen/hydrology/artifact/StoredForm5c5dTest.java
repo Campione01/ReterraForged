@@ -14,6 +14,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.zip.CRC32C;
 import java.util.zip.Deflater;
@@ -24,6 +25,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import raccoonman.reterraforged.test.TestDeadlines;
+import raccoonman.reterraforged.test.TestJvm;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.NamedArray;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.Vectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
@@ -34,6 +37,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SharedReaderIdentity;
@@ -239,6 +243,33 @@ class StoredForm5c5dTest {
 
 	@Test
 	void customGorgeProfileWithBandsOffSurvivesBothReaders(@TempDir Path directory) throws Exception {
+		// The reader's side mode is frozen on class initialization. Never change it in the test worker.
+		var command = TestJvm.command("legacy-gorge", 512, "-Drtf.fluvial.sideCut=legacy", "-cp",
+			System.getProperty("java.class.path"), LegacyGorge.class.getName(), directory.toString());
+		Path log = directory.resolve("legacy.log");
+		Process child = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+		try {
+			assertTrue(TestDeadlines.await(child, 2, TimeUnit.MINUTES), () -> TestDeadlines.processState(child));
+			assertEquals(0, child.exitValue(), Files.readString(log));
+		} finally {
+			if (child.isAlive()) child.destroyForcibly();
+		}
+	}
+
+	public static final class LegacyGorge {
+		public static void main(String[] args) throws Exception {
+			assertEquals("LEGACY", NativeStrata.Model.active().sideCut());
+			checkGorge(Path.of(args[0]), true);
+		}
+	}
+
+	@Test
+	void sectionKeepsSingleReachGeometryAndRoundTripsGorgeParameters(@TempDir Path directory) throws Exception {
+		assertEquals("SECTION", NativeStrata.Model.active().sideCut());
+		checkGorge(directory, false);
+	}
+
+	private static void checkGorge(Path directory, boolean legacy) throws Exception {
 		var original = gorgeForm();
 		var custom = withRead(original, new ReadParameters().set("layerThickness", "40").set("cliffSlope", "8")
 			.set("talusSlope", "1.4"));
@@ -257,20 +288,27 @@ class StoredForm5c5dTest {
 			var lazyReader = new FluvialReader(lazy.header(), cache, lazy.channels());
 			assertEquals(options, eager.header.read.asMap());
 			assertEquals(options, lazy.header().read.asMap());
-			int changedDryWalls = 0;
+			int dryWalls = 0, changedDryWalls = 0;
 			var old = new BlockSample();
 			var wall = new BlockSample();
 			for (int z = 507; z <= 531; z++) {
 				baseline.sample(400, z, 300, old);
 				expected.sample(400, z, 300, wall);
-				if (wall.entrenched == 0 && wall.sideCut > 0 && Double.isNaN(wall.water) && wall.height != old.height) {
-					changedDryWalls++;
+				if (wall.entrenched == 0 && wall.sideCut > 0 && Double.isNaN(wall.water)) {
+					dryWalls++;
+					if (wall.height != old.height) changedDryWalls++;
+				}
+				if (!legacy) {
+					// The reverse bound cannot bind above this single reach's own shoulder.
+					assertEquals(Double.doubleToRawLongBits(old.height), Double.doubleToRawLongBits(wall.height));
+					assertEquals(Double.doubleToRawLongBits(old.sideCut), Double.doubleToRawLongBits(wall.sideCut));
 				}
 				byte[] serial = encoded(expected, 400, z, 300);
 				assertArrayEquals(serial, encoded(eagerReader, 400, z, 300), "eager gorge profile at z=" + z);
 				assertArrayEquals(serial, encoded(lazyReader, 400, z, 300), "lazy gorge profile at z=" + z);
 			}
-			assertTrue(changedDryWalls > 0, "fixture must distinguish the custom dry gorge wall from the default");
+			assertTrue(dryWalls > 0, "the read must cross a cut dry gorge wall");
+			if (legacy) assertTrue(changedDryWalls > 0, "fixture must distinguish the custom dry gorge wall from the default");
 		}
 	}
 

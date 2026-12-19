@@ -27,6 +27,7 @@ public class WorldLookup {
 	@Nullable
 	private final MirrorFluvialOverlay mirror;
 	private final boolean farView;
+	private final boolean filteredSamplers;
 	
 	public WorldLookup(GeneratorContext context) {
 		this.cache = context.cache;
@@ -34,6 +35,8 @@ public class WorldLookup {
 		this.overlay = context.generator.getFluvialOverlay();
 		this.mirror = this.overlay instanceof MirrorFluvialOverlay mirror ? mirror : null;
 		this.farView = context.generator.isFarView();
+		this.filteredSamplers = this.cache != null && !this.farView
+			&& Boolean.parseBoolean(System.getProperty("rtf.fluvial.filteredSamplers", "true"));
 		this.waterLevel = context.levels.water;
 		this.beachLevel = context.levels.water(5);
 		this.levels = context.levels;
@@ -47,6 +50,19 @@ public class WorldLookup {
 	public final Object cacheIdentity() {
 		this.requireLiveOwner();
 		return this.cacheIdentity;
+	}
+
+	public final boolean inBoundedSearch() {
+		return this.overlay != null && HydrologySearch.active(this.overlay);
+	}
+
+	/**
+	 * A NoiseChunk uses its owner tile and must use the same filtered surface beyond it.
+	 * REALISTIC also samples the state router directly for structure biomes. Keep standalone
+	 * non-fluvial probes and bounded searches on their existing non-loading paths.
+	 */
+	public final boolean requiresSamplerTile(boolean chunkBound) {
+		return this.filteredSamplers && (chunkBound || this.overlay != null) && !this.inBoundedSearch();
 	}
 
 	public boolean applyCell(Cell cell, int x, int z, boolean applyClimate) {
@@ -67,9 +83,11 @@ public class WorldLookup {
 
 	private boolean sample(Cell cell, int x, int z, boolean load, boolean applyClimate) {
 		this.requireLiveOwner();
-		if (this.overlay != null && HydrologySearch.active(this.overlay)) {
+		if (this.inBoundedSearch()) {
 			HydrologySearch.checkTime();
-			if (this.computeCached(cell, x, z)) return true;
+			// Bounded probes use the same unfiltered terrain even if a tile has finished
+			// since the last probe. Only an explicit tile read may use a resident result.
+			if (load && this.computeCached(cell, x, z)) return true;
 			if (this.overlay instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
 			if (load) throw HydrologySearch.unavailable();
 			return this.compute(cell, x, z, applyClimate);

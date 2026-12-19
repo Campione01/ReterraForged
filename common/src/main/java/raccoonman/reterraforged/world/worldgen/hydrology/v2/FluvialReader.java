@@ -3,7 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly.Lease;
 
 /**
- * The read layer: one block sample from the stored form. Immutable after construction and safe for any number of threads
+ * The read layer: one block sample from the stored form. Safe for any number of threads
  * (all scratch lives in the caller's {@link BlockSample}); exact operations only, so a stored form gives the same bytes on
  * every machine.
  * <p>
@@ -92,15 +92,19 @@ public final class FluvialReader implements AutoCloseable {
     private final ChannelVectors v;
     private final ReadParameters rp;
     private final double invSpacing;
+    private final boolean sections;
     /** The bank and bend calculations use the same vertex arcs. */
     private final BendRuns runs;
+    // A tile-backed reader may memoize one decision per potential lake head.
+    // Neither these decisions nor either profile depends on tile visitation order.
+    private final Outlet[] pending;
+    private final ShorePatch[] shorePatches;
     private final double[] arcAt;
     /** Blocks beyond the half-width a bend zone covers (decision by relative distance, a diagonal step), revision 4 round 3. */
     static final double BEND_MARGIN = 3.0;
     /** Largest tan(theta / 2) of a bend zone (theta about 152 degrees). */
     static final double BEND_TAN_CAP = 4.0;
-    /** Steepest lead-in of the level toward a bend run, blocks per block of arc: 4-neighbours project at most about a block
-     * apart outside the runs, so a lead-in step stays under 3; steeper than the steepest falls (about 0.7), so it stays short. */
+    /** Ordinary bend approach grade. Between two pinned runs a steep stored reach can require a steeper grade. */
     static final double BEND_LEAD_SLOPE = 2.0;
     /** Revision 5a: a segment can wet a 4-neighbour of a block only when the block lies within its larger end half-width
      * plus this (one block, the distance to a segment being 1-Lipschitz, and a rounding margin). */
@@ -140,16 +144,17 @@ public final class FluvialReader implements AutoCloseable {
     // A reader's tiles, adaptive facts and membership index never enter this cache.
     private final Derived derived;
     record Derived(double[] parameters, BendRuns runs, int[] streamAt, int[] sampleStart, double[] sampleStep,
-                   double[] levelSum, double[] sideLow, double[] ringBand, boolean[] gorgeCells,
-                   byte[] kindAt, boolean[] dryAt, double[] bendAt) {
+                   double[] levelSum, double[] levelCorrection, double[] sideLow, double[] ringBand, boolean[] gorgeCells,
+                   byte[] kindAt, boolean[] dryAt, double[] bendAt, double[] sectionStart, double[] sectionEnd) {
         long bytes() {
             // arcAt aliases runs.arcAt, water belongs to the vectors.
-            return 112 + 96 + doubles(parameters) + doubles(runs.arcAt) + ints(runs.runFrom) + ints(runs.runsOfStream)
+            return 144 + 96 + doubles(parameters) + doubles(runs.dropChange) + doubles(levelCorrection)
+                + doubles(runs.arcAt) + ints(runs.runFrom) + ints(runs.runsOfStream)
                 + doubles(runs.runStart) + doubles(runs.runEnd) + doubles(runs.runLevel) + doubles(runs.runDrop)
                 + ints(streamAt) + ints(sampleStart) + doubles(sampleStep) + doubles(levelSum) + doubles(sideLow)
                 + doubles(ringBand) + (gorgeCells == null ? 0 : AdaptiveLeaves.arrayBytes(gorgeCells.length))
                 + (kindAt == null ? 0 : AdaptiveLeaves.arrayBytes(kindAt.length))
-                + (dryAt == null ? 0 : AdaptiveLeaves.arrayBytes(dryAt.length)) + doubles(bendAt);
+                + (dryAt == null ? 0 : AdaptiveLeaves.arrayBytes(dryAt.length)) + doubles(bendAt) + doubles(sectionStart) + doubles(sectionEnd);
         }
 
         private static long ints(int[] a) { return AdaptiveLeaves.arrayBytes(4L * a.length); }
@@ -167,7 +172,15 @@ public final class FluvialReader implements AutoCloseable {
     }
 
     Derived derived() { return derived; }
-    public long derivedBytes() { return derived.bytes(); }
+    public long derivedBytes() {
+        long bytes = derived.bytes();
+        if (shorePatches != null) bytes += ShorePatch.BYTES;
+        if (pending != null) {
+            bytes += AdaptiveLeaves.arrayBytes(8L * pending.length);
+            for (Outlet head : pending) if (head != null) bytes += Outlet.bytes(head.sum == null ? 0 : head.sum.length);
+        }
+        return bytes;
+    }
 
     /** The index is optional and owned by this reader, even when the vector derivatives are shared. */
     public long membershipBytes() {
@@ -259,11 +272,11 @@ public final class FluvialReader implements AutoCloseable {
     public static long publicationReaderBytes(StoredForm form) {
         var vectors = form.vectors;
         var cache = vectors.readerCache;
-        if (cache == null) return 3 * (GRANT + actualReaderBytes(vectors, form.header.read, true));
+        if (cache == null) return 3 * (GRANT + actualReaderBytes(vectors, form.header.read, true, false));
         var shared = cache.latest;
         long previous = shared == null ? 0 : GRANT + shared.bytes();
-        if (shared != null && checkParameters(form.header.read, shared.parameters)) return ACCOUNT + previous + 3 * SHELL;
-        return ACCOUNT + previous + GRANT + actualReaderBytes(vectors, form.header.read, true) + 2 * SHELL;
+        if (shared != null && lookup(form.header, form.source(), vectors) == shared) return ACCOUNT + previous + 3 * SHELL;
+        return ACCOUNT + previous + GRANT + actualReaderBytes(vectors, form.header.read, true, false) + 2 * SHELL;
     }
 
     /** Open one reader for a bounded phase. Close only after the phase's sampling workers have drained. */
@@ -286,13 +299,13 @@ public final class FluvialReader implements AutoCloseable {
     }
 
     private static FluvialReader build(StoredForm form, Lease owner, Account account) {
-        var shared = lookup(form.header, form.vectors);
-        long reserved = shared != null ? SHELL : GRANT + actualReaderBytes(form.vectors, form.header.read, true);
+        var shared = lookup(form.header, form.source(), form.vectors);
+        long reserved = shared != null ? SHELL : GRANT + actualReaderBytes(form.vectors, form.header.read, true, false);
         owner.reserveRequired(READER, reserved);
         FluvialReader reader;
         Grant held;
         try {
-            reader = new FluvialReader(form.header, form.source(), form.vectors, form.adaptiveFacts(), shared);
+            reader = new FluvialReader(form.header, form.source(), form.vectors, form.adaptiveFacts(), shared, false);
             held = shared == null ? new Grant(owner, GRANT + reader.derivedBytes()) : account.latest;
             reader.grant = held;
         } catch (RuntimeException | Error failure) {
@@ -343,7 +356,9 @@ public final class FluvialReader implements AutoCloseable {
     public static long aprioriReaderBytes(int width, int height, double spacing, boolean building) {
         int cells = ChannelVectors.indexCells(width, height, spacing);
         int max = Integer.MAX_VALUE;
-        return readerCapacity(max, max - 1, max, max, cells, true, true, true, true, true, true, building);
+        return readerCapacity(max, max - 1, max, max, cells, true, true, true, true, true, true, true,
+            DryBankCut.MODE == DryBankCut.SECTION, building)
+            + AdaptiveLeaves.arrayBytes(8L * max) + max * (Outlet.bytes(1) + 8L) + ShorePatch.BYTES;
     }
 
     /** Counts from a completed reader, with arcAt counted once and water still owned by the vectors. */
@@ -354,16 +369,30 @@ public final class FluvialReader implements AutoCloseable {
     /** Before reader construction use the exact level-sum length and one possible bend
      * run per interior vertex. No vertex-sized array is needed to make this pass. */
     public static long actualReaderBytes(ChannelVectors vectors, ReadParameters read, boolean building) {
-        int runs = 0, samples = 0;
+        return actualReaderBytes(vectors, read, building, true);
+    }
+
+    private static long actualReaderBytes(ChannelVectors vectors, ReadParameters read, boolean building, boolean deferred) {
+        int runs = 0, samples = 0, maxStreamRuns = 0;
+        long outlets = 0;
         boolean sides = read.sideReach > 0, dry = false;
         for (int s = 0; s < vectors.streamCount; s++) {
             int first = vectors.start[s], end = vectors.start[s + 1];
-            runs = Math.addExact(runs, Math.max(0, end - first - 2));
+            int interior = Math.max(0, end - first - 2);
+            runs = Math.addExact(runs, interior);
+            maxStreamRuns = Math.max(maxStreamRuns, interior);
             if (vectors.kind != null && (vectors.kind[s] == ChannelVectors.KIND_PALEOCHANNEL
                     || vectors.kind[s] == ChannelVectors.KIND_WETLAND && end > first && !(vectors.depth[first] > 0.0f))) {
                 dry = true;
             }
-            if (!sides) continue;
+            // Before the header and bends are available, bound only streams
+            // which could have both a lake head and a downstream bend.
+            boolean candidate = deferred && interior > 0 && possibleOutlet(read, vectors, s);
+            if (candidate && outlets == 0) outlets = AdaptiveLeaves.arrayBytes(8L * vectors.streamCount);
+            if (!sides) {
+                if (candidate) outlets += Outlet.bytes(0);
+                continue;
+            }
             // Same double differences, accumulation order and per-stream ceiling as bendRuns and levelSums.
             double length = 0;
             for (int q = first + 1; q < end; q++) {
@@ -373,27 +402,34 @@ public final class FluvialReader implements AutoCloseable {
             }
             int cells = Math.max(1, (int) Math.ceil(length));
             samples = Math.addExact(samples, Math.addExact(cells, 1));
+            if (candidate) outlets += Outlet.bytes(cells + 1);
         }
-        return readerCapacity(vectors.x.length, vectors.streamCount, runs, samples, vectors.cellStart.length - 1,
+        // The last run's drop equals its own drop. Only a middle run can pass
+        // on an inherited drop that changes the approach from an earlier run.
+        boolean correction = read.bendInherit >= 0.0 && maxStreamRuns >= 3;
+        long shore = deferred && vectors.lakeCount > 0 && read.bendInherit >= 0 ? ShorePatch.BYTES : 0;
+        return shore + outlets + readerCapacity(vectors.x.length, vectors.streamCount, runs, samples, vectors.cellStart.length - 1, correction,
             vectors.readerCache != null, vectors.kind != null, dry, sides, sides && read.bendAsymmetry > 0,
-            vectors.shoulder != null, building);
+            vectors.shoulder != null, sides && DryBankCut.MODE == DryBankCut.SECTION && DryBankCut.applies(vectors), building);
     }
 
-    private static long readerCapacity(int vertices, int streams, int runs, int samples, int cells,
-            boolean keyed, boolean kinds, boolean dry, boolean sides, boolean bends, boolean gorges, boolean building) {
+    private static long readerCapacity(int vertices, int streams, int runs, int samples, int cells, boolean correction,
+            boolean keyed, boolean kinds, boolean dry, boolean sides, boolean bends, boolean gorges, boolean sections, boolean building) {
         // All counts are int array lengths. Even the sum at the representation ceilings fits in long.
         long vertex = AdaptiveLeaves.arrayBytes(8L * vertices);
         long run = AdaptiveLeaves.arrayBytes(8L * runs);
         long starts = AdaptiveLeaves.arrayBytes(4L * Math.addExact(streams, 1));
-        long bytes = 192 + 112 + 96 + (keyed ? AdaptiveLeaves.arrayBytes(34L * Double.BYTES) : 0)
+        long bytes = 192 + 144 + 96 + (keyed ? AdaptiveLeaves.arrayBytes(34L * Double.BYTES) : 0)
             + 2 * vertex + 2 * AdaptiveLeaves.arrayBytes(4L * vertices) + 2 * starts + 4 * run
             + AdaptiveLeaves.arrayBytes(8L * streams) + AdaptiveLeaves.arrayBytes(8L * samples)
             + (sides ? vertex : AdaptiveLeaves.arrayBytes(0)) + (bends ? vertex : 0)
-            + (gorges ? AdaptiveLeaves.arrayBytes(cells) : 0)
+            + (sections ? 2 * vertex : 0) + (gorges ? AdaptiveLeaves.arrayBytes(cells) : 0)
             + (kinds ? AdaptiveLeaves.arrayBytes(vertices) : 0) + (dry ? AdaptiveLeaves.arrayBytes(vertices) : 0);
+        // own[] is scratch unless retained as dropChange. Only then can a
+        // second integral be needed to preserve the original prefix sums.
+        if (correction) bytes += run + (sides ? AdaptiveLeaves.arrayBytes(8L * samples) : 0);
         if (!building) return bytes;
-        // Old bend extents and own[] overlap the trimmed columns. The raw curvature pass runs later.
-        long extents = 2 * AdaptiveLeaves.arrayBytes(8L * Math.max(1, vertices)) + run;
+        long extents = 2 * AdaptiveLeaves.arrayBytes(8L * Math.max(1, vertices)) + (correction ? 0 : run);
         return Math.addExact(bytes, Math.max(extents, bends ? vertex : 0));
     }
 
@@ -439,14 +475,14 @@ public final class FluvialReader implements AutoCloseable {
     }
 
     public FluvialReader(StoredForm stored) {
-        this(stored.header, stored.source(), stored.vectors, stored.adaptiveFacts());
+        this(stored.header, stored.source(), stored.vectors, stored.adaptiveFacts(), false);
     }
 
     /** Verification already owns both construction peaks. Do not install a new
      * derivative in the source cache beyond the enclosing verification grant. */
     public static FluvialReader forVerification(StoredForm form) {
         return new FluvialReader(form.header, form.source(), form.vectors, form.adaptiveFacts(),
-            lookup(form.header, form.vectors));
+            lookup(form.header, form.source(), form.vectors), false);
     }
 
     /** Binds the same stored facts when raster tiles are loaded on demand. */
@@ -455,14 +491,35 @@ public final class FluvialReader implements AutoCloseable {
         return new FluvialReader(header, tiles, vectors, facts);
     }
 
-    private static Derived lookup(StoredForm.Header header, ChannelVectors vectors) {
+    private static Derived lookup(StoredForm.Header header, TileSource tiles, ChannelVectors vectors) {
         var cache = vectors.readerCache;
         var shared = cache == null ? null : cache.latest;
-        return checkParameters(header.read, shared == null ? null : shared.parameters) ? shared : null;
+        if (!checkParameters(header.read, shared == null ? null : shared.parameters) || shared == null) return null;
+        // Reusing vectors need not mean reusing their raster (e.g. a preview).
+        // runFrom already encodes the lip, so no tile reference or extra key
+        // array has to be kept in the shared cache.
+        if (header.read.bendInherit >= 0 && vectors.lakeCount != 0) {
+            var runs = shared.runs;
+            for (int s = 0; s < vectors.streamCount; s++) {
+                int last = runs.runsOfStream[s + 1];
+                if (runs.runsOfStream[s] == last) continue;
+                boolean kept = runs.runFrom[vectors.start[s]] == last;
+                if (kept != outletAt(header, tiles, vectors, s)) return null;
+            }
+        }
+        return shared;
     }
 
     private FluvialReader(StoredForm.Header header, TileSource tiles, ChannelVectors vectors, AdaptiveFacts adaptiveFacts) {
-        this(header, tiles, vectors, adaptiveFacts, lookup(header, vectors));
+        this(header, tiles, vectors, adaptiveFacts, header.read.bendInherit >= 0 && vectors.lakeCount != 0);
+    }
+
+    private FluvialReader(StoredForm.Header header, TileSource tiles, ChannelVectors vectors, AdaptiveFacts adaptiveFacts,
+                          boolean deferred) {
+        // Even validating the in-memory cache against a different raster
+        // would open head tiles. Deferred profiles are private to this reader.
+        this(header, tiles, vectors, adaptiveFacts, deferred ? null : lookup(header, tiles, vectors), deferred);
+        if (deferred) return;
         var cache = vectors.readerCache;
         if (cache != null && cache.latest != derived) {
             synchronized (cache) {
@@ -472,7 +529,8 @@ public final class FluvialReader implements AutoCloseable {
     }
 
     private FluvialReader(StoredForm.Header header, TileSource tiles, ChannelVectors vectors, AdaptiveFacts adaptiveFacts,
-                          Derived shared) {
+                          Derived shared, boolean deferred) {
+        if (deferred) checkParameters(header.read, null);
         this.adaptiveFacts = adaptiveFacts;
         this.refinedShore = adaptiveFacts.lakeShore();
         this.h = header;
@@ -480,7 +538,12 @@ public final class FluvialReader implements AutoCloseable {
         this.v = vectors;
         this.rp = header.read;
         this.invSpacing = 1.0 / header.spacing;
+        // Only readers bound to a tile source. The solver's materialized
+        // forms use the scalar path and never acquire a spatial cache.
+        shorePatches = deferred ? ShorePatch.create() : null;
+        this.sections = DryBankCut.MODE == DryBankCut.SECTION && DryBankCut.applies(vectors);
         if (shared != null) {
+            pending = null;
             derived = shared;
             runs = shared.runs;
             arcAt = runs.arcAt;
@@ -516,19 +579,44 @@ public final class FluvialReader implements AutoCloseable {
         }
         kindAt = kinds;
         dryAt = dry;
-        runs = bendRuns(rp, v.start, v.x, v.z, v.water, v.width);
+        boolean[] outlets = null;
+        if (!deferred && rp.bendInherit >= 0 && v.lakeCount != 0) {
+            for (int s = 0; s < v.streamCount; s++) {
+                if (!outletAt(h, tiles, v, s)) continue;
+                if (outlets == null) outlets = new boolean[v.streamCount];
+                outlets[s] = true;
+            }
+        }
+        runs = bendRuns(rp, v.start, v.x, v.z, v.water, v.width, outlets);
         arcAt = runs.arcAt;
         streamAt = new int[n];
         sampleStart = new int[vectors.streamCount + 1];
         sampleStep = new double[vectors.streamCount];
         sideLow = new double[n];
-        levelSum = rp.sideReach > 0.0 ? levelSums() : new double[0];
+        int samples = rp.sideReach > 0.0 ? indexSamples() : 0;
+        pending = deferred ? pendingOutlets() : null;
+        double[] correction = samples > 0 && runs.dropChange != null ? new double[samples] : null;
+        levelSum = new double[samples];
+        if (samples > 0) levelSums(correction);
         ringBand = new double[rp.sideReach > 0.0 ? n : 0];
         for (int q = 0; q + 1 < ringBand.length; q++) ringBand[q] = Math.max(0.5 * Math.max(v.width[q], v.width[q + 1]), rp.minHalfWidth) + RING_REACH;
         bendAt = rp.bendAsymmetry > 0.0 && rp.sideReach > 0.0 ? bends() : null;
         gorgeCells = indexGorges();
-        derived = new Derived(key, runs, streamAt, sampleStart, sampleStep, levelSum, sideLow, ringBand,
-            gorgeCells, kindAt, dryAt, bendAt);
+        double[] sectionStart, sectionEnd;
+        if (sections && rp.sideReach > 0) {
+            sectionStart = new double[n];
+            sectionEnd = new double[n];
+            for (int stream = 0; stream < v.streamCount; stream++) {
+                for (int q = v.start[stream]; q + 1 < v.start[stream + 1]; q++) {
+                    sectionStart[q] = runs.effectiveLevel(stream, q, 0.0);
+                    sectionEnd[q] = runs.effectiveLevel(stream, q, 1.0);
+                }
+            }
+        } else {
+            sectionStart = sectionEnd = null;
+        }
+        derived = new Derived(key, runs, streamAt, sampleStart, sampleStep, levelSum, correction, sideLow, ringBand,
+            gorgeCells, kindAt, dryAt, bendAt, sectionStart, sectionEnd);
     }
 
     /**
@@ -745,35 +833,121 @@ public final class FluvialReader implements AutoCloseable {
         return key != null && Double.doubleToLongBits(value) == Double.doubleToLongBits(key[index]);
     }
 
-    private double effectiveLevel(int q, double t) {
-        return runs.effectiveLevel(v.streamOf(q), q, t, rp.bendInherit);
+    // levelSums populates the inverse offsets only for side profiles. Its own
+    // construction and profiles without that table keep the original lookup.
+    private int streamOf(int q) {
+        return levelSum != null && levelSum.length != 0 ? streamAt[q] : v.streamOf(q);
     }
 
-    /** Per vertex its arc and first run ending at or after it, per stream its first run, per run its arc interval,
-     * downstream level and drop below the stored level at its start. Also used to certify terminal water layers. */
+    // Keep both endpoints: the float difference in the level formula
+    // need not reproduce the next segment's start bit for bit.
+    private double sectionLevel(int q, double t) {
+        if (derived.sectionStart != null &&
+            Double.doubleToRawLongBits(runs.bendInherit) == Double.doubleToRawLongBits(rp.bendInherit)) {
+            if (Double.doubleToRawLongBits(t) == 0L) return withLip(q, t, derived.sectionStart[q]);
+            if (t == 1.0) return withLip(q, t, derived.sectionEnd[q]);
+        }
+        return effectiveLevel(q, t);
+    }
+
+    private double effectiveLevel(int q, double t) {
+        return withLip(q, t, runs.effectiveLevel(streamOf(q), q, t, rp.bendInherit));
+    }
+
+    private double withLip(int q, double t, double ordinary) {
+        if (pending == null) return ordinary;
+        int s = streamOf(q);
+        Outlet head = pending[s];
+        if (head == null || q >= head.turn) return ordinary;
+        double kept = v.water[q] + t * (v.water[q + 1] - v.water[q]);
+        return selectLevel(s, head, ordinary, kept);
+    }
+
+    private double selectLevel(int stream, Outlet head, double ordinary, double kept) {
+        if (Double.doubleToRawLongBits(ordinary) == Double.doubleToRawLongBits(kept)) return ordinary;
+        return isOutlet(stream, head) ? kept : ordinary;
+    }
+
+    private boolean isOutlet(int stream, Outlet head) {
+        Boolean decided = head.confirmed;
+        if (decided != null) return decided;
+        synchronized (head) {
+            // Never cache a failed tile read as a negative answer.
+            if (head.confirmed == null) head.confirmed = outletAt(h, tiles, v, stream);
+            return head.confirmed;
+        }
+    }
+
+    // An earlier dry candidate can project onto a lake's approach even
+    // when a later segment wets this very block. Before the first unresolved
+    // side in a cell, rule out that otherwise entirely unused dependency.
+    private boolean wetAhead(int x, int z, int cx, int cz, int from, int end) {
+        for (int k = from; k < end; k++) {
+            int q = v.cellSegment[k];
+            if (!inOrdinaryCell(q, cx, cz) || dryAt != null && dryAt[q]) continue;
+            double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
+            double t = projectionT(x - (double) v.x[q], z - (double) v.z[q], ex, ez, ex * ex + ez * ez);
+            double dx = v.x[q] + t * ex - x, dz = v.z[q] + t * ez - z;
+            double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+            double half = Math.max(0.5 * w, rp.minHalfWidth);
+            if (Math.sqrt(dx * dx + dz * dz) / half < 1.0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Contract for a surviving STEP already bound to this route and surface.
+     * A provider partitions a stream at each lip BEFORE constructing the runs
+     * and bank integrals. Terminate the first profile at upperWater, start the
+     * next at lowerWater. A RAMP or a drowned/exhausted lip is not a partition.
+     * Current products do not carry these bindings.
+     */
+    record LipStep(int stream, int segment, double t, double upperWater, double lowerWater) {
+        boolean onLowerSide(int q, double projection) {
+            return q > segment || q == segment && projection >= t;
+        }
+    }
+
+    interface LipBindings {
+        // In flow order, tied to the same revisions as the final channel vectors.
+        Iterable<LipStep> steps(int stream, long routeRevision, long surfaceRevision);
+    }
+
+    /** Per vertex its arc and first run ending at or after it (none on a lake outlet's straight approach), per stream its first
+     * run, per run its arc interval, downstream level and drop below the stored level at its start. Also used to certify
+     * terminal water layers. */
     record BendRuns(double bendInherit, float[] water, double[] arcAt, int[] runFrom, int[] runsOfStream,
-                    double[] runStart, double[] runEnd, double[] runLevel, double[] runDrop) {
+                    double[] runStart, double[] runEnd, double[] runLevel, double[] runDrop, double[] dropChange) {
         /**
          * The level a wetted block takes at parameter t of segment q: the stored level under the bend bound. Inside a bend run,
-         * the run's level. Before a run, at most the run's level plus BEND_LEAD_SLOPE per block of arc to it, but (revision 5a)
-         * never further below the stored level than the run lies below it at its start: on a reach steeper than the lead-in
-         * the lead-in line never meets the stored profile again, and with the unlimited inheritance of revision 4 the water
-         * sank further below its banks with every run (25 blocks on the owner's steepest reach). Never rising downstream: both
-         * levels of the maximum never rise and they meet the run's level at its start; a run inherits no more than the next
-         * run lies below the stored level at its start, so the level just below a run is never above the run's.
+         * the run's level. In the gap before it take the higher of its ordinary approach
+         * and the stored level less the allowed drop. Only when the inheritance limit
+         * leaves a downward jump do we interpolate that drop from the preceding run's
+         * actual lowering to this run's head lowering. Both bounds are nonincreasing.
+         * This changes neither plateau and does not interpolate across the stored bed.
          */
         double effectiveLevel(int stream, int q, double t) {
             return effectiveLevel(stream, q, t, bendInherit);
         }
 
         private double effectiveLevel(int stream, int q, double t, double inherit) {
+            return level(stream, q, t, inherit, dropChange);
+        }
+
+        private double level(int stream, int q, double t, double inherit, double[] changes) {
             double wl = water[q] + t * (water[q + 1] - water[q]);
             double at = arcAt[q] + t * (arcAt[q + 1] - arcAt[q]);
             int last = runsOfStream[stream + 1];
             for (int r = runFrom[q]; r < last; r++) {
                 if (at < runStart[r]) {
                     double lead = Math.min(wl, runLevel[r] + BEND_LEAD_SLOPE * (runStart[r] - at));
-                    return inherit >= 0.0 ? Math.max(lead, wl - runDrop[r]) : lead;
+                    if (inherit < 0.0) return lead;
+                    double drop = runDrop[r];
+                    if (changes != null && changes[r] > 0.0) {
+                        double fraction = (runStart[r] - at) / (runStart[r] - runEnd[r - 1]);
+                        drop -= changes[r] * fraction;
+                    }
+                    return Math.max(lead, wl - drop);
                 }
                 if (at <= runEnd[r]) return Math.min(wl, runLevel[r]);
             }
@@ -787,7 +961,7 @@ public final class FluvialReader implements AutoCloseable {
      * level over any stretch of the stream is then a difference of two interpolated sums. Fills streamAt, sampleStart and
      * sampleStep.
      */
-    private double[] levelSums() {
+    private int indexSamples() {
         int total = 0;
         for (int s = 0; s < v.streamCount; s++) {
             int a = v.start[s];
@@ -800,7 +974,11 @@ public final class FluvialReader implements AutoCloseable {
             total += cells + 1;
         }
         sampleStart[v.streamCount] = total;
-        double[] sum = new double[total];
+        return total;
+    }
+
+    private void levelSums(double[] correction) {
+        double[] sum = levelSum;
         for (int s = 0; s < v.streamCount; s++) {
             int a = v.start[s];
             int b = v.start[s + 1] - 1;
@@ -808,29 +986,42 @@ public final class FluvialReader implements AutoCloseable {
             int first = sampleStart[s];
             int cells = sampleStart[s + 1] - first - 1;
             double step = sampleStep[s];
+            Outlet head = pending == null ? null : pending[s];
             int q = a;
             for (int c = 0; c < cells; c++) {
                 double mid = (c + 0.5) * step;
                 while (q < b - 1 && arcAt[q + 1] <= mid) q++;
                 double len = arcAt[q + 1] - arcAt[q];
                 double t = len > 0.0 ? Math.max(0.0, Math.min(1.0, (mid - arcAt[q]) / len)) : 0.0;
-                sum[first + c + 1] = sum[first + c] + effectiveLevel(q, t) * step;
+                double original = runs.level(s, q, t, rp.bendInherit, null);
+                sum[first + c + 1] = sum[first + c] + original * step;
+                if (head != null) {
+                    // Before the first turn there is no inter-run correction.
+                    // Accumulate both prefixes in their original order: adding
+                    // a constant afterwards would change downstream roundoff.
+                    double kept = q < head.turn ? v.water[q] + t * (v.water[q + 1] - v.water[q]) : original;
+                    head.sum[c + 1] = head.sum[c] + kept * step;
+                }
+                if (correction != null) {
+                    double change = runs.effectiveLevel(s, q, t) - original;
+                    correction[first + c + 1] = correction[first + c] + change * step;
+                }
             }
-            for (int k = a; k < b; k++) {
-                double zone = Math.max(rp.bankBlendWidths * Math.max(v.width[k], v.width[k + 1]), rp.minBankBlocks);
-                double end = arcAt[k + 1] + rp.levelWindow * Math.max(rp.sideReach + zone, RING_WINDOW);
-                int cell = step > 0.0 ? Math.min(cells - 1, (int) (end / step) + 1) : cells - 1;
-                sideLow[k] = step > 0.0 ? (sum[first + cell + 1] - sum[first + cell]) / step : Double.NEGATIVE_INFINITY;
-            }
+            for (int k = a; k < b; k++) sideLow[k] = sideBound(sum, first, cells, step, k);
         }
-        return sum;
+        // sideLow remains a conservative lower bound: corrections can only raise water.
     }
 
-    /** Integral of stream s's effective level from its head to arc x; beyond either end the level of the end cell continues. */
-    private double levelIntegral(int s, double x) {
-        int first = sampleStart[s];
-        int cells = sampleStart[s + 1] - first - 1;
-        double step = sampleStep[s];
+    private double sideBound(double[] sum, int first, int cells, double step, int k) {
+        if (!(step > 0.0)) return Double.NEGATIVE_INFINITY;
+        double zone = Math.max(rp.bankBlendWidths * Math.max(v.width[k], v.width[k + 1]), rp.minBankBlocks);
+        double end = arcAt[k + 1] + rp.levelWindow * Math.max(rp.sideReach + zone, RING_WINDOW);
+        int cell = Math.min(cells - 1, (int) (end / step) + 1);
+        return (sum[first + cell + 1] - sum[first + cell]) / step;
+    }
+
+    /** Integral from the head to arc x; beyond either end the level of the end cell continues. */
+    private static double levelIntegral(double[] levelSum, int first, int cells, double step, double x) {
         if (x <= 0.0) return x * ((levelSum[first + 1] - levelSum[first]) / step);
         double u = x / step;
         if (u >= cells) return levelSum[first + cells] + (u - cells) * (levelSum[first + cells] - levelSum[first + cells - 1]);
@@ -849,7 +1040,23 @@ public final class FluvialReader implements AutoCloseable {
         if (!(sampleStep[s] > 0.0)) return effectiveLevel(q, t);
         double half = rp.levelWindow * Math.max(e, RING_WINDOW);
         double at = arcAt[q] + t * (arcAt[q + 1] - arcAt[q]);
-        return (levelIntegral(s, at + half) - levelIntegral(s, at - half)) / (2.0 * half);
+        double ordinary = windowLevel(s, at, half, levelSum, sampleStart[s]);
+        Outlet head = pending == null ? null : pending[s];
+        if (head == null) return ordinary;
+        return selectLevel(s, head, ordinary, windowLevel(s, at, half, head.sum, 0));
+    }
+
+    private double windowLevel(int s, double at, double half, double[] sum, int offset) {
+        int first = sampleStart[s];
+        int cells = sampleStart[s + 1] - first - 1;
+        double step = sampleStep[s];
+        double integral = levelIntegral(sum, offset, cells, step, at + half) - levelIntegral(sum, offset, cells, step, at - half);
+        double[] correction = derived.levelCorrection;
+        if (correction != null && correction[sampleStart[s + 1] - 1] != 0.0) {
+            double change = levelIntegral(correction, first, cells, step, at + half) - levelIntegral(correction, first, cells, step, at - half);
+            if (change != 0.0) integral += change;
+        }
+        return integral / (2.0 * half);
     }
 
 
@@ -973,10 +1180,13 @@ public final class FluvialReader implements AutoCloseable {
         boolean wider = wider(nearW, wideW);
         double ref = referenceLevel(nearQ, nearT, nearE);
         double top = ref + rp.freeboard;
-        segmentSide(nearQ, nearT, nearE, nearW, top, hgt, bendAt == null ? 0.0 : bank(nearQ, nearT, x, z), x, z, gorgeCandidates, out);
+        if (!sections) {
+            segmentSide(nearQ, nearT, nearE, nearW, top, hgt, bendAt == null ? 0.0 : bank(nearQ, nearT, x, z),
+                x, z, gorgeCandidates, out);
+        }
         // A segment no wider than the nearest one lowers the block no more (its bench is no wider, so its far is no less, and
         // its cap no larger, so its reach no larger): only wider ones are read, where the width changes.
-        if (wider) {
+        if (!sections && wider) {
             for (int k = kFrom; k < kTo; k++) {
                 int q = v.cellSegment[k];
                 if (!inOrdinaryCell(q, cx, cz) || (dryAt != null && dryAt[q])) continue;
@@ -997,7 +1207,8 @@ public final class FluvialReader implements AutoCloseable {
                 }
             }
         }
-        if (!floorHere) return Double.NEGATIVE_INFINITY;
+        // C4 takes the cardinal water seal below. All side cuts above still participate.
+        if (rp.c4Hydraulics || !floorHere) return Double.NEGATIVE_INFINITY;
         double zone = Math.max(rp.bankBlendWidths * nearW, rp.minBankBlocks);
         double floor = nearE < zone ? ref + rp.freeboard * (1.0 - nearE / zone) : ref - rp.leveeSlope * (nearE - zone);
         if (floor > out.floorTop) {
@@ -1020,7 +1231,15 @@ public final class FluvialReader implements AutoCloseable {
      */
     private boolean sideAt(int nearQ, double nearE, double nearW, double wideW, double hgt, boolean gorgeCandidates) {
         double nearFar = Math.max(0.0, nearE - bench(nearW));
-        return (gorgeCandidates && gorge(nearQ)) || nearFar < rp.sideReach || wider(nearW, wideW) || hgt > sideLow[nearQ] + rp.freeboard + rp.sideClimb * nearFar;
+        if ((gorgeCandidates && gorge(nearQ)) || nearFar < rp.sideReach || wider(nearW, wideW)) return true;
+        boolean ordinary = hgt > sideLow[nearQ] + rp.freeboard + rp.sideClimb * nearFar;
+        if (pending == null) return ordinary;
+        int s = streamAt[nearQ];
+        Outlet head = pending[s];
+        if (head == null) return ordinary;
+        double low = sideBound(head.sum, 0, head.sum.length - 1, sampleStep[s], nearQ);
+        boolean kept = hgt > low + rp.freeboard + rp.sideClimb * nearFar;
+        return ordinary != kept && isOutlet(s, head) ? kept : ordinary;
     }
 
     /** Amendment 3: whether a stream's widest segment within its cap (wideW) has a bench, or a cap (bank zone - bench), longer
@@ -1071,10 +1290,11 @@ public final class FluvialReader implements AutoCloseable {
         if (entrenched) wide *= bank < 0.0 ? -bank : 0.0;
         double far = Math.max(0.0, e - wide);
         double most = rp.sideClimb > 0.0 ? rp.sideReach + zone - wide : rp.sideReach;
-        if (far >= most) return;
+        if (!sections && far >= most) return;
         double reach = rp.sideReach;
         if (rp.sideClimb > 0.0 && hgt > top) reach = Math.min(most, Math.max(reach, (hgt - top) / rp.sideClimb));
         if (entrenched) reach = most;
+        if (sections) reach = DryBankCut.reach(hgt - top, rp.sideReach, rp.sideReach + zone, rp.sideWallSlope);
         double rise = sideRise(far);
         // Revision 5c: steeper toward the wall slope on the outer bank, flatter on the inner one.
         if (bank > 0.0) rise += bank * Math.max(0.0, rp.sideWallSlope * far - rise);
@@ -1124,6 +1344,9 @@ public final class FluvialReader implements AutoCloseable {
                 }
             }
         }
+        if (DryBankCut.MODE == DryBankCut.BOUNDED && DryBankCut.applies(v)) {
+            cut = DryBankCut.bounded(cut, e, rp.sideRadius, rp.sideReach);
+        }
         if (cut > out.sideMost) {
             out.sideMost = cut;
             out.sideWide = reach;
@@ -1137,6 +1360,18 @@ public final class FluvialReader implements AutoCloseable {
     private double cliff(double cut, double far, double above, BlockSample out) {
         if (out.rockHard < 0.0) out.rockHard = hardness(out.rockTile, out.rockRow, out.wu, out.wv);
         return out.rockHard > 0.0 ? cut + out.rockHard * ((far < rp.sideApron ? above : 0.0) - cut) : cut;
+    }
+
+    // Stream/width and point geometry describe the hydraulic edge. Wall material
+    // belongs to the constraint controlling the applied terrain, never a third side.
+    private void sectionMaterial(double surface, double ring, int x, int z, BlockSample out) {
+        boolean reverse = out.lowBound > out.highBound && out.lowBound == DryBankCut.lower(out, ring, rp);
+        int q = reverse ? out.lowSegment : out.highSegment;
+        double t = reverse ? out.lowT : out.highT;
+        double edge = reverse ? out.lowEdge : out.highEdge;
+        double top = reverse ? out.lowTop : out.highTop;
+        double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+        segmentSide(q, t, edge, w, top, surface, bendAt == null ? 0 : bank(q, t, x, z), x, z, gorge(q), out);
     }
 
     /** Parameter in [0, 1] of the point of segment q nearest to block (x, z). */
@@ -1205,8 +1440,13 @@ public final class FluvialReader implements AutoCloseable {
      * projection back by at most 2 tan(theta / 2) more. The zones of all interior vertices, merged where they touch, are the runs
      * over which a wetted block takes the level at the run's downstream end; levels never rise downstream, so no step between
      * blocks of one stream raises the water.
+     *
+     * At a verified lake origin the straight outflow keeps its stored profile up to the first
+     * turn. Extra collinear stations (e.g. depth or width pins) are not hydraulic bends.
+     * Beyond that turn the same bend intervals, drops and inheritance rules still apply.
      */
-    static BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water, float[] width) {
+    static BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water, float[] width,
+                             boolean[] lakeOutlet) {
         int n = x.length;
         double[] arcAt = new double[n];
         int[] runFrom = new int[n];
@@ -1246,12 +1486,16 @@ public final class FluvialReader implements AutoCloseable {
                 while (r < count && end[r] < arcAt[q]) r++;
                 runFrom[q] = r;
             }
+            if (lakeOutlet != null && lakeOutlet[s]) {
+                java.util.Arrays.fill(runFrom, a, firstTurn(a, b, x, z), count);
+            }
         }
         runsOfStream[streamStart.length - 1] = count;
         double[] level = new double[count];
         // Stored level at each run's start (in the end: how far the run lies below it) and the run's own drop.
         double[] head = new double[count];
         double[] own = new double[count];
+        boolean changed = false;
         for (int s = 0; s + 1 < streamStart.length; s++) {
             int a = streamStart[s];
             int b = streamStart[s + 1] - 1;
@@ -1270,20 +1514,99 @@ public final class FluvialReader implements AutoCloseable {
                 head[r] = water[k] + f * ((double) water[k + 1] - water[k]);
                 own[r] = head[r] - level[r];
             }
-            // From the mouth up: a run is never above the lead-in of the run below it, so the lead-ins stay monotone.
-            // Revision 5a: but it inherits at most the next run's own drop plus bendInherit (and no more than that run lies
-            // below the stored level at its start), so the lowering cannot pile up from run to run on a steep reach.
+            // Keep the existing inheritance limit on each plateau. After its last use,
+            // reuse own[r + 1] for the change in allowed lowering through the gap.
             for (int r = runsOfStream[s + 1] - 2; r >= runsOfStream[s]; r--) {
                 double led = Math.min(level[r], level[r + 1] + BEND_LEAD_SLOPE * (start[r + 1] - end[r]));
+                double change = 0.0;
                 if (rp.bendInherit >= 0.0) {
-                    led = Math.max(led, level[r] - Math.min(own[r + 1] + rp.bendInherit, head[r + 1] - level[r + 1]));
+                    double drop = head[r + 1] - level[r + 1];
+                    double plateau = Math.max(led, level[r] - Math.min(own[r + 1] + rp.bendInherit, drop));
+                    double right = Math.max(led, level[r] - drop);
+                    if (plateau > right) {
+                        change = drop - (level[r] - plateau);
+                        changed = true;
+                    }
+                    led = plateau;
                 }
+                own[r + 1] = change;
                 level[r] = led;
             }
+            if (runsOfStream[s] < runsOfStream[s + 1]) own[runsOfStream[s]] = 0.0;
             for (int r = runsOfStream[s]; r < runsOfStream[s + 1]; r++) head[r] -= level[r];
         }
         return new BendRuns(rp.bendInherit, water, arcAt, runFrom, runsOfStream,
-            java.util.Arrays.copyOf(start, count), java.util.Arrays.copyOf(end, count), level, head);
+            java.util.Arrays.copyOf(start, count), java.util.Arrays.copyOf(end, count), level, head, changed ? own : null);
+    }
+
+    static BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water, float[] width) {
+        return bendRuns(rp, streamStart, x, z, water, width, null);
+    }
+
+    // Certification still owns the originating reach. A decoded vector has
+    // no fromLake, but prependLakeVertex places its first station exactly on
+    // the contributing lake control. Match that control, not a nearby shore.
+    static boolean lip(ReadParameters read, float head, float origin) {
+        return read.bendInherit >= 0 && Float.isFinite(origin) && head == origin;
+    }
+
+    private static int firstTurn(int a, int b, float[] x, float[] z) {
+        for (int q = a + 1; q < b; q++) {
+            double ax = (double) x[q] - x[q - 1], az = (double) z[q] - z[q - 1];
+            double bx = (double) x[q + 1] - x[q], bz = (double) z[q + 1] - z[q];
+            if (ax * bz != az * bx || ax * bx + az * bz <= 0) return q;
+        }
+        return b;
+    }
+
+    private static final class Outlet {
+        final int turn;
+        final double[] sum;
+        volatile Boolean confirmed;
+
+        Outlet(int turn, int samples) {
+            this.turn = turn;
+            sum = samples == 0 ? null : new double[samples];
+        }
+
+        static long bytes(int samples) {
+            return 48L + (samples == 0 ? 0 : AdaptiveLeaves.arrayBytes(8L * samples));
+        }
+    }
+
+    private Outlet[] pendingOutlets() {
+        Outlet[] candidates = null;
+        for (int s = 0; s < v.streamCount; s++) {
+            if (runs.runsOfStream[s] == runs.runsOfStream[s + 1] || !possibleOutlet(rp, v, s)) continue;
+            if (candidates == null) candidates = new Outlet[v.streamCount];
+            int turn = firstTurn(v.start[s], v.start[s + 1] - 1, v.x, v.z);
+            candidates[s] = new Outlet(turn, sampleStart[s + 1] - sampleStart[s]);
+        }
+        return candidates;
+    }
+
+    private static boolean possibleOutlet(ReadParameters read, ChannelVectors v, int stream) {
+        int a = v.start[stream];
+        if (v.start[stream + 1] - a < 2 || v.kind != null && v.kind[stream] != ChannelVectors.KIND_ACTIVE) return false;
+        for (int id = 0; id < v.lakeCount; id++) if (lip(read, v.water[a], v.lakeLevel[id])) return true;
+        return false;
+    }
+
+    static boolean outletAt(StoredForm.Header header, TileSource tiles, ChannelVectors v, int stream) {
+        if (!possibleOutlet(header.read, v, stream)) return false;
+        int a = v.start[stream];
+        float level = v.water[a];
+        int x = (int) Math.rint((v.x[a] - header.originX) / header.spacing);
+        int z = (int) Math.rint((v.z[a] - header.originZ) / header.spacing);
+        if (x < 0 || z < 0 || x >= header.width || z >= header.height
+            || (float) (header.originX + x * header.spacing) != v.x[a]
+            || (float) (header.originZ + z * header.spacing) != v.z[a]) return false;
+        var tile = tiles.tile(x / StoredForm.TILE, z / StoredForm.TILE);
+        if (tile == null || tile.lake == null) return false;
+        int node = (z % StoredForm.TILE + StoredForm.APRON_LO) * StoredForm.EDGE + x % StoredForm.TILE + StoredForm.APRON_LO;
+        if ((tile.flags[node] & StoredForm.LAKE) == 0) return false;
+        int lake = tile.lake[node] - 1;
+        return lake >= 0 && lake < v.lakeCount && v.lakeNodes[lake] > 0 && lip(header.read, level, v.lakeLevel[lake]);
     }
 
     /** Half-length along the line of the bend zone of interior vertex j: (hw + BEND_MARGIN) tan(theta / 2), tan capped. */
@@ -1324,7 +1647,7 @@ public final class FluvialReader implements AutoCloseable {
     public static final class PointDetail implements AutoCloseable {
         private static final String PART = "point-detail";
         // Wrapper and both BlockSamples, each with two cubic weight rows and a segment buffer.
-        private static final long FIXED = 144 + 2 * (400 + 2 * AdaptiveLeaves.arrayBytes(4 * 8) + AdaptiveLeaves.arrayBytes(32 * 4));
+        private static final long FIXED = 144 + 2 * (480 + 2 * AdaptiveLeaves.arrayBytes(4 * 8) + AdaptiveLeaves.arrayBytes(32 * 4));
         private final BlockSample sample = new BlockSample();
         private final BlockSample bare = new BlockSample();
         private final PointMembershipIndex.Detail members;
@@ -1675,8 +1998,25 @@ public final class FluvialReader implements AutoCloseable {
     /** Samples block (x, z) whose base height (the world's terrain before the correction) is {@code base}. */
     public void sample(int x, int z, double base, BlockSample out) {
         sampleWithoutBlockOverrides(x, z, base, out);
+        applyBlockOverrides(x, z, base, out);
+    }
+
+    /**
+     * Compose a published column. The post-filter shore certificate belongs to the coordinate, even when
+     * the caller only has an unfiltered height. Return the effective base for the unencodable-floor path.
+     * Preparation still uses sample with its own candidate base, and filter marks still precede refinement.
+     */
+    public double sampleForPlacement(int x, int z, double terrainBase, BlockSample out) {
+        var shore = refinedShore == null ? null : refinedShore.at(x, z);
+        double base = shore == null ? terrainBase : shore.base();
+        sample(x, z, base, out, false, null, true, true, true, ShoreRead.RESOLVED, shore);
+        applyBlockOverrides(x, z, base, out);
+        return base;
+    }
+
+    private void applyBlockOverrides(int x, int z, double base, BlockSample out) {
         if (out.owned && Double.isFinite(base)) {
-            var exact = adaptiveFacts.blockFacts().column(x, z);
+            var exact = adaptiveFacts.blockFacts().column(x, z, out);
             if (exact != null) {
                 if (exact.overridesPlacement()) applyExact(base, out, exact);
                 else if (!exact.materialOnly() || !Double.isFinite(out.water)) out.exactColumn = exact;
@@ -1775,13 +2115,12 @@ public final class FluvialReader implements AutoCloseable {
 
     /** The baseline filter marks are made before the certified post-filter shore is available. */
     public void sampleBeforeShore(int x, int z, double base, BlockSample out) {
-        sample(x, z, base, out, false, null, true, true, true, false);
+        sample(x, z, base, out, false, null, true, true, true, ShoreRead.BEFORE, null);
     }
 
     /** A classification probe with an approximate base. Certified wet columns supply their own base. */
     public void sampleForClassification(int x, int z, double fallbackBase, BlockSample out) {
-        var shore = refinedShore == null ? null : refinedShore.at(x, z);
-        sample(x, z, shore == null ? fallbackBase : shore.base(), out);
+        sampleForPlacement(x, z, fallbackBase, out);
     }
 
     /** The bare pass excludes ocean shoals, surviving land deposits and the sea-stays-sea cap. */
@@ -1833,6 +2172,30 @@ public final class FluvialReader implements AutoCloseable {
         }
     }
 
+    private static int footprintFlags(byte[] flags, int first) {
+        int union = 0;
+        for (int b = 0; b < 4; b++) {
+            int row = first + b * StoredForm.EDGE;
+            union |= flags[row] | flags[row + 1] | flags[row + 2] | flags[row + 3];
+        }
+        return union;
+    }
+
+    // Preserve the two distinct left folds, including their positive-zero seeds.
+    private static double interpolate(short[] data, int first, double[] x, double[] z) {
+        double sum = 0.0;
+        for (int b = 0; b < 4; b++) {
+            int row = first + b * StoredForm.EDGE;
+            double value = 0.0;
+            value += x[0] * data[row];
+            value += x[1] * data[row + 1];
+            value += x[2] * data[row + 2];
+            value += x[3] * data[row + 3];
+            sum += z[b] * value;
+        }
+        return sum;
+    }
+
     private static boolean writeSupported(StoredForm.Tile tile, int index) {
         return (tile.flags[index] & StoredForm.OCEAN) != 0
             || tile.flags2 != null && (tile.flags2[index] & StoredForm.WRITE_SUPPORT) != 0;
@@ -1877,11 +2240,15 @@ public final class FluvialReader implements AutoCloseable {
 
     private void sample(int x, int z, double base, BlockSample out, boolean bare, ShoreTrace trace,
                         boolean withTerraces, boolean withJoins, boolean waterDistance) {
-        sample(x, z, base, out, bare, trace, withTerraces, withJoins, waterDistance, true);
+        sample(x, z, base, out, bare, trace, withTerraces, withJoins, waterDistance, ShoreRead.CHECK_BASE, null);
     }
 
+    // A placement miss is already resolved. Only ordinary reads still need to check a candidate base.
+    private enum ShoreRead { CHECK_BASE, BEFORE, RESOLVED }
+
     private void sample(int x, int z, double base, BlockSample out, boolean bare, ShoreTrace trace,
-                        boolean withTerraces, boolean withJoins, boolean waterDistance, boolean withRefinedShore) {
+                        boolean withTerraces, boolean withJoins, boolean waterDistance, ShoreRead shoreRead,
+                        LakeShoreRefinement.WetColumn shore) {
         // A certified hillslope with no owned raster sample keeps its dry base. Where the stored
         // raster does own the point, its normal terrain correction and certified water still apply.
         out.owned = unattachedAt(x, z);
@@ -1931,16 +2298,16 @@ public final class FluvialReader implements AutoCloseable {
         if ((nearFlags & StoredForm.OWNED) == 0) return;
         out.owned = true;
         if (t.alluvium != null) out.alluvium = (t.alluvium[nearest] & 0xff) * StoredForm.ALLUVIUM_QUANTUM;
-        if (withRefinedShore && refinedShore != null && !bare) {
-            var shore = refinedShore.at(x, z, base);
-            if (shore != null) {
-                if (trace != null) trace.floorUsed = true;
-                double bed = rp.c4Hydraulics && rp.sameLakeInletBed
-                    ? sameLakeInletBed(x, z, shore.lake(), shore.level(), shore.bed(), t) : shore.bed();
-                wetted(out, base, bed, shore.level(), BlockSample.LAKE);
-                out.lake = shore.lake();
-                return;
-            }
+        if (shoreRead == ShoreRead.CHECK_BASE && refinedShore != null && !bare) {
+            shore = refinedShore.at(x, z, base);
+        }
+        if (shore != null) {
+            if (trace != null) trace.floorUsed = true;
+            double bed = rp.c4Hydraulics && rp.sameLakeInletBed
+                ? sameLakeInletBed(x, z, shore.lake(), shore.level(), shore.bed(), t) : shore.bed();
+            wetted(out, base, bed, shore.level(), BlockSample.LAKE);
+            out.lake = shore.lake();
+            return;
         }
 
         byte[] flags2 = t.flags2;
@@ -1959,6 +2326,7 @@ public final class FluvialReader implements AutoCloseable {
         }
         double dzq = 0.0;
         double floorW = 0.0;
+        double plainWeight = 0.0, plainHeight = 0.0;
         double lakeW = 0.0;
         int firstRow = (iv - 1 - oz) * edge + (iu - 1 - ox);
         if (out.pointDetail && support > 0.0 && t.landLaid != null) {
@@ -1976,32 +2344,45 @@ public final class FluvialReader implements AutoCloseable {
         int floorMask = (deposits ? StoredForm.DEPOSIT : 0) | (terrace && strength > 0.0 ? StoredForm.TERRACE_MASK : 0);
         // Revision 5b: a block whose base is at or above sea level takes no sea node's dz (its shoal): shoals build no beach.
         boolean dryBase = raised && (bare || base >= h.seaLevel);
-        boolean coastal = false;
-        for (int b = 0; b < 4; b++) {
-            int row = firstRow + b * edge;
-            double rowDz = 0.0;
-            for (int a = 0; a < 4; a++) {
-                int e = row + a;
-                double w = wu[a];
-                int f = t.flags[e];
-                if (!dryBase || (f & StoredForm.OCEAN) == 0) {
-                    int qdz = t.dz[e] + (belt == null ? 0 : belt[e]);
-                    rowDz += w * qdz;
-                }
-                if ((f & StoredForm.OCEAN) != 0) coastal = true;
-                // A deposit node (raised a block or more by sediment) takes the floor rule like a planed floor.
-                boolean ordinaryFloor = (f & (StoredForm.FLOODPLAIN | StoredForm.FILLED)) != 0;
-                if (ordinaryFloor || (floorMask != 0 && (flags2[e] & floorMask) != 0)) {
-                    double weight = wv[b] * w;
-                    floorW += weight;
-                    if (partialTerrace && !ordinaryFloor && weight > 0.0
-                        && (!deposits || (flags2[e] & StoredForm.DEPOSIT) == 0)) {
-                        exclusiveFloor = true;
+        int flags = footprintFlags(t.flags, firstRow);
+        boolean coastal = (flags & StoredForm.OCEAN) != 0;
+        if (belt == null && !(dryBase && coastal)) {
+            dzq = interpolate(t.dz, firstRow, wu, wv);
+        } else {
+            for (int b = 0; b < 4; b++) {
+                int row = firstRow + b * edge;
+                double rowDz = 0.0;
+                for (int a = 0; a < 4; a++) {
+                    int e = row + a;
+                    if (!dryBase || (t.flags[e] & StoredForm.OCEAN) == 0) {
+                        rowDz += wu[a] * (t.dz[e] + (belt == null ? 0 : belt[e]));
                     }
                 }
-                if ((f & StoredForm.LAKE) != 0) lakeW += wv[b] * w;
+                dzq += wv[b] * rowDz;
             }
-            dzq += wv[b] * rowDz;
+        }
+        if ((flags & (StoredForm.FLOODPLAIN | StoredForm.FILLED | StoredForm.LAKE)) != 0 || floorMask != 0) {
+            for (int b = 0; b < 4; b++) {
+                int row = firstRow + b * edge;
+                for (int a = 0; a < 4; a++) {
+                    int e = row + a;
+                    int f = t.flags[e];
+                    boolean ordinaryFloor = (f & (StoredForm.FLOODPLAIN | StoredForm.FILLED)) != 0;
+                    if (ordinaryFloor || (floorMask != 0 && (flags2[e] & floorMask) != 0)) {
+                        double weight = wv[b] * wu[a];
+                        floorW += weight;
+                        if ((f & StoredForm.FLOODPLAIN) != 0) {
+                            plainWeight += weight;
+                            plainHeight += weight * t.zFinal[e];
+                        }
+                        if (partialTerrace && !ordinaryFloor && weight > 0.0
+                            && (!deposits || (flags2[e] & StoredForm.DEPOSIT) == 0)) {
+                            exclusiveFloor = true;
+                        }
+                    }
+                    if ((f & StoredForm.LAKE) != 0) lakeW += wv[b] * wu[a];
+                }
+            }
         }
         double dz = dzq * StoredForm.DZ_QUANTUM * support;
         floorW *= support;
@@ -2029,29 +2410,34 @@ public final class FluvialReader implements AutoCloseable {
         }
         double zf = Double.NaN;
         if (floorW > 0.0 || lakeW > 0.0) {
-            double s = 0.0;
-            for (int b = 0; b < 4; b++) {
-                int row = firstRow + b * edge;
-                double r = 0.0;
-                for (int a = 0; a < 4; a++) r += wu[a] * t.zFinal[row + a];
-                s += wv[b] * r;
-            }
-            zf = s * StoredForm.Z_QUANTUM;
+            zf = interpolate(t.zFinal, firstRow, wu, wv) * StoredForm.Z_QUANTUM;
             if (dryBase) {
                 double shoal = 0.0;
-                for (int b = 0; b < 4; b++) {
-                    int row = firstRow + b * edge;
-                    for (int a = 0; a < 4; a++) if ((t.flags[row + a] & StoredForm.OCEAN) != 0) shoal += wv[b] * wu[a] * t.dz[row + a];
+                if (coastal) {
+                    for (int b = 0; b < 4; b++) {
+                        int row = firstRow + b * edge;
+                        for (int a = 0; a < 4; a++) if ((t.flags[row + a] & StoredForm.OCEAN) != 0) shoal += wv[b] * wu[a] * t.dz[row + a];
+                    }
                 }
                 zf -= shoal * StoredForm.DZ_QUANTUM + laidHeight;
             }
         }
         if (floorW > 0.0) {
             double w = Math.min(1.0, floorW * 1.5);
-            double damped = hgt + w * (1.0 - rp.floorDetailKeep) * (zf - hgt);
+            // In a narrow spillway the full stencil also samples the high
+            // sides. The floodplain's share of the reference cannot exceed
+            // the contribution of its own controls. Apply one reference to
+            // cuts and lifts alike, so a low point and its drainage path see
+            // the same surface. Water keeps the original bed reference.
+            double target = zf;
+            if (rp.c4Hydraulics && plainWeight > 0) {
+                double excess = plainWeight * (zf + laidHeight) - plainHeight * StoredForm.Z_QUANTUM;
+                target -= Math.max(0, excess);
+            }
+            double damped = hgt + w * (1.0 - rp.floorDetailKeep) * (target - hgt);
             // Below the planed surface a floor keeps at most floorHollowDepth of the base's detail: a floodplain buries hollows,
             // and the world's base carries its tile filters' cut, which the lattice base the solver planed from does not.
-            if (hgt < zf) damped = Math.max(damped, hgt + w * (zf - rp.floorHollowDepth - hgt));
+            if (hgt < target) damped = Math.max(damped, hgt + w * (target - rp.floorHollowDepth - hgt));
             hgt = damped;
         }
 
@@ -2080,6 +2466,8 @@ public final class FluvialReader implements AutoCloseable {
         // profile; the ring floor after the loop from the wetted 4-neighbours' own levels; the valley side from the nearest
         // segment and, where the width grows within reach, the wider ones within their cap, the largest lowering of all.
         boolean side = rp.sideReach > 0.0;
+        boolean section = side && sections;
+        boolean ordinarySides = !section || !rp.c4Hydraulics;
         double floorAbs = Double.NEGATIVE_INFINITY;
         int bestQ = -1;
         double bestNd = Double.POSITIVE_INFINITY;
@@ -2108,6 +2496,8 @@ public final class FluvialReader implements AutoCloseable {
         if (cx >= 0 && cz >= 0 && cx < v.cellsX && cz < v.cellsZ) {
             int c = cz * v.cellsX + cx;
             gorgeCandidates = gorgeCells != null && gorgeCells[c];
+            if (section) DryBankCut.begin(out, hgt);
+            if (out.rockTile != t) out.supportCenter = -1;
             out.rockTile = t;
             out.rockRow = firstRow;
             out.rockHard = t.rock == null ? 0.0 : -1.0;
@@ -2121,6 +2511,8 @@ public final class FluvialReader implements AutoCloseable {
             double nearT = 0.0;
             double nearW = 0.0;
             int streamFrom = v.cellStart[c];
+            boolean checkWet = pending != null && side;
+            boolean skipDry = false;
             for (int k = v.cellStart[c], e = v.cellStart[c + 1]; k < e; k++) {
                 int q = v.cellSegment[k];
                 if (!inOrdinaryCell(q, cx, cz)) continue;
@@ -2143,13 +2535,20 @@ public final class FluvialReader implements AutoCloseable {
                     }
                     continue;
                 }
-                if (q >= streamEnd) {
+                if (checkWet) {
+                    Outlet head = pending[streamAt[q]];
+                    if (head != null && head.confirmed == null) {
+                        skipDry = bestNd < 1.0 || wetAhead(x, z, cx, cz, k, e);
+                        checkWet = false;
+                    }
+                }
+                if (!skipDry && ordinarySides && q >= streamEnd) {
                     if (!side) floorAbs = Math.max(floorAbs, streamFloor(nearWl, nearS, ringFloor));
                     else if (nearQ >= 0 && sideAt(nearQ, nearE, nearW, wideW, hgt, gorgeCandidates)) {
                         floorAbs = Math.max(floorAbs, streamSide(nearQ, nearT, nearE, nearW, wideW, hgt, x, z,
                             cx, cz, streamFrom, k, gorgeCandidates, out));
                     }
-                    streamEnd = v.start[v.streamOf(q) + 1];
+                    streamEnd = v.start[streamOf(q) + 1];
                     nearE = Double.POSITIVE_INFINITY;
                     nearS = 1.0;
                     ringFloor = Double.NEGATIVE_INFINITY;
@@ -2180,6 +2579,9 @@ public final class FluvialReader implements AutoCloseable {
                         bestHw = hw;
                     }
                 }
+                // Once certainly wet, no dry profile is consumed. Still test
+                // every subsequent segment for a strictly better wet winner.
+                if (skipDry || section && bestNd < 1.0) continue;
                 if (waterDistance && d - hw < channelDistance) channelDistance = Math.max(0.0, d - hw);
                 if (side && d < ringBand[q]) {
                     if (out.candidateCount < out.candidates.length) out.candidates[out.candidateCount++] = q;
@@ -2190,9 +2592,14 @@ public final class FluvialReader implements AutoCloseable {
                     if (side) {
                         // Revision 5a: a segment further than its own cap takes no part, so a stream's nearest segment is the
                         // same in every index cell (the index lists a segment for all blocks within that cap).
-                        if (edgeDist < rp.sideReach + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks)) {
-                            if (w > wideW) wideW = w;
-                            if (edgeDist < nearE) {
+                        double cap = rp.sideReach + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
+                        if (edgeDist < cap) {
+                            if (section) {
+                                double top = sectionLevel(q, tt) + rp.freeboard;
+                                DryBankCut.include(out, rp, q, tt, edgeDist, hgt, top, cap);
+                            }
+                            if (ordinarySides && w > wideW) wideW = w;
+                            if (ordinarySides && edgeDist < nearE) {
                                 nearE = edgeDist;
                                 nearQ = q;
                                 nearT = tt;
@@ -2221,7 +2628,7 @@ public final class FluvialReader implements AutoCloseable {
                 }
             }
             if (!side) floorAbs = Math.max(floorAbs, streamFloor(nearWl, nearS, ringFloor));
-            else if (nearQ >= 0 && sideAt(nearQ, nearE, nearW, wideW, hgt, gorgeCandidates)) {
+            else if (!skipDry && nearQ >= 0 && sideAt(nearQ, nearE, nearW, wideW, hgt, gorgeCandidates)) {
                 floorAbs = Math.max(floorAbs, streamSide(nearQ, nearT, nearE, nearW, wideW, hgt, x, z,
                     cx, cz, streamFrom, v.cellStart[c + 1], gorgeCandidates, out));
             }
@@ -2245,7 +2652,7 @@ public final class FluvialReader implements AutoCloseable {
                 wetted(out, base, bed, wl, kd == ChannelVectors.KIND_ACTIVE ? BlockSample.CHANNEL : kd == ChannelVectors.KIND_OXBOW ? BlockSample.OXBOW
                     : kd == ChannelVectors.KIND_WETLAND ? BlockSample.WETLAND : BlockSample.OPEN_BRANCH);
                 out.channelWidth = w;
-                out.stream = v.streamOf(q);
+                out.stream = streamOf(q);
                 chosenGeometry(out, q, bestT);
                 if (gorgeCandidates) out.entrenched = gorge(q) ? out.stream : -1;
                 out.cliffBand = false;
@@ -2297,11 +2704,22 @@ public final class FluvialReader implements AutoCloseable {
                     ringLimit = localTop;
                 }
             }
-            if ((support > 0.0 || ringed) && out.sideShare < 1.0 && hgt >= h.seaLevel) {
+            boolean activeSide = section ? out.highSegment >= 0 : out.sideShare < 1.0;
+            if ((support > 0.0 || ringed || section) && activeSide && hgt >= h.seaLevel) {
                 // The valley side: the lowest of the sides of the streams around (a ring block is then held by its ring
                 // floor). Ground below the profile is left as it is.
-                if (out.sideMost > 0.0) {
-                    out.sideCut = out.sideMost * support;
+                if (section) {
+                    out.sideCut = DryBankCut.section(out, rp, hgt, support, ring, t, nearest,
+                        u - nearX, v0 - nearZ, h.spacing, h, tiles);
+                    if (rp.c4Hydraulics && rp.confinedTerrainWrites && out.sideCut < out.sideMost) {
+                        out.sideCut = Math.max(out.sideCut, DryBankCut.toe(out, rp, hgt, ring));
+                    }
+                    out.sideMost = 0;
+                    if (out.sideCut > 0) sectionMaterial(hgt, ring, x, z, out);
+                    hgt -= out.sideCut;
+                } else if (out.sideMost > 0.0) {
+                    out.sideCut = DryBankCut.MODE == DryBankCut.OFF && DryBankCut.applies(v)
+                        ? 0.0 : out.sideMost * support;
                     hgt -= out.sideCut;
                 }
                 if (edgeE < zone) {
@@ -2346,6 +2764,15 @@ public final class FluvialReader implements AutoCloseable {
         // Land stays land: a dry block whose base is at or above sea level is not lowered below it (the solver never puts land
         // below sea level; only block-scale detail and the B-spline near ocean nodes can); it is set to sea level + landAboveSea.
         boolean land = rp.landAboveSea != 0.0 && base >= h.seaLevel;
+        if (section && rp.c4Hydraulics && lakeW > 0 && maxLevel > Double.NEGATIVE_INFINITY
+            && hgt > Math.max(h.seaLevel, maxLevel + rp.freeboard)) {
+            double cut = shoreCut(x, z, hgt, t);
+            if (cut > 0) {
+                hgt -= cut;
+                out.sideCut += cut;
+                out.relative = hgt;
+            }
+        }
         if ((hgt >= h.seaLevel || land) && maxLevel > hgt) floorAbs = Math.max(floorAbs, shoreFloor(x, z, hgt, maxLevel, t, out));
         if ((hgt >= h.seaLevel || land) && floorAbs > Double.NEGATIVE_INFINITY) {
             out.floor = floorAbs;
@@ -2382,7 +2809,7 @@ public final class FluvialReader implements AutoCloseable {
         if (terrace && !groove && out.landform != BlockSample.BANK) {
             TerraceRiser.apply(t, firstRow + edge + 1, fu, fv, invSpacing, rp.riserWidth, bare, base, exclusiveFloor ? 1.0 : strength, out);
         }
-        if (exclusiveFloor) limitTerraceFloor(x, z, base, bare, strength, out);
+        if (exclusiveFloor) limitTerraceFloor(x, z, base, bare, strength, out, shoreRead);
         if (groove && out.landform != BlockSample.BANK) {
             out.landform = kindAt[grooveQ] == ChannelVectors.KIND_PALEOCHANNEL ? BlockSample.PALEOCHANNEL : BlockSample.WETLAND;
         }
@@ -2396,10 +2823,13 @@ public final class FluvialReader implements AutoCloseable {
     }
 
     /** The certificate limits the whole added dry lift when a terrace alone supplies part of the floor. */
-    private void limitTerraceFloor(int x, int z, double base, boolean bare, double strength, BlockSample out) {
+    private void limitTerraceFloor(int x, int z, double base, boolean bare, double strength, BlockSample out, ShoreRead shoreRead) {
         BlockSample reference = out.withoutTerraces;
         if (reference == null) out.withoutTerraces = reference = new BlockSample();
-        sample(x, z, base, reference, bare, null, false, false, false);
+        // A hit returned above. Reuse the miss for this same-coordinate reference, except when
+        // pre-filter marking skipped the outer lookup and the reference still needs its original check.
+        sample(x, z, base, reference, bare, null, false, false, false,
+            shoreRead == ShoreRead.BEFORE ? ShoreRead.CHECK_BASE : ShoreRead.RESOLVED, null);
         if (Double.isNaN(reference.water) && out.height > reference.height) {
             out.height = TerraceDrainage.blend(reference.height, out.height, strength);
             out.relative = TerraceDrainage.blend(reference.relative, out.relative, strength);
@@ -2562,26 +2992,126 @@ public final class FluvialReader implements AutoCloseable {
         return lakeWet(t, u, v0, iu, iv, ox, oz);
     }
 
+    // One 16x16 field of nearest wet offsets. Each row, including the
+    // search halo, fits in 48 bits. A hit pairs the 10-bit offset index
+    // (796 offsets) with the lake number from this raster. No terrain
+    // heights, tile references or results of applying a floor are cached.
+    private static final class ShorePatch {
+        static final int SLOTS = 64;
+        static final long BYTES = AdaptiveLeaves.arrayBytes(8L * SLOTS)
+            + SLOTS * (64L + AdaptiveLeaves.arrayBytes(8L * 48) + AdaptiveLeaves.arrayBytes(4L * 256));
+        final long[] wet = new long[48];
+        final int[] nearest = new int[256];
+        int x, z;
+        double reach;
+
+        static ShorePatch[] create() {
+            ShorePatch[] patches = new ShorePatch[SLOTS];
+            for (int i = 0; i < patches.length; i++) patches[i] = new ShorePatch();
+            return patches;
+        }
+    }
+
+    private static final int SCALAR_SHORE = -2;
+    private static final int OFFSET_MASK = 1023;
+
+    // At a seam even a speculative probe past the first hit could decode
+    // a damaged tile. Batch only if the entire halo belongs to the hint.
+    private boolean localShore(int x, int z, StoredForm.Tile tile) {
+        int i = (int) Math.floor((x - h.originX) * invSpacing);
+        int j = (int) Math.floor((z - h.originZ) * invSpacing);
+        return i >= 0 && j >= 0 && i < h.width && j < h.height
+            && i / StoredForm.TILE == tile.tx && j / StoredForm.TILE == tile.tz;
+    }
+
+    private int nearestShore(int x, int z, StoredForm.Tile tile) {
+        if (shorePatches == null) return SCALAR_SHORE;
+        int left = x & ~15, top = z & ~15;
+        double reach = Math.clamp(rp.lakeShoreReach, 1.0, 16.0);
+        int hash = (x >> 4) * 0x9e3779b9 + (z >> 4) * 0x85ebca6b;
+        ShorePatch patch = shorePatches[hash >>> 26];
+        synchronized (patch) {
+            if (patch.x != left || patch.z != top || patch.reach != reach) {
+                int r = (int) reach;
+                if (left < Integer.MIN_VALUE + r || top < Integer.MIN_VALUE + r
+                        || left > Integer.MAX_VALUE - 15 - r || top > Integer.MAX_VALUE - 15 - r
+                        || !localShore(left - r, top - r, tile) || !localShore(left + 15 + r, top + 15 + r, tile)) {
+                    return SCALAR_SHORE;
+                }
+                patch.reach = 0;
+                fillShore(patch, left, top, r, reach, tile);
+                patch.x = left;
+                patch.z = top;
+                patch.reach = reach;
+            }
+            return patch.nearest[(z & 15) * 16 + (x & 15)];
+        }
+    }
+
+    private void fillShore(ShorePatch patch, int left, int top, int r, double reach, StoredForm.Tile tile) {
+        int span = 16 + 2 * r;
+        for (int row = 0; row < span; row++) {
+            long wet = 0;
+            for (int col = 0; col < span; col++) {
+                if (lakeAt(left - r + col, top - r + row, tile) >= 0) wet |= 1L << col;
+            }
+            patch.wet[row] = wet;
+        }
+        java.util.Arrays.fill(patch.nearest, -1);
+        for (int row = 0; row < 16; row++) {
+            int remaining = 0xffff;
+            // Match 16 searches at once, in the original distance, z, x
+            // order. Never replace an earlier hit, even for a higher lake.
+            for (int k = 0; remaining != 0 && k < OFFSET_D.length && OFFSET_D[k] <= reach; k++) {
+                int hit = remaining & (int) (patch.wet[row + r + OFFSET_Z[k]] >>> (r + OFFSET_X[k]));
+                remaining ^= hit;
+                for (; hit != 0; hit &= hit - 1) {
+                    int col = Integer.numberOfTrailingZeros(hit);
+                    int lake = lakeAt(left + col + OFFSET_X[k], top + row + OFFSET_Z[k], tile);
+                    patch.nearest[16 * row + col] = (lake << 10) | k;
+                }
+            }
+        }
+    }
+
+    // Use the same wetted columns as the lower shore constraint. A lake at
+    // another elevation never gets to cut through the closest shore.
+    private double shoreCut(int x, int z, double surface, StoredForm.Tile t) {
+        int first = nearestShore(x, z, t);
+        if (first == -1) return 0;
+        int from = first == SCALAR_SHORE ? 0 : first & OFFSET_MASK;
+        for (int k = from; k < OFFSET_D.length && OFFSET_D[k] <= rp.lakeShoreReach; k++) {
+            int id = first == SCALAR_SHORE ? lakeAt(x + OFFSET_X[k], z + OFFSET_Z[k], t) : first >>> 10;
+            if (id < 0) continue;
+            return DryBankCut.contact(surface, v.lakeLevel[id] + rp.freeboard,
+                OFFSET_D[k] - 1, rp.lakeShoreReach, rp.sideWallSlope);
+        }
+        return 0;
+    }
+
     /**
      * Lake shore floor of a dry block lower than maxLevel: the highest level of a wetted lake 4-neighbour; without one, the
      * level of the nearest wetted lake cell within lakeShoreReach less lakeShoreFall per block beyond the first; else none.
      * Sets out.lake to the lake that gives the floor.
      */
     private double shoreFloor(int x, int z, double hgt, double maxLevel, StoredForm.Tile t, BlockSample out) {
+        int first = nearestShore(x, z, t);
+        if (first == -1) return Double.NEGATIVE_INFINITY;
+        int from = first == SCALAR_SHORE ? 0 : first & OFFSET_MASK;
         double best = Double.NEGATIVE_INFINITY;
         int lake = -1;
-        for (int k = 0; k < 4; k++) {
-            int id = lakeAt(x + OFFSET_X[k], z + OFFSET_Z[k], t);
+        for (int k = from; k < 4; k++) {
+            int id = first >= 0 && k == from ? first >>> 10 : lakeAt(x + OFFSET_X[k], z + OFFSET_Z[k], t);
             if (id >= 0 && v.lakeLevel[id] > best) {
                 best = v.lakeLevel[id];
                 lake = id;
             }
         }
         if (lake < 0) {
-            for (int k = 4; k < OFFSET_D.length && OFFSET_D[k] <= rp.lakeShoreReach; k++) {
+            for (int k = Math.max(4, from); k < OFFSET_D.length && OFFSET_D[k] <= rp.lakeShoreReach; k++) {
                 double drop = rp.lakeShoreFall * (OFFSET_D[k] - 1.0);
                 if (maxLevel - drop <= hgt) break;
-                int id = lakeAt(x + OFFSET_X[k], z + OFFSET_Z[k], t);
+                int id = first >= 0 && k == from ? first >>> 10 : lakeAt(x + OFFSET_X[k], z + OFFSET_Z[k], t);
                 if (id >= 0) {
                     best = v.lakeLevel[id] - drop;
                     lake = id;

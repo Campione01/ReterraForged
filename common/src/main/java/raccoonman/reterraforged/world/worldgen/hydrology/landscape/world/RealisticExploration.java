@@ -369,11 +369,7 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 
 	private static Component exportRefusalMessage(ExportResult.Refused refused) {
 		return switch (refused.reason()) {
-			case LIMIT_EXCEEDED -> {
-				var limit = refused.limit().orElseThrow();
-				yield Component.translatableWithFallback("reterraforged.server.hydrology.export.limit",
-					"Hydrology export exceeded a limit (%s, maximum %s).", limit.actual(), limit.maximum());
-			}
+			case LIMIT_EXCEEDED -> ExportLimitMessages.refusal(refused.limit().orElseThrow());
 			case UNKNOWN_OR_UNREADY_ISLAND -> Component.translatableWithFallback("reterraforged.server.hydrology.export.notReady",
 				"A selected island is unknown or its hydrology is not ready.");
 			case SNAPSHOT_INVALID -> Component.translatableWithFallback("reterraforged.server.hydrology.export.snapshotInvalid",

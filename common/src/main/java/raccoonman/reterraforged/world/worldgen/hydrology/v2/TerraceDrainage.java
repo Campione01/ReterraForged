@@ -41,6 +41,12 @@ public final class TerraceDrainage {
         }
     }
 
+    /** A worker owns its point sampler and never enters the coordinator's frame cache. */
+    public interface ParallelHeightSource extends HeightSource {
+        HeightSource pointSampler();
+        default void traceSeams(SeamDemand trace) {}
+    }
+
     /** The same pre-overlay block elevations the reader will compose. NaN means the base has no sample. */
     public record BlockBase(int originX, int originZ, HeightSource source) {
         public BlockBase {

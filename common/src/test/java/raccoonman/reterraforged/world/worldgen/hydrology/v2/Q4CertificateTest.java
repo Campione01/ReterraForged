@@ -39,6 +39,9 @@ public class Q4CertificateTest {
         final List<Long> workspace = new ArrayList<>();
         final List<Long> receipts = new ArrayList<>();
         PackedRefusal refusal;
+        RuntimeException trialFailure;
+        Q4LakePlacement.Pricing prices;
+        public Q4LakePlacement.Pricing pricing() { return prices; }
         public void readers(long bytes) { readers.add(bytes); }
         public void resize(long bytes) { workspace.add(bytes); }
         public void proposal(long bytes) { proposals.add(bytes); }
@@ -56,6 +59,7 @@ public class Q4CertificateTest {
             throw new AssertionError();
         }
         public Result verifyNative(FilteredBase before, FilteredBase after, Trial trial, SolveControl control) {
+            if (trialFailure != null) throw trialFailure;
             seen = trial;
             return new Result(20, 21, 0, trial.retainedWet().size(), null);
         }
@@ -264,6 +268,24 @@ public class Q4CertificateTest {
         assertEquals(mask + Q4LakePlacement.actualVerificationOrderBytes(site.drySupport().size()), gate.workspace.getFirst());
         assertTrue(gate.workspace.contains(mask + queue));
         assertEquals(0L, gate.workspace.getLast());
+    }
+
+    @Test void pricingFailuresPreserveTrialAndPackedRefusal() {
+        var gate = new Gate();
+        var diagnostic = new java.io.UncheckedIOException(new java.io.IOException("trace write"));
+        gate.prices = new Q4LakePlacement.Pricing(event -> {
+            if (event.startsWith("Q4_TRIAL_END ") || event.startsWith("Q4_FINAL_END ")) throw diagnostic;
+        });
+        gate.trialFailure = new IllegalStateException("trial failed");
+        assertSame(gate.trialFailure, assertThrows(IllegalStateException.class, () -> receipt(gate)));
+        assertArrayEquals(new Throwable[]{diagnostic}, gate.trialFailure.getSuppressed());
+        assertEquals(0L, gate.proposals.getLast());
+
+        gate.refusal = new PackedRefusal("lost anchor");
+        var input = new HydrologyInput.Q4Placement(gate, null, (r, epoch, c) -> view(true, null), 0, () -> {});
+        assertSame(gate.refusal, assertThrows(PackedRefusal.class, () ->
+            Q4LakePlacement.verifyFinal(input, List.of(receipt()), null, SolveControl.NONE)));
+        assertArrayEquals(new Throwable[]{diagnostic}, gate.refusal.getSuppressed());
     }
 
     @Test void packedRefusalKeepsItsIdentityAndTheViewCloseFailure() {

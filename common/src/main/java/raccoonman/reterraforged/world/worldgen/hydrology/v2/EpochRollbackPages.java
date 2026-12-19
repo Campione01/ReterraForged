@@ -34,7 +34,7 @@ public final class EpochRollbackPages {
      * also overlap every page retained from a previous in-memory epoch during acquisition. */
     static long maximumBytes(int nodes) {
         long pages = Math.ceilDiv(nodes, PAGE);
-        long logs = 3 * 32L + 64 + 4 * arrayBytes(pages * Long.BYTES);
+        long logs = 3 * sparseDirectory(pages) + floorDirectory(pages);
         logs += (nodes / PAGE) * fullBankPage(PAGE);
         if (nodes % PAGE != 0) logs += fullBankPage(nodes % PAGE);
         // One heap frame, codec + two NIO views + CRC, and the provider's lease and channel.
@@ -42,8 +42,25 @@ public final class EpochRollbackPages {
         return logs;
     }
 
+    // All four holders and directories stay reachable even after clear().
+    private static long sparseDirectory(long pages) {
+        return 32L + arrayBytes(pages * Long.BYTES);
+    }
+
+    private static long floorDirectory(long pages) {
+        return 64L + arrayBytes(pages * Long.BYTES);
+    }
+
+    private static long sparsePageBytes(int length) {
+        return 32L + 2 * arrayBytes(4L * length);
+    }
+
+    private static long floorPageBytes(int length) {
+        return 48L + 3 * arrayBytes(4L * length) + arrayBytes(length);
+    }
+
     private static long fullBankPage(int length) {
-        return 3 * 32L + 48 + 9 * arrayBytes(4L * length) + arrayBytes(length);
+        return 3 * sparsePageBytes(length) + floorPageBytes(length);
     }
 
     private record SparsePage(int[] nodes, float[] values) {
@@ -105,10 +122,10 @@ public final class EpochRollbackPages {
             }
         }
 
-        long payload() {
-            long bytes = 0;
+        long retainedBytes() {
+            long bytes = sparseDirectory(pages.length);
             for (SparsePage page : pages) {
-                if (page != null) bytes += (long) (Integer.BYTES + Float.BYTES) * page.nodes.length;
+                if (page != null) bytes += sparsePageBytes(page.nodes.length);
             }
             return bytes;
         }
@@ -207,9 +224,12 @@ public final class EpochRollbackPages {
         for (int i = from; i < to; i++) if (record.step(i) != 0) record.put(i, 0f, 0, 0);
     }
 
-    long payload() {
-        long bytes = codec == null ? 0 : FRAME;
-        for (FloorPage page : pages) if (page != null) bytes += (long) FLOOR_BYTES * page.nodes.length;
+    /** A leased disk page does not retain a Java FloorPage of its own. Count the frame array
+     * while open, without crediting the maximum's allowances for the codec and provider. */
+    long retainedBytes() {
+        long bytes = floorDirectory(pages.length);
+        if (codec != null) bytes += arrayBytes(FRAME);
+        for (FloorPage page : pages) if (page != null) bytes += floorPageBytes(page.nodes.length);
         return bytes;
     }
 
@@ -218,17 +238,11 @@ public final class EpochRollbackPages {
         Arrays.fill(pages, null);
     }
 
-    void close(Throwable primary) {
+    void close() {
         Segment active = segment;
         segment = null;
         codec = null;
-        if (active == null) return;
-        try {
-            active.close();
-        } catch (RuntimeException | Error failure) {
-            if (primary == null) throw failure;
-            if (primary != failure) primary.addSuppressed(failure);
-        }
+        if (active != null) active.close();
     }
 
     private static final class Codec {

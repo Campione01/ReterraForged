@@ -114,6 +114,7 @@ class FluvialEstimateLangTest {
 			var file = TranslationCoverageTest.lang(lang);
 			String forecast = file.get("reterraforged.gui.fluvial.refusal.memoryForecast").getAsString();
 			String lowerBound = file.get("reterraforged.gui.fluvial.refusal.memoryForecastLowerBound").getAsString();
+			assertTrue(forecast.contains(lang.equals("en_us") ? "total, including headroom" : "含预留空间"));
 			for (String words : List.of(forecast, lowerBound)) {
 				assertEquals(2, TranslationCoverageTest.placeholders(words));
 				assertEquals(2, words.split("%s GB", -1).length - 1);
@@ -139,8 +140,8 @@ class FluvialEstimateLangTest {
 	void oversizedContinentHasItsOwnSnapshotReason() throws Exception {
 		String key = RTFTranslationKeys.GUI_HYDROLOGY_REASON_PREFIX + HydrologySnapshot.Reason.FULL_MODE_TOO_LARGE.name();
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_REASON_FULL_MODE_TOO_LARGE, key);
-		assertEquals("This continent is too large for full mode", TranslationCoverageTest.lang("en_us").get(key).getAsString());
-		assertEquals("这块大陆过大，无法使用完整模式", TranslationCoverageTest.lang("zh_cn").get(key).getAsString());
+		assertEquals("This landmass is too large for full mode", TranslationCoverageTest.lang("en_us").get(key).getAsString());
+		assertEquals("这个陆块过大，无法使用完整模式", TranslationCoverageTest.lang("zh_cn").get(key).getAsString());
 	}
 
 	@Test

@@ -26,6 +26,13 @@ final class SpillPerimeter {
         this.representative = new int[cells + 1];
     }
 
+    /** Borrow the activation and component arrays between builds. build()
+     * initializes every entry it uses before reading it again. */
+    SeamSearch search(RegionalSpill.Grid grid, RegionalSpill.Sampler sample, TerraceDrainage.HeightSource base,
+                      SolveControl control, SeamProof.Slot slot, float[] upper, int[] heap, RegionalSpill.Panel panel) {
+        return new SeamSearch(grid, sample, base, control, slot, upper, activation, parent, representative, heap, panel);
+    }
+
     static int count(int edge) {
         if (edge < 2 || (long) edge * edge >= Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Invalid square tile edge: " + edge);

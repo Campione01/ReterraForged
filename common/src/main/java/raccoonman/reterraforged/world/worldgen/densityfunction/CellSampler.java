@@ -42,7 +42,7 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		if(worldLookup == null) {
 			return 0.0D;
 		}
-		Cell cell = new Cache2d().getAndUpdate(worldLookup, ctx.blockX(), ctx.blockZ(), true);
+		Cell cell = new Cache2d().sampleQuart(worldLookup, ctx.blockX(), ctx.blockZ(), true, worldLookup.requiresSamplerTile(false));
 		return this.field.read(cell, worldLookup.getHeightmap());
 	}
 
@@ -64,18 +64,30 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 	public static class Cache2d {
 		private long lastPos = Long.MAX_VALUE;
 		private Object lastLookupIdentity;
+		private boolean lastLoad;
+		private boolean lastClimate;
 		private final Cell cell = new Cell.BiomeSample();
 		
 		public Cell getAndUpdate(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate) {
+			return this.sampleQuart(lookup, blockX, blockZ, sampleClimate, this.loadsTiles());
+		}
+
+		private Cell sampleQuart(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate, boolean load) {
 			blockX = QuartPos.toBlock(QuartPos.fromBlock(blockX));
 			blockZ = QuartPos.toBlock(QuartPos.fromBlock(blockZ));
-			
+			return this.sampleBlock(lookup, blockX, blockZ, sampleClimate, load);
+		}
+
+		private Cell sampleBlock(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate, boolean load) {
 			long packedPos = PosUtil.pack(blockX, blockZ);
-			Object lookupIdentity = lookup.cacheIdentity();
-			if(this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity) {
+			// A search must recheck its deadline and lazy owner, even at the same position.
+			// Never reuse or publish a search sample across the boundary with generation.
+			Object lookupIdentity = lookup.inBoundedSearch() ? null : lookup.cacheIdentity();
+			if(lookupIdentity == null || this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity
+					|| this.lastLoad != load || this.lastClimate != sampleClimate) {
 				// A deferred search can unwind after resetting this shared cell.
 				this.lastLookupIdentity = null;
-				lookup.applyCell(this.cell.reset(), blockX, blockZ, this.loadsTiles(), sampleClimate);
+				lookup.applyCell(this.cell.reset(), blockX, blockZ, load, sampleClimate);
 				lookup.getHeightmap().fakeWaterBiomeResolver().apply(this.cell);
 				if (this.cell.fakeWaterBiome.isRiver()) {
 					this.cell.erosion = Erosion.LEVEL_6.mid();
@@ -91,12 +103,14 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 					this.cell.moisture = Humidity.LEVEL_1.mid();
 				}
 				this.lastPos = packedPos;
+				this.lastLoad = load;
+				this.lastClimate = sampleClimate;
 				this.lastLookupIdentity = lookupIdentity;
 			}
 			return this.cell;
 		}
 
-		/** Whether a cell's tile is generated when it is not cached; the world's samplers read the uncached path instead. */
+		/** Explicit tile-backed climate reads stay accurate even with filteredSamplers disabled. */
 		protected boolean loadsTiles() {
 			return false;
 		}
@@ -125,9 +139,17 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			if(worldLookup == null) {
 				return 0.0D;
 			}
-			Cell cell = (this.chunk != null && this.chunkX == chunkX && this.chunkZ == chunkZ) ? 
-				this.chunk.getCell(blockX, blockZ) :
-				this.cache2d.getAndUpdate(worldLookup, blockX, blockZ, false);
+			boolean chunkBound = this.chunk != null && !worldLookup.inBoundedSearch();
+			Cell cell;
+			if (chunkBound && this.chunkX == chunkX && this.chunkZ == chunkZ) {
+				cell = this.chunk.getCell(blockX, blockZ);
+			} else {
+				boolean load = this.cache2d.loadsTiles() || worldLookup.requiresSamplerTile(this.chunk != null);
+				// Aquifer centres can be off the quart grid. Both chunks must read the same block.
+				cell = chunkBound && load
+					? this.cache2d.sampleBlock(worldLookup, blockX, blockZ, false, true)
+					: this.cache2d.sampleQuart(worldLookup, blockX, blockZ, false, load);
+			}
 			return CellSampler.this.field.read(cell, worldLookup.getHeightmap());
 		}
 

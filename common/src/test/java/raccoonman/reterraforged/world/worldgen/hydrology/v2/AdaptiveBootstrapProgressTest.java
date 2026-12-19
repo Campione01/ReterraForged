@@ -19,6 +19,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Sam
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Site;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Terminal;
 
+@NativeEvolutionFixture
 class AdaptiveBootstrapProgressTest {
     @Test
     void advancesInsideSamplingContactsPackedReadsAndBothOpeningSolves() {

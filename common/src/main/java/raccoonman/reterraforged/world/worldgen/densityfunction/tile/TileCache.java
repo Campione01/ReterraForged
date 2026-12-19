@@ -91,10 +91,10 @@ public class TileCache implements TileFactory {
 	@Override
 	public void drop(int tileX, int tileZ) {
 		long packedTilePos = PosUtil.pack(tileX, tileZ);
-		//TODO i dont think get should be able to return null here
 		CacheEntry<Entry> entry = this.cache.get(packedTilePos);
 		if(entry != null && !failed(entry) && this.read(entry).drop()) {
-			this.cache.remove(packedTilePos);
+			// The same coordinates may have been regenerated while this drop waited for the old tile.
+			this.cache.removeEntry(entry);
 		}
 	}
 

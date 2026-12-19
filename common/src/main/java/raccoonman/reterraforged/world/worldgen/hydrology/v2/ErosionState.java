@@ -32,6 +32,9 @@ public final class ErosionState {
     public float[] minElevation;
     public final double seaLevel;
     public int activeCount;
+    boolean regularEvolution;
+    // One solve owns the Q5 memo lease between the two pack passes.
+    ValleyGradeProjection.Pending pendingValley;
     /** 5b: alluvium thickness per node in blocks (the top of z that is alluvium), or null when 5b's layer is off. */
     public float[] alluvium;
     /** Opening rock datum, retained through valley classification only. */

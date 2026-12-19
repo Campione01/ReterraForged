@@ -31,6 +31,12 @@ public class RegionModule implements CellPopulator {
         this.warp = Domains.domain(regionConfig.warpX(), regionConfig.warpZ(), Noises.constant(regionConfig.warpStrength()));
     }
     
+    public Domain censusWarp() { return this.warp; }
+    public float censusFrequency() { return this.frequency; }
+    public int censusSeed() { return this.seed; }
+    public float censusEdge(float closest, float second) { return this.edgeValue(closest, second); }
+    public float censusIdentity(int x, int z) { return this.cellValue(this.seed, x, z); }
+
     @Override
     public void apply(Cell cell, float x, float z) {
         this.apply(cell, x, z, null);

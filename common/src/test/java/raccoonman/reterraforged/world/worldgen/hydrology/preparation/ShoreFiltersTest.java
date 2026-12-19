@@ -1,0 +1,139 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
+
+import static java.lang.Float.floatToRawIntBits;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import raccoonman.reterraforged.concurrent.SimpleResource;
+import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.WorldFilters;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
+
+class ShoreFiltersTest {
+	@BeforeAll
+	static void bootstrap() { TestContexts.bootstrapMinecraft(); }
+
+	@Test
+	void placementCallbackCancelsBetweenShoreRowsWithoutInterruptingTheWorker() {
+		var preset = TestContexts.preset();
+		preset.filters().erosion.dropletsPerChunk = 1;
+		var context = CanonicalWorldFixture.context(preset, 0, (x, z) -> true, new AtomicInteger());
+		var shore = new ShoreFilters(context);
+		try {
+			var generator = new TileGenerator(context.generator.getHeightmap(), shore, 1, 1, 1);
+			var placement = new FluvialOverlay() {
+				@Override public boolean owns(float x, float z) { return true; }
+				@Override public void mark(Cell cell, float x, float z) {}
+				@Override public boolean compose(Cell cell, float x, float z) { throw new AssertionError(); }
+			};
+			var cancelled = new CancellationException("cancel during erosion");
+			var checks = new AtomicInteger();
+			Runnable check = () -> {
+				// Start, one terrain batch, filter entry, then three rows in the same iteration.
+				if (checks.incrementAndGet() == 6) throw cancelled;
+			};
+			assertSame(cancelled, assertThrows(CancellationException.class,
+				() -> generator.generatePlacementBase(0, 0, placement, check).close()));
+		} finally {
+			shore.close();
+			context.close();
+		}
+	}
+
+	@Test
+	void interruptedWorkerAbandonsErosionBeforeCopyingBack() {
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), -73, 1, 1, 1, null);
+		var shore = new ShoreFilters(context);
+		try (var map = tile(context.levels, 0, 0, 1, 1)) {
+			try {
+				Thread.currentThread().interrupt();
+				assertThrows(CancellationException.class, () -> shore.applyErosion(map, 0, 0, 2));
+				assertTrue(Thread.currentThread().isInterrupted());
+			} finally {
+				Thread.interrupted();
+			}
+		} finally {
+			shore.close();
+			context.close();
+		}
+	}
+
+	@Test
+	void matchesNativeDropsBitForBitAcrossPaddedTilesAndWorkerReuse() {
+		var preset = TestContexts.preset();
+		preset.filters().erosion = new FilterSettings.Erosion(31, 23, 0.73F, 1.07F, 0.34F, 0.19F);
+		// Inspect the erosion output directly, before any smoothing could hide a difference.
+		preset.filters().smoothing.iterations = 0;
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), -73, 1, 1, 1, null);
+		var nativeFilters = new WorldFilters(context);
+		var shore = new ShoreFilters(context);
+		try {
+			// Equal padded side, different chunk origins and borders. The third tile changes stride.
+			compare(nativeFilters, shore, context.levels, -3, 4, 1, 1);
+			compare(nativeFilters, shore, context.levels, 5, -6, 2, 0);
+			compare(nativeFilters, shore, context.levels, -1, -2, 1, 2);
+		} finally {
+			shore.close();
+			nativeFilters.close();
+			context.close();
+		}
+	}
+
+	private static void compare(WorldFilters nativeFilters, ShoreFilters shore, Levels levels,
+			int tileX, int tileZ, int factor, int border) {
+		try (var expected = tile(levels, tileX, tileZ, factor, border);
+				var actual = tile(levels, tileX, tileZ, factor, border)) {
+			nativeFilters.apply(expected, true);
+			shore.apply(actual, true);
+			boolean eroded = false, deposited = false;
+			for (int i = 0; i < expected.getBlockSize().arraySize(); i++) {
+				Cell a = expected.getBacking()[i], b = actual.getBacking()[i];
+				eroded |= a.heightErosion < 0;
+				deposited |= a.sediment > 0;
+				assertEquals(floatToRawIntBits(a.height), floatToRawIntBits(b.height), "height at " + i);
+				assertEquals(floatToRawIntBits(a.heightErosion), floatToRawIntBits(b.heightErosion), "erosion at " + i);
+				assertEquals(floatToRawIntBits(a.sediment), floatToRawIntBits(b.sediment), "sediment at " + i);
+				assertEquals(a.erosionMask, b.erosionMask, "erosion mask at " + i);
+				assertEquals(floatToRawIntBits(a.riverMask), floatToRawIntBits(b.riverMask), "river mask at " + i);
+			}
+			assertTrue(eroded && deposited, "the native filter must exercise both updates");
+		}
+	}
+
+	private static Tile tile(Levels levels, int tileX, int tileZ, int factor, int border) {
+		var blocks = Size.blocks(factor, border);
+		var chunks = Size.chunks(factor, border);
+		var cells = new Cell[blocks.arraySize()];
+		for (int i = 0; i < cells.length; i++) {
+			int x = i % blocks.total() + tileX, z = i / blocks.total() + tileZ;
+			int value = Math.floorMod(17 * x + 23 * z + 31 * x * z, 79);
+			Cell cell = cells[i] = new Cell();
+			cell.height = levels.ground(value % 43 - 7);
+			cell.heightErosion = value % 3 == 0 ? 0.001F : -0.0F;
+			cell.sediment = value % 5 == 0 ? -0.001F : 0.0F;
+			cell.erosionMask = value % 13 == 0;
+			cell.terrain = value % 2 == 0 ? TerrainType.BADLANDS : TerrainType.FLATS;
+			cell.terrainRegionEdge = value % 19 / 100.0F;
+			cell.riverMask = value % 17 / 100.0F;
+		}
+		return new Tile(tileX, tileZ, factor, border, blocks, chunks, new SimpleResource<>(cells, ignored -> {}),
+			new SimpleResource<>(new Tile.Chunk[chunks.arraySize()], ignored -> {}));
+	}
+}

@@ -25,6 +25,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
@@ -132,6 +133,17 @@ final class SolveBackends {
 		EffectiveFluvialSettings.Tuple settings, RunoffProfile runoffProfile, ErosionForcing forcing, ErosionOverrides overrides, long worldSeed,
 		@Nullable ArtifactFingerprint presetFingerprint, int solverSeed, int workers, SolveControl control, ThreadFactory threads,
 		TerrainBlockSource.Options frames, @Nullable AdaptiveEpochFactory adaptiveEpoch, @Nullable ClimateRunoffControls sampledClimate) {
+		return input(context, lattice, sampled, settings, runoffProfile, forcing, overrides, worldSeed, presetFingerprint,
+			solverSeed, workers, control, threads, frames, adaptiveEpoch, sampledClimate,
+			FluvialPreparationRequest.freezeStrata(context.preset, worldSeed));
+	}
+
+	static PreparedInput input(GeneratorContext context, PreparationLattice lattice, LatticeSampler.Sampled sampled,
+		EffectiveFluvialSettings.Tuple settings, RunoffProfile runoffProfile, ErosionForcing forcing, ErosionOverrides overrides, long worldSeed,
+		@Nullable ArtifactFingerprint presetFingerprint, int solverSeed, int workers, SolveControl control, ThreadFactory threads,
+		TerrainBlockSource.Options frames, @Nullable AdaptiveEpochFactory adaptiveEpoch, @Nullable ClimateRunoffControls sampledClimate,
+		NativeStrata.Input strata) {
+		if (strata.seed() != worldSeed) throw new IllegalArgumentException("Strata snapshot belongs to another world");
 		if (context.fluvialOverlay() != null) throw new IllegalArgumentException("Preparation requires an overlay-free terrain context");
 		Objects.requireNonNull(control, "preparation solve control");
 		var shared = SharedRowBatches.factory(control, threads);
@@ -154,6 +166,7 @@ final class SolveBackends {
 				input = Objects.requireNonNull(adaptiveEpoch.prepare(input), "adaptive epoch input");
 				if (census != null) census.finish();
 				input = bindNativeHillslopes(input);
+				if (input.adaptiveEpoch != null) input = input.withAdaptiveEpoch(input.adaptiveEpoch.withStrata(strata));
 			}
 			return new PreparedInput(input, source);
 		} catch (RuntimeException | Error failure) {

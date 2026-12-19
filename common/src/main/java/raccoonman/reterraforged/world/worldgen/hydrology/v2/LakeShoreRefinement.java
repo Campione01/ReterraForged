@@ -51,7 +51,9 @@ public final class LakeShoreRefinement {
 
     static final Comparator<WetColumn> COLUMN_ORDER = Comparator.comparingInt(WetColumn::x).thenComparingInt(WetColumn::z);
     private final List<WetColumn> columns;
-    // Row + 1 in the signed (x,z) list. Zero ends a probe, even at integer coordinate limits.
+    // Low 31 bits: row + 1 in the signed (x,z) list, zero ends a probe. The sign bit is free
+    // even at the largest index because the slot count (at least the row count) fits in an int.
+    // Use those bits as a negative filter for 512-block pages without allocating another directory.
     private final int[] wetColumns;
 
     LakeShoreRefinement(List<WetColumn> columns) {
@@ -64,7 +66,8 @@ public final class LakeShoreRefinement {
             if (previous != null && COLUMN_ORDER.compare(previous, column) >= 0) {
                 throw new IllegalArgumentException("certified lake columns must be sorted and unique");
             }
-            wetColumns[slot(column.x, column.z)] = i + 1;
+            wetColumns[slot(column.x, column.z)] |= i + 1;
+            wetColumns[pageSlot(column.x, column.z)] |= Integer.MIN_VALUE;
             previous = column;
         }
     }
@@ -93,12 +96,20 @@ public final class LakeShoreRefinement {
         return Math.addExact(32L, Math.addExact(rows, index));
     }
 
+    private int pageSlot(int x, int z) {
+        // Fold eight pages per row onto the largest power of two that fits. Aliases only send
+        // extra pages to the exact lookup. Use the same signed shifts on both sides of zero.
+        int page = ((z >> 9) << 3) | ((x >> 9) & 7);
+        return page & (Integer.highestOneBit(wetColumns.length) - 1);
+    }
+
     private int slot(int x, int z) {
         // Mix both signed coordinates before reducing to the table size. Hash arithmetic wraps.
         int hash = x * 0x9e3779b9 + z;
         int pos = Math.floorMod(hash ^ (hash >>> 16), wetColumns.length);
-        while (wetColumns[pos] != 0) {
-            WetColumn row = columns.get(wetColumns[pos] - 1);
+        int index;
+        while ((index = wetColumns[pos] & Integer.MAX_VALUE) != 0) {
+            WetColumn row = columns.get(index - 1);
             if (row.x == x && row.z == z) break;
             if (++pos == wetColumns.length) pos = 0;
         }
@@ -304,8 +315,8 @@ public final class LakeShoreRefinement {
     }
 
     WetColumn at(int x, int z) {
-        if (wetColumns.length == 0) return null;
-        int row = wetColumns[slot(x, z)];
+        if (wetColumns.length == 0 || wetColumns[pageSlot(x, z)] >= 0) return null;
+        int row = wetColumns[slot(x, z)] & Integer.MAX_VALUE;
         return row == 0 ? null : columns.get(row - 1);
     }
 

@@ -33,8 +33,8 @@ public final class LateralPlanation {
     private final int[] touched;
     private int touchedCount;
     private int[] knobNodes = new int[1024];
-    /** 5b: each touched node's height before the merge loop lowered it, for the parallel sediment booking. */
-    private float[] before = new float[1024];
+    /** Per-touch float differences for the ordered volume sum after parallel sediment booking. */
+    private float[] drops = new float[1024];
     private float[] knobTargets = new float[1024];
 
     private final int[][] outNodes = new int[FlowRouting.CHUNKS][];
@@ -120,7 +120,7 @@ public final class LateralPlanation {
 
     /** Output buffers in addition to the four full lattice columns already charged at loop entry. */
     long retainedOutputBytes() {
-        long slots = (long) knobNodes.length + before.length + knobTargets.length + (knobSources == null ? 0 : knobSources.length);
+        long slots = (long) knobNodes.length + drops.length + knobTargets.length + (knobSources == null ? 0 : knobSources.length);
         long flags = 0;
         for (int c = 0; c < outNodes.length; c++) {
             if (outNodes[c] != null) slots += outNodes[c].length;
@@ -136,33 +136,26 @@ public final class LateralPlanation {
     }
 
     Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel, int stepNumber) {
-        float[] z = st.z;
         FloorRecord record = outStarts == null ? null : st.floorRecord;
         byte[] flags = st.flags;
         int[] off = lattice.offset;
         int chunks = routing.chunkCount;
         int[] sources = new int[chunks];
-        parallel.forTasks(chunks, c -> sources[c] = traceChunk(st, routing, p, c));
+        // With the entering drainage bound, every ring stays in its source's outlet
+        // tree. Different chunks then have disjoint targets, floor bits and stamps.
+        boolean disjoint = chunks > 1 && parallel.threads() > 1
+            && st.epochWriteMask != null && st.epochWriteMask.hasEntryDrainage();
+        parallel.forTasks(chunks, c -> {
+            sources[c] = traceChunk(st, routing, p, c);
+            if (disjoint) outLength[c] = mergeChunk(c, sources[c], outNodes[c], 0);
+        });
         for (int c = 0; c < chunks; c++) {
             report.sources += sources[c];
-            int[] nodes = outNodes[c];
-            float[] targets = outTargets[c];
-            byte[] floorBits = outFloor[c];
-            int[] starts = outStarts == null ? null : outStarts[c];
-            int source = -1, nextSource = 0;
-            for (int q = 0, e = outLength[c]; q < e; q++) {
-                if (starts != null) {
-                    if (nextSource < sources[c] && q == starts[nextSource]) {
-                        source = nodes[q];
-                        nextSource++;
-                    }
-                    // Only untouched cells use stamp as a visitation tag during knob passes.
-                    int node = nodes[q];
-                    float proposed = targets[q];
-                    if (proposed < target[node] || proposed == target[node] && source < stamp[node]) stamp[node] = source;
-                }
-                mark(nodes[q], targets[q]);
-                if (floorBits[q] != 0) floor[nodes[q]] = 1;
+            if (disjoint) {
+                System.arraycopy(outNodes[c], 0, touched, touchedCount, outLength[c]);
+                touchedCount += outLength[c];
+            } else {
+                touchedCount = mergeChunk(c, sources[c], touched, touchedCount);
             }
         }
         report.knobsFilled += fillKnobs(st, flags, off);
@@ -170,49 +163,83 @@ public final class LateralPlanation {
         double step = p.lateralPerStep;
         double volume = 0.0;
         int lowered = 0;
-        boolean book = st.supply != null;
-        if (book && before.length < touchedCount) before = new float[Math.max(touchedCount, 2 * before.length)];
-        for (int t = 0; t < touchedCount; t++) {
-            int m = touched[t];
-            float tz = target[m];
-            target[m] = Float.POSITIVE_INFINITY;
-            float zm = z[m];
-            if (book) before[t] = zm;
-            if (zm > tz) {
-                float zNew = st.floorAt(m, (float) Math.max(tz, zm - step), zm);
-                volume += zm - zNew;
-                z[m] = zNew;
-                lowered++;
-            }
-            if (floor[m] != 0 && z[m] <= tz + 1.0f) {
-                flags[m] |= NodeFlags.FLOODPLAIN;
-                if (record != null) record.put(m, z[m], stamp[m], stepNumber);
-            }
-            if (outStarts != null) stamp[m] = 0;
-            floor[m] = 0;
-        }
-        if (book) {
-            // Each touched node once, so the bookings write disjoint nodes: in parallel, the same values as in the loop.
-            int count = touchedCount;
-            float[] was = before;
-            float[] supply = st.supply;
-            parallel.forTasks(64, c -> {
-                for (int t = (int) ((long) count * c / 64), e = (int) ((long) count * (c + 1) / 64); t < e; t++) {
-                    int m = touched[t];
-                    float zm = was[t];
-                    float zNew = z[m];
-                    if (zNew < zm) {
-                        supply[m] += zm - zNew;
-                        st.takeAlluvium(m, (double) zm - zNew);
-                    }
+        int count = touchedCount;
+        if (st.supply != null && drops.length < count) drops = new float[Math.max(count, 2 * drops.length)];
+        int bands = LakeEvolution.bands(count);
+        boolean split = st.supply != null && bands > 1 && parallel.threads() > 1;
+        if (split) {
+            parallel.forTasks(bands, b -> {
+                int end = LakeEvolution.edge(count, b + 1, bands);
+                for (int t = LakeEvolution.edge(count, b, bands); t < end; t++) {
+                    drops[t] = lower(st, touched[t], step, record, stepNumber);
                 }
             });
+        }
+        // floorAt reads neighbouring wall flags. Publish floodplain flags only after
+        // the workers join, folding the exact float differences in first-touch order.
+        for (int t = 0; t < count; t++) {
+            int m = touched[t];
+            float drop = split ? drops[t] : lower(st, m, step, record, stepNumber);
+            if ((floor[m] & LOWERED) != 0) {
+                volume += drop;
+                lowered++;
+            }
+            if ((floor[m] & NodeFlags.FLOODPLAIN) != 0) flags[m] |= NodeFlags.FLOODPLAIN;
+            floor[m] = 0;
         }
         report.reached += touchedCount;
         report.lowered += lowered;
         report.loweredVolume += volume * lattice.cellArea();
         touchedCount = 0;
         return report;
+    }
+
+    // The first visits can overwrite the consumed prefix of this chunk's own
+    // output: there is at most one new site per input, and the source is cached.
+    private int mergeChunk(int c, int sources, int[] visits, int next) {
+        int[] nodes = outNodes[c], starts = outStarts == null ? null : outStarts[c];
+        float[] targets = outTargets[c];
+        byte[] floorBits = outFloor[c];
+        int source = -1, nextSource = 0;
+        for (int q = 0, e = outLength[c]; q < e; q++) {
+            int node = nodes[q];
+            float proposed = targets[q], previous = target[node];
+            if (starts != null) {
+                if (nextSource < sources && q == starts[nextSource]) {
+                    source = node;
+                    nextSource++;
+                }
+                if (proposed < previous || proposed == previous && source < stamp[node]) stamp[node] = source;
+            }
+            if (previous == Float.POSITIVE_INFINITY) visits[next++] = node;
+            if (proposed < previous) target[node] = proposed;
+            if (floorBits[q] != 0) floor[node] = 1;
+        }
+        return next;
+    }
+
+    private static final byte LOWERED = 1;
+
+    private float lower(ErosionState st, int node, double step, FloorRecord record, int stepNumber) {
+        float goal = target[node], was = st.z[node], now = was;
+        target[node] = Float.POSITIVE_INFINITY;
+        byte result = 0;
+        if (was > goal) {
+            now = st.floorAt(node, (float) Math.max(goal, was - step), was);
+            st.z[node] = now;
+            result = LOWERED;
+            if (st.supply != null && now < was) {
+                st.supply[node] += was - now;
+                st.takeAlluvium(node, (double) was - now);
+            }
+        }
+        if (floor[node] != 0 && now <= goal + 1.0f) {
+            result |= NodeFlags.FLOODPLAIN;
+            if (record != null) record.put(node, now, stamp[node], stepNumber);
+        }
+        if (outStarts != null) stamp[node] = 0;
+        floor[node] = result;
+        return was - now;
     }
 
     /** Traces the rings of every planing source in one stack chunk into the chunk's output lists. Reads z only. */

@@ -4,9 +4,11 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeEvolutionFixture;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveEpochInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMaterialAdmissionTest;
@@ -21,6 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+@NativeEvolutionFixture
 class NativeGraphWorkspaceTest {
 	private static HydrologyInput materialInput() {
 		int n = 9 * 9;
@@ -123,7 +126,9 @@ class NativeGraphWorkspaceTest {
 		// sediment means one empty lastDrop bitmap and no additional rollback pages.
 		long rollback = 2L * n * Float.BYTES + Long.BYTES;
 		long planation = 1024L * (Integer.BYTES + 2 * Float.BYTES) + 256L * (Integer.BYTES + Float.BYTES + Byte.BYTES);
-		long expected = 6L * n + loop + routing + rollback + planation;
+		// Passage and collapse each have committed and pending masks. Transition has one mask.
+		long retreat = 5L * StoredFormFiles.arrayBytes(Long.BYTES * Math.ceilDiv(n, 64));
+		long expected = 6L * n + loop + routing + rollback + planation + retreat;
 		for (int epoch = 1; epoch <= p.steps; epoch++) {
 			int i = 3 + (epoch - 1) * 2;
 			assertEquals(6L * n, calls.get(i), "only masks are added by native admission");
