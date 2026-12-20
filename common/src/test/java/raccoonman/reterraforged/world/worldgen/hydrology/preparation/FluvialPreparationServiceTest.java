@@ -275,6 +275,82 @@ class FluvialPreparationServiceTest {
 	}
 
 	@Test
+	void editorStartConsumesThePostCollectionReadingFromTheMatchingEstimate(@TempDir Path directory) throws Exception {
+		var preset = canonicalRequest(FluvialQuality.BALANCED, false).preset();
+		preset.fluvialErosion().fastMode = false;
+		long max = 4L << 30, used = 371_925_832L, peak = 5_115_114_023L;
+		var free = new AtomicLong(max - (800L << 20));
+		var collector = new AdmissionCollector(System::nanoTime, () -> free.set(max - used));
+		var service = CanonicalWorldFixture.service(store(directory), 1, () -> HEAP,
+			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
+		service.forecastForTest(new HeapReservations(collector, System::nanoTime, max, free::get),
+			input -> new FullModeMemoryForecast.Peak(peak, 0L));
+		service.computeForTest((plan, ordinal) -> fail("refused before sampling"));
+		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
+		var estimate = service.estimateEditor(request, () -> false, null).orElseThrow();
+		var report = estimate.memory();
+		assertTrue(report.heap().collectionCompleted());
+		assertEquals(used, report.heap().usedBytes());
+		assertEquals(3_493_544_734L, report.selected().availableBytes());
+		assertEquals(6144, report.selected().displayedHeapMiB());
+		assertEquals(5, report.alternatives().size());
+		assertTrue(report.alternatives().getFirst().quick());
+		assertEquals(FluvialQuality.BALANCED, report.alternatives().getFirst().quality());
+		assertTrue(report.alternatives().getFirst().fits());
+		assertSame(report, estimate.advice().editorMemory());
+
+		// The UI freezes a new request for Start. A different amount of incidental
+		// garbage between the two must not shift the displayed half-GiB bucket.
+		free.set(max - (800L << 20));
+		var start = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
+		var failure = assertThrows(IOException.class, () -> service.prepare(start, () -> false, ignored -> {}));
+		var refusal = FluvialPreparationRefusedException.find(failure);
+		assertSame(report, refusal.editorMemory());
+		assertEquals(estimate.advice().forecast(), refusal.forecast());
+		assertEquals(1L, collector.collections());
+	}
+
+	@Test
+	void quickAdmissionListsEveryLowerPlanAgainstItsOwnReserve(@TempDir Path directory) throws Exception {
+		var preset = canonicalRequest(FluvialQuality.BALANCED, false).preset();
+		preset.fluvialErosion().fastMode = true;
+		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
+		long max = 4L << 30, free = (64L << 20) + FluvialPreparationRequest.Origin.OTHER.headroom(max);
+		var collector = new AdmissionCollector(System::nanoTime, () -> {});
+		var service = CanonicalWorldFixture.service(store(directory), 1, () -> HEAP,
+			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
+		service.forecastForTest(new HeapReservations(collector, System::nanoTime, max, () -> free), input -> {
+			var named = (LandmassPreparation.Named) input.quality();
+			long available = free - FluvialPreparationRequest.Origin.EDITOR.headroom(max);
+			return new FullModeMemoryForecast.Peak(available + (named.quality() == FluvialQuality.FAST ? 1 : 0), 0);
+		});
+		service.computeForTest((plan, ordinal) -> fail("QUICK must refuse at LATTICE"));
+		var estimate = service.estimateEditorAdmission(request, () -> false, null).orElseThrow();
+		assertNull(estimate.time());
+		var report = estimate.memory();
+		assertTrue(report.selected().quick());
+		assertFalse(report.selected().fits());
+		assertEquals(64L << 20, report.selected().availableBytes());
+		assertTrue(report.selected().requiredBytes() > report.selected().availableBytes());
+		var rows = report.alternatives();
+		assertEquals(List.of(FluvialQuality.FAST, FluvialQuality.FAST, FluvialQuality.DRAFT, FluvialQuality.DRAFT),
+			rows.stream().map(EditorMemory.Option::quality).toList());
+		assertEquals(List.of(false, true, false, true), rows.stream().map(EditorMemory.Option::quick).toList());
+		assertEquals(List.of(false, false, true, false), rows.stream().map(EditorMemory.Option::fits).toList());
+		for (var row : rows) {
+			assertTrue(row.requiredBytes() > 0);
+			assertEquals(report.heap().availableBytes(row.quick()), row.availableBytes());
+		}
+		assertEquals(rows.get(2).requiredBytes(), rows.get(2).availableBytes());
+		assertNull(report.recommendedQuality(), "no QUICK quality fits");
+		var failure = assertThrows(IOException.class, () -> service.prepare(request, () -> false, ignored -> {}));
+		var refusal = FluvialPreparationRefusedException.find(failure);
+		assertSame(report, refusal.editorMemory());
+		assertEquals(report.selected().displayedHeapMiB(), refusal.forecast().requiredMiB());
+		assertEquals(1L, collector.collections());
+	}
+
+	@Test
 	void editorAdviceAndStartRespectTheInjectedHeapBudget(@TempDir Path directory) throws Exception {
 		var preset = canonicalRequest(FluvialQuality.DRAFT, false).preset();
 		preset.fluvialErosion().fastMode = false;

@@ -836,15 +836,15 @@ public final class LandmassPreparation {
 				return this.computeOnce(plan, run, work, reuse, reservations, recipient);
 			} catch (HeapRefusal refused) {
 				if (run.cancelled.getAsBoolean()) return new Cancelled(run.stage);
-				if (refused.settled) return refused.report(run.stage);
+				if (refused.settled) return refused.report(run.stage, plan.profile());
 				reading = this.admission.measure(this.availableHeap, refused.required, false);
 				if (run.cancelled.getAsBoolean()) return new Cancelled(run.stage);
-				if (refused.required > reading.available()) return refused.settledWith(reading.available()).after(reading).report(run.stage);
+				if (refused.required > reading.available()) return refused.settledWith(reading.available()).after(reading).report(run.stage, plan.profile());
 			}
 			try {
 				return this.computeOnce(plan, run, work, reuse, reservations, recipient);
 			} catch (HeapRefusal refused) {
-				return run.cancelled.getAsBoolean() ? new Cancelled(run.stage) : refused.after(reading).report(run.stage);
+				return run.cancelled.getAsBoolean() ? new Cancelled(run.stage) : refused.after(reading).report(run.stage, plan.profile());
 			}
 		} finally {
 			caller.setPriority(callerPriority);
@@ -866,12 +866,17 @@ public final class LandmassPreparation {
 			cleanup.add(() -> { if (run.heap != null) run.heap.close(); });
 			run.control.workspace = heap::liveWorkspace;
 			run.control.indexWorkspace = heap::liveIndex;
-			heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - HEADROOM);
+			// Speculation should not wait for collection just to learn its full peak cannot fit.
+			boolean idle = work.idle();
+			if (!idle) heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - HEADROOM);
 			context = this.context();
 			cleanup.first(context::close);
 			if (!fast && this.origin == Origin.OTHER && this.forcing == ErosionForcing.PRODUCTION) {
-				heap.planSurvey(this.memoryInput(plan, workers, FullModeMemoryForecast.Placement.from(context)));
+				heap.planSurvey(this.memoryInput(plan, workers, FullModeMemoryForecast.Placement.from(context)), work);
+			} else if (fast && work.idle()) {
+				heap.requireIdlePeak(plan.requiredHeapBytes(), work);
 			}
+			if (idle) heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - HEADROOM);
 			var geometry = new LandmassOwnership(plan.descriptor, TerrainSurfaceSampler.heightmap(context.generator.getHeightmap()),
 				run.cancelled, run.control, this.topology);
 			geometry.prepare(heap::geometry);
@@ -1864,9 +1869,33 @@ public final class LandmassPreparation {
 			long start = this.memoryMetrics ? System.nanoTime() : 0L;
 			String previous = EvolutionMetrics.admission(this.evolutionMetrics, "admissionRecovery");
 			try {
-				this.reservation.awaitReclamation(shortage.required(), cancelled, drained, admit);
-			} catch (HeapReservations.Shortage denied) {
-				throw refusal(denied, true);
+				// FULL can recover without stopping the game. QUICK has no natural wait.
+				var terminal = shortage;
+				if (this.naturalRecovery) {
+					try {
+						this.reservation.awaitReclamation(shortage.required(), cancelled, drained, admit);
+						return;
+					} catch (HeapReservations.Shortage denied) {
+						terminal = denied;
+					}
+				}
+				if (!this.reservation.nearMiss(terminal)) throw refusal(terminal, true);
+				var reading = LandmassPreparation.this.admission.collectNearMiss(LandmassPreparation.this.availableHeap,
+					terminal.required(), cancelled);
+				long after = this.reservation.projectedAvailable(reading.available());
+				boolean accepted = false;
+				try {
+					LatticeSampler.checkCancelled(cancelled);
+					admit.run();
+					accepted = true;
+				} catch (HeapReservations.Shortage denied) {
+					throw refusal(denied, true).after(reading);
+				} finally {
+					org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info(
+						"REALISTIC heap near miss: mode={} requiredBytes={} beforeAvailableBytes={} afterAvailableBytes={} collectionRequested={} collectionCompleted={} admitted={}",
+						this.plan.profile.isFast() ? "QUICK" : "FULL", terminal.required(), terminal.projection.available(), after,
+						reading.collectionRequested(), reading.collectionCompleted(), accepted);
+				}
 			} finally {
 				EvolutionMetrics.admission(this.evolutionMetrics, previous);
 				if (this.memoryMetrics) System.err.println("RTF_RECOVERY epoch=" + this.epoch + " required=" + shortage.required()
@@ -1929,7 +1958,9 @@ public final class LandmassPreparation {
 				// A fixed budget refusal carries the original requirement. Only a live projection
 				// can be short because other threads have produced garbage since the last collection.
 				boolean projection = liveAtThisCheck != 0L && shortage.required() < required;
-				if ((graph == null || !graph.optional()) && recoverable(shortage)) {
+				boolean quickRetry = this.plan.profile.isFast() && LandmassPreparation.this.origin == Origin.OTHER
+					&& Thread.currentThread() == this.coordinator && this.reservation.nearMiss(shortage);
+				if ((graph == null || !graph.optional()) && (recoverable(shortage) || quickRetry)) {
 					recover(shortage, graph == null ? this.cancelled : graph.cancelled(), graph != null, () -> {
 						var fresh = refreshed(this.reservations.snapshot(), freeHeapReading(), liveAtThisCheck);
 						reserve(required, workspace, covered, completed, deferred > 0L, liveLimit, graph, fresh);
@@ -2245,14 +2276,21 @@ public final class LandmassPreparation {
 
 		private long gameSurveyLimit = Long.MAX_VALUE;
 
-		// In-world admission uses the same forecast, with the owner's original
-		// free-heap reading and the game's reserve. A tight forecast only selects
-		// the bounded final survey. Actual mandatory grants still decide refusal.
-		void planSurvey(FullModeMemoryForecast.Input input) {
-			long peak = FullModeMemoryForecast.MODEL.estimate(input).bytes();
+		// The original free reading includes the initial grant. Deduct peers and the game reserve once.
+		// A player can promote this job during planning, so check its current priority at refusal.
+		boolean requireIdlePeak(long peak, PreparationWork work) {
 			var reading = this.reservations.forecast(this.reservation, peak, this.fixedReading.available,
-				this.fixedReading.baseline, input.origin(), false);
-			if (reading.available() < peak) {
+				this.fixedReading.baseline, Origin.OTHER, false);
+			if (reading.available() >= peak) return true;
+			if (work.idle()) {
+				throw new HeapRefusal("Idle landmass peak", "", this.plan.rule, peak, Math.max(0L, reading.available()), true);
+			}
+			return false;
+		}
+
+		void planSurvey(FullModeMemoryForecast.Input input, PreparationWork work) {
+			long peak = FullModeMemoryForecast.MODEL.estimate(input).bytes();
+			if (!requireIdlePeak(peak, work)) {
 				var placement = input.placement();
 				this.gameSurveyLimit = NativePublicationSurvey.boundedBytes(placement.layout(),
 					placement.tileBytes(), PublicationMode.selected() == PublicationMode.HYBRID);
@@ -2472,10 +2510,15 @@ public final class LandmassPreparation {
 
 		// Log only a terminal refusal. Optional graph pages and preview cache misses may recover.
 		Refused report(Stage stage) {
+			return report(stage, null);
+		}
+
+		Refused report(Stage stage, @Nullable ComputationProfile profile) {
 			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
-				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={}",
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} mode={}",
 				this.work, this.required, this.available, this.allocationStage == null ? stage : this.allocationStage,
-				Runtime.getRuntime().maxMemory(), this.heapUsed, this.collectionRequested);
+				Runtime.getRuntime().maxMemory(), this.heapUsed, this.collectionRequested,
+				profile == null ? "UNKNOWN" : profile.isFast() ? "QUICK" : "FULL");
 			return outcome();
 		}
 

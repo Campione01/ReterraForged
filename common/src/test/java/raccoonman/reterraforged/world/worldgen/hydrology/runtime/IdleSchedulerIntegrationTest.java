@@ -81,8 +81,9 @@ class IdleSchedulerIntegrationTest {
 			release.countDown();
 			await(() -> background.state() == LandmassScheduler.State.SUSPENDED, "idle body drains while paused");
 			assertFalse(background.cancelled(), "pause alone retains the solve");
-			pressure.set(true);
 			scheduler.foregroundLocation(true);
+			pressure.set(true);
+			scheduler.refreshIdle();
 			assertTrue(TestDeadlines.await(stopped, 3, TimeUnit.SECONDS), "an urgent lookup under memory pressure can evict the speculative body");
 			scheduler.foregroundLocation(false);
 		} finally {

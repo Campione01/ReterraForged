@@ -82,16 +82,25 @@ class HydrologySettingsScrollTest {
 		}
 	}
 
+	// 400 x 300 has the compact column beside the map: the sliders stack, one to a row, beside the scrollbar, and the idle block
+	// keeps its two pairs under them.
 	@Test
-	void at400x300AllControlsShowTogetherWithBothSelectorsOnARow() {
+	void at400x300TheCompactColumnStacksItsSlidersAndKeepsTheIdlePairs() {
 		HydrologyScreen screen = this.open(400, 300);
+		assertEquals(HydrologyLayout.Mode.COMPACT, screen.layout().mode());
 		var tab = screen.settingsTab();
+		var body = screen.layout().body();
 		assertEquals(0, tab.scroll());
-		for (AbstractWidget control : controls(tab)) {
-			assertTrue(control.visible, control.getMessage().getString());
+		assertTrue(tab.scrollable());
+		for (AbstractWidget slider : List.of(tab.startAhead, tab.busy, tab.idle)) {
+			assertEquals(body.x(), slider.getX());
+			assertEquals(body.width() - HydrologyScreen.SettingsTab.SCROLLBAR, slider.getWidth(), "one to a row beside the scrollbar");
 		}
-		assertEquals(tab.fastMode.getY(), tab.quality.getY());
-		assertTrue(tab.fastMode.getRight() < tab.quality.getX());
+		assertTrue(tab.busy.getBottom() < tab.idle.getY(), "the worker sliders stack");
+		assertTrue(tab.fastMode.getBottom() <= tab.quality.getY() || tab.fastMode.getRight() < tab.quality.getX());
+		assertEquals(tab.idleEnabled.getY(), tab.idleNeighbours.getY(), "the idle controls pair up");
+		assertTrue(tab.idleEnabled.getRight() < tab.idleNeighbours.getX());
+		assertEquals(tab.idleTarget.getY(), tab.idleDuty.getY());
 		assertTrue(tab.idleEnabled.getY() > tab.quality.getBottom());
 	}
 
@@ -108,6 +117,51 @@ class HydrologySettingsScrollTest {
 		assertTrue(screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_UP, 0, 0), "Page Up scrolls back");
 		assertEquals(0, tab.scroll());
 		assertFalse(screen.mouseScrolled(0.0D, 0.0D, 0.0D, -1.0D), "the wheel outside the body does nothing");
+	}
+
+	// Seen live at 360x262: the wheel and Page Up and Down scrolled the column, but a drag on its scroll bar did nothing. The thumb
+	// now follows a drag, settling on whole steps or the end, and a press on the track above or below it moves a page.
+	@Test
+	void at360x262TheScrollBarDragsAndItsTrackPages() {
+		HydrologyScreen screen = this.open(360, 262);
+		var tab = screen.settingsTab();
+		int max = tab.maxScroll();
+		assertTrue(max > HydrologyScreen.SettingsTab.STEP, "more than one step to scroll");
+		HydrologyLayout.Rect track = tab.track();
+		HydrologyLayout.Rect thumb = tab.thumb();
+		assertEquals(track.y(), thumb.y(), "the thumb starts at the top");
+		double x = track.x() + track.width() / 2.0D;
+		int left = org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT;
+
+		assertTrue(screen.mouseClicked(x, track.bottom() - 1, left), "a press on the track below the thumb is taken");
+		int page = Math.max(1, track.height() / HydrologyScreen.SettingsTab.STEP) * HydrologyScreen.SettingsTab.STEP;
+		assertEquals(Math.min(max, page), tab.scroll(), "it moved a page");
+		screen.mouseReleased(x, track.bottom() - 1, left);
+		assertFalse(screen.mouseDragged(x, track.y(), left, 0.0D, -50.0D), "a track press holds no drag");
+		assertTrue(screen.mouseClicked(x, track.y(), left), "a press on the track above the thumb");
+		assertEquals(0, tab.scroll(), "and a page back up");
+		screen.mouseReleased(x, track.y(), left);
+
+		thumb = tab.thumb();
+		double grab = thumb.y() + 3;
+		assertTrue(screen.mouseClicked(x, grab, left), "a press on the thumb");
+		assertEquals(0, tab.scroll(), "a press on the thumb does not move it");
+		assertTrue(screen.mouseDragged(x, grab + track.height(), left, 0.0D, track.height()), "the drag is the scroll bar's");
+		assertEquals(max, tab.scroll(), "dragged to the bottom: the end of the notes");
+		assertEquals(track.bottom(), tab.thumb().bottom(), "the thumb sits at the bottom");
+		assertTrue(screen.mouseDragged(x, grab - track.height(), left, 0.0D, -track.height()));
+		assertEquals(0, tab.scroll(), "dragged to the top");
+		int travel = track.height() - thumb.height();
+		assertTrue(screen.mouseDragged(x, grab + travel / 2.0D, left, 0.0D, travel / 2.0D));
+		int middle = tab.scroll();
+		assertTrue(middle > 0 && middle < max, "halfway: " + middle);
+		assertTrue(middle % HydrologyScreen.SettingsTab.STEP == 0, "the column settles on a whole step: " + middle);
+		assertTrue(screen.mouseReleased(x, grab + travel / 2.0D, left), "the release ends the drag");
+		assertFalse(screen.mouseDragged(x, grab + track.height(), left, 0.0D, track.height()), "no drag after the release");
+		assertEquals(middle, tab.scroll());
+
+		HydrologyScreen roomy = this.open(768, 480);
+		assertEquals(HydrologyLayout.Rect.EMPTY, roomy.settingsTab().track(), "no scroll bar where nothing scrolls");
 	}
 
 	@Test

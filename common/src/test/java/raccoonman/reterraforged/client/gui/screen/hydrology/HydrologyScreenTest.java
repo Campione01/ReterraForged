@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.hydrology;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -7,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -23,12 +25,13 @@ import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.util.FormattedCharSequence;
 import raccoonman.reterraforged.network.hydrology.FixtureHydrologyScreenHook;
+import raccoonman.reterraforged.network.hydrology.HydrologyAvailability;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
+import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
 import raccoonman.reterraforged.client.gui.fluvialui.RecordingCanvas;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
@@ -100,12 +103,32 @@ class HydrologyScreenTest {
 	}
 
 	private HydrologyScreen open(RecordingHook hook) {
+		return this.open(hook, 640, 400, font());
+	}
+
+	private HydrologyScreen open(RecordingHook hook, int width, int height, Font font) {
 		HydrologyScreen screen = new HydrologyScreen(null, hook, HydrologyLimits.TILE_BLOCKS / 2.0D, HydrologyLimits.TILE_BLOCKS / 2.0D, this.clock::get);
-		screen.width = 640;
-		screen.height = 400;
-		screen.font = font();
+		screen.width = width;
+		screen.height = height;
+		screen.font = font;
 		screen.init();
 		return screen;
+	}
+
+	private static HydrologyLayout.Rect rect(AbstractWidget widget) {
+		return new HydrologyLayout.Rect(widget.getX(), widget.getY(), widget.getWidth(), widget.getHeight());
+	}
+
+	private static HydrologyLayout.Rect rect(int x, int y, int width, int height) {
+		return new HydrologyLayout.Rect(x, y, width, height);
+	}
+
+	// Every tab of the screen in tab order: the stacked screen's map first.
+	private static List<HydrologyScreen.Panel> panels(HydrologyScreen screen) {
+		List<HydrologyScreen.Panel> panels = new ArrayList<>();
+		if (screen.mapTab() != null) panels.add(screen.mapTab());
+		panels.addAll(List.of(screen.landmassTab(), screen.queueTab(), screen.settingsTab()));
+		return panels;
 	}
 
 	private static List<String> places(HydrologyScreen screen) {
@@ -158,29 +181,43 @@ class HydrologyScreenTest {
 
 	@Test
 	void fromTheSmallestScreenUpEveryWidgetStaysOnScreenAndApart() {
-		int[][] sizes = { { 320, 240 }, { 427, 240 }, { 480, 270 }, { 640, 360 }, { 640, 400 }, { 768, 480 }, { 960, 540 }, { 1920, 1080 } };
+		int[][] sizes = { { 320, 240 }, { 360, 240 }, { 360, 320 }, { 400, 240 }, { 427, 240 }, { 480, 270 }, { 600, 259 }, { 640, 360 }, { 640, 400 },
+			{ 768, 480 }, { 960, 540 }, { 1920, 1080 } };
+		int checked = 0;
 		for (int[] size : sizes) {
 			HydrologyScreen screen = new HydrologyScreen(null, new RecordingHook(), 0.0D, 0.0D, this.clock::get);
 			screen.width = size[0];
 			screen.height = size[1];
 			screen.font = font();
 			screen.init();
-			for (HydrologyScreen.Panel panel : new HydrologyScreen.Panel[] { screen.landmassTab(), screen.queueTab(), screen.settingsTab() }) {
-				screen.selectTab(panel);
-				List<AbstractWidget> shown = new ArrayList<>();
-				for (GuiEventListener child : screen.children()) {
-					if (child instanceof AbstractWidget widget && widget.visible) {
-						String where = size[0] + "x" + size[1] + " " + widget.getClass().getSimpleName() + " " + widget.getRectangle();
-						assertTrue(widget.getWidth() >= 0 && widget.getHeight() >= 0, where);
-						assertTrue(widget.getX() >= 0 && widget.getY() >= 0 && widget.getRight() <= size[0] && widget.getBottom() <= size[1], where);
-						for (AbstractWidget other : shown) {
-							assertTrue(widget.getRectangle().intersection(other.getRectangle()) == null, where + " overlaps " + other.getRectangle());
+			// Once with nothing selected, once with a landmass selected: a short tab lays itself out again for the details.
+			for (boolean selected : new boolean[] { false, true }) {
+				if (selected) {
+					screen.selectTab(screen.landmassTab());
+					var list = screen.landmassTab().list;
+					list.setSelected(list.children().get(7));
+					screen.tick();
+				}
+				for (HydrologyScreen.Panel panel : panels(screen)) {
+					screen.selectTab(panel);
+					List<AbstractWidget> shown = new ArrayList<>();
+					for (GuiEventListener child : screen.children()) {
+						if (child instanceof AbstractWidget widget && widget.visible) {
+							String where = size[0] + "x" + size[1] + (selected ? " selected " : " ") + panel.getClass().getSimpleName() + " "
+								+ widget.getClass().getSimpleName() + " " + widget.getRectangle();
+							assertTrue(widget.getWidth() >= 0 && widget.getHeight() >= 0, where);
+							assertTrue(widget.getX() >= 0 && widget.getY() >= 0 && widget.getRight() <= size[0] && widget.getBottom() <= size[1], where);
+							for (AbstractWidget other : shown) {
+								assertTrue(widget.getRectangle().intersection(other.getRectangle()) == null, where + " overlaps " + other.getRectangle());
+							}
+							shown.add(widget);
+							checked++;
 						}
-						shown.add(widget);
 					}
 				}
 			}
 		}
+		assertTrue(checked > 300, "widgets checked: " + checked);
 	}
 
 	@Test
@@ -237,7 +274,7 @@ class HydrologyScreenTest {
 		HydrologyMapTile.Owner owner = screen.model().owner(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID);
 		assertNotNull(owner);
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_DETAIL_OTHER_PAGE,
-			((TranslatableContents) HydrologyScreen.ownerDetailLine(owner, 1).getContents()).getKey());
+			((TranslatableContents) HydrologyScreen.detail(null, null, owner, ZoneId.of("UTC")).lines().getFirst().text().getContents()).getKey());
 		assertTrue(screen.landmassTab().compute.active, "an uncomputed landmass from another page can be queued");
 		assertFalse(screen.landmassTab().showOnMap.active, "its bounds are on the other page");
 		screen.landmassTab().compute.onPress();
@@ -395,59 +432,77 @@ class HydrologyScreenTest {
 	}
 
 	// Seen live (c4): the counters, tabs and lists sat on the blurred world, white text on snow or sky. The world is now dimmed
-	// first, then the map with its legend and the status, tabs and tab body each sit on a solid chassis, clear of the header, the
-	// footer's buttons and each other; the widgets keep their places.
+	// first, then the tab panel is one charcoal glass panel inside an ink edge, its top closed by the tabs, clear of the status,
+	// the map, the legend and the footer's buttons; the widgets keep their places.
 	@Test
-	void theWorldIsDimmedAndBothHalvesSitOnSolidChassis() {
-		int[][] sizes = { { 320, 240 }, { 427, 240 }, { 480, 270 }, { 640, 360 }, { 640, 400 }, { 768, 480 }, { 960, 540 }, { 1920, 1080 } };
-		List<String> split = new ArrayList<>();
+	void theWorldIsDimmedAndTheTabPanelIsGlass() {
+		int[][] sizes = { { 320, 240 }, { 360, 240 }, { 427, 240 }, { 480, 270 }, { 640, 360 }, { 640, 400 }, { 768, 480 }, { 960, 540 }, { 1920, 1080 } };
 		for (int[] size : sizes) {
 			String where = size[0] + "x" + size[1];
-			HydrologyScreen screen = new HydrologyScreen(null, new RecordingHook(), 0.0D, 0.0D, this.clock::get);
-			screen.width = size[0];
-			screen.height = size[1];
-			screen.font = font();
-			screen.init();
+			HydrologyScreen screen = this.open(new RecordingHook(), size[0], size[1], font());
 			List<String> before = places(screen);
 			RecordingCanvas canvas = new RecordingCanvas();
-			screen.drawBackdrop(canvas);
+			screen.drawPanels(canvas);
 			assertEquals(before, places(screen), where + ": nothing moves");
 			RecordingCanvas.Op scrim = canvas.ops.getFirst();
 			assertEquals(List.of(0, 0, size[0], size[1], HydrologyPalette.SCRIM), List.of(scrim.x(), scrim.y(), scrim.width(), scrim.height(), scrim.color()),
 				where + ": the whole screen is dimmed first");
 			HydrologyLayout layout = screen.layout();
-			List<HydrologyLayout.Rect> chassis = layout.chassis(false);
-			List<RecordingCanvas.Op> floors = canvas.of("fill").stream().filter(op -> op.color() == FluvialUiPalette.PANEL_SOLID).toList();
-			assertEquals(chassis.size(), floors.size(), where + ": a solid floor for each chassis");
-			for (int i = 0; i < chassis.size(); i++) {
-				HydrologyLayout.Rect box = chassis.get(i);
-				RecordingCanvas.Op floor = floors.get(i);
-				assertEquals(List.of(box.x() + 1, box.y() + 1, box.right() - 1, box.bottom() - 1), List.of(floor.x(), floor.y(), floor.right(), floor.bottom()),
-					where + ": chassis " + box + " is solid inside its edge");
-				assertTrue(box.x() >= 0 && box.right() <= size[0] && box.y() >= HydrologyLayout.HEADER && box.bottom() <= size[1] - HydrologyLayout.FOOTER,
-					where + ": " + box + " clear of the header, the footer's buttons and the screen's edge");
-			}
-			HydrologyLayout.Rect column = chassis.getLast();
-			for (HydrologyLayout.Rect area : List.of(layout.status(), layout.tabs(), layout.body())) {
-				assertOnChassis(where, column, area);
-			}
-			if (layout.mapShown()) {
-				split.add(where);
-				assertEquals(2, chassis.size(), where + ": the map's and the column's");
-				assertTrue(apart(chassis.get(0), chassis.get(1)), where + ": the two chassis apart");
-				assertOnChassis(where, chassis.get(0), layout.map());
-				HydrologyLayout.Rect legend = layout.legend();
-				// A swatch's outline starts a pixel left of the legend.
-				assertOnChassis(where, chassis.get(0), new HydrologyLayout.Rect(legend.x() - 1, legend.y(), legend.width() + 1, legend.height()));
+			HydrologyLayout.Rect panel = layout.panel();
+			List<RecordingCanvas.Op> glass = canvas.of("fill").stream().filter(op -> op.color() == HydrologyPalette.PANEL).toList();
+			assertEquals(1, glass.size(), where + ": one glass panel");
+			RecordingCanvas.Op ground = glass.getFirst();
+			assertEquals(List.of(panel.x() + 1, panel.y(), panel.right() - 1, panel.bottom() - 1), List.of(ground.x(), ground.y(), ground.right(), ground.bottom()),
+				where + ": glass inside its edge, open at the top");
+			List<RecordingCanvas.Op> edges = canvas.of("fill").stream().filter(op -> op.color() == HydrologyPalette.EDGE).toList();
+			assertEquals(3, edges.size(), where + ": left, right and bottom edges");
+			assertTrue(edges.stream().noneMatch(op -> op.height() == 1 && op.y() == panel.y()), where + ": no edge across the tabs");
+			assertEquals(layout.tabs().bottom(), panel.y(), where + ": the tabs close the panel's top");
+			assertTrue(panel.x() >= 0 && panel.right() <= size[0] && panel.bottom() <= layout.footer().donePaired().y() - 4, where + ": over the footer");
+			assertTrue(apart(panel, layout.status()) && apart(panel, layout.pause()), where + ": under the status band");
+			if (layout.mapBesideColumn()) {
+				assertTrue(apart(panel, layout.map()) && apart(panel, layout.legend()), where + ": beside the map and its legend");
+			} else {
+				assertTrue(panel.contains(layout.map().x(), layout.map().y()), where + ": the stacked map sits in the panel");
 			}
 		}
-		assertTrue(split.contains("480x270") && split.contains("640x400"), "both checked sizes have the map: " + split);
 	}
 
-	// Inside the chassis' two-pixel edge.
-	private static void assertOnChassis(String where, HydrologyLayout.Rect chassis, HydrologyLayout.Rect area) {
-		assertTrue(area.x() >= chassis.x() + 2 && area.y() >= chassis.y() + 2 && area.right() <= chassis.right() - 2 && area.bottom() <= chassis.bottom() - 2,
-			where + ": " + area + " on the chassis " + chassis);
+	// A guest's page has its own two panels, why and the totals; a world without hydrology says why on one panel in the middle.
+	@Test
+	void aGuestAndAWorldWithoutHydrologyGetTheirOwnGlassPanels() {
+		for (int[] size : new int[][] { { 640, 400 }, { 427, 240 }, { 360, 240 } }) {
+			String where = size[0] + "x" + size[1];
+			HydrologyScreen guest = this.open(RecordingHook.guest(), size[0], size[1], font());
+			RecordingCanvas canvas = new RecordingCanvas();
+			guest.drawPanels(canvas);
+			HydrologyScreen.GuestPanels panels = guest.guestPanels();
+			assertEquals(size[0] >= 480, panels.beside(), where);
+			assertEquals(2, canvas.of("fill").stream().filter(op -> op.color() == HydrologyPalette.PANEL).count(), where + ": the reason's and the totals' glass");
+			assertTrue(apart(panels.reason(), panels.totals()), where);
+			HydrologyLayout.Rect content = guest.layout().content();
+			for (HydrologyLayout.Rect area : List.of(panels.reason(), panels.totals())) {
+				assertTrue(area.x() >= content.x() && area.right() <= content.right() && area.y() >= content.y() && area.bottom() <= content.bottom(), where + " " + area);
+			}
+			int rows = Math.max(HydrologyScreen.RUNTIME_COUNTS.length, HydrologyScreen.TOTAL_COUNTS.length);
+			assertTrue(panels.totals().height() >= 2 * 6 + 9 + 4 + rows * guest.layout().line(), where + ": the totals fit");
+			assertTrue(apart(panels.totals(), guest.layout().status()), where);
+		}
+		RecordingHook gone = new RecordingHook(Runnable::run,
+			body -> body instanceof HydrologySnapshot ? new HydrologyUpdate.Availability(HydrologyAvailability.WORLD_UNAVAILABLE) : body);
+		HydrologyScreen unavailable = this.open(gone, 640, 400, font());
+		assertEquals(HydrologyScreen.Mode.UNAVAILABLE, unavailable.mode());
+		RecordingCanvas canvas = new RecordingCanvas();
+		unavailable.drawPanels(canvas);
+		HydrologyLayout.Rect message = unavailable.messagePanel();
+		List<RecordingCanvas.Op> glass = canvas.of("fill").stream().filter(op -> op.color() == HydrologyPalette.PANEL).toList();
+		assertEquals(1, glass.size());
+		assertEquals(List.of(message.x() + 1, message.y() + 1), List.of(glass.getFirst().x(), glass.getFirst().y()));
+		assertEquals(640 - message.right(), message.x(), "centred");
+		assertFalse(unavailable.mapWidget().visible);
+		assertFalse(unavailable.pauseButton().visible, "nothing to pause");
+		for (TabButton tab : unavailable.tabButtons()) assertFalse(tab.visible);
+		assertEquals(unavailable.layout().footer().doneAlone(), rect(unavailable.doneButton()), "Done alone in the middle");
 	}
 
 	private static boolean apart(HydrologyLayout.Rect a, HydrologyLayout.Rect b) {
@@ -466,7 +521,7 @@ class HydrologyScreenTest {
 			screen.font = font();
 			screen.init();
 			HydrologyLayout layout = screen.layout();
-			if (!layout.mapShown()) {
+			if (!screen.mapShown()) {
 				continue;
 			}
 			withMap.add(where);
@@ -493,15 +548,18 @@ class HydrologyScreenTest {
 			assertTrue(area.x() >= inMap.x() && area.y() >= inMap.y() && area.right() <= inMap.right() && area.bottom() <= inMap.bottom(),
 				where + ": the caption " + area + " stays inside the map " + inMap);
 			assertEquals(inMap.bottom(), area.bottom(), where + ": along the map's bottom edge");
+			int lastTop = area.y() + HydrologyScreen.CAPTION_TEXT_TOP + (caption.lines().size() - 1) * layout.line();
+			assertTrue(area.bottom() - (lastTop + 9) >= 2, where + ": the last line clears the frame's two-pixel bottom edge: " + area);
 			assertTrue(area.height() <= inMap.height() / 2, where + ": at most half the map");
 			assertTrue(apart(area, layout.legend()), where + ": clear of the legend");
-			assertTrue(apart(area, layout.body()) && apart(area, layout.status()) && area.y() >= HydrologyLayout.HEADER, where + ": clear of the lists and the title");
+			HydrologyLayout.Rect beside = layout.mapBesideColumn() ? layout.body() : layout.aside();
+			assertTrue(apart(area, beside) && apart(area, layout.status()) && area.y() >= layout.content().y(), where + ": clear of the lists and the title");
 
 			keyboard[0] = false;
 			assertNull(screen.mapCaption(-1, -1), where + ": a mouse user gets no key caption");
 			map.setFocused(false);
 		}
-		assertTrue(withMap.contains("640x400") && withMap.size() >= 5, "sizes with a map: " + withMap);
+		assertTrue(withMap.contains("640x400") && withMap.contains("320x240") && withMap.size() == sizes.length, "sizes with a map: " + withMap);
 	}
 
 	// Every row of a list is either whole in view or not drawn at all: its text never crosses the list's edge.
@@ -527,9 +585,14 @@ class HydrologyScreenTest {
 			screen.font = font();
 			screen.init();
 			screen.selectTab(screen.landmassTab());
-			assertEquals(screen.landmassTab().list.getBottom() + 4, screen.landmassTab().previous.getY(), size[0] + "x" + size[1] + ": the pager sits under the list");
+			// The list keeps whole rows; what is left of a row goes between it and the pager, on a short tab where the pager keeps
+			// to the buttons.
+			int pagerGap = screen.landmassTab().previous.getY() - screen.landmassTab().list.getBottom();
+			assertTrue(pagerGap >= 4 && pagerGap < 4 + HydrologyRows.ROW_HEIGHT, size[0] + "x" + size[1] + ": the pager sits under the list, " + pagerGap);
+			if (!screen.landmassTab().shortTab()) assertEquals(4, pagerGap, size[0] + "x" + size[1] + ": right under it on a tall tab");
 			screen.selectTab(screen.queueTab());
-			assertEquals(screen.queueTab().list.getBottom() + 4, screen.queueTab().cancel.getY(), size[0] + "x" + size[1] + ": Cancel sits under the list");
+			int cancelGap = screen.queueTab().cancel.getY() - screen.queueTab().list.getBottom();
+			assertTrue(cancelGap >= 2 && cancelGap < 4 + HydrologyRows.ROW_HEIGHT, size[0] + "x" + size[1] + ": Cancel sits under the list, " + cancelGap);
 			List<HydrologyRows.SelectionList<?>> lists = List.of(screen.landmassTab().list, screen.queueTab().list);
 			for (HydrologyRows.SelectionList<?> list : lists) {
 				String where = size[0] + "x" + size[1] + " " + list.getClass().getSimpleName();
@@ -577,21 +640,246 @@ class HydrologyScreenTest {
 		assertEquals(1, hook.calls.stream().filter(call -> call.startsWith("OPEN")).count());
 	}
 
-	// The owner plays at 3840x2400 with the Unicode font, a 640x400 GUI: there the landmass list keeps five whole rows under the
-	// counters, and the details keep their four lines under the pager.
+	// The owner plays at 3840x2400 with the Unicode font, a 640x400 GUI: there the landmass list keeps six whole rows, and the
+	// details keep the head and three lines under the pager, the rest on hover.
 	@Test
-	void theOwnersScreenKeepsFiveLandmassRowsAndTheDetails() {
-		HydrologyScreen screen = new HydrologyScreen(null, new RecordingHook(), 0.0D, 0.0D, this.clock::get);
-		screen.width = 640;
-		screen.height = 400;
-		screen.font = font();
-		screen.init();
+	void theOwnersScreenKeepsSixLandmassRowsAndTheDetails() {
+		HydrologyScreen screen = this.open(new RecordingHook(), 640, 400, font());
 		screen.selectTab(screen.landmassTab());
-		assertTrue(screen.layout().counters(), "the counters show at 640x400");
+		assertEquals(HydrologyLayout.Mode.WIDE, screen.layout().mode());
+		assertFalse(screen.landmassTab().shortTab());
 		HydrologyRows.SelectionList<?> list = screen.landmassTab().list;
-		assertTrue((list.getHeight() - 4) / HydrologyRows.ROW_HEIGHT >= 5, "whole rows at 640x400: " + list.getHeight());
-		int detailTop = screen.landmassTab().previous.getBottom() + 4;
-		int detailLines = (screen.landmassTab().compute.getY() - 4 - detailTop) / HydrologyLayout.LINE;
-		assertTrue(detailLines >= 4, "detail lines at 640x400: " + detailLines);
+		assertTrue((list.getHeight() - 4) / HydrologyRows.ROW_HEIGHT >= 6, "whole rows at 640x400: " + list.getHeight());
+		HydrologyLayout.Rect detail = screen.landmassTab().detailArea();
+		assertTrue(detail.y() > screen.landmassTab().previous.getBottom() && detail.bottom() < screen.landmassTab().compute.getY(), "between the pager and the buttons");
+		int pitch = HydrologyScreen.detailPitch(detail.height());
+		assertTrue((detail.height() - 9) / pitch >= 3, "the head and three lines at 640x400: " + detail);
+	}
+
+	// The reference 768 x 480 screen puts every widget where the design's table does.
+	@Test
+	void theReferenceScreenPlacesEveryWidgetWhereTheDesignDoes() {
+		HydrologyScreen screen = this.open(new RecordingHook(), 768, 480, font(1));
+		assertEquals(HydrologyLayout.Mode.WIDE, screen.layout().mode());
+		assertNull(screen.mapTab(), "the map stands beside the column");
+		assertEquals(List.of(rect(406, 54, 116, 22), rect(522, 54, 116, 22), rect(638, 54, 116, 22)), screen.tabButtons().stream().map(HydrologyScreenTest::rect).toList());
+		assertEquals(rect(682, 28, 72, 20), rect(screen.pauseButton()));
+		assertEquals(screen.layout().map(), rect(screen.mapWidget()));
+		assertEquals(screen.landmassTab(), screen.currentTab(), "the landmasses open first");
+		var landmasses = screen.landmassTab();
+		assertEquals(rect(414, 82, 332, 244), rect(landmasses.list), "ten whole rows");
+		assertEquals(rect(704, 330, 20, 20), rect(landmasses.previous));
+		assertEquals(rect(726, 330, 20, 20), rect(landmasses.next));
+		assertEquals(rect(414, 361, 332, 51), landmasses.detailArea());
+		assertEquals(rect(414, 418, 164, 20), rect(landmasses.showOnMap));
+		assertEquals(rect(582, 418, 164, 20), rect(landmasses.compute));
+
+		screen.selectTab(screen.queueTab());
+		var queue = screen.queueTab();
+		assertEquals(rect(414, 82, 332, 244), rect(queue.list));
+		assertEquals(rect(626, 330, 120, 20), rect(queue.cancel));
+		for (var box : List.of(queue.x, queue.z, queue.radius)) {
+			assertEquals(386, box.getY());
+			assertEquals(20, box.getHeight());
+		}
+		assertTrue(queue.x.getX() > 414 && queue.x.getRight() + 6 <= queue.z.getX() && queue.z.getRight() + 6 <= queue.radius.getX() && queue.radius.getRight() == 746,
+			"three groups across the column");
+		assertEquals(rect(414, 418, 332, 20), rect(queue.queue));
+		assertNull(queue.pickOnMap, "the map beside the column takes the point");
+
+		screen.selectTab(screen.settingsTab());
+		var settings = screen.settingsTab();
+		assertEquals(rect(414, 98, 332, 20), rect(settings.startAhead));
+		assertEquals(rect(414, 122, 164, 20), rect(settings.busy));
+		assertEquals(rect(582, 122, 164, 20), rect(settings.idle));
+		assertEquals(rect(414, 146, 164, 20), rect(settings.fastMode));
+		assertEquals(rect(582, 146, 164, 20), rect(settings.quality));
+		assertEquals(rect(414, 192, 164, 20), rect(settings.idleEnabled));
+		assertEquals(rect(582, 192, 164, 20), rect(settings.idleNeighbours));
+		assertEquals(rect(414, 216, 164, 20), rect(settings.idleTarget));
+		assertEquals(rect(582, 216, 164, 20), rect(settings.idleDuty));
+		assertFalse(settings.scrollable(), "no scrolling at 768 x 480");
+	}
+
+	// At 427 x 240 the landmass tab folds its details away until something is selected; then two lines show over the buttons, the
+	// pager moves up and the list gives up a row.
+	@Test
+	void aShortTabFoldsItsDetailsAwayUntilSomethingIsSelected() {
+		HydrologyScreen screen = this.open(new RecordingHook(), 427, 240, font(1));
+		assertEquals(HydrologyLayout.Mode.COMPACT, screen.layout().mode());
+		var tab = screen.landmassTab();
+		assertTrue(tab.shortTab());
+		assertEquals(rect(184, 70, 233, 76), rect(tab.list), "three whole rows");
+		assertEquals(rect(375, 162, 20, 20), rect(tab.previous));
+		assertEquals(rect(397, 162, 20, 20), rect(tab.next));
+		assertEquals(0, tab.detailArea().height(), "no details to show");
+		assertEquals(rect(184, 186, 114, 20), rect(tab.showOnMap));
+		assertEquals(rect(302, 186, 115, 20), rect(tab.compute));
+
+		tab.list.setSelected(tab.list.children().get(7));
+		screen.tick();
+		assertEquals(rect(184, 160, 233, 22), tab.detailArea(), "two lines over the buttons");
+		assertEquals(136, tab.previous.getY());
+		assertEquals(rect(184, 70, 233, 52), rect(tab.list), "two whole rows");
+		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, tab.list.getSelected().landmass().id(), "the selection survives the fold");
+		assertEquals(rect(184, 186, 114, 20), rect(tab.showOnMap), "the buttons stay put");
+
+		tab.list.setSelected(null);
+		screen.tick();
+		assertEquals(76, tab.list.getHeight(), "and folds again");
+
+		screen.selectTab(screen.queueTab());
+		var queue = screen.queueTab();
+		assertEquals(rect(184, 70, 233, 52), rect(queue.list));
+		assertEquals(rect(184, 124, 233, 20), rect(queue.cancel));
+		assertEquals(156, queue.x.getY());
+		assertEquals(rect(184, 186, 233, 20), rect(queue.queue));
+		assertEquals(417, queue.radius.getRight());
+	}
+
+	// Below 400 wide the map gets a tab of its own: four joined tabs, the map with its legend and the selection beside it. Show on
+	// map opens it; on it, View details opens the list and Pregenerate sends. The queue picks its point there and comes back.
+	@Test
+	void aStackedScreenGivesTheMapItsOwnTabAndSwitchesToIt() {
+		RecordingHook hook = new RecordingHook();
+		HydrologyScreen screen = this.open(hook, 360, 240, font(1));
+		assertEquals(HydrologyLayout.Mode.STACKED, screen.layout().mode());
+		HydrologyScreen.MapTab mapTab = screen.mapTab();
+		assertNotNull(mapTab);
+		assertEquals(List.of(rect(6, 46, 87, 20), rect(93, 46, 87, 20), rect(180, 46, 87, 20), rect(267, 46, 87, 20)),
+			screen.tabButtons().stream().map(HydrologyScreenTest::rect).toList());
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_TAB_MAP, ((TranslatableContents) screen.tabButtons().getFirst().getMessage().getContents()).getKey());
+		assertEquals(mapTab, screen.currentTab(), "the map opens first");
+		assertTrue(screen.mapShown() && screen.mapWidget().visible);
+		assertEquals(rect(11, 71, 134, 134), rect(screen.mapWidget()));
+		assertEquals(rect(154, 186, 96, 20), rect(mapTab.compute));
+		assertEquals(rect(254, 186, 96, 20), rect(mapTab.viewDetail));
+		assertFalse(mapTab.confirm.visible);
+
+		screen.selectTab(screen.landmassTab());
+		assertFalse(screen.mapShown() || screen.mapWidget().visible, "the map hides with its tab");
+		var list = screen.landmassTab().list;
+		list.setSelected(list.children().get(7));
+		screen.tick();
+		assertTrue(screen.landmassTab().showOnMap.active);
+		screen.landmassTab().showOnMap.onPress();
+		assertEquals(mapTab, screen.currentTab(), "show on map opens the map");
+		assertTrue(screen.mapWidget().visible);
+		assertEquals(14336.5D, screen.mapView().centerX(), 1e-9, "centred on the landmass");
+		assertTrue(mapTab.compute.active, "an uncomputed landmass can be queued from the map");
+		mapTab.compute.onPress();
+		HydrologyControlRequest.PregenerateLandmass sent = assertInstanceOf(HydrologyControlRequest.PregenerateLandmass.class, hook.controls.getLast().control());
+		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, sent.id());
+		assertTrue(mapTab.viewDetail.active);
+		mapTab.viewDetail.onPress();
+		assertEquals(screen.landmassTab(), screen.currentTab(), "View details opens the list");
+
+		screen.selectTab(screen.queueTab());
+		var queue = screen.queueTab();
+		assertNotNull(queue.pickOnMap);
+		assertEquals(rect(10, 186, 96, 20), rect(queue.pickOnMap));
+		assertEquals(rect(110, 186, 240, 20), rect(queue.queue));
+		queue.pickOnMap.onPress();
+		assertEquals(mapTab, screen.currentTab());
+		assertTrue(screen.pickMode());
+		assertTrue(mapTab.confirm.visible && !mapTab.compute.visible && !mapTab.viewDetail.visible, "only Use point while picking");
+		assertFalse(mapTab.confirm.active, "no point yet");
+		HydrologyMapWidget map = screen.mapWidget();
+		double x = map.getX() + map.getWidth() / 2.0D + 3, y = map.getY() + map.getHeight() / 2.0D - 5;
+		click(map, x, y);
+		int blockX = map.blockXAt(x), blockZ = map.blockZAt(y);
+		assertTrue(mapTab.confirm.active);
+		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, list.getSelected().landmass().id(), "a pick does not change the selection");
+		mapTab.confirm.onPress();
+		assertEquals(screen.queueTab(), screen.currentTab(), "back to the queue");
+		assertFalse(screen.pickMode());
+		assertEquals(Integer.toString(blockX), queue.x.getValue());
+		assertEquals(Integer.toString(blockZ), queue.z.getValue());
+
+		screen.selectTab(mapTab);
+		assertFalse(screen.pickMode(), "opening the map by its tab does not pick");
+		assertTrue(mapTab.compute.visible && !mapTab.confirm.visible);
+	}
+
+	// A landmass picked on the stacked map before its list was ever opened is in view when View details opens the list.
+	@Test
+	void viewDetailsShowsALandmassPickedOnTheStackedMap() {
+		HydrologyScreen screen = this.open(new RecordingHook(), 360, 240, font(1));
+		HydrologyScreen.MapTab mapTab = screen.mapTab();
+		assertNotNull(mapTab);
+		assertEquals(mapTab, screen.currentTab());
+		HydrologyMapWidget map = screen.mapWidget();
+		screen.mapView().moveTo(2048.5D, 2048.5D);
+		click(map, map.getX() + map.getWidth() / 2.0D, map.getY() + map.getHeight() / 2.0D);
+		var list = screen.landmassTab().list;
+		assertNotNull(list.getSelected());
+		assertEquals(FixtureHydrologyScreenHook.READY_LANDMASS_ID, list.getSelected().landmass().id(), "the map pick selects the first row");
+		screen.tick();
+		mapTab.viewDetail.onPress();
+		screen.tick();
+		assertEquals(screen.landmassTab(), screen.currentTab());
+		int index = list.children().indexOf(list.getSelected());
+		assertTrue(list.showsRow(index), "the selected row shows, at scroll " + list.getScrollAmount() + " in " + rect(list));
+	}
+
+	// A button that cannot be used says why on hover; one that can, says what it does.
+	@Test
+	void disabledButtonsSayWhyOnHover() {
+		HydrologyScreen screen = this.open(new RecordingHook());
+		var tab = screen.landmassTab();
+		assertFalse(tab.showOnMap.active);
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_SHOW_ON_MAP_DISABLED, screen.tooltipKey(tab.showOnMap));
+		assertNotNull(tab.showOnMap.getTooltip());
+		assertFalse(tab.compute.active);
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED, screen.tooltipKey(tab.compute));
+		tab.list.setSelected(tab.list.children().get(7));
+		screen.tick();
+		assertTrue(tab.showOnMap.active && tab.compute.active);
+		assertNull(screen.tooltipKey(tab.showOnMap));
+		assertNull(tab.showOnMap.getTooltip());
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_TOOLTIP, screen.tooltipKey(tab.compute));
+		tab.list.setSelected(tab.list.children().get(0));
+		screen.tick();
+		assertFalse(tab.compute.active, "a ready landmass has nothing to compute");
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED, screen.tooltipKey(tab.compute));
+	}
+
+	// The band reads the state and the counts that matter now; the rest wait in its tooltip, all eleven in two sections. The
+	// islets that keep RTF's rivers count apart from the refusals, beside them.
+	@Test
+	void theStatusBandSaysWhatMattersAndItsTooltipHoldsAllElevenCounts() {
+		String dot = " \u00b7 ";
+		var idle = new HydrologySnapshot.Activity(false, false, 0, 0, 0, 0, 0, 0, 66, 34, 27, 0);
+		assertEquals(List.of(new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_IDLE, HydrologyPalette.TEXT_DIM)), HydrologyScreen.summary(idle, false));
+		assertEquals(List.of(new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_COMPACT, HydrologyPalette.TEXT_DIM)), HydrologyScreen.summary(idle, true));
+		var busy = new HydrologySnapshot.Activity(false, false, 2, 4, 1, 1, 1, 3, 66, 34, 27, 1);
+		assertEquals(List.of(new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_ACTIVE, HydrologyPalette.TEXT_DIM),
+			new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_LOCATING + " 1", HydrologyPalette.TEXT_DIM),
+			new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_SUSPENDED + " 1", HydrologyPalette.ATTENTION.text()),
+			new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_MEMORY + " 1", HydrologyPalette.ATTENTION.text()),
+			new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_DAMAGED + " 1", HydrologyPalette.DAMAGED.text()),
+			new HydrologyScreen.Segment(dot + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_REQUESTS + " 3", HydrologyPalette.WAITING.text())), HydrologyScreen.summary(busy, false));
+		assertEquals(List.of(new HydrologyScreen.Segment(" 2" + dot + RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_COMPACT, HydrologyPalette.TEXT_DIM)),
+			HydrologyScreen.summary(busy, true), "the computing count leads the narrow form");
+		var locating = new HydrologySnapshot.Activity(false, false, 0, 0, 0, 0, 1, 0, 66, 34, 27, 0);
+		assertEquals(dot + RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_ACTIVE, HydrologyScreen.summary(locating, false).getFirst().text(), "a locate is work");
+
+		HydrologyScreen screen = this.open(new RecordingHook());
+		List<String> lines = screen.statusTooltip().stream().map(HydrologyScreenTest::plain).toList();
+		assertEquals(8, lines.size(), String.join("\n", lines));
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_SECTION_RUNTIME, lines.get(0));
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_SECTION_TOTALS, lines.get(4));
+		String all = String.join("\n", lines);
+		for (String label : HydrologyScreen.RUNTIME_COUNTS) assertTrue(all.contains(label + " "), label);
+		for (String label : HydrologyScreen.TOTAL_COUNTS) assertTrue(all.contains(label + " "), label);
+		assertTrue(lines.get(1).contains(RTFTranslationKeys.GUI_HYDROLOGY_COUNT_COMPUTING + " 2"), lines.get(1));
+		assertTrue(lines.get(5).contains(RTFTranslationKeys.GUI_HYDROLOGY_COUNT_KNOWN + " 13"), lines.get(5));
+		assertEquals(lines.get(1).indexOf(RTFTranslationKeys.GUI_HYDROLOGY_COUNT_QUEUED), lines.get(2).indexOf(RTFTranslationKeys.GUI_HYDROLOGY_COUNT_MEMORY),
+			"the second count of each line starts at the same place");
+		assertTrue(lines.get(3).startsWith("  " + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_LOCATING), lines.get(3));
+		assertTrue(lines.get(6).startsWith("  " + RTFTranslationKeys.GUI_HYDROLOGY_COUNT_REFUSED + " ") && lines.get(6).contains(RTFTranslationKeys.GUI_HYDROLOGY_COUNT_ISLETS + " "),
+			lines.get(6));
+		var islets = new HydrologySnapshot.Activity(false, false, 0, 0, 0, 0, 0, 0, 103, 60, 8, 0, 35);
+		assertArrayEquals(new int[] { 103, 60, 8, 35, 0, 0 }, HydrologyScreen.totals(islets), "refused and the islets apart");
 	}
 }

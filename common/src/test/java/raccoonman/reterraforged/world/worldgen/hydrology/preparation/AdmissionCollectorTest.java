@@ -33,6 +33,33 @@ class AdmissionCollectorTest {
 	}
 
 	@Test
+	void nearMissReadsOnlyAfterCompletionAndDoesNotRepeatAnIgnoredRequest() {
+		var clock = new AtomicLong();
+		var heap = new AtomicLong(SHORT);
+		var calls = new AtomicLong();
+		var polls = new AtomicLong();
+		var collector = new AdmissionCollector(clock::get, calls::incrementAndGet, () -> () -> {
+			if (calls.get() == 2L) {
+				clock.addAndGet(AdmissionCollector.FLOOR_NANOS);
+				return false;
+			}
+			assertEquals(1, calls.get());
+			if (polls.incrementAndGet() == 1L) return false;
+			heap.set(AMPLE);
+			return true;
+		});
+		var recovered = collector.collectNearMiss(heap::get, AMPLE, () -> false);
+		assertEquals(new AdmissionCollector.Reading(AMPLE, true, true), recovered);
+		assertEquals(1, calls.get());
+		heap.set(SHORT);
+		var ignored = collector.collectNearMiss(heap::get, AMPLE, () -> false);
+		assertEquals(new AdmissionCollector.Reading(SHORT, true, false), ignored);
+		assertEquals(2, calls.get());
+		assertThrows(CancellationException.class, () -> collector.collectNearMiss(heap::get, AMPLE, () -> true));
+		assertEquals(2, calls.get());
+	}
+
+	@Test
 	void wideEpochUsesItsOneCoveredCollectionAtTheFloor() {
 		var clock = new AtomicLong();
 		var heap = new AtomicLong(2_076_000_000L);

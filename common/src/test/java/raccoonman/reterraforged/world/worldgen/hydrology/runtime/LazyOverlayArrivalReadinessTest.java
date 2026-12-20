@@ -3,7 +3,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSchedulerTest.await;
@@ -92,7 +91,7 @@ class LazyOverlayArrivalReadinessTest {
 	}
 
 	@Test
-	void arrivalDoesNotRetryASecondIslandThatFailedWhileWaitingForTheFirst() throws Exception {
+	void arrivalAcceptsSecondIslandWithLegacyRiversWhileWaitingForTheFirst() throws Exception {
 		Plan first = plan(1), second = plan(2);
 		var bothStarted = new CountDownLatch(2);
 		var finishFirst = new CountDownLatch(1);
@@ -127,17 +126,15 @@ class LazyOverlayArrivalReadinessTest {
 				var target = overlay.landmasses().getLast();
 				assertEquals(second.id(), target.id());
 				finishSecond.countDown();
-				await(() -> overlay.screenStatus(target).state() == HydrologySnapshot.State.TEMPORARILY_UNAVAILABLE,
-					"the second island published its failure before the first finished");
+				await(() -> overlay.screenStatus(target).state() == HydrologySnapshot.State.REFUSED,
+					"the second island kept legacy rivers before the first finished");
 				assertEquals(HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY, overlay.screenStatus(target).reason());
 				assertFalse(arrival.isDone());
 			} finally {
 				finishSecond.countDown();
 				finishFirst.countDown();
 			}
-			var failed = assertThrows(ExecutionException.class, () -> TestDeadlines.get(arrival, 10, TimeUnit.SECONDS));
-			var failure = assertInstanceOf(LandmassUnavailableException.class, failed.getCause());
-			assertSame(memory, failure.getCause());
+			assertTrue(TestDeadlines.get(arrival, 10, TimeUnit.SECONDS));
 			assertEquals(WORLD_REFUSAL, overlay.landmasses().getFirst().refusal());
 			assertEquals(List.of(ComputationProfile.STANDARD, ComputationProfile.FAST), attempts);
 		}

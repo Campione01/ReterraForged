@@ -7,7 +7,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -29,7 +28,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
 import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.client.gui.components.toasts.ToastComponent;
@@ -105,7 +103,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	// Whether a pass this frame or the last showed the mask, and when the mask began lifting off a READY result.
 	private boolean maskShown;
 	private long revealStart = Long.MIN_VALUE;
-	private final Map<AbstractWidget, String> shownDetails = new IdentityHashMap<>();
+	private final Map<AbstractWidget, PreviewDetailsTooltip> shownDetails = new IdentityHashMap<>();
 	private static final Duration DETAILS_DELAY = Duration.ofMillis(1500L);
 	// Viewport requests while the player drags either preview; both follow the shared centre.
 	private final ViewportRequests mapRequests = new ViewportRequests();
@@ -207,12 +205,14 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		this.zoom = new PreviewZoomSlider(this.zoom, this.mapFit, this.mapRequests, Util::getMillis);
 		this.zoom.setValue((this.zoom.getLerpedValue() - 1.0D) / 99.0D);
 		this.renderMode = PresetWidgets.createEnumCycle(ImmutableList.copyOf(RenderMode.values()), this.renderMode != null ? this.renderMode.getValue() : RenderMode.BIOME_TYPE, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, (button, value) -> {
+			fitRenderModeLabel(button);
 			if (value.fluvialFacts()) this.preview.regenerate();
 			else this.preview.redraw();
 		});
 		this.zoom3D = new PreviewZoomSlider(this.zoom3D, this.isometricFit, this.isometricRequests, Util::getMillis);
 		this.zoom3D.setValue((this.zoom3D.getLerpedValue() - 1.0D) / 99.0D);
 		this.renderMode3D = PresetWidgets.createEnumCycle(ImmutableList.copyOf(RenderMode.values()), this.renderMode3D != null ? this.renderMode3D.getValue() : RenderMode.HYPSOMETRIC, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, (button, value) -> {
+			fitRenderModeLabel(button);
 			if (value.fluvialFacts()) this.preview3D.regenerate();
 			else this.preview3D.redraw();
 		});
@@ -236,6 +236,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		}
 		this.position(this.zoom, column.x(), column.controlY(0), width);
 		this.position(this.renderMode, column.x(), column.controlY(1), width);
+		fitRenderModeLabel(this.renderMode);
 		this.screen.addWidgetToScreen(this.preview);
 		this.screen.addWidgetToScreen(this.zoom);
 		this.screen.addWidgetToScreen(this.renderMode);
@@ -256,6 +257,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		int fitWidth = PreviewColumnsLayout.pairedWidth(width);
 		this.position(this.zoom3D, column.x(), column.controlY(1), column.paired() ? width - fitWidth - PreviewColumnsLayout.PAIR_GAP : width);
 		this.position(this.renderMode3D, column.x(), column.controlY(2), width);
+		fitRenderModeLabel(this.renderMode3D);
 		if (this.realisticPreset()) {
 			if (column.paired()) {
 				this.position(this.fitIsland, column.x() + width - fitWidth, column.controlY(1), fitWidth);
@@ -270,6 +272,13 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		this.screen.addWidgetToScreen(this.zoom3D);
 		this.screen.addWidgetToScreen(this.renderMode3D);
 		this.regeneratePanes(reuse);
+	}
+
+	// A narrow preview column shows the view's name alone, or cut, with the full label on hover.
+	private static void fitRenderModeLabel(CycleButton<RenderMode> button) {
+		FittedCycleLabel.apply(button, Component.translatable(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE),
+			value -> Component.translatable(RTFTranslationKeys.enumValue(value)),
+			Component.translatable(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE)), Minecraft.getInstance().font::width);
 	}
 
 	private void position(AbstractWidget widget, int x, int y, int width) {
@@ -538,6 +547,13 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	// the other pages, and the mask lifting off in steps when a READY result comes in. Returns whether the panel covers the preview.
 	private boolean renderFluvialStatus(GuiGraphics guiGraphics, AbstractWidget preview, FluvialCalcPanel.Side side, boolean hasUnderlay,
 		FluvialProgressBar.Smooth smooth) {
+		boolean covered = this.drawFluvialStatus(guiGraphics, preview, side, hasUnderlay, smooth);
+		this.details(preview).render(preview);
+		return covered;
+	}
+
+	private boolean drawFluvialStatus(GuiGraphics guiGraphics, AbstractWidget preview, FluvialCalcPanel.Side side, boolean hasUnderlay,
+		FluvialProgressBar.Smooth smooth) {
 		FluvialPreviewCoordinator coordinator = this.fluvialCoordinator();
 		this.announceFailure(coordinator);
 		PreviewRevealLatch.Cover cover = this.reveal.cover(this.showsFluvialMask());
@@ -577,7 +593,8 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		boolean explained = state == FluvialPreviewState.FAILED || (state == FluvialPreviewState.STALE && !error.isEmpty());
 		String message = explained ? FluvialMessages.describe(display.failure(), error).getString() : null;
 		boolean refused = state == FluvialPreviewState.FAILED && FluvialMessages.refused(display.failure());
-		return new FluvialCalcPanel.View(state, refused, this.reveal.progress(), message, state.busy() ? this.fluvialRun() : null, editorLocale());
+		return new FluvialCalcPanel.View(state, refused, this.reveal.progress(), message, state.busy() ? this.fluvialRun() : null, editorLocale(),
+			this.fluvialCoordinator().hasResult());
 	}
 
 	private FluvialCalcPanel.Run fluvialRun() {
@@ -593,10 +610,11 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	// The panel's full text on hover when it had to leave some out or says something only there, and no hover text otherwise.
 	private void showDetails(AbstractWidget preview, @Nullable String details) {
-		if (this.shownDetails.containsKey(preview) && Objects.equals(this.shownDetails.get(preview), details)) return;
-		this.shownDetails.put(preview, details);
-		preview.setTooltip(details == null ? null : Tooltip.create(Component.literal(details)));
-		preview.setTooltipDelay(DETAILS_DELAY);
+		this.details(preview).set(details);
+	}
+
+	private PreviewDetailsTooltip details(AbstractWidget preview) {
+		return this.shownDetails.computeIfAbsent(preview, key -> new PreviewDetailsTooltip(DETAILS_DELAY));
 	}
 
 	// Announce each failed Start once. Estimates remain in the settings row without raising a toast.
@@ -930,6 +948,12 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		}
 		int fallbacks = requestedFast ? 0 : (int) prepared.canonicalLandmasses().values().stream().filter(landmass -> landmass.profile().isFast()).count();
 		return new UncertifiedCounts(fallbacks, skipped);
+	}
+
+	/** The spawn line of the 2D legend: the chosen block, or the spawn type by the name its button shows. */
+	static String spawnLegend(WorldSettings.Properties properties) {
+		return properties.spawnType == SpawnType.USER_SELECTED ? properties.spawnX + ":" + properties.spawnZ
+			: Component.translatable(RTFTranslationKeys.enumValue(properties.spawnType)).getString();
 	}
 
 	static int tooLargeIslands(@Nullable FluvialResult result) {
@@ -1298,8 +1322,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    		int markerX = x + this.width / 2 + NoiseUtil.round(((float) (this.spawnCenterX - this.centerX) / mapWidth) * this.width);
 	    		int markerY = y + this.height / 2 + NoiseUtil.round(((float) (this.spawnCenterZ - this.centerZ) / mapWidth) * this.height);
 	    		if (markerX >= x && markerX <= x + this.width && markerY >= y && markerY <= y + this.height) {
-	    			guiGraphics.fill(markerX - 5, markerY, markerX + 6, markerY + 1, 0xFFFFFF40);
-	    			guiGraphics.fill(markerX, markerY - 5, markerX + 1, markerY + 6, 0xFFFFFF40);
+					SpawnCross.draw(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), markerX, markerY, SpawnCross.SEARCH_START);
 	    		}
 	    	}
 	    	if (this.hasSelectedSpawn && this.tile != null) {
@@ -1308,8 +1331,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    		int markerX = x + this.width / 2 + NoiseUtil.round(((float) (properties.spawnX - this.centerX) / mapWidth) * this.width);
 	    		int markerY = y + this.height / 2 + NoiseUtil.round(((float) (properties.spawnZ - this.centerZ) / mapWidth) * this.height);
 	    		if (markerX >= x && markerX <= x + this.width && markerY >= y && markerY <= y + this.height) {
-	    			guiGraphics.fill(markerX - 5, markerY, markerX + 6, markerY + 1, 0xFFFF4040);
-	    			guiGraphics.fill(markerX, markerY - 5, markerX + 1, markerY + 6, 0xFFFF4040);
+					SpawnCross.draw(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), markerX, markerY, SpawnCross.SELECTED);
 	    		}
 	    	}
 
@@ -1366,9 +1388,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	    private void updateSpawnLegend(WorldSettings.Properties properties) {
 	    	this.hasSelectedSpawn = properties.spawnType == SpawnType.USER_SELECTED;
-	    	this.legendValues[3] = this.hasSelectedSpawn
-	    		? properties.spawnX + ":" + properties.spawnZ
-	    		: properties.spawnType.getSerializedName().toLowerCase();
+			this.legendValues[3] = spawnLegend(properties);
 	    }
 
 	    // Where the frame on display sits while the view has moved on from its centre.
@@ -1875,14 +1895,14 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			if (properties.spawnType == SpawnType.USER_SELECTED) {
 				spawnX = properties.spawnX;
 				spawnZ = properties.spawnZ;
-				color = 0xFFFF2222;
+				color = SpawnCross.SELECTED;
 			} else if (properties.spawnType == SpawnType.CONTINENT_CENTER) {
 				// Where the spawn search begins, as the map computes and marks it.
 				Preview map = PresetEditorPage.this.preview;
 				if (map == null || !map.showsSpawnCenter) return;
 				spawnX = map.spawnCenterX;
 				spawnZ = map.spawnCenterZ;
-				color = 0xFFFFFF40;
+				color = SpawnCross.SEARCH_START;
 			} else {
 				return;
 			}
@@ -1906,8 +1926,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			PreviewPan.Offset shift = this.frameOffset();
 			int markerX = this.getX() + shift.pixelX() + Math.round(rasterX * (float) this.width / this.projection.width());
 			int markerY = this.getY() + shift.pixelY() + Math.round(rasterY * (float) this.height / this.projection.height());
-			guiGraphics.fill(markerX - 5, markerY, markerX + 6, markerY + 1, color);
-			guiGraphics.fill(markerX, markerY - 5, markerX + 1, markerY + 6, color);
+			SpawnCross.draw(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), markerX, markerY, color);
 		}
 
 		private boolean updateLegend(int mouseX, int mouseY) {

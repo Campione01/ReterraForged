@@ -28,6 +28,18 @@ class MixinLocateCommand {
 	@Unique
 	private static final SimpleCommandExceptionType reterraforged$SEARCH_INCOMPLETE = new SimpleCommandExceptionType(
 		Component.translatable("reterraforged.command.locate.incomplete"));
+	@Unique
+	private static final SimpleCommandExceptionType reterraforged$OCEAN_TIMEOUT = new SimpleCommandExceptionType(
+		Component.translatable("reterraforged.command.locate.ocean.timeout"));
+	@Unique
+	private static final SimpleCommandExceptionType reterraforged$OCEAN_UNAVAILABLE = new SimpleCommandExceptionType(
+		Component.translatable("reterraforged.command.locate.ocean.unavailable"));
+
+	@Unique
+	private static SimpleCommandExceptionType reterraforged$biomeFailure(boolean ocean, boolean timedOut) {
+		if (!ocean) return reterraforged$SEARCH_INCOMPLETE;
+		return timedOut ? reterraforged$OCEAN_TIMEOUT : reterraforged$OCEAN_UNAVAILABLE;
+	}
 
 	@WrapOperation(method = "locateBiome", at = @At(value = "INVOKE",
 		target = "Lnet/minecraft/server/level/ServerLevel;findClosestBiome3d(Ljava/util/function/Predicate;Lnet/minecraft/core/BlockPos;III)Lcom/mojang/datafixers/util/Pair;"))
@@ -37,14 +49,16 @@ class MixinLocateCommand {
 		if (!HydrologySearch.enabled(level)) {
 			return original.call(level, predicate, origin, radius, horizontalStep, verticalStep);
 		}
+		boolean ocean = false;
 		try (HydrologySearch.Scope scope = HydrologySearch.open(level, true)) {
+			ocean = HydrologySearch.prepareOceanSearch(level.getChunkSource().getGenerator().getBiomeSource().possibleBiomes(), predicate);
 			Pair<BlockPos, Holder<Biome>> found = original.call(level, predicate, origin, radius, horizontalStep, verticalStep);
 			if (found == null && HydrologySearch.incomplete()) {
-				throw reterraforged$SEARCH_INCOMPLETE.create();
+				throw reterraforged$biomeFailure(ocean, HydrologySearch.timedOut()).create();
 			}
 			return found;
 		} catch (HydrologySearch.Limit | HydrologySearch.Unavailable incomplete) {
-			throw reterraforged$SEARCH_INCOMPLETE.create();
+			throw reterraforged$biomeFailure(ocean, incomplete instanceof HydrologySearch.Limit).create();
 		}
 	}
 

@@ -50,7 +50,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyUpdate.Result;
 
 /** The shared v1 play payloads. The game frames one payload per custom payload packet. */
 public final class HydrologyPayloads {
-	public static final String PROTOCOL_VERSION = "5";
+	public static final String PROTOCOL_VERSION = "6";
 
 	private static final HexFormat HEX = HexFormat.of();
 	private static final int ID_BYTES = 2 * Long.BYTES;
@@ -91,7 +91,7 @@ public final class HydrologyPayloads {
 		NeighborReason.ADAPTIVE_SUPPORT_UNCERTIFIED, 3));
 	private static final StreamCodec<FriendlyByteBuf, State> STATE = tags(Map.of(
 		State.UNCOMPUTED, 0, State.QUEUED, 1, State.COMPUTING, 2, State.READY, 3, State.REFUSED, 4,
-		State.DAMAGED, 5, State.TEMPORARILY_UNAVAILABLE, 6, State.QUICK_HYDROLOGY, 7));
+		State.DAMAGED, 5, State.TEMPORARILY_UNAVAILABLE, 6, State.QUICK_HYDROLOGY, 7, State.RTF_RIVERS, 8));
 	private static final StreamCodec<FriendlyByteBuf, QueueState> QUEUE_STATE = tags(Map.of(
 		QueueState.NONE, 0, QueueState.LOOKUP, 1, QueueState.WAITING_FOR_SLOT, 2, QueueState.SUSPENDING, 3,
 		QueueState.SUSPENDED, 4, QueueState.WAITING_FOR_MEMORY, 5));
@@ -108,7 +108,7 @@ public final class HydrologyPayloads {
 		entry(Reason.NOT_ENOUGH_MEMORY, 6), entry(Reason.IO_ERROR, 7), entry(Reason.NOT_AVAILABLE, 8),
 		entry(Reason.NO_OWNED_LAND, 9), entry(Reason.OUTSIDE_BORDER, 10), entry(Reason.CAPACITY, 11),
 		entry(Reason.ADAPTIVE_SUPPORT_UNCERTIFIED, 12), entry(Reason.FULL_MODE_TOO_LARGE, 13),
-		entry(Reason.QUICK_HYDROLOGY, 14), entry(Reason.FULL_MODE_MEMORY, 15)));
+		entry(Reason.QUICK_HYDROLOGY, 14), entry(Reason.FULL_MODE_MEMORY, 15), entry(Reason.NO_COASTAL_BASIN, 16)));
 	private static final StreamCodec<FriendlyByteBuf, Origin> ORIGIN = tags(Map.of(Origin.LIVE, 0, Origin.COMMITTED_METADATA, 1));
 	private static final StreamCodec<FriendlyByteBuf, RequestState> REQUEST_STATE = tags(Map.of(
 		RequestState.QUEUED, 0, RequestState.DISCOVERING, 1, RequestState.ACTIVE, 2, RequestState.RETRY_PENDING, 3));
@@ -414,11 +414,12 @@ public final class HydrologyPayloads {
 		buf.writeInt(activity.ready());
 		buf.writeInt(activity.refused());
 		buf.writeInt(activity.damaged());
+		buf.writeInt(activity.islets());
 	}
 
 	private static Activity readActivity(FriendlyByteBuf buf) {
 		return new Activity(readFlag(buf), readFlag(buf), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(),
-			buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt());
+			buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt());
 	}
 
 	private static void writeSettings(FriendlyByteBuf buf, Settings settings, boolean fastFields) {

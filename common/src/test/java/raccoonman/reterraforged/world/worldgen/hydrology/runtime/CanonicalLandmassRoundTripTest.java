@@ -352,15 +352,13 @@ class CanonicalLandmassRoundTripTest {
 	}
 
 	@Test
-	void confirmedArrivalRetriesAfterFastMemoryRefusal(@TempDir Path directory) throws Exception {
-		assertTemporaryFastMemoryRefusal(directory, Trigger.ARRIVAL, FastMode.STANDARD, uncertifiedTerminal(),
-			ComputationProfile.FAST, HydrologySnapshot.Reason.ADAPTIVE_SUPPORT_UNCERTIFIED);
+	void confirmedArrivalKeepsRiversAfterFastMemoryRefusal(@TempDir Path directory) throws Exception {
+		assertFallbackRoundTrip(directory, uncertifiedTerminal(), memoryRefusal(), HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY, Trigger.ARRIVAL);
 	}
 
 	@Test
-	void confirmedArrivalRetriesStandardAfterBothProfilesRunOutOfMemory(@TempDir Path directory) throws Exception {
-		assertTemporaryFastMemoryRefusal(directory, Trigger.ARRIVAL, FastMode.STANDARD, memoryRefusal(),
-			ComputationProfile.STANDARD, HydrologySnapshot.Reason.NONE);
+	void confirmedArrivalKeepsRiversWhenNeitherProfileFits(@TempDir Path directory) throws Exception {
+		assertFallbackRoundTrip(directory, memoryRefusal(), memoryRefusal(), HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY, Trigger.ARRIVAL);
 	}
 
 	@Test
@@ -440,18 +438,6 @@ class CanonicalLandmassRoundTripTest {
 			CanonicalWorldFixture.preparation(preset, SEED, () -> 384L << 20, island, solves));
 	}
 
-	private static void assertArrivalFailsAfterPublication(LazyFluvialOverlay overlay) {
-		var callbacks = new AtomicInteger();
-		assertThrows(LandmassUnavailableException.class, () -> overlay.prepareArrival(0, 0, 15, 15, progress -> {
-			if (callbacks.getAndIncrement() != 0) return;
-			// The lookahead must already have published its failure when the arrival starts waiting.
-			var target = overlay.landmasses().getFirst();
-			assertDoesNotThrow(() -> await(() -> overlay.screenStatus(target).state() == HydrologySnapshot.State.TEMPORARILY_UNAVAILABLE,
-				"FAST refusal published before arrival waits"));
-		}).close());
-		assertTrue(callbacks.get() > 0, "arrival reported progress");
-	}
-
 	private static void assertTemporaryFastMemoryRefusal(Path directory, Trigger trigger, FastMode mode,
 			LandmassPreparation.Refused standardFailure, ComputationProfile retryProfile, HydrologySnapshot.Reason liveReason) throws Exception {
 		Preset preset = preset();
@@ -468,11 +454,7 @@ class CanonicalLandmassRoundTripTest {
 			try (var world = new ExploredLandscape(store, source, canonical.bitmap(), store.identity().unitsPerNormalized(),
 					QUALITY, 4, ignored -> {}, ignored -> {})) {
 				var overlay = world.overlay();
-				if (trigger == Trigger.ARRIVAL) {
-					assertArrivalFailsAfterPublication(overlay);
-				} else {
-					startSolve(trigger, overlay, preset);
-				}
+				startSolve(trigger, overlay, preset);
 				assertEquals(expected, attempts);
 				assertEquals(0, solves.get());
 				assertEquals(1, overlay.landmasses().size());
@@ -583,6 +565,7 @@ class CanonicalLandmassRoundTripTest {
 
 		@Override
 		public Outcome compute(Plan plan, Work work) {
+			assertTrue(attempts.size() < 2, "one attempt per profile before a durable decision");
 			attempts.add(work.profile());
 			var refusal = (work.profile().isFast() ? fast : standard).get();
 			return refusal == null ? canonical.compute(plan, work) : CanonicalLandmassSource.refusal(refusal);

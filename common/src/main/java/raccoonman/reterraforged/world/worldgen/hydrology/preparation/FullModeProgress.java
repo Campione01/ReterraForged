@@ -10,7 +10,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.Schedule;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 
-/** A serial dispatch. Only completed work advances the bar. The clock adjusts the time left. */
+/** A serial dispatch. Only completed work advances the overall bar. */
 public final class FullModeProgress {
 	private final List<Schedule> plans;
 	private final int budgetSeconds;
@@ -31,7 +31,7 @@ public final class FullModeProgress {
 		island(0, 0);
 	}
 
-	/** Exploration and manual/arrival requests use the same single-island projection as the editor.
+	/** Exploration and manual/arrival requests use the editor's work weights with a runtime timing prior.
 	 * The keeper, not the solver, decides when the runtime island is READY. */
 	public static Consumer<FluvialPreparationProgress> forLandmass(LandmassPreparation.Plan plan,
 		EffectiveFluvialSettings.Tuple settings, int workers, Consumer<FluvialPreparationProgress> sink) {
@@ -45,9 +45,14 @@ public final class FullModeProgress {
 			? FluvialQuality.DETAILED : FluvialQuality.BALANCED);
 		var schedule = FullModePreparationEstimate.schedule(plan,
 			settings.round6().landscapeAge(), settings.runoffProfile(), available, quality);
+		return forLandmass(schedule, available, activeNanos, sink);
+	}
+
+	static Consumer<FluvialPreparationProgress> forLandmass(Schedule schedule, int available, LongSupplier activeNanos,
+			Consumer<FluvialPreparationProgress> sink) {
 		var tracker = new PreparationProgressTracker(sink, available, activeNanos);
-		tracker.fullMode(List.of(schedule), 0);
-		tracker.island(0, plan.coverageLattice());
+		tracker.fullMode(List.of(schedule.forRuntime(available)), 0);
+		tracker.island(0, schedule.estimate().workload().lattice());
 		return progress -> {
 			if (progress.stage() != Stage.READY) tracker.update(progress.stage(), progress.stageProgress());
 		};
@@ -86,6 +91,22 @@ public final class FullModeProgress {
 	}
 
 	double retryFraction() { return this.retryFraction; }
+
+	// The solver's erosion callback reserves a fixed routing share. Regular routing can
+	// take longer than all the epochs together, with only checkpoints until NETWORK.
+	// Estimate that interval for the stage label alone. Ease the last quarter so an
+	// overrun keeps moving and only the solver can confirm completion.
+	double stageFraction(Stage stage, double fraction, long elapsed) {
+		if (stage != Stage.EVOLUTION || this.current.regular() == null || fraction == 1) return fraction;
+		double done = this.observed;
+		if (this.inTransition) {
+			double age = (elapsed - this.lastAdvance) / 1000.0;
+			double quarter = this.outstanding / 4;
+			double spent = age <= 3 * quarter ? age : this.outstanding - quarter * quarter / (age - 2 * quarter);
+			done += spent / this.unmeasuredRate;
+		}
+		return Math.min(0.99, done / this.current.evolution());
+	}
 
 	// Packing the coarse form takes very little time. The first pass of join certification,
 	// shore recovery and exact surveys still follow. Keep the original callback coordinates
@@ -172,8 +193,15 @@ public final class FullModeProgress {
 			this.observed = done;
 			this.milestone = stage;
 			this.lastAdvance = elapsed;
-			this.outstanding = this.inTransition ? this.current.regular().transition() : Math.max(0, end - done) * pace;
+			this.outstanding = this.inTransition ? this.current.regular().transition() * this.unmeasuredRate
+				: Math.max(0, end - done) * pace;
 			this.suffix = future * this.unmeasuredRate + Math.max(0, paced - end) * pace;
+			if (stage == Stage.CENSUS && this.unmeasuredRate < 1) {
+				// The first bands can take most of a small runtime survey. Count the
+				// active setup time already spent, without consuming the solve suffix.
+				double left = end * this.unmeasuredRate - (elapsed - this.started) / 1000.0;
+				this.outstanding = Math.min(this.outstanding, Math.max(0, left));
+			}
 			if (stage == Stage.LATTICE) {
 				// Planning time has already come out of the setup allowance.
 				this.suffix -= Math.min(setup * pace, (elapsed - this.started) / 1000.0);

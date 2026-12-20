@@ -1,32 +1,33 @@
 package raccoonman.reterraforged.client.gui.screen.hydrology;
 
-import java.util.List;
-import java.util.function.IntUnaryOperator;
-
 /**
- * Where everything on the hydrology screen goes, from the screen's size alone: nothing moves when data arrives. The map is a square on
- * the left with its legend beneath; the right column holds the status, the tab row and the current tab's body. The reference
- * screen is 3840 x 2400 with GUI scale 5 and the Unicode font, which Minecraft rounds up to scale 6: a 640 x 400 screen.
+ * Where everything on the hydrology screen goes, from the screen's size alone: nothing moves when data arrives. A wide screen puts
+ * the square map with its legend on the left and the status, the tab row and the tab panel on the right; a narrower one keeps both
+ * columns with tighter margins and a one-row legend; the narrowest stacks everything in one column and gives the map a tab of its own.
+ * The reference screen is 3840 x 2400 at GUI scale 5: 768 x 480, or 640 x 400 with the Unicode font, which Minecraft rounds up to
+ * scale 6.
  */
-record HydrologyLayout(int width, int height, Rect content, Rect map, Rect legend, Rect status, boolean counters, Rect tabs, Rect body, Rect done) {
-	static final int HEADER = 33;
-	static final int FOOTER = 33;
+record HydrologyLayout(Mode mode, int width, int height, Rect content, Rect map, Rect legend, Rect aside, Rect status, Rect pause, Rect tabs,
+	Rect panel, Rect body, Footer footer) {
 	static final int ROW = 20;
+	/** Text lines in the narrow modes; a wide screen spaces them a pixel more. */
 	static final int LINE = 11;
-	// The status word with the pause button, two rows of counters and the line for the last answer.
-	static final int STATUS_HEIGHT = ROW + 3 * LINE + 4;
-	// On a short screen the counters give way to the tabs' bodies; the tab titles still count landmasses and requests.
-	static final int COMPACT_STATUS_HEIGHT = ROW + LINE + 4;
-	static final int COMPACT_BELOW = 260;
-	/** The right column never gets narrower than this; the map gives way first. */
-	static final int MIN_COLUMN = 200;
-	/** Below this side the map is left out and the right column takes the whole width. */
-	static final int MIN_MAP = 96;
-	static final int GAP_BELOW_MAP = 4;
-	/** Done is this wide, narrower on a narrow screen so that Export and its gap still fit on its left, but never under the minimum. */
-	static final int DONE_WIDTH = 200;
-	static final int MIN_DONE_WIDTH = 100;
-	private static final int EXPORT_ROOM = HydrologyScreen.EXPORT_WIDTH + 8;
+	static final int WIDE_LINE = 12;
+	/** The narrow modes' map never gets smaller than this beside the column; below it the screen stacks. */
+	static final int MIN_COMPACT_MAP = 140;
+	/** The stacked map tab keeps this much beside the map for its legend, the landmass and two buttons. */
+	static final int MIN_ASIDE = 150;
+	/** The stacked map grows with the screen up to this side. */
+	static final int MAX_STACKED_MAP = 200;
+
+	enum Mode {
+		/** Two columns with roomy margins: 600 wide and 260 tall or more. */
+		WIDE,
+		/** Two columns with tight margins and a one-row legend. */
+		COMPACT,
+		/** One column of four tabs, the map the first of them. */
+		STACKED
+	}
 
 	record Rect(int x, int y, int width, int height) {
 		static final Rect EMPTY = new Rect(0, 0, 0, 0);
@@ -44,61 +45,137 @@ record HydrologyLayout(int width, int height, Rect content, Rect map, Rect legen
 		}
 	}
 
-	boolean mapShown() {
-		return this.map.width() > 0;
+	/**
+	 * The footer's buttons: Done alone in the middle, or Export and Done centred together. Both places are known from the size, so the
+	 * screen picks one from the player's permission and nothing moves when the first page arrives.
+	 */
+	record Footer(Rect export, Rect donePaired, Rect doneAlone) {
+		Rect done(boolean paired) {
+			return paired ? this.donePaired : this.doneAlone;
+		}
 	}
 
-	/** How far a chassis reaches past the content: a pixel short of the header and footer separators and of the margins. */
-	static final int CHASSIS_OUT = 3;
-
-	/**
-	 * The deep-slate chassis round the map with its legend and round the status, tabs and tab body; with no map, or a message in
-	 * place of everything, one round the whole content. They only frame what is there: nothing moves for them.
-	 */
-	List<Rect> chassis(boolean contentOnly) {
-		int top = this.content.y() - CHASSIS_OUT;
-		int height = this.content.height() + 2 * CHASSIS_OUT;
-		if (contentOnly || !this.mapShown()) {
-			return List.of(new Rect(this.content.x() - CHASSIS_OUT, top, this.content.width() + 2 * CHASSIS_OUT, height));
-		}
-		// The gap between the map and the column holds both inner edges and a pixel or two of the dimmed world between them.
-		int inner = Math.min(CHASSIS_OUT, (this.status.x() - this.map.right() - 1) / 2);
-		Rect left = new Rect(this.content.x() - CHASSIS_OUT, top, this.map.width() + CHASSIS_OUT + inner, height);
-		int rightX = this.status.x() - inner;
-		return List.of(left, new Rect(rightX, top, this.content.right() + CHASSIS_OUT - rightX, height));
+	/** The map shares the screen with the column; when stacked it has a tab of its own and shows only there. */
+	boolean mapBesideColumn() {
+		return this.mode != Mode.STACKED;
 	}
 
-	/**
-	 * @param legendRows how many rows the legend needs at a width
-	 */
-	static HydrologyLayout of(int width, int height, IntUnaryOperator legendRows) {
-		int margin = width >= 600 ? 10 : 6;
-		int gap = width >= 600 ? 8 : 5;
-		Rect content = new Rect(margin, HEADER + 4, width - 2 * margin, height - HEADER - FOOTER - 8);
-		int byWidth = Math.min(content.width() - gap - MIN_COLUMN, (content.width() - gap) * 11 / 20);
-		int mapSide = 0;
-		int legendHeight = 0;
-		// A narrower map wraps the legend onto more rows, which narrows the map again; a few passes settle it.
-		for (int rows = 1; rows <= 8; rows++) {
-			legendHeight = rows * LINE;
-			mapSide = Math.max(0, Math.min(content.height() - legendHeight - GAP_BELOW_MAP, byWidth));
-			if (legendRows.applyAsInt(mapSide) <= rows) {
-				break;
-			}
+	boolean stacked() {
+		return this.mode == Mode.STACKED;
+	}
+
+	/** The spacing of text lines in this mode. */
+	int line() {
+		return this.mode == Mode.WIDE ? WIDE_LINE : LINE;
+	}
+
+	int titleX() {
+		return this.content.x();
+	}
+
+	int titleY() {
+		return this.mode == Mode.WIDE ? 10 : 7;
+	}
+
+	/** The outcome strip sits in the header, right-aligned to the content. */
+	int feedbackY() {
+		return this.mode == Mode.WIDE ? 6 : 3;
+	}
+
+	int feedbackHeight() {
+		return this.mode == Mode.WIDE ? 17 : 16;
+	}
+
+	/** How far the tab panel's content sits in from its edge, sideways. */
+	int panelPadding() {
+		return this.mode == Mode.WIDE ? 8 : 4;
+	}
+
+	static Mode mode(int width, int height) {
+		if (width >= 600 && height >= 260) {
+			return Mode.WIDE;
 		}
-		if (mapSide < MIN_MAP) {
-			mapSide = 0;
+		if (width >= 400 && height >= 210 && compactMapSide(narrowContent(width, height)) >= MIN_COMPACT_MAP) {
+			return Mode.COMPACT;
 		}
-		Rect map = mapSide > 0 ? new Rect(content.x(), content.y(), mapSide, mapSide) : Rect.EMPTY;
-		Rect legend = mapSide > 0 ? new Rect(content.x(), map.bottom() + GAP_BELOW_MAP, mapSide, legendHeight) : Rect.EMPTY;
-		int columnX = mapSide > 0 ? map.right() + gap : content.x();
+		return Mode.STACKED;
+	}
+
+	static HydrologyLayout of(int width, int height) {
+		return switch (mode(width, height)) {
+			case WIDE -> wide(width, height);
+			case COMPACT -> compact(width, height);
+			case STACKED -> stacked(width, height);
+		};
+	}
+
+	private static Rect narrowContent(int width, int height) {
+		return new Rect(6, 22, width - 12, height - 52);
+	}
+
+	private static int compactMapSide(Rect content) {
+		return Math.min(content.height() - 20, content.width() - 6 - 236);
+	}
+
+	// 768 x 480: the map 380 square at (14, 28) with the legend under it, the column at x 406, Done at y 453.
+	private static HydrologyLayout wide(int width, int height) {
+		Rect content = new Rect(14, 28, width - 28, height - 64);
+		int side = Math.min(content.height() - 6 - 30, Math.min(content.width() - 12 - 320, (content.width() - 12) * 21 / 40));
+		Rect map = new Rect(content.x(), content.y(), side, side);
+		// The legend closes the column at the panel's bottom edge when the width, not the height, sets the map.
+		Rect legend = new Rect(content.x(), map.bottom() + 6, side, Math.max(30, content.bottom() - map.bottom() - 6));
+		int columnX = map.right() + 12;
 		int columnWidth = content.right() - columnX;
-		boolean counters = content.height() >= COMPACT_BELOW;
-		Rect status = new Rect(columnX, content.y(), columnWidth, counters ? STATUS_HEIGHT : COMPACT_STATUS_HEIGHT);
-		Rect tabs = new Rect(columnX, status.bottom() + 2, columnWidth, ROW + 4);
-		Rect body = new Rect(columnX, tabs.bottom() + 4, columnWidth, content.bottom() - tabs.bottom() - 4);
-		int doneWidth = Math.max(MIN_DONE_WIDTH, Math.min(DONE_WIDTH, 2 * (width / 2 - margin - EXPORT_ROOM)));
-		Rect done = new Rect(width / 2 - doneWidth / 2, height - FOOTER + (FOOTER - ROW) / 2, doneWidth, ROW);
-		return new HydrologyLayout(width, height, content, map, legend, status, counters, tabs, body, done);
+		Rect pause = new Rect(content.right() - 72, content.y(), 72, ROW);
+		Rect status = new Rect(columnX, content.y(), pause.x() - 6 - columnX, ROW);
+		Rect tabs = new Rect(columnX, status.bottom() + 6, columnWidth, 22);
+		Rect panel = new Rect(columnX, tabs.bottom(), columnWidth, content.bottom() - tabs.bottom());
+		Rect body = new Rect(panel.x() + 8, panel.y() + 6, panel.width() - 16, panel.height() - 12);
+		return new HydrologyLayout(Mode.WIDE, width, height, content, map, legend, Rect.EMPTY, status, pause, tabs, panel, body,
+			footer(width, height - 27, 88, 120, 6));
+	}
+
+	// 427 x 240: the map 168 square with a one-row legend, the column at x 180, Done at y 216.
+	private static HydrologyLayout compact(int width, int height) {
+		Rect content = narrowContent(width, height);
+		int side = compactMapSide(content);
+		Rect map = new Rect(content.x(), content.y(), side, side);
+		Rect legend = new Rect(content.x(), map.bottom() + 4, side, content.bottom() - map.bottom() - 4);
+		int columnX = map.right() + 6;
+		Rect pause = new Rect(content.right() - 58, content.y(), 58, ROW);
+		Rect status = new Rect(columnX, content.y(), pause.x() - 4 - columnX, ROW);
+		Rect tabs = new Rect(columnX, status.bottom() + 4, content.right() - columnX, ROW);
+		Rect panel = new Rect(columnX, tabs.bottom(), tabs.width(), content.bottom() - tabs.bottom());
+		Rect body = inset(panel, 4);
+		return new HydrologyLayout(Mode.COMPACT, width, height, content, map, legend, Rect.EMPTY, status, pause, tabs, panel, body,
+			footer(width, height - 24, 76, 100, 4));
+	}
+
+	// 360 x 240: one column; the map tab holds a 134 square map with the legend, the landmass and its buttons beside it.
+	private static HydrologyLayout stacked(int width, int height) {
+		Rect content = narrowContent(width, height);
+		Rect pause = new Rect(content.right() - 60, content.y(), 60, ROW);
+		Rect status = new Rect(content.x(), content.y(), pause.x() - 4 - content.x(), ROW);
+		Rect tabs = new Rect(content.x(), status.bottom() + 4, content.width(), ROW);
+		Rect panel = new Rect(content.x(), tabs.bottom(), content.width(), content.bottom() - tabs.bottom());
+		Rect body = inset(panel, 4);
+		int side = Math.max(0, Math.min(MAX_STACKED_MAP, Math.min(body.height() - 2, body.width() - 10 - MIN_ASIDE)));
+		// The map's frame takes the pixel around it, so the map sits a pixel inside the body.
+		Rect map = new Rect(body.x() + 1, body.y() + 1, side, side);
+		int asideX = map.right() + 1 + 8;
+		Rect aside = new Rect(asideX, body.y(), body.right() - asideX, body.height());
+		Rect legend = new Rect(aside.x(), aside.y(), aside.width(), Math.max(0, aside.height() - 70));
+		return new HydrologyLayout(Mode.STACKED, width, height, content, map, legend, aside, status, pause, tabs, panel, body,
+			footer(width, height - 24, 80, 100, 6));
+	}
+
+	private static Rect inset(Rect panel, int padding) {
+		return new Rect(panel.x() + padding, panel.y() + padding, panel.width() - 2 * padding, panel.height() - 2 * padding);
+	}
+
+	private static Footer footer(int width, int y, int exportWidth, int doneWidth, int gap) {
+		int left = (width - exportWidth - gap - doneWidth) / 2;
+		return new Footer(new Rect(left, y, exportWidth, ROW), new Rect(left + exportWidth + gap, y, doneWidth, ROW),
+			new Rect((width - doneWidth) / 2, y, doneWidth, ROW));
 	}
 }

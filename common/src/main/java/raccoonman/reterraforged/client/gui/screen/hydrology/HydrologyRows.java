@@ -24,6 +24,7 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialProgressBar;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiSprites;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Landmass;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Pending;
@@ -36,8 +37,15 @@ import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.PreparationN
 final class HydrologyRows {
 	static final int ROW_HEIGHT = 24;
 	private static final int BAR_WIDTH = 44;
+	/** A row's cell: its icon and first line from the top, its text from the left, its second line below. */
+	static final int ICON_X = 4;
+	static final int LINE_TOP = 3;
+	static final int TEXT_X = 16;
+	static final int SECOND_LINE_TOP = 14;
 	/** The row's gauge sits on its second line, centred on the text. */
-	private static final int BAR_TOP = 14;
+	private static final int BAR_TOP = 15;
+	/** The gap between a cell's right edge and the scroll bar. */
+	static final int CELL_GAP = 2;
 	private static final double[] NO_MARKS = {};
 
 	private HydrologyRows() {
@@ -89,8 +97,9 @@ final class HydrologyRows {
 				row.anchor() == null ? "–" : row.anchor().x(), row.anchor() == null ? "–" : row.anchor().z()));
 			case REFUSED, DAMAGED, TEMPORARILY_UNAVAILABLE -> {
 				if (row.reason() != HydrologySnapshot.Reason.NONE) parts.add(HydrologyText.reason(row.reason()));
-				// The row's state word is short, so the line says what a refusal means unless its reason already does.
-				if (row.state() == HydrologySnapshot.State.REFUSED && row.reason() != HydrologySnapshot.Reason.WORLD_REFUSAL) {
+				// The row's state word is short, so the line says what a refusal means unless its reason or, for an islet, its word does.
+				if (row.state() == HydrologySnapshot.State.REFUSED && row.reason() != HydrologySnapshot.Reason.WORLD_REFUSAL
+					&& row.reason() != HydrologySnapshot.Reason.NO_COASTAL_BASIN) {
 					parts.add(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_RTF_RIVERS));
 				}
 			}
@@ -136,6 +145,33 @@ final class HydrologyRows {
 			FluvialProgressBar.filled(width, FluvialProgressBar.Size.MINI, progress), NO_MARKS, 0, Util.getMillis());
 	}
 
+	/**
+	 * A row's first line: its state's icon, its name, and its state word at the right in the state's colour. Returns where the text
+	 * starts, for the second line.
+	 */
+	static int head(GuiGraphics graphics, Font font, int left, int top, int width, StatusTone tone, int icon, Component name, Component state, int stateColor) {
+		icon(FluvialCanvas.of(graphics, font), tone, icon, left + ICON_X, top + LINE_TOP);
+		int stateWidth = Math.min(font.width(state), width / 2);
+		int textLeft = left + TEXT_X;
+		graphics.drawString(font, fit(font, name, width - TEXT_X - 8 - stateWidth), textLeft, top + LINE_TOP, HydrologyPalette.TEXT, false);
+		graphics.drawString(font, fit(font, state, stateWidth), left + width - 4 - stateWidth, top + LINE_TOP, stateColor, false);
+		return textLeft;
+	}
+
+	/** Draws a state's icon: its own cell of the sheet when it has one ({@link HydrologyPalette#icon}), else its tone's. */
+	static void icon(FluvialCanvas canvas, StatusTone tone, int icon, int x, int y) {
+		if (icon >= 0) FluvialUiSprites.drawIcon(canvas, icon, x, y);
+		else FluvialUiSprites.drawIcon(canvas, tone, x, y, Util.getMillis());
+	}
+
+	/**
+	 * A row's second line: faint, and a step brighter on a hovered or selected row, whose lit ground over a bright world would take
+	 * faint text under 4.5:1.
+	 */
+	static int secondLineColor(boolean lit) {
+		return lit ? HydrologyPalette.TEXT_DIM : HydrologyPalette.TEXT_FAINT;
+	}
+
 	/** A row's state word: a refusal in one word, the line under it saying the rest. */
 	static Component rowState(HydrologySnapshot.State state) {
 		return state == HydrologySnapshot.State.REFUSED ? Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_STATE_SHORT_REFUSED)
@@ -144,7 +180,8 @@ final class HydrologyRows {
 
 	/**
 	 * A selectable list that keeps the selection and scroll position across new pages of data. It shows whole rows only: it is as
-	 * tall as the whole rows that fit its space and scrolls a row at a time, so no row is ever cut through a line of text.
+	 * tall as the whole rows that fit its space and scrolls a row at a time, so no row is ever cut through a line of text. It has no
+	 * ground or separators of its own: its rows sit on the tab panel, parted by faint rules, the selected one lit with a brass bar.
 	 */
 	abstract static class SelectionList<E extends ObjectSelectionList.Entry<E>> extends ObjectSelectionList<E> {
 		// Vanilla starts the first row 4 pixels below the list's top.
@@ -180,11 +217,42 @@ final class HydrologyRows {
 		}
 
 		@Override
+		protected void renderListBackground(GuiGraphics graphics) {
+		}
+
+		@Override
+		protected void renderListSeparators(GuiGraphics graphics) {
+		}
+
+		/** Where a row's cell ends on the right: short of the scroll bar, whether or not the list scrolls, so states line up. */
+		int cellRight() {
+			return this.getScrollbarPosition() - CELL_GAP;
+		}
+
+		@Override
 		protected void renderItem(GuiGraphics graphics, int mouseX, int mouseY, float partialTick, int index, int left, int top, int width, int height) {
-			// The row just past either edge would otherwise show a sliver of its selection outline.
-			if (this.showsRow(index)) {
-				super.renderItem(graphics, mouseX, mouseY, partialTick, index, left, top, width, height);
+			// A row past either edge is not drawn at all, so no sliver of it shows.
+			if (!this.showsRow(index)) {
+				return;
 			}
+			E entry = this.getEntry(index);
+			int cellLeft = this.getX(), cellRight = this.cellRight(), cellTop = top - 2, cellBottom = cellTop + ROW_HEIGHT;
+			boolean selected = this.isSelectedItem(index);
+			boolean hovered = Objects.equals(this.getHovered(), entry);
+			if (selected) {
+				graphics.fill(cellLeft, cellTop, cellRight, cellBottom, HydrologyPalette.ROW_SELECTED);
+				graphics.fill(cellLeft, cellTop, cellLeft + 2, cellBottom - 1, HydrologyPalette.BRASS);
+				if (this.isFocused() && this.minecraft != null && this.minecraft.getLastInputType().isKeyboard()) {
+					graphics.renderOutline(cellLeft, cellTop, cellRight - cellLeft, ROW_HEIGHT, HydrologyPalette.ROW_FOCUS);
+				}
+			} else if (hovered) {
+				graphics.fill(cellLeft, cellTop, cellRight, cellBottom, HydrologyPalette.ROW_HOVER);
+			}
+			boolean last = index == this.getItemCount() - 1;
+			if (!last && !selected && !this.isSelectedItem(index + 1)) {
+				graphics.fill(cellLeft, cellBottom - 1, cellRight, cellBottom, HydrologyPalette.ROW_RULE);
+			}
+			entry.render(graphics, index, cellTop, cellLeft, cellRight - cellLeft, ROW_HEIGHT, mouseX, mouseY, hovered, partialTick);
 		}
 
 		// Every way of scrolling ends on a whole row.
@@ -248,6 +316,9 @@ final class HydrologyRows {
 	static final class LandmassList extends SelectionList<LandmassList.Row> {
 		private final Consumer<String> selected;
 		private final ZoneId zone;
+		// A selection made while the list has no size yet, as from the stacked map before the list's tab was ever opened, is brought
+		// into view once the list is placed; scrolling to it at size zero would leave it above the rows.
+		private boolean revealOnPlace;
 
 		LandmassList(Minecraft minecraft, Consumer<String> selected, ZoneId zone) {
 			super(minecraft);
@@ -263,6 +334,7 @@ final class HydrologyRows {
 		/** The page's rows, then the creation rows of neighbours it does not list; a live row always wins over a creation row. */
 		void show(List<Landmass> rows, List<PreparationNeighbor> neighbors, @Nullable String selectedId) {
 			double scroll = this.getScrollAmount();
+			boolean first = this.children().isEmpty();
 			List<Row> entries = new ArrayList<>();
 			Set<String> listed = new HashSet<>();
 			for (Landmass row : rows) {
@@ -278,12 +350,30 @@ final class HydrologyRows {
 			Row selection = entries.stream().filter(row -> row.id().equals(selectedId)).findFirst().orElse(null);
 			super.setSelected(selection);
 			this.setScrollAmount(scroll);
+			if (first) {
+				// A new list, after a resize, starts at its top: the selection it carries over must still show.
+				this.reveal();
+			}
 		}
 
 		void selectId(@Nullable String id) {
 			super.setSelected(this.children().stream().filter(row -> row.id().equals(id)).findFirst().orElse(null));
-			if (this.getSelected() != null) {
-				this.ensureVisible(this.getSelected());
+			this.reveal();
+		}
+
+		@Override
+		void place(int x, int y, int width, int space) {
+			super.place(x, y, width, space);
+			if (this.revealOnPlace) {
+				this.reveal();
+			}
+		}
+
+		private void reveal() {
+			Row selection = this.getSelected();
+			this.revealOnPlace = selection != null && this.getHeight() == 0;
+			if (selection != null && !this.revealOnPlace) {
+				this.ensureVisible(selection);
 			}
 		}
 
@@ -325,12 +415,27 @@ final class HydrologyRows {
 				return this.landmass != null ? this.landmass.id() : this.neighbor.id();
 			}
 
+			/** The row's word: quick hydrology names itself, as the map's colour does. */
 			Component state() {
-				return this.landmass != null ? rowState(this.landmass.state()) : HydrologyText.neighborState(this.neighbor.state());
+				return this.landmass != null ? rowState(this.landmass.mapState()) : HydrologyText.neighborState(this.neighbor.state());
 			}
 
+			/** The row's colour on the map. */
 			int color() {
-				return this.landmass != null ? HydrologyPalette.state(this.landmass.state()) : HydrologyPalette.neighbor(this.neighbor.state());
+				return this.landmass != null ? HydrologyPalette.state(this.landmass.mapState()) : HydrologyPalette.neighbor(this.neighbor.state());
+			}
+
+			/** The colour of the row's word. */
+			int wordColor() {
+				return this.landmass != null ? HydrologyPalette.stateText(this.landmass.mapState()) : HydrologyPalette.neighborText(this.neighbor.state());
+			}
+
+			StatusTone tone() {
+				return this.landmass != null ? HydrologyPalette.tone(this.landmass.mapState()) : HydrologyPalette.neighborTone(this.neighbor.state());
+			}
+
+			int icon() {
+				return this.landmass != null ? HydrologyPalette.icon(this.landmass.mapState()) : -1;
 			}
 
 			Component line() {
@@ -346,15 +451,9 @@ final class HydrologyRows {
 			public void render(GuiGraphics graphics, int index, int top, int left, int width, int height, int mouseX, int mouseY, boolean hovered, float partialTick) {
 				Minecraft minecraft = Minecraft.getInstance();
 				Font font = minecraft.font;
-				int color = this.color();
-				graphics.fill(left + 1, top + 2, left + 4, top + height - 3, color);
-				Component state = this.state();
-				int stateWidth = Math.min(font.width(state), width / 2);
-				int textLeft = left + 8;
-				int word = this.landmass != null ? HydrologyPalette.stateText(this.landmass.state()) : color;
-				graphics.drawString(font, fit(font, HydrologyText.landmass(this.id()), width - 16 - stateWidth), textLeft, top + 2, HydrologyPalette.TEXT, false);
-				graphics.drawString(font, fit(font, state, stateWidth), left + width - 4 - stateWidth, top + 2, word, false);
+				int textLeft = head(graphics, font, left, top, width, this.tone(), this.icon(), HydrologyText.landmass(this.id()), this.state(), this.wordColor());
 				int lineLeft = textLeft;
+				int lineTop = top + SECOND_LINE_TOP;
 				boolean live = this.landmass != null && hasLiveProgress(this.landmass);
 				if (this.landmass != null && (this.landmass.state() == HydrologySnapshot.State.COMPUTING
 					|| this.landmass.progressPermille() >= 0 && this.landmass.state() == HydrologySnapshot.State.QUEUED)) {
@@ -362,7 +461,7 @@ final class HydrologyRows {
 					String percent = HydrologyText.percent(this.landmass.progressPermille());
 					lineLeft += BAR_WIDTH + 4;
 					if (!live && percent != null) {
-						graphics.drawString(font, percent, lineLeft, top + 12, HydrologyPalette.TEXT, false);
+						graphics.drawString(font, percent, lineLeft, lineTop, HydrologyPalette.TEXT_DIM, false);
 						lineLeft += font.width("100%") + 4;
 					}
 				}
@@ -370,7 +469,7 @@ final class HydrologyRows {
 				int room = left + width - 4 - lineLeft;
 				Component shown = live && this.landmass.estimatedRemainingMillis() >= 3_600_000 && font.width(line) > room
 					? landmassLine(this.landmass, LandmassList.this.zone, true) : line;
-				graphics.drawString(font, fit(font, shown, room), lineLeft, top + 12, HydrologyPalette.TEXT_DIM, false);
+				graphics.drawString(font, fit(font, shown, room), lineLeft, lineTop, secondLineColor(hovered || LandmassList.this.getSelected() == this), false);
 				if (hovered && live && minecraft.screen != null) {
 					minecraft.screen.setTooltipForNextRenderPass(line);
 				}
@@ -421,28 +520,16 @@ final class HydrologyRows {
 			@Override
 			public void render(GuiGraphics graphics, int index, int top, int left, int width, int height, int mouseX, int mouseY, boolean hovered, float partialTick) {
 				Font font = Minecraft.getInstance().font;
-				int color = switch (this.pending.state()) {
-					case QUEUED -> HydrologyPalette.state(HydrologySnapshot.State.QUEUED);
-					case DISCOVERING, ACTIVE -> HydrologyPalette.state(HydrologySnapshot.State.COMPUTING);
-					case RETRY_PENDING -> HydrologyPalette.TEXT_NOTE;
-				};
-				graphics.fill(left + 1, top + 2, left + 4, top + height - 3, color);
-				int word = (switch (this.pending.state()) {
-					case QUEUED -> StatusTone.QUEUED;
-					case DISCOVERING, ACTIVE -> StatusTone.COMPUTING;
-					case RETRY_PENDING -> StatusTone.STALE;
-				}).accent;
-				Component state = HydrologyText.requestState(this.pending.state());
-				int stateWidth = Math.min(font.width(state), width / 2);
-				int textLeft = left + 8;
-				graphics.drawString(font, fit(font, HydrologyText.request(this.pending.key()), width - 16 - stateWidth), textLeft, top + 2, HydrologyPalette.TEXT, false);
-				graphics.drawString(font, fit(font, state, stateWidth), left + width - 4 - stateWidth, top + 2, word, false);
+				StatusTone tone = HydrologyPalette.requestTone(this.pending.state());
+				int textLeft = head(graphics, font, left, top, width, tone, -1, HydrologyText.request(this.pending.key()), HydrologyText.requestState(this.pending.state()),
+					HydrologyPalette.band(tone).text());
 				int lineLeft = textLeft;
 				if (this.pending.matched() > 0) {
 					progressBar(FluvialCanvas.of(graphics, font), textLeft, top + BAR_TOP, BAR_WIDTH, this.pending.settled() * 1000 / this.pending.matched());
 					lineLeft += BAR_WIDTH + 4;
 				}
-				graphics.drawString(font, fit(font, pendingLine(this.pending), left + width - 4 - lineLeft), lineLeft, top + 12, HydrologyPalette.TEXT_DIM, false);
+				graphics.drawString(font, fit(font, pendingLine(this.pending), left + width - 4 - lineLeft), lineLeft, top + SECOND_LINE_TOP,
+					secondLineColor(hovered || PendingList.this.getSelected() == this), false);
 			}
 		}
 	}

@@ -664,18 +664,45 @@ class LandmassPreparationTest {
 	}
 
 	@Test
+	void censusNearMissRechecksBothInGameModesAfterOneCollection() {
+		long max = 8L << 30, required = 3_197_633_491L, before = 3_181_323_817L;
+		long reserve = Origin.OTHER.headroom(max);
+		long workspace = required - (32L << 20);
+		var preset = realistic();
+		var descriptor = descriptor(preset);
+		for (var profile : List.of(ComputationProfile.STANDARD, ComputationProfile.FAST)) {
+			var clock = new AtomicLong();
+			var free = new AtomicLong(reserve + before);
+			var collector = new AdmissionCollector(clock::get, () -> free.set(reserve + required));
+			var ledger = new HeapReservations(collector, clock::get, max, free::get,
+				nanos -> clock.set(AdmissionCollector.INTERVAL_NANOS));
+			var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), SEED, free::get,
+				() -> { throw new AssertionError("unexpected sampling"); }, collector, Origin.OTHER);
+			var plan = assertInstanceOf(Plan.class, preparation.plan(descriptor, new Budget(500_000), profile));
+			try (var owner = preparation.new HeapAllowance(plan, ledger)) {
+				owner.admit(required, workspace);
+				assertEquals(workspace, ledger.reserved());
+				assertEquals(1, collector.collections());
+				assertEquals(profile.isFast() ? 0L : AdmissionCollector.INTERVAL_NANOS, clock.get());
+			}
+			assertEquals(0L, ledger.reserved());
+		}
+	}
+
+	@Test
 	void naturalRecoveryNeverAdmitsAOneByteShortfallOrSpendsTheReserve() throws Exception {
 		try (var fixture = new GraphAdmissionFixture(GraphAdmissionFixture.AFTER, Origin.OTHER, null, owner -> {
 			owner.free.set(GraphAdmissionFixture.AFTER - 1);
 			owner.clock.set(AdmissionCollector.INTERVAL_NANOS);
 		})) {
+			fixture.afterCollection = GraphAdmissionFixture.AFTER - 1;
 			fixture.free.addAndGet(-136_900L);
 			var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () ->
 				fixture.allocate(AdaptiveDrainage.Allocation.REQUIRED, () -> false));
 			assertEquals(GraphAdmissionFixture.PROJECTION, refused.outcome().memory().requiredBytes());
 			assertEquals(GraphAdmissionFixture.PROJECTION - 1, refused.outcome().memory().availableBytes());
 			assertEquals(GraphAdmissionFixture.HELD, fixture.reservations.reserved());
-			assertEquals(1, fixture.collector.collections());
+			assertEquals(2, fixture.collector.collections(), "fixture setup and one final in-game collection");
 		}
 	}
 

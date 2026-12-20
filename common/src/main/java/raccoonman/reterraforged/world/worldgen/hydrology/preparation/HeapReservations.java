@@ -125,11 +125,15 @@ public final class HeapReservations {
 		}
 
 		void warn(String stage) {
-			long minimum = minimumHeap(Origin.EDITOR);
+			warn(stage, false);
+		}
+
+		void warn(String stage, boolean quick) {
+			long minimum = minimumHeap(quick ? Origin.OTHER : Origin.EDITOR);
 			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
-				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR minimumHeapBytes={} displayedHeapMiB={}",
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR minimumHeapBytes={} displayedHeapMiB={} mode={}",
 				"Landmass computation", this.peak, Math.max(0L, this.available), stage, this.maxHeap, this.used, this.collected,
-				minimum, FluvialPreparationRefusedException.displayedHeapMiB(minimum));
+				minimum, FluvialPreparationRefusedException.displayedHeapMiB(minimum), quick ? "QUICK" : "FULL");
 		}
 
 		long minimumHeap(Origin origin) {
@@ -145,16 +149,40 @@ public final class HeapReservations {
 		boolean guaranteed() { return proved && upper <= reading.available(); }
 	}
 
-	/** Advice does not collect. Start takes a new reading and may collect once on shortage. */
-	Forecast editorForecast(long peak, boolean start) {
-		var first = editorReading(peak, false);
-		if (!start || first.available >= peak) return first;
-		var fresh = this.collector.measure(this.measuredFreeHeap, peak, true);
-		return editorReading(peak, fresh.collectionRequested());
+	/** Measure on the preparation worker. The editor already collects once on a shortfall,
+	 * including large gaps caused by garbage. Wait for completion as on the in-game near-miss path. */
+	public EditorMemory.Heap measureEditorHeap(long requiredBytes, boolean quick, BooleanSupplier cancelled) {
+		return measureEditorHeap(requiredBytes, quick, cancelled, Long.MAX_VALUE);
 	}
 
-	private synchronized Forecast editorReading(long peak, boolean collected) {
-		return discoveryForecast(null, peak, this.measuredFreeHeap.getAsLong(), this.snapshot, collected);
+	EditorMemory.Heap measureEditorHeap(long requiredBytes, boolean quick, BooleanSupplier cancelled, long fixedLimit) {
+		LatticeSampler.checkCancelled(cancelled);
+		var first = editorReading(fixedLimit, false, false);
+		if (requiredBytes <= first.availableBytes(quick) || requiredBytes > fixedLimit) return first;
+		var gc = this.collector.collectNearMiss(this::editorFreeHeap, requiredBytes, cancelled);
+		LatticeSampler.checkCancelled(cancelled);
+		var after = editorReading(fixedLimit, gc.collectionRequested(), gc.collectionCompleted());
+		org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info(
+			"REALISTIC editor heap: mode={} requiredBytes={} beforeAvailableBytes={} afterAvailableBytes={} collectionCompleted={}",
+			quick ? "QUICK" : "FULL", requiredBytes, first.availableBytes(quick), after.availableBytes(quick), after.collectionCompleted());
+		return after;
+	}
+
+	private long editorFreeHeap() {
+		return this.measuredFreeHeap == null ? AdmissionCollector.freeHeap() : this.measuredFreeHeap.getAsLong();
+	}
+
+	private synchronized EditorMemory.Heap editorReading(long fixedLimit, boolean requested, boolean completed) {
+		long max = this.maxHeap == 0 ? Runtime.getRuntime().maxMemory() : this.maxHeap;
+		long free = editorFreeHeap();
+		var beside = new Beside(null, 0L, free, this.snapshot);
+		long pending = beside.seniors + beside.juniors - (beside.alone - free);
+		return new EditorMemory.Heap(max, max - free, pending, fixedLimit, requested, completed);
+	}
+
+	Forecast editorForecast(long peak, boolean collect) {
+		var heap = collect ? measureEditorHeap(peak, false, () -> false) : editorReading(Long.MAX_VALUE, false, false);
+		return heap.forecast(peak, false);
 	}
 
 	// Match the reservation snapshot to the free-space reading. The discovery owner's own
@@ -451,6 +479,23 @@ public final class HeapReservations {
 		/** A hint only. The synchronized admission still checks the heap and all other reservations. */
 		long freeForProjection() {
 			return measuredFreeHeap == null ? Long.MAX_VALUE : measuredFreeHeap.getAsLong() - this.headroom;
+		}
+
+		/** Compare net bytes after the reserve and outstanding peer claims. Round the permissible deficit down. */
+		boolean nearMiss(Shortage shortage) {
+			var projection = shortage.projection;
+			if (projection == null || shortage.othersInTheWay()) return false;
+			long required = projection.peak();
+			return required > 0 && required <= maxHeap - this.headroom && projection.available() < required
+				&& projection.available() >= required - required / 5;
+		}
+
+		/** For diagnostics only. The retry must still take the lock and pass both admission checks. */
+		long projectedAvailable(long free) {
+			synchronized (HeapReservations.this) {
+				var beside = new Beside(this, this.rank, free - this.headroom, snapshot);
+				return beside.alone - beside.seniors - beside.juniors;
+			}
 		}
 
 		/**

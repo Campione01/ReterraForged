@@ -51,7 +51,7 @@ class HydrologyPayloadCodecTest {
 	private static final HydrologyMapTile.Key TILE = new HydrologyMapTile.Key(-1, 2);
 	private static final RequestKey POINT = new RequestKey(-HydrologyLimits.WORLD_LIMIT, HydrologyLimits.WORLD_LIMIT, 0);
 	private static final RequestKey RADIUS = new RequestKey(20, -40, HydrologyLimits.MAX_RADIUS);
-	private static final Activity ACTIVITY = new Activity(true, false, 1, 2, 3, 4, 5, 6, 100, 60, 7, 8);
+	private static final Activity ACTIVITY = new Activity(true, false, 1, 2, 3, 4, 5, 6, 100, 60, 7, 8, 9);
 	private static final Settings SETTINGS = new Settings(10_000, 0, 20, 8, 20, 32, 2, Quality.PRESET, Quality.BALANCED, 1_000_000);
 
 	private static final int STATUS_TAG = Long.BYTES;
@@ -64,11 +64,11 @@ class HydrologyPayloadCodecTest {
 	private static final int RIVER_DETAIL = UPDATE_BODY + 2 * Integer.BYTES;
 	private static final int RIVER_COUNT = RIVER_DETAIL + Byte.BYTES;
 	private static final int FIRST_RIVER_SEGMENT = RIVER_COUNT + Short.BYTES;
-	private static final int STATUS_ROW_COUNT = UPDATE_BODY + 10 * Integer.BYTES + 4 * Byte.BYTES + 8 * Integer.BYTES + 2 * Byte.BYTES;
+	private static final int STATUS_ROW_COUNT = UPDATE_BODY + 11 * Integer.BYTES + 4 * Byte.BYTES + 8 * Integer.BYTES + 2 * Byte.BYTES;
 
 	@Test
 	void payloadIdsAndVersionAreStable() {
-		assertEquals("5", HydrologyPayloads.PROTOCOL_VERSION);
+		assertEquals("6", HydrologyPayloads.PROTOCOL_VERSION);
 		assertEquals("reterraforged:hydrology/status_request_v1", HydrologyStatusRequestV1.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/control_request_v1", HydrologyControlRequestV1.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/update_v1", HydrologyUpdateV1.TYPE.id().toString());
@@ -112,7 +112,7 @@ class HydrologyPayloadCodecTest {
 		var reasons = List.of(Reason.NONE, Reason.WORLD_REFUSAL, Reason.OVER_NODE_BUDGET, Reason.OPEN_DOMAIN,
 			Reason.DAMAGED_ENTRY, Reason.STALE_ENTRY, Reason.NOT_ENOUGH_MEMORY, Reason.IO_ERROR, Reason.NOT_AVAILABLE,
 			Reason.NO_OWNED_LAND, Reason.OUTSIDE_BORDER, Reason.CAPACITY, Reason.ADAPTIVE_SUPPORT_UNCERTIFIED, Reason.FULL_MODE_TOO_LARGE,
-			Reason.QUICK_HYDROLOGY, Reason.FULL_MODE_MEMORY);
+			Reason.QUICK_HYDROLOGY, Reason.FULL_MODE_MEMORY, Reason.NO_COASTAL_BASIN);
 		// Empty rows, absent cursor, pending count, request key and request state precede the first reason.
 		int offset = STATUS_ROW_COUNT + 2 * Short.BYTES + 2 * Byte.BYTES + 3 * Integer.BYTES;
 		for (int tag = 0; tag < reasons.size(); tag++) {
@@ -153,7 +153,8 @@ class HydrologyPayloadCodecTest {
 	@Test
 	void snapshotRoundTripsForGuestsAndWithEveryCollectionFull() {
 		HydrologySnapshot guest = new HydrologySnapshot(ACTIVITY, null, List.of(), null, false, List.of(), List.of());
-		assertEquals(69, roundTrip(HydrologyUpdateV1.CODEC, update(guest), UPDATE_TAG, 0));
+		// The activity's thirteenth count, the islets, took the guest page from 69 to 73 bytes and the full one from 7706 to 7710.
+		assertEquals(73, roundTrip(HydrologyUpdateV1.CODEC, update(guest), UPDATE_TAG, 0));
 
 		List<Landmass> entries = IntStream.range(0, HydrologyLimits.MAX_STATUS_ROWS)
 			.mapToObj(i -> new Landmass(landmassId(i), new Point(-197_001, 899_002), new Bounds(-200_000, 895_000, -190_000, 900_000),
@@ -170,7 +171,7 @@ class HydrologyPayloadCodecTest {
 			.toList();
 		HydrologySnapshot full = new HydrologySnapshot(ACTIVITY, SETTINGS, entries, LANDMASS_ID, true, pending, tileStates);
 		int size = roundTrip(HydrologyUpdateV1.CODEC, update(full), UPDATE_TAG, 0);
-		assertEquals(7706, size);
+		assertEquals(7710, size);
 		assertTrue(size <= HydrologyLimits.MAX_UPDATE_BYTES);
 
 		var fast = new Settings(10_000, 0, 20, 8, 20, 32, 2, Quality.PRESET, Quality.BALANCED, 1_000_000,

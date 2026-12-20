@@ -212,6 +212,9 @@ public interface LandmassSource extends AutoCloseable {
 
 	/** What one computation is given and has to watch. */
 	interface Work {
+		/** Only speculative neighbour work needs the entire estimated peak up front. */
+		default boolean idle() { return false; }
+
 		/** The node budget the lattice is planned with: the exploration quality when the computation started. */
 		int nodeBudget();
 

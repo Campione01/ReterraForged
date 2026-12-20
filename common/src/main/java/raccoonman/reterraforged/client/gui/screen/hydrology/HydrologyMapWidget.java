@@ -16,7 +16,6 @@ import org.lwjgl.glfw.GLFW;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
 
-import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -29,9 +28,7 @@ import net.minecraft.resources.ResourceLocation;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialPanel;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiSprites;
 import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
@@ -45,8 +42,12 @@ import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
 final class HydrologyMapWidget extends AbstractWidget {
 	/** The note strip's offset from the map's corner, clear of the frame's brass mark. */
 	static final int NOTE_INSET = 6;
-	/** A narrow map's note wraps rather than hiding its end, to the previews' strip limit; the 115 px map of a 480x270 screen needs three. */
+	/** A narrow map's note wraps rather than hiding its end; a 134 px map needs two lines. */
 	static final int NOTE_LINES = 3;
+	/** The note's text starts right of its brass bar, and leaves this much to its right edge. */
+	static final int NOTE_TEXT_X = 7;
+	static final int NOTE_TEXT_RIGHT = 6;
+	static final int NOTE_TEXT_TOP = 3;
 
 	interface Listener {
 		/** A block was picked by a click or by Enter on the keyboard cross. */
@@ -58,7 +59,8 @@ final class HydrologyMapWidget extends AbstractWidget {
 	// A press that moves less than this many GUI pixels is a click, not a drag.
 	private static final double DRAG_SLOP = 2.0D;
 
-	private record TileTexture(DynamicTexture texture, ResourceLocation id, int version, @Nullable String selection) {
+	// The neighbours' versions count only while the tile holds the selection, whose ring runs on across the seams.
+	private record TileTexture(DynamicTexture texture, ResourceLocation id, int version, @Nullable String selection, List<Integer> seams) {
 	}
 
 	private final HydrologyScreenModel model;
@@ -123,7 +125,7 @@ final class HydrologyMapWidget extends AbstractWidget {
 				continue;
 			}
 			anyTile = true;
-			TileTexture texture = this.texture(key, tile);
+			TileTexture texture = this.texture(key, tile, visible);
 			double left = x + this.view.shareX(key.originX()) * this.width;
 			double top = y + this.view.shareZ(key.originZ()) * this.height;
 			float scale = (float) (HydrologyLimits.TILE_BLOCKS / (double) this.view.span() * this.width / HydrologyMapRaster.SIZE);
@@ -156,16 +158,23 @@ final class HydrologyMapWidget extends AbstractWidget {
 		}
 		Component badge = this.badge(visible);
 		if (badge != null) {
-			// Detail still to come: a strip in the idle state's tone, inside the frame's corner.
+			// Detail still to come: a quiet strip with a brass bar inside the frame's corner, without an icon that would read as a box to tick.
 			Locale locale = RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
 			List<String> lines = noteLines(font::width, badge.getString(), this.width, locale);
 			int w = noteWidth(font::width, lines, this.width);
-			FluvialPanel.drawStrip(canvas, x + NOTE_INSET, y + NOTE_INSET, w, FluvialPanel.stripHeight(lines.size()), StatusTone.IDLE, Util.getMillis());
+			int left = x + NOTE_INSET, top = y + NOTE_INSET, height = noteHeight(lines.size());
+			canvas.fill(left, top, left + w, top + height, HydrologyPalette.EDGE);
+			canvas.fill(left + 1, top + 1, left + w - 1, top + height - 1, HydrologyPalette.MAP_NOTE);
+			canvas.fill(left + 1, top + 1, left + 3, top + height - 1, HydrologyPalette.BRASS);
 			for (int i = 0; i < lines.size(); i++) {
-				canvas.text(lines.get(i), x + NOTE_INSET + FluvialPanel.STRIP_TEXT_X, y + NOTE_INSET + FluvialPanel.STRIP_TEXT_TOP + i * FluvialPanel.STRIP_LINE,
-					StatusTone.IDLE.badgeText);
+				canvas.text(lines.get(i), left + NOTE_TEXT_X, top + NOTE_TEXT_TOP + i * HydrologyLayout.LINE, HydrologyPalette.MAP_NOTE_TEXT);
 			}
 		}
+	}
+
+	/** The note's height for this many lines: a line of text with three pixels above and below, eleven more for each further line. */
+	static int noteHeight(int lines) {
+		return 2 * NOTE_TEXT_TOP + 9 + (Math.max(1, lines) - 1) * HydrologyLayout.LINE;
 	}
 
 	/** The note's lines on a map this wide: wrapped at the language's breaks, the last cut only when even three do not hold it. */
@@ -176,11 +185,11 @@ final class HydrologyMapWidget extends AbstractWidget {
 	/** The strip's width: its widest line with the strip's margins, never past the frame's inset. */
 	static int noteWidth(ToIntFunction<String> width, List<String> lines, int mapWidth) {
 		int widest = lines.stream().mapToInt(width).max().orElse(0);
-		return Math.min(mapWidth - 2 * NOTE_INSET, FluvialPanel.STRIP_TEXT_X + widest + 5);
+		return Math.min(mapWidth - 2 * NOTE_INSET, NOTE_TEXT_X + widest + NOTE_TEXT_RIGHT);
 	}
 
-	private static int noteTextWidth(int mapWidth) {
-		return mapWidth - 2 * NOTE_INSET - FluvialPanel.STRIP_TEXT_X - 5;
+	static int noteTextWidth(int mapWidth) {
+		return mapWidth - 2 * NOTE_INSET - NOTE_TEXT_X - NOTE_TEXT_RIGHT;
 	}
 
 	// One line about missing detail in view: river detail still loading or not resident, or owners not yet known.
@@ -213,13 +222,32 @@ final class HydrologyMapWidget extends AbstractWidget {
 		graphics.fill(cx, cy - arm, cx + 1, cy + arm + 1, color);
 	}
 
-	private TileTexture texture(HydrologyMapTile.Key key, HydrologyMapTile tile) {
+	private TileTexture texture(HydrologyMapTile.Key key, HydrologyMapTile tile, Set<HydrologyMapTile.Key> visible) {
 		int version = this.model.tileVersion(key);
+		boolean ringed = this.selectedId != null && tile.owners().stream().anyMatch(owner -> owner.id().equals(this.selectedId));
+		HydrologyMapTile[] beside = new HydrologyMapTile[4];
+		Integer[] seams = { -1, -1, -1, -1 };
+		if (ringed) {
+			// West, east, north, south: only the visible tiles are kept loaded, and at most four are.
+			for (HydrologyMapTile.Key other : visible) {
+				int dx = other.x() - key.x(), dz = other.z() - key.z();
+				if (Math.abs(dx) + Math.abs(dz) != 1) {
+					continue;
+				}
+				int side = dx < 0 ? 0 : dx > 0 ? 1 : dz < 0 ? 2 : 3;
+				beside[side] = this.model.tile(other);
+				if (beside[side] != null) {
+					seams[side] = this.model.tileVersion(other);
+				}
+			}
+		}
+		List<Integer> seamVersions = ringed ? List.of(seams) : List.of();
 		TileTexture current = this.textures.get(key);
-		if (current != null && current.version() == version && Objects.equals(current.selection(), this.selectedId)) {
+		if (current != null && current.version() == version && Objects.equals(current.selection(), this.selectedId) && current.seams().equals(seamVersions)) {
 			return current;
 		}
-		int[] argb = HydrologyMapRaster.paint(tile, this.model.river(key), this.selectedId);
+		int[] argb = HydrologyMapRaster.paint(tile, this.model.river(key), this.selectedId,
+			new HydrologyMapRaster.Around(beside[0], beside[1], beside[2], beside[3]));
 		DynamicTexture texture = current != null ? current.texture() : new DynamicTexture(new NativeImage(HydrologyMapRaster.SIZE, HydrologyMapRaster.SIZE, false));
 		NativeImage pixels = texture.getPixels();
 		for (int i = 0; i < argb.length; i++) {
@@ -228,7 +256,7 @@ final class HydrologyMapWidget extends AbstractWidget {
 		texture.upload();
 		ResourceLocation id = current != null ? current.id()
 			: Minecraft.getInstance().getTextureManager().register(RTFCommon.MOD_ID + "-hydrology-" + key.x() + "_" + key.z() + "-" + Integer.toUnsignedString(System.identityHashCode(this)), texture);
-		TileTexture updated = new TileTexture(texture, id, version, this.selectedId);
+		TileTexture updated = new TileTexture(texture, id, version, this.selectedId, seamVersions);
 		this.textures.put(key, updated);
 		return updated;
 	}

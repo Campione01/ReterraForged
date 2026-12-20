@@ -43,8 +43,8 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWor
  * settings cannot change.
  */
 class RealisticHydrologySettingsPage extends PresetEditorPage {
-	private static final Component START = Component.translatable(RTFTranslationKeys.GUI_BUTTON_START_FLUVIAL);
-	private static final Component RECALCULATE = Component.translatable(RTFTranslationKeys.GUI_BUTTON_RECALCULATE_FLUVIAL);
+	private static final Component START = FluvialStartLabel.START;
+	private static final Component RECALCULATE = FluvialStartLabel.RECALCULATE;
 	private static final Component CANCEL = Component.translatable(RTFTranslationKeys.GUI_BUTTON_CANCEL_FLUVIAL);
 	private static final Component CANCELLING = Component.translatable(RTFTranslationKeys.GUI_BUTTON_CANCELLING_FLUVIAL);
 	// What each label of the footer action does, shown as its tooltip.
@@ -315,8 +315,7 @@ class RealisticHydrologySettingsPage extends PresetEditorPage {
 		return switch (state) {
 			case COMPUTING -> CANCEL;
 			case CANCELLING -> CANCELLING;
-			case READY, PUBLISHING -> RECALCULATE;
-			default -> this.fluvialCoordinator().hasResult() ? RECALCULATE : START;
+			default -> FluvialStartLabel.of(state, this.fluvialCoordinator().hasResult());
 		};
 	}
 

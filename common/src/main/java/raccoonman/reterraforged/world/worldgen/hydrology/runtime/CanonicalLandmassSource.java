@@ -922,6 +922,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
             var planning = this.preparation.plan(plan.identity(), rule, profile);
             if (planning instanceof LandmassPreparation.Refused refused) return refusal(refused);
             var control = new PreparationWork() {
+                @Override public boolean idle() { return work.idle(); }
                 @Override public boolean reportNativeProgress() { return !profile.isFast(); }
                 @Override public int checkpoint(boolean await) { return work.checkpoint(await); }
                 @Override public int threadPriority() { return work.threadPriority(); }

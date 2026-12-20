@@ -178,7 +178,7 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 		var page = this.index.page(detailed ? after : null, detailed ? limit : 1);
 		var activity = new HydrologySnapshot.Activity(runtime.paused(), runtime.idle(), runtime.running(), runtime.queued(),
 			runtime.suspended(), runtime.memoryWaiting(), runtime.locating(), pending.count(),
-			totals.known(), totals.ready(), totals.refused(), totals.damaged());
+			totals.known(), totals.ready(), totals.refused(), totals.damaged(), totals.islets());
 		var dispatch = this.overlay.preparationDispatch();
 		boolean discoveryComplete = dispatch == null || dispatch.neighborDiscoveryComplete();
 		if (!detailed) {
@@ -306,7 +306,8 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 			public List<ManualPregenerationController.Target> targets() {
 				return scan.targets().stream().map(landmass -> new ManualPregenerationController.Target(
 					() -> WorldHydrology.this.overlay.screenStatus(landmass),
-					() -> WorldHydrology.this.overlay.offerManual(landmass))).toList();
+					() -> WorldHydrology.this.overlay.offerManual(landmass),
+					() -> WorldHydrology.this.overlay.cancelManual(landmass))).toList();
 			}
 		};
 	}

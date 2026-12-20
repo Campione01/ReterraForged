@@ -1,7 +1,9 @@
 package raccoonman.reterraforged.client.gui.screen.hydrology;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -24,6 +26,54 @@ import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 
 /** The screen's numbers and words, and both languages for every value the backend can send. */
 class HydrologyTextTest {
+	// The design's words for the screen: short labels, the limits in the hover hints. Key, Chinese, English.
+	private static final String[][] DESIGN_TEXT = {
+		{ "tab.landmasses", "\u9646\u5757 (%s)", "Landmasses (%s)" },
+		{ "tab.queue", "\u961f\u5217 (%s)", "Queue (%s)" },
+		{ "tab.map", "\u5730\u56fe", "Map" },
+		{ "detail.none", "\u672a\u9009\u4e2d\u9646\u5757", "No landmass selected" },
+		{ "detail.otherPage", "\u5728\u5217\u8868\u5176\u4ed6\u9875", "On another page" },
+		{ "detail.budget", "%s \u00b7 \u6700\u591a %s \u767e\u4e07\u91c7\u6837\u70b9", "%s \u00b7 up to %sM sample points" },
+		{ "detail.saved", "\u5df2\u4ece\u5b58\u6863\u52a0\u8f7d", "Loaded from save" },
+		{ "state.REFUSED", "\u5df2\u62d2\u7edd", "Refused" },
+		{ "legend.land", "\u672a\u8bc6\u522b\u9646\u5730", "Unidentified land" },
+		{ "queue.form", "\u65b0\u5efa\u8bf7\u6c42", "New request" },
+		{ "settings.saved", "\u66f4\u6539\u968f\u4e16\u754c\u81ea\u52a8\u4fdd\u5b58", "Changes save with the world" },
+		{ "section.compute", "\u8ba1\u7b97", "Computation" },
+		{ "section.runtime", "\u8fd0\u884c\u72b6\u6001", "Activity" },
+		{ "section.totals", "\u9646\u5757\u7edf\u8ba1", "Landmasses" },
+		{ "summary.compact", "%s/%s", "%s/%s" },
+		{ "map.viewDetail", "\u67e5\u770b\u8be6\u60c5", "Details" },
+		{ "map.confirmPoint", "\u786e\u8ba4\u4f4d\u7f6e", "Use point" },
+		{ "legend.title", "\u56fe\u4f8b", "Legend" },
+		{ "queue.mapHint", "\u70b9\u51fb\u5730\u56fe\u9009\u70b9", "Click map to pick" },
+		{ "queue.pickOnMap", "\u5728\u5730\u56fe\u9009\u70b9", "Pick on map" },
+	};
+
+	@Test
+	void theScreensLabelsReadAsTheDesignWordsThem() throws Exception {
+		JsonObject english = TranslationCoverageTestAccess.lang("en_us");
+		JsonObject chinese = TranslationCoverageTestAccess.lang("zh_cn");
+		for (String[] row : DESIGN_TEXT) {
+			String key = "reterraforged.gui.hydrology." + row[0];
+			assertEquals(row[1], chinese.get(key).getAsString(), "zh_cn " + key);
+			assertEquals(row[2], english.get(key).getAsString(), "en_us " + key);
+		}
+		// The summaries and the hints carry their numbers and say a limit only on hover.
+		for (String key : new String[] { RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_IDLE, RTFTranslationKeys.GUI_HYDROLOGY_SUMMARY_ACTIVE,
+			RTFTranslationKeys.GUI_HYDROLOGY_EFFECTIVE }) {
+			assertEquals(TranslationCoverageTestAccess.placeholders(english.get(key).getAsString()), TranslationCoverageTestAccess.placeholders(chinese.get(key).getAsString()), key);
+			assertTrue(chinese.get(key).getAsString().length() <= 40 && english.get(key).getAsString().length() <= 64, key + " stays a short line");
+		}
+		for (String key : new String[] { RTFTranslationKeys.GUI_HYDROLOGY_SHOW_ON_MAP_DISABLED, RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED,
+			RTFTranslationKeys.GUI_HYDROLOGY_LEGEND_TOOLTIP_REFUSED, RTFTranslationKeys.GUI_HYDROLOGY_LEGEND_TOOLTIP_QUICK, RTFTranslationKeys.GUI_HYDROLOGY_LEGEND_TOOLTIP_UNCOMPUTED,
+			RTFTranslationKeys.GUI_HYDROLOGY_LEGEND_TOOLTIP_UNKNOWN }) {
+			assertTrue(english.has(key) && chinese.has(key), key);
+			assertNotEquals(english.get(key), chinese.get(key), key);
+		}
+		assertEquals(4, TranslationCoverageTestAccess.placeholders(chinese.get(RTFTranslationKeys.GUI_HYDROLOGY_EFFECTIVE).getAsString()));
+	}
+
 	private static String key(Component component) {
 		return ((TranslatableContents) component.getContents()).getKey();
 	}
@@ -145,7 +195,7 @@ class HydrologyTextTest {
 				problems.add("zh_cn lacks " + key);
 			} else if (TranslationCoverageTestAccess.placeholders(en) != TranslationCoverageTestAccess.placeholders(zh)) {
 				problems.add("placeholders of " + key);
-			} else if (en.equals(zh) && !en.matches("[%s, XZ]*")) {
+			} else if (en.equals(zh) && !en.matches("[%s, XZ/]*")) {
 				problems.add("zh_cn " + key + " is still English");
 			}
 		}

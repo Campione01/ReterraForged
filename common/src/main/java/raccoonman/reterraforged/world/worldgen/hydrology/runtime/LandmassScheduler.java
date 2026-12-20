@@ -68,6 +68,8 @@ final class LandmassScheduler {
 
 	/** What a running body may ask and tell. */
 	interface Run {
+		LandmassPriority priority();
+
 		/** True on close, or when a legacy run must restart. A resumable pause is not a cancellation. */
 		boolean cancelled();
 
@@ -178,7 +180,8 @@ final class LandmassScheduler {
 			this.fraction = Math.clamp(fraction, 0.0, 1.0);
 		}
 
-		LandmassPriority priority() {
+		@Override
+		public LandmassPriority priority() {
 			return this.priority;
 		}
 
@@ -398,6 +401,7 @@ final class LandmassScheduler {
 		synchronized (this.lock) {
 			if (this.closed) return;
 			if (this.reclaimSuspendedIdle() || this.currentIdleAllowance() != this.admittedIdleWorkers
+				|| foregroundPending() && this.idleCoordinator() != null && this.heapPressure.getAsBoolean()
 				|| this.admittedIdleWorkers > 0 && SPECULATIVE_OWNER.get() == null && !this.queue.isEmpty()) {
 				this.dispatch();
 			}
@@ -449,6 +453,31 @@ final class LandmassScheduler {
 			}
 			this.dispatch();
 		}
+	}
+
+	// A manual request has been durably withdrawn. Never restart it on preemption or a later GC.
+	void cancelManual(Job job) {
+		NaturalGcNotifications.Subscription idle;
+		synchronized (this.lock) {
+			if (job.committing || job.state == State.DONE) return;
+			job.evicted = true;
+			job.stop = true;
+			if (job.state == State.WAITING_FOR_GC) {
+				this.memoryWaits.removeIf(wait -> {
+					if (wait.job != job) return false;
+					wait.expiration.cancel(false);
+					return true;
+				});
+			} else if (!this.queue.remove(job)) {
+				this.lock.notifyAll();
+				return;
+			}
+			job.state = State.DONE;
+			idle = this.detachIdleGcSubscription();
+			this.dispatch();
+		}
+		if (idle != null) idle.close();
+		job.failed.accept(new SpeculationEvicted());
 	}
 
 	/** Withdraw just the temporary promotion. The flight retains its place and all other requests. */
@@ -990,7 +1019,10 @@ final class LandmassScheduler {
 			if (subscription != null) {
 				this.gcRefusals--;
 			}
-			if (!completed && !this.closed && !job.resumable && job.stop && failure instanceof CancellationException) {
+			if (!completed && job.evicted && !this.closed) {
+				job.state = State.DONE;
+				failure = new SpeculationEvicted();
+			} else if (!completed && !this.closed && !job.resumable && job.stop && failure instanceof CancellationException) {
 				// Stopped for more urgent work or a pause: it keeps its place in the queue and starts over when its turn comes.
 				job.state = State.QUEUED;
 				job.stop = false;
@@ -1001,10 +1033,7 @@ final class LandmassScheduler {
 				failure = null;
 			} else {
 				job.state = State.DONE;
-				if (!completed && failure instanceof CancellationException) {
-					if (this.closed) failure = closedFailure();
-					else if (job.evicted) failure = new SpeculationEvicted();
-				}
+				if (!completed && this.closed && failure instanceof CancellationException) failure = closedFailure();
 			}
 			idle = this.detachIdleGcSubscription();
 			this.dispatch();

@@ -52,7 +52,8 @@ public final class HydrologyViewIndex implements AutoCloseable {
 		public Page { entries = List.copyOf(entries); }
 	}
 
-	public record Counts(int known, int ready, int refused, int damaged) {
+	/** Refused leaves out the islets, which are counted on their own. */
+	public record Counts(int known, int ready, int refused, int damaged, int islets) {
 	}
 
 	private final LandmassStore store;
@@ -70,7 +71,7 @@ public final class HydrologyViewIndex implements AutoCloseable {
 	private long savedMaskBytes;
 	private int maskReadsRemaining = MASK_READS_PER_SLICE;
 	private int seededOffset;
-	private int ready, refused, damaged;
+	private int ready, refused, damaged, islets;
 	private boolean historicalComplete, liveComplete;
 	private volatile boolean closed;
 
@@ -193,7 +194,7 @@ public final class HydrologyViewIndex implements AutoCloseable {
 	}
 
 	public Counts counts() {
-		return new Counts(this.rows.size(), this.ready, this.refused, this.damaged);
+		return new Counts(this.rows.size(), this.ready, this.refused, this.damaged, this.islets);
 	}
 
 	public @Nullable Point ownedPoint(String id) {
@@ -388,6 +389,7 @@ public final class HydrologyViewIndex implements AutoCloseable {
 	private void count(@Nullable State state, int change) {
 		if (state == State.READY) this.ready += change;
 		else if (state == State.REFUSED) this.refused += change;
+		else if (state == State.RTF_RIVERS) this.islets += change;
 		else if (state == State.DAMAGED) this.damaged += change;
 	}
 
@@ -472,6 +474,7 @@ public final class HydrologyViewIndex implements AutoCloseable {
 	private static Reason refusal(String kind) {
 		return switch (kind) {
 			case "ADAPTIVE_SUPPORT_UNCERTIFIED" -> Reason.ADAPTIVE_SUPPORT_UNCERTIFIED;
+			case "NO_COASTAL_BASIN" -> Reason.NO_COASTAL_BASIN;
 			case "FULL_MODE_TOO_LARGE" -> Reason.FULL_MODE_TOO_LARGE;
 			case "TOO_LARGE_FOR_BUDGET" -> Reason.OVER_NODE_BUDGET;
 			case "NOT_ENOUGH_MEMORY" -> Reason.NOT_ENOUGH_MEMORY;
@@ -501,7 +504,12 @@ public final class HydrologyViewIndex implements AutoCloseable {
 
 		private Row(String id) { this.id = id; }
 		private @Nullable Bounds riverBounds() { return this.liveRiverBounds == null ? this.savedRiverBounds : this.liveRiverBounds; }
-		private @Nullable State statusState() { return this.saved == null && this.liveStatus == null ? null : this.status().state(); }
+		// The state a row is counted under: an islet apart from the refusals.
+		private @Nullable State statusState() {
+			if (this.saved == null && this.liveStatus == null) return null;
+			Landmass status = this.status();
+			return status.mapState() == State.RTF_RIVERS ? State.RTF_RIVERS : status.state();
+		}
 		private Landmass status() {
 			if (this.liveStatus == null || this.liveStatus.state() == State.UNCOMPUTED && this.saved != null) return Objects.requireNonNull(this.saved);
 			return this.liveStatus;
@@ -523,5 +531,6 @@ public final class HydrologyViewIndex implements AutoCloseable {
 		this.ready = 0;
 		this.refused = 0;
 		this.damaged = 0;
+		this.islets = 0;
 	}
 }

@@ -14,6 +14,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.StringRepresentable;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.biome.Continentalness;
 import raccoonman.reterraforged.world.worldgen.biome.Erosion;
 import raccoonman.reterraforged.world.worldgen.biome.Humidity;
@@ -42,7 +43,9 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		if(worldLookup == null) {
 			return 0.0D;
 		}
-		Cell cell = new Cache2d().sampleQuart(worldLookup, ctx.blockX(), ctx.blockZ(), true, worldLookup.requiresSamplerTile(false));
+		boolean load = worldLookup.requiresSamplerTile(false);
+		Cell cell = load ? null : HydrologySearch.oceanCell(worldLookup, ctx.blockX(), ctx.blockZ());
+		if (cell == null) cell = new Cache2d().sampleQuart(worldLookup, ctx.blockX(), ctx.blockZ(), true, load);
 		return this.field.read(cell, worldLookup.getHeightmap());
 	}
 

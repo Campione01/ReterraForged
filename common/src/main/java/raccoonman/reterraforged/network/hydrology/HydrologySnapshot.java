@@ -47,11 +47,20 @@ public record HydrologySnapshot(Activity activity, Settings settings, List<Landm
 		return HydrologyUpdate.Kind.SNAPSHOT;
 	}
 
+	/**
+	 * Refused counts real refusals only. Islets are the landmasses refused because no drainage basin of theirs reaches the coast
+	 * at the solve lattice's scale: too small for a river system of their own, they keep RTF's rivers by design.
+	 */
 	public record Activity(boolean paused, boolean idle, int running, int queued, int suspended, int waitingForMemory,
-		int locating, int manualPending, int known, int ready, int refused, int damaged) {
+		int locating, int manualPending, int known, int ready, int refused, int damaged, int islets) {
+		public Activity(boolean paused, boolean idle, int running, int queued, int suspended, int waitingForMemory,
+			int locating, int manualPending, int known, int ready, int refused, int damaged) {
+			this(paused, idle, running, queued, suspended, waitingForMemory, locating, manualPending, known, ready, refused, damaged, 0);
+		}
+
 		public Activity {
 			if (running < 0 || queued < 0 || suspended < 0 || waitingForMemory < 0 || locating < 0 || manualPending < 0
-				|| known < 0 || ready < 0 || refused < 0 || damaged < 0) {
+				|| known < 0 || ready < 0 || refused < 0 || damaged < 0 || islets < 0) {
 				throw new IllegalArgumentException("Invalid hydrology activity counts");
 			}
 		}
@@ -99,8 +108,11 @@ public record HydrologySnapshot(Activity activity, Settings settings, List<Landm
 
 	public enum Quality { PRESET, DRAFT, FAST, BALANCED, DETAILED }
 
-	/** QUICK_HYDROLOGY is the map's distinct color for a ready FAST island. */
-	public enum State { UNCOMPUTED, QUEUED, COMPUTING, READY, REFUSED, DAMAGED, TEMPORARILY_UNAVAILABLE, QUICK_HYDROLOGY }
+	/**
+	 * QUICK_HYDROLOGY is the map's distinct color for a ready FAST island, and RTF_RIVERS its neutral one for an islet refused with
+	 * NO_COASTAL_BASIN, which keeps RTF's rivers.
+	 */
+	public enum State { UNCOMPUTED, QUEUED, COMPUTING, READY, REFUSED, DAMAGED, TEMPORARILY_UNAVAILABLE, QUICK_HYDROLOGY, RTF_RIVERS }
 
 	public enum QueueState { NONE, LOOKUP, WAITING_FOR_SLOT, SUSPENDING, SUSPENDED, WAITING_FOR_MEMORY }
 
@@ -115,7 +127,7 @@ public record HydrologySnapshot(Activity activity, Settings settings, List<Landm
 	public enum Reason {
 		NONE, WORLD_REFUSAL, OVER_NODE_BUDGET, OPEN_DOMAIN, DAMAGED_ENTRY, STALE_ENTRY, NOT_ENOUGH_MEMORY,
 		IO_ERROR, NOT_AVAILABLE, NO_OWNED_LAND, OUTSIDE_BORDER, CAPACITY, ADAPTIVE_SUPPORT_UNCERTIFIED, FULL_MODE_TOO_LARGE,
-		QUICK_HYDROLOGY, FULL_MODE_MEMORY
+		QUICK_HYDROLOGY, FULL_MODE_MEMORY, NO_COASTAL_BASIN
 	}
 
 	public enum Origin { LIVE, COMMITTED_METADATA }
@@ -146,8 +158,9 @@ public record HydrologySnapshot(Activity activity, Settings settings, List<Landm
 				startedAtMillis, finishedAtMillis, elapsedMillis, reason, origin, -1, -1);
 		}
 
-		/** Ready rows carry the FAST marker or the cause of the switch. Tiles have room only for the state. */
+		/** Ready rows carry the FAST marker or the cause of the switch, and an islet's refusal its cause. Tiles have room only for the state. */
 		public State mapState() {
+			if (this.state == State.REFUSED && this.reason == Reason.NO_COASTAL_BASIN) return State.RTF_RIVERS;
 			return this.state == State.READY && this.reason != Reason.NONE ? State.QUICK_HYDROLOGY : this.state;
 		}
 

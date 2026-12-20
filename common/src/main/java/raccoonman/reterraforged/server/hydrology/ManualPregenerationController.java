@@ -53,7 +53,10 @@ public final class ManualPregenerationController {
 	}
 
 	/** The status is passive. An offer joins or starts the same flight used by exploration. */
-	public record Target(Supplier<Landmass> status, Runnable offer) {
+	public record Target(Supplier<Landmass> status, Runnable offer, Runnable cancel) {
+		public Target(Supplier<Landmass> status, Runnable offer) {
+			this(status, offer, () -> {});
+		}
 	}
 
 	public record Outcome(Result code, @Nullable RequestKey key, int affected) {
@@ -124,6 +127,7 @@ public final class ManualPregenerationController {
 		if (this.active == entry) {
 			Target target = entry.nextTarget();
 			if (hasFlight(target)) {
+				target.cancel().run();
 				this.draining = target;
 				admitted = 1;
 			}

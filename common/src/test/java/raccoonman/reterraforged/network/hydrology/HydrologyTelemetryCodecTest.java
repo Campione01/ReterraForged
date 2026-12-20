@@ -64,7 +64,7 @@ class HydrologyTelemetryCodecTest {
 		assertEquals("reterraforged:hydrology/runtime_status_v2", RuntimeStatusV2.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/creation_status_v2", CreationStatusV2.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/arrival_status_v2", ArrivalStatusV2.TYPE.id().toString());
-		assertEquals("5", HydrologyPayloads.PROTOCOL_VERSION);
+		assertEquals("6", HydrologyPayloads.PROTOCOL_VERSION);
 	}
 
 	@Test

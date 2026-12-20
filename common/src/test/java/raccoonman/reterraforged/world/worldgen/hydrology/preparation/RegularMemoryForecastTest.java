@@ -159,7 +159,20 @@ class RegularMemoryForecastTest {
 			var account = account(MAX, MAX - free.get());
 			try (var heap = prep.new HeapAllowance(plan, account)) {
 				heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - (32L << 20));
-				heap.planSurvey(input);
+				var idle = new PreparationWork() {
+					@Override public boolean idle() { return true; }
+					@Override public boolean cancelled() { return false; }
+					@Override public int checkpoint(boolean await) { return 1; }
+					@Override public int threadPriority() { return Thread.MIN_PRIORITY; }
+				};
+				if (deficit == 0) {
+					heap.planSurvey(input, idle);
+				} else {
+					var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> heap.planSurvey(input, idle));
+					assertEquals(peak, refused.outcome().memory().requiredBytes());
+					assertEquals(peak - 1, refused.outcome().memory().availableBytes());
+				}
+				heap.planSurvey(input, PreparationWork.fixed(1, Thread.NORM_PRIORITY, () -> false));
 				assertEquals(Long.MAX_VALUE, heap.surveyLimit(), "shore recovery is unchanged");
 				heap.handoff(1, () -> false);
 				assertEquals(deficit == 0 ? Long.MAX_VALUE : NativePublicationSurvey.boundedBytes(layout, 27_000_832, true),

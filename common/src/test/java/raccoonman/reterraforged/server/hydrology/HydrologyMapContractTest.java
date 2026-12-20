@@ -101,6 +101,30 @@ class HydrologyMapContractTest {
 		}
 	}
 
+	// An islet whose basins never reach the coast keeps RTF's rivers: its row stays a refusal with its own reason, its map
+	// state is the neutral RTF rivers, and it counts apart from the real refusals.
+	@Test
+	void anIsletKeepsRtfRiversAndCountsApartFromTheRefusals() throws Exception {
+		var store = this.store();
+		var islet = descriptor(0, 0);
+		var refused = descriptor(256, 0);
+		store.commitRefusal(islet.id().value(), BUDGET, mask(islet), new PreparedLandmass.Refusal("NO_COASTAL_BASIN", false, "fixture islet"), islet);
+		store.commitRefusal(refused.id().value(), BUDGET, mask(refused),
+			new PreparedLandmass.Refusal("TOO_LARGE_FOR_BUDGET", false, "fixture refusal"), refused);
+		var reopened = LandmassStore.open(this.root, storeIdentity(), ignored -> { });
+		try (var overlay = idleOverlay(); var index = new HydrologyViewIndex(reopened, overlay)) {
+			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
+			var row = row(index, islet);
+			assertEquals(State.REFUSED, row.state(), "the row stays a refusal");
+			assertEquals(HydrologySnapshot.Reason.NO_COASTAL_BASIN, row.reason());
+			assertEquals(State.RTF_RIVERS, row.mapState());
+			assertEquals(State.REFUSED, row(index, refused).mapState());
+			assertEquals(new HydrologyViewIndex.Counts(2, 0, 1, 0, 1), index.counts());
+			assertEquals(State.RTF_RIVERS, index.tile(ORIGIN, false).owners().stream()
+				.filter(owner -> owner.id().equals(islet.id().value())).findFirst().orElseThrow().state());
+		}
+	}
+
 	@Test
 	void historicalStatusAndKnownIdLookupArePassiveEvenForStaleEntries() throws Exception {
 		LandmassStore store = this.store();
@@ -132,7 +156,7 @@ class HydrologyMapContractTest {
 			assertNull(index.ownedPoint(unsupportedFormat.id().value()));
 			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
 			assertTrue(index.page(null, 64).complete());
-			assertEquals(new HydrologyViewIndex.Counts(4, 1, 0, 1), index.counts());
+			assertEquals(new HydrologyViewIndex.Counts(4, 1, 0, 1, 0), index.counts());
 			var firstPage = index.page(null, 2);
 			assertNotNull(firstPage.nextAfter());
 			var rest = index.page(firstPage.nextAfter(), 100);
@@ -167,7 +191,7 @@ class HydrologyMapContractTest {
 			index.advance();
 			assertEquals(State.REFUSED, row(index, lateDomain).state());
 			assertEquals(HydrologySnapshot.Reason.OVER_NODE_BUDGET, row(index, lateDomain).reason());
-			assertEquals(new HydrologyViewIndex.Counts(5, 1, 1, 1), index.counts());
+			assertEquals(new HydrologyViewIndex.Counts(5, 1, 1, 1, 0), index.counts());
 			assertEquals(0, overlay.bitmap().filledPages());
 			assertEquals(0, overlay.stats().cellsResolved());
 			assertTrue(overlay.stats().located().isEmpty());
@@ -391,7 +415,7 @@ class HydrologyMapContractTest {
 			index.advanceLive(loaded.reversed());
 			assertEquals(3, index.counts().known());
 			index.advanceLive(loaded.stream().filter(landmass -> landmass.id().equals(remaining.id().value())).toList());
-			assertEquals(new HydrologyViewIndex.Counts(2, 1, 0, 0), index.counts());
+			assertEquals(new HydrologyViewIndex.Counts(2, 1, 0, 0, 0), index.counts());
 			assertEquals(HydrologySnapshot.Origin.LIVE, row(index, remaining).origin());
 			assertEquals(HydrologySnapshot.Origin.COMMITTED_METADATA, row(index, saved).origin());
 			assertEquals(new HydrologySnapshot.Point(0, 0), index.ownedPoint(saved.id().value()));

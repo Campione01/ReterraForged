@@ -30,7 +30,7 @@ class DatapackPublicationTranslationTest {
 		var transaction = publication.transaction();
 		assertEquals(DatapackPublicationTransaction.State.FAILED, transaction.state());
 		assertEquals("REALISTIC world creation requires the current READY fluvial result", transaction.error());
-		assertStatus(transaction, RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT);
+		assertStatus(transaction, RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START);
 	}
 
 	@Test

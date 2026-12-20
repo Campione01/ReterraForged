@@ -40,9 +40,10 @@ class HydrologyExportTest {
 		var export = screen.exportButton();
 		assertTrue(export.visible, "an operator sees Export");
 		assertTrue(export.active);
-		assertTrue(export.getX() + export.getWidth() <= screen.layout().done().x() - 8, "Export sits left of Done");
-		assertTrue(export.getX() >= screen.layout().content().x());
-		assertEquals(screen.layout().done().y(), export.getY());
+		var done = screen.doneButton();
+		assertEquals(export.getRight() + 6, done.getX(), "Export sits 6 px left of Done");
+		assertEquals(done.getY(), export.getY());
+		assertEquals(640 - done.getRight(), export.getX(), "the two are centred together");
 
 		export.onPress();
 		assertEquals(List.of(HydrologyScreen.EXPORT_COMMAND), channel.sent);
@@ -88,22 +89,47 @@ class HydrologyExportTest {
 		assertTrue(this.open(new RecordingHook(), new Channel(true)).pauseButton().visible, "an operator of a computing world pauses");
 	}
 
-	// Minecraft's GUI is never narrower than 320: Done gives way down to 100 so that Export stays on its left, whole.
+	// Minecraft's GUI is never narrower than 320: Export is never hidden for room, and the pair stays centred and whole.
 	@Test
 	void exportStaysReachableOnANarrowScreen() {
-		for (int width : new int[] { 320, 330, 347, 348, 400, 427, 480, 640, 960 }) {
-			HydrologyScreen screen = this.open(new RecordingHook(), new Channel(true), width, 240);
+		for (int[] size : new int[][] { { 320, 240 }, { 360, 240 }, { 400, 240 }, { 427, 240 }, { 480, 270 }, { 640, 400 }, { 768, 480 }, { 960, 600 } }) {
+			HydrologyScreen screen = this.open(new RecordingHook(), new Channel(true), size[0], size[1]);
 			var export = screen.exportButton();
-			var done = screen.layout().done();
-			String where = "width " + width + " export " + export.getRectangle() + " done " + done;
+			var done = screen.doneButton();
+			String where = size[0] + "x" + size[1] + " export " + export.getRectangle() + " done " + done.getRectangle();
 			assertTrue(export.visible, where);
-			assertTrue(export.getWidth() >= 90 && export.getWidth() <= HydrologyScreen.EXPORT_WIDTH, where);
-			assertTrue(export.getX() >= screen.layout().content().x() && export.getRight() <= done.x() - 8, where);
-			assertTrue(done.width() >= HydrologyLayout.MIN_DONE_WIDTH && done.width() <= HydrologyLayout.DONE_WIDTH, where);
-			assertTrue(Math.abs(done.x() + done.width() / 2 - width / 2) <= 1, "Done stays centred: " + where);
+			assertEquals(screen.layout().footer().export(), rect(export), where);
+			assertEquals(screen.layout().footer().donePaired(), rect(done), where);
+			assertTrue(export.getX() >= 0 && done.getRight() <= size[0] && export.getRight() < done.getX(), where);
+			assertTrue(Math.abs(export.getX() - (size[0] - done.getRight())) <= 1, "the pair stays centred: " + where);
+			assertTrue(export.getWidth() >= 76, where);
 		}
-		assertEquals(HydrologyLayout.DONE_WIDTH, this.open(new RecordingHook(), new Channel(true), 640, 400).layout().done().width(),
-			"a wide screen keeps the full Done");
+		var reference = this.open(new RecordingHook(), new Channel(true), 768, 480);
+		assertEquals(new HydrologyLayout.Rect(277, 453, 88, 20), rect(reference.exportButton()));
+		assertEquals(new HydrologyLayout.Rect(371, 453, 120, 20), rect(reference.doneButton()));
+	}
+
+	// Without the export node Done stands alone in the middle; while the first page is awaited it keeps Export's place, so it does
+	// not move when the page comes.
+	@Test
+	void doneStandsAloneWithoutExportAndKeepsItsPlaceUntilThePageComes() {
+		HydrologyScreen alone = this.open(new RecordingHook(), new Channel(false), 768, 480);
+		assertEquals(new HydrologyLayout.Rect(324, 453, 120, 20), rect(alone.doneButton()));
+		List<Runnable> gameThread = new ArrayList<>();
+		HydrologyScreen waiting = this.open(new RecordingHook(gameThread::add, body -> body), new Channel(true), 768, 480);
+		assertEquals(HydrologyScreen.Mode.WAITING, waiting.mode());
+		assertFalse(waiting.exportButton().visible, "nothing to export before the page");
+		var before = rect(waiting.doneButton());
+		assertEquals(waiting.layout().footer().donePaired(), before);
+		List.copyOf(gameThread).forEach(Runnable::run);
+		waiting.tick();
+		assertEquals(HydrologyScreen.Mode.OPERATOR, waiting.mode());
+		assertTrue(waiting.exportButton().visible);
+		assertEquals(before, rect(waiting.doneButton()), "Done did not move");
+	}
+
+	private static HydrologyLayout.Rect rect(net.minecraft.client.gui.components.AbstractWidget widget) {
+		return new HydrologyLayout.Rect(widget.getX(), widget.getY(), widget.getWidth(), widget.getHeight());
 	}
 
 	private HydrologyScreen open(RecordingHook hook, Channel channel) {

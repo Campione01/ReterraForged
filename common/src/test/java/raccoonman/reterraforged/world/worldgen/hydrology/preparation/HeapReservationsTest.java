@@ -33,6 +33,24 @@ class HeapReservationsTest {
 	private static HeapReservations account() { return new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {})); }
 
 	@Test
+	void onlyALiveDeficitWithinOneFifthOfTheRequestCanTriggerFinalCollection() {
+		long max = 8L << 30, required = 500 * MIB + 3;
+		long boundary = 400 * MIB + 3;
+		var free = new AtomicLong(Origin.OTHER.headroom(max) + boundary);
+		var ledger = new HeapReservations(new AdmissionCollector(() -> 0, () -> {}), () -> 0, max, free::get);
+		try (var owner = ledger.open()) {
+			Runnable request = () -> owner.admitSolve(required, required, 0, 0, max, NOTHING);
+			var atLimit = assertThrows(HeapReservations.Shortage.class, request::run);
+			assertEquals(boundary, atLimit.available());
+			assertTrue(owner.nearMiss(atLimit));
+			free.decrementAndGet();
+			assertFalse(owner.nearMiss(assertThrows(HeapReservations.Shortage.class, request::run)));
+			assertFalse(owner.nearMiss(owner.refusal(required, required - 1, NOTHING)), "fixed budget");
+			assertEquals(0, ledger.reserved());
+		}
+	}
+
+	@Test
 	void idleOwnerSeesItsActualReferenceArrayUntilIndexRetirement() {
 		var vm = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
 		int width = Boolean.parseBoolean(vm.getVMOption("UseCompressedOops").getValue()) ? 4 : 8;

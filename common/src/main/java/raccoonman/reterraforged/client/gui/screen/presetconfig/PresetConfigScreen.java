@@ -2,6 +2,7 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -80,6 +81,9 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	// For a screen without a session, which owns its coordinator and so its failures.
 	private Object lastAnnouncedFluvialFailure;
 	private EditorNoticeScope notices = new EditorNoticeScope();
+	// Why Done could not save the preset, under the editor until Done is pressed again or the page changes.
+	@Nullable
+	private Component saveFailure;
 	private boolean resourcesClosed;
 	private boolean resizing;
 	private final PresetFiles presetFiles;
@@ -108,7 +112,8 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles,
 		@Nullable PresetEditorSession session) {
 		this.fluvialCoordinator = fluvialCoordinator;
-		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision));
+		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision,
+			() -> FluvialStartLabel.of(fluvialCoordinator.state(), fluvialCoordinator.hasResult())));
 		this.datapackExport = new DatapackExport(background, client);
 		this.currentPage = page;
 		this.presetFiles = presetFiles;
@@ -144,6 +149,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 			return;
 		}
 		this.realisticPublication.transaction().clearFailure();
+		this.saveFailure = null;
 		this.notices.end();
 		super.onClose();
 		if (this.estimateSession != null) {
@@ -171,14 +177,18 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.commitAndClose(entry, entry == null ? null : entry.getPreset());
 	}
 
-	// Done saves the preset it applied or published without asking; the editor closes as it did before, even when the save failed.
+	// Done saves the preset it applied or published without asking. A failed save keeps the editor open under the reason: Done tries
+	// again, and Cancel asks whether to leave without saving.
 	void commitAndClose(@Nullable PresetEntry entry, @Nullable Preset preset) {
 		if (this.writing()) {
 			return;
 		}
 		if (entry != null && preset != null
-			&& PresetExitGuard.decide(PresetExitGuard.Exit.DONE, true, entry.differsFromSaved(preset), entry.isBuiltin()) == PresetExitGuard.Outcome.COMMIT) {
-			this.save(entry, preset);
+			&& PresetExitGuard.decide(PresetExitGuard.Exit.DONE, true, entry.differsFromSaved(preset), entry.isBuiltin()) == PresetExitGuard.Outcome.COMMIT
+			&& !this.save(entry, preset)) {
+			// A publication may have shown the game's datapack screens in the meantime.
+			if (this.minecraft == null || this.minecraft.screen != this) this.reshow();
+			return;
 		}
 		this.closeNow();
 	}
@@ -193,6 +203,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	private void turnPage(Page page) {
 		if (page != this.currentPage) {
 			this.realisticPublication.transaction().clearFailure();
+			this.saveFailure = null;
 		}
 		boolean inEditor = this.currentPage instanceof PresetEditorPage;
 		if (inEditor && !(page instanceof PresetEditorPage)) {
@@ -240,17 +251,24 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	boolean save(PresetEntry entry, Preset preset) {
 		try {
 			this.presetFiles.save(entry, preset);
+			this.saveFailure = null;
 			return true;
 		} catch (IOException | RuntimeException failure) {
 			RTFCommon.LOGGER.error("Failed to save preset {}", entry.getName().getString(), failure);
+			this.saveFailure = Component.translatable(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED_STAY, entry.getName().getString(), saveReason(failure));
 			this.reportSaveFailure(entry, failure);
 			return false;
 		}
 	}
 
 	void reportSaveFailure(PresetEntry entry, Exception failure) {
-		Toasts.notify(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED, Component.literal(entry.getName().getString() + ": " + reason(failure)), SystemToastId.PACK_LOAD_FAILURE,
-			StatusTone.FAILED);
+		Toasts.notify(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED, Component.literal(entry.getName().getString() + ": " + saveReason(failure).getString()),
+			SystemToastId.PACK_LOAD_FAILURE, StatusTone.FAILED);
+	}
+
+	// A read-only or locked file names only its path; the player is told what that means.
+	static Component saveReason(Exception failure) {
+		return failure instanceof AccessDeniedException ? Component.translatable(RTFTranslationKeys.GUI_PRESET_SAVE_READ_ONLY) : Component.literal(reason(failure));
 	}
 
 	// A legacy Done whose datapack could not be written or applied: the editor stays open and nothing is saved.
@@ -286,6 +304,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	@Override
 	public boolean onDone() {
 		this.realisticPublication.transaction().clearFailure();
+		this.saveFailure = null;
 		return super.onDone();
 	}
 
@@ -324,16 +343,18 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		DatapackPublicationTransaction transaction = this.realisticPublication.transaction();
 		Component status = this.publicationStatus();
 		if (status != null) {
-			StatusTone tone = transaction.state() == DatapackPublicationTransaction.State.FAILED ? StatusTone.FAILED : StatusTone.COMPUTING;
+			StatusTone tone = transaction.busy() ? StatusTone.COMPUTING : StatusTone.FAILED;
 			PublicationStatusLine.draw(guiGraphics, this.font, status.getString(), RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected()),
 				this.width, this.height, tone);
 		}
 	}
 
+	/** The line under the editor: the publication's state or failure, else a save that failed. */
 	@Nullable Component publicationStatus() {
 		DatapackPublicationTransaction transaction = this.realisticPublication.transaction();
 		transaction.clearFailureAfterPreviewChange();
-		return transaction.status();
+		Component status = transaction.status();
+		return status != null ? status : this.saveFailure;
 	}
 
 	public FluvialPreviewCoordinator fluvialCoordinator() {
@@ -472,8 +493,23 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		PackRepository repository = path.getSecond();
 		repository.reload();
 		if(repository.addPack("file/" + exportPath.getFileName())) {
-			this.parent.tryApplyNewDataPacks(repository, false, (data) -> {
-			});
+			DatapackApplicationBridge bridge = (DatapackApplicationBridge) this.parent;
+			bridge.reterraforged$setDatapackApplicationListener(this::legacyApplied);
+			try {
+				this.parent.tryApplyNewDataPacks(repository, false, (data) -> {
+				});
+			} catch (RuntimeException failure) {
+				bridge.reterraforged$clearDatapackApplicationListener();
+				throw failure;
+			}
+		}
+	}
+
+	// Create World shows itself once it has applied the packs of a legacy Done, after Done has tried to save; a save that failed
+	// brings the editor back over it, with the reason, so Done can try again.
+	void legacyApplied(@Nullable Throwable failure) {
+		if (failure == null && this.saveFailure != null && !this.resourcesClosed && (this.minecraft == null || this.minecraft.screen != this)) {
+			this.reshow();
 		}
 	}
 	
@@ -510,7 +546,8 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		}
 		FluvialResult result = this.exportableResult(frozen, this.seed());
 		if (result == null) {
-			throw new IOException(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT).getString());
+			throw new IOException(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT,
+				FluvialStartLabel.of(this.fluvialCoordinator.state(), this.fluvialCoordinator.hasResult())).getString());
 		}
 		PublicationHost host = new PublicationHost(presetEntry, frozen, name, registryAccess);
 		FluvialBundle bundle = result.bundle();

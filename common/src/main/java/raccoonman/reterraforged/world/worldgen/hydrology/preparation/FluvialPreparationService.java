@@ -16,6 +16,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -88,10 +89,12 @@ public final class FluvialPreparationService {
 	private final boolean legacyReference;
 	private final LongSupplier nanoTime;
 	private HeapReservations forecastHeap = HeapReservations.shared();
+	private final AtomicReference<EstimateTicket> nextStart = new AtomicReference<>();
 
 	private FullModeMemoryForecast forecastModel = FullModeMemoryForecast.MODEL;
 
 	void forecastForTest(HeapReservations account, FullModeMemoryForecast model) {
+		this.nextStart.set(null);
 		this.forecastHeap = account;
 		this.forecastModel = model;
 	}
@@ -293,24 +296,42 @@ public final class FluvialPreparationService {
 	 */
 	public Optional<FullModePreparationEstimate.Preflight> estimateFullMode(FluvialPreparationRequest request,
 		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
-		return estimateEditor(request, cancelled, primary).map(EditorEstimate::time);
+		return estimate(request, cancelled, primary, false).map(EditorEstimate::time);
 	}
 
-	public record EditorEstimate(FullModePreparationEstimate.Preflight time, @Nullable FluvialPreparationRefusedException advice) {}
+	public record EditorEstimate(@Nullable FullModePreparationEstimate.Preflight time,
+			@Nullable FluvialPreparationRefusedException advice, @Nullable EditorMemory memory) {
+		public EditorEstimate(FullModePreparationEstimate.Preflight time, @Nullable FluvialPreparationRefusedException advice) {
+			this(time, advice, null);
+		}
+	}
 
 	/** A low-memory hint does not invalidate an otherwise complete time estimate. */
 	public Optional<EditorEstimate> estimateEditor(FluvialPreparationRequest request,
 		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
+		return estimateEditorAdmission(request, cancelled, primary).filter(result -> result.time() != null);
+	}
+
+	/** Both modes use this entry point on the editor worker. QUICK has a memory estimate but no time model.
+	 * The next matching Start on this service consumes the estimate once, even for a new frozen request object. */
+	public Optional<EditorEstimate> estimateEditorAdmission(FluvialPreparationRequest request,
+		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
+		this.nextStart.set(null);
+		return estimate(request, cancelled, primary, true);
+	}
+
+	private Optional<EditorEstimate> estimate(FluvialPreparationRequest request,
+		BooleanSupplier cancelled, @Nullable Consumer<String> primary, boolean includeMemoryOptions) throws FluvialPreparationRefusedException {
 		Objects.requireNonNull(request);
 		Objects.requireNonNull(cancelled);
 		Preset preset = request.preset();
 		var settings = preset.fluvialErosion();
-		if (this.legacyReference || preset.rivers().hydrologyMode != HydrologyMode.REALISTIC || settings.fastMode && primary == null) {
+		if (this.legacyReference || preset.rivers().hydrologyMode != HydrologyMode.REALISTIC || !includeMemoryOptions && settings.fastMode && primary == null) {
 			return Optional.empty();
 		}
 		BooleanSupplier stopping = () -> Thread.currentThread().isInterrupted() || cancelled.getAsBoolean();
 		LatticeSampler.checkCancelled(stopping);
-		int count = request.spawnFirst() || settings.fastMode ? 1 : settings.effectiveMaximumComputedIslands(preset.world().continent.continentType);
+		int count = request.spawnFirst() || !includeMemoryOptions && settings.fastMode ? 1 : settings.effectiveMaximumComputedIslands(preset.world().continent.continentType);
 		var profile = settings.fastMode ? ComputationProfile.FAST : ComputationProfile.STANDARD;
 		var context = this.contexts.create(preset, request.noises(), request.worldSeed());
 		try {
@@ -321,64 +342,135 @@ public final class FluvialPreparationService {
 			}
 			LatticeSampler.checkCancelled(stopping);
 			if (primary != null) primary.accept(start.discovery().plans().getFirst().descriptor().id().value());
-			if (settings.fastMode) return Optional.empty();
-			int budget = count == 1 ? 0 : request.options().timeBudgetSeconds();
-			var estimates = schedule(request, start.discovery().plans(), settings.quality).stream()
-				.map(FullModePreparationEstimate.Schedule::estimate).toList();
-			var dispatch = FullModePreparationEstimate.dispatch(estimates, this.workers, settings.quality, budget);
-			var advice = request.origin() == Origin.EDITOR
-				? editorMemory(context, start.preparation(), start.discovery().plans().subList(0, dispatch.islands().size()), null)
-				: null;
-			return Optional.of(new EditorEstimate(dispatch, advice));
+			var plans = start.discovery().plans();
+			FullModePreparationEstimate.Preflight dispatch = null;
+			if (!settings.fastMode) {
+				int budget = count == 1 ? 0 : request.options().timeBudgetSeconds();
+				var estimates = schedule(request, plans, settings.quality).stream()
+					.map(FullModePreparationEstimate.Schedule::estimate).toList();
+				dispatch = FullModePreparationEstimate.dispatch(estimates, this.workers, settings.quality, budget);
+				plans = plans.subList(0, dispatch.islands().size());
+			} else if (!includeMemoryOptions) {
+				return Optional.empty();
+			}
+			EditorMemory memory = null;
+			if (request.origin() == Origin.EDITOR) {
+				memory = admission(context, start.preparation(), plans, null, null, stopping, includeMemoryOptions);
+				LatticeSampler.checkCancelled(stopping);
+				if (includeMemoryOptions) this.nextStart.set(new EstimateTicket(AdmissionKey.of(request, plans), memory));
+			}
+			var advice = memory == null || memory.selected().fits() ? null : FluvialPreparationRefusedException.editorRefusal(memory);
+			return Optional.of(new EditorEstimate(dispatch, advice, memory));
 		} finally {
 			context.close();
 		}
 	}
 
-	// Islands run serially. The timing estimate is advisory. Start obtains a fresh reading
-	// after verifying the cache entries, including any neighbors a quick cache hit can expose.
+	// Do not retain terrain, ownership arrays, a context or a preview store between Estimate and Start.
+	private record AdmissionKey(long seed, ArtifactFingerprint input, ArtifactFingerprint settings, boolean rills,
+			boolean spawnFirst, int timeBudget, LandmassPreparation.QualityRule quality, ComputationProfile profile,
+			List<String> domains) {
+		static AdmissionKey of(FluvialPreparationRequest request, List<LandmassPreparation.Plan> plans) {
+			var first = plans.getFirst();
+			return new AdmissionKey(request.worldSeed(), request.inputFingerprint(), request.settingsFingerprint(), request.authorRills(),
+				request.spawnFirst(), request.options().timeBudgetSeconds(), first.rule(), first.profile(),
+				plans.stream().map(plan -> plan.descriptor().id().value()).toList());
+		}
+	}
+
+	private record EstimateTicket(AdmissionKey key, EditorMemory memory) {}
+
 	record StartWindow(LandmassPreparation.Plan primary, BooleanSupplier expired) {}
 
-	private @Nullable FluvialPreparationRefusedException editorMemory(GeneratorContext context, LandmassPreparation preparation,
-		List<LandmassPreparation.Plan> plans, @Nullable StartWindow start) {
-		if (plans.isEmpty()) return null;
-		var placement = FullModeMemoryForecast.Placement.from(context);
-		var inputs = plans.stream().map(plan -> preparation.memoryInput(plan, this.workers, placement)).toList();
-		return editorMemory(inputs, this.forecastHeap, this.forecastModel, start, this.availableHeap);
+	private record Projection(EditorMemory.Heap heap, long peak, boolean primaryOnly) {}
+
+	// Serial islands share one peak. A cache hit or expired dispatch never charges a skipped island.
+	private static Projection project(List<FullModeMemoryForecast.Input> inputs, HeapReservations reservations,
+			FullModeMemoryForecast model, @Nullable StartWindow start, LongSupplier availableHeap,
+			@Nullable EditorMemory previous, BooleanSupplier cancelled) {
+		long peak = 0L, primaryPeak = 0L;
+		boolean quick = inputs.getFirst().plan().profile().isFast();
+		for (var input : inputs) {
+			long bytes = required(input, model);
+			if (start != null && input.plan() == start.primary()) primaryPeak = bytes;
+			peak = Math.max(peak, bytes);
+		}
+		EditorMemory.Heap heap;
+		if (previous != null && previous.selected().requiredBytes() == peak) {
+			heap = previous.heap();
+		} else if (availableHeap == JVM_HEAP) {
+			heap = reservations.measureEditorHeap(peak, quick, cancelled);
+		} else {
+			heap = reservations.measureEditorHeap(peak, quick, cancelled, Math.max(0, availableHeap.getAsLong()));
+		}
+		boolean primaryOnly = start != null && peak > heap.availableBytes(quick) && start.expired().getAsBoolean();
+		if (primaryOnly) peak = primaryPeak;
+		if (start != null && peak > heap.availableBytes(quick)) heap.forecast(peak, quick).warn("LATTICE", quick);
+		return new Projection(heap, peak, primaryOnly);
+	}
+
+	// QUICK admits the actual first lattice. A possible later expansion must not veto an island at Start.
+	private static long required(FullModeMemoryForecast.Input input, FullModeMemoryForecast model) {
+		return input.plan().profile().isFast() ? input.plan().initialHeapBytes() : model.estimate(input).bytes();
 	}
 
 	static @Nullable FluvialPreparationRefusedException editorMemory(List<FullModeMemoryForecast.Input> inputs,
 		HeapReservations reservations, FullModeMemoryForecast model, @Nullable StartWindow start) {
-		return editorMemory(inputs, reservations, model, start, JVM_HEAP);
+		var projection = project(inputs, reservations, model, start, JVM_HEAP, null, () -> false);
+		var reading = projection.heap.forecast(projection.peak, inputs.getFirst().plan().profile().isFast());
+		if (reading.peak() == 0 || reading.peak() <= reading.available()) return null;
+		var origin = inputs.getFirst().plan().profile().isFast() ? Origin.OTHER : Origin.EDITOR;
+		return FluvialPreparationRefusedException.memoryForecast(reading.minimumHeap(origin), reading.maxHeap(), false);
 	}
 
-	private static @Nullable FluvialPreparationRefusedException editorMemory(List<FullModeMemoryForecast.Input> inputs,
-		HeapReservations reservations, FullModeMemoryForecast model, @Nullable StartWindow start, LongSupplier availableHeap) {
-		long peak = 0L, primaryPeak = 0L;
-		for (var input : inputs) {
-			long bytes = model.estimate(input).bytes();
-			if (start != null && input.plan() == start.primary()) primaryPeak = bytes;
-			peak = Math.max(peak, bytes);
+	private EditorMemory admission(GeneratorContext context, LandmassPreparation preparation,
+			List<LandmassPreparation.Plan> plans, @Nullable StartWindow start, @Nullable EditorMemory previous,
+			BooleanSupplier cancelled, boolean alternatives) {
+		var placement = FullModeMemoryForecast.Placement.from(context);
+		var inputs = plans.stream().map(plan -> preparation.memoryInput(plan, this.workers, placement)).toList();
+		var projection = project(inputs, this.forecastHeap, this.forecastModel, start, this.availableHeap, previous, cancelled);
+		if (previous != null && previous.heap() == projection.heap && (!projection.primaryOnly || plans.size() == 1)) {
+			return previous;
 		}
-		var reading = reservations.editorForecast(peak, start != null);
-		if (availableHeap != JVM_HEAP) {
-			// Admission applies the editor margin only to live heap. Both limits share the same pending reservations.
-			long live = reading.maxHeap() - reading.used() - Origin.EDITOR.headroom(reading.maxHeap());
-			long fixed = Math.max(0L, availableHeap.getAsLong());
-			if (fixed < live) {
-				long pending = live - reading.available();
-				reading = new HeapReservations.Forecast(peak, fixed - pending, reading.maxHeap(), reading.used(), reading.collected());
+		var first = plans.getFirst();
+		var quality = ((LandmassPreparation.Named) first.rule()).quality();
+		var selected = projection.heap.option(quality, first.profile().isFast(), projection.peak);
+		if (!alternatives || start != null && selected.fits()) return new EditorMemory(projection.heap, selected, List.of());
+		if (projection.primaryOnly) plans = List.of(first);
+		return alternatives(context, preparation, plans, placement, projection.heap, selected, cancelled);
+	}
+
+	private EditorMemory alternatives(GeneratorContext context, LandmassPreparation preparation,
+			List<LandmassPreparation.Plan> plans, FullModeMemoryForecast.Placement placement, EditorMemory.Heap heap,
+			EditorMemory.Option selected, BooleanSupplier cancelled) {
+		var quality = selected.quality();
+		var first = plans.getFirst();
+
+		var descriptor = first.descriptor();
+		var scope = preparation.geometryScope(new IslandDomainResolver.Request(descriptor.seed(), descriptor.presetFingerprint(),
+			descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), TerrainSurfaceSampler.heightmap(context.generator.getHeightmap()),
+			cancelled, ignored -> {}));
+		var options = new ArrayList<EditorMemory.Option>();
+		for (int index = quality.ordinal(); index >= 0; index--) {
+			var candidate = FluvialQuality.values()[index];
+			for (var profile : List.of(ComputationProfile.STANDARD, ComputationProfile.FAST)) {
+				// The selected QUICK row already covers same-quality QUICK.
+				if (candidate == quality && (!profile.isFast() || selected.quick())) continue;
+				long peak = 0L;
+				for (var plan : plans) {
+					LatticeSampler.checkCancelled(cancelled);
+					var result = scope.plan(plan.descriptor(), new LandmassPreparation.Named(candidate), profile, false);
+					if (!(result instanceof LandmassPreparation.Plan alternative)) {
+						peak = -1;
+						break;
+					}
+					var input = preparation.memoryInput(alternative, this.workers, placement);
+					peak = Math.max(peak, required(input, this.forecastModel));
+				}
+				options.add(heap.option(candidate, profile.isFast(), peak));
 			}
 		}
-		if (peak <= reading.available()) return null;
-		// Verification, forecasting or collection can consume the remaining dispatch time.
-		// A cached primary is absent from the cold set. Never reread the heap or charge it.
-		if (start != null && start.expired().getAsBoolean()) {
-			if (primaryPeak == 0 || primaryPeak <= reading.available()) return null;
-			reading = reading.withPeak(primaryPeak);
-		}
-		if (start != null) reading.warn("LATTICE");
-		return FluvialPreparationRefusedException.memoryForecast(reading.minimumHeap(Origin.EDITOR), reading.maxHeap(), false);
+		return new EditorMemory(heap, selected, options);
 	}
 
 	private List<FullModePreparationEstimate.Schedule> schedule(FluvialPreparationRequest request,
@@ -435,6 +527,7 @@ public final class FluvialPreparationService {
 
 	private FluvialPreparationResult runCanonical(FluvialPreparationRequest request, BooleanSupplier cancelled,
 		Consumer<FluvialPreparationProgress> progress, String name, PreparationWork work) throws IOException {
+		var ticket = this.nextStart.getAndSet(null);
 		var tracker = new PreparationProgressTracker(progress, this.workers, this.nanoTime);
 		var run = new Run(tracker, cancelled, work);
 		HydrologyArtifactStore staging = null;
@@ -496,7 +589,7 @@ public final class FluvialPreparationService {
 				tracker.planned(planned.stream().map(LandmassPreparation.Plan::coverageLattice).toList());
 				if (!profile.isFast()) tracker.fullMode(schedule(request, planned, settings.quality), timeBudgetSeconds);
 				run.step(Stage.LATTICE, 1.0);
-				boolean binding = request.origin() == Origin.EDITOR && !profile.isFast();
+				boolean binding = request.origin() == Origin.EDITOR;
 				boolean fixed = settings.worldPolicy == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY && !profile.isFast();
 				var verifiedMembers = new LinkedHashMap<LandmassPreparation.Plan, FluvialPreparationResult>();
 				if (binding) {
@@ -509,9 +602,13 @@ public final class FluvialPreparationService {
 						if (restored != null) verifiedMembers.put(plan, restored);
 						else if (i == 0 || !budgetExpired(timeBudgetSeconds, tracker.elapsedMillis())) cold.add(plan);
 					}
-					var refusal = editorMemory(context, preparation, cold,
-						new StartWindow(plans.getFirst(), () -> budgetExpired(timeBudgetSeconds, tracker.elapsedMillis())));
-					if (refusal != null) throw refusal;
+					if (!cold.isEmpty()) {
+						var previous = ticket != null && ticket.key.equals(AdmissionKey.of(request, cold)) ? ticket.memory : null;
+						var window = new StartWindow(plans.getFirst(), () -> budgetExpired(timeBudgetSeconds, tracker.elapsedMillis()));
+						var report = admission(context, preparation, cold, window, previous, run.cancelled, true);
+						if (!report.selected().fits()) throw FluvialPreparationRefusedException.editorRefusal(report);
+						run.editorHeap = report.heap();
+					}
 				}
 				staging = this.store.createStaging();
 				var scheduler = new HydrologyScheduler(new HydrologyScheduler.Config(name, 1, this.workers, 4, work.threadPriority()));
@@ -676,6 +773,16 @@ public final class FluvialPreparationService {
 			if (ordinal != 0 && PreparationDomains.canSkipAfterSolve(refused)) {
 				skipped.add(PreparationDomains.skippedNeighbor(descriptor, refused));
 				return null;
+			}
+			// A live allocation can still lose memory after a positive estimate. Keep the
+			// actual denial and compare alternatives against its net reading, never a new GC.
+			if (run.editorHeap != null && run.stage == Stage.LATTICE && refused.memory() != null) {
+				boolean quick = plan.profile().isFast();
+				var heap = run.editorHeap.atRefusal(refused.memory(), quick);
+				var selected = heap.option(preset.fluvialErosion().quality, quick, refused.memory().requiredBytes());
+				var report = alternatives(context, preparation, List.of(plan),
+					FullModeMemoryForecast.Placement.from(context), heap, selected, run.cancelled);
+				throw FluvialPreparationRefusedException.editorRefusal(report, refused);
 			}
 			throw FluvialPreparationRefusedException.canonical(refused, preset.fluvialErosion().quality, descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ());
 		}
@@ -1048,6 +1155,7 @@ public final class FluvialPreparationService {
 		private final BooleanSupplier cancelled;
 		private final SolveControlAdapter.Controlled control;
 		private volatile Stage stage = Stage.ANCHOR;
+		private @Nullable EditorMemory.Heap editorHeap;
 		private int discoveryChecks;
 
 		Run(PreparationProgressTracker tracker, BooleanSupplier cancelled, PreparationWork work) {

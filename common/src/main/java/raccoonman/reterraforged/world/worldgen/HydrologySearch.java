@@ -5,14 +5,23 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import org.jetbrains.annotations.Nullable;
 
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
+import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LocateTickAccounting;
 
 /** Limits a synchronous search to authoritative hydrology already available to that search. */
@@ -59,7 +68,9 @@ public final class HydrologySearch {
 		final long deadline;
 		final @Nullable Consumer<Runnable> background;
 		final Set<Request> requests = new HashSet<>(MAX_REQUESTS);
+		@Nullable OceanColumn ocean;
 		boolean incomplete;
+		boolean timedOut;
 		boolean inBackend;
 
 		Query(ServerLevel level, FluvialOverlay overlay, boolean command, LongSupplier clock) {
@@ -78,6 +89,50 @@ public final class HydrologySearch {
 			this.deadline = deadline;
 			this.background = background;
 		}
+	}
+
+	/** One successful terrain read for the climate axes and heights of the current vanilla search column. */
+	private static final class OceanColumn {
+		final CellSampler.Cache2d sampler = new CellSampler.Cache2d();
+		@Nullable WorldLookup lookup;
+		Cell cell;
+		int x, z;
+
+		Cell sample(FluvialOverlay overlay, WorldLookup lookup, int x, int z) {
+			checkTime();
+			boolean hit = this.lookup == lookup && this.x == x && this.z == z;
+			// A cold decision or an interrupted refill must leave no reusable cell.
+			this.lookup = null;
+			if (hit) {
+				if (overlay instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
+			} else {
+				this.cell = this.sampler.getAndUpdate(lookup, x, z, true);
+				this.x = x;
+				this.z = z;
+			}
+			this.lookup = lookup;
+			return this.cell;
+		}
+	}
+
+	public static boolean prepareOceanSearch(Set<Holder<Biome>> possible, Predicate<Holder<Biome>> requested) {
+		Query query = current();
+		if (query == null || !query.command) return false;
+		boolean ocean = false;
+		for (Holder<Biome> biome : possible) {
+			if (!requested.test(biome)) continue;
+			if (!biome.is(Biomes.OCEAN) && !biome.is(BiomeTags.IS_OCEAN)) return false;
+			ocean = true;
+		}
+		if (ocean) query.ocean = new OceanColumn();
+		return ocean;
+	}
+
+	public static @Nullable Cell oceanCell(WorldLookup lookup, int blockX, int blockZ) {
+		Query query = current();
+		if (query == null || query.ocean == null || !lookup.inBoundedSearch()) return null;
+		return query.ocean.sample(query.overlay, lookup,
+			QuartPos.toBlock(QuartPos.fromBlock(blockX)), QuartPos.toBlock(QuartPos.fromBlock(blockZ)));
 	}
 
 	private static FluvialOverlay overlay(ServerLevel level) {
@@ -205,6 +260,11 @@ public final class HydrologySearch {
 		return query != null && query.incomplete;
 	}
 
+	public static boolean timedOut() {
+		Query query = current();
+		return query != null && query.timedOut;
+	}
+
 	public static boolean isCommand() {
 		Query query = current();
 		return query != null && query.command;
@@ -214,6 +274,7 @@ public final class HydrologySearch {
 		Query query = current();
 		if (query != null && query.clock.getAsLong() - query.deadline >= 0L) {
 			query.incomplete = true;
+			query.timedOut = true;
 			throw LIMIT;
 		}
 	}

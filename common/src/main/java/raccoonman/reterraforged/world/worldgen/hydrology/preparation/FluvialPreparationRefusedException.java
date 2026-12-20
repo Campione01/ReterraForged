@@ -46,6 +46,7 @@ public final class FluvialPreparationRefusedException extends IOException {
 	public record Forecast(long requiredMiB, long maximumMiB, boolean lowerBound) implements java.io.Serializable {}
 
 	private final @Nullable Forecast forecast;
+	private final @Nullable EditorMemory editorMemory;
 	private final Kind kind;
 	private final @Nullable Memory memory;
 	private final int excludedNodes;
@@ -76,7 +77,14 @@ public final class FluvialPreparationRefusedException extends IOException {
 	private FluvialPreparationRefusedException(Kind kind, String message, @Nullable Memory memory, int excludedNodes,
 		@Nullable String coreReason, @Nullable Border border, @Nullable SpawnIsland spawnIsland,
 		@Nullable LandmassPreparation.Refused canonicalRefusal, @Nullable Forecast forecast) {
+		this(kind, message, memory, excludedNodes, coreReason, border, spawnIsland, canonicalRefusal, forecast, null);
+	}
+
+	private FluvialPreparationRefusedException(Kind kind, String message, @Nullable Memory memory, int excludedNodes,
+		@Nullable String coreReason, @Nullable Border border, @Nullable SpawnIsland spawnIsland,
+		@Nullable LandmassPreparation.Refused canonicalRefusal, @Nullable Forecast forecast, @Nullable EditorMemory editorMemory) {
 		super(message);
+		this.editorMemory = editorMemory;
 		this.forecast = forecast;
 		this.kind = kind;
 		this.memory = memory;
@@ -105,6 +113,24 @@ public final class FluvialPreparationRefusedException extends IOException {
 			"Full-mode forecast needs at least " + allocation.requiredMiB() + " MiB of heap, configured " + allocation.maximumMiB() + " MiB",
 			null, 0, null, null, null, null, allocation);
 	}
+
+	static FluvialPreparationRefusedException editorRefusal(EditorMemory report) {
+		return editorRefusal(report, null);
+	}
+
+	static FluvialPreparationRefusedException editorRefusal(EditorMemory report, @Nullable LandmassPreparation.Refused failure) {
+		var choice = report.selected();
+		var allocation = new Forecast(choice.displayedHeapMiB(), report.heap().maxHeapBytes() >> 20, false);
+		var detail = new Memory(choice.quality(), Math.ceilDiv(choice.requiredBytes(), 1L << 20),
+			choice.availableBytes() >> 20, report.recommendedQuality());
+		return new FluvialPreparationRefusedException(Kind.NOT_ENOUGH_MEMORY,
+			(choice.quick() ? "Quick" : "Full") + " hydrology needs at least " + allocation.requiredMiB()
+				+ " MiB of heap, configured " + allocation.maximumMiB() + " MiB",
+			detail, 0, null, null, null, failure, allocation, report);
+	}
+
+	/** Includes both solver choices when the editor reached lattice admission. */
+	public @Nullable EditorMemory editorMemory() { return this.editorMemory; }
 
 	public @Nullable Forecast forecast() { return this.forecast; }
 	public Kind kind() { return this.kind; }

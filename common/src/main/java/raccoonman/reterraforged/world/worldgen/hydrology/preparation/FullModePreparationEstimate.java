@@ -84,14 +84,25 @@ public final class FullModePreparationEstimate {
 
 	/** Central seconds shared by the preflight and the running progress bar. Sampling is part of setup. */
 	record Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication,
-			RegularTiming regular) {
+			RegularTiming regular, double pending) {
 		Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication) {
-			this(estimate, sampling, setup, evolution, publication, null);
+			this(estimate, sampling, setup, evolution, publication, null, estimate.wallSeconds().unmeasuredSeconds());
 		}
 
 		double total() { return estimate.wallSeconds().central(); }
-		// Regular phases have their own measured costs, including fixed startup.
-		double pending() { return regular == null ? estimate.wallSeconds().unmeasuredSeconds() : total(); }
+
+		Schedule forRuntime(int workers) {
+			if (regular == null || workers >= 16) return this;
+			// A 51.85M-column island took 48.76 s on one worker. Extrapolating
+			// the cold 16-worker phases gave 234 s. Remove the excess transfer
+			// in proportion to that same worker term, fading to the calibrated range.
+			double frame = estimate.workload().frameColumns() / 1_000_000;
+			double weight = Math.clamp((153 - frame) / (153 - 51.85), 0.0, 1.0);
+			double extra = 16.0 / workers - 1;
+			double transfer = (234 / 48.76 - 1) / 15;
+			double prior = total() / (1 + weight * transfer * extra);
+			return new Schedule(estimate, sampling, setup, evolution, publication, regular, prior);
+		}
 	}
 
 	/** The last commit leaves a separate routing, join-reference and packing interval.
@@ -379,7 +390,7 @@ public final class FullModePreparationEstimate {
 		// A supplied native proof count is not work performed by RegularDrainage.
 		var basis = known ? SurfaceBasis.COARSE_LAND_AREA : SurfaceBasis.REFERENCE_LAND_FRACTION;
 		return new Schedule(new Estimate(work, epochs, runoff, basis, 0, range),
-			sampling, setup, evolution, publication, rounds);
+			sampling, setup, evolution, publication, rounds, central);
 	}
 
 	// Ordinary frames store up to 3 GiB of 256 x 256 float pages. A coastline page takes

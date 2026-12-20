@@ -200,7 +200,7 @@ public final class FixtureHydrologyScreenHook implements HydrologyScreenHook {
 						case READY, QUICK_HYDROLOGY -> Result.ALREADY_COMMITTED;
 						case COMPUTING, QUEUED -> Result.ALREADY_QUEUED;
 						case UNCOMPUTED -> Result.QUEUED;
-						case DAMAGED, REFUSED, TEMPORARILY_UNAVAILABLE -> Result.UNAVAILABLE;
+						case DAMAGED, REFUSED, TEMPORARILY_UNAVAILABLE, RTF_RIVERS -> Result.UNAVAILABLE;
 					})
 					.orElse(Result.NOT_FOUND);
 				affected = result == Result.QUEUED ? 1 : 0;

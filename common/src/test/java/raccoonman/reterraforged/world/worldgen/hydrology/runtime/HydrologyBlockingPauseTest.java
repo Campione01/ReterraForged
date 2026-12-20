@@ -414,7 +414,7 @@ class HydrologyBlockingPauseTest {
 	@CsvSource({
 		"FULL_MODE_TOO_LARGE, FULL_MODE_TOO_LARGE",
 		"TOO_LARGE_FOR_BUDGET, OVER_NODE_BUDGET",
-		"NO_COASTAL_BASIN, WORLD_REFUSAL",
+		"NO_COASTAL_BASIN, NO_COASTAL_BASIN",
 		"LAND_EXCLUDED, WORLD_REFUSAL",
 		"ISLAND_NOT_ENCLOSED, OPEN_DOMAIN",
 		"OCEAN_GUARD_BAND_UNPROVED, OPEN_DOMAIN"
@@ -483,6 +483,82 @@ class HydrologyBlockingPauseTest {
 		assertEquals(HydrologySnapshot.State.REFUSED, row.state());
 		assertEquals(expected, row.reason());
 		assertEquals(ExplorationStatus.State.LEGACY_RIVERS, overlay.status().landmasses().getFirst().state());
+	}
+
+	@Test
+	void backgroundMemoryRetryRunsFromTicksWithoutAnotherRequest() throws InterruptedException {
+		var land = LazyFluvialOverlayTest.a();
+		var island = new Plan(land.id(), land.start, land.mask, null);
+		var attempts = new AtomicInteger();
+		var wall = new AtomicLong();
+		var source = new Source((x, z) -> owned(island), (plan, work) -> {
+			if (attempts.incrementAndGet() < 3) throw LandmassUnavailableException.memory("busy", 4096L, null);
+			return land.computed();
+		});
+		try (var overlay = new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false), source, LocalSeaRules.PROVISIONAL,
+				SyntheticLandmasses.UNITS, Exploration.inMemory(1), 16, 16, wall::get)) {
+			var target = manualTargets(overlay, new RequestKey(0, 0, 0)).getFirst();
+			overlay.request(0, 0, 0, 0, LandmassPriority.START_AHEAD);
+			for (int retry = 1; retry <= 2; retry++) {
+				int count = retry;
+				await(() -> attempts.get() == count && !target.computing(), "temporary memory refusal");
+				wall.addAndGet(LazyFluvialOverlay.BACKGROUND_RETRY_NANOS << (retry - 1));
+				overlay.completedIdleTick(20L * retry, System.nanoTime(), 8_000_000L, 50_000_000L, 1);
+			}
+			await(() -> target.kept() != null, "automatic memory retry");
+			assertEquals(3, attempts.get());
+			assertEquals(HydrologySnapshot.State.READY, overlay.screenStatus(target).state());
+		}
+	}
+
+	@Test
+	void cancellingAnAdmittedManualRetryStopsItBeforeQuick() throws Exception {
+		var island = plan(1, 0);
+		var wall = new AtomicLong();
+		var attempts = new AtomicInteger();
+		var entered = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var running = new AtomicReference<LandmassSource.Work>();
+		var source = new Source((x, z) -> owned(island), (plan, work) -> {
+			if (attempts.incrementAndGet() == 3) {
+				running.set(work);
+				entered.countDown();
+				try {
+					assertTrue(TestDeadlines.await(release, 10, TimeUnit.SECONDS));
+				} catch (InterruptedException interrupted) {
+					throw new AssertionError(interrupted);
+				}
+				work.checkpoint(true);
+			}
+			throw LandmassUnavailableException.memory("busy", 4096L, null);
+		});
+		try (var overlay = overlay(source, Exploration.inMemory(1))) {
+			var key = new RequestKey(0, 0, 0);
+			var target = manualTargets(overlay, key).getFirst();
+			var manual = new ManualPregenerationController(new ManualStore(), ignored -> new ManualPregenerationController.Scan() {
+				@Override public boolean advance(int cells, BooleanSupplier proceed) { return true; }
+				@Override public List<ManualPregenerationController.Target> targets() {
+					return List.of(new ManualPregenerationController.Target(() -> overlay.screenStatus(target),
+						() -> overlay.offerManual(target), () -> overlay.cancelManual(target)));
+				}
+			}, wall::get);
+			manual.enqueue(key, ignored -> {});
+			manual.tick(false, () -> true);
+			await(() -> !target.computing(), "first refusal");
+			manual.tick(false, () -> true);
+			wall.set(TimeUnit.SECONDS.toNanos(30));
+			manual.tick(false, () -> true);
+			try {
+				assertTrue(TestDeadlines.await(entered, 10, TimeUnit.SECONDS));
+				assertEquals(1, manual.cancel(key).affected());
+				assertTrue(running.get().cancelled());
+			} finally {
+				release.countDown();
+			}
+			await(() -> !target.computing(), "cancelled solve drained");
+			assertEquals(3, attempts.get());
+			assertNull(target.kept());
+		}
 	}
 
 	@Test
@@ -586,7 +662,7 @@ class HydrologyBlockingPauseTest {
 	}
 
 	@Test
-	void forecastOnlyArrivalFailureReachesTheScreenWithoutInventingAThreshold() {
+	void forecastOnlyArrivalFailureKeepsRivers() {
 		var land = LazyFluvialOverlayTest.a();
 		var island = new Plan(land.id(), land.start, land.mask, null);
 		var attempts = new CopyOnWriteArrayList<ComputationProfile>();
@@ -597,12 +673,10 @@ class HydrologyBlockingPauseTest {
 		});
 		try (var overlay = overlay(source, Exploration.inMemory(1))) {
 			var target = manualTargets(overlay, new RequestKey(0, 0, 0)).getFirst();
-			var refused = assertThrows(LandmassUnavailableException.class, () -> overlay.prepareArrival(0, 0, 0, 0).close());
-			assertTrue(refused.memoryRefusal());
-			assertEquals(-1, refused.requiredHeapBytes());
+			overlay.prepareArrival(0, 0, 0, 0).close();
 			assertEquals(List.of(ComputationProfile.STANDARD, ComputationProfile.FAST), attempts);
 			assertEquals(HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY, overlay.screenStatus(target).reason());
-			assertNull(target.kept());
+			assertEquals(HydrologySnapshot.State.REFUSED, overlay.screenStatus(target).state());
 		}
 	}
 
@@ -638,11 +712,7 @@ class HydrologyBlockingPauseTest {
 					overlay.request(0, 0, 0, 0, LandmassPriority.IDLE);
 				}
 				case MANUAL -> overlay.offerManual(target);
-				case ARRIVAL -> {
-					var failed = assertThrows(LandmassUnavailableException.class, () -> overlay.prepareArrival(0, 0, 0, 0).close());
-					assertTrue(failed.memoryRefusal());
-					assertEquals(2048L, failed.requiredHeapBytes());
-				}
+				case ARRIVAL -> overlay.prepareArrival(0, 0, 0, 0).close();
 				case BLOCKING -> assertEquals(LazyFluvialOverlay.NO_OWNER, overlay.ownerStart(0, 0));
 			}
 			await(() -> overlay.pendingRequests() == 0 && !target.computing(), "memory refusal published");
@@ -651,11 +721,11 @@ class HydrologyBlockingPauseTest {
 			var status = overlay.screenStatus(target);
 			assertEquals(HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY, status.reason());
 			available.set(true);
-			if (demand == MemoryDemand.BLOCKING) {
+			if (demand == MemoryDemand.BLOCKING || demand == MemoryDemand.ARRIVAL) {
 				assertEquals(HydrologySnapshot.State.REFUSED, status.state());
 				assertEquals("NOT_ENOUGH_MEMORY", target.refusal().kind());
 				assertEquals(LazyFluvialOverlay.NO_OWNER, overlay.ownerStart(0, 0));
-				assertEquals(2, attempts.size(), "the blocking decision is final");
+				assertEquals(2, attempts.size(), "the terrain decision is final");
 			} else {
 				assertEquals(HydrologySnapshot.State.TEMPORARILY_UNAVAILABLE, status.state());
 				assertNull(target.kept());
@@ -695,7 +765,7 @@ class HydrologyBlockingPauseTest {
 	}
 
 	@Test
-	void readbackMustFitBeforeTheCommitDecision(@TempDir Path directory) throws Exception {
+	void readbackMustFitBeforeCommittingAnIsland(@TempDir Path directory) throws Exception {
 		TestContexts.bootstrapMinecraft();
 		StoreLandmasses.createEmptyStore(directory);
 		var store = LandmassStore.open(directory, StoreLandmasses.identity(), ignored -> {});
@@ -710,12 +780,11 @@ class HydrologyBlockingPauseTest {
 		var collector = new AdmissionCollector(() -> 0L, () -> {});
 		var keeper = new StoredLandmassKeeper(store, 1, collector, () -> required - 1);
 		try (var overlay = overlay(source, Exploration.inMemory(1).withKeeper(keeper))) {
-			var failure = assertThrows(LandmassUnavailableException.class, () -> overlay.prepareArrival(0, 0, 0, 0).close());
-			assertEquals(required, failure.requiredHeapBytes());
+			overlay.prepareArrival(0, 0, 0, 0).close();
 			assertEquals(List.of(ComputationProfile.STANDARD, ComputationProfile.FAST), attempts);
 			assertEquals(0, keeper.committed());
-			assertEquals(0, keeper.refused());
-			assertEquals(LandmassStore.State.ABSENT, store.lookup(island.id()).state());
+			assertEquals(1, keeper.refused());
+			assertEquals("NOT_ENOUGH_MEMORY", store.lookup(island.id()).entry().refusalKind());
 		}
 	}
 

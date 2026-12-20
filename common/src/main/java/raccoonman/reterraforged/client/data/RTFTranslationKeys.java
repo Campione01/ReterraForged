@@ -77,6 +77,10 @@ public final class RTFTranslationKeys {
 	public static final String GUI_UNSAVED_CHANGES_DISCARD = resolve("gui.unsavedChanges.discard");
 	public static final String GUI_UNSAVED_CHANGES_KEEP_EDITING = resolve("gui.unsavedChanges.keepEditing");
 	public static final String GUI_PRESET_SAVE_FAILED = resolve("gui.presetSave.failed");
+	/** Takes the preset's name and the reason; the editor stays open under it. */
+	public static final String GUI_PRESET_SAVE_FAILED_STAY = resolve("gui.presetSave.failedStay");
+	/** The reason when the file cannot be written: read-only, or held by another program. */
+	public static final String GUI_PRESET_SAVE_READ_ONLY = resolve("gui.presetSave.readOnly");
 	public static final String GUI_PRESET_APPLY_FAILED = resolve("gui.presetApply.failed");
 	public static final String GUI_FLUVIAL_DONE_NEEDS_RESULT = resolve("gui.fluvial.doneNeedsResult");
 	public static final String GUI_FLUVIAL_PENDING = resolve("gui.fluvial.pending");
@@ -400,6 +404,10 @@ public final class RTFTranslationKeys {
 	public static final String GUI_HYDROLOGY_TAB_LANDMASSES = resolve("gui.hydrology.tab.landmasses");
 	public static final String GUI_HYDROLOGY_TAB_QUEUE = resolve("gui.hydrology.tab.queue");
 	public static final String GUI_HYDROLOGY_TAB_SETTINGS = resolve("gui.hydrology.tab.settings");
+	public static final String GUI_HYDROLOGY_TAB_MAP = resolve("gui.hydrology.tab.map");
+	public static final String GUI_HYDROLOGY_SECTION_COMPUTE = resolve("gui.hydrology.section.compute");
+	public static final String GUI_HYDROLOGY_SECTION_RUNTIME = resolve("gui.hydrology.section.runtime");
+	public static final String GUI_HYDROLOGY_SECTION_TOTALS = resolve("gui.hydrology.section.totals");
 	public static final String GUI_HYDROLOGY_STATUS_COMPUTING = resolve("gui.hydrology.status.computing");
 	public static final String GUI_HYDROLOGY_STATUS_LOCATING = resolve("gui.hydrology.status.locating");
 	public static final String GUI_HYDROLOGY_STATUS_EXPLORING = resolve("gui.hydrology.status.exploring");
@@ -417,8 +425,12 @@ public final class RTFTranslationKeys {
 	public static final String GUI_HYDROLOGY_COUNT_KNOWN = resolve("gui.hydrology.count.known");
 	public static final String GUI_HYDROLOGY_COUNT_READY = resolve("gui.hydrology.count.ready");
 	public static final String GUI_HYDROLOGY_COUNT_REFUSED = resolve("gui.hydrology.count.refused");
+	public static final String GUI_HYDROLOGY_COUNT_ISLETS = resolve("gui.hydrology.count.islets");
 	public static final String GUI_HYDROLOGY_COUNT_DAMAGED = resolve("gui.hydrology.count.damaged");
 	public static final String GUI_HYDROLOGY_COUNT_REQUESTS = resolve("gui.hydrology.count.requests");
+	public static final String GUI_HYDROLOGY_SUMMARY_IDLE = resolve("gui.hydrology.summary.idle");
+	public static final String GUI_HYDROLOGY_SUMMARY_ACTIVE = resolve("gui.hydrology.summary.active");
+	public static final String GUI_HYDROLOGY_SUMMARY_COMPACT = resolve("gui.hydrology.summary.compact");
 	public static final String GUI_HYDROLOGY_PAUSE = resolve("gui.hydrology.pause");
 	public static final String GUI_HYDROLOGY_PAUSE_TOOLTIP = resolve("gui.hydrology.pause.tooltip");
 	public static final String GUI_HYDROLOGY_RESUME = resolve("gui.hydrology.resume");
@@ -449,10 +461,18 @@ public final class RTFTranslationKeys {
 	public static final String GUI_HYDROLOGY_MAP_RIVERS_NOT_RESIDENT = resolve("gui.hydrology.map.rivers.notResident");
 	public static final String GUI_HYDROLOGY_MAP_OWNERS_INCOMPLETE = resolve("gui.hydrology.map.ownersIncomplete");
 	public static final String GUI_HYDROLOGY_MAP_COORDINATES = resolve("gui.hydrology.map.coordinates");
+	public static final String GUI_HYDROLOGY_MAP_VIEW_DETAIL = resolve("gui.hydrology.map.viewDetail");
+	public static final String GUI_HYDROLOGY_MAP_CONFIRM_POINT = resolve("gui.hydrology.map.confirmPoint");
 	public static final String GUI_HYDROLOGY_LEGEND_SEA = resolve("gui.hydrology.legend.sea");
 	public static final String GUI_HYDROLOGY_LEGEND_UNKNOWN = resolve("gui.hydrology.legend.unknown");
 	public static final String GUI_HYDROLOGY_LEGEND_LAND = resolve("gui.hydrology.legend.land");
 	public static final String GUI_HYDROLOGY_LEGEND_RIVER = resolve("gui.hydrology.legend.river");
+	public static final String GUI_HYDROLOGY_LEGEND_TITLE = resolve("gui.hydrology.legend.title");
+	public static final String GUI_HYDROLOGY_LEGEND_TOOLTIP_REFUSED = resolve("gui.hydrology.legend.tooltip.refused");
+	public static final String GUI_HYDROLOGY_LEGEND_TOOLTIP_QUICK = resolve("gui.hydrology.legend.tooltip.quick");
+	public static final String GUI_HYDROLOGY_LEGEND_TOOLTIP_UNCOMPUTED = resolve("gui.hydrology.legend.tooltip.uncomputed");
+	public static final String GUI_HYDROLOGY_LEGEND_TOOLTIP_UNKNOWN = resolve("gui.hydrology.legend.tooltip.unknown");
+	public static final String GUI_HYDROLOGY_LEGEND_TOOLTIP_RTF_RIVERS = resolve("gui.hydrology.legend.tooltip.rtfRivers");
 	public static final String GUI_HYDROLOGY_LIST_EMPTY = resolve("gui.hydrology.list.empty");
 	public static final String GUI_HYDROLOGY_LIST_INDEXING = resolve("gui.hydrology.list.indexing");
 	public static final String GUI_HYDROLOGY_PAGE = resolve("gui.hydrology.page");
@@ -471,8 +491,10 @@ public final class RTFTranslationKeys {
 	public static final String GUI_HYDROLOGY_DETAIL_NONE = resolve("gui.hydrology.detail.none");
 	public static final String GUI_HYDROLOGY_DETAIL_OTHER_PAGE = resolve("gui.hydrology.detail.otherPage");
 	public static final String GUI_HYDROLOGY_SHOW_ON_MAP = resolve("gui.hydrology.showOnMap");
+	public static final String GUI_HYDROLOGY_SHOW_ON_MAP_DISABLED = resolve("gui.hydrology.showOnMap.disabled");
 	public static final String GUI_HYDROLOGY_PREGENERATE = resolve("gui.hydrology.pregenerate");
 	public static final String GUI_HYDROLOGY_PREGENERATE_TOOLTIP = resolve("gui.hydrology.pregenerate.tooltip");
+	public static final String GUI_HYDROLOGY_PREGENERATE_DISABLED = resolve("gui.hydrology.pregenerate.disabled");
 	public static final String GUI_HYDROLOGY_QUEUE_EMPTY = resolve("gui.hydrology.queue.empty");
 	public static final String GUI_HYDROLOGY_QUEUE_POINT = resolve("gui.hydrology.queue.point");
 	public static final String GUI_HYDROLOGY_QUEUE_CIRCLE = resolve("gui.hydrology.queue.circle");
@@ -480,6 +502,8 @@ public final class RTFTranslationKeys {
 	public static final String GUI_HYDROLOGY_QUEUE_CANCEL = resolve("gui.hydrology.queue.cancel");
 	public static final String GUI_HYDROLOGY_QUEUE_CANCEL_TOOLTIP = resolve("gui.hydrology.queue.cancel.tooltip");
 	public static final String GUI_HYDROLOGY_QUEUE_FORM = resolve("gui.hydrology.queue.form");
+	public static final String GUI_HYDROLOGY_QUEUE_MAP_HINT = resolve("gui.hydrology.queue.mapHint");
+	public static final String GUI_HYDROLOGY_QUEUE_PICK_ON_MAP = resolve("gui.hydrology.queue.pickOnMap");
 	public static final String GUI_HYDROLOGY_QUEUE_X = resolve("gui.hydrology.queue.x");
 	public static final String GUI_HYDROLOGY_QUEUE_Z = resolve("gui.hydrology.queue.z");
 	public static final String GUI_HYDROLOGY_QUEUE_RADIUS = resolve("gui.hydrology.queue.radius");
@@ -565,6 +589,7 @@ public final class RTFTranslationKeys {
 	public static final String GUI_HYDROLOGY_REASON_FULL_MODE_TOO_LARGE = GUI_HYDROLOGY_REASON_PREFIX + "FULL_MODE_TOO_LARGE";
 	public static final String GUI_HYDROLOGY_REASON_QUICK_HYDROLOGY = GUI_HYDROLOGY_REASON_PREFIX + "QUICK_HYDROLOGY";
 	public static final String GUI_HYDROLOGY_REASON_FULL_MODE_MEMORY = GUI_HYDROLOGY_REASON_PREFIX + "FULL_MODE_MEMORY";
+	public static final String GUI_HYDROLOGY_REASON_NO_COASTAL_BASIN = GUI_HYDROLOGY_REASON_PREFIX + "NO_COASTAL_BASIN";
 	public static final String GUI_HYDROLOGY_REQUEST_STATE_PREFIX = resolve("gui.hydrology.requestState.");
 	public static final String GUI_HYDROLOGY_QUALITY_PREFIX = resolve("gui.hydrology.qualityName.");
 	public static final String GUI_HYDROLOGY_RESULT_PREFIX = resolve("gui.hydrology.result.");

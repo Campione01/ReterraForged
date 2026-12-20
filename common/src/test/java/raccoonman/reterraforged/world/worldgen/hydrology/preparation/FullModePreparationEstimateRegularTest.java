@@ -112,6 +112,38 @@ class FullModePreparationEstimateRegularTest {
 		assertEquals(finalizing.suffixMillis(), model.remaining(400_000));
 	}
 
+	@Test void regularEvolutionAdvancesThroughRoutingWithoutCountingAnUnconfirmedCommit() {
+		var plan = plan(OWNER, 30, 16);
+		var clock = new AtomicLong();
+		var events = new ArrayList<FluvialPreparationProgress>();
+		var tracker = new PreparationProgressTracker(events::add, 16, clock::get);
+		tracker.fullMode(List.of(plan), 0);
+		tracker.island(0, OWNER.lattice());
+		clock.set(120_000_000_000L);
+		tracker.update(Stage.EVOLUTION, 0);
+		var lastEpoch = new FluvialPreparationProgress(1, 1, Stage.EVOLUTION,
+			PreparationProgressTracker.islandErosionFraction(), 0, 0, -1);
+		clock.set(178_000_000_000L);
+		tracker.relay(lastEpoch);
+		var committed = events.getLast();
+		assertEquals(plan.regular().committed(30) / plan.evolution(), committed.stageProgress(), 1e-9);
+		clock.set(257_000_000_000L);
+		tracker.relay(lastEpoch);
+		var routing = events.getLast();
+		assertTrue(routing.stageProgress() > committed.stageProgress() + 0.20);
+		assertEquals(committed.estimatedRemainingMillis() - 79_000, routing.estimatedRemainingMillis());
+		clock.set(390_000_000_000L);
+		assertTrue(tracker.checkpoint());
+		var late = events.getLast();
+		assertTrue(late.stageProgress() > routing.stageProgress() && late.stageProgress() < 1);
+		assertEquals(committed.totalProgress(), late.totalProgress());
+		assertEquals(committed.suffixMillis(), late.estimatedRemainingMillis());
+		clock.set(403_000_000_000L);
+		tracker.update(Stage.EVOLUTION, 1);
+		assertEquals(1, events.getLast().stageProgress());
+		assertTrue(events.getLast().totalProgress() > late.totalProgress());
+	}
+
 	@Test void theFirstCensusBandAndShoreSetupDoNotSetTheRateOfTheWholeIsland() {
 		var small = plan(work(1537, 1561, 8, 1274), 30, 16);
 		var progress = new FullModeProgress(List.of(small), 0);
@@ -124,6 +156,27 @@ class FullModePreparationEstimateRegularTest {
 		progress.update(Stage.NETWORK, 0, 64668);
 		progress.update(Stage.STORED_FORM, progress.storedFraction(0.751), 76664);
 		assertEquals(18_133, progress.remaining(76664), 0.20 * 18_133);
+	}
+
+	@Test void oneWorkerRuntimeCensusUsesActiveTimeAndKeepsTheEditorForecast() {
+		// 7,297 x 7,105 columns, with coarse land approximated from 17.2M raw land columns.
+		var island = work(913, 889, 8, 262);
+		var cold = FullModePreparationEstimate.schedule(island, 30, CLIMATE, 1, FluvialQuality.DETAILED);
+		var editor = new FullModeProgress(List.of(cold), 0);
+		var clock = new AtomicLong();
+		var events = new ArrayList<FluvialPreparationProgress>();
+		var runtime = FullModeProgress.forLandmass(cold, 1, clock::get, events::add);
+		runtime.accept(new FluvialPreparationProgress(1, 1, Stage.LATTICE, 1, 0, 0, -1));
+		assertEquals(48_761, events.getLast().estimatedRemainingMillis(), 5_000);
+		editor.update(Stage.LATTICE, 1, 0);
+		assertEquals(Math.round(cold.total() * 1_000), editor.remaining(0));
+		clock.set(24_000_000_000L);
+		runtime.accept(new FluvialPreparationProgress(1, 1, Stage.CENSUS, 0.37, 0, 24_000, -1));
+		var census = events.getLast();
+		assertEquals(24_761, census.estimatedRemainingMillis(), 5_000);
+		assertEquals(21_027, census.suffixMillis(), 4_000);
+		assertEquals(editor.update(Stage.CENSUS, 0.37, 24_000), census.totalProgress());
+		assertTrue(editor.remaining(24_000) > 120_000);
 	}
 
 	@Test void publicationMilestonesChargeResolutionBeforeWritingAndVerification() {

@@ -10,13 +10,15 @@ public final class FluvialUiSprites {
 	public static final ResourceLocation PANEL_FRAME = sprite("fluvial_panel_frame");
 	/** 16 x 8 water bands, tiled across the progress channel. */
 	public static final ResourceLocation WATER_FILL = sprite("bar_water_fill");
-	/** 64 x 16 sheet of 8 x 8 state icons. */
+	/** 64 x 16 sheet of 8 x 8 state icons: the tones' in cells 0 to 8, then icons a screen draws by cell. */
 	public static final ResourceLocation STATUS_ICONS = sprite("status_icons");
 	public static final int WATER_WIDTH = 16;
 	public static final int WATER_HEIGHT = 8;
 	public static final int ICONS_WIDTH = 64;
 	public static final int ICONS_HEIGHT = 16;
 	public static final int ICON = 8;
+	/** A neutral wave: land that keeps RTF's own rivers, as the hydrology screen marks an islet too small for its own river system. */
+	public static final int RTF_RIVERS_ICON = 9;
 	/** How long each of the computing icon's two frames shows. */
 	public static final long ICON_FRAME_MILLIS = 400L;
 
@@ -33,7 +35,11 @@ public final class FluvialUiSprites {
 	}
 
 	public static void drawIcon(FluvialCanvas canvas, StatusTone tone, int x, int y, long nowMillis) {
-		int slot = iconSlot(tone, nowMillis);
+		drawIcon(canvas, iconSlot(tone, nowMillis), x, y);
+	}
+
+	/** Draws the icon in one cell of the sheet. */
+	public static void drawIcon(FluvialCanvas canvas, int slot, int x, int y) {
 		canvas.spriteRegion(STATUS_ICONS, ICONS_WIDTH, ICONS_HEIGHT, slot % 8 * ICON, slot / 8 * ICON, x, y, ICON, ICON);
 	}
 }

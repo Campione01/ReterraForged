@@ -58,14 +58,21 @@ final class FluvialCalcPanel {
 		}
 	}
 
-	/** What one pass shows; {@code refused} marks a failure that is a refusal (memory, no land, ...), not an error. */
+	/**
+	 * What one pass shows; {@code refused} marks a failure that is a refusal (memory, no land, ...), not an error, and
+	 * {@code hasResult} that the footer action reads Recalculate rather than Start Calculation.
+	 */
 	record View(FluvialPreviewState state, boolean refused, FluvialProgressSnapshot progress, @Nullable String message, @Nullable Run run,
-		Locale locale) {
+		Locale locale, boolean hasResult) {
 		View {
 			// The service has finished, but the editor still has to open the repository and draw both previews.
 			if (state == FluvialPreviewState.COMPUTING && progress.stage() == FluvialPreparationStage.READY) {
 				state = FluvialPreviewState.PUBLISHING;
 			}
+		}
+
+		View(FluvialPreviewState state, boolean refused, FluvialProgressSnapshot progress, @Nullable String message, @Nullable Run run, Locale locale) {
+			this(state, refused, progress, message, run, locale, false);
 		}
 
 		FluvialProgressText text() {
@@ -197,11 +204,14 @@ final class FluvialCalcPanel {
 		String stage = text.stageAlone().getString();
 		if (tier == Tier.NORMAL) {
 			int top = y + Math.max(8, (height - NORMAL_CONTENT) / 2);
-			boolean omitted = band(canvas, tone, left, top, barWidth, tier.band, title(view.state(), false), text.percent(), iconMillis);
-			omitted |= line(canvas, text.island().getString(), left, top + 24, barWidth, FluvialUiPalette.TEXT_SECONDARY, limit);
+			boolean omitted = band(canvas, tone, left, top, barWidth, tier.band, title(view.state(), false), shortTitle(view.state(), false), text.percent(),
+				iconMillis);
 			String position = text.stagePosition().getString();
-			int positionLeft = FluvialText.drawRight(canvas, position, right, top + 38, barWidth / 2, FluvialUiPalette.TEXT_MUTED);
-			omitted |= line(canvas, stage, left, top + 38, positionLeft - 6 - left, tone.accent, limit);
+			// A stage name too long to share its line with the position leaves the position to the island's line, which is short.
+			boolean shared = canvas.width(stage) + 6 + canvas.width(position) <= barWidth;
+			int positionLeft = FluvialText.drawRight(canvas, position, right, shared ? top + 38 : top + 24, barWidth / 2, FluvialUiPalette.TEXT_MUTED);
+			omitted |= line(canvas, text.island().getString(), left, top + 24, (shared ? right : positionLeft - 6) - left, FluvialUiPalette.TEXT_SECONDARY, limit);
+			omitted |= line(canvas, stage, left, top + 38, (shared ? positionLeft - 6 : right) - left, tone.accent, limit);
 			FluvialProgressBar.draw(canvas, left, top + 54, barWidth, tier.bar, mode, filled, FluvialProgressText.GROUP_MARKS, text.group(), nowMillis);
 			omitted |= groupNames(canvas, text.group(), tone, left, top + 68, barWidth, limit);
 			omitted |= timeWell(canvas, text, left, top + 88, barWidth, limit);
@@ -234,7 +244,7 @@ final class FluvialCalcPanel {
 		int hoverY = compact ? 64 : 58;
 		int content = hoverY + hover.size() * FluvialText.LINE - 2;
 		int top = y + Math.max(4, (height - content) / 2);
-		band(canvas, tone, left, top, barWidth, tier.band, title, null, iconMillis);
+		band(canvas, tone, left, top, barWidth, tier.band, title, null, null, iconMillis);
 		line(canvas, stage, left, top + stageY, barWidth, tone.accent, limit);
 		FluvialProgressBar.draw(canvas, left, top + bar, barWidth, tier.bar, mode, filled, FluvialProgressText.GROUP_MARKS, text.group(), nowMillis);
 		if (top + numbers + GLYPH <= limit) {
@@ -373,7 +383,7 @@ final class FluvialCalcPanel {
 		String body = side == Side.STAGES ? null : view.message();
 		boolean hint = false;
 		if (side == Side.GAUGE && body == null && (view.state() == FluvialPreviewState.NO_RESULT || view.state() == FluvialPreviewState.CANCELLED)) {
-			body = tr(RTFTranslationKeys.GUI_FLUVIAL_PANEL_IDLE_HINT);
+			body = tr(RTFTranslationKeys.GUI_FLUVIAL_PANEL_IDLE_HINT, FluvialStartLabel.of(view.state(), view.hasResult()));
 			hint = true;
 		}
 		boolean omitted = false;
@@ -394,7 +404,8 @@ final class FluvialCalcPanel {
 		}
 		int content = tier.band + (lines.isEmpty() ? 0 : 8 + lines.size() * FluvialText.LINE - 2);
 		int top = y + Math.max(pad, (height - content) / 2);
-		omitted |= band(canvas, tone, left, top, bandWidth, tier.band, title, null, nowMillis);
+		omitted |= band(canvas, tone, left, top, bandWidth, tier.band, title, tier == Tier.NORMAL ? shortTitle(view.state(), view.refused()) : null, null,
+			nowMillis);
 		for (int i = 0; i < lines.size(); i++) {
 			int color = i == hoverLine || hint ? FluvialUiPalette.TEXT_MUTED : FluvialUiPalette.TEXT_SECONDARY;
 			canvas.text(lines.get(i), left, top + tier.band + 8 + i * FluvialText.LINE, color);
@@ -402,9 +413,12 @@ final class FluvialCalcPanel {
 		return omitted;
 	}
 
-	// The state's title band: its dark ground, 2 px accent bar, icon, title and, while running, the overall percentage on the right.
-	private static boolean band(FluvialCanvas canvas, StatusTone tone, int x, int y, int width, int height, String title, @Nullable String percent,
-		long nowMillis) {
+	/**
+	 * The state's title band: its dark ground, 2 px accent bar, icon, title and, while running, the overall percentage on the right. A
+	 * title too long for the band gives way to {@code shortTitle} whole rather than being cut; the long one is then in the hover text.
+	 */
+	private static boolean band(FluvialCanvas canvas, StatusTone tone, int x, int y, int width, int height, String title, @Nullable String shortTitle,
+		@Nullable String percent, long nowMillis) {
 		canvas.fill(x, y, x + width, y + height, tone.badgeBackground);
 		canvas.fill(x, y, x + 2, y + height, tone.accent);
 		FluvialUiSprites.drawIcon(canvas, tone, x + 6, y + (height - FluvialUiSprites.ICON) / 2, nowMillis);
@@ -413,7 +427,12 @@ final class FluvialCalcPanel {
 		if (percent != null) {
 			titleRight = FluvialText.drawRight(canvas, percent, titleRight, textY, width, tone.badgeText) - 6;
 		}
-		return FluvialText.drawLine(canvas, title, x + 17, textY, titleRight - (x + 17), FluvialUiPalette.TEXT_PRIMARY);
+		int room = titleRight - (x + 17);
+		if (shortTitle != null && canvas.width(title) > room) {
+			FluvialText.drawLine(canvas, shortTitle, x + 17, textY, room, FluvialUiPalette.TEXT_PRIMARY);
+			return true;
+		}
+		return FluvialText.drawLine(canvas, title, x + 17, textY, room, FluvialUiPalette.TEXT_PRIMARY);
 	}
 
 	private static boolean line(FluvialCanvas canvas, String text, int x, int y, int maxWidth, int color, int limit) {

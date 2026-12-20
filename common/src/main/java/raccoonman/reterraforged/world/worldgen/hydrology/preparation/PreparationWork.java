@@ -9,6 +9,9 @@ import org.jetbrains.annotations.Nullable;
 
 /** Caller-owned controls. Nonblocking probes may come from workers; only a quiescent coordinator may await admission. */
 public interface PreparationWork {
+	/** Only speculative neighbour work needs the entire estimated peak up front. */
+	default boolean idle() { return false; }
+
 	boolean cancelled();
 	/** Zero means yield for a probe; an awaiting call returns a positive live worker allowance or throws on cancellation. */
 	int checkpoint(boolean await);

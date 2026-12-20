@@ -25,6 +25,8 @@ import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.Choice;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
@@ -285,6 +287,57 @@ class PresetExitFlowTest {
 		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE), "Done saves the edits");
 		assertFalse(this.entry.isDirty());
 		assertEquals(List.of("parent"), this.screen.shown);
+	}
+
+	// E8: a read-only preset file made Done close the editor anyway. Now the editor stays with the reason under it; Done saves once
+	// the file can be written, and Cancel still offers to leave without saving.
+	@Test
+	void doneWhoseSaveFailsStaysInTheEditorSaysWhyAndCanRetryOrLeave() throws IOException {
+		this.edit();
+		this.storage.readOnly = true;
+		assertTrue(this.screen.onDone());
+		this.screen.closeAfterDone();
+		assertFalse(this.screen.shown.contains("parent"), "the editor stays open: " + this.screen.shown);
+		assertEquals(1, this.screen.failures.size(), "the player is told");
+		Component status = this.screen.publicationStatus();
+		assertNotNull(status, "the reason stays under the editor");
+		var line = assertInstanceOf(TranslatableContents.class, status.getContents());
+		assertEquals(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED_STAY, line.getKey());
+		assertEquals("Mine", line.getArgs()[0]);
+		var reason = assertInstanceOf(TranslatableContents.class, ((Component) line.getArgs()[1]).getContents());
+		assertEquals(RTFTranslationKeys.GUI_PRESET_SAVE_READ_ONLY, reason.getKey(), "a read-only file is named as such, not by its path");
+		assertEquals(this.onDisk, this.storage.text(FILE), "the old file is kept");
+		assertTrue(this.entry.isDirty(), "the edits are still unsaved");
+		assertInstanceOf(WorldSettingsPage.class, this.screen.page());
+		// Create World shows itself once the reload that Done started is over; the editor comes back over it.
+		this.screen.shown.clear();
+		this.screen.legacyApplied(null);
+		assertEquals(List.of("editor"), this.screen.shown, "the editor comes back after the packs are applied");
+		this.screen.shown.clear();
+		this.screen.legacyApplied(new IllegalStateException("reload refused"));
+		assertTrue(this.screen.shown.isEmpty(), "a failed reload keeps the game's own answer");
+
+		this.storage.readOnly = false;
+		assertTrue(this.screen.onDone());
+		this.screen.closeAfterDone();
+		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE), "Done again saves");
+		assertNull(this.screen.publicationStatus(), "and the reason goes");
+		assertEquals(List.of("parent"), this.screen.shown);
+		this.screen.legacyApplied(null);
+		assertEquals(List.of("parent"), this.screen.shown, "a saved Done leaves the editor closed after the reload");
+	}
+
+	@Test
+	void cancelAfterAFailedDoneSaveAsksAndCanLeaveWithoutSaving() {
+		this.edit();
+		this.storage.readOnly = true;
+		this.screen.closeAfterDone();
+		assertFalse(this.screen.shown.contains("parent"));
+		this.screen.onClose();
+		this.screen.takeDialog().choose().accept(Choice.DISCARD);
+		assertEquals("parent", this.screen.shown.getLast(), "Cancel leaves once the player says so");
+		assertNull(this.screen.publicationStatus());
+		assertEquals(this.onDisk, this.storage.text(FILE));
 	}
 
 	@Test

@@ -9,6 +9,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.BeachDetect;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filter;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filterable;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.NoiseCorrection;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Smoothing;
@@ -21,19 +22,24 @@ public class WorldFilters {
     private BeachDetect beach;
     private NoiseCorrection corrections;
     private FilterSettings settings;
-    private WorldErosion<Erosion> erosion;
+    private final WorldErosion<SizedFilter> erosion;
     private final float erosionStart;
     private int erosionIterations;
     private int smoothingIterations;
     
     public WorldFilters(GeneratorContext context) {
-        IntFunction<Erosion> factory = Erosion.factory(context);
+        this(context, Erosion.factory(context));
+    }
+
+    private record SizedFilter(int side, Filter filter) {}
+
+    protected WorldFilters(GeneratorContext context, IntFunction<? extends Filter> factory) {
         this.settings = context.preset.filters();
         this.beach = BeachDetect.make(context);
         this.smoothing = Smoothing.make(context.preset.filters().smoothing, context.levels);
         this.steepness = Steepness.make(1, 10.0F, context.levels);
         this.corrections = new NoiseCorrection(context.levels);
-        this.erosion = new WorldErosion<>(factory, (e, size) -> e.getSize() == size);
+        this.erosion = new WorldErosion<>(size -> new SizedFilter(size, factory.apply(size)), (e, size) -> e.side == size);
         this.erosionStart = context.levels.ground;
         this.erosionIterations = context.preset.filters().erosion.dropletsPerChunk;
         this.smoothingIterations = context.preset.filters().smoothing.iterations;
@@ -94,7 +100,7 @@ public class WorldFilters {
     }
 
     protected void applyErosion(Tile map, int seedX, int seedZ, int iterations) {
-        Erosion erosion = this.erosion.get(map.getBlockSize().total());
+        Filter erosion = this.erosion.get(map.getBlockSize().total()).filter;
         erosion.apply(map, seedX, seedZ, iterations);
     }
 

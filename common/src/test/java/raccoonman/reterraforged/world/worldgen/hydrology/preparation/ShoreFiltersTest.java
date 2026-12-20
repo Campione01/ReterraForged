@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,8 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.PackedErosion;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 
 class ShoreFiltersTest {
@@ -59,18 +62,43 @@ class ShoreFiltersTest {
 	@Test
 	void interruptedWorkerAbandonsErosionBeforeCopyingBack() {
 		var preset = TestContexts.preset();
+		preset.filters().erosion.dropletsPerChunk = 2;
 		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), -73, 1, 1, 1, null);
 		var shore = new ShoreFilters(context);
 		try (var map = tile(context.levels, 0, 0, 1, 1)) {
 			try {
 				Thread.currentThread().interrupt();
-				assertThrows(CancellationException.class, () -> shore.applyErosion(map, 0, 0, 2));
+				assertThrows(CancellationException.class, () -> shore.apply(map, true));
 				assertTrue(Thread.currentThread().isInterrupted());
 			} finally {
 				Thread.interrupted();
 			}
 		} finally {
 			shore.close();
+			context.close();
+		}
+	}
+
+	@Test
+	void overlappingTilesNeverSharePartiallyErodedHeights() {
+		var preset = TestContexts.preset();
+		preset.filters().erosion = new FilterSettings.Erosion(31, 23, 0.73F, 1.07F, 0.34F, 0.19F);
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), -73, 1, 1, 1, null);
+		try (var expected = tile(context.levels, -3, 4, 1, 1);
+				var outer = tile(context.levels, -3, 4, 1, 1);
+				var inner = tile(context.levels, 5, -6, 2, 0)) {
+			int side = outer.getBlockSize().total();
+			Erosion.factory(context).apply(side).apply(expected, -3, 4, 31);
+			// Force a second borrow after one row, without depending on thread scheduling.
+			var rows = new AtomicInteger();
+			var pass = new AtomicReference<PackedErosion>();
+			pass.set(PackedErosion.factory(context, () -> {
+				if (rows.incrementAndGet() == 2) pass.get().apply(inner, 5, -6, 31);
+			}).apply(side));
+			pass.get().apply(outer, -3, 4, 31);
+			assertEquals(2 * 31 * (side >> 4), rows.get());
+			compareCells(expected, outer);
+		} finally {
 			context.close();
 		}
 	}
@@ -102,19 +130,23 @@ class ShoreFiltersTest {
 				var actual = tile(levels, tileX, tileZ, factor, border)) {
 			nativeFilters.apply(expected, true);
 			shore.apply(actual, true);
-			boolean eroded = false, deposited = false;
-			for (int i = 0; i < expected.getBlockSize().arraySize(); i++) {
-				Cell a = expected.getBacking()[i], b = actual.getBacking()[i];
-				eroded |= a.heightErosion < 0;
-				deposited |= a.sediment > 0;
-				assertEquals(floatToRawIntBits(a.height), floatToRawIntBits(b.height), "height at " + i);
-				assertEquals(floatToRawIntBits(a.heightErosion), floatToRawIntBits(b.heightErosion), "erosion at " + i);
-				assertEquals(floatToRawIntBits(a.sediment), floatToRawIntBits(b.sediment), "sediment at " + i);
-				assertEquals(a.erosionMask, b.erosionMask, "erosion mask at " + i);
-				assertEquals(floatToRawIntBits(a.riverMask), floatToRawIntBits(b.riverMask), "river mask at " + i);
-			}
-			assertTrue(eroded && deposited, "the native filter must exercise both updates");
+			compareCells(expected, actual);
 		}
+	}
+
+	private static void compareCells(Tile expected, Tile actual) {
+		boolean eroded = false, deposited = false;
+		for (int i = 0; i < expected.getBlockSize().arraySize(); i++) {
+			Cell a = expected.getBacking()[i], b = actual.getBacking()[i];
+			eroded |= a.heightErosion < 0;
+			deposited |= a.sediment > 0;
+			assertEquals(floatToRawIntBits(a.height), floatToRawIntBits(b.height), "height at " + i);
+			assertEquals(floatToRawIntBits(a.heightErosion), floatToRawIntBits(b.heightErosion), "erosion at " + i);
+			assertEquals(floatToRawIntBits(a.sediment), floatToRawIntBits(b.sediment), "sediment at " + i);
+			assertEquals(a.erosionMask, b.erosionMask, "erosion mask at " + i);
+			assertEquals(floatToRawIntBits(a.riverMask), floatToRawIntBits(b.riverMask), "river mask at " + i);
+		}
+		assertTrue(eroded && deposited, "the native filter must exercise both updates");
 	}
 
 	private static Tile tile(Levels levels, int tileX, int tileZ, int factor, int border) {

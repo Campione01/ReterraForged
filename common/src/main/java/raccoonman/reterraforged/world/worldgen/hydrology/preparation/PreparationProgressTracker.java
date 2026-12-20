@@ -19,6 +19,7 @@ final class PreparationProgressTracker {
 	private final Consumer<FluvialPreparationProgress> sink;
 	private final SolveWeights solve;
 	private FullModeProgress full;
+	private double fullFraction;
 	private double total;
 	private double completedWork;
 	private double totalWork;
@@ -119,7 +120,7 @@ final class PreparationProgressTracker {
 			if (previous != this.lastProgress) return false;
 			if (this.full != null) {
 				if (stage == Stage.RECALCULATING) emitFull(stage, previous.stageProgress(), elapsed);
-				else publishFull(stage, previous.stageProgress(), elapsed);
+				else publishFull(stage, this.fullFraction, elapsed);
 				return true;
 			}
 			long remaining = this.workChanged ? FluvialPreparationProgress.ETA_ESTIMATING : remainingAt(previous, elapsed);
@@ -194,11 +195,13 @@ final class PreparationProgressTracker {
 	}
 
 	private void publishFull(Stage stage, double fraction, long elapsed) {
+		// Checkpoints must replay the solver coordinate, never the displayed estimate.
+		this.fullFraction = fraction;
 		this.total = Math.max(this.total, this.full.update(stage, fraction, elapsed));
 		if (this.full.retryFraction() >= 0 && stage != Stage.MANIFEST && stage != Stage.READY) {
 			emitFull(Stage.RECALCULATING, this.full.retryFraction(), elapsed);
 		} else {
-			emitFull(stage, fraction, elapsed);
+			emitFull(stage, this.full.stageFraction(stage, fraction, elapsed), elapsed);
 		}
 	}
 
