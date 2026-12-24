@@ -163,18 +163,25 @@ final class EpochPlanformCorridor implements Planform.EpochCorridor {
     static final class Workspace {
         private static final int MAX_BUCKETS = 1 << 20;
         private final int[] prefix;
+        private final HeapRegions regions;
 
-        Workspace(int[] prefix) { this.prefix = prefix; }
+        Workspace(int[] prefix) { this(prefix, HeapRegions.NONE); }
+
+        Workspace(int[] prefix, HeapRegions regions) {
+            this.prefix = prefix;
+            this.regions = regions;
+        }
 
         static int buckets(int active) {
             return Integer.highestOneBit(Math.clamp(active, 16, MAX_BUCKETS));
         }
 
-        static long bytes(int active, int borrowed) {
+        static long bytes(int active, int borrowed) { return bytes(active, borrowed, HeapRegions.NONE); }
+
+        static long bytes(int active, int borrowed, HeapRegions regions) {
             // Eight bytes per reference also covers a JVM without compressed references.
             int extra = Math.max(0, active - borrowed);
-            return 2048L + AdaptiveLeaves.arrayBytes(4L * buckets(active)) + AdaptiveLeaves.arrayBytes(8L * active)
-                + (extra == 0 ? 0 : AdaptiveLeaves.arrayBytes(4L * extra));
+            return 2048L + regions.array(4L * buckets(active)) + regions.array(8L * active) + (extra == 0 ? 0 : regions.array(4L * extra));
         }
 
         static long maximumBytes(AdaptiveDrainage.GraphSize graph, int borrowed) {
@@ -182,7 +189,7 @@ final class EpochPlanformCorridor implements Planform.EpochCorridor {
         }
 
         void start(int active, java.util.function.Consumer<AdaptiveDrainage.IndexCost> reserve) {
-            reserve.accept(new AdaptiveDrainage.IndexCost(bytes(active, prefix == null ? 0 : prefix.length), 0));
+            reserve.accept(new AdaptiveDrainage.IndexCost(bytes(active, prefix == null ? 0 : prefix.length, regions), 0));
         }
     }
 

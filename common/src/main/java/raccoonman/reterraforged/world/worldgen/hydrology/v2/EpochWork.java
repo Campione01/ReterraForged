@@ -15,6 +15,22 @@ final class EpochWork {
     /** Null without a capture budget. */
     RiverCapture capture;
 
+    /** Heap bytes that the kernels keep from one step to the next, beside the columns that they share. */
+    long heldBytes(HeapRegions regions) {
+        long bytes = lakes.heldBytes(regions);
+        if (planation != null) bytes += planation.retainedOutputBytes();
+        if (diffusion != null) bytes += diffusion.heldBytes(regions);
+        if (valley != null) bytes += valley.retainedFaceBytes();
+        if (sediment != null) bytes += sediment.retainedTransportScratchBytes();
+        return capture == null ? bytes : bytes + capture.heldBytes(regions);
+    }
+
+    /** Tells the owner of the heap about the lists that grow with the terrain. */
+    void lease(java.util.function.LongConsumer owner) {
+        planation.lists = owner;
+        if (valley != null) valley.lists = owner;
+    }
+
     /** Drops every kernel but the lakes, whose scratch columns the slope transition of the finished terrain still uses. */
     LakeEvolution retireSteps() {
         planation = null;

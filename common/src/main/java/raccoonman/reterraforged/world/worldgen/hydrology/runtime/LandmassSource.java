@@ -215,8 +215,11 @@ public interface LandmassSource extends AutoCloseable {
 
 	/** What one computation is given and has to watch. */
 	interface Work {
-		/** Only speculative neighbour work needs the entire estimated peak up front. */
-		default boolean idle() { return false; }
+		/**
+		 * Whether neither a chunk nor a player waits for this landmass and nobody has asked for it by hand. Such work begins only with room for
+		 * what it is expected to need.
+		 */
+		default boolean background() { return false; }
 
 		/** Who waits for this computation now. */
 		default MemoryWaiter waiter() { return MemoryWaiter.NOBODY; }

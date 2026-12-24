@@ -3,7 +3,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
@@ -14,6 +13,7 @@ import java.util.function.Supplier;
 import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
 /**
@@ -27,6 +27,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
  * another reservation certainly held allocated at that moment is missing from that reading already; only what it holds beyond
  * that counts against the lookup. For the same reason a requirement that exceeds the reading is not refused outright when the
  * reading plus what the others held in it would cover it: it waits for them.
+ * <p>
+ * <b>Garbage is not in the way.</b> A reading counts garbage as used, and the JVM collects it only when it needs the room. So a request of the
+ * running game also passes when everything reserved with it fits beside the reserve and beside what the game held after the last collection
+ * ({@link GameHeap}). That evidence only ever admits: a shortage of the moment stays one, and it makes no refusal final.
  * <p>
  * <b>Who gives way.</b> Reservations are ordered by the stamp their owner took when it began ({@link #stamp()}), matching the
  * order in which region floods win each other's tiles. A {@link Shortage} names the workspaces that block an allocation that
@@ -53,6 +57,8 @@ public final class HeapReservations {
 	private final @Nullable LongConsumer park;
 	private final List<Reservation> open = new ArrayList<>();
 	private final HeapCeiling ceiling;
+	private final GameHeap game;
+	private final HeapRegions regions;
 	private long total, peakTotal;
 	/** How often a reservation has begun to hold memory, and how often one has given some back. */
 	private long holdings;
@@ -89,9 +95,14 @@ public final class HeapReservations {
 		this.maxHeap = maxHeap;
 		this.measuredFreeHeap = measuredFreeHeap;
 		this.ceiling = new HeapCeiling(collector::nanoTime, heapLimitBytes(), this::measuredFreeBytes, collections);
+		this.game = new GameHeap(collections);
+		this.regions = new HeapRegions(collections.regionBytes());
 	}
 
 	public static HeapReservations shared() { return SHARED; }
+
+	/** How this heap stores large arrays. Requests to this account, and what they say is there already, count such arrays with their ends. */
+	public HeapRegions regions() { return this.regions; }
 
 	/** The maximum heap in bytes. */
 	public long heapLimitBytes() { return this.maxHeap == 0L ? Runtime.getRuntime().maxMemory() : this.maxHeap; }
@@ -104,14 +115,23 @@ public final class HeapReservations {
 		 * once and is called without this account's monitor.
 		 */
 		void giveWay();
+
+		/**
+		 * Whether this thread gives its memory back some day while the caller stays where it computes. It returns at once and is called without
+		 * this account's monitor.
+		 *
+		 * @param asked whether it is asked to give way meanwhile
+		 */
+		boolean goesOn(boolean asked);
 	}
 
-	/** Asks the owners of all memory held now, and all other computations, to give way; see {@link Holder#giveWay}. */
+	/** Asks the owners of all memory that others hold now, and all other computations, to give way; see {@link Holder#giveWay}. */
 	public void askForRoom() {
 		List<Holder> holders = new ArrayList<>();
 		synchronized (this) {
 			for (var reservation : this.open) {
-				if (reservation.bytes > 0L && reservation.owner != null && !holders.contains(reservation.owner)) holders.add(reservation.owner);
+				if (reservation.bytes > 0L && reservation.owner != null && reservation.owner != Thread.currentThread()
+					&& !holders.contains(reservation.owner)) holders.add(reservation.owner);
 			}
 			for (var thread : this.computing) {
 				if (thread != Thread.currentThread() && thread instanceof Holder holder && !holders.contains(holder)) holders.add(holder);
@@ -158,9 +178,48 @@ public final class HeapReservations {
 	public boolean fits(MemoryNeed need) {
 		if (!need.besideReserve()) return measuredFreeBytes() >= need.bytes();
 		synchronized (this) {
-			var beside = new Beside(null, 0L, measuredFreeBytes() - Origin.OTHER.headroom(heapLimitBytes()), this.snapshot);
-			return beside.alone - beside.seniors - beside.juniors >= need.bytes();
+			long reserve = Origin.OTHER.headroom(heapLimitBytes());
+			var beside = new Beside(null, 0L, measuredFreeBytes() - reserve, this.snapshot);
+			return Math.max(beside.alone - beside.seniors - beside.juniors, roomAfterCollection(null, 0L, reserve)) >= need.bytes();
 		}
+	}
+
+	/**
+	 * Under the monitor: the room for one workspace beside all others and beside a reserve, by what the last collection of the JVM has left and not
+	 * by the free heap of this moment.
+	 *
+	 * @param self the workspace that asks, null for a request that holds nothing
+	 * @param certainBytes what the owner of that workspace certainly holds now, if it has let go of something since it last told
+	 * @return bytes, {@link Long#MIN_VALUE} when no collection is known
+	 */
+	private long roomAfterCollection(@Nullable Reservation self, long certainBytes, long reserveBytes) {
+		long held = this.game.mostBytes(self, certainBytes);
+		return held == GameHeap.UNKNOWN ? Long.MIN_VALUE : this.maxHeap - reserveBytes - held - (this.total - (self == null ? 0L : self.bytes));
+	}
+
+	/**
+	 * Whether a request that exceeds its reading of the free heap fits all the same once the JVM collects, as its last collection shows. Like that
+	 * reading it is compared without the reserve.
+	 *
+	 * @param self the workspace of the request, null when it has none
+	 */
+	public synchronized boolean fitsAfterCollection(@Nullable Reservation self, long required) {
+		return required <= roomAfterCollection(self, Long.MAX_VALUE, 0L);
+	}
+
+	/** Whether the JVM tells of the collections of this heap, so that a wait can end with one and garbage does not hide the room for long. */
+	public boolean seesCollections() { return this.game.observed(); }
+
+	/** Grows with each of those collections. */
+	long collections() { return this.game.collections(); }
+
+	/** The number of the one that the account goes by. A pause that only marks can leave it at an earlier one. */
+	long countedCollection() { return this.game.counted(); }
+
+	/** Whether that collection has left less than half of the reserve free, whoever holds the rest. */
+	boolean crowded() {
+		long used = this.game.usedBytes();
+		return used != GameHeap.UNKNOWN && this.maxHeap - used < withinReserve(Origin.OTHER.headroom(this.maxHeap));
 	}
 
 	/** The free heap the step needs while nobody else holds memory, in bytes; {@link Long#MAX_VALUE} when it named no amount. */
@@ -169,6 +228,9 @@ public final class HeapReservations {
 		long reserve = need.besideReserve() ? Origin.OTHER.headroom(heapLimitBytes()) : 0L;
 		return Math.min(need.bytes(), Long.MAX_VALUE - reserve) + reserve;
 	}
+
+	/** Whether the step needs more than this heap has beside the reserve with no other workspace in it and all garbage gone. */
+	public boolean exceedsHeap(MemoryNeed need) { return need.known() && freeBytesFor(need) > heapLimitBytes(); }
 
 	/** Whether the step probably cannot fit now, however long the game's own collections go on. A hint, which decides nothing. */
 	boolean hopeless(MemoryNeed need) { return need.known() && freeBytesFor(need) > this.ceiling.likelyFreeBytes(); }
@@ -233,13 +295,22 @@ public final class HeapReservations {
 		}
 	}
 
-	/** The refusal of a step for which its owner has just made a round while nobody else used the heap. */
-	Shortage refusedAfter(AdmissionCollector.Reading round, Shortage refusal) {
-		return refusal.after(new MemoryVerdict.Round(refusal.required - refusal.available, round.endNanos(), round.collectionCompleted()));
+	/**
+	 * The refusal of a step for which its owner has just made a round while nobody else used the heap.
+	 *
+	 * @param heldBytes the most that the owner itself may have held in that reading. It counts as free: the account does not know every
+	 *        array of a running solve, so only what is missing even then shows that the step does not fit
+	 */
+	Shortage refusedAfter(AdmissionCollector.Reading round, Shortage refusal, long heldBytes) {
+		long missing = freeBytesFor(refusal.need) - round.available() - heldBytes;
+		return refusal.after(new MemoryVerdict.Round(missing, round.endNanos(), round.collectionCompleted()));
 	}
 
 	/** Another world opens, or the last one has closed: nothing that was read about the heap until now counts any more. */
-	public void forgetReadings() { this.ceiling.forget(); }
+	public void forgetReadings() {
+		this.ceiling.forget();
+		this.game.forget();
+	}
 
 	/** Free heap now in bytes, with the reserve and with what the open workspaces have not allocated yet. */
 	public long freeBytes() { return measuredFreeBytes(); }
@@ -273,6 +344,9 @@ public final class HeapReservations {
 
 	boolean observesReclamation() { return this.measuredFreeHeap != null && this.park != null; }
 
+	/** Whether readings follow the real heap. Otherwise a reading is a fixed budget, which no allocation reduces. */
+	boolean measuresHeap() { return this.measuredFreeHeap != null; }
+
 	public synchronized long reserved() { return this.total; }
 	public synchronized int live() { return this.open.size(); }
 	/** The largest sum of live reservations so far. */
@@ -297,25 +371,39 @@ public final class HeapReservations {
 
 	long maxHeapBytes() { return this.maxHeap; }
 
-	/** Whether measured heap use and the unallocated part of current reservations have reached the 80% limit. */
+	/**
+	 * Whether measured heap use and the unallocated part of current reservations have reached the 80% limit, with garbage left out as far as the
+	 * last collection shows it.
+	 */
 	public boolean underPressure() {
 		return underPressureFor(null);
 	}
 
-	/** Only the active idle coordinator can use its own last admitted window. */
+	/** Only the active idle coordinator can use its own last admitted window. It is asked under foreign locks and takes no monitor of this account. */
 	public boolean underPressureFor(@Nullable Thread coordinator) {
+		if (this.measuredFreeHeap == null) return false;
 		var current = this.snapshot;
-		long pending = current.pending;
+		long pending = current.pending, reserve = Origin.OTHER.headroom(this.maxHeap);
+		boolean window = false;
 		if (coordinator != null && current.credits != null) {
 			for (var credit : current.credits) {
 				if (credit != null && credit.coordinator == coordinator) {
 					pending -= credit.bytes - credit.joinUse + credit.liveBytes() + credit.reservedForAbort;
+					window = true;
 					break;
 				}
 			}
 		}
-		return this.measuredFreeHeap != null && this.measuredFreeHeap.getAsLong() - Origin.OTHER.headroom(this.maxHeap) <= pending;
+		if (this.measuredFreeHeap.getAsLong() - reserve > pending) return false;
+		long held = this.game.mostBytes(null, 0L);
+		return held == GameHeap.UNKNOWN || this.maxHeap - current.reserved - held <= (window ? withinReserve(reserve) : reserve);
 	}
+
+	/**
+	 * What of the reserve has to stay free beside a request that stays within its reservation. That was granted beside the whole reserve, which is
+	 * there for what the game takes afterwards. A computation that has come this far goes on until half of it is gone.
+	 */
+	private static long withinReserve(long reserveBytes) { return reserveBytes / 2L; }
 
 	record Forecast(long peak, long available, long maxHeap, long used, boolean collected) {
 		Forecast withPeak(long bytes) {
@@ -442,7 +530,7 @@ public final class HeapReservations {
 	Reservation open(Origin origin) { return open(stamp(), origin); }
 
 	private synchronized Reservation open(long stamp, Origin origin) {
-		var reservation = new Reservation(stamp, origin.headroom(this.maxHeap), this.total > 0L, this.holdings);
+		var reservation = new Reservation(stamp, origin, origin.headroom(this.maxHeap), this.total > 0L, this.holdings);
 		this.open.add(reservation);
 		return reservation;
 	}
@@ -520,13 +608,13 @@ public final class HeapReservations {
 			pending += reservation.bytes - reservation.settled - reservation.publicationCompleted
 				- reservation.publicationPages - reservation.partLive;
 		}
-		this.snapshot = new Snapshot(who, settled, pending, credits);
+		this.snapshot = new Snapshot(who, settled, pending, this.total, credits);
 	}
 
 	/** Only an explicitly reported allocation in the current window can reduce its owner's
 	 * remaining demand. The owner clears the reference when it stops using the array. */
 	private static final class IdleCredit {
-		final Thread coordinator = Thread.currentThread();
+		final Thread coordinator;
 		final long bytes, coarseLimit, indexLimit;
 		final boolean returnedPages;
 		boolean afterNetwork;
@@ -536,10 +624,11 @@ public final class HeapReservations {
 		volatile long joinUse;
 
 		IdleCredit(long bytes, long coarseLimit, long indexLimit) {
-			this(bytes, coarseLimit, indexLimit, false);
+			this(Thread.currentThread(), bytes, coarseLimit, indexLimit, false);
 		}
 
-		IdleCredit(long bytes, long coarseLimit, long indexLimit, boolean returnedPages) {
+		IdleCredit(Thread coordinator, long bytes, long coarseLimit, long indexLimit, boolean returnedPages) {
+			this.coordinator = coordinator;
 			this.bytes = bytes;
 			this.coarseLimit = coarseLimit;
 			this.indexLimit = indexLimit;
@@ -590,18 +679,19 @@ public final class HeapReservations {
 
 	/** See {@link #snapshot()}. */
 	public static final class Snapshot {
-		static final Snapshot EMPTY = new Snapshot(new Reservation[0], new long[0], 0L, null);
+		static final Snapshot EMPTY = new Snapshot(new Reservation[0], new long[0], 0L, 0L, null);
 		private final Reservation[] who;
 		private final long[] settled;
-		private final long pending;
+		private final long pending, reserved;
 
 		private final @Nullable IdleCredit[] credits;
 
-		private Snapshot(Reservation[] who, long[] settled, long pending, @Nullable IdleCredit[] credits) {
+		private Snapshot(Reservation[] who, long[] settled, long pending, long reserved, @Nullable IdleCredit[] credits) {
 			this.credits = credits;
 			this.who = who;
 			this.settled = settled;
 			this.pending = pending;
+			this.reserved = reserved;
 		}
 
 		private long settledOf(Reservation reservation) {
@@ -655,28 +745,47 @@ public final class HeapReservations {
 		}
 	}
 
+	/**
+	 * The heap that a workspace had as a whole when its owner last named everything it held.
+	 *
+	 * @param available what was free then beside the reserve, with what the workspace held already, in bytes
+	 */
+	private record Room(long available, Snapshot baseline) {}
+
 	public final class Reservation implements AutoCloseable {
 		/** bytes: reserved now. settled: the part known to be allocated. */
 		private long bytes, settled, peak, publicationCompleted, publicationPages;
 		private @Nullable IdleCredit idleCredit;
+		/** Asked for the whole workspace last. A worker can change a part of it. */
+		private Thread coordinator = Thread.currentThread();
 		/** The owner's stamp: a lower one is senior. */
 		private final long rank;
 		private boolean closed;
 		private volatile @Nullable Reservation revokedBy;
 
 		private final long headroom;
+		/** Of the running game. The editor measures the heap in its own way. */
+		private final boolean inGame;
 		// The protected amount includes this island's geometry and allowance. The
 		// active phase may shrink independently of the amount seen by other jobs.
-		private long protectedPeak, phaseBytes, rollbackFloor;
+		private long protectedPeak, phaseBytes, rollbackFloor, kept;
+		private boolean keeps;
 		private long partBytes, partLive, optionalGrant;
 		private boolean partsChanged;
+		private @Nullable Room room;
+		/** The most that a whole admission has found for this workspace with all others gone, in bytes. */
+		private long mostRoom;
+		private boolean withinRoom;
+		/** The workspaces this one waits for while it keeps its memory. */
+		private List<Reservation> awaited = List.of();
 		private final @Nullable Holder owner = Thread.currentThread() instanceof Holder holder ? holder : null;
 		private final boolean besideOthers;
 		private final long holdingsBefore;
 		private long holdings;
 
-		private Reservation(long rank, long headroom, boolean besideOthers, long holdingsBefore) {
+		private Reservation(long rank, Origin origin, long headroom, boolean besideOthers, long holdingsBefore) {
 			this.rank = rank;
+			this.inGame = origin == Origin.OTHER;
 			this.headroom = headroom;
 			this.besideOthers = besideOthers;
 			this.holdingsBefore = holdingsBefore;
@@ -707,9 +816,59 @@ public final class HeapReservations {
 
 		/** Live allowance after headroom and peers. The locked grant still checks both budgets. */
 		long projectedAvailable(long free) {
+			synchronized (HeapReservations.this) { return roomIn(free - this.headroom, snapshot); }
+		}
+
+		/** What a reading leaves for this workspace beside all others, in bytes. */
+		long roomIn(long available, Snapshot baseline) {
 			synchronized (HeapReservations.this) {
-				var beside = new Beside(this, this.rank, free - this.headroom, snapshot);
+				var beside = new Beside(this, this.rank, available, baseline);
 				return beside.alone - beside.seniors - beside.juniors;
+			}
+		}
+
+		private long roomIn(Room found) { return roomIn(found.available, found.baseline); }
+
+		private long roomAlone(Room found) { return roomIn(found) + HeapReservations.this.total - this.bytes; }
+
+		/**
+		 * How much of that room a request that is refused for its own sake finds no more.
+		 *
+		 * @param found by the free heap of now
+		 * @param whole whether that reading credits all that the owner holds; if not, the last one that did is worth more
+		 */
+		private long lost(long required, Room found, long certain, boolean whole) {
+			long others = HeapReservations.this.total - this.bytes;
+			long alone = Math.max(roomAlone(found), roomAfterCollection(certain, this.headroom) + others);
+			if (!whole && this.room != null) alone = Math.max(alone, roomAlone(this.room));
+			return alone < required ? Math.max(0L, this.mostRoom - alone) : 0L;
+		}
+
+		private long roomAfterCollection(long certainBytes, long reserveBytes) {
+			return this.inGame ? HeapReservations.this.roomAfterCollection(this, certainBytes, reserveBytes) : Long.MIN_VALUE;
+		}
+
+		/** What the account knows this workspace to hold, in bytes. */
+		long creditedBytes() {
+			synchronized (HeapReservations.this) {
+				return this.settled + this.publicationCompleted + this.publicationPages + this.partLive;
+			}
+		}
+
+		/**
+		 * Makes a mandatory request between two admissions of the whole workspace. What the owner has allocated since the last one is missing
+		 * from the free heap, and nothing tells it from what the game has taken: the live check counts it a second time and would refuse a
+		 * step that fits. So this request also passes when the whole workspace with it had fitted at that admission, as if it had been part
+		 * of it. The next admission sees what the game has taken since.
+		 */
+		void withinRoom(Runnable request) {
+			synchronized (HeapReservations.this) {
+				this.withinRoom = true;
+				try {
+					request.run();
+				} finally {
+					this.withinRoom = false;
+				}
 			}
 		}
 
@@ -726,38 +885,32 @@ public final class HeapReservations {
 		/** Whether nobody else has used the heap since the mark was taken, that moment included. */
 		boolean onlyOneSince(long mark) { return mark >= 0L && onlyOne() == mark; }
 
-		/**
-		 * Free space is only a wake-up hint. A renderer can spend it before the
-		 * reservation lock is reacquired. Only a successful locked admission ends
-		 * recovery early. All wake-ups share one deadline and never request a GC.
-		 * The wait is also over once {@code leave} turns true.
-		 */
-		void awaitReclamation(long required, BooleanSupplier cancelled, boolean drained, BooleanSupplier leave, Runnable admit) {
-			long deadline = clock.getAsLong() + AdmissionCollector.INTERVAL_NANOS;
-			Runnable wait = () -> {
-				while (freeForProjection() < required) {
-					LatticeSampler.checkCancelled(cancelled);
-					long left = deadline - clock.getAsLong();
-					if (left <= 0 || leave.getAsBoolean()) break;
-					park.accept(Math.min(left, TimeUnit.MILLISECONDS.toNanos(25)));
-				}
-			};
-			for (;;) {
-				if (freeForProjection() < required && required <= maxHeap - this.headroom) {
-					if (drained && Thread.currentThread() instanceof AdmissionCollector.GraphCoordinator coordinator) {
-						coordinator.awaitCollection(wait);
-					} else {
-						wait.run();
-					}
-				}
-				LatticeSampler.checkCancelled(cancelled);
-				try {
-					admit.run();
-					return;
-				} catch (Shortage race) {
-					if (race.projection == null || race.othersInTheWay() || race.required() != required
-						|| required > maxHeap - this.headroom || deadline - clock.getAsLong() <= 0 || leave.getAsBoolean()) throw race;
-				}
+		/** This solve keeps its memory and waits for the workspaces that the refusal names; null once the wait is over. */
+		void waitsFor(@Nullable Shortage refused) {
+			synchronized (HeapReservations.this) { this.awaited = refused == null ? List.of() : refused.blockers; }
+		}
+
+		/** Whether a refused step of this workspace lacks more than half of the reserve, as the last collection of the JVM shows it. */
+		boolean farOff(Shortage refused) {
+			synchronized (HeapReservations.this) {
+				return refused.need.bytes() > roomAfterCollection(Long.MAX_VALUE, withinReserve(this.headroom));
+			}
+		}
+
+		/** Whether a landmass that holds memory cannot go on as long as this solve keeps its place; see {@link Holder#goesOn}. */
+		boolean holdsUpAnother(boolean asked) {
+			List<Holder> others = new ArrayList<>();
+			synchronized (HeapReservations.this) {
+				for (var other : open) if (other != this && other.bytes > 0L && other.owner != null) others.add(other.owner);
+			}
+			return others.stream().anyMatch(other -> !other.goesOn(asked));
+		}
+
+		/** Whether a solve that began earlier waits for this one. When two wait for each other, the later one starts over. */
+		boolean blocksAnEarlierWait() {
+			synchronized (HeapReservations.this) {
+				for (var other : open) if (other.rank < this.rank && other.awaited.contains(this)) return true;
+				return false;
 			}
 		}
 
@@ -776,7 +929,8 @@ public final class HeapReservations {
 				long fixedBudget = fixed.alone - fixed.seniors - fixed.juniors;
 				if (measuredFreeHeap == null) return new Forecast(peak, fixedBudget, maxHeap, 0L, collected);
 				long free = measuredFreeHeap.getAsLong();
-				return new Forecast(peak, Math.min(fixedBudget, projectedAvailable(free)), maxHeap, maxHeap - free, collected);
+				long room = Math.max(Math.min(fixedBudget, projectedAvailable(free)), roomAfterCollection(Long.MAX_VALUE, this.headroom));
+				return new Forecast(peak, room, maxHeap, maxHeap - free, collected);
 			}
 		}
 
@@ -829,10 +983,10 @@ public final class HeapReservations {
 					long required = Math.addExact(overhead, total);
 					if (required > this.protectedPeak) {
 						if (this.protectedPeak > 0) throw overflow(required);
-						checkRoom(required, available, baseline);
+						long certain = this.settled + this.publicationPages + live;
+						checkRoom(required, certain, available, baseline);
 						long retired = this.idleCredit != null && this.idleCredit.afterNetwork ? this.idleCredit.bytes : 0;
-						checkProjection(Math.addExact(total, allowance), this.settled + this.publicationCompleted
-							+ this.publicationPages + this.partLive + retired);
+						checkProjection(total, allowance, creditedBytes() + retired, certain, false);
 					}
 				}
 				this.partsChanged = this.partLive != live;
@@ -858,6 +1012,19 @@ public final class HeapReservations {
 			}
 		}
 
+		/**
+		 * While {@code on}, the reservation stays at its largest size, whatever a phase or a part gives back. The solve needs most of it
+		 * again, and another one could have taken it in between. What it does not need counts in no check of its own.
+		 */
+		void keep(boolean on) {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				this.keeps = on;
+				if (!on) this.kept = 0;
+				resize(this.phaseBytes, this.settled, this.publicationCompleted, this.publicationPages, this.idleCredit);
+			}
+		}
+
 		long phaseBytes() { return this.phaseBytes; }
 
 		long chargeBase() { return chargeBase(this.phaseBytes); }
@@ -878,7 +1045,9 @@ public final class HeapReservations {
 				checkOpen();
 				long held = Math.min(retained - sampled, Math.min(this.partLive, transferred));
 				this.partsChanged = this.partLive != 0;
-				this.partBytes = this.partLive = 0;
+				this.partBytes = this.partLive = this.kept = 0;
+				this.keeps = false;
+				this.room = null;
 				resize(retained, sampled, held);
 			}
 		}
@@ -888,7 +1057,9 @@ public final class HeapReservations {
 				checkOpen();
 				if (next) this.protectedPeak = 0;
 				this.partsChanged = this.partLive != 0;
-				this.partBytes = this.partLive = 0;
+				this.partBytes = this.partLive = this.kept = this.mostRoom = 0;
+				this.keeps = false;
+				this.room = null;
 				resize(metadata, 0);
 			}
 		}
@@ -916,11 +1087,12 @@ public final class HeapReservations {
 					resize(workspace, allocated);
 					return;
 				}
-				var beside = checkRoom(required, available, baseline);
-				checkProjection(workspace + allowance, allocated);
+				var beside = checkRoom(required, allocated, available, baseline);
+				checkProjection(workspace, allowance, allocated, allocated, false);
 				resize(workspace, allocated);
 				// The next steps of this reservation would not fit beside its juniors: they give way now, before it needs the heap.
-				if (required > beside.alone - beside.seniors - beside.juniors - 2 * workspace) {
+				long room = Math.max(beside.alone - beside.seniors - beside.juniors, roomAfterCollection(allocated, 0L));
+				if (required > room - 2 * workspace) {
 					for (var other : beside.junior) {
 						if (other.protectedPeak == 0 && other.revokedBy == null) other.revokedBy = this;
 					}
@@ -953,12 +1125,15 @@ public final class HeapReservations {
 			allocated = Math.min(allocated, workspace);
 			synchronized (HeapReservations.this) {
 				checkOpen();
+				this.coordinator = Thread.currentThread();
 				long fixed = Math.addExact(required, this.partBytes);
 				long projected = Math.addExact(workspace + allowance, this.partBytes);
 				if (fixed > this.protectedPeak || projected > this.protectedPeak) {
 					if (this.protectedPeak > 0) throw overflow(Math.max(fixed, projected));
-					checkRoom(fixed, available, baseline);
-					checkProjection(projected, Math.min(workspace, allocated + coveredAtThisCheck) + this.partLive);
+					long certain = allocated + this.partLive;
+					checkRoom(fixed, certain, available, baseline);
+					checkProjection(workspace + this.partBytes, allowance, Math.min(workspace, allocated + coveredAtThisCheck) + this.partLive,
+						certain, true);
 				}
 				// The owner sees just the outstanding portion of this admitted window until the
 				// next successful admission. Peers and publication still see the full reservation.
@@ -981,11 +1156,13 @@ public final class HeapReservations {
 			synchronized (HeapReservations.this) {
 				checkOpen();
 				var prior = this.idleCredit;
-				if (prior == null || prior.afterNetwork || prior.coarseLimit != 0 || prior.indexLimit != 0) {
+				if (prior != null && (prior.afterNetwork || prior.coarseLimit != 0 || prior.indexLimit != 0)) {
 					throw new IllegalStateException("Missing final network window");
 				}
-				var credit = new IdleCredit(Math.addExact(prior.bytes, retired), 0, 0);
+				// Without a credit the whole window was still to come.
+				var credit = new IdleCredit(Math.addExact(prior == null ? 0L : prior.bytes, retired), 0, 0);
 				credit.afterNetwork = true;
+				if (this.room != null) this.room = new Room(Math.addExact(this.room.available, retired), this.room.baseline);
 				resize(this.phaseBytes, this.settled, this.publicationCompleted, this.publicationPages, credit);
 			}
 		}
@@ -1040,10 +1217,10 @@ public final class HeapReservations {
 					return true;
 				}
 				var beside = new Beside(this, this.rank, available, baseline);
-				var shortage = beside.refusal(total + allowance + geometry);
-				if (shortage == null) {
-					shortage = projectionShortage(total + margin, this.settled + this.publicationCompleted + this.publicationPages + this.partLive);
-				}
+				long fixed = total + allowance + geometry;
+				var shortage = beside.refusal(fixed);
+				if (shortage != null && fixed <= roomAfterCollection(Long.MAX_VALUE, 0L)) shortage = null;
+				if (shortage == null) shortage = projectionShortage(total, margin, creditedBytes(), Long.MAX_VALUE, false);
 				if (shortage != null) {
 					denied.accept(shortage);
 					return false;
@@ -1057,24 +1234,26 @@ public final class HeapReservations {
 		/** Change the pending projection atomically. Failure leaves even the owner's prior
 		 * credit intact until it can unwind or retry outside this monitor. */
 		void handoffPublication(long original, long payload, long geometry, long allowance, long available, Snapshot baseline) {
-			handoffPublication(original, payload, geometry, allowance, available, baseline, -1L);
+			handoffPublication(original, payload, geometry, allowance, available, baseline, -1L, this.settled);
 		}
 
+		/** @param sampled the allocated bytes that peers count from now on, at most {@code original}. The graph is no longer among them. */
 		void handoffPublication(long original, long payload, long geometry, long allowance, long available, Snapshot baseline,
-				long retainedAtPublication) {
+				long retainedAtPublication, long sampled) {
 			synchronized (HeapReservations.this) {
 				checkOpen();
 				long workspace = original < FLOOR_BYTES ? 0 : original;
 				long retained = retainedAtPublication < 0 ? this.publicationCompleted : retainedAtPublication;
-				long completed = Math.min(retained, workspace - this.settled);
-				long held = Math.min(payload, workspace - this.settled - completed);
+				long completed = Math.min(retained, workspace - sampled);
+				long held = Math.min(payload, workspace - sampled - completed);
 				if (original + geometry + allowance + this.partBytes > this.protectedPeak) {
 					if (this.protectedPeak > 0) throw overflow(original + geometry + allowance + this.partBytes);
-					checkRoom(original + geometry + allowance + this.partBytes, available, baseline);
-					checkProjection(workspace + allowance + this.partBytes, this.settled + completed + held + this.partLive);
+					long certain = sampled + held + this.partLive;
+					checkRoom(original + geometry + allowance + this.partBytes, certain, available, baseline);
+					checkProjection(workspace + this.partBytes, allowance, certain + completed, certain, true);
 				}
 				this.optionalGrant = 0;
-				resize(workspace, this.settled, completed, held);
+				resize(workspace, sampled, completed, held);
 			}
 		}
 
@@ -1086,7 +1265,7 @@ public final class HeapReservations {
 				// any more bytes become live. Neither peers nor a new grant see this credit.
 				long returned = this.idleCredit != null && this.idleCredit.returnedPages ? this.idleCredit.bytes : 0;
 				long delta = returned + this.publicationPages - payload;
-				var credit = delta > 0 ? new IdleCredit(delta, 0, 0, true) : null;
+				var credit = delta > 0 ? new IdleCredit(Thread.currentThread(), delta, 0, 0, true) : null;
 				resize(this.phaseBytes, this.settled, this.publicationCompleted, payload, credit);
 			}
 		}
@@ -1108,30 +1287,52 @@ public final class HeapReservations {
 			if (this.closed) throw new IllegalStateException("The heap reservation is closed");
 		}
 
-		private Beside checkRoom(long required, long available, Snapshot baseline) {
+		/** @param certain what of the workspace the owner holds until it asks again, in bytes */
+		private Beside checkRoom(long required, long certain, long available, Snapshot baseline) {
 			var beside = new Beside(this, this.rank, available, baseline);
 			var revoked = revoked();
 			if (revoked != null) throw revoked;
 			Shortage shortage = beside.refusal(required);
-			if (shortage != null) throw shortage;
+			if (shortage != null && required > roomAfterCollection(certain, 0L)) throw shortage;
 			return beside;
 		}
 
-		private void checkProjection(long required, long allocated) {
-			Shortage shortage = projectionShortage(required, allocated);
-			if (shortage != null) throw shortage;
+		private void checkProjection(long workspace, long allowance, long allocated, long certain, boolean whole) {
+			Shortage shortage = projectionShortage(workspace, allowance, allocated, certain, whole);
+			if (shortage == null) return;
+			// Refused or not, the next collection finds what the owner has allocated by now.
+			if (whole) game.holds(this, certain);
+			throw shortage;
 		}
 
-		private @Nullable Shortage projectionShortage(long required, long allocated) {
+		/**
+		 * @param workspace the whole of it with its parts, in bytes
+		 * @param allowance for small allocations beside it
+		 * @param allocated what of the workspace the owner holds now
+		 * @param certain what of that it holds until it asks again; more than {@code allocated} when it has let go of nothing since it last told
+		 * @param whole whether {@code allocated} is everything that the owner holds and not only what the account knows
+		 */
+		private @Nullable Shortage projectionShortage(long workspace, long allowance, long allocated, long certain, boolean whole) {
 			if (measuredFreeHeap == null) return null;
+			long required = Math.addExact(workspace, allowance);
 			long available = measuredFreeHeap.getAsLong() - headroom;
-			var beside = new Beside(this, this.rank, available, snapshot);
+			var now = snapshot;
+			var beside = new Beside(this, this.rank, available, now);
 			var shortage = beside.refusal(required - allocated);
-			if (shortage == null) return null;
+			if (shortage == null || required <= roomAfterCollection(certain, workspace > this.bytes ? this.headroom : withinReserve(this.headroom))) {
+				var found = new Room(available + allocated, now);
+				long collected = roomAfterCollection(certain, this.headroom);
+				if (collected > roomIn(found)) found = new Room(collected + HeapReservations.this.total - this.bytes, Snapshot.EMPTY);
+				if (whole) this.mostRoom = Math.max(this.mostRoom, roomAlone(found));
+				if (whole || this.room != null && roomIn(found) > roomIn(this.room)) this.room = found;
+				return null;
+			}
+			if (this.withinRoom && this.room != null && required <= roomIn(this.room)) return null;
 			var projection = new Forecast(required - allocated, beside.alone - beside.seniors - beside.juniors,
 				maxHeap, maxHeap - headroom - available, false);
+			long lost = lost(required, new Room(available + allocated, now), certain, whole);
 			return new Shortage(shortage.seniority, shortage.required, shortage.available, shortage.heldByOthers,
-				shortage.blockers, projection, null, new MemoryNeed(required, true, shortage.need.alone()));
+				shortage.blockers, projection, null, new MemoryNeed(required, true, shortage.need.alone(), null, false, lost));
 		}
 
 		/** As {@link HeapReservations#refusal}, for the owner of this reservation, which is not in its own way. */
@@ -1151,11 +1352,14 @@ public final class HeapReservations {
 
 		private void resize(long workspace, long allocated, long completed, long pages, @Nullable IdleCredit credit) {
 			this.phaseBytes = workspace;
+			long held = Math.addExact(chargeBase(), this.partBytes);
+			if (this.keeps) held = this.kept = Math.max(this.kept, held);
 			// A smaller synchronous graph has no use for rollback storage until it
-			// unwinds. Do not let other coordinators use this private deferral.
-			if (this.rollbackFloor > workspace && credit == null) credit = new IdleCredit(0, 0, 0);
-			if (credit != null) credit.reservedForAbort = Math.max(0, this.rollbackFloor - workspace);
-			workspace = Math.max(Math.addExact(chargeBase(), this.partBytes), this.protectedPeak);
+			// unwinds, nor for what is only kept. Do not let other coordinators use this private deferral.
+			long idle = held - this.partBytes - workspace;
+			if (idle > 0 && credit == null) credit = new IdleCredit(this.coordinator, 0, 0, 0, false);
+			if (credit != null) credit.reservedForAbort = idle;
+			workspace = Math.max(held, this.protectedPeak);
 			if (workspace == this.bytes && this.settled == allocated && this.publicationCompleted == completed
 				&& this.publicationPages == pages && !this.partsChanged && Objects.equals(this.idleCredit, credit)) return;
 			this.partsChanged = false;
@@ -1165,6 +1369,8 @@ public final class HeapReservations {
 			this.settled = allocated;
 			this.publicationCompleted = completed;
 			this.publicationPages = pages;
+			// Completed payload can go before the owner asks again.
+			game.holds(this, workspace == 0L ? 0L : allocated + pages + this.partLive);
 			this.peak = Math.max(this.peak, workspace);
 			peakTotal = Math.max(peakTotal, total);
 			// Empty: it has given way.
@@ -1202,10 +1408,13 @@ public final class HeapReservations {
 				if (this.closed) return;
 				this.closed = true;
 				released = this.peak;
-				this.protectedPeak = this.phaseBytes = this.rollbackFloor = this.partBytes = this.partLive = this.optionalGrant = 0;
+				this.protectedPeak = this.phaseBytes = this.rollbackFloor = this.kept = this.partBytes = this.partLive = this.optionalGrant = 0;
+				this.keeps = false;
+				this.room = null;
 				charge(this, 0L);
 				this.settled = 0;
 				replaceCredit(null);
+				game.holds(this, 0L);
 				open.remove(this);
 				publish();
 				HeapReservations.this.notifyAll();

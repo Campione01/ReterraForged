@@ -63,12 +63,27 @@ class SparseColumnTest {
         try (var workers = new RowParallel(16)) {
             for (int round = 0; round < 40; round++) {
                 var column = new SparseColumn(n, Float.NEGATIVE_INFINITY);
-                // Every worker writes a node of every page.
-                workers.forTasks(32, at -> {
-                    for (int i = at; i < n; i += 32) column.set(i, i);
+                // Every writer writes a node of every page. Eight readers start beside the first eight writers.
+                workers.forTasks(32 + 8, at -> {
+                    if (at < 16 && at % 2 == 1) {
+                        readBeside(column, at);
+                    } else {
+                        for (int i = at < 16 ? at / 2 : at - 8; i < n; i += 32) column.set(i, i);
+                    }
                 });
                 for (int i = 0; i < n; i++) if (column.get(i) != i) fail("round " + round + " node " + i);
                 assertEquals(n / 8 + 4L * (n + 32), column.retainedBytes());
+            }
+        }
+    }
+
+    // Waits a little at every page, so that it looks at one while a writer opens it. A node has the common value or its own.
+    private static void readBeside(SparseColumn column, int first) {
+        for (int i = first; i < column.size(); i += 32) {
+            for (int look = 0; look < 1_000; look++) {
+                float value = column.get(i);
+                if (value == i) break;
+                if (value != Float.NEGATIVE_INFINITY) throw new AssertionError("node " + i + " read as " + value);
             }
         }
     }
@@ -169,16 +184,16 @@ class SparseColumnTest {
             compare(dense, state);
             if (round % 6 == 4) {
                 System.arraycopy(before.z0, 0, state.z0, 0, n);
-                long held = state.ownBedBytes();
+                long held = state.heldBytes();
                 state.restoreSubmergedBeds(saved);
-                assertEquals(held, state.ownBedBytes(), "restoring allocates nothing");
+                assertEquals(held, state.heldBytes(), "restoring allocates nothing");
                 dense = before.copy();
                 compare(dense, state);
             }
         }
         assertTrue(equalToDatum > 0 && refused > 0, equalToDatum + " " + refused);
         for (int i = 0; i < n; i++) state.releaseSubmergedBed(i);
-        assertFalse(state.hasOwnBeds());
+        assertEquals(0, state.ownBeds());
         assertNull(state.snapshotSubmergedBeds());
         assertSame(state.z0, state.bed());
         state.restoreSubmergedBeds(null);
@@ -191,6 +206,6 @@ class SparseColumnTest {
             int bits = Float.floatToRawIntBits(expected[i]);
             if (bits != Float.floatToRawIntBits(state.bedAt(i)) || bits != Float.floatToRawIntBits(all[i])) fail("node " + i);
         }
-        assertEquals(dense.beds != null, state.hasOwnBeds());
+        assertEquals(dense.own.stream().count(), state.ownBeds());
     }
 }

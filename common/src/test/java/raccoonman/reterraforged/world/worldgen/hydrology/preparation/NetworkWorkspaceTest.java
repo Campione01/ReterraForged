@@ -4,7 +4,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -12,13 +12,9 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredF
 
 class NetworkWorkspaceTest {
 	@Test
-	void bothProductsOverlapAndTheUnclassifiedBalanceSurvives() {
+	void bothProductsOverlapInTheWindowThatReplacesTheProposal() {
 		int n = 3297 * 2913;
-		var budget = new ErosionSolver.ProposalBudget(1101903618L, 155629432, 60780544, 115420864,
-			0, 20049312, 275464496, 84009344, 83242208, 167802336, 38416688, 740147958, 14781872, 215793152);
-		long exclusive = NetworkWorkspace.exclusive(n, budget);
-		assertEquals(1_394_706_332L, exclusive);
-		var next = NetworkWorkspace.bound(3297, 2913, 40, 10000);
+		var next = NetworkWorkspace.bound(3297, 2913, 40, 10000, HeapRegions.NONE);
 		long tiles = 26 * 23;
 		long raster = tiles * 15 * 133 * 133;
 		assertTrue(next.packing() >= 2 * raster + 14L * n);
@@ -26,15 +22,14 @@ class NetworkWorkspaceTest {
 		assertEquals(5 * arrayBytes(8L * Math.ceilDiv(n, 64)), next.selection());
 		assertEquals(arrayBytes(4L * n) + arrayBytes(n), next.heritage());
 		long coarse = 365L * n, resident = 1372194340;
-		long proposal = 69L * n + budget.total();
-		long retired = LandmassPreparation.HeapAllowance.networkDeferral(coarse, resident, proposal, exclusive, next.peak());
-		assertEquals(coarse - resident - exclusive + next.peak(), coarse - resident - retired);
-		assertTrue(2436806041L - (2525374301L - retired) >= (256L << 20));
-		var dense = NetworkWorkspace.bound(3297, 2913, 40, n);
+		var window = FullModeWorkspace.Coarse.of(coarse, resident, next.peak(), true);
+		assertEquals(coarse, window.capacity());
+		assertEquals(coarse - resident - next.peak(), window.deferred(), "only the window is still to be allocated");
+		var dense = NetworkWorkspace.bound(3297, 2913, 40, n, HeapRegions.NONE);
 		assertTrue(dense.extraction() > dense.packing());
-		assertEquals(0, LandmassPreparation.HeapAllowance.networkDeferral(coarse, resident, proposal, exclusive, dense.peak()));
-		assertEquals(0, LandmassPreparation.HeapAllowance.networkDeferral(coarse, resident, coarse + 1, exclusive, next.peak()));
-		assertEquals(0, LandmassPreparation.HeapAllowance.networkDeferral(coarse, resident, resident + exclusive - 1, exclusive, next.peak()));
+		var full = FullModeWorkspace.Coarse.of(coarse, resident, dense.peak(), true);
+		assertEquals(Math.max(coarse, resident + dense.peak()), full.capacity());
+		assertEquals(full.capacity() - resident - dense.peak(), full.deferred());
 	}
 
 	@Test

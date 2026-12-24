@@ -180,7 +180,7 @@ final class FlightMemory implements LandmassScheduler.Room {
 	private @Nullable String waitEnded() {
 		if (!this.waiter.get().waits()) return "nobody waits for it";
 		MemoryNeed need = Objects.requireNonNull(this.refusal).memoryNeed();
-		if (need.forecast()) return "it was refused as idle work, before the player came";
+		if (need.forecast()) return "it was refused as background work, before the player came";
 		if (this.fits(need)) {
 			// A step can fail although its need seemed to fit. It is tried less and less often then, unless the others have left since.
 			boolean othersLeft = this.besideOthers && this.tries <= FREE_RETRIES && this.account.vacant();

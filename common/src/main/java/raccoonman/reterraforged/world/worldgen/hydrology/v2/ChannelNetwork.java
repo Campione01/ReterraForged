@@ -71,6 +71,9 @@ public final class ChannelNetwork {
         public double oldReliefShare = 0.25;
         /** Applies the native Standard hydraulic dimensions and epoch-owned channel geometry. */
         public boolean c4Hydraulics;
+        /** Draws natural courses over the finished network, see {@link RiverCourses}. With {@link #c4Hydraulics} they follow the approaches
+         * of the epochs. Without it the network keeps to the links of its lattice until its caller calls {@link ChannelNetwork#drawCourses}. */
+        public boolean naturalCourses;
 
         double baseWidth(double weightedArea) {
             if (c4Hydraulics) return Math.clamp(6.0 * Math.sqrt(weightedArea / 400_000.0), 3.0, 96.0);
@@ -121,6 +124,7 @@ public final class ChannelNetwork {
             if (entrenched) m.put("entrenched", 1);
             if (oldReliefShare != 0.25) m.put("oldReliefShare", oldReliefShare);
             if (c4Hydraulics) m.put("c4Hydraulics", 1);
+            if (naturalCourses) m.put("naturalCourses", 1);
             if (planform != null) {
                 for (java.util.Map.Entry<String, Object> e : planform.asMap().entrySet()) m.put("planform." + e.getKey(), e.getValue());
             }
@@ -171,6 +175,10 @@ public final class ChannelNetwork {
                     if (!(v == 0 || v == 1)) throw new IllegalArgumentException("c4Hydraulics must be 0 or 1");
                     c4Hydraulics = v == 1;
                 }
+                case "naturalCourses" -> {
+                    if (!(v == 0 || v == 1)) throw new IllegalArgumentException("naturalCourses must be 0 or 1");
+                    naturalCourses = v == 1;
+                }
                 default -> throw new IllegalArgumentException("unknown network parameter " + name);
             }
             return this;
@@ -206,8 +214,11 @@ public final class ChannelNetwork {
         public int receivingStream = -1;
         /** Water at the receiving contact, stored at the receiver's level. */
         public double joinWater = Double.NaN;
-        int joinStation = -1;
+        /** Vertex of the receiving stream at which this one ends, -1 without one. */
+        public int joinStation = -1;
         boolean approachRepaired, approachRefused, approachCapped;
+        /** No way into the receiver is certified on the line of the lattice. With natural courses a bend still may be one. */
+        boolean approachOpen;
         public int order;
         public double[] x;
         public double[] z;
@@ -249,6 +260,7 @@ public final class ChannelNetwork {
     private Map<String, Integer> smoothingRejections = Map.of();
 
     public List<SmoothSpan> smoothedSpans() { return smoothedSpans; }
+    /** What kept the axes from changing, by reason: bends of long straights, or blocks of river where natural courses are drawn. */
     public Map<String, Integer> smoothingRejections() { return smoothingRejections; }
 
     public final List<Reach> reaches = new ArrayList<>();
@@ -620,6 +632,7 @@ public final class ChannelNetwork {
         Lattice lat = st.lattice;
         int n = lat.size;
         boolean epochAxes = p.c4Hydraulics;
+        if (p.naturalCourses && evolvesPlanform(p)) throw new IllegalArgumentException("Natural courses take the place of a planform stage");
         ChannelNetwork net = new ChannelNetwork(n, p, sameStoredPlaneJoin, epochAxes);
         net.exactApproachBase = epochAxes || selected != null ? exactBase : null;
         net.verifyApproaches = selected != null && exactBase != null;
@@ -725,7 +738,7 @@ public final class ChannelNetwork {
             for (int q = 0; q < s.nodes.length; q++) {
                 streamOfNode[s.nodes[q]] = k;
                 indexOfNode[s.nodes[q]] = q;
-                if (epochAxes && channelDonors.donors(s.nodes[q]) > 1) s.junctions.set(q);
+                if ((epochAxes || p.naturalCourses) && channelDonors.donors(s.nodes[q]) > 1) s.junctions.set(q);
             }
         }
         net.state = st;
@@ -803,7 +816,8 @@ public final class ChannelNetwork {
             if (coarse != null) {
                 var retired = net.finishEpochApproaches(coarse, streamOfNode, indexOfNode, routing);
                 if (retired != null) net.retireDisconnected(retired, streamOfNode, indexOfNode, channelDonors);
-                net.smoothUnbound(streamOfNode);
+                if (p.naturalCourses) net.drawCourses(streamOfNode, indexOfNode, channelDonors, workers);
+                else net.smoothUnbound(streamOfNode);
             }
         }
         if (epochAxes) net.recordUsedFineCorridors(adaptive);
@@ -1326,9 +1340,9 @@ public final class ChannelNetwork {
         boolean mouth = last.oceanMouth || last.lakeMouth;
         int lake = last.lakeMouth ? st.lakeId.get(last.endNode) : -1;
         List<FineAxis> committed = fineAxes.isEmpty() ? List.of() : fineAxes.get(k);
-        if (epochAxes) {
+        if (epochAxes || p.naturalCourses) {
             if (!committed.isEmpty()) v = spliceFineAxes(v, committed, true);
-            if (exactApproachBase != null) v = roundUnboundBends(v, sm, committed, streamOfNode, k);
+            if (exactApproachBase != null || !epochAxes) v = roundUnboundBends(v, sm, committed, streamOfNode, k);
         } else {
             v = chaikin(chaikin(smoothAndWiggle(v, sm, s)));
             double[] wide = baseWidths(v);
@@ -1340,7 +1354,7 @@ public final class ChannelNetwork {
             else if (entrenched != null) v = entrenched.handOn(k, sm.nodes[0], axis, v, planformRun);
             else if (planformRun != null) v = planformRun.evolve(k, sm.nodes[0], axis, v);
         }
-        boolean naturalHead = p.c4Hydraulics && fromLake < 0 && !heldDry(sm.nodes[0]);
+        boolean naturalHead = (p.c4Hydraulics || p.naturalCourses) && fromLake < 0 && !heldDry(sm.nodes[0]);
         if (naturalHead) v = headStations(v, sm);
         int mouthVertex = v[0].length - 1;
         if (mouth) v = extendMouth(v, lake);
@@ -1507,21 +1521,147 @@ public final class ChannelNetwork {
      * the current planed floor, use the final bank surface (as in open), keeping older terraces dry. */
     private String stripColumn(int x, int z, int centre, int stream, int[] owners, double limit, boolean straight) {
         int node = nearestNode(x, z);
-        if (node < 0 || !state.active(node) || state.wall(node)) return "outsideLand";
-        if ((state.flags[node] & (NodeFlags.LAKE | NodeFlags.LAKE_OUTLET)) != 0 || foreignLakeNode(x, z, -1) >= 0) return "lake";
+        var foreign = foreignGround(x, z, node);
+        if (foreign != null) return foreign == CourseLine.Refusal.LAKE ? "lake" : "outsideLand";
         if (!state.sameEpochBasin(node, centre)) return "otherBasin";
         if (owners[node] >= 0 && owners[node] != stream) return "otherStream";
         FloorRecord floor = state.floorRecord;
         int step = floor == null ? 0 : floor.step(node);
         if (step != 0 && (!straight || step != floor.steps)) return "terrace";
-        double raw = exactApproachBase.height(x, z);
+        // Without epochs there is no exact base. The solved nodes are owned, and the courses read the same ground.
+        double raw = exactApproachBase == null ? 0 : exactApproachBase.height(x, z);
         if (!Double.isFinite(raw)) return "unowned";
-        double height = step == 0 ? workingGround(x, z, raw) : bankHeight(x, z);
+        double height = step == 0 && exactApproachBase != null ? workingGround(x, z, raw) : bankHeight(x, z);
         return height <= limit ? null : "highGround";
+    }
+
+    /** Whether a column, with its nearest node, is no ground for a river, and why. Null if it is. */
+    private CourseLine.Refusal foreignGround(int x, int z, int node) {
+        if (node < 0 || !state.active(node) || state.wall(node)) return CourseLine.Refusal.OUTSIDE_LAND;
+        return (state.flags[node] & (NodeFlags.LAKE | NodeFlags.LAKE_OUTLET)) != 0 || foreignLakeNode(x, z, -1) >= 0
+            ? CourseLine.Refusal.LAKE : null;
     }
 
     private double bankHeight(double x, double z) {
         return terrainAt((x - gridX) / state.lattice.spacing, (z - gridZ) / state.lattice.spacing);
+    }
+
+    /**
+     * Natural courses in place of {@link #smoothUnbound}. Everything they read is finished: workers ask at any time. A tributary for
+     * which no bend is a legal way into its receiver leaves the network with all that flows into it, and the others are drawn anew.
+     */
+    private void drawCourses(int[] owners, int[] indices, Skeleton skeleton, RowParallel workers) {
+        var log = org.apache.logging.log4j.LogManager.getLogger("ReTerraForged");
+        int before = streams.size();
+        double blocks = 0;
+        while (true) {
+            var applied = applyCourses(workers, bytes -> skeleton.grant.accept(skeleton.bytes() + bytes));
+            if (applied.lost().isEmpty()) {
+                if (streams.size() < before) log.warn("Withdrawn streams in all={} blocks={}", before - streams.size(), Math.round(blocks));
+                return;
+            }
+            blocks += withdraw(applied.lost(), owners, indices, skeleton, log);
+        }
+    }
+
+    /**
+     * Draws natural courses over this network, which was extracted without epochs along the links of its lattice. The caller has added
+     * every stream before. No tributary is lost: a join for which no bend is a legal way keeps its place. For the coordinator, which
+     * owns the workers.
+     *
+     * @param st      the terrain that the network was extracted from
+     * @param surface its {@link ErosionState#finalElevation()} in blocks, and the ground without rivers at every node that is not active
+     * @param owned   not 0 at every node of the landmass
+     * @param scratch told the heap bytes that the courses need before any of them exists, and 0 at the end
+     */
+    public void drawCourses(ErosionState st, float[] surface, byte[] owned, double originX, double originZ, RowParallel workers,
+                            SolveControl control, java.util.function.LongConsumer scratch) {
+        if (epochAxes || !params.naturalCourses) throw new IllegalStateException("The network was not extracted along the lattice");
+        state = st;
+        terrain = surface;
+        gridX = originX;
+        gridZ = originZ;
+        approachControl = control;
+        exactApproachBase = (x, z) -> {
+            int node = nearestNode(x, z);
+            return node >= 0 && owned[node] != 0 ? surface[node] : Double.NaN;
+        };
+        try {
+            var lost = applyCourses(workers, scratch).lost();
+            if (!lost.isEmpty()) throw new IllegalStateException("A join without epochs has no place to keep: " + lost);
+        } finally {
+            state = null;
+            terrain = null;
+            approachControl = null;
+            exactApproachBase = null;
+        }
+    }
+
+    /** Puts the courses into the network unless a river is lost, and keeps what held them back. */
+    private RiverCourses.Applied applyCourses(RowParallel workers, java.util.function.LongConsumer scratch) {
+        FloorRecord floor = state.floorRecord;
+        var ground = new CourseLine.Ground() {
+            @Override public double height(double x, double z) { return bankHeight(x, z); }
+
+            // The border of a basin is no obstacle of its own. A divide is higher than the banks, a river behind it has its half of
+            // the gap, and beside a mouth every strip of beach is a basin that drains straight into the sea.
+            @Override public CourseLine.Refusal refusal(double x, double z) {
+                int column = (int) Math.round(x), row = (int) Math.round(z);
+                var foreign = foreignGround(column, row, nearestNode(column, row));
+                return foreign != null ? foreign : exactApproachBase.owns(column, row) ? null : CourseLine.Refusal.UNOWNED;
+            }
+
+            @Override public boolean terrace(double x, double z, double bankTop) {
+                // As TerraceClasses has it: abandoned for some steps, and standing over the bank. Younger or lower floors flood.
+                int node = floor == null ? -1 : nearestNode(x, z), step = node < 0 ? 0 : floor.step(node);
+                return step != 0 && step <= floor.steps - TerraceClasses.ABANDONED_STEPS
+                    && floor.height(node) - bankTop >= TerraceClasses.MIN_HEIGHT;
+            }
+        };
+        var rules = new CourseRules(params, state.lattice.spacing, state.epochRead == null ? new ReadParameters() : state.epochRead);
+        var applied = RiverCourses.apply(this, rules, ground, this::carriesApproach, workers, scratch, approachControl);
+        if (applied.lost().isEmpty()) smoothingRejections = applied.refused();
+        return applied;
+    }
+
+    /** Returns how many blocks of river go with the lost ones. */
+    private double withdraw(List<RiverCourses.Lost> lost, int[] owners, int[] indices, Skeleton skeleton,
+                            org.apache.logging.log4j.Logger log) {
+        var branches = new Retirements(streams, owners);
+        double all = 0;
+        for (var loss : lost) {
+            if (branches.retired.get(loss.river())) continue;
+            Stream s = streams.get(loss.river());
+            double blocks = 0;
+            int before = branches.retired.cardinality();
+            for (int k : branches.retire(loss.river())) blocks += streams.get(k).length;
+            all += blocks;
+            log.warn("Withdrawn tributary stream={} receiver={} from=({}, {}) to=({}, {}) blocks={} streams={} branchBlocks={}"
+                    + " refusedBends={}",
+                loss.river(), s.receivingStream, s.x[0], s.z[0], s.x[s.mouthVertex], s.z[s.mouthVertex], Math.round(s.length),
+                branches.retired.cardinality() - before, Math.round(blocks), loss.reasons());
+            s.approachRefused = true;
+            s.receivingStream = -1;
+            s.joinStation = -1;
+            s.joinWater = Double.NaN;
+        }
+        retireDisconnected(branches.retired, owners, indices, skeleton);
+        return all;
+    }
+
+    /** {@link CourseJoins.Certificate} of a drawn approach, as {@link #finishApproach} gives it. Third rivers and the band of the
+     * receiver have moved since and are judged by {@link CourseJoins}. */
+    private boolean carriesApproach(int stream, double[][] rows, int start) {
+        Stream s = streams.get(stream);
+        int fromLake = reaches.get(s.reaches[0]).fromLake, outlet = fromLake < 0 ? -1 : state.lakeOutlet[fromLake];
+        TerminalApproach.LegalStep legal = (fx, fz, x, z) -> {
+            int node = nearestNode(x, z);
+            return node >= 0 && exactApproachBase.owns(x, z) && validBank(node, s.endNode, fromLake, outlet)
+                && foreignLakeNode(x, z, fromLake) < 0;
+        };
+        return state.q4Placement == null ? legalExistingApproach(rows, start, legal, true)
+            : ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH,
+                state.epochRead, outletLevel(fromLake), legal);
     }
 
     private void smoothUnbound(int[] owners) {
@@ -1620,9 +1760,13 @@ public final class ChannelNetwork {
         if (streamOfNode[sm.endNode] != sm.receivingStream || recv.x == null) return;
         double from = indexOfNode[sm.endNode];
         double terminal = v[2][last];
-        if (epochAxes) {
+        if (epochAxes || params.naturalCourses) {
             int pin = Arrays.binarySearch(recv.param, from);
-            if (pin < 0 || recv.water[pin] > terminal && (!lakeOutlet || (float) recv.water[pin] != (float) terminal)) return;
+            if (pin < 0 || recv.water[pin] > terminal && (!lakeOutlet || (float) recv.water[pin] != (float) terminal)) {
+                // The epochs look for the station again. Here the lines meet at the node, and the courses judge the levels.
+                if (!epochAxes) sm.joinStation = atOrAfter(recv.param, from);
+                return;
+            }
             v[2][last] = Math.min(terminal, recv.water[pin]);
             v[0][last] = recv.x[pin];
             v[1][last] = recv.z[pin];
@@ -1673,6 +1817,13 @@ public final class ChannelNetwork {
                 for (int child = first[branch[i]]; child >= 0; child = next[child]) branch[count++] = child;
             }
             return count;
+        }
+
+        /** Takes a branch out and returns its streams. */
+        int[] retire(int root) {
+            int count = collect(root);
+            for (int i = 0; i < count; i++) retired.set(branch[i]);
+            return Arrays.copyOf(branch, count);
         }
 
         void withdraw(int root, WetBandIndex bands) {
@@ -1870,11 +2021,15 @@ public final class ChannelNetwork {
                         long cpu = EvolutionMetrics.coordinator();
                         rows = approach.levelContact();
                         if (rows == null) {
-                            approach.stopAtLastLegalPixel();
-                            return;
+                            if (!params.naturalCourses) {
+                                approach.stopAtLastLegalPixel();
+                                return;
+                            }
+                            tributary.approachOpen = true;
+                            rows = approach.line;
                         }
                         reach = Math.max(1.0, 0.5 * receiver.width[tributary.joinStation]);
-                        if (cpu != 0) org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info(
+                        if (cpu != 0 && !tributary.approachOpen) org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info(
                             "Level confluence stream={} x={} z={} cpuNanos={}", stream, receiver.x[tributary.joinStation],
                             receiver.z[tributary.joinStation], EvolutionMetrics.coordinator() - cpu);
                     }
@@ -1895,14 +2050,17 @@ public final class ChannelNetwork {
             tributary.approachCapped = true;
         }
         if (params.c4Hydraulics) rows = joinBed(rows, receiver, tributary.joinStation, trunkWidth, fromLake >= 0);
-        if (epochAxes && state.q4Placement != null) {
+        if (epochAxes && state.q4Placement != null && !tributary.approachOpen) {
             int start = atOrAfter(rows[6], tributary.terminalRepairStart);
             if (start < rows[0].length - 1) {
                 Approach finalAxis = new Approach(stream, streamOfNode, fromLake, reach, rows, start);
                 if (!ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH,
                         state.epochRead, outletLevel(fromLake), (fx, fz, x, z) -> finalAxis.column(x, z) != null)) {
-                    finalAxis.stopAtLastLegalPixel();
-                    return;
+                    if (!params.naturalCourses) {
+                        finalAxis.stopAtLastLegalPixel();
+                        return;
+                    }
+                    tributary.approachOpen = true;
                 }
             }
         }
@@ -1911,7 +2069,13 @@ public final class ChannelNetwork {
         tributary.length = distance[distance.length - 1];
     }
 
-    static double[][] profile(Stream s) {
+    /** Seed of the noise that makes a stream vary along its course in its own way. The outlet of a lake may have no node of its own. */
+    static int noiseSeed(Parameters p, Stream s) {
+        return p.seed * 977 + (s.nodes.length == 0 ? s.endNode : s.nodes[0]);
+    }
+
+    /** All rows of a stream with an entry for each vertex, the arrays of the stream itself: in blocks, the last one in nodes along it. */
+    public static double[][] profile(Stream s) {
         return new double[][] {s.x, s.z, s.water, s.bed, s.width, s.baseWidth, s.param};
     }
 
@@ -2925,7 +3089,7 @@ public final class ChannelNetwork {
         double[] w0 = baseWidths(v);
         double[][] nrm = normals(v);
         int seedNode = sm.nodes[0];
-        int noiseSeed = p.seed * 977 + seedNode;
+        int noiseSeed = noiseSeed(p, sm);
         double phi = FlowRouting.ditherHash(p.seed * 131 + 3, seedNode);
         double[] fp = new double[n];
         for (int q = 0; q < n; q++) {

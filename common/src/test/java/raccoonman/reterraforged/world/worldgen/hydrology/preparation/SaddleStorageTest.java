@@ -28,7 +28,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjec
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 
 class SaddleStorageTest {
-	private static final int RESIDENT = 1024 * 1024, NODES = RESIDENT + 1;
+	private static final int RESIDENT = 256 * 1024, NODES = RESIDENT + 1;
 	private static final int WORDS = 4096 * 5, PAGE = WORDS * Integer.BYTES;
 
 	@Test
@@ -203,7 +203,7 @@ class SaddleStorageTest {
 		try (var store = account.storage(scratch(root))) {
 			assertTrue(store.bind(NODES));
 			assertEquals(3L * PAGE, store.reservedBytes());
-			assertEquals(1024, store.inMemoryPages());
+			assertEquals(256, store.inMemoryPages());
 			assertEquals(SaddleStorage.boundedHeapBytes(NODES), store.heapBound(NODES));
 			assertEquals(4096, account.live);
 			try (var old = store.openRun(); var band = store.openRun(); var result = store.openRun()) {
@@ -330,18 +330,18 @@ class SaddleStorageTest {
 			}
 			assertEquals(2_323_254_992L + flood, owner.bootstrap(), "free disk is not a held segment");
 			owner.bind(1);
-			assertEquals(2_053_570_560L, owner.saddleReservation());
-			assertEquals(276_130_272L + flood, owner.bootstrap());
+			assertEquals(2_242_314_240L, owner.saddleReservation());
+			assertEquals(87_333_568L + flood, owner.bootstrap());
 		}
 	}
 
 	@Test
 	void rawBoundsIncludeTheDedicatedProviderOnlyWhenAdmitted() {
 		assertEquals(0, SaddleStorage.externalBytes(RESIDENT));
-		assertEquals(2_053_570_560L, SaddleStorage.externalBytes(9_604_161));
-		assertEquals(1_658_142_720L, SaddleStorage.externalBytes(7_956_745));
-		assertEquals(276_130_272L, SaddleStorage.boundedHeapBytes(9_604_161));
-		assertEquals(276_064_032L, SaddleStorage.boundedHeapBytes(7_956_745));
+		assertEquals(2_242_314_240L, SaddleStorage.externalBytes(9_604_161));
+		assertEquals(1_846_886_400L, SaddleStorage.externalBytes(7_956_745));
+		assertEquals(87_333_568L, SaddleStorage.boundedHeapBytes(9_604_161));
+		assertEquals(87_267_328L, SaddleStorage.boundedHeapBytes(7_956_745));
 		try (var store = new Account().storage(null)) {
 			assertFalse(store.bind(9_604_161));
 			assertEquals(2_323_254_992L, store.heapBound(9_604_161));

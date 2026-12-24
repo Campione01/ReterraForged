@@ -31,6 +31,12 @@ final class PackColumns {
     /** The second column of bytes of a pack. */
     byte[] details() { return details == null ? details = new byte[size] : details; }
 
+    /** Heap bytes of the columns that exist. */
+    long heldBytes(HeapRegions regions) {
+        return regions.bytes(heights) + regions.bytes(changes) + regions.bytes(streams) + regions.bytes(places) + regions.bytes(flags)
+            + regions.bytes(details);
+    }
+
     /** The network is drawn. No pack looks up streams. */
     void dropLookups() { streams = places = null; }
 

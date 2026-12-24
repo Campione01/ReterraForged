@@ -333,7 +333,8 @@ final class RawHeightPages {
 	private final WorkKey owner;
 	private final long generation;
 	private final Capacity capacity;
-	private final long grant;
+	/** Heap bytes that the owner has provided. */
+	private long grant;
 	private final Consumer<PartEvent> events;
 	private final HeightPageRing ring;
 	private final @Nullable TerrainScratch scratch;
@@ -342,8 +343,10 @@ final class RawHeightPages {
 	private final Counts counts;
 	private Map<RawHeightKey, Resident> resident = new HashMap<>();
 	private int[][] free;
-	/** The slots for pages. The rest of the capacity is memory of the ring. */
-	private final int slots;
+	/** The slots for pages, 0 after {@link #giveUp}. Changes under this lock. */
+	private volatile int slots;
+	/** Slots whose memory the ring has for pages on their way to the file. */
+	private int outgoing;
 	private int allocated, spare, pinned, batchPins, busySlots, arriving;
 	private Resident oldest, newest;
 	private long nextGeneration, sequence, retired, unused;
@@ -366,9 +369,9 @@ final class RawHeightPages {
 		this.scratch = scratch;
 		var file = TerrainFrameCache.openRing(scratch, capacity.diskBytes, capacity.directorySlots);
 		this.ring = file == null || file.reservedBytes() == 0 ? null : file;
-		int outgoing = this.ring == null ? 0 : capacity.slots / SLOTS_PER_OUTGOING;
-		if (outgoing > 0) this.ring.hold(outgoing);
-		this.slots = capacity.slots - outgoing;
+		this.outgoing = this.ring == null ? 0 : capacity.slots / SLOTS_PER_OUTGOING;
+		if (this.outgoing > 0) this.ring.hold(this.outgoing);
+		this.slots = capacity.slots - this.outgoing;
 		this.event("OPEN", LeaseEvent.ALLOCATE);
 	}
 
@@ -524,7 +527,11 @@ final class RawHeightPages {
 
 	private synchronized void arrived(Resident page, boolean intact) {
 		var saved = page.saved;
-		if (!intact) saved.ring().lost();
+		if (!intact) {
+			// The counts of a parked file that has closed in the meantime are in this pool's own already.
+			if (saved.ring() == this.ring || saved.ring() == this.parked) saved.ring().lost();
+			else this.retired++;
+		}
 		page.arrive(intact ? saved.generation() : 0);
 		this.arriving--;
 		this.closeEmptyParked();
@@ -603,6 +610,46 @@ final class RawHeightPages {
 		return 0;
 	}
 
+	/**
+	 * Gives the memory back for good, because something needs it that cannot do without. The pool stays open and bound: each request from
+	 * now on computes its heights directly, as when all slots are busy, so every value stays the same. A page in use goes with its last
+	 * reader, and a page on its way from a file arrives empty.
+	 *
+	 * @return the heap bytes that the pool still needs, never more than it had
+	 */
+	synchronized long giveUp() {
+		if (this.released || this.slots == 0) return this.released ? 0L : this.grant;
+		this.slots = 0;
+		for (var page = this.oldest; page != null;) {
+			var following = page.next;
+			this.unlink(page);
+			this.leave(page);
+			page = following;
+		}
+		Arrays.fill(this.free, 0, this.spare, null);
+		this.allocated -= this.spare;
+		this.spare = 0;
+		if (this.parked != null) this.closeParked();
+		if (this.ring != null) {
+			this.retired += this.ring.livePages();
+			this.ring.close();
+		}
+		this.outgoing = 0;
+		long history = this.counts == null ? 0L : historyCapacity(this.capacity.historyPages) - this.counts.bytes();
+		this.grant = Math.min(this.grant, this.retainedBytes() + history);
+		return this.grant;
+	}
+
+	/** The page and its columns are gone, without a copy in a file. */
+	private void leave(Resident page) {
+		page.retire();
+		this.resident.remove(page.key);
+		this.allocated -= page.key.wide() ? 2 : 1;
+		if (page.retained == 0) return;
+		this.retired++;
+		if (!page.used) this.unused++;
+	}
+
 	/** Pages that are lost with the file count as retired, like those of the standing ring. */
 	private void closeParked() {
 		this.retired += this.parked.livePages() + this.parked.retiredPages() + this.parked.invalidatedPages();
@@ -652,6 +699,10 @@ final class RawHeightPages {
 		this.pinned--;
 		if (page == null || --page.readers > 0) return;
 		this.busySlots -= page.key.wide() ? 2 : 1;
+		if (this.slots == 0) {
+			this.leave(page);
+			return;
+		}
 		// Discard empty or failed work first. Other eligible pages are ordered by last release.
 		if (page.retained == 0) {
 			this.resident.remove(page.key);
@@ -822,7 +873,7 @@ final class RawHeightPages {
 	synchronized long retainedBytes() {
 		if (this.released || this.free == null) return 0;
 		// A second codec reads the file while the first one serves the pool.
-		return 4096L + Lease.array(8L * this.free.length) + Capacity.pageBytes(this.allocated + this.capacity.slots - this.slots)
+		return 4096L + Lease.array(8L * this.free.length) + Capacity.pageBytes(this.allocated + this.outgoing)
 			+ 256L * this.batchPins + (this.counts == null ? 0 : this.counts.bytes())
 			+ (this.ring == null ? 0 : this.ring.retainedBytes() + HeightPageCodec.DENSE_BYTES)
 			+ (this.parked == null ? 0 : this.parked.retainedBytes());

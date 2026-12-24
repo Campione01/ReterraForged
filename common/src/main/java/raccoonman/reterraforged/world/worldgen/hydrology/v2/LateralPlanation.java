@@ -18,6 +18,9 @@ public final class LateralPlanation {
         public double loweredVolume;
     }
 
+    /** Ground that stands higher than this over its target is no floor. */
+    public static final float FLOOR_TOLERANCE_BLOCKS = 1.0f;
+
     private static final int BLOCKED = NodeFlags.FIXED | NodeFlags.LAKE_OUTLET;
     private static final int KNOB_PASSES = 2;
     private static final int KNOB_NEIGHBOURS = 5;
@@ -41,8 +44,11 @@ public final class LateralPlanation {
 
     /** Whether a target keeps the source that set it. */
     private final boolean recordSources;
-    private long largestPass;
     private int[] knobSources;
+    /** Hears of the lists of a pass, see {@link ErosionSolver.MaterialLease#kernelScratch}. */
+    java.util.function.LongConsumer lists = bytes -> {};
+    /** Whether {@link ErosionState#lastDrop} is the cut of the whole solve. */
+    private boolean wholeCut;
     /** Knob passes so far in which workers marked the candidates. The result never depends on it. */
     int markedKnobPasses;
 
@@ -51,6 +57,8 @@ public final class LateralPlanation {
 
     /** Rings in the order of their sources, breadth first within a ring. */
     private static final class Rings {
+        private static final int ENTRY = Integer.BYTES + Float.BYTES + Byte.BYTES;
+        private final java.util.function.LongConsumer lists;
         int[] nodes = new int[256];
         float[] targets = new float[256];
         byte[] onFloor = new byte[256];
@@ -58,18 +66,21 @@ public final class LateralPlanation {
         int[] starts = new int[16];
         int length, sources;
 
+        Rings(java.util.function.LongConsumer lists) {
+            this.lists = lists;
+            lists.accept(bytes());
+        }
+
+        private long bytes() { return (long) ENTRY * nodes.length + (long) Integer.BYTES * starts.length; }
+
         void begin(int source, float height) {
-            if (sources == starts.length) starts = java.util.Arrays.copyOf(starts, 2 * sources);
+            if (sources == starts.length) limit(nodes.length, 2 * sources);
             starts[sources++] = length;
             add(source, height, true);
         }
 
         void add(int node, float target, boolean floor) {
-            if (length == nodes.length) {
-                nodes = java.util.Arrays.copyOf(nodes, 2 * length);
-                targets = java.util.Arrays.copyOf(targets, 2 * length);
-                onFloor = java.util.Arrays.copyOf(onFloor, 2 * length);
-            }
+            if (length == nodes.length) limit(2 * length, starts.length);
             nodes[length] = node;
             targets[length] = target;
             onFloor[length++] = (byte) (floor ? 1 : 0);
@@ -78,14 +89,25 @@ public final class LateralPlanation {
         void clear() { length = sources = 0; }
 
         Rings trim() {
-            nodes = java.util.Arrays.copyOf(nodes, length);
-            targets = java.util.Arrays.copyOf(targets, length);
-            onFloor = java.util.Arrays.copyOf(onFloor, length);
-            starts = java.util.Arrays.copyOf(starts, sources);
+            limit(length, sources);
             return this;
         }
 
-        long bytes() { return (long) (Integer.BYTES + Float.BYTES + 1) * length + (long) Integer.BYTES * sources; }
+        // Both copies exist for a moment.
+        private void limit(int entries, int rings) {
+            long old = bytes();
+            lists.accept((long) ENTRY * entries + (long) Integer.BYTES * rings);
+            if (entries != nodes.length) {
+                nodes = java.util.Arrays.copyOf(nodes, entries);
+                targets = java.util.Arrays.copyOf(targets, entries);
+                onFloor = java.util.Arrays.copyOf(onFloor, entries);
+            }
+            if (rings != starts.length) starts = java.util.Arrays.copyOf(starts, rings);
+            lists.accept(-old);
+        }
+
+        /** After the last use. */
+        void release() { lists.accept(-bytes()); }
     }
 
     /** Traces rings for one thread. It reads the state and the routing and writes to neither. */
@@ -112,8 +134,8 @@ public final class LateralPlanation {
         }
 
         boolean planes(int node) {
-            if ((st.flags[node] & BLOCKED) != 0 || routing.area[node] < p.areaFloodplain || st.lastDrop.get(node) >= p.gradedDrop
-                || !st.epochLandAllowed(node)) return false;
+            if ((st.flags[node] & BLOCKED) != 0 || routing.area[node] < p.areaFloodplain || !st.epochLandAllowed(node)
+                || !wholeCut && st.lastDrop.get(node) >= p.gradedDrop) return false;
             double slope = (st.z[node] - st.z[routing.receiver[node]]) * lattice.inverseDistance[routing.direction[node]];
             return !(slope >= p.alluvialSlope);
         }
@@ -134,6 +156,7 @@ public final class LateralPlanation {
             source = node;
             height = st.z[node];
             ceiling = height + p.reachHeight;
+            if (wholeCut && st.lastDrop.get(node) < p.gradedDrop) ceiling += p.gradedDrop;
             radius = floorRadius(lattice, p, node, routing.area[node]);
             double outer = radius + p.bluffMarginNodes;
             outer2 = outer * outer;
@@ -215,6 +238,21 @@ public final class LateralPlanation {
         this(lattice, false);
     }
 
+    /**
+     * For a solve whose only step makes the whole cut. That step ends at the graded river, so its drop does not say where
+     * rivers plane. It says how high they reach: one that stayed graded has met higher ground on its way down, by at most
+     * another {@code gradedDrop}.
+     *
+     * @param lists hears of the heap bytes of a pass's lists before it takes them, and with a minus sign after they go.
+     *              Workers call it.
+     */
+    public static LateralPlanation ofOneStep(Lattice lattice, java.util.function.LongConsumer lists) {
+        var planation = new LateralPlanation(lattice);
+        planation.wholeCut = true;
+        planation.lists = lists;
+        return planation;
+    }
+
     LateralPlanation(Lattice lattice, boolean recordSources) {
         this(lattice, recordSources, null);
     }
@@ -224,12 +262,6 @@ public final class LateralPlanation {
         this.recordSources = recordSources;
         knobSources = recordSources ? new int[1024] : null;
         this.columns = lakes == null ? new EpochColumns(lattice.size, false) : lakes.columns;
-    }
-
-    /** What the material ledger may leave out for this stage, bytes per node. The ledger still charges the targets and stamps,
-     * which now lie in the shared set as well. */
-    int sharedScratchBytesPerNode(LakeEvolution lakes) {
-        return columns == lakes.columns ? ErosionSolver.SHARED_SCRATCH_BYTES_PER_NODE : 0;
     }
 
     // The heights and ids hold values of other steps. The marks are clear between steps and the node list is written first.
@@ -246,11 +278,10 @@ public final class LateralPlanation {
         });
     }
 
-    /** Output buffers in addition to the four full lattice columns already charged at loop entry. The rings live for one pass
-     * only and count here for the next one, which may need as many. */
+    /** Heap bytes of the lists that stay between the passes, beside the step columns. The rings of a pass are gone with it. */
     long retainedOutputBytes() {
-        long slots = (long) knobNodes.length + drops.length + knobTargets.length + (knobSources == null ? 0 : knobSources.length);
-        return Integer.BYTES * slots + largestPass;
+        return SolverColumns.bytes(knobNodes) + SolverColumns.bytes(drops) + SolverColumns.bytes(knobTargets)
+            + SolverColumns.bytes(knobSources);
     }
 
     public Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel) {
@@ -279,11 +310,9 @@ public final class LateralPlanation {
                 for (int q = ranges.first[c]; q < ranges.first[c + 1]; q++) visits[q] = merge(rings[q], rings[q].nodes, 0);
             }
         });
-        long bytes = 0;
         for (int r = 0; r < rings.length; r++) {
             Rings out = rings[r];
             rings[r] = null;
-            bytes += out.bytes();
             report.sources += out.sources;
             if (disjoint) {
                 System.arraycopy(out.nodes, 0, touched, touchedCount, visits[r]);
@@ -291,15 +320,21 @@ public final class LateralPlanation {
             } else {
                 touchedCount = merge(out, touched, touchedCount);
             }
+            out.release();
         }
-        largestPass = Math.max(largestPass, bytes);
         report.knobsFilled += fillKnobs(st, flags, off, parallel);
 
         double step = p.lateralPerStep;
         double volume = 0.0;
         int lowered = 0;
         int count = touchedCount;
-        if (st.supply != null && drops.length < count) drops = new float[Math.max(count, 2 * drops.length)];
+        if (st.supply != null && drops.length < count) {
+            long old = SolverColumns.bytes(drops);
+            int length = Math.max(count, 2 * drops.length);
+            lists.accept((long) Float.BYTES * length);
+            drops = new float[length];
+            lists.accept(-old);
+        }
         int bands = LakeEvolution.bands(count);
         boolean split = st.supply != null && bands > 1 && parallel.threads() > 1;
         if (split) {
@@ -379,7 +414,7 @@ public final class LateralPlanation {
                 st.takeAlluvium(node, (double) was - now);
             }
         }
-        if (floor[node] != 0 && now <= goal + 1.0f) {
+        if (floor[node] != 0 && now <= goal + FLOOR_TOLERANCE_BLOCKS) {
             result |= NodeFlags.FLOODPLAIN;
             if (record != null) record.put(node, now, stamp[node], stepNumber);
         }
@@ -390,7 +425,7 @@ public final class LateralPlanation {
     /** The rings of every planing source between two places on the stack. */
     private Rings trace(ErosionState st, FlowRouting routing, ErosionParameters p, int from, int to) {
         var tracer = new Tracer(st, routing, p);
-        var out = new Rings();
+        var out = new Rings(lists);
         for (int q = from; q < to; q++) if (tracer.planes(routing.stack[q])) tracer.trace(routing.stack[q], out);
         return out.trim();
     }
@@ -443,9 +478,11 @@ public final class LateralPlanation {
                     }
                     if (planed < KNOB_NEIGHBOURS) continue;
                     if (count == knobNodes.length) {
+                        lists.accept(2L * (Integer.BYTES + Float.BYTES + Integer.BYTES) * count);
                         knobNodes = java.util.Arrays.copyOf(knobNodes, count * 2);
                         knobTargets = java.util.Arrays.copyOf(knobTargets, count * 2);
                         if (knobSources != null) knobSources = java.util.Arrays.copyOf(knobSources, count * 2);
+                        lists.accept(-(long) (Integer.BYTES + Float.BYTES + Integer.BYTES) * count);
                     }
                     if (knobSources != null) knobSources[count] = source;
                     knobNodes[count] = j;
@@ -625,9 +662,14 @@ public final class LateralPlanation {
         private final PendingRing[] rings;
         // One more than the number of a ring at the first free slot from its source's hash on, at most a quarter in use.
         private final int[] slots;
+        private final java.util.function.LongConsumer lists;
+        private final long bytes;
         private boolean delivered;
 
-        RingOffers(java.util.Collection<PendingRing> offers) {
+        /** {@code lists} has heard of {@code bytes} for the offers. */
+        RingOffers(java.util.Collection<PendingRing> offers, java.util.function.LongConsumer lists, long bytes) {
+            this.lists = lists;
+            this.bytes = bytes;
             rings = offers.toArray(PendingRing[]::new);
             slots = new int[Math.max(4, 4 * Integer.highestOneBit(Math.max(1, 2 * rings.length - 1)))];
             for (int i = 0; i < rings.length; i++) {
@@ -664,6 +706,35 @@ public final class LateralPlanation {
             }
             return sources.toArray(RingSource[]::new);
         }
+
+        /** After the settlement. */
+        void release() { lists.accept(-bytes); }
+    }
+
+    /** Heap for the offers of one range. They are small and many, so it asks for more than the next one needs. */
+    private static final class OfferGrant {
+        // An offer with its source, allowance and refund, and a target with the witness and the credit that the settlement adds.
+        private static final int OFFER = 256, TARGET = 192, STEP = 1 << 18;
+        private final java.util.function.LongConsumer lists;
+        private long granted, used;
+
+        OfferGrant(java.util.function.LongConsumer lists) { this.lists = lists; }
+
+        void before(int targets) {
+            long missing = used + OFFER + (long) TARGET * targets - granted;
+            if (missing <= 0) return;
+            lists.accept(Math.max(missing, STEP));
+            granted += Math.max(missing, STEP);
+        }
+
+        void made(PendingRing offer) { used += OFFER + (long) TARGET * offer.targets.length; }
+
+        /** Gives the rest back. Returns what the offers keep. */
+        long end() {
+            lists.accept(used - granted);
+            granted = used;
+            return used;
+        }
     }
 
     private static final class PendingRing {
@@ -687,24 +758,31 @@ public final class LateralPlanation {
         var flow = proposal.entryFlow();
         var ranges = new Ranges(routing);
         var found = new PendingRing[ranges.count()][];
+        var bytes = new java.util.concurrent.atomic.LongAdder();
         parallel.forTasks(ranges.count(), task -> {
             int r = ranges.order[task], c = ranges.chunk[r];
             var tracer = new Tracer(st, routing, params);
-            var ring = new Rings();
+            var ring = new Rings(lists);
+            var grant = new OfferGrant(lists);
             var offers = new java.util.ArrayList<PendingRing>();
             for (int q = ranges.edge(c, r), end = ranges.edge(c, r + 1); q < end; q++) {
                 int source = routing.stack[q];
                 if (!tracer.planes(source) || !flow.owned(source) || !proposal.writeAllowed(source) || protectedCells.get(source)) continue;
                 ring.clear();
                 tracer.trace(source, ring);
+                grant.before(ring.length);
                 var offer = offer(ring, flow, proposal, protectedCells, bankClearance, riseLimit);
-                if (offer != null) offers.add(offer);
+                if (offer == null) continue;
+                offers.add(offer);
+                grant.made(offer);
             }
             found[r] = offers.toArray(PendingRing[]::new);
+            ring.release();
+            bytes.add(grant.end());
         });
         var result = new java.util.ArrayList<PendingRing>();
         for (var offers : found) java.util.Collections.addAll(result, offers);
-        return new RingOffers(result);
+        return new RingOffers(result, lists, bytes.sum());
     }
 
     private static PendingRing offer(Rings ring, Round6Contracts.Topology flow, Round6Contracts.Proposal proposal,

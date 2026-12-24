@@ -124,6 +124,8 @@ final class LakeWaterBalance {
 					flow.area[node] = discharge;
 				}
 			});
+			// The planing that follows does not count them.
+			Arrays.fill(ordered, null);
 		}
 		private float sumDonors(LakeRouting.Basins basins, Pool[] pools, int node, int receiver) {
 			Lattice lattice = state.lattice;

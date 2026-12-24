@@ -40,6 +40,46 @@ class JoinAdmissionTest {
 		}
 	}
 
+	@Test void aJoinThatAsksAgainPaysOnlyForWhatIsNew() {
+		long mib = 1L << 20;
+		var parts = new IslandParts((name, capacity, live) -> {});
+		var opening = new SpillWorkspacePlan(5 * mib, 5 * mib, 0, 2 * mib, 0, 0, mib, 0);
+		var reading = new SpillWorkspacePlan(5 * mib, 5 * mib, 10 * mib, 12 * mib, 40 * mib, 0, mib, 0);
+		// The bank of the network covers eight of the levels and directories.
+		assertEquals(8 * mib, parts.spillWorkspace(opening, 0, 8 * mib));
+		assertEquals(5 * mib, parts.bytes());
+		parts.reserveRequired("seam-proof", mib);
+		assertEquals(5 * mib, parts.bytes());
+		parts.reserveRequired("spill-queue", 4 * mib);
+		assertEquals(9 * mib, parts.bytes());
+		// The idle tiles take thirty of the forty for the workers.
+		assertEquals(8 * mib, parts.spillWorkspace(reading, 30 * mib, 8 * mib));
+		assertEquals((73 - 30 - 8 + 4) * mib, parts.bytes());
+		assertThrows(IllegalStateException.class, () -> parts.spillWorkspace(opening, 0, 8 * mib));
+		assertEquals((73 - 30 - 8 + 4) * mib, parts.bytes());
+		parts.releaseReserved("spill-queue", 4 * mib);
+		parts.releaseReserved("seam-proof", mib);
+		parts.spillRetained(new JoinCarry(0, 0));
+		assertEquals(0, parts.bytes());
+	}
+
+	@Test void aJoinThatIsRefusedMoreKeepsWhatItHas() {
+		var account = new HeapReservations(AdmissionCollector.shared());
+		var baseline = account.snapshot();
+		long mib = 1L << 20;
+		try (var lease = account.open()) {
+			lease.admitSolve(100 * mib, 100 * mib, 0, 0, 150 * mib, baseline);
+			var parts = new IslandParts((name, capacity, live) -> lease.parts(capacity, live, 0, 0, 150 * mib, baseline));
+			parts.spillWorkspace(new SpillWorkspacePlan(5 * mib, 5 * mib, 0, 2 * mib, 0, 0, 0, 0));
+			var shortage = assertThrows(HeapReservations.Shortage.class, () ->
+				parts.spillWorkspace(new SpillWorkspacePlan(5 * mib, 5 * mib, 0, 2 * mib, 40 * mib, 0, 0, 0)));
+			assertEquals(152 * mib, shortage.required());
+			assertEquals(112 * mib, account.reserved());
+			parts.spillRetained(new JoinCarry(0, 0));
+			assertEquals(100 * mib, account.reserved());
+		}
+	}
+
 	private static WorkKey key() {
 		var terrain = new ChangeSet.Terrain(42, "overworld", "terrain", "registry", "coast", "sampler", 1);
 		var id = new ChangeSet.Identity(ChangeSet.Arm.A0, terrain, "island", "settings", 1, 1, 1, 1);

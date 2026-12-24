@@ -59,6 +59,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.NoiseFunction;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlaySource;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialWorldBinding;
@@ -135,7 +136,7 @@ class DimensionContextTest {
 			var firstTile = first.context().cache.provideAtChunk(-4, -4);
 			var secondTile = second.context().cache.provideAtChunk(-4, -4);
 			assertNotSame(firstTile, secondTile);
-			assertSame(firstTile.lookup(-64, -64), firstTile.getChunkReader(-4, -4).getCell(-64, -64));
+			TestTiles.assertSameValues(firstTile.lookup(-64, -64), firstTile.getChunkReader(-4, -4).getCell(-64, -64), "the same column");
 			read(first);
 			read(second);
 		} finally {

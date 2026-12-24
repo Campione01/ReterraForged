@@ -22,8 +22,7 @@ public class FoundationAttemptBoundaryTest {
         };
         var group = new JointBlockComposition.Group(JointBlockComposition.Phase.DEPOSIT, 1,
             List.of(new JointBlockComposition.Lift(key, 4, target)));
-        try (var plan = JointBlockComposition.compile(ground, List.of(),
-                List.of(new JointBlockComposition.Allowance(4, 4)), List.of(group),
+        try (var plan = JointBlockComposition.compile(ground, List.of(new JointBlockComposition.Allowance(4, 4)), List.of(group),
                 candidate -> assertEquals(target, candidate.at(key, ground)), SolveControl.NONE)) {
             var debit = plan.debits().getFirst();
             assertEquals(target - initial, debit.spent());

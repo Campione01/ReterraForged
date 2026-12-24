@@ -106,6 +106,86 @@ class HybridPublicationTest {
 		};
 	}
 
+	/** Land up to x = 19, then sea, and from z = 28 on another island's land. */
+	private static final class Coast implements Source, AdaptiveSamplingRows {
+		static Kind kind(int x, int z) { return z >= 28 ? Kind.FOREIGN : x < 20 ? Kind.OWNED : Kind.SEA; }
+
+		@Override public Site exactSample(int x, int z) {
+			return new Site(x, z, new Sample(1, 1), kind(x, z), Round6Contracts.Terminal.NONE, Round6Contracts.NO_KEY);
+		}
+		@Override public Coverage coverage(Bounds b) { throw new AssertionError(); }
+		@Override public Crossing crossing(Leaf a, Leaf b) { throw new AssertionError(); }
+		@Override public RowParallel samplingRows() { throw new AssertionError(); }
+		@Override public void samplingRuns(Bounds box, RunVisitor visitor) {
+			for (int z = box.z0(); z < box.z1(); z++) {
+				for (int from = box.x0(), x = from; x < box.x1(); from = x) {
+					Kind kind = kind(from, z);
+					while (x < box.x1() && kind(x, z) == kind) x++;
+					visitor.accept(z, from, x, kind);
+				}
+			}
+		}
+	}
+
+	@Test void aTileAtTheCoastIsReadColumnByColumn() {
+		TestContexts.bootstrapMinecraft();
+		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z) -> true, new AtomicInteger());
+		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
+		int[] columns = {19, 5, 20, 5, 25, 5, 5, 25, 5, 26, 25, 26, 5, 28, 19, 6, 62, 5};
+		try (var reader = reader(); var pool = new RowParallel(4);
+			 var inland = new NativePublicationSurvey(terrain, marks(), layout, source(), ignored -> true, pool, SolveControl.NONE, n -> true)) {
+			inland.enableHybrid(terrain, reader);
+			for (boolean coast : new boolean[]{false, true}) for (boolean bounded : new boolean[]{false, true}) {
+				var memory = new PublicationMemory() {
+					@Override public boolean reserve(long bytes) { return true; }
+					@Override public long surveyLimit() { return bounded ? 0 : Long.MAX_VALUE; }
+				};
+				try (var scan = new NativePublicationSurvey(terrain, marks(), layout, new Coast(), ignored -> false, pool, SolveControl.NONE,
+						memory)) {
+					scan.enableHybrid(terrain, reader, coast);
+					assertEquals(coast, scan.levelBanks());
+					scan.certifiedOwnership();
+					scan.stage("PLAN");
+					scan.request(18, 5);
+					scan.prepare();
+					scan.stage("DRY_MATERIAL");
+					Runnable read = () -> {
+						var probe = new PublicationSurvey.Probe();
+						for (int i = 0; i < columns.length; i += 2) {
+							int x = columns[i], z = columns[i + 1];
+							// Two blocks from the other island, and from the end of the stored lattice, nothing is certain.
+							boolean known = coast && z < 26 && x < 62, land = known && x < 20;
+							String at = "coast " + coast + " bounded " + bounded + " " + x + " " + z;
+							assertEquals(land, scan.finiteHeight(x, z), at);
+							assertEquals(land ? inland.height(x, z) : Double.NaN, scan.candidateHeight(x, z, probe), at);
+							if (i > 2) assertEquals(known ? inland.height(x, z) : Double.NaN, scan.height(x, z), at);
+						}
+					};
+					if (bounded) scan.materialBatch(columns, columns.length, read);
+					else read.run();
+					assertEquals(bounded, scan.batchProfiles());
+					if (coast && !bounded) {
+						try (var rays = (LightFiniteEvidence) scan.rayEvidence(1024, 1024, () -> fail("nothing needs the room"))) {
+							for (int i = 0; i < columns.length; i += 2) rays.probe(0, columns[i], columns[i + 1]);
+							rays.settle();
+							for (int i = 0; i < columns.length; i += 2) {
+								int x = columns[i], z = columns[i + 1];
+								var expected = z < 26 && x < 20 ? PublicationSurvey.Finite.PROVED : PublicationSurvey.Finite.UNPROVEN;
+								assertEquals(expected, rays.known(x, z), "without a render at " + x + " " + z);
+							}
+						}
+					}
+					scan.stage("MATERIAL");
+					var facts = scan.finish(BlockFacts.EMPTY, new NativeQ4Placement(terrain.levels));
+					assertEquals(coast ? 2 : 0, facts.columns().size(), "land that was used, never the sea");
+					if (coast) assertTrue(facts.column(5, 25) != null && facts.column(19, 6) != null);
+				}
+			}
+		} finally {
+			terrain.close();
+		}
+	}
+
 	private static FluvialReader reader() {
 		byte[] flags = new byte[StoredForm.EDGE * StoredForm.EDGE];
 		Arrays.fill(flags, (byte) StoredForm.OWNED);

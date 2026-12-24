@@ -4,8 +4,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.HeapAllowance.beforeProposalIncrement;
@@ -50,39 +50,25 @@ class ProposalHandoffTest {
 	}
 
 	@Test
-	void committedAndRebuiltBanksAreAlternativesAndSurvivorsAreNotRetiredTwice() {
-		int n = 9_604_161;
-		var budget = new ErosionSolver.ProposalBudget(1101903618L, 155629432, 60780544, 115420864,
-			0, 20049312, 275464496, 84009344, 83242208, 167802336, 38416688, 740147958, 14781872, 215793152);
-		long rebuild = NetworkWorkspace.exclusive(n, budget);
-		long committed = NetworkWorkspace.committedWindow(n, budget, true);
-		assertEquals(1_676_173_360L, committed);
-		assertEquals(committed - 4L * n, NetworkWorkspace.committedWindow(n, budget, false));
-		assertEquals(committed - 100_000_000L,
-			LandmassPreparation.HeapAllowance.closedProposalWindow(rebuild, committed, 100_000_000L));
-		assertEquals(rebuild, LandmassPreparation.HeapAllowance.closedProposalWindow(rebuild, committed, 300_000_000L));
-	}
-
-	@Test
 	void onlyTheExactSurveyCanExcludeTheFrozenInputFromNewAllocations() {
 		long mib = 1L << 20;
 		var free = new AtomicLong(90 * mib);
 		var account = new HeapReservations(AdmissionCollector.shared(), System::nanoTime, 200 * mib, free::get);
 		try (var owner = account.open()) {
 			var base = account.snapshot();
-			long provider = 25 * mib - 55L * 100;
-			long enter = LandmassPreparation.HeapAllowance.publicationHeld(provider, 100, 20 * mib, true);
-			long exit = LandmassPreparation.HeapAllowance.publicationHeld(provider, 100, 20 * mib, false);
+			long columns = SolverColumns.published(100, HeapRegions.NONE), provider = 25 * mib - columns;
+			long enter = LandmassPreparation.HeapAllowance.publicationHeld(provider, columns, 20 * mib, true);
+			long exit = LandmassPreparation.HeapAllowance.publicationHeld(provider, columns, 20 * mib, false);
 			assertEquals(45 * mib, enter);
 			assertEquals(25 * mib, exit);
-			owner.handoffPublication(100 * mib, 5 * mib, 0, 0, 150 * mib, base, enter);
+			owner.handoffPublication(100 * mib, 5 * mib, 0, 0, 150 * mib, base, enter, 0);
 			assertEquals(100 * mib, account.reserved());
 			assertEquals(0, account.settled());
 			assertThrows(HeapReservations.Shortage.class, () -> owner.parts(1, 0, 0, 0, 150 * mib, base));
 			assertThrows(HeapReservations.Shortage.class, () ->
-				owner.handoffPublication(100 * mib, 0, 0, 0, 150 * mib, base, exit));
+				owner.handoffPublication(100 * mib, 0, 0, 0, 150 * mib, base, exit, 0));
 			free.set(115 * mib);
-			owner.handoffPublication(100 * mib, 0, 0, 0, 150 * mib, base, exit);
+			owner.handoffPublication(100 * mib, 0, 0, 0, 150 * mib, base, exit, 0);
 		}
 	}
 }

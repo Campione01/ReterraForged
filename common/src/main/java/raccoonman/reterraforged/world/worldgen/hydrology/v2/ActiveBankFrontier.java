@@ -5,7 +5,7 @@ import java.util.Arrays;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.NO_NODE;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.NO_Y;
 
-/** Measures and audits the physical cardinal dry boundary of resolved active sections. */
+/** Measures the physical cardinal dry boundary of active sections. */
 final class ActiveBankFrontier {
     private ActiveBankFrontier() {}
 
@@ -54,26 +54,13 @@ final class ActiveBankFrontier {
         return result;
     }
 
-    static void audit(Geometry resolved, ExactChannelProfile.Profile profile, RegisteredContact registered) {
-        int[] banks = banks(resolved, registered);
-        if (profile.size() != banks.length) throw new IllegalArgumentException("Profile section shape");
-        for (int q = 0; q < resolved.window.size(); q++) {
-            int section = resolved.station[q];
-            if (section == NO_NODE) continue;
-            int water = profile.waterY(section), bank = banks[section];
-            if (!containsWater(resolved.solidTop[q], water, bank)) {
-                throw new IllegalStateException("Placed active bed or cardinal bank breaches water cap");
-            }
-        }
-    }
-
     static int includeDryBank(int bank, int solid) {
         if (solid == NO_Y) throw new IllegalArgumentException("Missing physical dry bank height");
         return bank == NO_Y ? solid : Math.min(bank, solid);
     }
 
-    static boolean containsWater(int bed, int water, int bank) {
-        return bed != NO_Y && water != NO_Y && bed < water && (bank == NO_Y || water < bank);
+    static boolean containsWater(int bed, int water, int bank, boolean levelBanks) {
+        return bed != NO_Y && water != NO_Y && bed < water && (bank == NO_Y || water < bank || levelBanks && water == bank);
     }
 
     /** Signed transverse extents of the occupied blocks and their observed dry boundary. */

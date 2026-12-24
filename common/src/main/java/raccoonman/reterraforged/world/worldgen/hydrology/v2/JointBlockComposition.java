@@ -12,14 +12,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.RandomAccess;
 import java.util.Set;
 import java.util.function.LongBinaryOperator;
 import java.util.function.LongUnaryOperator;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly.Lease;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly.MaterialWitness;
 
-/** Shared lower envelope followed by canonical, budgeted changes to actual block columns. */
+/** Canonical, budgeted changes to actual block columns. */
 final class JointBlockComposition {
     private JointBlockComposition() {}
 
@@ -37,7 +36,6 @@ final class JointBlockComposition {
 
     enum Phase { SAFETY, DEPOSIT, TERRACE }
 
-    record Cut(long column, double target, boolean activeBed) {}
     record Lift(long column, long allowance, double target) {}
     record Allowance(long id, double available) {}
     record Group(Phase phase, long id, List<Lift> lifts) {}
@@ -55,86 +53,9 @@ final class JointBlockComposition {
         }
     }
 
-    private static final String CUTS = "JOINT_CUTS", PLAN = "JOINT_PLAN", WORK = "JOINT_WORK";
+    private static final String PLAN = "JOINT_PLAN", WORK = "JOINT_WORK";
 
     private static long wide(int count) { return Lease.array(Math.multiplyExact(8L, count)); }
-
-    /** Replayed on a safety retry. Growing the directory never copies a cut or retires a live page. */
-    static final class Cuts extends AbstractList<Cut> implements RandomAccess, AutoCloseable {
-        private static final int SHIFT = 14, PAGE = 1 << SHIFT, MASK = PAGE - 1;
-        private static final long FIXED = 80;
-        private final Lease lease;
-        private Page[] pages;
-        private int size;
-        private long bytes;
-
-        private static final class Page {
-            final long[] column = new long[PAGE];
-            final double[] target = new double[PAGE];
-            final byte[] active = new byte[PAGE];
-
-            static long bytes() {
-                return Math.addExact(64L, Math.addExact(Math.multiplyExact(2L, wide(PAGE)), Lease.array(PAGE)));
-            }
-        }
-
-        Cuts(Lease lease) {
-            this.lease = lease;
-            lease.reserveRequired(CUTS, FIXED);
-            bytes = FIXED;
-            lease.allocated(CUTS, bytes);
-        }
-
-        long bytes() { return bytes; }
-
-        @Override public int size() {
-            if (bytes == 0) throw new IllegalStateException("Joint cuts closed");
-            return size;
-        }
-
-        @Override public Cut get(int index) {
-            Objects.checkIndex(index, size());
-            Page page = pages[index >>> SHIFT];
-            int at = index & MASK;
-            return new Cut(page.column[at], page.target[at], page.active[at] != 0);
-        }
-
-        @Override public boolean add(Cut cut) {
-            Objects.requireNonNull(cut);
-            int next = Math.incrementExact(size());
-            int page = size >>> SHIFT, at = size & MASK;
-            if (at == 0) appendPage(page);
-            Page tail = pages[page];
-            tail.column[at] = cut.column;
-            tail.target[at] = cut.target;
-            tail.active[at] = (byte) (cut.activeBed ? 1 : 0);
-            size = next;
-            modCount++;
-            return true;
-        }
-
-        private void appendPage(int page) {
-            boolean grow = pages == null || page == pages.length;
-            int capacity = pages == null ? 1 : grow ? Math.multiplyExact(2, page) : pages.length;
-            long old = grow && pages != null ? wide(pages.length) : 0;
-            long added = Math.addExact(Page.bytes(), grow ? wide(capacity) : 0);
-            lease.reserveRequired(CUTS, added);
-            Page[] next = pages == null ? new Page[capacity] : grow ? Arrays.copyOf(pages, capacity) : pages;
-            next[page] = new Page();
-            pages = next;
-            bytes = Math.addExact(bytes, added - old);
-            lease.allocated(CUTS, added);
-            if (old != 0) lease.retire(CUTS, old);
-        }
-
-        @Override public void close() {
-            if (bytes == 0) return;
-            long retired = bytes;
-            pages = null;
-            bytes = 0;
-            lease.retire(CUTS, retired);
-        }
-    }
 
     /** Only the logical prefixes are exposed. Compaction never allocates a second set of columns. */
     private static final class Table {
@@ -182,7 +103,7 @@ final class JointBlockComposition {
         }
 
         // Both runs are disjoint. Optional proposals on an existing column keep using its
-        // original slot, including the active-bed flag and any safety raise already accepted.
+        // original slot, with any safety raise already accepted.
         int index(long key) {
             if (extraEdits != 0) {
                 int i = Arrays.binarySearch(extraColumns, 0, extraEdits, key);
@@ -331,14 +252,13 @@ final class JointBlockComposition {
      * part of that underlay. The same parcel's remaining volume serves every incremental block-level claim.
      * No shared ledger changes occur here. The owning transaction settles the returned debits after validation.
      */
-    static Plan compile(Ground base, List<Cut> cuts, List<Allowance> allowances, List<Group> groups,
-                        Gate gate, SolveControl control) {
-        return compile(base, cuts, allowances, groups, gate, control, null);
+    static Plan compile(Ground base, List<Allowance> allowances, List<Group> groups, Gate gate, SolveControl control) {
+        return compile(base, allowances, groups, gate, control, null);
     }
 
-    static Plan compile(Ground base, List<Cut> cuts, List<Allowance> allowances, List<Group> groups,
-                        Gate gate, SolveControl control, MaterialWitness witness) {
-        long total = cuts.size(), additional = 0;
+    static Plan compile(Ground base, List<Allowance> allowances, List<Group> groups, Gate gate, SolveControl control,
+                        MaterialWitness witness) {
+        long total = 0, additional = 0;
         int widest = 0, safetyWidth = 0, safety = 0, safetyIndex = -1, ordinal = 0;
         boolean ordered = true;
         Group previous = null;
@@ -370,7 +290,7 @@ final class JointBlockComposition {
         // appended (or prepended on guarded replay). No per-terrace permutation on retries.
         int order = split && safety == 1 && ordered ? 0 : count;
         long retained = Plan.bytes(initial, parcels, earlyOptional);
-        long scratch = Work.bytes(initial, parcels, order, split ? safetyWidth : widest, safety > 1);
+        long scratch = Work.bytes(parcels, order, split ? safetyWidth : widest);
         Lease lease = base.lease();
         lease.reserveRequired(PLAN, retained);
         var plan = new Plan(lease, retained, initial, parcels, earlyOptional);
@@ -378,10 +298,10 @@ final class JointBlockComposition {
         boolean accepted = false;
         try {
             lease.reserveRequired(WORK, scratch);
-            var work = new Work(plan.table, base, control, order, split ? safetyWidth : widest, safety > 1, scratch);
+            var work = new Work(plan.table, base, control, order, split ? safetyWidth : widest, scratch);
             lease.allocated(WORK, scratch);
             try {
-                work.prepare(cuts, allowances, groups, safetyIndex, split, witness);
+                work.prepare(allowances, groups, safetyIndex, split, witness);
                 for (int i = 0; i < count; i++) {
                     control.check();
                     if (split && i == safety) {
@@ -412,18 +332,16 @@ final class JointBlockComposition {
         }
     }
 
-    /** Native has a single safety group, hence no additional lower-envelope copy. */
-    static long nativeBytes(int cuts, int edits, int parcels, int groups, int optional, int widest) {
-        int pages = Math.ceilDiv(cuts, Cuts.PAGE);
-        long cutBytes = Cuts.FIXED + pages * Cuts.Page.bytes() + 2 * wide(2 * pages);
-        long scratch = Work.bytes(edits, parcels, groups, widest, false);
+    /** Native has a single safety group. */
+    static long nativeBytes(int edits, int parcels, int groups, int optional, int widest) {
+        long scratch = Work.bytes(parcels, groups, widest);
         if (optional != 0 && groups > optional) {
             // A mixed native transaction has no permutation. Splitting each wide array
             // adds at most one 32-byte header and one 16-byte alignment unit.
-            long split = Work.bytes(edits, parcels, 0, widest, false) + 2 * wide(1);
+            long split = Work.bytes(parcels, 0, widest) + 2 * wide(1);
             scratch = Math.max(scratch, split);
         }
-        return Math.addExact(cutBytes, Math.addExact(Plan.bytes(edits, parcels, optional), scratch));
+        return Math.addExact(Plan.bytes(edits, parcels, optional), scratch);
     }
 
     private static int checkedLength(long length) {
@@ -438,27 +356,22 @@ final class JointBlockComposition {
         private final Table table;
         private final Ground base;
         private final SolveControl control;
-        private final byte[] active;
-        private final double[] lower, local;
+        private final double[] local;
         private final long[] groupOrder;
         private long[] liftOrder, touched;
         private long allocated;
 
-        static long bytes(int capacity, int parcels, int groups, int widest, boolean snapshot) {
-            long beds = Math.addExact(Lease.array(capacity), snapshot ? wide(capacity) : 0);
+        static long bytes(int parcels, int groups, int widest) {
             long order = Math.addExact(wide(groups), wide(widest));
             long staging = Math.addExact(wide(parcels), wide(Math.min(parcels, widest)));
-            return Math.addExact(Math.addExact(112L, beds), Math.addExact(order, staging));
+            return Math.addExact(112L, Math.addExact(order, staging));
         }
 
-        Work(Table table, Ground base, SolveControl control, int groups, int widest, boolean snapshot, long allocated) {
+        Work(Table table, Ground base, SolveControl control, int groups, int widest, long allocated) {
             this.allocated = allocated;
             this.table = table;
             this.base = base;
             this.control = control;
-            active = new byte[table.columns.length];
-            // A single safety group always runs first and cannot change the floor until it commits.
-            lower = snapshot ? new double[table.columns.length] : table.tops;
             local = new double[table.ids.length];
             groupOrder = new long[groups];
             liftOrder = new long[widest];
@@ -486,12 +399,11 @@ final class JointBlockComposition {
             return groups.get(i == 0 ? safetyIndex : i <= safetyIndex ? i - 1 : i);
         }
 
-        private void prepare(List<Cut> cuts, List<Allowance> allowances, List<Group> groups, int safetyIndex,
-                             boolean split, MaterialWitness witness) {
+        private void prepare(List<Allowance> allowances, List<Group> groups, int safetyIndex, boolean split,
+                             MaterialWitness witness) {
             // Validation and ground reads still happen in input order. Only the group
             // headers must be validated before safety, even if it is underfunded.
             int n = 0;
-            for (Cut cut : cuts) table.columns[n++] = cut.column;
             for (Group group : groups) {
                 if (split && group.phase != Phase.SAFETY) continue;
                 for (Lift lift : group.lifts) table.columns[n++] = lift.column;
@@ -502,7 +414,8 @@ final class JointBlockComposition {
                     table.columns[table.edits++] = table.columns[i];
                 }
             }
-            envelope(cuts, witness);
+            // All legal heights are finite. NaN marks absence without consuming a signed-zero encoding.
+            Arrays.fill(table.tops, Double.NaN);
             reserveParcels(allowances, witness);
             if (groupOrder.length != 0) order(groups, groupOrder, GROUP_ORDER);
             Group previous = null;
@@ -531,34 +444,6 @@ final class JointBlockComposition {
                 if (prior == table.edits || table.columns[prior] != key) keys[table.extraEdits++] = key;
             }
             Arrays.fill(table.extraTops, 0, table.extraEdits, Double.NaN);
-        }
-
-        private void envelope(List<Cut> cuts, MaterialWitness witness) {
-            // All legal heights are finite. NaN marks absence without consuming a signed-zero encoding.
-            Arrays.fill(table.tops, Double.NaN);
-            int n = 0;
-            for (Cut cut : cuts) {
-                if ((n++ & 8191) == 0) control.check();
-                checkEdit(base, cut.column, cut.target);
-                double raw = base.at(cut.column);
-                if (!Double.isFinite(raw)) throw new IllegalArgumentException("Unknown lower envelope base");
-                if (witness != null) witness.cut(BlockWindow.x(cut.column), BlockWindow.z(cut.column),
-                    raw, cut.target, cut.activeBed);
-                int at = table.index(cut.column);
-                double prior = table.tops[at];
-                if (cut.activeBed) {
-                    double bed = Math.min(raw, cut.target);
-                    table.tops[at] = active[at] == 0 ? bed : Math.min(prior, bed);
-                    active[at] = 1;
-                } else if (active[at] == 0 && cut.target < raw) {
-                    table.tops[at] = Double.isNaN(prior) ? cut.target : Math.min(prior, cut.target);
-                }
-            }
-            // Active beds replace even deeper historic cuts, including a bed that needs no edit.
-            for (int i = 0; i < table.edits; i++) {
-                if (active[i] != 0 && !(table.tops[i] < base.at(table.columns[i]))) table.tops[i] = Double.NaN;
-            }
-            if (lower != table.tops) System.arraycopy(table.tops, 0, lower, 0, table.edits);
         }
 
         private void reserveParcels(List<Allowance> allowances, MaterialWitness witness) {
@@ -603,8 +488,7 @@ final class JointBlockComposition {
                         BlockWindow.z(lift.column), lift.allowance, current, before, lift.target, needed, available);
                 }
                 if (needed <= 0) continue;
-                if (at < table.edits && active[at] != 0) throw new IllegalArgumentException("Raise conflicts with active bed");
-                if (group.phase == Phase.SAFETY && lift.target - height(lower, at, lift.column) > 4) {
+                if (group.phase == Phase.SAFETY && lift.target - base.at(lift.column) > 4) {
                     throw new IllegalStateException("Stitched lift exceeds four blocks at column " + lift.column);
                 }
                 double room = local[parcel];
@@ -646,10 +530,6 @@ final class JointBlockComposition {
                 local[at] = Double.NaN;
             }
             return null;
-        }
-
-        private double height(double[] values, int at, long column) {
-            return Double.isNaN(values[at]) ? base.at(column) : values[at];
         }
     }
 

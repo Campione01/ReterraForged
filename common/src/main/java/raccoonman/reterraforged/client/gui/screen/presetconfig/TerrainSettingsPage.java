@@ -81,8 +81,11 @@ public class TerrainSettingsPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
+		this.addSettings(this.preset.getPreset());
+	}
 
-		Preset preset = this.preset.getPreset();
+	// The rows alone, without the previews and the screen of init.
+	void addSettings(Preset preset) {
 		TerrainSettings terrain = preset.terrain();
 		General general = terrain.general;
 		
@@ -341,31 +344,31 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.hillsWeight);
 		this.left.addWidget(this.hillsBaseScale);
 		this.left.addWidget(this.hillsVerticalScale);
-		this.left.addWidget(this.hillsHorizontalScale);
+		this.addRow(this.hillsHorizontalScale, RTFTranslationKeys.GUI_LABEL_HILLS, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_DALES));
 		this.left.addWidget(this.dalesWeight);
 		this.left.addWidget(this.dalesBaseScale);
 		this.left.addWidget(this.dalesVerticalScale);
-		this.left.addWidget(this.dalesHorizontalScale);
+		this.addRow(this.dalesHorizontalScale, RTFTranslationKeys.GUI_LABEL_DALES, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_PLATEAU));
 		this.left.addWidget(this.plateauWeight);
 		this.left.addWidget(this.plateauBaseScale);
 		this.left.addWidget(this.plateauVerticalScale);
-		this.left.addWidget(this.plateauHorizontalScale);
+		this.addRow(this.plateauHorizontalScale, RTFTranslationKeys.GUI_LABEL_PLATEAU, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_BADLANDS));
 		this.left.addWidget(this.badlandsWeight);
 		this.left.addWidget(this.badlandsBaseScale);
 		this.left.addWidget(this.badlandsVerticalScale);
-		this.left.addWidget(this.badlandsHorizontalScale);
+		this.addRow(this.badlandsHorizontalScale, RTFTranslationKeys.GUI_LABEL_BADLANDS, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_TORRIDONIAN));
 		this.left.addWidget(this.torridonianWeight);
 		this.left.addWidget(this.torridonianBaseScale);
 		this.left.addWidget(this.torridonianVerticalScale);
-		this.left.addWidget(this.torridonianHorizontalScale);
+		this.addRow(this.torridonianHorizontalScale, RTFTranslationKeys.GUI_LABEL_TORRIDONIAN, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_MOUNTAINS));
 		this.left.addWidget(this.mountainsWeight);
@@ -375,9 +378,9 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_VOLCANO));
 		this.left.addWidget(this.volcanoWeight);
-		this.left.addWidget(this.volcanoBaseScale);
-		this.left.addWidget(this.volcanoVerticalScale);
-		this.left.addWidget(this.volcanoHorizontalScale);
+		this.addRow(this.volcanoBaseScale, RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_BASE_SCALE);
+		this.addRow(this.volcanoVerticalScale, RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_VERTICAL_SCALE);
+		this.addRow(this.volcanoHorizontalScale, RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
 	}
 
 	@Override

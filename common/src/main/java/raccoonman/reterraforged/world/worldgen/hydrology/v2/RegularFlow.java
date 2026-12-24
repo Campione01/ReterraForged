@@ -26,6 +26,7 @@ final class RegularFlow extends AdaptiveDrainage.Snapshot {
     static final class Storage {
         final RegularGrid.Layout mesh;
         private final int capacity, controls;
+        private final HeapRegions regions;
         RegularFaces faces;
         float[] height, level;
         double[] weight;
@@ -43,6 +44,7 @@ final class RegularFlow extends AdaptiveDrainage.Snapshot {
             probes = g.input.coverage();
             capacity = g.capacity;
             controls = g.st.lattice.size;
+            regions = g.st.regions;
             restore(g.st.epochColumns);
         }
 
@@ -63,19 +65,36 @@ final class RegularFlow extends AdaptiveDrainage.Snapshot {
         }
 
         static long payload(RegularGrid g) {
-            return payload(g.cells, g.capacity, g.width, g.height, g.st.lattice.size);
+            return payload(g.cells, g.capacity, g.width, g.height, g.st.lattice.size, g.st.regions);
         }
 
-        static long payload(int cells, int capacity, int width, int height, int lattice) {
-            return RegularGrid.Layout.bytes(cells, capacity, width, height)
-                + 48L * capacity + 5L * lattice + 4L * cells + RegularFaces.TABLE_PAYLOAD + LinkColumns.Known.PAYLOAD_BYTES;
+        static long payload(int cells, int capacity, int width, int height, int lattice, HeapRegions regions) {
+            return RegularGrid.Layout.bytes(cells, capacity, width, height, regions) + 2 * regions.bytes(4L * capacity)
+                + facesPayload(cells, capacity, lattice, regions) + LinkColumns.Known.PAYLOAD_BYTES;
         }
-        /** Bytes of all columns. It still counts those that a flow has given back. */
+
+        /** Bytes of the faces and their columns, which a flow gives back once it keeps only its routes. */
+        static long facesPayload(int cells, int capacity, int lattice, HeapRegions regions) {
+            // Of the supports six columns with four bytes and two with eight, and the three of the faces.
+            return 6 * regions.bytes(4L * capacity) + 2 * regions.bytes(8L * capacity) + regions.bytes(4L * lattice)
+                + regions.bytes(lattice) + regions.bytes(4L * cells) + RegularFaces.TABLE_PAYLOAD;
+        }
+
+        /** Bytes of the columns that exist. The three that the step columns lend to the faces count here. */
         long payload() {
-            return mesh.retainedPayloadBytes() + 48L * capacity + 5L * controls
-                + 4L * mesh.owners.length + RegularFaces.TABLE_PAYLOAD
-                + LinkColumns.Known.PAYLOAD_BYTES + 12L * pairs.length;
+            return mesh.retainedPayloadBytes() + 2 * regions.bytes(4L * capacity) + facesPayload(mesh.owners.length, capacity, controls, regions)
+                - missing() + LinkColumns.Known.PAYLOAD_BYTES + saddleBytes(pairs.length);
         }
+
+        /** Bytes of the columns that a flow has given back and that {@link #restore} makes again. */
+        long missing() {
+            long column = regions.bytes(4L * capacity);
+            return (basin == null ? column : 0L) + (recv == null ? column : 0L)
+                + (faces == null ? facesPayload(mesh.owners.length, capacity, controls, regions) : 0L);
+        }
+
+        /** Bytes of the two columns of so many saddles. */
+        long saddleBytes(int count) { return regions.bytes(8L * count) + regions.bytes(4L * count); }
     }
 
     final Storage data;
@@ -91,6 +110,8 @@ final class RegularFlow extends AdaptiveDrainage.Snapshot {
     private int saddles = -1;
     /** First node of each part of the layout, and the node count behind them. See {@link #cutStrips}. */
     int[] strips;
+    /** As {@link EpochDrainage#spreading}, so that both flows of an epoch take the same links. */
+    final ErosionParameters spreading;
     private RegularAccumulation donors;
     private boolean ordered;
     private int uncovered = Integer.MAX_VALUE;
@@ -105,6 +126,7 @@ final class RegularFlow extends AdaptiveDrainage.Snapshot {
         data = storage;
         mesh = data.mesh;
         grid = data.faces;
+        spreading = mesh.grid.material.spreading;
         n = mesh.n;
         height = data.height;
         level = data.level;
@@ -226,6 +248,14 @@ final class RegularFlow extends AdaptiveDrainage.Snapshot {
     @Override public List<Port> ports() { return ports; }
     @Override public long outletId(int i) { return basin[i]; }
     @Override public float elevation(int i) { return height[i]; }
+    /** {@link EpochDrainage#crossesLake} between single nodes of the lattice, false where one of them is a wider support. */
+    boolean crossesLake(int i, int j) {
+        if (mesh.span(i) != 1 || mesh.span(j) != 1) return false;
+        int node = mesh.anchor(i), way = mesh.anchor(j) - node, direction = 1;
+        while (direction < 8 && mesh.grid.st.lattice.offset[direction] != way) direction += 2;
+        return direction < 8 && mesh.grid.material.crossesLake(node, direction);
+    }
+
     @Override public long exactGeometricArea(int i) { return area[i]; }
     @Override public int nodeCount() { return n; }
     @Override public long nodeKey(int i) { return mesh.key(i); }

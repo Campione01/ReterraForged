@@ -53,14 +53,20 @@ final class ValleyRows {
         share = new double[0];
     }
 
-    private static long bytes(int controls, int rows, int shares) {
-        return 1024 + 56L * controls + 64L * rows + 12L * shares;
+    private static final long ROW_BYTES = 64, SHARE_BYTES = 12;
+
+    long bytes() { return 1024 + 56L * node.length + ROW_BYTES * low.length + SHARE_BYTES * share.length; }
+
+    /** Bytes of the arrays {@link #grow} makes, 0 when that many further rows fit already. */
+    long growth(int more) {
+        int rows = rows(more), shares = shares(more);
+        return (rows > low.length ? ROW_BYTES * rows : 0) + (shares > share.length ? SHARE_BYTES * shares : 0);
     }
 
-    long bytes() { return bytes(node.length, low.length, share.length); }
-
-    /** The room after {@link #grow}. It equals {@link #bytes} when that many further rows fit already. */
-    long bytes(int more) { return bytes(node.length, rows(more), shares(more)); }
+    /** Bytes of the arrays that {@link #grow} gives up for those of {@link #growth}. */
+    long outgrown(int more) {
+        return (rows(more) > low.length ? ROW_BYTES * low.length : 0) + (shares(more) > share.length ? SHARE_BYTES * share.length : 0);
+    }
 
     private int rows(int more) {
         return count + more <= low.length ? low.length : Math.max(count + more, low.length + low.length / 2);

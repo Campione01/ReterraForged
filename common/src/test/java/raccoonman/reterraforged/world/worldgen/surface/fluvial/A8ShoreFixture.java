@@ -87,9 +87,9 @@ final class A8ShoreFixture implements AutoCloseable {
 		assertEquals("10447733384787487526", meta.get("worldHash").getAsString());
 		assertEquals(MANIFEST + ".manifest.rtfh", meta.get("manifest").getAsString());
 		assertEquals(meta.get("input").getAsString(), request.inputFingerprint().value());
+		// The product keeps the settings identity of its producer; this build's names newer rules.
 		assertEquals(SETTINGS, meta.get("settings").getAsString());
-		assertEquals(SETTINGS, request.settingsFingerprint().value());
-		var identity = new FluvialRepository.Identity(14, request.inputFingerprint(), request.settingsFingerprint(),
+		var identity = new FluvialRepository.Identity(14, request.inputFingerprint(), ArtifactFingerprint.parse(SETTINGS),
 			meta.get("unitsPerNormalized").getAsInt(), meta.get("seaLevel").getAsDouble());
 		var key = new ArtifactKey(ArtifactKind.MANIFEST, WorldFluvialManifest.V3.SEMANTIC_VERSION, ArtifactFingerprint.parse(MANIFEST));
 		store = FluvialRepository.open(run.resolve("product"), key, identity, RasterTileCache.DEFAULT_CAPACITY);

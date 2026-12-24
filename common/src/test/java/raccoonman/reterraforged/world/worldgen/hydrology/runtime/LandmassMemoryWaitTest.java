@@ -15,14 +15,18 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -42,6 +46,7 @@ import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.Outlook;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
@@ -134,6 +139,71 @@ class LandmassMemoryWaitTest {
 			assertEquals(1, world.solves.get());
 			assertEquals(0L, world.heap.collector.collections());
 			assertEquals(Outlook.DECIDED, FluvialOverlay.outlook(world.overlay, 0, 0, 0, 0));
+		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = FastMode.class, names = {"STANDARD", "FAST"})
+	void garbageDelaysNeitherTheSearchForALandmassNorItsComputation(FastMode mode) {
+		var heap = new PlayHeap(MAX_HEAP);
+		try (var world = new CanonicalIsland(mode, heap, false)) {
+			heap.freeBytes.set(1L << 20);
+			heap.marked(200L << 20);
+			assertEquals(world.chunk(), world.locate().start());
+			assertEquals(mode == FastMode.FAST ? ComputationProfile.FAST : ComputationProfile.STANDARD, world.locate().kept().profile());
+			assertEquals(1, world.solves.get());
+			assertEquals(0L, heap.clockNanos.get(), "nothing has waited");
+			assertEquals(0L, heap.collector.collections());
+		}
+	}
+
+	/**
+	 * Measured with a player on 8 GiB: the game held 2.2 GB, a huge landmass was computed ahead, and each small one that the player reached made
+	 * it start over.
+	 */
+	@ParameterizedTest
+	@EnumSource(value = LandmassPriority.class, names = {"PREGENERATION", "IDLE"})
+	void aHugeLandmassGoesOnWhileThePlayerReachesASmallOne(LandmassPriority priority) throws Exception {
+		var heap = new PlayHeap(8L << 30);
+		var account = heap.account;
+		var runs = new CopyOnWriteArrayList<String>();
+		var holding = new CountDownLatch(1);
+		var reached = new CountDownLatch(1);
+		Land ahead = LazyFluvialOverlayTest.a(), wanted = LazyFluvialOverlayTest.b();
+		try (var players = Executors.newSingleThreadExecutor(); var overlay = overlay(account, (land, work) -> {
+			runs.add(land.id());
+			boolean huge = land.id().equals(ahead.id());
+			long bytes = huge ? 2_810_000_000L : 290_000_000L;
+			try (var workspace = account.open()) {
+				workspace.admit(bytes, bytes, heap.freeBytes.get(), account.snapshot());
+				holding.countDown();
+				while (huge && reached.getCount() > 0L) {
+					work.checkpoint(true);
+					LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+				}
+				return land.computed();
+			}
+		})) {
+			heap.freeBytes.set(1L << 20);
+			heap.marked(2_200_000_000L);
+			if (priority == LandmassPriority.IDLE) idle(overlay);
+			overlay.request(0, 0, 0, 0, priority);
+			assertTrue(TestDeadlines.await(holding, 20, TimeUnit.SECONDS));
+			var chunk = players.submit(() -> overlay.ownerStart(SECOND_X, 0));
+			assertEquals(wanted.start, TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue());
+			reached.countDown();
+			await(() -> overlay.ready(0, 0, 0, 0), "the huge landmass is computed as well");
+			assertEquals(List.of(ahead.id(), wanted.id()), runs);
+			assertEquals(0L, heap.collector.collections());
+		}
+	}
+
+	/** The server has been idle for long enough. */
+	private static void idle(LazyFluvialOverlay overlay) {
+		long now = System.nanoTime();
+		int ticks = IdleGenerationGate.REQUIRED_TICKS;
+		for (int tick = 1; tick <= ticks; tick++) {
+			overlay.completedIdleTick(tick, now - (ticks - tick) * 20_000_000L, 8_000_000L, 50_000_000L, 1);
 		}
 	}
 
@@ -272,13 +342,7 @@ class LandmassMemoryWaitTest {
 		try (var world = new CanonicalIsland(FastMode.STANDARD)) {
 			world.heap.freeBytes.set(SLIGHTLY_SHORT);
 			world.heap.collection = () -> world.heap.freeBytes.set(MAX_HEAP);
-			if (priority == LandmassPriority.IDLE) {
-				long now = System.nanoTime();
-				int ticks = IdleGenerationGate.REQUIRED_TICKS;
-				for (int tick = 1; tick <= ticks; tick++) {
-					world.overlay.completedIdleTick(tick, now - (ticks - tick) * 20_000_000L, 8_000_000L, 50_000_000L, 1);
-				}
-			}
+			if (priority == LandmassPriority.IDLE) idle(world.overlay);
 			world.overlay.request(0, 0, 0, 0, priority);
 			await(() -> world.overlay.screenStatus(world.landmass).state() == HydrologySnapshot.State.TEMPORARILY_UNAVAILABLE, "the work is given up for now");
 			assertEquals(HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY, world.overlay.screenStatus(world.landmass).reason());
@@ -413,7 +477,7 @@ class LandmassMemoryWaitTest {
 			if (!work.profile().isFast()) {
 				long bytes = maximumHeap ? MAX_HEAP : 400L << 20;
 				var round = new MemoryVerdict.Round(300L << 20, heap.account.nanoTime(), true);
-				throw LandmassUnavailableException.memory("Too little after a collection", bytes, new MemoryNeed(bytes, true, true, round, false), null);
+				throw LandmassUnavailableException.memory("Too little after a collection", bytes, new MemoryNeed(bytes, true, true, round, false, 0L), null);
 			}
 			quick.countDown();
 			while (finish.getCount() > 0L && !work.cancelled()) LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
@@ -487,12 +551,15 @@ class LandmassMemoryWaitTest {
 		}
 	}
 
-	@Test
-	void whatNeverFitsIsGivenUpInTheBackgroundAndDecidedForAPlayer() throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void whatNeverFitsIsGivenUpInTheBackgroundAndDecidedForAPlayer(boolean forecast) throws Exception {
 		var attempts = new CopyOnWriteArrayList<ComputationProfile>();
+		long bytes = SyntheticLandmasses.NEVER_FITS_BYTES;
 		try (var overlay = overlay((land, work) -> {
 			attempts.add(work.profile());
-			throw LandmassUnavailableException.memory("More than the maximum heap", SyntheticLandmasses.NEVER_FITS_BYTES, null);
+			var need = new MemoryNeed(bytes, forecast, false, null, forecast && work.background(), 0L);
+			throw LandmassUnavailableException.memory("More than the maximum heap", bytes, need, null);
 		})) {
 			assertEquals(Outlook.OPEN, FluvialOverlay.outlook(overlay, 0, 0, 0, 0));
 			overlay.request(0, 0, 0, 0, LandmassPriority.START_AHEAD);
@@ -513,6 +580,137 @@ class LandmassMemoryWaitTest {
 			assertFalse(notice.due(first, overlay.residentStatusAt(0, 0)), "one line per player, landmass and session");
 			assertTrue(notice.due(second, overlay.residentStatusAt(0, 0)));
 			assertFalse(notice.due(first, overlay.residentStatusAt(SECOND_X, 0)), "nobody has asked for that landmass");
+		}
+	}
+
+	/** Who asks for a landmass, and whether that is background work. */
+	private enum Asked {
+		AHEAD(true), A_FAR_VIEW(true), BY_HAND(false), A_CHUNK(false), AN_ARRIVAL(false);
+
+		final boolean background;
+
+		Asked(boolean background) { this.background = background; }
+
+		void ask(LazyFluvialOverlay overlay) {
+			switch (this) {
+				case AHEAD -> overlay.request(0, 0, 0, 0, LandmassPriority.START_AHEAD);
+				case A_FAR_VIEW -> {
+					try (var scope = FluvialQueryOrigin.farView()) {
+						overlay.ownerStart(0, 0);
+					}
+				}
+				case BY_HAND -> {
+					var scan = overlay.manualScan(new RequestKey(0, 0, 0));
+					assertTrue(scan.advance(1, () -> true));
+					overlay.offerManual(scan.targets().getFirst());
+				}
+				case A_CHUNK -> overlay.ownerStart(0, 0);
+				case AN_ARRIVAL -> overlay.prepareArrival(0, 0, 0, 0).close();
+			}
+		}
+	}
+
+	@ParameterizedTest
+	@EnumSource
+	void onlyWhatNobodyWaitsForIsHeldToItsForecast(Asked asked) throws Exception {
+		var heap = new PlayHeap(MAX_HEAP);
+		var wall = new AtomicLong();
+		var attempts = new AtomicInteger();
+		var forecast = new MemoryNeed(300L << 20, true, true, null, true, 0L);
+		heap.freeBytes.set(Math.ceilDiv(MAX_HEAP, 5) + forecast.bytes() - 1L);
+		try (var players = Executors.newSingleThreadExecutor(); var overlay = overlay(heap.account, wall, LandmassWorldSettings::defaults, (land, work) -> {
+			attempts.incrementAndGet();
+			if (!work.background() || heap.account.fits(forecast)) return land.computed();
+			throw LandmassUnavailableException.memory("No room until the first routing", forecast.bytes(), forecast, null);
+		})) {
+			var question = players.submit(() -> asked.ask(overlay));
+			if (asked == Asked.A_FAR_VIEW) {
+				assertTrue(assertThrows(ExecutionException.class, () -> TestDeadlines.get(question, 30, TimeUnit.SECONDS)).getCause()
+					instanceof LandmassUnavailableException);
+			} else {
+				TestDeadlines.get(question, 30, TimeUnit.SECONDS);
+			}
+			await(() -> attempts.get() == 1 && !overlay.landmasses().getFirst().computing(), "the landmass has had its turn");
+			var landmass = overlay.landmasses().getFirst();
+			assertEquals(asked.background, landmass.kept() == null);
+			if (!asked.background) return;
+
+			assertEquals(Outlook.OPEN, FluvialOverlay.outlook(overlay, 0, 0, 0, 0));
+			tenMinutes(overlay, wall);
+			var again = players.submit(() -> Asked.A_FAR_VIEW.ask(overlay));
+			assertThrows(ExecutionException.class, () -> TestDeadlines.get(again, 30, TimeUnit.SECONDS));
+			assertEquals(1, attempts.get(), "there is no more room than before");
+			heap.freeBytes.incrementAndGet();
+			overlay.completedIdleTick(1000L, System.nanoTime(), 8_000_000L, 50_000_000L, 1);
+			await(() -> landmass.kept() != null, "the landmass is computed");
+			assertEquals(2, attempts.get());
+		}
+	}
+
+	/** What brings back a landmass that background work has computed half and lost. */
+	private enum AfterTheLoss { MORE_ROOM, ANOTHER_MODE, A_PLAYER }
+
+	/** Measured on 4 GiB: a landmass had room at its start, was refused in the middle, and seemed to fit again as soon as it had gone. */
+	@ParameterizedTest
+	@EnumSource
+	void backgroundWorkDoesNotLoseTheSameLandmassAgainAndAgain(AfterTheLoss next) throws Exception {
+		var heap = new PlayHeap(MAX_HEAP);
+		var wall = new AtomicLong();
+		var attempts = new CopyOnWriteArrayList<ComputationProfile>();
+		var settings = new AtomicReference<>(LandmassWorldSettings.defaults().withFastMode(FastMode.STANDARD));
+		long mib = 1L << 20, step = 300L * mib, lost = 200L * mib;
+		heap.freeBytes.set(Math.ceilDiv(MAX_HEAP, 5) + step + lost - mib);
+		try (var players = Executors.newSingleThreadExecutor(); var overlay = overlay(heap.account, wall, settings::get, (land, work) -> {
+			attempts.add(work.profile());
+			if (attempts.size() > 1) return land.computed();
+			throw LandmassUnavailableException.memory("It holds more than it has named", step, new MemoryNeed(step, true, true, null, false, lost), null);
+		})) {
+			overlay.request(0, 0, 0, 0, LandmassPriority.PREGENERATION);
+			await(() -> attempts.size() == 1 && !overlay.landmasses().getFirst().computing(), "the landmass is refused");
+			assertTrue(heap.account.fits(new MemoryNeed(step, true, true)));
+			tenMinutes(overlay, wall);
+			assertEquals(1, attempts.size());
+
+			var landmass = overlay.landmasses().getFirst();
+			if (next == AfterTheLoss.MORE_ROOM) heap.freeBytes.addAndGet(mib);
+			if (next == AfterTheLoss.ANOTHER_MODE) settings.set(settings.get().withFastMode(FastMode.FAST));
+			if (next == AfterTheLoss.A_PLAYER) {
+				assertEquals(landmass.start(), TestDeadlines.get(players.submit(() -> overlay.ownerStart(0, 0)), 30, TimeUnit.SECONDS).longValue());
+			} else {
+				overlay.completedIdleTick(1000L, System.nanoTime(), 8_000_000L, 50_000_000L, 1);
+			}
+			await(() -> landmass.kept() != null, "the landmass is computed");
+			assertEquals(List.of(ComputationProfile.STANDARD,
+				next == AfterTheLoss.ANOTHER_MODE ? ComputationProfile.FAST : ComputationProfile.STANDARD), attempts);
+		}
+	}
+
+	@Test
+	void backgroundWorkLeavesALandmassThatHasExhaustedTheHeapToThePlayer() throws Exception {
+		var heap = new PlayHeap(MAX_HEAP);
+		var wall = new AtomicLong();
+		var attempts = new AtomicInteger();
+		try (var players = Executors.newSingleThreadExecutor(); var overlay = overlay(heap.account, wall, LandmassWorldSettings::defaults, (land, work) -> {
+			if (attempts.incrementAndGet() == 1) throw new OutOfMemoryError("Java heap space");
+			return land.computed();
+		})) {
+			overlay.request(0, 0, 0, 0, LandmassPriority.PREGENERATION);
+			await(() -> attempts.get() == 1 && !overlay.landmasses().getFirst().computing(), "the solve has failed");
+			tenMinutes(overlay, wall);
+			assertEquals(1, attempts.get(), "although the whole heap is free");
+			long owner = TestDeadlines.get(players.submit(() -> overlay.ownerStart(0, 0)), 30, TimeUnit.SECONDS);
+			assertEquals(overlay.landmasses().getFirst().start(), owner);
+			assertEquals(2, attempts.get());
+		}
+	}
+
+	/** The server ticks, and the landmass at the origin is asked for ahead again and again. */
+	private static void tenMinutes(LazyFluvialOverlay overlay, AtomicLong wall) throws InterruptedException {
+		for (int minute = 1; minute <= 10; minute++) {
+			wall.addAndGet(TimeUnit.MINUTES.toNanos(1L));
+			overlay.completedIdleTick(20L * minute, System.nanoTime(), 8_000_000L, 50_000_000L, 1);
+			overlay.request(0, 0, 0, 0, LandmassPriority.PREGENERATION);
+			await(() -> overlay.pendingRequests() == 0, "the request has been looked at");
 		}
 	}
 
@@ -592,6 +790,13 @@ class LandmassMemoryWaitTest {
 		return new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false),
 			new TwoLandmasses(LazyFluvialOverlayTest.a(), LazyFluvialOverlayTest.b(), account, computation), LocalSeaRules.PROVISIONAL, SyntheticLandmasses.UNITS,
 			Exploration.inMemory(1));
+	}
+
+	private static LazyFluvialOverlay overlay(HeapReservations account, AtomicLong wall, Supplier<LandmassWorldSettings> settings,
+			BiFunction<Land, Work, Outcome> computation) {
+		return new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false),
+			new TwoLandmasses(LazyFluvialOverlayTest.a(), LazyFluvialOverlayTest.b(), account, computation), LocalSeaRules.PROVISIONAL, SyntheticLandmasses.UNITS,
+			Exploration.inMemory(1).withSettings(settings), 16, 16, wall::get);
 	}
 
 	/** Every cell belongs to one of two landmasses, the second from {@link #SECOND_X} on. */

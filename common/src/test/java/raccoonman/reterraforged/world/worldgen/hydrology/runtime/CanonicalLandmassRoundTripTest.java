@@ -209,7 +209,7 @@ class CanonicalLandmassRoundTripTest {
 			// Hold the real idle coordinator inside an admitted graph window while the tick thread samples it.
 			var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> {
 				try {
-					graph.admitIdleEpoch(500, true);
+					graph.admitIdleEpoch(440, true);
 					admitted.complete(null);
 					finish.join();
 				} catch (IOException failure) {

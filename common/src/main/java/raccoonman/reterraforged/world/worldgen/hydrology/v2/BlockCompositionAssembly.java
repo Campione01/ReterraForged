@@ -39,9 +39,9 @@ public final class BlockCompositionAssembly {
     public sealed interface OutputCounts {}
     public record Geometry(int vertices, int streams, int stations) implements OutputCounts {}
     public record Planned(Geometry geometry, long candidates) implements OutputCounts {}
-    public record Measured(Geometry geometry, int occupied, int largestTree, int wet) implements OutputCounts {}
-    public record Joint(int vertices, long activeBytes, int sections, int cuts, int safety, int treadColumns,
-                        int proposals, int parcels, int treadGroups, int optionalGroups) implements OutputCounts {}
+    public record Measured(Geometry geometry, int occupied, int wet) implements OutputCounts {}
+    public record Joint(int vertices, long activeBytes, int sections, int safety, int treadColumns, int proposals,
+                        int parcels, int treadGroups, int optionalGroups) implements OutputCounts {}
     public record Assembled(int columns, int sections, long rowBytes, int parcels, boolean external) implements OutputCounts {}
     public record Finished(Assembled input, long retainedBytes) implements OutputCounts {}
 
@@ -56,12 +56,6 @@ public final class BlockCompositionAssembly {
     /** The final material pass reads placement edits in this immutable order, with cardinal contacts. */
     public interface MaterialPlan {
         void materialColumns(List<BlockFacts.Column> columns);
-    }
-
-    /** Conditional profile peak excluding replay, emitted columns and borrowed reader indexes.
-     * Call only with proven bounds, never a historical density per lattice node. */
-    public static long stationBytes(int vertices, int streams, int stations, int occupied, int largestTree, long deferredContacts) {
-        return ExactProfileAssembly.stationBytes(vertices, streams, stations, occupied, largestTree, deferredContacts);
     }
 
     /** Only data available when the native graph becomes immutable. The leaf payload
@@ -126,38 +120,32 @@ public final class BlockCompositionAssembly {
         int parcels, sections, vertices;
         long work;
         if (counts instanceof Joint joint) {
-            // Station solve, replay and sorting have drained. The original ordered rows
+            // Replay and sorting have drained. The original ordered rows
             // remain live and mouth reconciliation can still request a link per row.
             profile = Math.addExact(joint.activeBytes, Lease.array(4L * joint.sections));
             parcels = joint.parcels;
             vertices = joint.vertices;
             sections = joint.sections;
-            long lifts = (long) joint.safety + joint.proposals;
-            long edits = joint.cuts + lifts;
-            if (joint.vertices < 0 || joint.activeBytes < 0 || joint.cuts < 0 || joint.safety < 0 || joint.treadColumns < 0
+            long edits = (long) joint.safety + joint.proposals;
+            if (joint.vertices < 0 || joint.activeBytes < 0 || joint.safety < 0 || joint.treadColumns < 0
                     || joint.proposals < 0 || joint.proposals > joint.treadColumns || joint.optionalGroups < 0
                     || joint.optionalGroups > joint.treadGroups || joint.optionalGroups > joint.proposals || edits > owned) return noProof();
-            work = assembly(d, vertices, (int) edits, joint.cuts, parcels, joint.treadGroups,
+            work = assembly(d, vertices, (int) edits, parcels, joint.treadGroups,
                 joint.optionalGroups, (int) Math.max(joint.safety, joint.proposals), owned);
         } else {
             int occupied = (int) Math.min(wet, geometry.stations);
-            int tree = occupied;
             if (counts instanceof Measured measured) {
-                if (measured.occupied > occupied || measured.occupied < 0 || measured.largestTree < 0
-                        || measured.largestTree > measured.occupied) return noProof();
+                if (measured.occupied > occupied || measured.occupied < 0) return noProof();
                 occupied = measured.occupied;
-                tree = measured.largestTree;
             }
             vertices = geometry.vertices;
-            // C4 creates downstream streams first. Deferred contacts are only needed for
-            // general, unordered public inputs, outside this native bound.
-            long stations = stationBytes(vertices, geometry.streams, geometry.stations, occupied, tree, 0);
-            long active = 144 + wide(wet) + 6 * Lease.array(4L * wet) + Lease.array(4L * wet) + Lease.array(8192);
+            long stations = ExactProfileAssembly.stationBytes(vertices, geometry.streams, geometry.stations, occupied);
+            long active = 144 + wide(wet) + 4 * Lease.array(4L * wet) + Lease.array(4L * wet) + Lease.array(8192);
             profile = Math.addExact(stations, active);
             parcels = (int) Math.min(owned, (long) d.nodes + 1);
             int groups = (int) Math.min(owned, d.nodes / 3);
             sections = 0; // No lower bound on the surviving sections yet.
-            work = assembly(d, vertices, (int) owned, (int) wet, parcels, groups, groups, (int) owned, owned);
+            work = assembly(d, vertices, (int) owned, parcels, groups, groups, (int) owned, owned);
         }
         if (sections < 0 || sections > maxColumns || parcels < 0) return noProof();
         int columns = (int) Math.min(maxColumns, (room - 24L * sections) / 47);
@@ -194,7 +182,7 @@ public final class BlockCompositionAssembly {
 
     private static long wide(long count) { return Lease.array(Math.multiplyExact(8L, count)); }
 
-    private static long assembly(OutputDomain d, int vertices, int edits, int cuts, int parcels,
+    private static long assembly(OutputDomain d, int vertices, int edits, int parcels,
                                  int groups, int optional, int widest, long owned) {
         // Include transient directories at growth. The segment-basin table uses a vertex
         // key, and the tread profile table can be larger than the accepted set.
@@ -211,7 +199,7 @@ public final class BlockCompositionAssembly {
         long across = Math.ceilDiv(side + 9, 8);
         long wetland = WetlandSheets.Paged.bytes(across * across, Math.ceilDiv(Math.min(side * side, owned), 256));
         int transactionGroups = (int) Math.min(edits, 1L + optional);
-        long joint = JointBlockComposition.nativeBytes(cuts, edits, parcels, transactionGroups, optional, widest);
+        long joint = JointBlockComposition.nativeBytes(edits, parcels, transactionGroups, optional, widest);
         return 18 * ordered + 6 * pairs + 2 * directory + lookup + wetland + joint + 80;
     }
 
@@ -246,8 +234,7 @@ public final class BlockCompositionAssembly {
     public interface MaterialWitness {
         default void tread(long surface, int piece, int x, int z, double ground, int solid, int target, String decision) {}
         default void source(int x, int z, long parcel, double available) {}
-        default void plan(boolean guarded, int cuts, int parcels, int groups) {}
-        default void cut(int x, int z, double base, double target, boolean active) {}
+        default void plan(boolean guarded, int parcels, int groups) {}
         default void reserve(long parcel, double available) {}
         default void lift(String phase, long group, int order, int input, int x, int z, long parcel,
                           double current, double before, double target, double required, double room) {}
@@ -326,28 +313,10 @@ public final class BlockCompositionAssembly {
     private static Result compose(StoredForm form, ErosionState state, AdaptiveLakeShore.OwnedBase base, SolveControl control,
                                   ExactBase input, ExactProfileAssembly.Active active, Rows rows, MaterialWitness witness) {
         boolean typed = form.header.read.c4Hydraulics;
-        var cuts = new JointBlockComposition.Cuts(input.lease);
-        boolean reuse = base instanceof PublicationSurvey source && source.batchProfiles() && form.blockFacts().columns().isEmpty();
         for (int i = 0; i < active.size(); i++) {
             long key = active.key(i);
             if (i > 0 && active.key(i - 1) == key) {
                 throw new IllegalStateException("exact profile is inconsistent with its native placement column");
-            }
-            if (active.overridesPlacement(i)) {
-                var column = active.get(i);
-                // With no prior block edits, the immutable measured channel is exactly what survey()
-                // would read. Seed the same cache for joint cuts. Only dry treads use fractional ground.
-                Surveyed measured;
-                if (reuse) {
-                    control.check();
-                    measured = new Surveyed(Double.NaN, column.baselineSolidTopY(), column.baselineWaterTopY(),
-                        column.wet(), column.geometrySource(), -1, false);
-                    input.surveyed.put(key, measured);
-                } else measured = input.survey(key);
-                if (measured == null || measured.solid() != column.baselineSolidTopY() || column.solidTopY() > measured.solid()) {
-                    throw new IllegalStateException("exact cut is inconsistent with its native placement column");
-                }
-                cuts.add(new JointBlockComposition.Cut(key, column.solidTopY(), true));
             }
         }
 
@@ -371,7 +340,7 @@ public final class BlockCompositionAssembly {
         optional.creditBuiltGroups();
         var parcels = new Parcels(input.lease, input.allowances);
         var allowances = parcels.view();
-        Lease.of(base).outputCounts(new Joint(form.vectors.x.length, active.retainedBytes(), active.size(), cuts.size(),
+        Lease.of(base).outputCounts(new Joint(form.vectors.x.length, active.retainedBytes(), active.size(),
             safety.size(), treads.used, proposals.used, parcels.used, treads.groups.size(), optional.size()));
         var lifts = new Lifts(input.lease);
         SafetyFailure firstFailure = null;
@@ -396,7 +365,7 @@ public final class BlockCompositionAssembly {
             optional.removeSafety();
             if (safety.size() != 0) optional.add(required);
             try {
-                plan = plan(input, cuts, allowances, optional, control, witness, false);
+                plan = plan(input, allowances, optional, control, witness, false);
                 optional.removeSafety();
                 break;
             } catch (JointBlockComposition.Underfunded refused) {
@@ -451,12 +420,11 @@ public final class BlockCompositionAssembly {
         guarded.creditBuiltGroups();
         if (replay) {
             plan.close();
-            plan = plan(input, cuts, allowances, guarded, control, witness, true);
+            plan = plan(input, allowances, guarded, control, witness, true);
         }
         if (witness != null) witness.selected();
         optional.close();
         guarded.close();
-        cuts.close();
         lifts.close();
         proposals.close();
         accepted.close();
@@ -652,11 +620,10 @@ public final class BlockCompositionAssembly {
         return false;
     }
 
-    private static JointBlockComposition.Plan plan(ExactBase input, List<JointBlockComposition.Cut> cuts,
-            List<JointBlockComposition.Allowance> allowances, List<JointBlockComposition.Group> groups, SolveControl control,
-            MaterialWitness witness, boolean guarded) {
-        if (witness != null) witness.plan(guarded, cuts.size(), allowances.size(), groups.size());
-        return JointBlockComposition.compile(input, cuts, allowances, groups, candidate -> {
+    private static JointBlockComposition.Plan plan(ExactBase input, List<JointBlockComposition.Allowance> allowances,
+            List<JointBlockComposition.Group> groups, SolveControl control, MaterialWitness witness, boolean guarded) {
+        if (witness != null) witness.plan(guarded, allowances.size(), groups.size());
+        return JointBlockComposition.compile(input, allowances, groups, candidate -> {
             for (var edit : candidate.changes().entrySet()) {
                 if (edit.getValue() != Math.rint(edit.getValue())) {
                     throw new IllegalStateException("joint block edit is outside the quantized placement");

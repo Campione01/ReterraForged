@@ -190,7 +190,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
     public synchronized void attachStore(LandmassStore store) throws IOException {
         check();
         if (this.geometryStore != null) throw new IllegalStateException("Geometry store is already attached");
-        if (!store.identity().equals(FluvialRepository.Identity.of(this.probe.preset, this.seed))) throw new IllegalArgumentException("Geometry store belongs to another world");
+        if (!store.identity().equals(FluvialRepository.Identity.ofWorld(this.probe.preset, this.seed, store.world().prodAlgorithmVersion()))) {
+            throw new IllegalArgumentException("Geometry store belongs to another world");
+        }
         var reader = HydrologyArtifactStore.at(store.directory(), LandmassStore.LIMITS, HydrologyArtifactCodecs.production(),
             CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
         var geometry = GeodesicOwnershipStore.checkpointed(reader, store.world().identityKey(), this.seed, this.fingerprint, this.storeHeap);
@@ -723,8 +725,8 @@ public final class CanonicalLandmassSource implements LandmassSource {
                     throw refusal(required, shortage);
                 }
             }
-            // A growth the account admitted fits the reading; everything else is checked against it here.
-            if (required > this.admittedHeap) {
+            // A growth the account admitted fits the reading; everything else is checked against it here. Garbage in it is not in the way.
+            if (required > this.admittedHeap && !reservations.fitsAfterCollection(held, required)) {
                 throw refusal(required, held != null ? held.refusal(required, this.admittedHeap, this.reservedAtAdmission)
                     : reservations.refusal(this.stamp, required, this.admittedHeap, this.reservedAtAdmission));
             }
@@ -931,7 +933,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
             var planning = this.preparation.plan(plan.identity(), rule, profile);
             if (planning instanceof LandmassPreparation.Refused refused) return refusal(refused);
             var control = new PreparationWork() {
-                @Override public boolean idle() { return work.idle(); }
+                @Override public boolean background() { return work.background(); }
                 @Override public MemoryWaiter waiter() { return work.waiter(); }
                 @Override public boolean reportNativeProgress() { return !profile.isFast(); }
                 @Override public int checkpoint(boolean await) { return work.checkpoint(await); }

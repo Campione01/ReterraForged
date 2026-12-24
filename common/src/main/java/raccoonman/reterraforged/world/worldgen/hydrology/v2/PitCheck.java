@@ -13,11 +13,13 @@ public final class PitCheck {
     private static final int INITIAL_HEAP = 1 << 16;
 
     // Each node enters the flood once. At a doubling one old column overlaps both new columns.
-    static long workspace(int nodes) {
-        long capacity = nodes <= INITIAL_HEAP ? INITIAL_HEAP : 2L * Integer.highestOneBit(nodes - 1);
-        long copy = capacity == INITIAL_HEAP ? 0L : AdaptiveLeaves.arrayBytes(2L * capacity);
-        return AdaptiveLeaves.arrayBytes(nodes) + AdaptiveLeaves.arrayBytes(4L * nodes)
-            + 2L * AdaptiveLeaves.arrayBytes(4L * capacity) + copy;
+    static long workspace(int nodes) { return workspace(nodes, nodes, HeapRegions.NONE); }
+
+    /** The same when the flood starts at the fixed nodes beside active ones and all of these are {@code reach} nodes. */
+    static long workspace(int nodes, int reach, HeapRegions regions) {
+        long capacity = reach <= INITIAL_HEAP ? INITIAL_HEAP : 2L * Integer.highestOneBit(reach - 1);
+        long copy = capacity == INITIAL_HEAP ? 0L : regions.array(2L * capacity);
+        return regions.array(nodes) + regions.array(4L * nodes) + 2L * regions.array(4L * capacity) + copy;
     }
 
     private PitCheck() {

@@ -8,42 +8,37 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetK
 
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.NO_Y;
 
-/** Surveys native active sections and certifies placement changes against their actual dry banks. */
+/** Surveys the native river columns and measures the section of every station against its actual dry banks. */
 final class ExactProfileAssembly {
+    private static final boolean METRICS = Boolean.getBoolean("rtf.fluvial.memoryMetrics");
+
     private ExactProfileAssembly() {}
 
-    // Every emitted column is a channel. Keep the measured water in place of the constant kind;
-    // both baselines already travel in the six-int replay row.
-    record Column(int x, int z, int baselineSolidTopY, int baselineWaterTopY, int solidTopY, int waterTopY,
-                  int geometrySource, BlockFacts.Section section, int station, ValleyExtent valley) {
-        WetKind wet() { return WetKind.RIVER; }
-        boolean placementOverride() { return solidTopY != baselineSolidTopY || waterTopY != baselineWaterTopY; }
-    }
+    // Every emitted column is a channel and keeps the bed and water it was measured with.
+    record Column(int x, int z, int solidTopY, int waterTopY, int geometrySource, BlockFacts.Section section, int station,
+                  ValleyExtent valley) {}
 
-    record Result(Active columns, int surveyedColumns, int certifiedTrees, int refusedTrees) {}
+    record Result(Active columns, int surveyedColumns) {}
 
     /** Stream order is the stable tie-breaker. A signed key and a permutation give the
      * assembly its original z,x order without retaining per-column Java objects. */
     static final class Active extends java.util.AbstractList<Column> implements java.util.RandomAccess, AutoCloseable {
         private final BlockCompositionAssembly.Lease lease;
-        private final boolean authority;
         private Stations stations;
         private long[] keys;
-        private int[] order, ids, solid, water, baseSolid, baseWater, next;
+        private int[] order, ids, solid, water, next;
         private int size;
         private long bytes;
 
         Active() {
             lease = BlockCompositionAssembly.Lease.none();
-            authority = false;
         }
 
         Active(Survey survey) {
             lease = survey.lease;
-            authority = survey.authority;
             stations = survey.stations;
             int n = survey.surveyed;
-            bytes = 144 + BlockCompositionAssembly.Lease.array(8L * n) + 6 * BlockCompositionAssembly.Lease.array(4L * n);
+            bytes = 144 + BlockCompositionAssembly.Lease.array(8L * n) + 4 * BlockCompositionAssembly.Lease.array(4L * n);
             lease.reserveRequired("profile-columns", bytes);
             try {
                 keys = new long[n];
@@ -51,8 +46,6 @@ final class ExactProfileAssembly {
                 ids = new int[n];
                 solid = new int[n];
                 water = new int[n];
-                baseSolid = new int[n];
-                baseWater = new int[n];
                 lease.allocated("profile-columns", bytes);
             } catch (RuntimeException | Error failure) {
                 lease.releaseReserved("profile-columns", bytes);
@@ -60,15 +53,13 @@ final class ExactProfileAssembly {
             }
         }
 
-        void append(int x, int z, int station, int before, int level, int bed, int top) {
+        void append(int x, int z, int station, int bed, int top) {
             int i = size++;
             keys[i] = BlockWindow.key(x, z);
             order[i] = i;
             ids[i] = station;
             solid[i] = bed;
             water[i] = top;
-            baseSolid[i] = before;
-            baseWater[i] = level;
         }
 
         void sortKeys(SolveControl control) {
@@ -154,19 +145,6 @@ final class ExactProfileAssembly {
             return lo;
         }
 
-        /** Whether every block() has a section. */
-        boolean sectioned() { return size == 0 || authority; }
-
-        private int rawIndex(long key) {
-            int index = search(key);
-            return index < 0 ? -1 : order[index];
-        }
-
-        boolean overridesPlacement(int index) {
-            int i = order[index];
-            return solid[i] != baseSolid[i] || water[i] != baseWater[i];
-        }
-
         private void linkStations(SolveControl control) {
             if (next != null) return;
             long charge = BlockCompositionAssembly.Lease.array(4L * size);
@@ -192,10 +170,7 @@ final class ExactProfileAssembly {
         }
 
         private BlockFacts.Section section(int s) {
-            int bank = stations.get(s, BANK);
-            if (!authority && bank == NO_Y) return null;
-            return new BlockFacts.Section(bank, authority ? stations.get(s, FLOOR) : bank,
-                stations.value(s, LEFT), stations.value(s, RIGHT));
+            return new BlockFacts.Section(stations.get(s, BANK), stations.get(s, FLOOR), stations.value(s, LEFT), stations.value(s, RIGHT));
         }
 
         /** The solidTopY of block(). */
@@ -205,14 +180,14 @@ final class ExactProfileAssembly {
             int i = order[index], s = stations.slot(ids[i]);
             return new BlockFacts.Column(BlockWindow.x(keys[i]), BlockWindow.z(keys[i]), solid[i], water[i], WetKind.RIVER,
                 Round6Contracts.Material.BASE, 0, Round6Contracts.NO_KEY, false, stations.get(s, SEGMENT), section(s),
-                List.of(), solid[i] == baseSolid[i] && water[i] == baseWater[i]);
+                List.of(), true);
         }
 
         @Override public Column get(int index) {
             int i = order[java.util.Objects.checkIndex(index, size)];
             int s = stations.slot(ids[i]);
             var valley = stations.has(s, VALLEY) ? new ValleyExtent(stations.value(s, VALLEY_LEFT), stations.value(s, VALLEY_RIGHT)) : null;
-            return new Column(BlockWindow.x(keys[i]), BlockWindow.z(keys[i]), baseSolid[i], baseWater[i], solid[i], water[i],
+            return new Column(BlockWindow.x(keys[i]), BlockWindow.z(keys[i]), solid[i], water[i],
                 stations.get(s, SEGMENT), section(s), ids[i], valley);
         }
 
@@ -221,7 +196,7 @@ final class ExactProfileAssembly {
             stations.close();
             stations = null;
             keys = null;
-            order = ids = solid = water = baseSolid = baseWater = next = null;
+            order = ids = solid = water = next = null;
             lease.retire("profile-columns", bytes);
             bytes = 0;
         }
@@ -237,10 +212,11 @@ final class ExactProfileAssembly {
     static final int[] DX = {0, -1, 1, 0};
     static final int[] DZ = {-1, 0, 0, 1};
 
+    /** Only a form with the hydraulics of the epochs has sections. No other form gets an exact river column. */
     static Result compile(StoredForm form, AdaptiveLakeShore.OwnedBase base, Quantizer quantizer, SolveControl control) {
-        if (base == null || quantizer == null || form.landformFacts().activePieces().isEmpty()) {
+        if (base == null || quantizer == null || !form.header.read.c4Hydraulics || form.landformFacts().activePieces().isEmpty()) {
             if (base instanceof PublicationSurvey source) source.stage("COMPOSE");
-            return new Result(new Active(), 0, 0, 0);
+            return new Result(new Active(), 0);
         }
         try (var reader = FluvialReader.open(form, BlockCompositionAssembly.Lease.of(base));
              var survey = new Survey(form, base, quantizer, control, reader)) {
@@ -252,30 +228,31 @@ final class ExactProfileAssembly {
                 publication.prepare();
                 publication.stage("MEASURE");
             }
-            int certified;
+            int sections;
             Active result = null;
             try {
                 survey.measureColumns();
-                if (publication != null) publication.stage("RESOLVE");
-                certified = survey.resolve();
-                boolean any = survey.authority ? survey.measureSections() : certified != 0;
                 if (publication != null) publication.stage("REPLAY");
-                if (any) {
-                    if (survey.output == null) {
-                        survey.output = result = new Active(survey);
-                        survey.replay(result, false);
-                        result.sortKeys(control);
-                    } else {
-                        result = survey.output;
-                        survey.emitChecked(result);
-                    }
+                survey.lease.outputCounts(new BlockCompositionAssembly.Measured(survey.geometry, survey.stations.size, survey.surveyed));
+                sections = survey.markSections();
+                if (sections != 0) {
+                    survey.output = result = new Active(survey);
+                    survey.replay(result);
+                    survey.releaseReplay();
+                    result.sortKeys(control);
                 }
             } finally {
                 survey.releaseReplay();
             }
+            // A transect may have to render a tile. The recorded columns have returned their credit for that.
+            if (publication != null) publication.stage("RESOLVE");
+            survey.measureValleys();
             if (publication != null) publication.stage("COMPOSE");
             survey.transferred = result != null;
-            return new Result(result == null ? new Active() : result, survey.surveyed, certified, survey.refused);
+            String counts = "sections=" + sections + " stations=" + survey.stations.size + " surveyedColumns=" + survey.surveyed;
+            org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info("Exact river sections {}", counts);
+            if (METRICS) System.err.println("RTF_SECTIONS " + counts);
+            return new Result(result == null ? new Active() : result, survey.surveyed);
         }
     }
 
@@ -330,7 +307,9 @@ final class ExactProfileAssembly {
                 }
                 for (int at = head; at >= 0; at = active.next[at]) {
                     int raw = active.order[at];
-                    if (!ActiveBankFrontier.containsWater(active.solid[raw], active.water[raw], frontier.bank())) return false;
+                    if (!ActiveBankFrontier.containsWater(active.solid[raw], active.water[raw], frontier.bank(), table.levelBanks)) {
+                        return false;
+                    }
                 }
                 if (table.has(slot, VALLEY)) {
                     frontier.observe(table.value(slot, VALLEY_LEFT));
@@ -382,9 +361,9 @@ final class ExactProfileAssembly {
         void visit(int segment, int x, int z, BlockSample sample);
     }
 
-    /** A station belongs to exactly one segment. Keep its id and the five other placement inputs. */
+    /** A station belongs to exactly one segment. Keep its id and the four other placement inputs. */
     private static final class ReplayPage {
-        static final int STRIDE = 6;
+        static final int STRIDE = 5;
         static final int ROWS = 1024;
         static final int INTS = ROWS * STRIDE;
         // No resizable directory or payload copies. Include both object headers, links and alignment.
@@ -399,25 +378,26 @@ final class ExactProfileAssembly {
         return Math.multiplyExact(Math.ceilDiv(columns, ReplayPage.ROWS), ReplayPage.BYTES);
     }
 
-    private static final int STREAM = 0, SEGMENT = 1, LOWEST = 2, ENVELOPE = 3, CUT = 4, FLOOR = 5,
-        HIGH_WATER = 6, X = 7, Z = 8, TARGET = 9, PIN = 10, RECEIVER = 11, WATER = 12, BED = 13,
-        FLAGS = 14, BANK = 15, RANK = 16, ORDER = 17;
-    private static final int REJECT = 1, INVALID = 2, SECTION = 4, VALLEY = 8;
-    private static final int PARAM = 0, DISTANCE = 1, LEFT = 2, RIGHT = 3, VALLEY_LEFT = 4, VALLEY_RIGHT = 5;
+    private static final int STREAM = 0, SEGMENT = 1, FLOOR = 2, HIGH_WATER = 3, X = 4, Z = 5, TARGET = 6, PIN = 7, FLAGS = 8,
+        BANK = 9, RANK = 10, FIELDS = 11;
+    private static final int REJECT = 1, SECTION = 2, VALLEY = 4;
+    private static final int PARAM = 0, DISTANCE = 1, LEFT = 2, RIGHT = 3, VALLEY_LEFT = 4, VALLEY_RIGHT = 5, VALUES = 6;
 
     /** Zero means an empty original station. Compact slots are assigned on first wet contact,
-     * never used as the station id, receiver distance or tree visitation order. */
+     * never used as the station id. */
     static final class Stations implements AutoCloseable {
         private static final int SHIFT = 11, ROWS = 1 << SHIFT, MASK = ROWS - 1;
-        private record Page(int[] fields, double[] values, long[] downstream) {}
+        private record Page(int[] fields, double[] values) {}
         private final BlockCompositionAssembly.Lease lease;
         private final int[] slots;
         private final Page[] pages;
+        private final boolean levelBanks;
         private int size;
         private long held;
 
-        Stations(int h, BlockCompositionAssembly.Lease lease) {
+        Stations(int h, BlockCompositionAssembly.Lease lease, boolean levelBanks) {
             this.lease = lease;
+            this.levelBanks = levelBanks;
             int count = Math.ceilDiv(h, ROWS);
             held = bytes(h, 0);
             lease.reserveRequired("stations", held);
@@ -442,8 +422,7 @@ final class ExactProfileAssembly {
         }
 
         private static long pageBytes(int rows) {
-            return 48L + BlockCompositionAssembly.Lease.array(72L * rows) + BlockCompositionAssembly.Lease.array(48L * rows)
-                + BlockCompositionAssembly.Lease.array(8L * rows);
+            return 48L + BlockCompositionAssembly.Lease.array(4L * FIELDS * rows) + BlockCompositionAssembly.Lease.array(8L * VALUES * rows);
         }
 
         long bytes() { return held; }
@@ -459,33 +438,27 @@ final class ExactProfileAssembly {
                 int n = Math.min(ROWS, slots.length - slot);
                 long bytes = pageBytes(n);
                 lease.reserveRequired("stations", bytes);
-                pages[slot >>> SHIFT] = new Page(new int[18 * n], new double[6 * n], new long[n]);
+                pages[slot >>> SHIFT] = new Page(new int[FIELDS * n], new double[VALUES * n]);
                 held = Math.addExact(held, bytes);
                 lease.allocated("stations", bytes);
             }
             slots[id] = slot + 1;
             set(slot, STREAM, stream);
             set(slot, SEGMENT, segment);
-            set(slot, LOWEST, NO_Y);
-            set(slot, ENVELOPE, Integer.MAX_VALUE);
-            set(slot, CUT, NO_Y);
             set(slot, FLOOR, Integer.MAX_VALUE);
             set(slot, HIGH_WATER, NO_Y);
             set(slot, TARGET, Integer.MAX_VALUE);
             set(slot, PIN, NO_Y);
-            set(slot, RECEIVER, -1);
-            set(slot, WATER, NO_Y);
-            set(slot, BED, NO_Y);
             set(slot, BANK, NO_Y);
             set(slot, RANK, -1);
             put(slot, DISTANCE, Double.POSITIVE_INFINITY);
             return slot;
         }
 
-        int get(int s, int field) { return pages[s >>> SHIFT].fields[18 * (s & MASK) + field]; }
-        void set(int s, int field, int value) { pages[s >>> SHIFT].fields[18 * (s & MASK) + field] = value; }
-        double value(int s, int field) { return pages[s >>> SHIFT].values[6 * (s & MASK) + field]; }
-        void put(int s, int field, double value) { pages[s >>> SHIFT].values[6 * (s & MASK) + field] = value; }
+        int get(int s, int field) { return pages[s >>> SHIFT].fields[FIELDS * (s & MASK) + field]; }
+        void set(int s, int field, int value) { pages[s >>> SHIFT].fields[FIELDS * (s & MASK) + field] = value; }
+        double value(int s, int field) { return pages[s >>> SHIFT].values[VALUES * (s & MASK) + field]; }
+        void put(int s, int field, double value) { pages[s >>> SHIFT].values[VALUES * (s & MASK) + field] = value; }
         void mark(int s, int flag) { set(s, FLAGS, get(s, FLAGS) | flag); }
         boolean has(int s, int flag) { return (get(s, FLAGS) & flag) != 0; }
 
@@ -503,42 +476,17 @@ final class ExactProfileAssembly {
             set(s, PIN, level);
         }
 
-        void contact(int s, int delta) {
-            if (delta > 0 && delta < Long.SIZE) pages[s >>> SHIFT].downstream[s & MASK] |= 1L << delta;
-        }
-
-        void joined(int s) { pages[s >>> SHIFT].downstream[s & MASK] |= 1L; }
-
-        boolean connects(int s, int delta, boolean sameStream) {
-            long bits = pages[s >>> SHIFT].downstream[s & MASK];
-            return sameStream ? delta > 0 && delta < Long.SIZE && (bits & (1L << delta)) != 0 : (bits & 1L) != 0;
-        }
-
+        /** Lowest bed of the station, or NO_Y when it gets no section. */
         int floor(int s) {
-            if (has(s, REJECT)) return NO_Y;
-            int floor = get(s, FLOOR), water = get(s, WATER), bank = get(s, BANK), pin = get(s, PIN);
-            if (water != NO_Y) return Math.min(floor, Math.min(water - 1, get(s, BED)));
-            return !has(s, INVALID) && (bank == NO_Y || get(s, HIGH_WATER) < bank)
-                    && (pin == NO_Y || pin == get(s, TARGET) && pin == get(s, HIGH_WATER)) ? floor : NO_Y;
+            int water = get(s, HIGH_WATER), bank = get(s, BANK), pin = get(s, PIN), floor = get(s, FLOOR);
+            return !has(s, REJECT) && ActiveBankFrontier.containsWater(floor, water, bank, levelBanks)
+                && (pin == NO_Y || pin == get(s, TARGET) && pin == water) ? floor : NO_Y;
         }
     }
 
-    /** Public vectors need not put receiving streams first. Each cardinal observation in
-     * that case stores one pair until the actual nonempty receiving station is known. */
-    private static final class Contacts {
-        static final int PAIRS = 4096;
-        final long[] pairs = new long[PAIRS];
-        int size;
-        Contacts next;
-        static long bytes() { return 48 + BlockCompositionAssembly.Lease.array(8L * PAIRS); }
-    }
-
-    // Conditional bound, only when these counts have been established. The deferred
-    // contacts are retired before the largest whole-tree solve.
-    static long stationBytes(int v, int streams, int h, int used, int tree, long deferred) {
-        long contacts = Math.multiplyExact(Math.ceilDiv(deferred, Contacts.PAIRS), Contacts.bytes());
-        long solve = tree == 0 ? 0 : ExactChannelProfile.Workspace.bytes(tree);
-        return Math.addExact(Math.addExact(Survey.indexBytes(v, streams), Stations.bytes(h, used)), Math.max(contacts, solve));
+    /** Conditional bound, only when these counts have been established. */
+    static long stationBytes(int vertices, int streams, int stations, int occupied) {
+        return Math.addExact(Survey.indexBytes(vertices, streams), Stations.bytes(stations, occupied));
     }
 
     /** A candidate is visited again as the bank or bed of several adjacent candidates.
@@ -595,19 +543,15 @@ final class ExactProfileAssembly {
         final PublicationSurvey publication;
         final Quantizer quantizer;
         final SolveControl control;
-        final boolean authority;
         final BlockSample wet = new BlockSample();
         final BlockSample neighbor = new BlockSample();
         final BlockSample contact = new BlockSample();
-        final int[] offsets, counts, streamFirst, roots, joins, treeEnds, pieceOffsets;
+        final int[] offsets, counts, roots, pieceOffsets;
         final Stations stations;
         final BlockCompositionAssembly.Geometry geometry;
         final BlockCompositionAssembly.Lease lease;
-        private Contacts contacts;
-        private PublicationContacts gate;
         private Active output;
         private boolean transferred;
-        private long contactBytes;
         final List<LandformFacts.ActivePiece> pieces;
         final List<LandformFacts.ValleyRun> valleys;
         private PointMembershipIndex.Valleys valleyLease;
@@ -615,13 +559,12 @@ final class ExactProfileAssembly {
         private boolean denied, replayReserved;
         private Batch batch;
         Axis axis;
-        int surveyed, refused;
+        int surveyed;
 
         Survey(StoredForm form, AdaptiveLakeShore.OwnedBase base, Quantizer quantizer, SolveControl control,
                FluvialReader reader) {
             vectors = form.vectors;
             this.reader = reader;
-            authority = form.header.read.c4Hydraulics;
             this.base = base;
             publication = base instanceof PublicationSurvey source ? source : null;
             this.quantizer = quantizer;
@@ -638,9 +581,6 @@ final class ExactProfileAssembly {
                 pieceOffsets = new int[Math.addExact(vectors.x.length, 1)];
                 offsets = new int[vectors.x.length];
                 counts = new int[vectors.x.length];
-                streamFirst = new int[Math.addExact(vectors.streamCount, 1)];
-                treeEnds = new int[vectors.streamCount];
-                joins = new int[vectors.streamCount];
                 roots = new int[vectors.streamCount];
                 lease.allocated("profile-index", bytes);
                 allocated = true;
@@ -651,12 +591,12 @@ final class ExactProfileAssembly {
                     while (next < pieces.size() && pieces.get(next).segment() == q) next++;
                 }
                 pieceOffsets[vectors.x.length] = next;
-                valleys = authority ? facts.valleys() : List.of();
+                valleys = facts.valleys();
                 valleyLease = PointMembershipIndex.valleys(form, lease);
                 int size = indexStations();
                 geometry = new BlockCompositionAssembly.Geometry(vectors.x.length, vectors.streamCount, size);
                 lease.outputCounts(geometry);
-                stations = new Stations(size, lease);
+                stations = new Stations(size, lease, publication != null && publication.levelBanks());
             } catch (RuntimeException | Error failure) {
                 if (valleyLease != null) valleyLease.close();
                 if (allocated) lease.retire("profile-index", bytes);
@@ -666,10 +606,8 @@ final class ExactProfileAssembly {
         }
 
         private int indexStations() {
-            Arrays.fill(joins, -2);
             int size = 0;
             for (int stream = 0; stream < vectors.streamCount; stream++) {
-                streamFirst[stream] = size;
                 for (int q = vectors.start[stream]; q + 1 < vectors.start[stream + 1]; q++) {
                     if (pieceCount(q) == 0) continue;
                     double length = Math.hypot((double) vectors.x[q + 1] - vectors.x[q], (double) vectors.z[q + 1] - vectors.z[q]);
@@ -677,7 +615,6 @@ final class ExactProfileAssembly {
                     counts[q] = Math.max(1, (int) Math.ceil(length));
                     size = Math.addExact(size, counts[q]);
                 }
-                streamFirst[stream + 1] = size;
                 int receiver = vectors.receiving[stream];
                 roots[stream] = receiver < 0 ? stream : roots[receiver];
             }
@@ -686,11 +623,10 @@ final class ExactProfileAssembly {
 
         static long indexBytes(int vertices, int streams) {
             return 2 * BlockCompositionAssembly.Lease.array(4L * vertices) + BlockCompositionAssembly.Lease.array(4L * vertices + 4)
-                + 3 * BlockCompositionAssembly.Lease.array(4L * streams) + BlockCompositionAssembly.Lease.array(4L * streams + 4);
+                + BlockCompositionAssembly.Lease.array(4L * streams);
         }
 
         @Override public void close() {
-            releaseContacts();
             if (!transferred) {
                 if (output != null) output.close();
                 else stations.close();
@@ -701,7 +637,7 @@ final class ExactProfileAssembly {
 
         long bytes() {
             long index = Math.addExact(indexBytes(vectors.x.length, vectors.streamCount), valleyLease == null ? 0 : valleyLease.bytes());
-            return Math.addExact(Math.addExact(index, stations.bytes()), contactBytes);
+            return Math.addExact(index, stations.bytes());
         }
 
         int station(int segment, double parameter) {
@@ -776,14 +712,13 @@ final class ExactProfileAssembly {
         }
 
         @Override public boolean sample(int x, int z, double raw, BlockSample out) {
-            if (authority) reader.sampleWithoutBlockOverrides(x, z, raw, out);
-            else reader.sample(x, z, raw, out);
-            return out.owned && (!authority || Double.isFinite(out.height));
+            reader.sampleWithoutBlockOverrides(x, z, raw, out);
+            return out.owned && Double.isFinite(out.height);
         }
 
         @Override public boolean wet(int q, BlockSample sample) {
             return sample.landform == BlockSample.CHANNEL && sample.geometrySegment == q && Double.isFinite(sample.water)
-                && (!authority || pieceAt(q, sample.geometryParameter) != null);
+                && pieceAt(q, sample.geometryParameter) != null;
         }
 
         void walk(WetColumn consumer) {
@@ -876,28 +811,20 @@ final class ExactProfileAssembly {
             }
         }
 
-        int lowest(int q, BlockSample sample) {
-            double depth = vectors.depth[q] + sample.geometryParameter * (vectors.depth[q + 1] - vectors.depth[q]);
-            return Math.min(quantizer.solidTopY(sample.height), quantizer.solidTopY(sample.water - depth));
-        }
-
         void measure(int q, int x, int z, BlockSample sample) {
             surveyed++;
             int station = station(q, sample.geometryParameter);
             int s = stations.intern(station, sample.stream, q);
             int before = quantizer.solidTopY(sample.height), water = quantizer.waterTopY(sample.water);
+            if (publication != null && !denied) remember(station, x, z, before, water);
             if (before == NO_Y || water == NO_Y) {
-                if (publication != null && !denied) remember(station, x, z, before, water, NO_Y);
                 stations.mark(s, REJECT);
                 return;
             }
-            int lowest = lowest(q, sample);
-            if (publication != null && !denied) remember(station, x, z, before, water, lowest);
-            stations.set(s, CUT, Math.max(stations.get(s, CUT), lowest));
             stations.set(s, FLOOR, Math.min(stations.get(s, FLOOR), before));
             stations.set(s, HIGH_WATER, Math.max(stations.get(s, HIGH_WATER), water));
-            if (before >= water) stations.mark(s, INVALID);
-            if (authority) stations.observe(s, axis.offset(x, z));
+            if (before >= water) stations.mark(s, REJECT);
+            stations.observe(s, axis.offset(x, z));
             double t = sample.geometryParameter;
             double dx = x - (vectors.x[q] + t * (vectors.x[q + 1] - vectors.x[q]));
             double dz = z - (vectors.z[q] + t * (vectors.z[q + 1] - vectors.z[q]));
@@ -907,8 +834,6 @@ final class ExactProfileAssembly {
                 stations.set(s, X, x);
                 stations.set(s, Z, z);
                 stations.put(s, PARAM, t);
-                stations.set(s, LOWEST, lowest);
-                stations.set(s, ENVELOPE, before);
             }
             stations.set(s, TARGET, Math.min(stations.get(s, TARGET), water));
             int stream = stations.get(s, STREAM);
@@ -927,46 +852,15 @@ final class ExactProfileAssembly {
                     }
                 } else if (neighbor.landform == BlockSample.CHANNEL) {
                     int segment = neighbor.geometrySegment;
-                    if (neighbor.stream < 0 || roots[neighbor.stream] != roots[stream]
-                            || segment < 0 || counts[segment] == 0
-                            || authority && pieceAt(segment, neighbor.geometryParameter) == null) {
-                        stations.mark(s, REJECT);
-                    } else if (neighbor.stream == stream) {
-                        stations.contact(s, station(segment, neighbor.geometryParameter) - station);
-                    } else if (neighbor.stream == vectors.receiving[stream]) {
-                        crossing(s, stream, station(segment, neighbor.geometryParameter));
-                    }
+                    if (neighbor.stream < 0 || roots[neighbor.stream] != roots[stream] || segment < 0 || counts[segment] == 0
+                            || pieceAt(segment, neighbor.geometryParameter) == null) stations.mark(s, REJECT);
                 } else if (registered(stream, q, nx, nz, neighbor)) {
                     stations.pin(s, quantizer.waterTopY(neighbor.water));
                 } else stations.mark(s, REJECT);
             }
         }
 
-        private void crossing(int s, int stream, int target) {
-            if (vectors.receiving[stream] < stream) {
-                if (join(stream) == target) stations.joined(s);
-                return;
-            }
-            if (contacts == null || contacts.size == Contacts.PAIRS) {
-                lease.reserveRequired("profile-contacts", Contacts.bytes());
-                var page = new Contacts();
-                page.next = contacts;
-                contacts = page;
-                contactBytes = Math.addExact(contactBytes, Contacts.bytes());
-                lease.allocated("profile-contacts", Contacts.bytes());
-            }
-            contacts.pairs[contacts.size++] = ((long) s << 32) | Integer.toUnsignedLong(target);
-        }
-
-        private void releaseContacts() {
-            contacts = null;
-            if (contactBytes != 0) {
-                lease.retire("profile-contacts", contactBytes);
-                contactBytes = 0;
-            }
-        }
-
-        private void remember(int station, int x, int z, int before, int water, int lowest) {
+        private void remember(int station, int x, int z, int before, int water) {
             if (tail == null || tail.used == ReplayPage.INTS) {
                 var replay = publication instanceof BlockCompositionAssembly.Replay source ? source : null;
                 if (!(replay == null ? publication.reserve(ReplayPage.BYTES) : replay.reserveReplay(ReplayPage.BYTES))) {
@@ -989,7 +883,6 @@ final class ExactProfileAssembly {
             tail.data[i + 2] = z;
             tail.data[i + 3] = before;
             tail.data[i + 4] = water;
-            tail.data[i + 5] = lowest;
             tail.used += ReplayPage.STRIDE;
         }
 
@@ -1000,18 +893,14 @@ final class ExactProfileAssembly {
             publication.releaseReplay();
         }
 
-        void replay(Active columns, boolean checking) {
+        void replay(Active columns) {
             if (head == null) {
                 if (denied) publication.replayWalk();
                 walk((q, x, z, sample) -> {
                     int id = station(q, sample.geometryParameter);
-                    int row = stations.slot(id);
-                    if (!checking && !eligible(row)) return;
-                    int before = quantizer.solidTopY(sample.height);
-                    int water = quantizer.waterTopY(sample.water);
-                    int low = checking ? (before == NO_Y || water == NO_Y ? NO_Y : lowest(q, sample))
-                        : stations.get(row, WATER) == NO_Y ? NO_Y : lowest(q, sample);
-                    replayRow(columns, checking, row, id, x, z, before, water, low);
+                    if (stations.has(stations.slot(id), SECTION)) {
+                        columns.append(x, z, id, quantizer.solidTopY(sample.height), quantizer.waterTopY(sample.water));
+                    }
                 });
                 return;
             }
@@ -1019,95 +908,26 @@ final class ExactProfileAssembly {
                 control.check();
                 int[] data = page.data;
                 for (int i = 0; i < page.used; i += ReplayPage.STRIDE) {
-                    int id = data[i];
-                    int row = stations.slot(id);
-                    if (checking || eligible(row)) {
-                        replayRow(columns, checking, row, id, data[i + 1], data[i + 2], data[i + 3], data[i + 4], data[i + 5]);
+                    if (stations.has(stations.slot(data[i]), SECTION)) {
+                        columns.append(data[i + 1], data[i + 2], data[i], data[i + 3], data[i + 4]);
                     }
                 }
             }
         }
 
-        private boolean eligible(int row) {
-            return row >= 0 && (authority ? stations.has(row, SECTION) : stations.get(row, WATER) != NO_Y);
+        /** Returns the number of stations with a section. The transects do not change which these are. */
+        int markSections() {
+            int sections = 0;
+            for (int row = 0; row < stations.size; row++) {
+                if ((row & 8191) == 0) control.check();
+                if (stations.floor(row) == NO_Y) continue;
+                stations.mark(row, SECTION);
+                sections++;
+            }
+            return sections;
         }
 
-        private void replayRow(Active columns, boolean checking, int row, int stationId, int x, int z,
-                               int before, int baselineWater, int lowest) {
-            if (checking) {
-                // Receiver lookup has finished. Reuse joins for the tree heads and the still
-                // unplaced water column for links. Keep the cut bound until this tree is solved.
-                int root = roots[stations.get(row, STREAM)];
-                columns.append(x, z, stationId, before, baselineWater, lowest, joins[root]);
-                joins[root] = columns.size - 1;
-                return;
-            }
-            int bed = before, water = baselineWater;
-            if (stations.get(row, WATER) != NO_Y) {
-                water = stations.get(row, WATER);
-                bed = placedBed(row, x, z, before, water, stations.get(row, BED));
-                if (bed < lowest || !ActiveBankFrontier.containsWater(bed, water, stations.get(row, BANK))) {
-                    throw new IllegalStateException("Resolved active bed escaped its exact cut envelope");
-                }
-            }
-            boolean placementOverride = bed != before || water != baselineWater;
-            if (!authority && !placementOverride) return;
-            columns.append(x, z, stationId, before, baselineWater, bed, water);
-        }
-
-        private int placedBed(int row, int x, int z, int before, int water, int centre) {
-            int bed = Math.min(before, water - 1);
-            return x == stations.get(row, X) && z == stations.get(row, Z) ? Math.min(bed, centre) : bed;
-        }
-
-        private boolean preservesContacts(int root, ExactChannelProfile.Profile chosen) {
-            if (gate == null) {
-                output = new Active(this);
-                Arrays.fill(joins, -1);
-                replay(output, true);
-                if (output.size != surveyed) throw new IllegalStateException("Incomplete profile replay");
-                releaseReplay();
-                output.sortKeys(control);
-                gate = new PublicationContacts(lease, output.keys, output.water, output.baseSolid, output.baseWater,
-                    output.solid, output::rawIndex, control);
-            }
-            int first = joins[root], visited = 0;
-            for (int i = first; i >= 0; i = output.water[i]) {
-                if ((visited++ & 8191) == 0) control.check();
-                int row = stations.slot(output.ids[i]), rank = stations.get(row, RANK);
-                int water = chosen.waterY(rank);
-                long key = output.keys[i];
-                int bed = placedBed(row, BlockWindow.x(key), BlockWindow.z(key), output.baseSolid[i],
-                    water, chosen.bedY(rank));
-                if (bed < output.solid[i] || !ActiveBankFrontier.containsWater(bed, water, stations.get(row, BANK))) {
-                    return false;
-                }
-                output.solid[i] = bed;
-            }
-            return gate.preserves(first, i -> chosen.waterY(stations.get(stations.slot(output.ids[i]), RANK)));
-        }
-
-        // Compact the sorted permutation only. A refused tree never received a station
-        // assignment, so discard every tentative bed in it, including partially checked rows.
-        private void emitChecked(Active columns) {
-            int size = 0;
-            for (int i = 0; i < columns.size; i++) {
-                if ((i & 8191) == 0) control.check();
-                int at = columns.order[i], row = stations.slot(columns.ids[at]);
-                if (!eligible(row)) continue;
-                int water = stations.get(row, WATER);
-                if (water == NO_Y) {
-                    columns.solid[at] = columns.baseSolid[at];
-                    water = columns.baseWater[at];
-                }
-                columns.water[at] = water;
-                columns.order[size++] = at;
-            }
-            columns.size = size;
-        }
-
-        boolean measureSections() {
-            boolean any = false;
+        void measureValleys() {
             int size = stations.slots.length;
             try (var rays = valleyLease == null ? null
                     : new SectionRays(vectors, reader, valleys, valleyLease, this::ray, this::finiteHeight, publication, control)) {
@@ -1118,9 +938,7 @@ final class ExactProfileAssembly {
                         if (rays != null) rays.prepare(i, Math.min(SectionRays.BLOCK, size - i));
                     }
                     int row = stations.slot(i);
-                    if (row < 0) continue;
-                    int floor = stations.floor(row);
-                    if (floor == NO_Y) continue;
+                    if (row < 0 || !stations.has(row, SECTION)) continue;
                     if (rays != null && rays.find(i)) {
                         stations.mark(row, VALLEY);
                         stations.put(row, VALLEY_LEFT, rays.left());
@@ -1128,17 +946,13 @@ final class ExactProfileAssembly {
                         stations.observe(row, rays.left());
                         stations.observe(row, -rays.right());
                     }
-                    stations.set(row, FLOOR, floor);
-                    stations.mark(row, SECTION);
-                    any = true;
                 }
             }
-            return any;
         }
 
         private boolean ray(int station, SectionRays.Row out) {
             int row = stations.slot(station);
-            if (row < 0 || stations.floor(row) == NO_Y) return false;
+            if (row < 0 || !stations.has(row, SECTION)) return false;
             out.segment = stations.get(row, SEGMENT);
             out.piece = pieceAt(out.segment, stations.value(row, PARAM));
             out.x = stations.get(row, X);
@@ -1176,134 +990,6 @@ final class ExactProfileAssembly {
                         && contact.lake == lake) return true;
             }
             return false;
-        }
-
-        int resolve() {
-            for (var page = contacts; page != null; page = page.next) {
-                for (int i = 0; i < page.size; i++) {
-                    long pair = page.pairs[i];
-                    int s = (int) (pair >>> 32);
-                    if (join(stations.get(s, STREAM)) == (int) pair) stations.joined(s);
-                }
-            }
-            releaseContacts();
-            // Counting sort by tree root. Each tree retains ascending streams and descending
-            // original station ids. ORDER is indexed by position, RANK by compact slot.
-            int m = vectors.streamCount;
-            for (int stream = 0; stream < m; stream++) {
-                int next = join(stream);
-                for (int at = streamFirst[stream + 1] - 1; at >= streamFirst[stream]; at--) {
-                    int s = stations.slot(at);
-                    if (s < 0) continue;
-                    stations.set(s, RECEIVER, next);
-                    next = at;
-                    treeEnds[roots[stream]]++;
-                }
-            }
-            int total = 0, max = 0;
-            for (int root = 0; root < m; root++) {
-                int count = treeEnds[root];
-                max = Math.max(max, count);
-                treeEnds[root] = total;
-                total += count;
-            }
-            lease.outputCounts(new BlockCompositionAssembly.Measured(geometry, total, max, surveyed));
-            if (total == 0) return 0;
-            for (int stream = 0; stream < m; stream++) {
-                for (int at = streamFirst[stream + 1] - 1; at >= streamFirst[stream]; at--) {
-                    if (stations.slot(at) >= 0) stations.set(treeEnds[roots[stream]]++, ORDER, at);
-                }
-            }
-            int certified = 0, first = 0;
-            try (var work = new ExactChannelProfile.Workspace(max, lease)) {
-                for (int root = 0; root < m; root++) {
-                    int end = treeEnds[root];
-                    if (first == end) continue;
-                    control.check();
-                    if (resolveTree(root, first, end - first, work)) certified++;
-                    else refused++;
-                    first = end;
-                }
-            } finally {
-                if (gate != null) {
-                    gate.close();
-                    gate = null;
-                }
-            }
-            return certified;
-        }
-
-        private int join(int stream) {
-            if (joins[stream] == -2) joins[stream] = findJoin(stream);
-            return joins[stream];
-        }
-
-        private int findJoin(int stream) {
-            int receiving = vectors.receiving[stream];
-            if (receiving < 0) return -1;
-            int endpoint = vectors.start[stream + 1] - 1;
-            int receiverEnd = vectors.start[receiving + 1] - 1;
-            for (int q = vectors.start[receiving]; q + 1 < vectors.start[receiving + 1]; q++) {
-                if (counts[q] == 0 || vectors.x[q] != vectors.x[endpoint] || vectors.z[q] != vectors.z[endpoint]) continue;
-                for (int i = 0; i < counts[q]; i++) if (stations.slot(offsets[q] + i) >= 0) return offsets[q] + i;
-            }
-            if (receiverEnd > vectors.start[receiving] && vectors.x[receiverEnd] == vectors.x[endpoint]
-                    && vectors.z[receiverEnd] == vectors.z[endpoint]) {
-                int q = receiverEnd - 1;
-                for (int i = counts[q] - 1; i >= 0; i--) if (stations.slot(offsets[q] + i) >= 0) return offsets[q] + i;
-            }
-            return -1;
-        }
-
-        private boolean resolveTree(int rootStream, int first, int n, ExactChannelProfile.Workspace work) {
-            var c = work.columns;
-            for (int i = 0; i < n; i++) {
-                int s = stations.slot(stations.get(first + i, ORDER));
-                stations.set(s, RANK, i);
-            }
-            for (int i = 0; i < n; i++) {
-                int at = stations.get(first + i, ORDER);
-                int s = stations.slot(at);
-                int receiver = stations.get(s, RECEIVER);
-                int stream = stations.get(s, STREAM);
-                int r = receiver < 0 ? -1 : stations.slot(receiver);
-                int index = r < 0 ? -1 : stations.get(r, RANK);
-                if (stations.has(s, REJECT) || stations.get(s, CUT) == Integer.MAX_VALUE || stations.get(s, LOWEST) == NO_Y
-                        || stations.get(s, TARGET) == NO_Y || stations.get(s, ENVELOPE) == NO_Y
-                        || index < 0 && stream != rootStream) return false;
-                if (index >= 0 && !stations.connects(s, receiver - at, stream == stations.get(r, STREAM))) return false;
-                c.receiver()[i] = index;
-                c.lowestBed()[i] = stations.get(s, LOWEST);
-                c.lowerEnvelopeBed()[i] = stations.get(s, ENVELOPE);
-                c.minimumWater()[i] = stations.get(s, CUT) + 1;
-                c.targetWater()[i] = stations.get(s, TARGET);
-                c.bank()[i] = stations.get(s, BANK);
-                int fixed = stations.get(s, PIN);
-                if (index < 0 && fixed == NO_Y) {
-                    if (vectors.end[stream] != ChannelVectors.END_JOIN) return false;
-                    fixed = c.targetWater()[i];
-                }
-                if (index >= 0 && c.bank()[i] == NO_Y && fixed == NO_Y) fixed = c.targetWater()[i];
-                c.fixedWater()[i] = fixed;
-            }
-            ExactChannelProfile.Profile chosen;
-            try {
-                chosen = work.solve(n, control);
-            } catch (ExactChannelProfile.Infeasible infeasible) {
-                return false;
-            }
-            if (authority && publication != null && publication.hybrid() && !preservesContacts(rootStream, chosen)) {
-                if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) {
-                    System.err.println("RTF_PROFILE rejectedByContact root=" + rootStream + " stations=" + n);
-                }
-                return false;
-            }
-            for (int i = 0; i < n; i++) {
-                int s = stations.slot(stations.get(first + i, ORDER));
-                stations.set(s, BED, chosen.bedY(i));
-                stations.set(s, WATER, chosen.waterY(i));
-            }
-            return true;
         }
     }
 }

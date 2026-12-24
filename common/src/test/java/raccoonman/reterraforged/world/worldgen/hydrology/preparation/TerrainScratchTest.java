@@ -162,7 +162,7 @@ class TerrainScratchTest {
 			assertNull(two.open(1, false));
 			try (var epochs = new EpochWorkspace(one, 9_604_161, budget -> {}, () -> {}, bytes -> {})) {
 				epochs.bind(870_174);
-				assertEquals(2_053_570_560L, epochs.saddleReservation());
+				assertEquals(2_242_314_240L, epochs.saddleReservation());
 				try (var table = NativePublicationSurvey.MaterialReservation.reserve(one, 1_479_109_463L)) {
 					assertNotNull(table);
 					assertEquals(1_479_109_463L, table.chargedBytes());

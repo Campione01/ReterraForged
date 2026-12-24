@@ -48,7 +48,7 @@ class AdaptiveGraphSizeTest {
         assertEquals(10, size.mutableEdges());
         assertEquals(3, size.mutablePortEdges()); // 12, 17, 26
         assertEquals(donorPairs, size.donorPairs());
-        var costs = AdaptiveMemoryProjection.afterGraph(size, 100, 4, false, false);
+        var costs = AdaptiveMemoryProjection.afterGraph(size, 100, 100, 4, false, false);
         assertEquals(3, costs.saddles()); // three reachable outlet IDs have three pairs, U-N+K=4
         assertEquals(3, costs.ports());
         assertEquals(Math.min(3, donorPairs), costs.donors());
@@ -66,7 +66,7 @@ class AdaptiveGraphSizeTest {
     void terminalPortCanRequestAReplacementWithoutAnyGeometricDonor() {
         var graph = new GraphSize(new Bounds(0, 0, 8, 4), 16, 2, 2, 2, 1, 64, 0, 1024,
             1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 512, 0);
-        var bound = AdaptiveMemoryProjection.afterGraph(graph, 81, 49, false, false);
+        var bound = AdaptiveMemoryProjection.afterGraph(graph, 81, 81, 49, false, false);
         assertEquals(0, bound.donors());
         assertEquals(1, bound.ports());
         assertEquals(611_760, bound.materialProjectionBound());
@@ -78,8 +78,8 @@ class AdaptiveGraphSizeTest {
         var state = new ErosionState(grid, new float[81], new byte[81], new float[81], new float[81], 0);
         var proposal = new EpochTransaction(state, new EpochDrainage(state, new FlowRouting(grid)),
             ErosionParameters.builder().build(), SolveControl.NONE, null);
-        assertEquals(bound.materialProjectionBound(), ErosionSolver.validationIncrement(81, 1, 0, true, true, proposal));
-        assertEquals(bound.callbackIncrementBound(), ErosionSolver.validationIncrement(81, 1, 81, true, true, proposal));
+        assertEquals(bound.materialProjectionBound(), ErosionSolver.validationIncrement(81, 81, 1, 0, true, true, proposal));
+        assertEquals(bound.callbackIncrementBound(), ErosionSolver.validationIncrement(81, 81, 1, 81, true, true, proposal));
     }
 
     @Test
@@ -87,11 +87,11 @@ class AdaptiveGraphSizeTest {
         var frame = new Bounds(0, 0, 257, 257);
         var graph = new GraphSize(frame, 4097, 125, 100, 99, 199, 64, 0, 50000,
             19, 80, 10, 72, 51, 134, 40, 19, 0, 0, 0, 9, 40000, 7000);
-        var bound = AdaptiveMemoryProjection.afterGraph(graph, 81, 8, false, false);
+        var bound = AdaptiveMemoryProjection.afterGraph(graph, 81, 81, 8, false, false);
         assertEquals(2, bound.saddles());
         assertEquals(8, bound.donors());
         assertEquals(51, bound.ports());
-        assertEquals(5 * 25088, bound.replay());
+        assertEquals(5 * 20992, bound.replay());
         // The complete projection bound includes the donor indices of both, two 81-slot
         // row pages, one saved volume column and the eight published rows.
         assertEquals(16_176, ErosionSolver.materialBound(81, 8, true));

@@ -2,7 +2,6 @@ package raccoonman.reterraforged.world.worldgen.densityfunction.tile;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCacheFixtures.CHUNK_X;
@@ -48,7 +47,6 @@ class TileDropIdentityTest {
 			Tile first = tiles.provideAtChunk(CHUNK_X, CHUNK_Z);
 			Tile.Chunk held = first.getChunkReader(CHUNK_X, CHUNK_Z);
 			Cell cell = held.getCell(5, 9);
-			int height = Float.floatToRawIntBits(cell.height);
 
 			dropFirst63(tiles);
 			assertSame(first, tiles.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z));
@@ -57,7 +55,6 @@ class TileDropIdentityTest {
 			assertNotNull(cache.replacement);
 			assertSame(cache.replacement, tiles.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z),
 					"the old tile's last drop must leave its replacement cached");
-			assertNotSame(first.getBacking(), cache.replacement.getBacking());
 
 			Tile.Chunk next = cache.replacement.getChunkReader(CHUNK_X, CHUNK_Z);
 			int nextHeight = Float.floatToRawIntBits(next.getCell(5, 9).height);
@@ -68,8 +65,7 @@ class TileDropIdentityTest {
 			assertSame(next, cache.replacement.getChunkReader(CHUNK_X, CHUNK_Z));
 			assertEquals(nextHeight, Float.floatToRawIntBits(next.getCell(5, 9).height));
 			assertSame(held, first.getChunkReader(CHUNK_X, CHUNK_Z));
-			assertSame(cell, held.getCell(5, 9));
-			assertEquals(height, Float.floatToRawIntBits(held.getCell(5, 9).height));
+			TestTiles.assertSameValues(cell, held.getCell(5, 9), "the held tile");
 		} finally {
 			context.close();
 		}

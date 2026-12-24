@@ -10,6 +10,7 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Allocation;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 
 /** Exercise the native graph callback without allocating the lattice or its projected workspace. */
 public final class GraphAdmissionFixture implements AutoCloseable {
@@ -114,15 +115,21 @@ public final class GraphAdmissionFixture implements AutoCloseable {
 	}
 
 	private static final PreparationLattice IDLE_LATTICE = new PreparationLattice(0, 0, 8, 1024, 1024, true);
+	/** What an idle epoch holds beside the input, the settled columns and 16 MiB of its graph. */
+	static final long IDLE_MATERIAL = 28L << 20;
 
 	public static GraphAdmissionFixture idleEpoch() {
 		return new GraphAdmissionFixture(AFTER, Origin.OTHER, IDLE_LATTICE);
 	}
 
+	/**
+	 * Reserves 158 MiB for 1,048,576 nodes and 336 MiB for the graph. Others see 446 MiB of it as pending: all but the input, the settled
+	 * columns and 16 MiB of the graph.
+	 */
 	public void admitIdleEpoch(int availableMiB, boolean validation) throws FluvialPreparationRefusedException {
 		free.set(1_717_986_919L + ((long) availableMiB << 20));
 		// 1,048,576 nodes and 1,024 ports: 28 MiB + 640 KiB masks + 384 KiB port storage.
-		staged(IDLE_LATTICE).admit(336L << 20, 16L << 20, 100L << 20, Allocation.RESUME,
+		staged(IDLE_LATTICE).admit(336L << 20, 16L << 20, IDLE_MATERIAL, Allocation.RESUME,
 			24L << 20, validation ? 29L << 20 : Long.MAX_VALUE);
 	}
 
@@ -139,16 +146,26 @@ public final class GraphAdmissionFixture implements AutoCloseable {
 
 	static final long HEADROOM = 1_717_986_919L;
 	static final long PUBLICATION_MATERIAL = 24L * MATERIAL.nodes();
+	private static final long UNSETTLED = unpaid(MATERIAL.nodes()) + (320L << 20);
+	/** The same at the survey, when only the material of the publication is live. */
+	static final long HANDOFF = UNSETTLED - PUBLICATION_MATERIAL;
+
+	/** The workspace that a solve resumes with, in bytes. */
+	static long coarse(long nodes) { return SolveBackends.coarseBytes(nodes, false); }
+
+	/** What of it is still to be allocated when only the input and the settled columns exist. */
+	static long unpaid(long nodes) { return coarse(nodes) - (SolverColumns.INPUT + SolverColumns.SETTLED) * nodes; }
 
 	public void beforePublication() throws FluvialPreparationRefusedException {
-		free.set(HEADROOM + 2_875_793_676L);
+		// One MiB more than it asks for with the allowance and without the 24 MiB that it defers.
+		free.set(HEADROOM + UNSETTLED - 28L * MATERIAL.nodes() + ((32L - 24 + 1) << 20));
 		staged(MATERIAL).admit(336L << 20, 16L << 20, 28L * MATERIAL.nodes(), Allocation.RESUME,
 			24L << 20, Long.MAX_VALUE);
 	}
 
 	public void switchPublication(boolean enter, BooleanSupplier cancelled) {
 		clock.addAndGet(AdmissionCollector.INTERVAL_NANOS);
-		afterCollection = HEADROOM + (enter ? 2_904_129_808L : 2_904_129_808L + PUBLICATION_MATERIAL) + (32L << 20);
+		afterCollection = HEADROOM + (enter ? HANDOFF : UNSETTLED) + (32L << 20);
 		heap.handoff(enter ? PUBLICATION_MATERIAL : 0, cancelled);
 	}
 
@@ -160,9 +177,9 @@ public final class GraphAdmissionFixture implements AutoCloseable {
 		var frame = materialFrame(wide);
 		long n = frame.nodes();
 		long increment = wide ? Long.MAX_VALUE : 28 * n + 40 * Math.ceilDiv(n, 64) + 384 * 12;
-		long pending = wide ? 296L * n + (320L << 20) : ((336L - 16 - 24) << 20) + increment;
+		long pending = wide ? unpaid(n) + (320L << 20) : ((336L - 16 - 24) << 20) + increment;
 		free.set(1_717_986_919L + pending + (34L << 20));
-		staged(frame).admit(336L << 20, 16L << 20, 100 * n, Allocation.RESUME, wide ? 0L : 24L << 20, increment);
+		staged(frame).admit(336L << 20, 16L << 20, 28 * n, Allocation.RESUME, wide ? 0L : 24L << 20, increment);
 	}
 
 	public void chargeExits() {
@@ -175,7 +192,7 @@ public final class GraphAdmissionFixture implements AutoCloseable {
 
 	public void corridorWindow(long grant, long tail, long available) throws FluvialPreparationRefusedException {
 		free.set(HEADROOM + (329L << 20) + available);
-		staged(IDLE_LATTICE).admit((336L << 20) + grant, 16L << 20, 100L << 20, Allocation.RESUME,
+		staged(IDLE_LATTICE).admit((336L << 20) + grant, 16L << 20, IDLE_MATERIAL, Allocation.RESUME,
 			24L << 20, 1L << 20, new raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.IndexCost(grant, tail));
 	}
 

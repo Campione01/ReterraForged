@@ -213,7 +213,7 @@ final class ValleyGroup {
             var trial = trials[entering];
             lens.aim(window, rows);
             for (; demand < trial.count; demand++) {
-                if (demand % PART == 0 && rows.bytes(PART) != rows.bytes()) return false;
+                if (demand % PART == 0 && rows.growth(PART) > 0) return false;
                 int low = trial.low[demand], high = trial.high[demand];
                 long lowKey = window.key(low), highKey = window.key(high);
                 if (!sections && rows.holds(lowKey, highKey)) continue;
@@ -232,8 +232,10 @@ final class ValleyGroup {
     /** The first window of this round whose demands are not all entered. */
     int entered() { return entering; }
 
-    /** The room the rows need to go on, all of it while they {@link #grow}. */
-    long room() { return rows.bytes(PART); }
+    /** Bytes the rows need to go on. While they {@link #grow}, the {@link #outgrown} ones are in use as well. */
+    long room() { return rows.growth(PART); }
+
+    long outgrown() { return rows.outgrown(PART); }
 
     void grow() { rows.grow(PART); }
 

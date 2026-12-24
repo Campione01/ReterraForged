@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -103,6 +104,7 @@ class SeamCompareTest {
     private static Map<String, Consumer<Rasters>> changes() {
         var changes = new LinkedHashMap<String, Consumer<Rasters>>();
         changes.put("a dam at the corner of four frames", r -> r.rect(63, 61, 65, 66, q -> r.dz[q] = 8));
+        changes.put("a dam before the border of two frames", r -> r.rect(50, 61, 52, 66, q -> r.dz[q] = 8));
         changes.put("a corrected node", r -> r.dz[40 * N + 100] = -5);
         changes.put("a final height", r -> r.rect(74, 24, 76, 26, q -> r.zFinal[q] = 226));
         changes.put("a loss of ownership", r -> r.rect(10, 60, 12, 66, q -> r.flags[q] = 0));
@@ -223,6 +225,107 @@ class SeamCompareTest {
         }
     }
 
+    /** The owner of an island. The spill may never hold more than the certification has asked for. */
+    private static final class Island implements SolveControl, DrainageJoins.ProofOwner {
+        final StitchedJoinInputs.Carry carry = new StitchedJoinInputs.Carry();
+        final List<SpillWorkspacePlan> plans = new ArrayList<>();
+        SpillWorkspacePlan.Retained held;
+        /** For how many workers this owner has room, and how many plans for more workers it was asked for. */
+        int room = Integer.MAX_VALUE, offers;
+
+        @Override public boolean cancelled() { return false; }
+        @Override public void progress(String stage, double fraction) {}
+        @Override public Lease proofLease() { return Lease.none(); }
+        @Override public BufferedWriter openSeamTrace() { throw new AssertionError("no trace was asked for"); }
+
+        @Override public void spillWorkspace(SpillWorkspacePlan plan) {
+            if (!plans.isEmpty()) {
+                covered(carry.cache.retained());
+                assertTrue(plan.footprint().totalBytes() > plans.getLast().footprint().totalBytes(), plans + " " + plan);
+            }
+            plans.add(plan);
+        }
+
+        @Override public boolean spillWorkspaceIfFree(SpillWorkspacePlan plan, SpillWorkspacePlan whole) {
+            assertTrue(whole.oldPanels() >= plan.oldPanels() && whole.queue() > 0 && whole.workers() == plan.workers(), plan + " " + whole);
+            offers++;
+            // The scratch of the first worker came with a plan of its own.
+            long one = plans.stream().mapToLong(SpillWorkspacePlan::workers).filter(bytes -> bytes > 0).findFirst().orElseThrow();
+            if (plan.workers() / one > room) return false;
+            spillWorkspace(plan);
+            return true;
+        }
+
+        @Override public void spillReleased(SpillWorkspacePlan.Retained before, SpillWorkspacePlan.Retained after) {
+            covered(before);
+            held = before;
+        }
+
+        private void covered(SpillWorkspacePlan.Retained held) {
+            var asked = plans.getLast();
+            assertTrue(held.poolBytes() <= asked.workers() + 1024, held + " " + asked);
+            assertTrue(held.forestBytes() <= asked.oldPanels() + 1024, held + " " + asked);
+        }
+    }
+
+    @Test
+    void aCertificationAsksForScratchAndPlatesBeforeItMakesThem() {
+        certifiesWithWhatItAskedFor("a dam at the corner of four frames");
+    }
+
+    /** This dam lies in two frames. The read goes on into the other two, whose plates are asked for behind the first ones. */
+    @Test
+    void aCertificationThatReadsOnAsksForThePlatesOfTheFurtherPanels() {
+        for (var island : certifiesWithWhatItAskedFor("a dam before the border of two frames")) {
+            long steps = island.plans.stream().mapToLong(SpillWorkspacePlan::oldPanels).filter(bytes -> bytes > 0).distinct().count();
+            assertTrue(steps > 1, island.plans.toString());
+        }
+    }
+
+    private static List<Island> certifiesWithWhatItAskedFor(String dam) {
+        var before = new Rasters().form();
+        var after = form(changes().get(dam));
+        var expected = ContentHash.of(certify(before, after, new Base(), 1));
+        var islands = new ArrayList<Island>();
+        for (int threads : new int[]{1, 16}) {
+            var island = new Island();
+            assertEquals(expected, ContentHash.of(certify(before, after, new Base(), threads, island, null, island.carry)));
+            var opening = island.plans.getFirst();
+            assertEquals(0, opening.workers() + opening.oldPanels() + opening.queue());
+            assertTrue(opening.proof() > 0 && opening.oldLevels() == opening.newLevels());
+            assertTrue(island.plans.size() > 1);
+            assertTrue(island.held.workers() > 0 && island.held.rawFrames() > 0 && island.held.plates() > 0, island.held.toString());
+            islands.add(island);
+        }
+        return islands;
+    }
+
+    @Test
+    void aCertificationGoesOnWithTheWorkersThatFindRoom() {
+        var before = new Rasters().form();
+        var after = form(changes().get("a dam at the corner of four frames"));
+        var expected = ContentHash.of(certify(before, after, new Base(), 1));
+        for (int room : new int[] {16, 3, 2, 1}) {
+            var island = new Island();
+            island.room = room;
+            assertEquals(expected, ContentHash.of(certify(before, after, new Base(), 16, island, null, island.carry)));
+            assertTrue(island.offers > 0);
+            // Four panels differ, and as many of them have a frame at once as there are workers for them.
+            assertEquals(Math.min(room, 4), island.held.rawFrames(), island.held.toString());
+            assertTrue(island.held.workers() <= Math.min(room, 4), island.held.toString());
+        }
+    }
+
+    @Test
+    void aCertificationWithNothingToReadAsksOnce() {
+        var before = new Rasters().form();
+        var after = form(r -> r.rect(30, 30, 90, 90, q -> r.rock[q] = 10));
+        var island = new Island();
+        assertSame(after, certify(before, after, new Base(), 16, island, null, island.carry));
+        assertEquals(1, island.plans.size());
+        assertEquals(0, island.held.workers() + island.held.rawFrames() + island.held.plates());
+    }
+
     @Test
     void markedPanelsThatReadTheSameNeedNoFrame() {
         var before = new Rasters().form();
@@ -240,6 +343,11 @@ class SeamCompareTest {
 
     private static StoredForm certify(StoredForm before, StoredForm after, TerraceDrainage.HeightSource source, int threads,
                                       SolveControl control, ThreadFactory factory) {
+        return certify(before, after, source, threads, control, factory, null);
+    }
+
+    private static StoredForm certify(StoredForm before, StoredForm after, TerraceDrainage.HeightSource source, int threads,
+                                      SolveControl control, ThreadFactory factory, StitchedJoinInputs.Carry carry) {
         var h = after.header;
         var ground = new float[N * N];
         var land = new byte[N * N];
@@ -247,7 +355,7 @@ class SeamCompareTest {
         return DrainageJoins.certify(before, after, new HydrologyInput(h.originX, h.originZ, h.spacing, h.width, h.height,
             h.seaLevel, ground, land, land, ground, ground,
             ErosionParameters.builder().set("threads", Integer.toString(threads)).build(), new ChannelNetwork.Parameters(),
-            h.read, control, factory).withBlockBase(new TerraceDrainage.BlockBase(0, 0, source)));
+            h.read, control, factory).withBlockBase(new TerraceDrainage.BlockBase(0, 0, source)), null, carry);
     }
 
     /** A running game that takes workers away and pauses the solve over and over. */

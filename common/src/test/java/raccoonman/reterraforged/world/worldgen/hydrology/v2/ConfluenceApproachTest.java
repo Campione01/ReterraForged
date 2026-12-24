@@ -70,8 +70,7 @@ class ConfluenceApproachTest {
         assertEquals(75, BLOCKS.solidTopY(bank.height));
 
         var profile = ExactProfileAssembly.compile(form, valley.base, BLOCKS, SolveControl.NONE);
-        assertEquals(1, profile.certifiedTrees());
-        assertEquals(0, profile.refusedTrees());
+        assertEquals(profile.surveyedColumns(), profile.columns().size(), "every station has a section");
         var centre = profile.columns().stream().filter(c -> c.x() == -6 && c.z() == 6).findFirst().orElseThrow();
         assertEquals(71, centre.solidTopY());
         assertEquals(74, centre.waterTopY());
@@ -239,6 +238,39 @@ class ConfluenceApproachTest {
             assertTrue(arm.x[i] < -15);
             assertTrue(BLOCKS.solidTopY(arm.bed[i]) < BLOCKS.waterTopY(arm.water[i]));
         }
+    }
+
+    /** With natural courses a bend may go where the approach on the lattice finds no way, and only where none passes the river goes. */
+    @Test
+    void aBendGoesRoundTheGapThatClosesTheApproachOnTheLattice() {
+        var valley = new Valley(0, BANK);
+        valley.base = (x, z) -> x == -15 && Math.abs(z) <= 20 ? Double.NaN : BANK;
+        assertEquals(1, valley.network(1).approachRefusedCount());
+        valley.parameters.naturalCourses = true;
+        var river = valley.extract(1);
+        var arm = river.arm();
+        assertEquals(0, river.network().approachRefusedCount());
+        var trunk = river.network().streams.get(arm.receivingStream);
+        assertEquals(trunk.x[arm.joinStation], arm.x[arm.mouthVertex]);
+        assertEquals(trunk.z[arm.joinStation], arm.z[arm.mouthVertex]);
+        for (int i = 1; i < arm.x.length; i++) {
+            for (int q = 0; q <= 16; q++) {
+                double x = arm.x[i - 1] + q / 16.0 * (arm.x[i] - arm.x[i - 1]), z = arm.z[i - 1] + q / 16.0 * (arm.z[i] - arm.z[i - 1]);
+                double base = valley.base.height((int) Math.round(x), (int) Math.round(z));
+                assertTrue(Double.isFinite(base), "runs over the gap at " + x + " " + z);
+            }
+        }
+
+        valley = new Valley(0, BANK);
+        valley.base = (x, z) -> x == -15 ? Double.NaN : BANK;
+        valley.parameters.naturalCourses = true;
+        // A donor of the tributary goes with it.
+        valley.link(node(-3, 1), node(-3, 0), 200_000);
+        var network = valley.network(1);
+        assertEquals(1, network.approachRefusedCount());
+        assertTrue(network.clippedApproaches.getFirst().approachRefused);
+        assertTrue(network.streams.stream().noneMatch(s -> s.receivingStream >= 0));
+        assertEquals(0, network.nodeOrder[node(-3, 1)]);
     }
 
     @Test
@@ -448,6 +480,54 @@ class ConfluenceApproachTest {
         valley.base = (x, z) -> x == -24 && z == 0 ? Double.NaN : BANK;
         var failure = assertThrows(AdaptiveDrainage.Refusal.class, () -> valley.extract(1));
         assertEquals(AdaptiveDrainage.Reason.UNCERTIFIED_TERMINAL, failure.reason());
+    }
+
+    /** The bend that replaces an approach with natural courses, as the reader sees it. */
+    @Test
+    void aDrawnBendIsWetFromColumnToColumnUntilItIsInItsReceiver() {
+        for (int run = 0; run < 4; run++) {
+            // In the last run two columns are missing, so that the approach on the lattice is a staircase round them.
+            boolean staircase = run == 3;
+            var valley = new Valley(staircase ? 0 : run - 1, BANK);
+            if (staircase) valley.base = (x, z) -> z == 0 && (x == -24 || x == -30) ? Double.NaN : BANK;
+            valley.parameters.naturalCourses = true;
+            var river = valley.extract(1);
+            var arm = river.arm();
+            var trunk = river.network().streams.get(arm.receivingStream);
+            int bend = ChannelNetwork.atOrAfter(arm.param, arm.terminalRepairStart), last = arm.mouthVertex;
+            assertEquals(trunk.x[arm.joinStation], arm.x[last]);
+            assertEquals(trunk.z[arm.joinStation], arm.z[last]);
+            assertEquals(trunk.water[arm.joinStation], arm.water[last]);
+            assertTrue(arm.x[last] != 0 || arm.z[last] != 0, "the arm still ends at its old station");
+            // No staircase: a station every two blocks, and none turns by a right angle.
+            assertTrue(last - bend < 40);
+            for (int i = bend + 1; i < last; i++) {
+                double ax = arm.x[i] - arm.x[i - 1], az = arm.z[i] - arm.z[i - 1], bx = arm.x[i + 1] - arm.x[i], bz = arm.z[i + 1] - arm.z[i];
+                assertTrue((ax * bx + az * bz) / Math.hypot(ax, az) / Math.hypot(bx, bz) > 0.8);
+            }
+
+            var form = valley.pack(river.network());
+            var reader = new FluvialReader(form);
+            int x = (int) Math.round(arm.x[bend]), z = (int) Math.round(arm.z[bend]);
+            var previous = sample(reader, valley.raw, x, z);
+            for (int i = bend; i < last; i++) {
+                for (int q = 1; q <= 16; q++) {
+                    int u = (int) Math.round(arm.x[i] + q / 16.0 * (arm.x[i + 1] - arm.x[i]));
+                    int v = (int) Math.round(arm.z[i] + q / 16.0 * (arm.z[i + 1] - arm.z[i]));
+                    if (u == x && v == z) continue;
+                    if (u != x && v != z) {
+                        var bridge = sample(reader, valley.raw, u, z);
+                        assertSharedWater(previous, bridge);
+                        previous = bridge;
+                    }
+                    var next = sample(reader, valley.raw, u, v);
+                    assertSharedWater(previous, next);
+                    previous = next;
+                    x = u;
+                    z = v;
+                }
+            }
+        }
     }
 
     private static void assertOriginalDiagonal(ChannelNetwork.Stream arm, int side) {

@@ -98,26 +98,31 @@ final class RegularGrid {
     /** Upper bound of the census and its counts while {@code workers} threads build it. */
     static long censusStart(ErosionState st, AdaptiveEpochInput input, int workers) {
         int w = width(st, input), c = Math.multiplyExact(w, height(st, input)), s = spacing(st);
-        return 4096L + RegularCensus.buildBytes(w, s, workers) + payloadBound(c, w, s, 0);
+        return 4096L + RegularCensus.buildBytes(w, s, workers) + payloadBound(c, w, s, 0, st.regions);
     }
 
     long payload() {
-        return census.payload() + CellBits.payload(cells) + 20L * (destinations == null ? 0 : destinations.length);
+        return census.payload() + CellBits.payload(cells) + coastBytes(destinations == null ? 0 : destinations.length, st.regions);
     }
 
     /** {@link #payload()} before the census is known. */
-    static long payloadBound(int cells, int width, int spacing, int destinations) {
-        return RegularCensus.bound(cells, width, spacing) + CellBits.payload(cells) + 20L * destinations;
+    static long payloadBound(int cells, int width, int spacing, int destinations, HeapRegions regions) {
+        return RegularCensus.bound(cells, width, spacing) + CellBits.payload(cells) + coastBytes(destinations, regions);
+    }
+
+    /** Of the three columns with an entry for each support that takes in land beside it. */
+    static long coastBytes(int destinations, HeapRegions regions) {
+        return regions.bytes(4L * destinations) + 2 * regions.bytes(8L * destinations);
     }
 
     long masks(int workers) {
-        return masks(cells, workers);
+        return masks(cells, workers, st.regions);
     }
 
     // At most six masks at a time: the frontier of the epoch before, of the last commit and of this route, and the marks of
     // one pass with the two copies that merge them.
-    static long masks(int cells, int workers) {
-        return 6L * (128L + arrayBytes(8L * Math.ceilDiv(cells, 64))) + 4096L + 4096L * workers
+    static long masks(int cells, int workers, HeapRegions regions) {
+        return 6L * (128L + regions.array(8L * Math.ceilDiv(cells, 64))) + 4096L + 4096L * workers
             + RegularAccumulation.scratchBytes(workers);
     }
 
@@ -266,6 +271,7 @@ final class RegularGrid {
         private static final int CHANGED = -1;
         // Null while no epoch needs a coarser step.
         private int[] pairRoots, quadRoots;
+        private final HeapRegions regions;
         private static final Terminal[] TYPES = Terminal.values();
         private static final int EMPTY = -1, SPLIT = -2;
         int step, samples, n;
@@ -282,6 +288,7 @@ final class RegularGrid {
             width = g.width;
             depth = g.height;
             stride = Math.max(128L, 4L * s + 1);
+            regions = g.st.regions;
             owners = new int[g.cells];
             Arrays.fill(owners, -1);
             origin = new int[g.capacity];
@@ -313,7 +320,11 @@ final class RegularGrid {
 
         /** Bytes that a layout of this step must allocate again. */
         long missingRootBytes(int scale) {
-            return scale == s || pairRoots != null ? 0 : 4L * (roots(width, depth, 2) + roots(width, depth, 4));
+            return scale == s || pairRoots != null ? 0 : rootBytes(width, depth, regions);
+        }
+
+        private static long rootBytes(int width, int depth, HeapRegions regions) {
+            return regions.bytes(4L * roots(width, depth, 2)) + regions.bytes(4L * roots(width, depth, 4));
         }
 
         private static int roots(int w, int h, int d) {
@@ -555,11 +566,10 @@ final class RegularGrid {
             return new Leaf(box, step, c, site);
         }
 
-        static long bytes(int cells, int nodes, int width, int depth) {
-            return 4L * cells + 5L * nodes + 8L * depth
-                + 4L * (roots(width, depth, 2) + roots(width, depth, 4));
+        static long bytes(int cells, int nodes, int width, int depth, HeapRegions regions) {
+            return regions.bytes(4L * cells) + regions.bytes(4L * nodes) + regions.bytes(nodes) + 8L * depth + rootBytes(width, depth, regions);
         }
-        long retainedPayloadBytes() { return bytes(owners.length, origin.length, width, depth) - missingRootBytes(4 * s); }
+        long retainedPayloadBytes() { return bytes(owners.length, origin.length, width, depth, regions) - missingRootBytes(4 * s); }
     }
 
     private void mark(CellBits required, Layout mesh, int i) {

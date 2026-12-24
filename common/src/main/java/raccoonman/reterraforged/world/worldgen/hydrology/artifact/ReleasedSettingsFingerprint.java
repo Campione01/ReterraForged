@@ -1,0 +1,32 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
+
+/**
+ * The shaping identity in the worlds of the release 0.0.9, producer {@link StoredFormFiles#BANK_AND_LAKE_PROD_ALGORITHM_VERSION}.
+ * <p>
+ * Frozen: the fields, their order, the mapping version and the rock constants are those {@link CanonicalSettingsFingerprint} had in
+ * that release. It must not follow them when they change, or those worlds are refused as prepared with other settings.
+ */
+final class ReleasedSettingsFingerprint {
+	private static final int MAGIC = 0x52544653, VERSION = 1, PUBLIC_PARAMETERS_VERSION = 3;
+	private static final int FIXED_BYTES = 4 * Integer.BYTES + 3 * Double.BYTES;
+	private static final String ROCK = "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\"}";
+
+	private ReleasedSettingsFingerprint() {
+	}
+
+	static ArtifactFingerprint of(FluvialErosionSettings settings) {
+		String text = "round6=" + settings.landscapeAge + "/" + settings.sedimentTicks + "/" + settings.meanderTicks + "/" + settings.historyTicks
+			+ "/" + settings.densityTicks + "\n";
+		if (settings.runoffProfile != FluvialRunoffProfile.LEGACY) text += "\nrunoffProfile=" + settings.runoffProfile.getSerializedName();
+		byte[] named = (text + ROCK).getBytes(StandardCharsets.UTF_8);
+		return ArtifactFingerprint.hash(ByteBuffer.allocate(FIXED_BYTES + named.length).putInt(MAGIC).putInt(VERSION).putInt(PUBLIC_PARAMETERS_VERSION)
+			.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed)
+			.put(named).array());
+	}
+}

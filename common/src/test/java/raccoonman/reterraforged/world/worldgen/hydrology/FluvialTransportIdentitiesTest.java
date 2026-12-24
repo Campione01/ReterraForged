@@ -9,9 +9,12 @@ import java.io.IOException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import com.mojang.serialization.JsonOps;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
@@ -60,6 +63,24 @@ class FluvialTransportIdentitiesTest {
 		var changedClimate = active(edited);
 		assertNotEquals(original.preset(), changedClimate.preset());
 		assertNotEquals(original.terrain(), changedClimate.terrain());
+	}
+
+	@Test
+	void snowLayersBelongToNoIdentity() throws IOException {
+		for (var profile : FluvialRunoffProfile.values()) {
+			var preset = Presets.makeRTFDefault();
+			preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+			preset.fluvialErosion().runoffProfile = profile;
+			var snow = preset.copy();
+			snow.miscellaneous().snowLayers = new SnowLayerSettings(true, 4, 8, 64, 30);
+			assertTrue(Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, snow).getOrThrow().getAsJsonObject().getAsJsonObject("miscellaneous").has(SnowLayerSettings.KEY));
+			assertEquals(active(preset), active(snow), profile + " stored landscape");
+			assertEquals(PresetFingerprints.forAdmission(preset), PresetFingerprints.forAdmission(snow), profile + " admission");
+			assertEquals(FluvialInputFingerprint.climateRunoff(preset), FluvialInputFingerprint.climateRunoff(snow), profile + " runoff");
+			for (var fingerprint : IslandModeFingerprintTest.FINGERPRINTS) {
+				assertEquals(fingerprint.apply(preset), fingerprint.apply(snow), profile + " preset");
+			}
+		}
 	}
 
 	private static void assertFastPreferenceExcluded(Preset standard) throws IOException {

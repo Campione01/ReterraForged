@@ -96,10 +96,17 @@ public final class NativeAdaptiveCoverage {
 		return 4L * (1L + bounds.z1() - bounds.z0()) + 4L * capacity + 32L * Math.ceilDiv(capacity, CHUNK);
 	}
 
-	long unusedCapacityBytes() {
+	long unusedCapacityBytes() { return unusedCapacityBytes(this.runLimit, this.count); }
+
+	/** What of {@link #estimatedBytes} a coverage gives back that needs one of {@code share} runs that it could have. */
+	static long expectedUnusedBytes(Bounds bounds, int share) {
+		long limit = Math.min(bounds.area(), MAX_RUNS);
+		return unusedCapacityBytes(limit, Math.ceilDiv(limit, share));
+	}
+
+	private static long unusedCapacityBytes(long limit, long count) {
 		// The row index and references survive. Only the unallocated tail of the run storage is spare.
-		long allocatedRuns = Math.min(this.runLimit, Math.ceilDiv((long) this.count, CHUNK) * CHUNK);
-		return (this.runLimit - allocatedRuns) * Integer.BYTES;
+		return (limit - Math.min(limit, Math.ceilDiv(count, CHUNK) * CHUNK)) * Integer.BYTES;
 	}
 
 	NativeAdaptiveCoverage(Bounds bounds, SolveControl control, ColumnKind source) {

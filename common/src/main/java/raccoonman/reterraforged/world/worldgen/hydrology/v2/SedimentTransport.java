@@ -109,11 +109,11 @@ public final class SedimentTransport {
         });
     }
 
-    /** Private buffers still live at a synchronous graph handoff. The solver already accounts for flux and, with the
-     * transaction's shape reference, for a shared pending column. */
+    /** Heap bytes that stay between the passes. The step columns of the epochs count with their owner. */
     long retainedTransportScratchBytes() {
-        return (pending == null || !ownColumns ? 0L : (long) Float.BYTES * pending.length)
-            + (shoalSeen == null ? 0L : 3L * Long.BYTES * shoalSeen.length);
+        // No solve with an account has a set of its own here.
+        return (ownColumns ? columns.heldBytes(HeapRegions.NONE) : 0L) + (shoalSeen == null ? 0L : 3L * Long.BYTES * shoalSeen.length)
+            + SolverColumns.bytes(shoalNodes) + rooms.heldBytes() + holds.heldBytes();
     }
 
     /**

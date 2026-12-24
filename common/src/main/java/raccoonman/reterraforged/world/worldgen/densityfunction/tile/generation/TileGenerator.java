@@ -27,6 +27,9 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile.Chunk;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 
 public class TileGenerator {
+	/** The cells of this many tiles wait for the next ones. That is about how many are open at a time: a finished tile gives its cells back. */
+	private static final int IDLE_TILES = 4;
+
 	/** Worker-owned filters that can poll the synchronous placement request during a pass. */
 	public interface PlacementFilters {
 		void applyPlacement(Tile tile, Runnable finishTerrain, @Nullable TileCost cost, Runnable checkCancelled);
@@ -62,14 +65,14 @@ public class TileGenerator {
 		this.overlay = overlay;
 		this.farView = farView && overlay != null;
 		this.filters = filters;
-		this.cellPool = ArrayPool.of(100, (length) -> {
+		this.cellPool = ArrayPool.of(IDLE_TILES, (length) -> {
 			Cell[] cells = new Cell[length];
 			for(int i = 0; i < cells.length; i++) {
 				cells[i] = new Cell();
 			}
 			return cells;
 		});
-		this.chunkPool = ArrayPool.of(100, Chunk[]::new);
+		this.chunkPool = ArrayPool.of(IDLE_TILES, Chunk[]::new);
 		this.tileChunks = tileChunks;
 		this.tileBorder = tileBorder;
 		this.tileSizeBlocks = Size.blocks(tileChunks, tileBorder);
@@ -218,6 +221,7 @@ public class TileGenerator {
 							if (this.farView) FluvialQueryOrigin.checkInterrupted();
 							int maxX = Math.min(this.tileSizeChunks.total(), chunkX + this.batchSize);
 							int maxZ = Math.min(this.tileSizeChunks.total(), chunkZ + this.batchSize);
+							tile.open();
 							this.fill(tile, overlay, chunkX, chunkZ, maxX, maxZ, zoomed, zoom, translateX, translateZ);
 							if (this.farView) FluvialQueryOrigin.checkInterrupted();
 						} finally {
@@ -438,7 +442,7 @@ public class TileGenerator {
 	}
 	
 	private Tile makeTile(int x, int z) {
-		return new Tile(x, z, this.tileChunks, this.tileBorder, this.tileSizeBlocks, this.tileSizeChunks, this.cellPool.get(this.tileSizeBlocks.arraySize()), this.chunkPool.get(this.tileSizeChunks.arraySize()));
+		return new Tile(x, z, this.tileChunks, this.tileBorder, this.tileSizeBlocks, this.tileSizeChunks, this.cellPool.later(this.tileSizeBlocks.arraySize()), this.chunkPool.later(this.tileSizeChunks.arraySize()), false);
 	}
 	
     private static int getBatchSize(int batchCount, Size chunkSize) {

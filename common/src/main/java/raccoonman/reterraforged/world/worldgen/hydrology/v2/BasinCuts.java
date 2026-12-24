@@ -16,7 +16,7 @@ final class BasinCuts {
     private static final int PARTS = 64, SMALLER = 16;
     private static final int LEAST_NODES = 32;
     // The subtrees are disjoint. Both sizes are rounded down, which leaves room for a few more than the product.
-    private static final int LIMIT = PARTS * SMALLER + PARTS * SMALLER / LEAST_NODES + 1;
+    static final int LIMIT = PARTS * SMALLER + PARTS * SMALLER / LEAST_NODES + 1;
     private static final int CUT_BITS = 11, POSITION_BITS = 31;
 
     /** The chosen nodes in rising order. While the walks run, the donors of the first {@code cuts} are hidden. */

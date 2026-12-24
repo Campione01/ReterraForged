@@ -14,6 +14,10 @@ final class EpochSlopeRelaxation {
     private final Lattice lattice;
     private final CorrectionDiffusion.Paired diffusion;
     private final EpochWriteMask writeMask;
+    // An owner in the last epoch: its cover before, a credit of two sums and what is retained of it, with both maps.
+    private static final int FINAL_OWNER = 200;
+    /** Hears of the lists of a pass, see {@link ErosionSolver.MaterialLease#kernelScratch}. */
+    java.util.function.LongConsumer lists = bytes -> {};
     private final BitSet markedChannels = new BitSet();
     private final BitSet valley = new BitSet();
     private BitSet channels = new BitSet();
@@ -25,17 +29,26 @@ final class EpochSlopeRelaxation {
     }
 
     long retainedFaceBytes() {
-        return diffusion == null ? 0L : diffusion.retainedFaceBytes();
+        return (diffusion == null ? 0L : diffusion.retainedFaceBytes()) + SolverColumns.bytes(channels)
+            + SolverColumns.bytes(markedChannels) + SolverColumns.bytes(valley);
     }
 
     CorrectionDiffusion.Paired.Report apply(ErosionState state, FlowRouting flow, ErosionParameters p,
                                            EpochTransaction proposal, RowParallel workers) {
         var scope = scope();
         int nodes = scope.cardinality();
+        // One worker lists the nodes of the scope and copies the owners among them.
+        long selecting = 2L * Integer.BYTES * nodes;
+        lists.accept(selecting);
         int[] eligible = workers.threads() > 1 && nodes >= 4 * BAND ? selectInBands(state, flow, p, proposal, workers, scope, nodes)
             : select(state, flow, p, proposal, scope, nodes);
         int count = eligible.length;
-        if (count == 0) return new CorrectionDiffusion.Paired.Report(0, 0, 0, 0);
+        if (count == 0) {
+            lists.accept(-selecting);
+            return new CorrectionDiffusion.Paired.Report(0, 0, 0, 0);
+        }
+        long owners = (long) (state.retainFinalSlopeMaterial ? FINAL_OWNER : Integer.BYTES) * count, old = diffusion.columnBytes();
+        lists.accept(owners + diffusion.missingBytes(count) - selecting);
 
         // Planation has finished with its node list. Each of the next stages borrows it after a join.
         int[] scratch = state.epochColumns == null ? new int[count] : state.epochColumns.nodes();
@@ -50,6 +63,7 @@ final class EpochSlopeRelaxation {
                 var types = credits.computeIfAbsent(recipient, ignored -> new double[2]);
                 types[coarse ? 1 : 0] += volume / lattice.cellArea();
             }, scratch);
+        if (diffusion.columnBytes() != old) lists.accept(-old);
         verifyGrades(state, proposal, workers, before, eligible);
         if (credits != null) {
             var retained = new java.util.HashMap<Integer, ErosionState.SlopeCover>();
@@ -68,6 +82,7 @@ final class EpochSlopeRelaxation {
             }
             state.finalSlopeCover = java.util.Map.copyOf(retained);
         }
+        lists.accept(-owners);
         return result;
     }
 

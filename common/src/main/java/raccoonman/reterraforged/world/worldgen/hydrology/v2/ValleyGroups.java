@@ -399,7 +399,7 @@ class ValleyGroups {
     // The old rows are given back as soon as the new ones are there.
     private boolean growable(Job job) {
         long left = room() - job.lacking;
-        return left >= 0 && left + job.group.rows.bytes() >= panel() + outcome();
+        return left >= 0 && left + job.group.outgrown() >= panel() + outcome();
     }
 
     private synchronized boolean grow(Job job) {
@@ -444,9 +444,9 @@ class ValleyGroups {
         var group = job.group;
         while (!group.enter(lens, end)) {
             if (!grow(job)) return false;
-            long old = group.rows.bytes();
+            long outgrown = group.outgrown();
             group.grow();
-            release(old);
+            release(outgrown);
         }
         return true;
     }

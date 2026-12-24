@@ -27,7 +27,7 @@ final class LatticeClimateSamples {
 		// The dense output adds one float per node, the two coarse driver arrays add two floats per site.
 		long live = 18L * lattice.nodes() + 2L * Float.BYTES * sites;
 		long climate = NativeAdaptivePreparation.climateWorkspace(lattice);
-		if (live + climate > (long) SolveBackends.BYTES_PER_NODE * lattice.nodes()) return null;
+		if (live + climate > SolveBackends.coarseBytes(lattice.nodes(), false)) return null;
 		return new LatticeClimateSamples(lattice, width, height);
 	}
 

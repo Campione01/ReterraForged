@@ -34,6 +34,8 @@ final class SeamProof implements AutoCloseable {
     final Stats stats = new Stats();
     /** The columns of each selected panel at which the two forms can read differently. Null compares whole panels. */
     DrainageFootprint.Frame[] footprint;
+    /** What the certification asks its owner for. Null without an owner. */
+    SpillRoom room;
     private final ArrayBlockingQueue<Slot> slots;
     final boolean[] add;
     final int[] panels;
@@ -58,6 +60,11 @@ final class SeamProof implements AutoCloseable {
             lease.releaseReserved(PART, bytes);
             throw failure;
         }
+    }
+
+    /** Coordinator only, see {@link SpillRoom#reserve}. */
+    int reserve(int workers, int panels) {
+        return room == null ? workers : room.reserve(workers, panels);
     }
 
     /** A pool with more workers than this proof was made for has no slot for each of them. */

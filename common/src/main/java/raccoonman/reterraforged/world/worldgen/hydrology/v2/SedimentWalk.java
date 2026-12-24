@@ -35,6 +35,12 @@ final class SedimentWalk {
             Arrays.fill(exit, -1);
         }
 
+        long heldBytes() {
+            long bytes = SolverColumns.bytes(sum) + SolverColumns.bytes(count) + SolverColumns.bytes(exit) + SolverColumns.bytes(source);
+            for (int[] list : nodes) bytes += SolverColumns.bytes(list);
+            return bytes;
+        }
+
         private void add(int lake, int node) {
             int[] list = nodes[lake];
             int size = count[lake]++;

@@ -29,8 +29,8 @@ class ValleyAccountingTest {
     @Test void coldPanelsKeepPriorityWhenTheirPagesConsumeTheLastSpace() {
         var in = channel(1, SolveControl.NONE);
         int i = in.flow().stack[0];
-        var probe = new ValleyReceipts(1L << 20);
-        probe.savePanel(in, new ValleyReceipts.Panel(i, 48, false, 0, false, new BitSet(), null, null), null);
+        var probe = new ValleyReceipts(ValleyReceipts.RELIEF + (1L << 20));
+        probe.savePanel(in, new ValleyReceipts.Panel(i, 48, false, 0, false, ValleyHollows.none(), null, null), null);
         assertNotNull(probe.panel(in, i, false));
 
         var book = new ValleyReceipts(ValleyReceipts.RELIEF + probe.bytes());
@@ -82,7 +82,7 @@ class ValleyAccountingTest {
 
     @Test void receiptWalkChecksCancellationBeyondTheFirstHop() {
         var in = channel(4100, cancelAt(2));
-        var book = new ValleyReceipts(1L << 20);
+        var book = new ValleyReceipts(ValleyReceipts.RELIEF + (1L << 20));
         int i = in.flow().stack[0];
         var profile = new ValleyReceipts.Profile(i, 1, 0, false, false, null);
         assertThrows(CancellationException.class, () -> book.saveProfile(in, profile));

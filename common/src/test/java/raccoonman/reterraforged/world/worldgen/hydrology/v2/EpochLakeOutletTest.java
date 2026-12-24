@@ -95,6 +95,60 @@ class EpochLakeOutletTest {
     }
 
     @Test
+    void anOutletOnAnIslandOfSeveralNodesMovesToTheLowestCertifiedSpill() {
+        var state = ringLake(12f, EAST);
+        // The node south of the centre rises out of the lake, which reaches round it.
+        int south = CENTER + WIDTH;
+        state.lakeId.set(south, -1);
+        state.flags[south] &= ~NodeFlags.LAKE;
+        for (int member = south + WIDTH - 1; member <= south + WIDTH + 1; member++) {
+            state.lakeId.set(member, 0);
+            state.flags[member] |= NodeFlags.LAKE;
+            state.z[member] = 2f;
+        }
+        var topology = new EpochDrainage(state, new FlowRouting(state.lattice));
+        try (var workers = new RowParallel(3)) {
+            rebuild(topology, workers, 5);
+            assertEquals(EAST, state.lakeOutlet[0]);
+            register(state, CENTER);
+            rebuild(topology, workers, 6);
+            assertEquals(NORTH, state.lakeOutlet[0]);
+            assertTrue((state.flags[NORTH] & NodeFlags.LAKE_OUTLET) != 0 && (state.flags[CENTER] & NodeFlags.LAKE_OUTLET) == 0);
+            assertTrue(state.lakesChanged);
+            assertEquals(5f, topology.spill(south));
+            assertConnected(state, topology, NORTH);
+        }
+    }
+
+    @Test
+    void aLakeRoundItsOwnOutletOnTheIslandOfAnotherLakeDoesNotStopTheRepairOfTheOuterOne() {
+        for (int workerCount : new int[] {1, 3}) {
+            var state = ringLake(9f, EAST);
+            register(state, CENTER);
+            // A second lake four nodes from the centre leaves to the dry ring inside of it, where the first one lies.
+            int outer = state.addLake(3f, NORTH - 1);
+            state.flags[NORTH - 1] |= NodeFlags.LAKE_OUTLET;
+            for (int dz = -4; dz <= 4; dz++) for (int dx = -4; dx <= 4; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) != 4) continue;
+                int member = CENTER + dz * WIDTH + dx;
+                state.lakeId.set(member, outer);
+                state.flags[member] |= NodeFlags.LAKE;
+                state.z[member] = 2f;
+            }
+            // The lowest shore on its outer side: north and west of the centre, and north comes first.
+            int shore = CENTER - 5 * WIDTH;
+            assertEquals(state.z[CENTER - 5], state.z[shore]);
+            var topology = new EpochDrainage(state, new FlowRouting(state.lattice));
+            try (var workers = new RowParallel(workerCount)) {
+                rebuild(topology, workers, 5);
+                assertEquals(shore, state.lakeOutlet[outer]);
+                assertTrue(state.lakeOutlet[0] != CENTER && (state.flags[CENTER] & NodeFlags.LAKE_OUTLET) == 0);
+                assertConnected(state, topology, state.lakeOutlet[0], shore);
+            }
+        }
+    }
+
+    @Test
     void remoteRegistrationOutsideTheLakeStillRejectsTheEpoch() {
         var state = ringLake(5f, EAST);
         var topology = new EpochDrainage(state, new FlowRouting(state.lattice));
@@ -156,7 +210,7 @@ class EpochLakeOutletTest {
             workers, SolveControl.NONE, new StageTimer(), 1.0);
     }
 
-    private static void assertConnected(ErosionState state, EpochDrainage topology, int outlet) {
+    private static void assertConnected(ErosionState state, EpochDrainage topology, int... outlets) {
         for (int start = 0; start < state.lattice.size; start++) {
             int node = start;
             int hops = 0;
@@ -167,7 +221,7 @@ class EpochLakeOutletTest {
                 assertEquals(1, Math.max(Math.abs(node % WIDTH - next % WIDTH),
                     Math.abs(node / WIDTH - next / WIDTH)));
                 if (state.lakeId.get(node) >= 0 && state.lakeId.get(next) < 0) {
-                    assertEquals(outlet, next, "lake member " + node + " leaves through " + next);
+                    assertEquals(outlets[state.lakeId.get(node)], next, "lake member " + node + " leaves through " + next);
                 }
                 node = next;
             }

@@ -27,7 +27,6 @@ package raccoonman.reterraforged.world.worldgen.feature.placement.poisson;
 import com.mojang.serialization.Codec;
 
 import com.mojang.serialization.MapCodec;
-import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
@@ -57,8 +56,7 @@ public class BiomeVariance implements Noise {
 
     @Override
 	public float compute(float x, float z, int seed) {
-        Cell cell = this.chunk.getCell((int) x, (int) z);
-        float edge = 0.02F + cell.biomeRegionEdge;
+        float edge = 0.02F + this.chunk.getBiomeRegionEdge((int) x, (int) z);
 
         if (edge >= this.fade) {
             return NO_SPREAD;

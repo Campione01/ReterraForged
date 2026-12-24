@@ -65,9 +65,10 @@ public class DecorateSnowFeature extends Feature<Config> {
 			Config config = placeContext.config();
 			ErodeFeature.Config erodeConfig = config.erodeConfig();
 			
+			Cell cell = new Cell();
 			for(int x = 0; x < 16; x++) {
 				for(int z = 0; z < 16; z++) {
-		        	Cell cell = tileChunk.getCell(x, z);
+					tileChunk.read(x, z, cell);
 					int scaledY = levels.scale(cell.height);
 			        int surfaceY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
 			        if(scaledY == surfaceY && scaledY >= generator.getSeaLevel()) {
@@ -152,7 +153,7 @@ public class DecorateSnowFeature extends Feature<Config> {
         }
     }
 
-    private static void fixBaseBlock(ChunkAccess chunk, BlockPos pos, BlockState layerMaterial, int level) {
+    static void fixBaseBlock(ChunkAccess chunk, BlockPos pos, BlockState layerMaterial, int level) {
         if (level > 1 && layerMaterial.is(Blocks.SNOW)) {
             BlockPos pos1 = pos.below();
             BlockState below = chunk.getBlockState(pos1);

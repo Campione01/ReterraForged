@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 /** On epoch axes the network packed as the join reference is the one the solve goes on with. */
 class SharedNetworkTest {
     private static final Lattice GRID = new Lattice(48, 40, 12);
-    private static final float BANK = 74;
+    static final float BANK = 74;
     private static final int TRUNK = 20;
 
     @Test
@@ -52,7 +52,7 @@ class SharedNetworkTest {
         assertArrayEquals(flags, valley.state.flags);
     }
 
-    private static ChannelNetwork.Parameters settings() {
+    static ChannelNetwork.Parameters settings() {
         var given = new ChannelNetwork.Parameters().set("planform.migration", "1").set("entrenched", "1").set("oldReliefShare", "0.3")
             .set("c4Hydraulics", "1");
         given.areaChannel = GRID.cellArea();
@@ -60,13 +60,13 @@ class SharedNetworkTest {
         return given;
     }
 
-    private static ChannelNetwork extract(Valley valley, ChannelNetwork.Parameters settings, int threads, boolean belt) {
+    static ChannelNetwork extract(Valley valley, ChannelNetwork.Parameters settings, int threads, boolean belt) {
         var selected = ActiveChannelSelection.select(valley.state, valley.flow, 0, 0, settings.areaChannel, SolveControl.NONE);
         return ChannelNetwork.extract(valley.state, valley.flow, settings, 0, 0, threads, null, belt, false, true, selected,
             null, null, (x, z) -> BANK, SolveControl.NONE);
     }
 
-    private static List<String> columns(ChannelNetwork network) {
+    static List<String> columns(ChannelNetwork network) {
         var out = new ArrayList<String>();
         for (var s : network.streams) {
             for (double[] column : new double[][]{s.x, s.z, s.water, s.bed, s.width, s.baseWidth, s.param}) out.add(Arrays.toString(column));
@@ -83,7 +83,7 @@ class SharedNetworkTest {
     }
 
     /** A trunk with an arm from either side at every eighth node. */
-    private static final class Valley {
+    static final class Valley {
         final ErosionState state;
         final FlowRouting flow = new FlowRouting(GRID);
 

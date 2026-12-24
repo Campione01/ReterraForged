@@ -20,7 +20,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
 /** Overlay-free material controls sampled at exact canonical owner coordinates. */
 final class NativeAdaptiveDriverControls {
-	private static final int SPACING = 64;
+	/** Distance in blocks of the samples that the drivers of a solve come from. */
+	static final int SPACING = 64;
 	private static final byte[] HASH_DOMAIN = "raccoonman.reterraforged/fluvial/native-material-controls/v1"
 		.getBytes(StandardCharsets.US_ASCII);
 

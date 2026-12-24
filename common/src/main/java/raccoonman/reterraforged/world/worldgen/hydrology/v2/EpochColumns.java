@@ -9,8 +9,10 @@ import java.util.Arrays;
  * leaves clear. Only the coordinator may ask for a column.
  */
 final class EpochColumns {
+    /** Bytes a node of the whole set, and of the three columns that a flow can borrow. */
+    static final int COLUMN_BYTES = 4 * Integer.BYTES + Byte.BYTES, LENT_BYTES = 2 * Integer.BYTES + Byte.BYTES;
     private final int size;
-    private final boolean lendsToFlow;
+    private boolean lendsToFlow;
     private float[] heights, shape;
     private int[] nodes, ids;
     private byte[] marks;
@@ -52,6 +54,24 @@ final class EpochColumns {
     /** The flow starts to write the columns it took. Nobody else can ask for them before {@link #reclaim}. */
     void lend() { lent = lendsToFlow; }
 
+    /** Heap bytes of the columns that are not in the payload of the graph. The three that the flow borrows are, from the first to
+     * the last epoch and also while a step has them. */
+    long heldBytes(HeapRegions regions) {
+        long own = regions.bytes(nodes) + regions.bytes(shape);
+        return lendsToFlow ? own : own + regions.bytes(heights) + regions.bytes(ids) + regions.bytes(marks);
+    }
+
+    /** Heap bytes of the columns that nobody has asked for yet, without those that the payload of the graph contains. */
+    long missingBytes(HeapRegions regions) {
+        long own = 2 * regions.bytes((long) Integer.BYTES * size);
+        return (lendsToFlow ? own : own + lentBytes(size, regions)) - heldBytes(regions);
+    }
+
+    /** Heap bytes of the three columns that a flow can borrow. */
+    static long lentBytes(int size, HeapRegions regions) {
+        return 2 * regions.bytes((long) Integer.BYTES * size) + regions.bytes(size);
+    }
+
     /** Start of an epoch. The flow of the previous one is finished and its values go. */
     void reclaim() {
         if (!lent) return;
@@ -61,6 +81,7 @@ final class EpochColumns {
 
     /** After the last epoch. Its flow stays in use and keeps what it took. The set goes on with the shape column as heights. */
     void endEpochs() {
+        lendsToFlow = false;
         if (!lent) return;
         heights = shape;
         shape = null;

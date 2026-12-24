@@ -39,6 +39,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentit
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
@@ -527,12 +528,17 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 			this.importSnapshot(root, identity, source, validateBundle(source, root, identity, BundleCheckProgress.NONE));
 		}
 		try {
-			var store = LandmassStore.openSealed(root, identity.repository(), identity.domain(), identity.transport(), this.warn);
+			var store = LandmassStore.openSealed(root, identity.repository(), identity.domain(), identity.transport(),
+				producer -> CanonicalSettingsFingerprint.ofWorld(request.preset().fluvialErosion(), producer), this.warn);
 			boolean pending = WorldInitializationReceipt.require(root, store.world(), true);
 			this.reads.proof(root, store);
 			if (pending) WorldInitializationReceipt.publish(root);
 			this.info.accept("Opened sealed REALISTIC hydrology " + root + " (" + store.world().seal().identity().policy().getSerializedName()
 				+ ", " + store.seeded().size() + " imported landmasses)");
+			if (store.world().prodAlgorithmVersion() != StoredFormFiles.PROD_ALGORITHM_VERSION) {
+				this.info.accept("This world was begun by an older build (producer " + store.world().prodAlgorithmVersion()
+					+ "). Its stored landmasses keep their rivers; the others are computed by this build (producer " + StoredFormFiles.PROD_ALGORITHM_VERSION + ")");
+			}
 			return store;
 		} catch (UnsupportedArtifactVersionException version) {
 			throw unsupportedBundle(version);
@@ -618,7 +624,7 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		try (var input = Files.newInputStream(ordinaryFile(proof, WorldFluvialBinding.FILE_NAME))) {
 			byte[] encoded = input.readNBytes(WorldFluvialBinding.MAXIMUM_BYTES + 1);
 			if (!seal.bindingDigest().equals(ArtifactFingerprint.hash(encoded))) throw new IOException("The saved import binding has changed");
-			binding = WorldFluvialBinding.deserializeCurrent(encoded);
+			binding = WorldFluvialBinding.deserializeCommitted(encoded, store.world().prodAlgorithmVersion());
 		}
 		FluvialTransportIdentities.requireMatch(binding.transportIdentity(), seal.identity());
 		var codecs = HydrologyArtifactCodecs.production();

@@ -511,6 +511,12 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 		return hardShare > 0.0 ? CliffMaterial.layers(read, x, z, hardShare) : null;
 	}
 
+	@Override
+	public boolean biomeRiverBeds(int x, int z) {
+		Island island = this.islandAt(x, z);
+		return island != null && island.reader.header().read.biomeRiverBeds;
+	}
+
 	// The frozen reader uses the same phase and layer hash when integrating the slope.
 	private static final class CliffMaterial {
 		private static final MethodHandle PHASE;

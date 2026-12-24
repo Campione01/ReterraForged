@@ -14,7 +14,8 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
  * Thinning: the network's dense polylines are stored without the vertices that the chord between their kept neighbours
  * reproduces: position within THIN_POSITION of the chord, level, depth and width within THIN_LEVEL, THIN_DEPTH and THIN_WIDTH
  * of the chord's linear value at the vertex's projection, chords at most THIN_MAX_LENGTH long. The vertex a tributary joins
- * is always kept, so a tributary still ends on a vertex of its receiving stream at that vertex's level.
+ * is always kept, so a tributary still ends on a vertex of its receiving stream at that vertex's level. Drawn courses have
+ * more vertices and finer steps in level: there the level may be off by COURSE_LEVEL, and position and width share THIN_MARGIN.
  */
 public final class ChannelVectors {
     public static final int INDEX_CELL = 32;
@@ -300,6 +301,10 @@ public final class ChannelVectors {
     static final double THIN_LEVEL = 1.0 / 1024.0;
     static final double THIN_DEPTH = 0.05;
     static final double THIN_WIDTH = 0.1;
+    /** Blocks by which the water of a stored chord can reach beyond that of its dropped vertices. */
+    static final double THIN_MARGIN = THIN_POSITION + 0.5 * THIN_WIDTH;
+    /** As THIN_LEVEL, for drawn courses. */
+    static final double COURSE_LEVEL = 1.0 / 64.0;
     /** Longest kept segment, blocks: long segments would list their bounding box in many index cells they do not reach. */
     static final double THIN_MAX_LENGTH = 64.0;
 
@@ -441,7 +446,7 @@ public final class ChannelVectors {
             int i = a;
             while (i < b) {
                 int k = i + 1;
-                while (k < b && !pinned.get(k) && chordFits(fx, fz, fwater, fdepth, fwidth, i, k + 1)) k++;
+                while (k < b && !pinned.get(k) && chordFits(fx, fz, fwater, fdepth, fwidth, i, k + 1, net.params.naturalCourses)) k++;
                 keep.set(k);
                 i = k;
             }
@@ -509,7 +514,8 @@ public final class ChannelVectors {
     }
 
     /** True when the chord from vertex i to vertex j reproduces every vertex between them within the thinning tolerances. */
-    private static boolean chordFits(float[] x, float[] z, float[] water, float[] depth, float[] width, int i, int j) {
+    private static boolean chordFits(float[] x, float[] z, float[] water, float[] depth, float[] width, int i, int j,
+                                     boolean drawn) {
         double ex = x[j] - x[i];
         double ez = z[j] - z[i];
         double len2 = ex * ex + ez * ez;
@@ -521,10 +527,10 @@ public final class ChannelVectors {
             if (t < 0.0 || t > 1.0) return false;
             double dx = px - t * ex;
             double dz = pz - t * ez;
-            if (dx * dx + dz * dz > THIN_POSITION * THIN_POSITION) return false;
-            if (Math.abs(water[i] + t * (water[j] - water[i]) - water[m]) > THIN_LEVEL) return false;
+            double offset2 = dx * dx + dz * dz, wider = Math.abs(width[i] + t * (width[j] - width[i]) - width[m]);
+            if (drawn ? Math.sqrt(offset2) + 0.5 * wider > THIN_MARGIN : offset2 > THIN_POSITION * THIN_POSITION || wider > THIN_WIDTH) return false;
+            if (Math.abs(water[i] + t * (water[j] - water[i]) - water[m]) > (drawn ? COURSE_LEVEL : THIN_LEVEL)) return false;
             if (Math.abs(depth[i] + t * (depth[j] - depth[i]) - depth[m]) > THIN_DEPTH) return false;
-            if (Math.abs(width[i] + t * (width[j] - width[i]) - width[m]) > THIN_WIDTH) return false;
         }
         return true;
     }

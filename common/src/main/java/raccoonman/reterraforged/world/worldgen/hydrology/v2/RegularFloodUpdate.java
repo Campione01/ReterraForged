@@ -423,7 +423,8 @@ final class RegularFloodUpdate {
             if ((i & 1023) == 0) poll.check();
             if (marks[i] == SAME || !flow.owned(i)) continue;
             int j = flow.grid.rawHint(i);
-            if (j < 0 || level[i] != height[i] || level[j] != height[j]) {
+            // A spread link depends on more neighbours than the one it leads to.
+            if (flow.spreading != null || j < 0 || level[i] != height[i] || level[j] != height[j]) {
                 j = RegularFloodTiles.choose(flow, faces, i, level, rank[i]);
                 if (j < 0 && closed == NOWHERE) closed = i;
             }

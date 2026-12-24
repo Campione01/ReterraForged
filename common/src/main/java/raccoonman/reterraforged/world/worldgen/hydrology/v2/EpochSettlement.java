@@ -90,6 +90,7 @@ final class EpochSettlement {
         var transited = refunds.isEmpty() ? new SedimentTransport.RefundTransit(0, 0, 0, 0, 0, 0, 0)
             : refund(refunds);
         work.transport().post(report, rings.spent(), dry, transited, rings.carried());
+        work.rings().release();
         return new Receipt(rings.spent(), dry, transited.delivered(), rings.credits().size(),
             heads == null ? 0 : heads.checked, heads == null ? 0 : heads.rejected);
     }

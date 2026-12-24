@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -31,6 +32,10 @@ import net.minecraft.core.BlockPos;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 
 /** While the game runs, admissions wait for the game's own collections, and only completed collections of an empty heap prove anything. */
 class PlayCollectionTest {
@@ -179,7 +184,7 @@ class PlayCollectionTest {
 
 		assertTrue(this.collect(far).completed());
 		assertTrue(this.account.certain(far));
-		assertFalse(this.account.certain(new MemoryNeed(250L * MIB, true, true, null, true)), "an estimate decides nothing");
+		assertFalse(this.account.certain(new MemoryNeed(250L * MIB, true, true, null, true, 0L)), "an estimate decides nothing");
 		assertFalse(this.account.certain(slightly), "the game may just hold a little more than usual");
 		this.heap.passSeconds(15L);
 		assertTrue(this.collect(slightly).completed());
@@ -285,6 +290,30 @@ class PlayCollectionTest {
 		assertTrue(this.collect(need).completed());
 		assertEquals(3, histogramsAtNanos.size());
 		assertEquals(1, requests.get(), "a request that this JVM ignores is not repeated");
+	}
+
+	/** Such a solve begins with less than its peak. However much a later step lacks, it can be garbage. */
+	@Test
+	void aSolveThatAPlayerWaitsForCollectsBeforeItGivesUpALargeStep() {
+		long max = 8L * GIB, allowance = 32L * MIB;
+		var game = new PlayHeap(max);
+		game.freeBytes.set(Origin.OTHER.headroom(max) + GIB);
+		game.collection = () -> game.freeBytes.set(max);
+		var preset = TestContexts.preset();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), 42L, game.freeBytes::get,
+			() -> { throw new AssertionError("unexpected sampling"); }, game.collector, Origin.OTHER);
+		var plan = (LandmassPreparation.Plan) preparation.plan(LandmassPreparationTest.descriptor(preset), new LandmassPreparation.Budget(500_000));
+		try (var solve = preparation.new HeapAllowance(plan, game.account)) {
+			solve.admit(GIB, GIB - allowance);
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> solve.admit(4L * GIB, 4L * GIB - allowance));
+			assertEquals(0L, game.collector.collections(), "background work starts over later");
+
+			solve.waiter = () -> MemoryWaiter.CHUNK;
+			solve.admit(4L * GIB, 4L * GIB - allowance);
+			assertEquals(4L * GIB - allowance, game.account.reserved());
+			assertEquals(1L, game.collector.collections());
+		}
 	}
 
 	@Test

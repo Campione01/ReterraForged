@@ -13,7 +13,9 @@ import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 import com.sun.management.GarbageCollectorMXBean;
+import com.sun.management.HotSpotDiagnosticMXBean;
 import org.jetbrains.annotations.Nullable;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 
 /**
  * What is known about the free heap of the game while no landmass is computed. What a round of collections for a waiting player leaves
@@ -33,22 +35,36 @@ final class HeapCeiling {
 	/** G1 leaves regions that are nearly full of live data unswept: this share of the maximum heap may still be garbage. */
 	private static final int UNSWEPT_DIVISOR = 10;
 
-	/** What the JVM reports about its collections. Every method keeps the same order of collectors. */
+	/** What the JVM reports about its heap and its collections. Every method keeps the same order of collectors. */
 	interface Collections {
 		/** For an account whose heap is not the JVM's own: the game's collections say nothing about it. */
 		Collections NONE = new Collections() {
 			@Override public long[] completed() { return new long[0]; }
 			@Override public boolean whole(int collector) { return false; }
-			@Override public long usedAfterLast(int collector) { return -1L; }
+			@Override public boolean freesNewObjects(int collector) { return false; }
+			@Override public @Nullable Left last(int collector) { return null; }
 		};
 
 		/** How many collections each collector has completed. */
 		long[] completed();
 		/** Whether this collector looks at the whole heap, not only at new objects. */
 		boolean whole(int collector);
-		/** Heap bytes in use right after this collector's last run; negative when unknown. */
-		long usedAfterLast(int collector);
+		/** Whether its runs free new objects. After one that only marks, everything allocated since the last such run still counts as used. */
+		boolean freesNewObjects(int collector);
+		/** What this collector's last run has left; null before the first one and when it does not say. */
+		@Nullable Left last(int collector);
+		/** Size of the regions of this heap in bytes, see {@link HeapRegions}; 0 when it has none that a large array fills alone. */
+		default long regionBytes() { return 0L; }
 	}
+
+	/**
+	 * What a collection has left.
+	 *
+	 * @param run its number among the runs of its collector, from 1
+	 * @param endMillis when it ended, on the clock of the JVM
+	 * @param usedBytes the heap in use right after it
+	 */
+	record Left(long run, long endMillis, long usedBytes) {}
 
 	private record Reading(long freeBytes, long atNanos, boolean completed) {}
 
@@ -135,8 +151,8 @@ final class HeapCeiling {
 			long runs = now[i] - this.quietSince[i];
 			if (runs <= 0L) continue;
 			if (this.collections.whole(i)) marked = Math.max(marked, runs);
-			long after = this.collections.usedAfterLast(i);
-			if (after >= 0L) used = Math.min(used, after);
+			var left = this.collections.last(i);
+			if (left != null) used = Math.min(used, left.usedBytes());
 		}
 		return marked < MARKING_PAUSES || used == Long.MAX_VALUE ? Long.MAX_VALUE
 			: this.maxHeap - used + this.maxHeap / UNSWEPT_DIVISOR;
@@ -156,7 +172,9 @@ final class HeapCeiling {
 		}
 
 		@Override public long[] completed() {
-			return this.collectors.stream().mapToLong(collector -> Math.max(0L, collector.getCollectionCount())).toArray();
+			long[] runs = new long[this.collectors.size()];
+			for (int i = 0; i < runs.length; i++) runs[i] = Math.max(0L, this.collectors.get(i).getCollectionCount());
+			return runs;
 		}
 
 		@Override public boolean whole(int collector) { return whole(this.collectors.get(collector).getName()); }
@@ -167,14 +185,31 @@ final class HeapCeiling {
 				|| name.equals("parnew"));
 		}
 
-		@Override public long usedAfterLast(int collector) {
+		@Override public boolean freesNewObjects(int collector) { return freesNewObjects(this.collectors.get(collector).getName()); }
+
+		/** The two pauses of a marking of G1 have a collector of their own. */
+		static boolean freesNewObjects(String collector) { return !collector.equals("G1 Concurrent GC"); }
+
+		@Override public @Nullable Left last(int collector) {
 			var last = this.collectors.get(collector).getLastGcInfo();
-			if (last == null) return -1L;
+			if (last == null) return null;
 			long used = 0L;
 			for (var pool : last.getMemoryUsageAfterGc().entrySet()) {
 				if (this.heapPools.contains(pool.getKey())) used += pool.getValue().getUsed();
 			}
-			return used;
+			// The pauses of ZGC and Shenandoah do not say what is in use.
+			return used == 0L ? null : new Left(last.getId(), last.getEndTime(), used);
+		}
+
+		@Override public long regionBytes() {
+			var vm = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
+			if (vm == null) return 0L;
+			try {
+				return Boolean.parseBoolean(vm.getVMOption("UseG1GC").getValue()) ? Long.parseLong(vm.getVMOption("G1HeapRegionSize").getValue()) : 0L;
+			} catch (IllegalArgumentException unknownOption) {
+				// A JVM without this collector.
+				return 0L;
+			}
 		}
 	}
 }

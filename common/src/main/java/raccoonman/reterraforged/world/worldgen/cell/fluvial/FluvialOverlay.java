@@ -108,6 +108,11 @@ public interface FluvialOverlay {
 		return null;
 	}
 
+	/** Whether the river bed at a block column takes the bed material of its biome where the overlay has no exact material for it. */
+	default boolean biomeRiverBeds(int x, int z) {
+		return false;
+	}
+
 	/**
 	 * Whether the carver shield keeps the ground of a dry block column the overlay owns (FluvialCarverShield): the bank zone of its
 	 * nearest channel, a floodplain, or a lake shore. The position alone decides it, never a height, so every chunk gets the same

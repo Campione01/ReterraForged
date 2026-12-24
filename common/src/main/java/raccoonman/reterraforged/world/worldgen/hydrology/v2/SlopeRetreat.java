@@ -71,10 +71,14 @@ final class SlopeRetreat {
         }
     }
 
-    private static boolean dry(ErosionState state, int i) {
+    /** Whether the stored change may fade out over this node: dry land that no fill holds up. */
+    static boolean dry(ErosionState state, int i) {
         return state.active(i) && (state.epochOwned == null || state.epochOwned[i] != 0)
             && state.lakeId.get(i) < 0 && (state.flags[i] & (NodeFlags.FIXED | NodeFlags.LAKE_OUTLET | NodeFlags.FILLED)) == 0;
     }
+
+    // The water of regained shore ends between its nodes. The slope behind it is the one that the dry shore had.
+    private boolean fades(int i) { return dry(state, i) || writes.regainedShore(i); }
 
     private static boolean available(ErosionState state, int i) {
         return dry(state, i) && (state.floorRecord == null || state.floorRecord.step(i) == 0);
@@ -302,7 +306,7 @@ final class SlopeRetreat {
                         if (requests[i] == 0) continue;
                         requests[i] = 0;
                         // Every pair starts at an interior sample whose nearest node is i.
-                        if (!dry(state, i)) continue;
+                        if (!fades(i)) continue;
                         for (int offset : state.lattice.offset) {
                             if (support[i] != support[i + offset]) {
                                 requests[i] = SCANNED;
@@ -439,7 +443,7 @@ final class SlopeRetreat {
     private void pair(int source, int i, int j, int a, int b, double wa, double wb, double ca, double cb,
                       boolean axial) {
         if (wa == wb && (wa == 1 || wa == 0)) return;
-        if (!dry(state, i) || !dry(state, j)) return;
+        if (!fades(i) || !fades(j)) return;
         double limit = Math.min(state.criticalSlopeAt(i), state.criticalSlopeAt(j));
         double scale = axial ? 1 : 1 / Math.sqrt(2);
         double grade = Math.abs(wa * ca - wb * cb) * scale;

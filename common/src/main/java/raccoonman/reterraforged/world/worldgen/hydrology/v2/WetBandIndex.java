@@ -12,7 +12,6 @@ import java.util.function.Predicate;
  * even when smoothing inserts several samples between the original endpoints. */
 final class WetBandIndex {
     private static final int CELL = 64;
-    private static final double THIN_MARGIN = ChannelVectors.THIN_POSITION + 0.5 * ChannelVectors.THIN_WIDTH;
     private final Map<Long, List<Band>> cells = new HashMap<>();
     private final Map<Integer, Set<Long>> occupied = new HashMap<>();
     private Map<Integer, Integer> firstBlocked;
@@ -114,7 +113,7 @@ final class WetBandIndex {
     }
 
     private double reserve(Band band) {
-        return band.radius() + Math.min(0.5 * spacing, band.radius()) + THIN_MARGIN;
+        return band.radius() + Math.min(0.5 * spacing, band.radius()) + ChannelVectors.THIN_MARGIN;
     }
 
     void add(Band band, Set<Long> keys) {
@@ -157,7 +156,7 @@ final class WetBandIndex {
             // Dropping a knot can shift the chord and increase its half-width. Reserve both errors
             // for a third stream, without enlarging the receiver or inventing a shared pin.
             double nd = band.stream == receiver ? band.normalizedDistance(x, z)
-                : band.distance(x, z, band.fraction(x, z)) / (band.radius() + THIN_MARGIN);
+                : band.distance(x, z, band.fraction(x, z)) / (band.radius() + ChannelVectors.THIN_MARGIN);
             if (nd >= 1) continue;
             if (band.stream != receiver) {
                 if (incomingCap.test(band)) continue;

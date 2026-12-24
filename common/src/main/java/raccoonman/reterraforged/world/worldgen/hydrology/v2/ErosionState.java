@@ -38,6 +38,8 @@ public final class ErosionState {
     public SparseColumn minElevation;
     public final double seaLevel;
     public int activeCount;
+    /** The regions of the heap that the solve is admitted to. Every figure of its columns counts what they leave empty there. */
+    HeapRegions regions = HeapRegions.NONE;
     boolean regularEvolution;
     // One solve owns the Q5 memo lease between the two pack passes.
     ValleyGradeProjection.Pending pendingValley;
@@ -47,8 +49,8 @@ public final class ErosionState {
     float[] openingNativeCover;
     /** The cover already exists, all zero, in a column that belongs to the input. */
     boolean openingCoverLent;
-    /** Bytes of the layers that a publication has given back after its landforms. */
-    private long retiredLayers;
+    /** Rock and rain are copies that the solve made for itself, not columns of its input. */
+    boolean ownsDrivers;
     boolean retainFinalSlopeMaterial;
     int safetyShortfalls, safetyFallbackGroups, safetyFallbackColumns;
     java.util.Map<Integer, SlopeCover> finalSlopeCover = java.util.Map.of();
@@ -361,10 +363,71 @@ public final class ErosionState {
         return beds;
     }
 
-    boolean hasOwnBeds() { return ownBedCount != 0; }
+    /** Nodes with a bed of their own. */
+    int ownBeds() { return ownBedCount; }
 
-    /** Heap bytes of the beds that differ from the datum. */
-    long ownBedBytes() { return ownBeds == null ? 0L : ownBeds.retainedBytes(); }
+    /** Heap bytes that the layers and masks can still take. They write to active nodes, which lie in at most {@code land} pages of
+     * {@link SparseWords}, and only the shoals before the mouths write anywhere else. */
+    long layerGrowth(int land) {
+        int n = lattice.size;
+        long bytes = 0;
+        for (SparseWords layer : new SparseWords[] {lakeId, lastDrop, minElevation, supply, lakeBedFill}) {
+            if (layer != null) bytes += layer.growthBytes(land);
+        }
+        for (SparseWords layer : new SparseWords[] {seaFill, deposited}) {
+            if (layer != null) bytes += layer.growthBytes(seaFill == null ? land : Math.ceilDiv(n, SparseWords.PAGE));
+        }
+        if (lakeBedFill != null) bytes += ownBeds == null ? SparseWords.bytes(n, land) : ownBeds.growthBytes(land);
+        if (floorRecord != null) bytes += floorRecord.growthBytes(land);
+        // The first capture opens the corridors.
+        if (corridor == null) bytes += regions.bytes(n);
+        return epochWriteMask == null ? bytes : bytes + epochWriteMask.growthBytes(n);
+    }
+
+    /** Heap bytes of the layers and masks of any state at most, while no more than {@code land} pages of {@link SparseWords} hold
+     * land. The two layers of its drivers are among them, the columns and the arrays of the lakes are not. */
+    static long maximumLayers(int nodes, int land) {
+        return layers(nodes, land, Math.ceilDiv(nodes, SparseWords.PAGE));
+    }
+
+    /** The same when {@code wet} pages of the two layers that reach into the sea are in use. */
+    static long layers(int nodes, int land, int wet) {
+        // By land: lake ids, last drops, lowest heights, supply, lake fill and own beds. With the sea: sea fill and deposits.
+        return (6 + 2) * SparseWords.bytes(nodes, land) + 2 * SparseWords.bytes(nodes, wet) + FloorRecord.bytes(nodes, land)
+            + EpochWriteMask.maximumBytes(nodes);
+    }
+
+    /** Heap bytes at most of what {@link #keepSettledTerrain} leaves beside the input and {@link SolverColumns#PUBLISHED}, with so many
+     * pages of each layer in use and lake arrays of {@code lakes} slots. */
+    static long settledBytes(int nodes, int land, int lakes, HeapRegions regions) {
+        // Alluvium and corridors, lake ids, lowest heights and supply, levels and outlets of the lakes, and the marks.
+        return regions.bytes((long) Float.BYTES * nodes) + regions.bytes(nodes) + 3 * SparseWords.bytes(nodes, land)
+            + (long) (Float.BYTES + Integer.BYTES) * lakes + EpochWriteMask.maximumBytes(nodes);
+    }
+
+    /** Heap bytes of the columns that a solve has only when it does not borrow its drivers, or with cliff shares, a start surface of
+     * its own or the bands of a partition. They stay through the epochs. */
+    long ownColumns() {
+        return (ownsDrivers ? regions.bytes(kRock) + regions.bytes(rain) : 0L)
+            + (openingCoverLent ? 0L : regions.bytes((long) Float.BYTES * lattice.size)) + regions.bytes(cliff)
+            + (initialSurface == z0 ? 0L : regions.bytes(initialSurface)) + regions.bytes(bandBase) + SolverColumns.bytes(band);
+    }
+
+    /** Heap bytes of the columns and layers that this state holds beyond the input and {@link SolverColumns#SETTLED}. The runoff is
+     * charged with the climate that it comes from, the shared step columns by who uses them. */
+    long heldBytes() {
+        long bytes = (z0 == terrain ? 0L : regions.bytes(z0)) + (initialSurface == z0 ? 0L : regions.bytes(initialSurface))
+            + (ownsDrivers ? regions.bytes(kRock) + regions.bytes(rain) : 0L) + regions.bytes(baseSlope)
+            + regions.bytes(alluvium) + (openingCoverLent ? 0L : regions.bytes(openingNativeCover))
+            + regions.bytes(cliff) + regions.bytes(corridor) + SolverColumns.bytes(lakeLevel) + SolverColumns.bytes(lakeOutlet)
+            + regions.bytes(bandBase) + SolverColumns.bytes(band);
+        for (SparseWords layer : new SparseWords[] {lakeId, lastDrop, minElevation, supply, lakeBedFill, seaFill, deposited, ownBeds}) {
+            bytes += SolverColumns.bytes(layer);
+        }
+        if (floorRecord != null) bytes += floorRecord.retainedBytes();
+        if (epochWriteMask != null) bytes += epochWriteMask.heldBytes();
+        return epochDrivers == null ? bytes : bytes + epochDrivers.heldBytes();
+    }
 
     // A bed that equals the datum of the moment is still the node's own: the two move by different rules in a rescale.
     boolean preserveSubmergedBed(int node, float ground, float cover) {
@@ -420,10 +483,8 @@ public final class ErosionState {
      */
     void keepSettledTerrain() {
         openingNativeCover = null;
-        long layers = ErosionSolver.layerBytes(this);
         lakeBedFill = seaFill = deposited = null;
         floorRecord = null;
-        retiredLayers += layers - ErosionSolver.layerBytes(this);
         z0 = null;
         runoff = null;
         epochDrivers = null;
@@ -431,9 +492,6 @@ public final class ErosionState {
         ownBedCount = 0;
         if (epochWriteMask != null) epochWriteMask.releaseBasins();
     }
-
-    /** Heap bytes that {@link #keepSettledTerrain} gave back and that the ledger still counts. */
-    long retiredLayerBytes() { return retiredLayers; }
 
     /** 5b: removes up to {@code amount} of node i's alluvium (a lowering takes the cover first, the youngest deposit first). */
     public void takeAlluvium(int i, double amount) {

@@ -83,6 +83,8 @@ public final class FluvialReader implements AutoCloseable {
         }
     }
 
+    /** Stands for this reader alone. A scratch can keep it without keeping the reader of a closed world alive. */
+    final Object identity = new Object();
     final StoredForm.Header h;
     final TileSource tiles;
     final ChannelVectors v;
@@ -164,7 +166,11 @@ public final class FluvialReader implements AutoCloseable {
             r.waterSearch, r.sideReach, r.sideBankSlope, r.sideWallSlope, r.sideRadius, r.sideBenchFrom, r.sideBenchWidths,
             r.sideClimb, r.sideApron, r.leveeSlope, r.levelWindow, r.bendInherit, r.bendAsymmetry, r.lakeStrip,
             r.sameLakeInletBed ? 1 : 0, r.localBankFreeboard ? 1 : 0, r.c4Hydraulics ? 1 : 0,
-            r.confinedTerrainWrites ? 1 : 0, r.riserWidth, r.cliffBands, r.layerThickness, r.cliffSlope, r.talusSlope};
+            terrainRules(r), r.riserWidth, r.cliffBands, r.layerThickness, r.cliffSlope, r.talusSlope};
+    }
+
+    private static int terrainRules(ReadParameters r) {
+        return (r.confinedTerrainWrites ? 1 : 0) + (r.heldBetweenRivers ? 2 : 0);
     }
 
     Derived derived() { return derived; }
@@ -751,7 +757,7 @@ public final class FluvialReader implements AutoCloseable {
         same &= parameter(key, 23, "bendAsymmetry", rp.bendAsymmetry);
         same &= parameter(key, 24, "lakeStrip", rp.lakeStrip);
         same &= key != null && key[25] == (rp.sameLakeInletBed ? 1 : 0) && key[26] == (rp.localBankFreeboard ? 1 : 0)
-            && key[27] == (rp.c4Hydraulics ? 1 : 0) && key[28] == (rp.confinedTerrainWrites ? 1 : 0);
+            && key[27] == (rp.c4Hydraulics ? 1 : 0) && key[28] == terrainRules(rp);
         same &= parameter(key, 29, "riserWidth", rp.riserWidth);
         same &= parameter(key, 30, "cliffBands", rp.cliffBands);
         same &= parameter(key, 31, "layerThickness", rp.layerThickness);
@@ -789,6 +795,11 @@ public final class FluvialReader implements AutoCloseable {
             if (t == 1.0) return withLip(q, t, derived.sectionEnd[q]);
         }
         return effectiveLevel(q, t);
+    }
+
+    /** No {@link #sectionLevel} on segment q lies below this: a stream never rises, and an outlet keeps the higher stored level. */
+    double lowestSectionLevel(int q) {
+        return derived.sectionEnd == null || runs.bendInherit != rp.bendInherit ? Double.NEGATIVE_INFINITY : derived.sectionEnd[q];
     }
 
     double effectiveLevel(int q, double t) {
@@ -1039,8 +1050,9 @@ public final class FluvialReader implements AutoCloseable {
     /** Caller-owned scratch for one reader thread, reused across detailed point queries. */
     public static final class PointDetail implements AutoCloseable {
         private static final String PART = "point-detail";
-        // Wrapper and both BlockSamples, each with two cubic weight rows and a segment buffer.
-        private static final long FIXED = 144 + 2 * (480 + 2 * AdaptiveLeaves.arrayBytes(4 * 8) + AdaptiveLeaves.arrayBytes(32 * 4));
+        // Wrapper and both BlockSamples, each with two cubic weight rows, a segment buffer and its channel windows.
+        private static final long FIXED = 144 + 2 * (480 + 2 * AdaptiveLeaves.arrayBytes(4 * 8) + AdaptiveLeaves.arrayBytes(32 * 4)
+            + ChannelWindow.bytes());
         private final BlockSample sample = new BlockSample();
         private final BlockSample bare = new BlockSample();
         private final PointMembershipIndex.Detail members;
@@ -1617,7 +1629,7 @@ public final class FluvialReader implements AutoCloseable {
         int ox = tx * StoredForm.TILE - StoredForm.APRON_LO, oz = tz * StoredForm.TILE - StoredForm.APRON_LO;
         int nx = (int) Math.floor(u + 0.5), nz = (int) Math.floor(v + 0.5);
         int nearest = (nz - oz) * StoredForm.EDGE + nx - ox;
-        double support = rp.confinedTerrainWrites ? writeSupport(tile, nearest, u - nx, v - nz) : 1.0;
+        double support = RasterStencil.support(rp, tile, nearest, u - nx, v - nz);
         if (support <= 0) return false;
         CubicBSpline.weights(u - iu, scratch.wu);
         CubicBSpline.weights(v - iv, scratch.wv);

@@ -63,18 +63,14 @@ public class AdaptiveFlowStorageTest {
         var state = new ErosionState(lattice, new float[nodes], new byte[nodes], driver, driver, 0);
         var topology = new EpochDrainage(state, new FlowRouting(lattice));
         var transaction = new EpochTransaction(state, topology, ErosionParameters.builder().build(), SolveControl.NONE, null);
-        var planation = new LateralPlanation(lattice);
-        // Empty rollback pages are allocated on demand, so only the planation knobs exist before the first save.
-        long knobs = 1024L * (Integer.BYTES + 2 * Float.BYTES);
-        long initial = knobs;
-        assertEquals(initial, ErosionSolver.retainedEpochBytes(state, transaction, planation, null));
+        // Rollback pages are allocated on demand.
+        assertEquals(0, transaction.retainedRollbackBytes());
         state.lastDrop.set(1, 1);
         transaction.begin(new Round6Contracts.EpochKey("wide", 30, 5), new SedimentTransport.Report(), true);
         // Two bitmap words and one short page hold the nonzero lastDrop block. The lake ids are all empty.
         long lastDrop = 2L * Long.BYTES + (long) Float.BYTES * nodes;
         long lakeIds = 2L * Long.BYTES;
-        assertEquals(initial + 2L * Float.BYTES * nodes + lastDrop + lakeIds,
-            ErosionSolver.retainedEpochBytes(state, transaction, planation, null));
+        assertEquals(2L * Float.BYTES * nodes + lastDrop + lakeIds, transaction.retainedRollbackBytes());
         transaction.rollback();
     }
 
@@ -89,11 +85,18 @@ public class AdaptiveFlowStorageTest {
         var flow = new FlowRouting(lattice);
         var transport = new SedimentTransport(lattice);
         var parameters = ErosionParameters.builder().build();
-        long common = ErosionSolver.graphMaterial(state, flow, null) - flow.retainedStackScratchBytes();
-        assertEquals(24L * size, ErosionSolver.publicationMaterial(state)); // five retired columns plus live supply
+        state.epochColumns = new EpochColumns(size, false);
+        var work = new EpochWork();
+        work.lakes = new LakeEvolution(lattice, state.epochColumns);
+        work.sediment = transport;
+        var topology = new EpochDrainage(state, flow);
+        var ledger = new EpochLedger(state, topology, flow, work,
+            new EpochTransaction(state, topology, parameters, SolveControl.NONE, null), null, 0);
+        long common = ledger.columns();
         long initial = flow.retainedStackScratchBytes();
         assertEquals(0, initial);
-        assertEquals(0, transport.retainedTransportScratchBytes());
+        long shoals = transport.retainedTransportScratchBytes();
+        assertEquals(256L * Integer.BYTES, shoals);
         java.util.Arrays.fill(flow.receiver, -1);
         flow.receiver[2 * lattice.width + 3] = 2 * lattice.width + 2;
         try (var one = new RowParallel(1); var two = new RowParallel(2)) {
@@ -103,16 +106,20 @@ public class AdaptiveFlowStorageTest {
             flow.buildStack(state, two);
             long routing = serial; // parallel bands reuse the output stack
             assertEquals(routing, flow.retainedStackScratchBytes());
-            assertEquals(common + routing, ErosionSolver.graphMaterial(state, flow, transport));
+            assertEquals(common + routing, ledger.besideGraph());
+            long beforeTransport = state.heldBytes();
             transport.apply(state, flow, parameters, new SedimentTransport.Report(), two);
-            assertEquals((long) Float.BYTES * size, transport.retainedTransportScratchBytes());
+            long layers = state.heldBytes() - beforeTransport;
+            long loads = 2L * Float.BYTES * size; // what moves and what lakes hold
+            assertEquals(loads + shoals, transport.retainedTransportScratchBytes());
+            assertEquals(common + layers + loads, ledger.columns());
             state.seaFill = new SparseColumn(size, 0f);
-            assertEquals(28L * size, ErosionSolver.publicationMaterial(state));
+            assertEquals(common + layers + loads + state.seaFill.retainedBytes(), ledger.columns());
             transport.apply(state, flow, parameters, new SedimentTransport.Report(), two);
-            long transportBytes = (long) Float.BYTES * size + 3L * Long.BYTES * Math.ceilDiv(size, Long.SIZE);
-            assertEquals(transportBytes, transport.retainedTransportScratchBytes());
-            assertEquals(common + routing + (long) Float.BYTES * size + transportBytes,
-                ErosionSolver.graphMaterial(state, flow, transport));
+            layers = state.heldBytes() - beforeTransport;
+            long marks = 3L * Long.BYTES * Math.ceilDiv(size, Long.SIZE);
+            assertEquals(loads + shoals + marks, transport.retainedTransportScratchBytes());
+            assertEquals(common + layers + routing + loads + marks, ledger.besideGraph());
             flow.releaseStackScratch();
             assertEquals(0, flow.retainedStackScratchBytes());
             assertEquals(2, flow.stackSize);
@@ -268,10 +275,16 @@ public class AdaptiveFlowStorageTest {
             .withDriverControls(new HydrologyInput.DriverControlSource(controls, "a".repeat(64))).withAdaptiveEpoch(adaptive);
         var detailed = HydrologySolver.solveDetailed(input, false);
         var published = HydrologySolver.solveForPublication(input);
-        // Five topology columns and five sediment layers remain in the publication calculation.
-        // Only detailed retains cliff. Both need opening cover until the last heritage consumers finish.
-        assertEquals(java.util.List.of(48L * n, 44L * n), atShore);
-        assertEquals(java.util.List.of(48L * n, 40L * n), atFinish);
+        // Only detailed retains cliff, and the empty layers of the last drop and of the drivers' supply. Both need the opening
+        // cover until the last heritage consumers finish. With it go three empty layers and the cohesion of the drivers.
+        long empty = new SparseColumn(n, 0f).retainedBytes();
+        var cohesion = new SparseColumn(n, 0f);
+        cohesion.set(center, 1f);
+        assertEquals(4L * n + 2 * empty, atShore.get(0) - atShore.get(1));
+        assertEquals(atShore.get(0), atFinish.get(0));
+        assertEquals(4L * n + 3 * empty + cohesion.retainedBytes(), atShore.get(1) - atFinish.get(1));
+        // Rock and rain are copies here and the alluvium stays, with single bits a node beside them.
+        assertTrue(atFinish.get(1) >= 12L * n && atFinish.get(1) < 14L * n, atFinish::toString);
         assertTrue(detailed.solve.routing.retainedStackScratchBytes() > 0);
         assertEquals(0, published.solve.routing.retainedStackScratchBytes());
         assertNull(published.solve.routing.exitScratch);

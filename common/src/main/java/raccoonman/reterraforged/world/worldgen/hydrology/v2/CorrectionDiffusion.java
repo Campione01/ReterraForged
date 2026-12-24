@@ -20,6 +20,8 @@ public final class CorrectionDiffusion {
     private static final int EXCLUDED = NodeFlags.FIXED | NodeFlags.LAKE_OUTLET | NodeFlags.FLOODPLAIN | NodeFlags.FILLED;
     private static final int ZERO_CORRECTION = NodeFlags.BASE | NodeFlags.LAKE | NodeFlags.FILLED;
 
+    /** Heap bytes of the three columns. */
+    static long columnBytes(int nodes, HeapRegions regions) { return 2 * regions.bytes((long) Float.BYTES * nodes) + regions.bytes(nodes); }
     private final Lattice lattice;
     private final float[] next;
     /** 5b: 1 / Sc of the hillslope flux per node (active nodes; +inf elsewhere), filled on first use. */
@@ -31,6 +33,8 @@ public final class CorrectionDiffusion {
         this.lattice = lattice;
         this.next = new float[lattice.size];
     }
+
+    long heldBytes(HeapRegions regions) { return regions.bytes(next) + regions.bytes(inverseCritical) + regions.bytes(zone); }
 
     private static boolean eligible(byte flag, float area, double areaMax) {
         return (flag & EXCLUDED) == 0 && area < areaMax;
@@ -179,9 +183,16 @@ public final class CorrectionDiffusion {
             position = new NodeRanks(lattice.size);
         }
 
-        long retainedFaceBytes() {
-            return Double.BYTES * ((long) east.length + south.length + outgoingScale.length + incomingScale.length);
+        long retainedFaceBytes() { return NodeRanks.bytes(lattice.size) + columnBytes(); }
+
+        /** Heap bytes of the columns with one entry for each slot. They only grow. */
+        long columnBytes() {
+            return SolverColumns.bytes(east) + SolverColumns.bytes(south) + SolverColumns.bytes(outgoingScale)
+                + SolverColumns.bytes(incomingScale);
         }
+
+        /** Heap bytes that a pass over so many slots allocates before it drops the old columns. */
+        long missingBytes(int slots) { return slots <= east.length ? 0L : 4L * Double.BYTES * slots; }
 
         record Report(double pairedCubicBlocks, double carriedCubicBlocks, double talusCubicBlocks,
                       double discretizationResidual) {}

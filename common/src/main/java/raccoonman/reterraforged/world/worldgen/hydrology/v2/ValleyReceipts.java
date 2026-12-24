@@ -4,13 +4,9 @@ import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.Map;
-import java.util.zip.DataFormatException;
-import java.util.zip.Deflater;
-import java.util.zip.Inflater;
 
 /**
  * Exact, one-consumer evidence for projection reuse. Groups claim their pages
@@ -22,14 +18,17 @@ final class ValleyReceipts {
     private final Map<Integer, Page> pages = new HashMap<>();
     private final Map<Integer, Profile> fine = new HashMap<>();
     private final Map<Integer, Panel> panels = new HashMap<>();
+    private static final long PAGE_BYTES = 192;
     private static final long PROFILE_BYTES = 192;
     private static final long PANEL_BYTES = 288;
     final LinkedList<Profile> deferred = new LinkedList<>();
     private final LinkedList<Panel> cold = new LinkedList<>();
     private final long limit;
     private long bytes = 1024;
-    // Share of the same handoff kept for the dry residual receipt.
-    static final long RELIEF = 256L << 10;
+    // Share of the same handoff kept for the dry residual receipt. Without it
+    // the whole pass is solved twice. It holds half a million basin answers,
+    // the largest pass so far recorded 445,293.
+    static final long RELIEF = 10L << 20;
     static final int KEY_NODES = 4096;
     static final long KEY_BYTES = 1024 + 12L * KEY_NODES;
     private Relief relief;
@@ -42,7 +41,7 @@ final class ValleyReceipts {
     record Profile(int anchor, int reach, long low, boolean seed, boolean wide, long[] basin) {}
     record Group(int[] members, int[] moves, long rows, long rounds) {}
     record Panel(int anchor, int radius, boolean wide, int expansions, boolean truncated,
-                 BitSet hot, long[] basin, Group group) {}
+                 ValleyHollows hot, long[] basin, Group group) {}
 
     // A receipt's minimum charge covers its pending entry and list node. Use
     // the memo reservation, so optional evidence cannot crowd out the solve.
@@ -55,7 +54,7 @@ final class ValleyReceipts {
         long ceiling = limit - RELIEF - PANEL_BYTES;
         if (bytes + PANEL_BYTES * cold.size() > ceiling) return;
         trim(ceiling);
-        cold.addLast(new Panel(anchor, radius, wide, expansions, false, new BitSet(), null, null));
+        cold.addLast(new Panel(anchor, radius, wide, expansions, false, ValleyHollows.none(), null, null));
     }
 
     // Groups and their pages take priority, then cold panels, then profiles.
@@ -86,38 +85,24 @@ final class ValleyReceipts {
         return true;
     }
 
-    // The value is immutable. Only a memo removed from the weak handoff is
-    // checked, and all checks finish before the output is applied.
+    // Only a memo removed from the weak handoff is checked, and all checks
+    // finish before the output is applied.
     static final class Page {
-        private final byte[] data;
+        private final byte[] digest;
         private int result;
 
-        Page(byte[] data) { this.data = data; }
+        Page(byte[] digest) { this.digest = digest; }
 
         boolean matches(ValleyGradeProjection.Inputs in, int base) {
-            if (result != 0) return result > 0;
-            var inflater = new Inflater();
-            try {
-                inflater.setInput(data);
-                byte[] original = new byte[WORDS * 4];
-                result = inflater.inflate(original) == original.length && inflater.finished()
-                    && Arrays.equals(original, values(in, base)) ? 1 : -1;
-            } catch (DataFormatException invalid) {
-                result = -1;
-            } finally {
-                inflater.end();
-            }
+            if (result == 0) result = Arrays.equals(digest, digest(in, base)) ? 1 : -1;
             return result > 0;
         }
     }
 
-    // Planar byte order keeps nearby exponents, small offsets and flags together.
-    private static void put(byte[] data, int slot, int value) {
-        for (int b = 0; b < 4; b++) data[slot + b * WORDS] = (byte) (value >>> (b * 8));
-    }
-
-    private static byte[] values(ValleyGradeProjection.Inputs in, int base) {
-        byte[] data = new byte[WORDS * 4];
+    // The inputs of a page as a digest. In full they fill the memo of a large
+    // island with the evidence for only a part of its groups.
+    private static byte[] digest(ValleyGradeProjection.Inputs in, int base) {
+        var data = ByteBuffer.allocate(WORDS * 4);
         ErosionState state = in.state();
         int w = state.lattice.width;
         for (int z = 0; z < SIDE && base / w + z < state.lattice.height; z++) {
@@ -128,41 +113,30 @@ final class ValleyReceipts {
                 if (state.epochWriteMask.containsCommittedLand(j)) flags |= 1 << 24;
                 if (in.blocked().get(j)) flags |= 1 << 25;
                 int lake = state.lakeId.get(j);
-                put(data, at, flags);
-                put(data, at + 64, in.flow().receiver[j] - j);
-                put(data, at + 128, lake);
-                put(data, at + 192, Float.floatToRawIntBits(state.z0[j]));
-                put(data, at + 256, Float.floatToRawIntBits(state.z[j]));
-                put(data, at + 320, Float.floatToRawIntBits(in.dz()[j]));
-                put(data, at + 384, Float.floatToRawIntBits(in.floor()[j]));
-                put(data, at + 448, lake < 0 ? 0 : Float.floatToRawIntBits(state.lakeLevel[lake]));
+                data.position(at * 32);
+                data.putInt(flags).putInt(in.flow().receiver[j] - j).putInt(lake);
+                data.putInt(Float.floatToRawIntBits(state.z0[j])).putInt(Float.floatToRawIntBits(state.z[j]));
+                data.putInt(Float.floatToRawIntBits(in.dz()[j])).putInt(Float.floatToRawIntBits(in.floor()[j]));
+                data.putInt(lake < 0 ? 0 : Float.floatToRawIntBits(state.lakeLevel[lake]));
             }
         }
-        return data;
+        return sha().digest(data.array());
     }
 
     private boolean page(ValleyGradeProjection.Inputs in, int key, boolean save) {
         Page cached = pages.get(key);
         if (!save) return cached != null && cached.matches(in, key);
         if (cached != null) return true;
-        if (bytes + 192 >= limit - RELIEF) return false;
-        byte[] data = encode(values(in, key));
-        if (!room(192L + data.length)) return false;
-        pages.put(key, new Page(data));
+        if (!room(PAGE_BYTES)) return false;
+        pages.put(key, new Page(digest(in, key)));
         return true;
     }
 
-    static byte[] encode(byte[] raw) {
-        var encoder = new Deflater(Deflater.BEST_SPEED);
+    private static MessageDigest sha() {
         try {
-            encoder.setInput(raw);
-            encoder.finish();
-            byte[] out = new byte[raw.length + (raw.length >>> 4) + 128];
-            int used = encoder.deflate(out);
-            if (!encoder.finished()) throw new IllegalStateException("Incomplete valley snapshot");
-            return Arrays.copyOf(out, used);
-        } finally {
-            encoder.end();
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException(missing);
         }
     }
 
@@ -216,13 +190,11 @@ final class ValleyReceipts {
 
     void savePanel(ValleyGradeProjection.Inputs in, Panel entry, Group group) {
         int h = (int) in.state().lattice.spacing;
-        long cost = PANEL_BYTES + 8L * Math.ceilDiv(entry.hot.length(), 64);
-        if (!room(cost)) return;
+        if (!room(PANEL_BYTES + entry.hot.bytes())) return;
         long[] mask = evidence(in, entry.anchor, Math.ceilDiv(entry.radius, h) + 5, null);
         if (mask == null) return;
-        BitSet retained = entry.hot.isEmpty() ? new BitSet() : BitSet.valueOf(entry.hot.toLongArray());
         panels.put(entry.anchor, new Panel(entry.anchor, entry.radius, entry.wide, entry.expansions,
-            entry.truncated, retained, mask, group));
+            entry.truncated, entry.hot, mask, group));
     }
 
     Group saveGroup(int[] members, int[] moves, long rows, long rounds) {
@@ -296,12 +268,7 @@ final class ValleyReceipts {
     }
 
     static byte[] reliefKey(ValleyGradeProjection.Inputs in, ValleyWater water) {
-        MessageDigest sha;
-        try {
-            sha = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException missing) {
-            throw new IllegalStateException(missing);
-        }
+        var sha = sha();
         ErosionState s = in.state();
         int n = s.lattice.size;
         ByteBuffer buffer = ByteBuffer.allocate(16 + 12 * KEY_NODES);

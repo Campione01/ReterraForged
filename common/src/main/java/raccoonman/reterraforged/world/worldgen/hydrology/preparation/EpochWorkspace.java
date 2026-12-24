@@ -5,6 +5,7 @@ import java.util.function.LongConsumer;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochEnvelope;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochRollbackPages;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
@@ -20,6 +21,8 @@ final class EpochWorkspace implements ErosionSolver.MaterialLease, EpochRollback
 	private final Runnable release;
 	private volatile LongConsumer growth;
 	private int donors;
+	private EpochEnvelope.Counts counts;
+	private long kernels, kernelPeak;
 	private final FlowRouting.Lease traversal = new FlowRouting.Lease() {
 		@Override public void reserveRequired(long bytes) { pages.reserveRequired("stack", bytes); }
 		@Override public void cancelReservation(long bytes) { pages.reserveRequired("stack", -bytes); }
@@ -31,6 +34,7 @@ final class EpochWorkspace implements ErosionSolver.MaterialLease, EpochRollback
 		Runnable release, LongConsumer growth) {
 		this.scratch = scratch;
 		this.nodes = this.donors = nodes;
+		this.counts = EpochEnvelope.Counts.of(nodes);
 		this.reserve = reserve;
 		this.release = release;
 		this.growth = growth;
@@ -48,6 +52,11 @@ final class EpochWorkspace implements ErosionSolver.MaterialLease, EpochRollback
 		this.donors = donors;
 		this.saddles.bind(this.nodes);
 	}
+
+	@Override public void epochCounts(EpochEnvelope.Counts counts) { this.counts = counts; }
+
+	/** What the fixed epochs hold at most, for the donors and the saddle storage of {@link #bind}. */
+	EpochEnvelope envelope() { return EpochEnvelope.of(this.counts, this.donors, this.saddles.inMemoryPages()); }
 
 	/** Only a complete segment held by this workspace can reduce the resident saddle bound. */
 	long bootstrap() {
@@ -72,14 +81,26 @@ final class EpochWorkspace implements ErosionSolver.MaterialLease, EpochRollback
 	@Override public void allocated(long bytes) { this.pages.allocated("material", bytes); }
 	@Override public void retire(long bytes) { this.pages.retire("material", bytes); }
 	@Override public void reserveRollback(ErosionSolver.ProposalBudget budget) { this.reserve.accept(budget); }
-	@Override public void releaseRollback() { this.release.run(); }
+
+	@Override public synchronized void kernelScratch(long bytes) {
+		long next = Math.addExact(this.kernels, bytes);
+		this.pages.window("kernels", next);
+		this.kernels = next;
+		this.kernelPeak = Math.max(this.kernelPeak, next);
+	}
+
+	@Override public void releaseRollback() {
+		// Also after a step that failed between a list and its release.
+		kernelScratch(-this.kernels);
+		this.release.run();
+	}
 
 	@Override public void close() {
 		if (Boolean.getBoolean("rtf.fluvial.memoryMetrics")) {
 			System.err.println("RTF_EPOCH_MEMORY n=" + this.nodes + " donors=" + this.donors
 				+ " segment=" + this.saddles.reservedBytes() + " read=" + this.saddles.readBytes()
 				+ " written=" + this.saddles.writtenBytes() + " saddlePeak=" + this.saddles.peakBytes()
-				+ " combinedPeak=" + this.pages.peak() + " live=" + this.pages.live());
+				+ " combinedPeak=" + this.pages.peak() + " live=" + this.pages.live() + " kernelPeak=" + this.kernelPeak);
 		}
 		synchronized (this.saddles) {
 			try {

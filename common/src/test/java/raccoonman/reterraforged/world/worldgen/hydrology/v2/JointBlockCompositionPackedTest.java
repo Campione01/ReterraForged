@@ -26,11 +26,11 @@ class JointBlockCompositionPackedTest {
     @Test
     void jointSettlementPreservesOverwritesAndWithdrawsTheWholeTerrace() {
         var meter = new Meter();
-        var ground = new Flat(meter);
-        var cuts = List.of(new Cut(-6, -99, false), new Cut(-6, 0.5, true), new Cut(-6, -999, false),
-            new Cut(-6, 0.25, true), new Cut(-5, -2, false), new Cut(-5, 2, true),
-            new Cut(Long.MAX_VALUE, -0.0, false), new Cut(Long.MAX_VALUE, 0.0, false),
-            new Cut(-4, 0.2, false), new Cut(Long.MIN_VALUE, 0.75, false));
+        var ground = new Ground() {
+            @Override public double at(long column) { return column == -4 ? 0.2 : 1; }
+            @Override public boolean writeAllowed(long column) { return true; }
+            @Override public Lease lease() { return meter; }
+        };
         var allowances = List.of(new Allowance(12, -0.0), new Allowance(9, 1), new Allowance(3, 0.8));
         var groups = List.of(
             new Group(TERRACE, 5, List.of(new Lift(4, 9, 1.2), new Lift(-4, 9, 1.5))),
@@ -40,25 +40,21 @@ class JointBlockCompositionPackedTest {
             new Group(SAFETY, 99, List.of(new Lift(-4, 9, 0.9), new Lift(-4, 3, 0.6),
                 new Lift(-4, 3, 0.3), new Lift(-4, 9, 0.5))));
         int[] gates = {0};
-        try (Plan plan = compile(ground, cuts, allowances, groups, candidate -> {
+        try (Plan plan = compile(ground, allowances, groups, candidate -> {
             gates[0]++;
             assertEquals(candidate.bytes(), meter.live);
-            assertIterableEquals(List.of(Long.MIN_VALUE, -6L, -4L, 4L, Long.MAX_VALUE), candidate.changes().keySet());
+            assertIterableEquals(List.of(-4L, 4L), candidate.changes().keySet());
             assertEquals(1, candidate.withdrawals().size());
             assertThrows(UnsupportedOperationException.class, () -> candidate.changes().put(4L, 2.0));
         }, SolveControl.NONE)) {
             assertEquals(1, gates[0]);
             assertEquals(3, meter.allocations);
-            assertEquals(1024 + 2 * (wide(14) + wide(8)) + 3 * wide(3) + 6 * wide(3) + Lease.array(3), plan.bytes());
-            assertEquals(plan.bytes() + 112 + Lease.array(14) + 2 * wide(4) + 2 * wide(3), meter.peak);
-            assertEquals(0.75, plan.at(Long.MIN_VALUE, ground));
-            assertEquals(0.25, plan.at(-6, ground));
-            assertEquals(1, plan.at(-5, ground));
+            assertEquals(1024 + 2 * (wide(4) + wide(8)) + 3 * wide(3) + 6 * wide(3) + Lease.array(3), plan.bytes());
+            assertEquals(plan.bytes() + 112 + 2 * wide(4) + 2 * wide(3), meter.peak);
             assertEquals(1.5, plan.at(-4, ground));
             assertEquals(1, plan.at(3, ground));
             assertEquals(1.2, plan.at(4, ground));
             assertEquals(1, plan.at(5, ground));
-            raw(0x8000000000000000L, plan.at(Long.MAX_VALUE, ground));
             // Legacy sequence of binary64 subtractions. Summing deltas before debiting changes the low bits.
             assertEquals(3, plan.debits().size());
             debit(plan.debits().get(0), 3, 0x3fe6666666666666L, 0x3fb99999999999a4L);
@@ -85,7 +81,7 @@ class JointBlockCompositionPackedTest {
             new Group(DEPOSIT, 2, List.of(new Lift(-7, 4, 2.5))),
             new Group(DEPOSIT, 1, List.of(new Lift(8, 0, 3), new Lift(7, 1, 3),
                 new Lift(-5, 2, 0x1.0p54), new Lift(-7, 4, 2))));
-        try (Plan plan = compile(ground, List.of(), funds, groups, candidate -> {}, SolveControl.NONE)) {
+        try (Plan plan = compile(ground, funds, groups, candidate -> {}, SolveControl.NONE)) {
             assertEquals(Map.of(-7L, 2.5), plan.changes());
             assertEquals(new Debit(4, 1.5, 3.5), plan.debits().getLast());
             assertEquals(List.of(
@@ -95,20 +91,17 @@ class JointBlockCompositionPackedTest {
     }
 
     @Test
-    void originalFloorAndActiveNoOpSurviveLaterProposalsAndSafetyRefusal() {
+    void originalFloorSurvivesLaterProposalsAndSafetyRefusal() {
         var meter = new Meter();
         var ground = new Flat(meter);
         var first = new Group(SAFETY, 1, List.of(new Lift(-1, 0, 4)));
         var second = new Group(SAFETY, 2, List.of(new Lift(-1, 0, 6)));
         var funds = List.of(new Allowance(0, 10));
         Gate unreachable = candidate -> fail("invalid transaction reached Gate");
-        assertThrows(IllegalStateException.class, () -> compile(ground, List.of(), funds,
+        assertThrows(IllegalStateException.class, () -> compile(ground, funds,
             List.of(second, first), unreachable, SolveControl.NONE));
         meter.empty();
-        assertThrows(IllegalArgumentException.class, () -> compile(ground,
-            List.of(new Cut(-1, -2, false), new Cut(-1, 1, true)), funds, List.of(first), unreachable, SolveControl.NONE));
-        meter.empty();
-        Underfunded failure = assertThrows(Underfunded.class, () -> compile(ground, List.of(),
+        Underfunded failure = assertThrows(Underfunded.class, () -> compile(ground,
             List.of(new Allowance(0, 2)), List.of(first), unreachable, SolveControl.NONE));
         assertEquals(new Shortfall(SAFETY, 1, -1, 0, 3, 2, 1), failure.shortfall);
         meter.empty();
@@ -131,13 +124,13 @@ class JointBlockCompositionPackedTest {
         for (int n = 6; n > 1; n--) {
             var meter = new Meter();
             groups.add(new Group(SAFETY, 0, List.copyOf(repairs)));
-            var refusal = assertThrows(Underfunded.class, () -> compile(new Flat(meter), List.of(), funds, groups,
+            var refusal = assertThrows(Underfunded.class, () -> compile(new Flat(meter), funds, groups,
                 candidate -> fail("incomplete repair reached gate"), SolveControl.NONE));
             assertEquals(new Shortfall(SAFETY, 0, repairs.getFirst().column(), 0, 1, 0, n - 1), refusal.shortfall);
             assertEquals(0, reads[0]);
             assertEquals(2, meter.allocations);
             long plan = 1024 + 2 * wide(n) + 3 * wide(2);
-            long work = 112 + Lease.array(n) + wide(0) + wide(n) + 2 * wide(2);
+            long work = 112 + wide(0) + wide(n) + 2 * wide(2);
             assertEquals(plan + work, meter.peak);
             meter.empty();
             groups.removeLast();
@@ -145,7 +138,7 @@ class JointBlockCompositionPackedTest {
         }
         groups.add(new Group(SAFETY, 0, List.copyOf(repairs)));
         var meter = new Meter();
-        try (var plan = compile(new Flat(meter), List.of(), funds, groups, candidate -> {
+        try (var plan = compile(new Flat(meter), funds, groups, candidate -> {
             assertEquals(candidate.bytes(), meter.live);
             assertEquals(290, candidate.changes().size());
         }, SolveControl.NONE)) {
@@ -153,7 +146,7 @@ class JointBlockCompositionPackedTest {
             assertEquals(new Debit(1, 290, 734), plan.debits().getLast());
             assertTrue(plan.withdrawals().isEmpty());
             assertTrue(reads[0] >= 289);
-            assertTrue(meter.peak <= nativeBytes(0, 290, 2, groups.size(), 33, 289));
+            assertTrue(meter.peak <= nativeBytes(290, 2, groups.size(), 33, 289));
         }
         meter.empty();
     }
@@ -178,7 +171,7 @@ class JointBlockCompositionPackedTest {
             var meter = new Meter();
             meter.refuse = part;
             meter.refuseAfter = 2;
-            var refusal = assertThrows(IllegalStateException.class, () -> compile(new Flat(meter), List.of(), funds,
+            var refusal = assertThrows(IllegalStateException.class, () -> compile(new Flat(meter), funds,
                 groups, candidate -> fail("refused transaction reached gate"), SolveControl.NONE));
             assertEquals("refused", refusal.getMessage());
             assertEquals(part.equals("JOINT_WORK") ? 2 : 3, meter.allocations);
@@ -188,8 +181,6 @@ class JointBlockCompositionPackedTest {
 
     @Test
     void packedSettlementMatchesLegacyTreeMapsAcrossSharedColumns() {
-        var cuts = List.of(new Cut(-6, -8, false), new Cut(-6, 1, true), new Cut(-6, -12, false),
-            new Cut(-1, 0, false), new Cut(Long.MAX_VALUE, -0.0, false), new Cut(Long.MIN_VALUE, 0.5, false));
         var funds = List.of(new Allowance(4, 0.8), new Allowance(8, 2.5), new Allowance(0, 10), new Allowance(9, -0.0));
         var first = new Group(SAFETY, 1, List.of(new Lift(-1, 4, 0.3), new Lift(-1, 4, 0.2), new Lift(10, 8, 1.5)));
         var second = new Group(SAFETY, 2, List.of(new Lift(-1, 4, 0.55)));
@@ -200,9 +191,9 @@ class JointBlockCompositionPackedTest {
         for (var groups : List.of(List.of(funded, second, unfunded, deposit, first),
                 List.of(deposit, first, unfunded, funded), List.of(first, deposit, unfunded, funded))) {
             var old = new Trace(0);
-            var expected = legacy(old, cuts, funds, groups, ignored -> old.events.add("gate"), old);
+            var expected = legacy(old, funds, groups, ignored -> old.events.add("gate"), old);
             var current = new Trace(0);
-            try (var plan = compile(current, cuts, funds, groups, candidate -> {
+            try (var plan = compile(current, funds, groups, candidate -> {
                 current.events.add("gate");
                 assertIterableEquals(expected.changes.entrySet(), candidate.changes().entrySet());
                 assertEquals(expected.debits, candidate.debits());
@@ -224,23 +215,20 @@ class JointBlockCompositionPackedTest {
         var invalidSafety = new Group(SAFETY, 1, List.of(new Lift(-1, 0, 2), new Lift(5, 99, 3)));
         var empty = List.of(new Allowance(0, 0));
         var funded = List.of(new Allowance(0, 4));
-        sameFailure(List.of(), empty, List.of(unknown, safety, unknown), 0);
-        sameFailure(List.of(), empty, List.of(unknown, safety), 0);
-        sameFailure(List.of(), empty, List.of(unknown, invalidSafety), 0);
-        sameFailure(List.of(), funded, List.of(unknown, safety), 0);
-        sameFailure(List.of(), funded, List.of(unknown, safety), 3);
-        sameFailure(List.of(new Cut(3, 2, true)), funded,
-            List.of(safety, new Group(TERRACE, 1, List.of(new Lift(3, 0, 3)))), 0);
-        sameFailure(List.of(new Cut(2, Double.NaN, true)), List.of(new Allowance(-1, 0)),
-            List.of(unknown, safety, unknown), 0);
+        sameFailure(empty, List.of(unknown, safety, unknown), 0);
+        sameFailure(empty, List.of(unknown, safety), 0);
+        sameFailure(empty, List.of(unknown, invalidSafety), 0);
+        sameFailure(funded, List.of(unknown, safety), 0);
+        sameFailure(funded, List.of(unknown, safety), 3);
+        sameFailure(List.of(new Allowance(-1, 0)), List.of(unknown, safety, unknown), 0);
     }
 
-    private static void sameFailure(List<Cut> cuts, List<Allowance> funds, List<Group> groups, int cancelAt) {
+    private static void sameFailure(List<Allowance> funds, List<Group> groups, int cancelAt) {
         var old = new Trace(cancelAt);
-        var expected = assertThrows(RuntimeException.class, () -> legacy(old, cuts, funds, groups,
+        var expected = assertThrows(RuntimeException.class, () -> legacy(old, funds, groups,
             ignored -> fail("legacy invalid transaction reached gate"), old));
         var current = new Trace(cancelAt);
-        var actual = assertThrows(RuntimeException.class, () -> compile(current, cuts, funds, groups,
+        var actual = assertThrows(RuntimeException.class, () -> compile(current, funds, groups,
             ignored -> fail("invalid transaction reached gate"), current));
         assertEquals(expected.getClass(), actual.getClass());
         assertEquals(expected.getMessage(), actual.getMessage());
@@ -259,7 +247,7 @@ class JointBlockCompositionPackedTest {
         @Override public Lease lease() { return meter; }
         @Override public double at(long column) {
             events.add("read " + column);
-            return 1 + (column & 3) * 0.0625;
+            return column == -1 ? 0 : 1 + (column & 3) * 0.0625;
         }
         @Override public boolean writeAllowed(long column) {
             events.add("check " + column);
@@ -273,36 +261,29 @@ class JointBlockCompositionPackedTest {
     }
 
     @Test
-    void pagedCutsChargeUnusedCapacityAndDirectoryOverlapAndCanBeReplayed() {
+    void aPlanCanBeRepeatedAndRetiresItsTableAndItsViewsWhenClosed() {
         var meter = new Meter();
         int page = 1 << 14;
-        long pageBytes = 64 + 2 * wide(page) + Lease.array(page);
-        try (var cuts = new Cuts(meter)) {
-            for (int i = 0; i < page; i++) cuts.add(new Cut(-i, 0.5, false));
-            assertEquals(80 + wide(1) + pageBytes, cuts.bytes());
-            cuts.add(new Cut(-page, -0.0, true));
-            assertEquals(80 + wide(2) + 2 * pageBytes, cuts.bytes());
-            assertEquals(cuts.bytes() + wide(1), meter.peak);
-            assertEquals(cuts.bytes(), meter.live);
-            assertEquals(3, meter.allocations);
-            var ground = new Flat(meter);
-            for (int attempt = 0; attempt < 2; attempt++) {
-                Plan plan = compile(ground, cuts, List.of(), List.of(), candidate -> {
-                    assertEquals(cuts.bytes() + candidate.bytes(), meter.live);
-                }, SolveControl.NONE);
-                var view = plan.changes();
-                try (plan) {
-                    assertEquals(page + 1, view.size());
-                    raw(0x8000000000000000L, view.get((long) -page));
-                    assertEquals(0.5, plan.at(1 - page, ground));
-                }
-                plan.close();
-                assertEquals(0, plan.bytes());
-                assertThrows(IllegalStateException.class, view::size);
-                assertEquals(cuts.bytes(), meter.live);
+        var lifts = new ArrayList<Lift>();
+        for (int i = 0; i < page; i++) lifts.add(new Lift(-i, 0, 1.5));
+        lifts.add(new Lift(-page, 0, 2));
+        var groups = List.of(new Group(DEPOSIT, 0, lifts));
+        var ground = new Flat(meter);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Plan plan = compile(ground, List.of(new Allowance(0, page)), groups, candidate -> assertEquals(candidate.bytes(), meter.live),
+                SolveControl.NONE);
+            var view = plan.changes();
+            try (plan) {
+                assertEquals(page + 1, view.size());
+                assertEquals(2, view.get((long) -page));
+                assertEquals(1.5, plan.at(1 - page, ground));
             }
-            assertEquals(7, meter.allocations);
+            plan.close();
+            assertEquals(0, plan.bytes());
+            assertThrows(IllegalStateException.class, view::size);
+            assertEquals(0, meter.live);
         }
+        assertEquals(4, meter.allocations);
         meter.empty();
     }
 
@@ -311,12 +292,12 @@ class JointBlockCompositionPackedTest {
         var meter = new Meter();
         var ground = new Flat(meter);
         meter.refuse = "JOINT_WORK";
-        assertThrows(IllegalStateException.class, () -> compile(ground, List.of(), List.of(), List.of(),
+        assertThrows(IllegalStateException.class, () -> compile(ground, List.of(), List.of(),
             candidate -> fail("refused transaction reached Gate"), SolveControl.NONE));
         assertEquals(1, meter.allocations);
         meter.empty();
         meter.refuse = null;
-        assertThrows(IllegalArgumentException.class, () -> compile(ground, List.of(), List.of(), List.of(),
+        assertThrows(IllegalArgumentException.class, () -> compile(ground, List.of(), List.of(),
             candidate -> { throw new IllegalArgumentException(); }, SolveControl.NONE));
         meter.empty();
         boolean[] verified = {false};
@@ -324,8 +305,8 @@ class JointBlockCompositionPackedTest {
             @Override public boolean cancelled() { return verified[0]; }
             @Override public void progress(String stage, double fraction) {}
         };
-        assertThrows(CancellationException.class, () -> compile(ground, List.of(new Cut(1, 0, true)),
-            List.of(), List.of(), candidate -> verified[0] = true, control));
+        assertThrows(CancellationException.class, () -> compile(ground, List.of(), List.of(),
+            candidate -> verified[0] = true, control));
         assertTrue(verified[0]);
         meter.empty();
     }
@@ -334,26 +315,9 @@ class JointBlockCompositionPackedTest {
     // are shared with the packed implementation. No packed ordering or ledger helpers.
     private record LegacyPlan(NavigableMap<Long, Double> changes, List<Debit> debits, List<Shortfall> withdrawals) {}
 
-    private static LegacyPlan legacy(Ground base, List<Cut> cuts, List<Allowance> allowances, List<Group> groups,
+    private static LegacyPlan legacy(Ground base, List<Allowance> allowances, List<Group> groups,
                                      Consumer<LegacyPlan> gate, SolveControl control) {
         var groupOrder = Comparator.comparing(Group::phase).thenComparingLong(Group::id);
-        var lower = new TreeMap<Long, Double>();
-        var active = new TreeMap<Long, Double>();
-        int n = 0;
-        for (Cut cut : cuts) {
-            if ((n++ & 8191) == 0) control.check();
-            legacyEdit(base, cut.column(), cut.target());
-            double raw = base.at(cut.column());
-            if (!Double.isFinite(raw)) throw new IllegalArgumentException("Unknown lower envelope base");
-            if (cut.activeBed()) active.merge(cut.column(), Math.min(raw, cut.target()), Math::min);
-            else if (cut.target() < raw) lower.merge(cut.column(), cut.target(), Math::min);
-        }
-        // A dry historic groove has no authority over a resolved active bed.
-        active.forEach((column, height) -> {
-            if (height < base.at(column)) lower.put(column, height);
-            else lower.remove(column);
-        });
-
         var remaining = new TreeMap<Long, Double>();
         for (Allowance allowance : allowances) {
             if (allowance.id() < 0 || !Double.isFinite(allowance.available()) || allowance.available() < 0
@@ -369,11 +333,11 @@ class JointBlockCompositionPackedTest {
             }
         }
 
-        var changes = new TreeMap<>(lower);
+        var changes = new TreeMap<Long, Double>();
         var withdrawals = new ArrayList<Shortfall>();
         for (Group group : ordered) {
             control.check();
-            Shortfall failed = legacyApply(group, base, lower, active, changes, remaining, control);
+            Shortfall failed = legacyApply(group, base, changes, remaining, control);
             if (failed == null) continue;
             if (group.phase() == Phase.SAFETY) throw new Underfunded(failed);
             withdrawals.add(failed);
@@ -390,8 +354,7 @@ class JointBlockCompositionPackedTest {
         return plan;
     }
 
-    private static Shortfall legacyApply(Group group, Ground base, NavigableMap<Long, Double> lower,
-                                         NavigableMap<Long, Double> active,
+    private static Shortfall legacyApply(Group group, Ground base,
                                          NavigableMap<Long, Double> changes, NavigableMap<Long, Double> remaining,
                                          SolveControl control) {
         var lifts = new ArrayList<>(group.lifts());
@@ -412,8 +375,7 @@ class JointBlockCompositionPackedTest {
             if (!Double.isFinite(before)) throw new IllegalArgumentException("Unknown lift base");
             double needed = lift.target() - before;
             if (needed <= 0) continue;
-            if (active.containsKey(lift.column())) throw new IllegalArgumentException("Raise conflicts with active bed");
-            if (group.phase() == Phase.SAFETY && lift.target() - legacyHeight(lower, lift.column(), base) > 4) {
+            if (group.phase() == Phase.SAFETY && lift.target() - base.at(lift.column()) > 4) {
                 throw new IllegalStateException("Stitched lift exceeds four blocks at column " + lift.column());
             }
             double room = localRemaining.getOrDefault(lift.allowance(), global);

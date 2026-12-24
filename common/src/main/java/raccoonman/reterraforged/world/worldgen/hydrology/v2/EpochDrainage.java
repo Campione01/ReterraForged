@@ -5,12 +5,16 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-/** Exact outlet-constrained D8 drainage on an epoch's proposed surface. */
+/**
+ * Exact outlet-constrained D8 drainage on an epoch's proposed surface. A node drains to its steepest legal neighbour, with
+ * naturalReceivers by {@link FlowRouting#spread}. Either way the receiver depends only on the heights of the node and its eight
+ * neighbours, their lakes and the seed: a rebuild on restored ground finds the same one.
+ */
 public final class EpochDrainage implements Round6Contracts.Topology {
     /** A proposed surface can fail the routing checks without the solver or its workspace failing. */
-    static final class InvalidDrainage extends IllegalStateException {
+    public static final class InvalidDrainage extends IllegalStateException {
         private static final long serialVersionUID = 1L;
-        InvalidDrainage(String message) { super(message); }
+        public InvalidDrainage(String message) { super(message); }
     }
 
     private static final float UNREACHED = Float.POSITIVE_INFINITY;
@@ -20,15 +24,20 @@ public final class EpochDrainage implements Round6Contracts.Topology {
     private static final int ROW_BANDS = 128;
     /** Rank of a node whose receiver has to be found again. */
     private static final int STALE = -2;
+    private static final String NATURAL_RECEIVERS = "rtf.fluvial.receivers";
     private final ErosionState state;
     private final Lattice lattice;
     private final FlowRouting flow;
+    /** Of the rule {@link FlowRouting#spread}, or null while every node drains to its steepest neighbour. */
+    final ErosionParameters spreading;
     // Transport still needs this generation if a proposal is rolled back.
     private AdaptiveMaterialRouting entryPorts;
     // Work columns of a rebuild. The areas take their place once the stack is built, readers ask spill() and flatRank().
     private final float[] level;
     private int[] rank;
     private final SparseNodes spills, ranks;
+    /** Bytes a node of the columns, without the two that only keep single nodes. */
+    static final int COLUMN_BYTES = 2 * Integer.BYTES + Short.BYTES;
     private float[] tracedHeights;
     private final int[] basin;
     private int[] geometric;
@@ -63,7 +72,13 @@ public final class EpochDrainage implements Round6Contracts.Topology {
     }
 
     EpochDrainage(ErosionState state, FlowRouting flow, SaddleLease saddleLease) {
+        this(state, flow, saddleLease, null);
+    }
+
+    /** Null parameters stand for the steepest neighbour. */
+    EpochDrainage(ErosionState state, FlowRouting flow, SaddleLease saddleLease, ErosionParameters parameters) {
         this.saddleLease = Objects.requireNonNull(saddleLease);
+        spreading = parameters != null && parameters.naturalReceivers ? parameters : null;
         this.state = state;
         this.lattice = state.lattice;
         this.flow = flow;
@@ -78,6 +93,9 @@ public final class EpochDrainage implements Round6Contracts.Topology {
         linkHistory = new short[size];
         activeInRow = new int[lattice.height];
     }
+
+    /** Whether production solves of this JVM set naturalReceivers, the rule since producer 26. */
+    public static boolean naturalReceivers() { return Boolean.parseBoolean(System.getProperty(NATURAL_RECEIVERS, "true")); }
 
     private int bandRow(int band) { return LakeEvolution.edge(lattice.height, band, rowBands()); }
     private int rowBands() { return Math.min(lattice.height, ROW_BANDS); }
@@ -390,14 +408,21 @@ public final class EpochDrainage implements Round6Contracts.Topology {
      * A dry outlet surrounded by its own lake has no D8 step out. Only a failed flood can
      * change the registration. A finite minimax label on the far side of the shore proves
      * that a replacement can already drain without passing through the trapped lake.
+     * <p>
+     * If that helps no lake, the lakes have closed around larger ground, or leave into each other. Then the one with the lowest
+     * certified spill gets it for its outlet, and the caller floods again: that may free all the others.
      */
     private boolean replaceEnclosedOutlets(SolveControl control) {
+        return replaceEnclosedOutlets(control, true) || replaceEnclosedOutlets(control, false);
+    }
+
+    /** @param single for every lake that surrounds its outlet node, else for one lake of all whose outlet leads nowhere */
+    private boolean replaceEnclosedOutlets(SolveControl control, boolean single) {
         boolean[] enclosed = new boolean[state.lakeCount];
         int[] best = new int[state.lakeCount];
         Arrays.fill(best, -1);
         boolean[] priorExit = new boolean[state.lakeCount];
-        boolean any = false;
-        for (int lake = 0; lake < state.lakeCount; lake++) {
+        if (single) for (int lake = 0; lake < state.lakeCount; lake++) {
             int outlet = state.lakeOutlet[lake];
             if (outlet < 0 || level[outlet] != UNREACHED || !state.active(outlet)
                     || state.lakeId.get(outlet) >= 0 || lattice.onBorder(outlet)) continue;
@@ -409,10 +434,13 @@ public final class EpochDrainage implements Round6Contracts.Topology {
                 }
             }
             enclosed[lake] = surrounded;
-            any |= surrounded;
         }
-        if (!any) return false;
+        else for (int lake = 0; lake < state.lakeCount; lake++) {
+            int outlet = state.lakeOutlet[lake];
+            enclosed[lake] = outlet >= 0 && level[outlet] == UNREACHED;
+        }
 
+        int lowest = -1;
         for (int node = 0; node < lattice.size; node++) {
             if ((node & 0xFFFF) == 0) control.check();
             int lake = state.lakeId.get(node);
@@ -427,13 +455,14 @@ public final class EpochDrainage implements Round6Contracts.Topology {
                         && (prior && !priorExit[lake] || prior == priorExit[lake] && candidate < current))) {
                     best[lake] = candidate;
                     priorExit[lake] = prior;
+                    if (lowest < 0 || level[candidate] < level[best[lowest]]) lowest = lake;
                 }
             }
         }
 
         boolean changed = false;
         for (int lake = 0; lake < best.length; lake++) {
-            if (best[lake] < 0) continue;
+            if (best[lake] < 0 || !single && lake != lowest) continue;
             int old = state.lakeOutlet[lake];
             state.lakeOutlet[lake] = best[lake];
             if (Arrays.stream(state.lakeOutlet, 0, state.lakeCount).noneMatch(outlet -> outlet == old)) {
@@ -488,11 +517,34 @@ public final class EpochDrainage implements Round6Contracts.Topology {
     }
 
     private int downhill(int i) {
+        int best = steepest(i, false);
+        if (spreading == null || best < 0) return best;
+        if (crossesLake(i, best)) {
+            int beside = steepest(i, true);
+            if (beside >= 0) best = beside;
+        }
+        double fall = ((double) level[i] - level[i + lattice.offset[best]]) * lattice.inverseDistance[best];
+        return FlowRouting.spread(spreading, i, best, fall, sideFall(i, best, best + 7 & 7), sideFall(i, best, best + 1 & 7));
+    }
+
+    /**
+     * Whether this link of a land node runs between two nodes of one lake that touch at their corners, or between a lake and its
+     * outlet. The water of the lake would cross it there. A lower shore can tempt a node to do so, but only a node without any
+     * other lower neighbour may.
+     */
+    boolean crossesLake(int i, int direction) {
+        if ((direction & 1) == 0 || state.lakeId.get(i) >= 0) return false;
+        int left = i + lattice.offset[direction - 1], right = i + lattice.offset[direction + 1 & 7];
+        return state.lakeId.get(left) >= 0 && edge(left, right) || state.lakeId.get(right) >= 0 && edge(right, left);
+    }
+
+    /** Direction of the steepest legal fall, or -1. */
+    private int steepest(int i, boolean besideLakes) {
         int best = -1;
         double steepest = 0.0;
         for (int k = 0; k < 8; k++) {
             int j = i + lattice.offset[k];
-            if (!(level[j] < level[i]) || !edge(i, j)) continue;
+            if (!(level[j] < level[i]) || !edge(i, j) || besideLakes && crossesLake(i, k)) continue;
             double slope = ((double) level[i] - level[j]) * lattice.inverseDistance[k];
             if (slope > steepest || (slope == steepest && j < i + lattice.offset[best])) {
                 best = k;
@@ -500,6 +552,12 @@ public final class EpochDrainage implements Round6Contracts.Topology {
             }
         }
         return best;
+    }
+
+    private double sideFall(int i, int best, int direction) {
+        int j = i + lattice.offset[direction];
+        return edge(i, j) && !crossesLake(i, direction)
+            ? FlowRouting.sideFall(best, level[i], level[i + lattice.offset[best]], level[j], lattice.inverseDistance[direction]) : 0.0;
     }
 
     private int rankDirection(int i) {
@@ -853,15 +911,33 @@ public final class EpochDrainage implements Round6Contracts.Topology {
     }
 
     /** After the last commit no rebuild or restoration follows. The basins, the heights and the D8 flow keep their readers,
-     * {@link #flatRank} and {@link #geometricArea} refuse from then on. Returns the bytes of the columns that go, each
-     * counted with four a node as in {@link ErosionSolver#publicationMaterial}. */
-    long retireRouting() {
+     * {@link #flatRank} and {@link #geometricArea} refuse from then on. */
+    void retireRouting() {
         releaseSaddles();
-        long bytes = (long) Integer.BYTES * (geometric.length + linkHistory.length);
         rank = geometric = null;
         linkHistory = null;
-        return bytes;
     }
+
+    /** Heap bytes of the columns held now. The spill level is the area column of the flow, the saddles have a lease. */
+    long heldBytes() {
+        var regions = state.regions;
+        return regions.bytes(geometric) + regions.bytes(basin) + regions.bytes(linkHistory) + spills.retainedBytes()
+            + ranks.retainedBytes() + regions.bytes(tracedHeights) + SolverColumns.bytes(activeInRow)
+            + SolverColumns.bytes(outletAreas) + SolverColumns.bytes(outletRunoff) + SolverColumns.bytes(bandRunoff) + heap.heldBytes(regions);
+    }
+
+    /** Heap bytes that a rebuild can still add to {@link #heldBytes()}, without the flood. */
+    long growthBytes() { return spills.growthBytes(state.activeCount) + ranks.growthBytes(state.activeCount); }
+
+    /** Both together at most, when no more than {@code reach} nodes ever have a rank or a spill level of their own. */
+    static long maximumBytes(int nodes, int height, int reach, HeapRegions regions) {
+        return 2 * regions.bytes((long) Integer.BYTES * nodes) + regions.bytes((long) Short.BYTES * nodes)
+            + 2 * SparseNodes.maximumBytes(nodes, reach) + (long) Integer.BYTES * height
+            + (long) (Integer.BYTES + Double.BYTES) * FlowRouting.CHUNKS + (long) Double.BYTES * ROW_BANDS;
+    }
+
+    /** Heap bytes of the flood's heap, which grows with the largest flood and stays. */
+    long floodHeapBytes() { return heap.heldBytes(state.regions); }
 
     /** Called by the topology owner after the last capture or restoration. */
     public void releaseSaddles() {

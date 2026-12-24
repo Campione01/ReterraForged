@@ -27,11 +27,20 @@ enum DryBankCut {
         return MODE == SECTION && applies(vectors);
     }
 
+    /** Slope of a bank at the water. */
+    private static final double FOOT_SLOPE = 0.7;
+    /** A bank nearer than this weighs no more on the ground beside it. */
+    private static final double LEAST_EDGE_BLOCKS = 0.25;
+
     // Unit-wide quadratic tail followed by a linear ramp. Both value and
     // first derivative vanish at the outer seam, even on a tile boundary.
     static double tail(double remaining) {
         if (remaining <= 0) return 0;
         return remaining < 1 ? 0.5 * remaining * remaining : remaining - 0.5;
+    }
+
+    private static double untail(double value) {
+        return value < 0.5 ? Math.sqrt(2 * value) : value + 0.5;
     }
 
     static double reach(double relief, double minimum, double maximum, double slope) {
@@ -65,10 +74,9 @@ enum DryBankCut {
         }
         double radius = reach(surface - top, rp.sideReach, cap, rp.sideWallSlope);
         if (edge >= radius) return;
-        double grade = Math.min(rp.sideWallSlope, 0.7 + (rp.sideWallSlope - 0.7) * edge / rp.sideRadius);
-        double high = upper(surface, top, edge, radius, grade);
-        // First in immutable stream/vertex order wins an exact tie.
-        if (out.highSegment < 0 || high < out.highBound) {
+        double high = upper(surface, top, edge, radius, grade(rp, edge));
+        // First in immutable stream/vertex order wins an exact tie, in whatever order the segments are included.
+        if (out.highSegment < 0 || high < out.highBound || high == out.highBound && q < out.highSegment) {
             out.highBound = high;
             out.highSegment = q;
             out.highT = t;
@@ -76,12 +84,63 @@ enum DryBankCut {
             out.highTop = top;
         }
         double low = top - rp.cliffSlope * edge * radius / (radius - edge);
-        if (low > out.lowBound) {
+        if (low > out.lowBound || low == out.lowBound && q < out.lowSegment) {
             out.lowBound = low;
             out.lowSegment = q;
             out.lowT = t;
             out.lowEdge = edge;
             out.lowTop = top;
+        }
+    }
+
+    /**
+     * What the bank of a segment weighs on the ground beside it: 1 / distance^2, summed over its length, however the river is cut into
+     * segments. A long bank then weighs 1 / distance, so that the ground between two of them falls evenly.
+     *
+     * @param beside blocks from the straight line along the bank
+     * @param along  blocks from the start of the segment to the place beside the ground, below 0 or above {@code length} off its ends
+     */
+    static double nearness(double beside, double along, double length) {
+        double near = Math.max(LEAST_EDGE_BLOCKS, beside);
+        return (StrictMath.atan((length - along) / near) + StrictMath.atan(along / near)) / near;
+    }
+
+    /** Height of a bank that rises from its top as it does at the water, this many blocks from the water. */
+    static double foot(double top, double edge) {
+        return top + FOOT_SLOPE * edge;
+    }
+
+    private static double grade(ReadParameters rp, double edge) {
+        return Math.min(rp.sideWallSlope, FOOT_SLOPE + (rp.sideWallSlope - FOOT_SLOPE) * edge / rp.sideRadius);
+    }
+
+    /**
+     * Tells which segments {@link #include} need not see once it has seen one. Contact, cut and lower bound of a segment all weaken
+     * steadily with the distance of its water, so a bound for that distance and for the top of its bank is enough. Segments within
+     * {@link FluvialReader#RING_REACH} always count, because they may wet a neighbour.
+     */
+    static final class Beyond {
+        private double from, contactReach, grade, fall;
+
+        /**
+         * @param edge      blocks to the water of the segment that include has seen
+         * @param widestCap no cap of another segment is wider
+         */
+        void start(BlockSample out, ReadParameters rp, double edge, double widestCap) {
+            boolean included = out.highSegment >= 0;
+            from = Math.max(Math.max(edge, FluvialReader.RING_REACH), included ? 0 : rp.sideReach);
+            contactReach = rp.sideReach - untail(out.sideMost / rp.sideWallSlope);
+            // While nothing is included, only a segment within its own radius counts, which ends where the wall meets the ground.
+            grade = included ? grade(rp, edge) : rp.sideWallSlope;
+            fall = included ? rp.cliffSlope * widestCap / (widestCap - edge) : Double.POSITIVE_INFINITY;
+            // With such a slope the grade falls with the distance.
+            if (rp.sideWallSlope < FOOT_SLOPE) from = Double.POSITIVE_INFINITY;
+        }
+
+        /** Whether a segment changes nothing whose water is at least this far away and whose top lies between these levels. */
+        boolean unchanged(BlockSample out, ReadParameters rp, double surface, double edge, double lowestTop, double highestTop) {
+            return edge >= from && (edge >= contactReach || surface - lowestTop - rp.sideWallSlope * edge <= out.sideMost)
+                && lowestTop + grade * edge >= out.highBound && highestTop - fall * edge <= out.lowBound;
         }
     }
 

@@ -202,7 +202,7 @@ class ValleyDiscoveryTest {
                 boolean cut = !proven && window.cut;
                 if (memo != null && new Random(seed ^ i * 6701L).nextInt(3) > 0) {
                     memo.book.savePanel(inputs(),
-                        new ValleyReceipts.Panel(i, radius, wide.contains(i), 0, cut, hot, null, null), null);
+                        new ValleyReceipts.Panel(i, radius, wide.contains(i), 0, cut, ValleyHollows.of(hot), null, null), null);
                     found.add(List.of(radius, cut, hot));
                 } else {
                     int[] cells = proven ? new int[0] : window.cells;
@@ -279,7 +279,7 @@ class ValleyDiscoveryTest {
                 else if (find.failure != null) {
                     found.add(find.failure.getMessage());
                     return found;
-                } else if (find.known != null) found.add(List.of(find.radius, find.truncated, find.hot));
+                } else if (find.known != null) found.add(List.of(find.radius, find.truncated, LegacyJoint.columns(find.known)));
                 else {
                     String cells = Arrays.toString(find.cells);
                     found.add(List.of(find.radius, find.truncated, find.hot, find.proven, find.deep, cells));

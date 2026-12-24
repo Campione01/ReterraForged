@@ -23,6 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ChunkedVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.backend.HydrologyBackendDecision;
 import raccoonman.reterraforged.world.worldgen.hydrology.backend.HydrologyBackendType;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast.FastPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveEpochInput;
@@ -30,8 +31,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BaseOverridePage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochEnvelope;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
@@ -41,6 +45,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
 
 final class SolveBackends {
@@ -48,15 +53,35 @@ final class SolveBackends {
 	 * Production's peak heap estimate per lattice node. The 5b/5e estimate was 352 bytes including forcing B.
 	 * The 5c/5d heap probes added 15.14 bytes per node. Reserve 18 for these revisions, including probe granularity.
 	 */
-	static final int BYTES_PER_NODE = 370 - ErosionSolver.SHARED_SCRATCH_BYTES_PER_NODE;
-	// The single-pass solver keeps lake scratch, but never constructs LateralPlanation
-	// (target and stamp) or FloorRecord (height, source and step). Its traversal
-	// grants still charge any live columns and stack pages beyond this estimate.
-	private static final int PLANATION = Float.BYTES + Integer.BYTES;
-	private static final int FLOOR_RECORD = Float.BYTES + Integer.BYTES + Byte.BYTES;
-	static final int FAST_BYTES_PER_NODE = BYTES_PER_NODE - PLANATION - FLOOR_RECORD;
+	static final int BYTES_PER_NODE = 365;
+	/** The same for the single-pass solver, which counts its columns. */
+	static final int FAST_BYTES_PER_NODE = FastPreparation.BYTES_PER_NODE;
+	// Every node column that exists before the graph, the slope of the base level and own copies of the three driver columns.
+	private static final int COLUMNS_PER_NODE = SolverColumns.INPUT + SolverColumns.SETTLED + SolverColumns.EPOCHS + 4 * Float.BYTES;
+	// The layers, bits and lake arrays that the conditioning opens.
+	private static final int LAYERS_PER_NODE = 8;
+	private static final long LAYERS = 64L << 20;
 
 	private SolveBackends() {
+	}
+
+	/** Whether a full solve states what its epochs can hold from its own counts, once it knows them. See {@link EpochEnvelope}. */
+	static boolean countsEpochs(boolean fast) { return !fast && EvolutionEngine.regularSelected(); }
+
+	/**
+	 * Heap bytes for the arrays of a solve of which only the lattice is known, without the graph and the rill planner. A solve that
+	 * counts its epochs needs no more than this until its graph is bound, and then asks step by step for what it counts. Any other
+	 * solve gets its share per node for the whole computation, which is also enough for the start of a small landmass.
+	 */
+	static long coarseBytes(long nodes, boolean fast) {
+		long whole = nodes * (fast ? FAST_BYTES_PER_NODE : BYTES_PER_NODE);
+		return countsEpochs(fast) ? Math.min(whole, LAYERS + nodes * (COLUMNS_PER_NODE + LAYERS_PER_NODE)) : whole;
+	}
+
+	/** The part of {@link #coarseBytes} that is free again when the rills are planned. Nothing is where the share per node is an estimate. */
+	static long freeForRills(long nodes, boolean fast) {
+		if (fast) return nodes * (FAST_BYTES_PER_NODE - FastPreparation.KEPT_BYTES_PER_NODE);
+		return countsEpochs(false) ? coarseBytes(nodes, false) : 0L;
 	}
 
 	static Backend cpu(int workers) {
@@ -96,7 +121,10 @@ final class SolveBackends {
 			.set("oldReliefShare", "0.25");
 		network.seed = seed;
 		if (adaptiveEpoch) network.areaChannel = round6.channelAreaThreshold();
-		if (adaptiveEpoch && forcing == ErosionForcing.PRODUCTION) network.set("c4Hydraulics", "1");
+		if (adaptiveEpoch && forcing == ErosionForcing.PRODUCTION) {
+			network.set("c4Hydraulics", "1");
+			if (CourseRules.enabled()) network.set("naturalCourses", "1");
+		}
 		var read = new ReadParameters()
 			.set("bendAsymmetry", "1")
 			.set("lakeStrip", "2")
@@ -120,6 +148,7 @@ final class SolveBackends {
 		int seed, double seaLevel, int workers, boolean adaptiveEpoch) {
 		var builder = forcing.apply(PublicSettings.apply(ErosionParameters.builder(), settings.erosionStrength(), settings.valleyWidth(), settings.lakeAmount()));
 		if (adaptiveEpoch) PublicSettings.applyRound6(builder.set("epochFlow", "true"), round6(settings));
+		if (adaptiveEpoch && forcing == ErosionForcing.PRODUCTION && EpochDrainage.naturalReceivers()) builder.set("naturalReceivers", "true");
 		// The reference route retains the fixed 5c/5d profile.
 		return overrides.apply(builder)
 			.set("terraces", "true")

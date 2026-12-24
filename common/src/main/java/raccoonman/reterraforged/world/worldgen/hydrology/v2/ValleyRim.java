@@ -35,7 +35,7 @@ final class ValleyRim {
         least = sections ? 5 : 7;
         inner = inner(h);
         edge = inner * 2 + 1;
-        flood = ValleyFlood.withoutTrial(edge, control);
+        flood = new ValleyFlood(edge, control);
         raw = new float[edge * edge];
         lower = new float[raw.length];
         composed = new float[raw.length];

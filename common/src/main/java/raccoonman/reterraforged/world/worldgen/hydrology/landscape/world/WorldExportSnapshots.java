@@ -15,6 +15,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassCommitReceipt;
@@ -30,6 +31,11 @@ public final class WorldExportSnapshots {
 	public static WorldExportSnapshot capture(LandmassStore store, ExportSelection selection) throws IOException {
 		var seal = store.world().seal();
 		if (seal == null) throw new HydrologyDatapackExport.Refusal(ExportFailure.SNAPSHOT_INVALID, "The world has no committed transport seal");
+		int producer = store.world().prodAlgorithmVersion();
+		if (producer != StoredFormFiles.PROD_ALGORITHM_VERSION) {
+			throw new HydrologyDatapackExport.Refusal(ExportFailure.OLDER_WORLD, "The world was begun by producer " + producer
+				+ "; this build exports worlds of producer " + StoredFormFiles.PROD_ALGORITHM_VERSION);
+		}
 		var fastMode = store.settings().fastMode();
 		var selected = new HashSet<>(selection.canonicalIds());
 		var captured = receiptIds(store);

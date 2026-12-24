@@ -45,19 +45,20 @@ class DriverLoanTest {
     }
 
     @Test void theSolveOnLentDriversIsTheOneOnCopiesForAnyWorkerCount() {
-        Preparation first = null;
         String expected = null;
+        var copies = new java.util.HashMap<Integer, Long>();
         for (boolean lent : new boolean[] {false, true}) for (int threads : new int[] {1, 16}) {
             var preparation = new Preparation(lent, threads, false);
             var solved = HydrologySolver.solveForPublication(preparation.input);
-            if (first == null) {
-                first = preparation;
+            if (expected == null) {
                 expected = solved.result.contentHash;
                 assertFalse(solved.result.empty);
             }
             assertEquals(expected, solved.result.contentHash, () -> "lent " + preparation.lent + ", threads " + threads);
             assertEquals(1, preparation.shores);
-            assertEquals(first.material - (lent ? 4L * preparation.input.rain.length : 0L), preparation.material);
+            // Lent columns take the place of three: rock, rain and the opening cover.
+            if (lent) assertEquals(copies.get(threads) - 3L * Float.BYTES * preparation.input.rain.length, preparation.material);
+            else copies.put(threads, preparation.material);
             preparation.assertSampledDrivers();
             assertEquals(lent, solved.state.kRock == null);
             assertEquals(lent, solved.state.rain == null);
@@ -132,6 +133,7 @@ class DriverLoanTest {
         int shores, routes;
         long material;
         ErosionState state;
+        EpochDrainage topology;
         RegularFlow flow;
 
         Preparation(boolean lent, int threads, boolean noise) {
@@ -164,6 +166,7 @@ class DriverLoanTest {
                 new AdaptiveDrainage.Profile(128, 32, spacing), island, 1 << 16);
             var adaptive = new AdaptiveEpochInput("loan", domain, (state, topology) -> {
                 this.state = state;
+                this.topology = (EpochDrainage) topology;
                 return leaf -> leaf.site().base();
             }, (flow, state) -> {
                 this.flow = (RegularFlow) flow;

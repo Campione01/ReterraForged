@@ -34,9 +34,16 @@ public class AdaptiveMaterialAdmissionTest {
     private static final long WIDE_NODES = 3_205L * 2_629;
     private static final Bounds WIDE = new Bounds(0, 0, 51_265, 42_049);
     private static final Bounds SMALL = new Bounds(0, 0, 65, 65);
-    // Lake, planation and transaction buffers, diffusion and five topology arrays.
-    private static final long LOOP = (9L + 8 + 5 + 4) * NODES;
-    private static final long INITIAL = LOOP + 20L * NODES;
+    // Bytes on this small grid. The state has its own base level and the directories of two empty layers.
+    private static final long STATE = 4L * NODES + 2 * 12;
+    // Ranks, basins and link history, the kept nodes of two passes, the active nodes of a row, a heap and the sums of the outlets.
+    private static final long TOPOLOGY = 10L * NODES + 2 * 24 + 4 * SIDE + 8 * 1_024 + (4 + 8) * FlowRouting.CHUNKS + 8 * 128;
+    // The two step columns that no flow borrows, the marks of the transaction, the diffusion, and the lists of the lakes and knobs.
+    private static final long STEPS = 8L * NODES + NODES + kernels(NODES);
+    private static final long INITIAL = STATE + TOPOLOGY + STEPS;
+
+    /** What the steps hold beside their shared columns when there is no rock and nothing has grown a list. */
+    private static long kernels(int nodes) { return 4L * nodes + 4 * 4_096 + 8 * 4_096 + 3 * 4_096; }
 
     private record Call(long graph, long resident, long material, boolean resume) {}
 
@@ -77,23 +84,28 @@ public class AdaptiveMaterialAdmissionTest {
 
     private static final class FirstAdmission extends RuntimeException {}
 
-    private static long initialCredit(Bounds bounds, BoundaryMode mode, boolean rock, boolean band) {
+    private static long callerBytes(Bounds bounds, BoundaryMode mode, boolean rock, boolean band) {
         var source = new RecordingSource();
         // Stop before sampling the full frame. Only the first reservation needs its actual bounds.
         source.stopAtFirst = true;
         var in = input(bounds, mode, rock, band, source);
         assertThrows(FirstAdmission.class, () -> HydrologySolver.solveForPreparation(in));
-        return source.calls.getFirst().material() - INITIAL - (rock ? (long) Float.BYTES * NODES : 0);
+        return source.calls.getFirst().material() - INITIAL;
     }
 
     @Test
-    void onlyWideOwnedFramesCreditPackingMasksAndAllocatedBands() {
-        assertEquals(0, initialCredit(SMALL, BoundaryMode.OWNED_DIVIDE, true, true));
-        assertEquals(0, initialCredit(WIDE, BoundaryMode.LEGACY_CUT, false, false));
-        assertEquals(4L * NODES, initialCredit(WIDE, BoundaryMode.OWNED_DIVIDE, false, false));
-        assertEquals(5L * NODES, initialCredit(WIDE, BoundaryMode.OWNED_DIVIDE, true, false));
-        assertEquals(5L * NODES, initialCredit(WIDE, BoundaryMode.OWNED_DIVIDE, false, true));
-        assertEquals(6L * NODES, initialCredit(WIDE, BoundaryMode.OWNED_DIVIDE, true, true));
+    void everyFrameCountsWhatItsCallerKeepsForThePack() {
+        long set = Long.BYTES, bitPerNode = 2 * Long.BYTES;
+        // The packed rock, and as floats the cliff share and the critical slopes that the diffusion makes of it.
+        long rock = (1L + 4 + 4) * NODES;
+        for (var bounds : List.of(SMALL, WIDE)) {
+            // A cut copies the kinds and marks the cut nodes. An owned divide has empty sets for cut, foreign, edge and all of them.
+            assertEquals(NODES + set, callerBytes(bounds, BoundaryMode.LEGACY_CUT, false, false));
+            assertEquals(4 * set, callerBytes(bounds, BoundaryMode.OWNED_DIVIDE, false, false));
+            assertEquals(4 * set + rock, callerBytes(bounds, BoundaryMode.OWNED_DIVIDE, true, false));
+            assertEquals(4 * set + bitPerNode, callerBytes(bounds, BoundaryMode.OWNED_DIVIDE, false, true));
+            assertEquals(4 * set + bitPerNode + rock, callerBytes(bounds, BoundaryMode.OWNED_DIVIDE, true, true));
+        }
     }
 
     @Test
@@ -103,18 +115,21 @@ public class AdaptiveMaterialAdmissionTest {
         // Inject the wide mask payload at the solver boundary without allocating a continent.
         solveThroughBelt(in, 5L * WIDE_NODES);
 
+        // The band outlets of a direct caller have a byte a node.
+        long solver = INITIAL + NODES;
         // One outlet uses one traversal chunk and one pending stack. No lakes, sediment or datum changes.
-        long routed = INITIAL + 1_152L + 2 * 1_072;
+        long stack = 1_152L + 2 * 1_072;
         // The saved z and the two bitmap words of the empty lastDrop and lake id backups.
         long rollback = (long) NODES * Float.BYTES + 4L * Long.BYTES;
-        long planation = 1024L * (Integer.BYTES + 2 * Float.BYTES);
-        int cursor = checkStage(source.calls, 0, "construction", INITIAL);
-        cursor = checkStage(source.calls, cursor, "base", INITIAL);
-        cursor = checkStage(source.calls, cursor, "bootstrap", routed);
+        // Behind the epochs four columns of four bytes and one of marks wait for the network and the pack.
+        long packing = 17L * NODES;
+        int cursor = checkStage(source.calls, 0, "construction", solver);
+        cursor = checkStage(source.calls, cursor, "base", solver);
+        cursor = checkStage(source.calls, cursor, "bootstrap", solver + stack);
         for (int epoch = 1; epoch <= in.erosion.steps; epoch++) {
-            cursor = checkStage(source.calls, cursor, "epoch " + epoch, routed + rollback + planation);
+            cursor = checkStage(source.calls, cursor, "epoch " + epoch, solver + stack + rollback);
         }
-        cursor = checkStage(source.calls, cursor, "belt", routed - LOOP);
+        cursor = checkStage(source.calls, cursor, "belt", solver - STEPS + packing + stack);
         assertEquals(source.calls.size(), cursor);
     }
 
@@ -324,11 +339,13 @@ public class AdaptiveMaterialAdmissionTest {
         var reach = new FineCorridor.Reach(0, 0, 1, 6, 6, 8, 8, 0, 2, 0);
         var secondEpoch = new ArrayList<Integer>();
         var pinned = new ArrayList<Long>();
+        var solver = new ArrayList<Long>();
         var material = new long[1];
         var adaptive = new AdaptiveEpochInput("bend", domain, (st, topology) -> {
             if (topology.key().epoch() == 2) {
                 secondEpoch.add(recorder.calls.size());
                 pinned.add(material[0]);
+                solver.add(solverColumns(st, topology));
             }
             return leaf -> leaf.site().base();
         }, (flow, st) -> List.of(new AdaptiveEpochInput.Candidate(reach, bend, 8, 1, 1)), 16);
@@ -354,8 +371,6 @@ public class AdaptiveMaterialAdmissionTest {
         var result = ErosionSolver.run(state, parameters, null, observer, null, false, 0, adaptive,
             plan, false, staged ? 0 : 5L * WIDE_NODES);
 
-        // Passage and collapse each have committed and pending masks. Transition has one mask.
-        long retreat = 5L * AdaptiveLeaves.arrayBytes(Long.BYTES * Math.ceilDiv(n, 64));
         assertTrue(observer.openings > parameters.steps, "both advance and rebind must notify");
         assertTrue((double) result.stepReport.get(1).get("relictCubicBlocks") > 0, () -> result.stepReport.get(1).toString());
         assertEquals(2, secondEpoch.size());
@@ -372,19 +387,19 @@ public class AdaptiveMaterialAdmissionTest {
             if (wide) assertTrue(handbacks.subList(0, handbacks.size() - 1).stream().allMatch(i -> i == Long.MAX_VALUE));
             assertTrue(handbacks.getLast() < Long.MAX_VALUE, "the belt validation is charged on both frame widths");
             long oldBasins = 880; // The write mask retains the original int[209] after rebind.
-            assertEquals((staged ? 0 : 5L * WIDE_NODES) + ErosionSolver.graphMaterial(state, result.routing, null) + oldBasins + retreat,
-                recorder.calls.getLast().material());
+            // The new topology has ranks and a link history again.
+            assertEquals(ErosionSolver.networkMaterial(result) + 6L * n + oldBasins, recorder.calls.getLast().material());
         }
-        // One outlet chunk. The uplift keeps a single datum and the touched mask. Opening cover,
-        // live alluvium and supply coexist with the five topology arrays.
-        long loop = (9L + 8 + 5 + 4 + 1 + Float.BYTES) * n;
-        long graph = (20L + 3 * Float.BYTES) * n + 2_432L + 2 * 1_072;
+        // One outlet chunk.
+        long stack = 2_432L + 2 * 1_072;
         // Saved z, the alluvium and supply pages, two bitmap words for each of the four backups and one bit per node of the
         // touched mask. z0 follows from the original terrain. The sparse and floor rollback pages are still empty here.
         long rollback = 3L * n * Float.BYTES + 4L * 2 * Long.BYTES + (long) Long.BYTES * Math.ceilDiv(n, 64);
-        long planation = 1024L * (Integer.BYTES + 2 * Float.BYTES);
+        // The transaction and the uplift mark a byte a node each.
+        long marks = 2L * n;
         assertEquals(pinned.getFirst(), pinned.getLast());
-        long transaction = loop + graph + rollback + planation + retreat + pinned.getFirst();
+        assertEquals(solver.getFirst(), solver.getLast());
+        long transaction = solver.getFirst() + kernels(n) + marks + stack + rollback + pinned.getFirst();
         if (!staged) {
             for (int start : secondEpoch) checkStage(recorder.calls, start, "relict deposit", transaction);
             return;
@@ -402,14 +417,23 @@ public class AdaptiveMaterialAdmissionTest {
         }
     }
 
+    /** What the state and the topology of an epoch hold beside the input, the settled columns and the graph. */
+    private static long solverColumns(ErosionState state, Round6Contracts.Topology topology) {
+        var routing = (FlowRouting) HeldArrays.field(topology, "flow");
+        var columns = state.epochColumns;
+        var held = new HeldArrays(state.kRock, state.rain, state.z, state.flags, routing.receiver, routing.area, routing.stack, routing.direction)
+            .from(state, topology);
+        return held.bytes() - (new HeldArrays().from(columns).bytes() - columns.heldBytes(state.regions));
+    }
+
     private static int checkStage(List<Call> calls, int start, String stage, long otherMaterial) {
         long masks = (4L + 1) * WIDE_NODES; // four packing masks and bandBase
         for (int i = start; i < calls.size(); i++) {
             var call = calls.get(i);
             if (call.resume()) {
                 assertTrue(i > start, stage + " must reserve before resuming");
-                // Restore 365 bytes/node, with 14 input and 55 permanent bytes/node already resident.
-                long full = (365L - 14 - 55) * WIDE_NODES + call.graph() - call.resident() - otherMaterial;
+                // Restore 365 bytes/node, with the input and the settled columns already resident.
+                long full = (365L - SolverColumns.INPUT - SolverColumns.SETTLED) * WIDE_NODES + call.graph() - call.resident() - otherMaterial;
                 long available = full - (16L << 20);
                 long pending = full - (call.material() - otherMaterial);
                 assertTrue(pending <= available, stage + " refused at the 16 MiB boundary");

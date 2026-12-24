@@ -100,6 +100,43 @@ class DrainageJoinsTest {
     }
 
     @Test
+    void theStepsOfACertificationEndAtTheWholePlan() {
+        var empty = new RegionalSpill.Cache().retained();
+        for (int[] dimensions : new int[][]{{79, 70}, {89, 91}}) {
+            var grid = new Grid(0, 0, 512, dimensions[0], dimensions[1]);
+            var whole = SpillWorkspacePlan.forGrid(512, grid.tilesX(), grid.tilesZ(), 16, false, true, false);
+            var opening = SpillWorkspacePlan.soFar(grid, empty, 16, 0, 0, true, false);
+            var last = SpillWorkspacePlan.soFar(grid, empty, 16, 16, grid.panels(), true, false);
+            // Eight panels of a route walk, and the windows of the comparison.
+            long routes = 8 * SpillWorkspacePlan.panelBytes(513 * 513, true);
+            long windows = last.mutable() - whole.mutable();
+            assertEquals(16 * (SpillWorkspacePlan.panelBytes(32 * 32, true) + 320 * 32 + 8192), windows);
+            assertEquals(whole.footprint().totalBytes() - routes - whole.queue() + windows, last.footprint().totalBytes());
+            assertEquals(2 * Lease.array(4L * grid.portCount()) + 16384 + 512L * grid.panels() + 3 * Lease.array(8192) + windows
+                + whole.proof(), opening.footprint().totalBytes());
+            long before = opening.footprint().totalBytes();
+            for (int panels = 1; panels <= grid.panels(); panels++) {
+                long next = SpillWorkspacePlan.soFar(grid, empty, 16, Math.min(16, panels), panels, true, false).footprint().totalBytes();
+                assertTrue(next > before, panels + " panels");
+                before = next;
+            }
+        }
+    }
+
+    @Test
+    void theFirstPlanHoldsWhatTheCarryBrings() {
+        var grid = new Grid(0, 0, 512, 3, 3);
+        var empty = SpillWorkspacePlan.soFar(grid, new RegionalSpill.Cache().retained(), 4, 0, 0, true, false);
+        var carried = new SpillWorkspacePlan.Retained(2, 1, 0, 5, 27_000_000, 200_000, 0);
+        var opening = SpillWorkspacePlan.soFar(grid, carried, 4, 0, 0, true, false);
+        assertEquals(empty.footprint().totalBytes() + carried.bytes(), opening.footprint().totalBytes());
+        // Two of three workers find their arrays and one of them its frame.
+        var three = SpillWorkspacePlan.soFar(grid, carried, 4, 3, 0, true, false);
+        assertEquals(opening.workers() + SpillWorkspacePlan.slotBytes(513 * 513, 2048, true) + 2 * Lease.array(4 * 513 * 513)
+            + 3 * (320 * 513 + 8192), three.workers());
+    }
+
+    @Test
     void auditAndOverlappingRequestsNeverIncreaseProductionDemand() {
         var grid = new Grid(-4, -1, 4, 3, 1);
         try (var trace = new SeamDemand(grid, 2, Lease.none(), 0, new BufferedWriter(new StringWriter()))) {

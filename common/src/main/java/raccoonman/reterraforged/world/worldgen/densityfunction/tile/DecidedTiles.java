@@ -23,7 +23,6 @@ public final class DecidedTiles {
 	private final Map<Key, Tile> own = new LinkedHashMap<>(MAX_TILES * 2, 0.75F, true) {
 		@Override
 		protected boolean removeEldestEntry(Map.Entry<Key, Tile> eldest) {
-			// Not closed: that would give its cells to another tile while a structure may still read them.
 			return this.size() > MAX_TILES;
 		}
 	};
@@ -61,7 +60,8 @@ public final class DecidedTiles {
 
 	private CompletableFuture<Tile> begin(TileCache level, int tileX, int tileZ) {
 		try (var lease = retainDecided(level, tileX, tileZ)) {
-			return this.generators.computeIfAbsent(level.getGenerator(), world -> world.sharing(ThreadPools.BACKGROUND)).generate(tileX, tileZ);
+			return this.generators.computeIfAbsent(level.getGenerator(), world -> world.sharing(ThreadPools.BACKGROUND)).generate(tileX, tileZ)
+				.thenApply(PackedTile::of);
 		}
 	}
 

@@ -18,8 +18,8 @@ class PublicationOutputBoundsTest {
         assertEquals(1_512_900_736L, b.outputBytes());
         assertEquals(235_018_832L, a.otherBytes());
         assertEquals(195_444_944L, b.otherBytes());
-        assertEquals(1_806_297_397_260L, a.assemblyBytes());
-        assertEquals(1_828_842_624_060L, b.assemblyBytes());
+        assertEquals(1_729_324_189_228L, a.assemblyBytes());
+        assertEquals(1_743_267_526_252L, b.assemblyBytes());
         assertFalse(a.covered(1792L << 20, a.segmentBytes(), 0, 0));
         var spans = aprioriOutputBytes(new OutputDomain(15_190_321, 100, 724_886_627L, 9_604_161, 256));
         assertEquals(a.segmentBytes() - 1204, spans.segmentBytes());
@@ -29,23 +29,23 @@ class PublicationOutputBoundsTest {
     }
 
     @Test
-    void projectionsUseFrozenGeometryThenPlanThenTheLargestWholeTree() {
+    void projectionsUseFrozenGeometryThenPlanThenTheOccupiedStations() {
         var d = island42();
         var g = new Geometry(32_089, 454, 456_615);
         var geo = actualOutputBytes(d, g);
         var plan = actualOutputBytes(d, new Planned(g, 8_048_389));
-        var measured = actualOutputBytes(d, new Measured(g, 456_615, 456_615, 4_100_096));
-        assertEquals(26_176_718_768L, geo.profileBytes());
-        assertEquals(370_542_256L, plan.profileBytes());
-        assertEquals(228_403_616L, measured.profileBytes());
+        var measured = actualOutputBytes(d, new Measured(g, 456_615, 4_100_096));
+        assertEquals(20_341_083_216L, geo.profileBytes());
+        assertEquals(269_612_592L, plan.profileBytes());
+        assertEquals(159_060_320L, measured.profileBytes());
         assertTrue(geo.peakBytes() > plan.peakBytes());
         assertTrue(plan.peakBytes() > measured.peakBytes());
-        assertEquals(44L * 1024, measured.profileBytes() -
-            actualOutputBytes(d, new Measured(g, 456_615, 455_591, 4_100_096)).profileBytes());
-        var joint = actualOutputBytes(d, new Joint(32_089, 4096, 10, 5, 2, 6, 4, 3, 2, 1));
+        assertEquals(48 + 32 + 44 * 1960 - 32 + 32 + 48 * 1959, measured.profileBytes() -
+            actualOutputBytes(d, new Measured(g, 222 * 2048, 4_100_096)).profileBytes());
+        var joint = actualOutputBytes(d, new Joint(32_089, 4096, 10, 2, 6, 4, 3, 2, 1));
         assertEquals(4096 + 80, joint.profileBytes());
         assertTrue(joint.assemblyBytes() > joint.profileBytes());
-        assertFalse(actualOutputBytes(d, new Measured(g, 5, 6, 5)).representable());
+        assertFalse(actualOutputBytes(d, new Measured(g, 6, 5)).representable());
     }
 
     @Test

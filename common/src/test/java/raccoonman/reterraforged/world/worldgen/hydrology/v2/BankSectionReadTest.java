@@ -70,6 +70,269 @@ class BankSectionReadTest {
     }
 
     @Test
+    void segmentsBeyondTheFirstAreLeftOutOnlyWhereTheyChangeNothing() {
+        var rp = new ReadParameters();
+        var random = new java.util.Random(26);
+        var all = new BlockSample();
+        var some = new BlockSample();
+        var beyond = new DryBankCut.Beyond();
+        int left = 0, seen = 0;
+        for (int trial = 0; trial < 20_000; trial++) {
+            int n = 2 + random.nextInt(9), first = random.nextInt(n);
+            double surface = 60 + random.nextDouble() * (trial % 3 == 0 ? 90 : 25), widest = 0;
+            double[] edge = new double[n], top = new double[n], cap = new double[n];
+            for (int q = 0; q < n; q++) {
+                // Neighbours of one river often share a vertex, which is a tie of everything.
+                boolean same = q > 0 && random.nextInt(4) == 0;
+                edge[q] = same ? edge[q - 1] : random.nextDouble() * 28;
+                top[q] = same ? top[q - 1] : 60 + random.nextDouble() * 12;
+                cap[q] = same ? cap[q - 1] : 19 + random.nextDouble() * 8;
+                widest = Math.max(widest, cap[q]);
+            }
+            DryBankCut.begin(all, surface);
+            for (int q = 0; q < n; q++) if (edge[q] < cap[q]) DryBankCut.include(all, rp, q, 0, edge[q], surface, top[q], cap[q]);
+            DryBankCut.begin(some, surface);
+            if (edge[first] < cap[first]) DryBankCut.include(some, rp, first, 0, edge[first], surface, top[first], cap[first]);
+            beyond.start(some, rp, edge[first], widest);
+            for (int q = 0; q < n; q++) {
+                if (q == first) continue;
+                double least = edge[q] - 1e-6 - random.nextInt(3) * random.nextDouble();
+                if (beyond.unchanged(some, rp, surface, least, top[q] - random.nextDouble(), top[q] + random.nextDouble())) {
+                    left++;
+                    continue;
+                }
+                seen++;
+                if (edge[q] < cap[q]) DryBankCut.include(some, rp, q, 0, edge[q], surface, top[q], cap[q]);
+            }
+            String at = "trial " + trial;
+            assertEquals(all.sideMost, some.sideMost, at);
+            assertEquals(all.highBound, some.highBound, at);
+            assertEquals(all.highSegment < 0, some.highSegment < 0, at);
+            // Where nothing is cut, no result asks which segment came first.
+            if (all.highBound < surface) assertEquals(all.highSegment, some.highSegment, at);
+            assertEquals(all.lowBound, some.lowBound, at);
+            if (all.highSegment >= 0) assertEquals(all.lowSegment, some.lowSegment, at);
+        }
+        assertTrue(left > 20_000 && seen > 20_000, left + " left out, " + seen + " seen");
+    }
+
+    /** A winding river of short links with a cascade, and a narrow one beside it that runs lower. */
+    private static FluvialReader windingRivers(ReadParameters rp, float level) {
+        int n = 44, small = 12;
+        float[] x = new float[n + small], z = new float[n + small], water = new float[n + small], depth = new float[n + small];
+        float[] width = new float[n + small];
+        for (int q = 0; q < n; q++) {
+            x[q] = -60 + 2.75f * q;
+            z[q] = (float) (14 * Math.sin(q * 0.35));
+            water[q] = level - 0.15f * q - (q > 20 ? 12 : 0);
+            width[q] = 6 + 0.1f * q;
+        }
+        for (int i = 0; i < small; i++) {
+            x[n + i] = -58 + 10 * i;
+            z[n + i] = 26 + i % 2;
+            water[n + i] = level - 9;
+            width[n + i] = 1.5f;
+        }
+        Arrays.fill(depth, 2);
+        int cells = 16, segments = n + small - 2;
+        int[] offsets = new int[cells + 1], pairs = new int[cells * segments];
+        Arrays.setAll(offsets, i -> segments * i);
+        Arrays.setAll(pairs, i -> i % segments < n - 1 ? i % segments : i % segments + 1);
+        var vectors = ChannelVectors.of(new int[]{0, n, n + small}, x, z, water, depth, width, new int[]{2, 1}, new int[]{-1, -1},
+            new byte[]{ChannelVectors.END_OCEAN, ChannelVectors.END_OCEAN}, new float[0], new int[0], -64, -64, 4, 4, offsets, pairs);
+        return new FluvialReader(new StoredForm(new Header(VERSION, -64, -64, 8, 16, 16, 63, rp), new Tile[]{tile(-1)}, vectors));
+    }
+
+    /** A river along z = -10 that falls from 126 to 94 blocks at x = 0, and another one beside it, along {@code higherZ} at 138. */
+    private static FluvialReader besideAFall(boolean held, float width, float higherZ) {
+        return twoRivers(held, width, 94, higherZ, 138);
+    }
+
+    /** A river along z = -10 at 126 blocks, from x = 6 on at {@code below}, and another one along {@code otherZ}. */
+    private static FluvialReader twoRivers(boolean held, float width, float below, float otherZ, float other) {
+        var rp = new ReadParameters();
+        rp.c4Hydraulics = rp.confinedTerrainWrites = true;
+        rp.heldBetweenRivers = held;
+        int cells = 16, segments = 4;
+        int[] offsets = new int[cells + 1], pairs = new int[cells * segments];
+        Arrays.setAll(offsets, i -> segments * i);
+        Arrays.setAll(pairs, i -> i % segments < 3 ? i % segments : 4);
+        var vectors = ChannelVectors.of(new int[]{0, 4, 6}, new float[]{-60, 0, 6, 60, -60, 60},
+            new float[]{-10, -10, -10, -10, otherZ, otherZ}, new float[]{126, 126, below, below, other, other},
+            new float[]{2, 2, 2, 2, 2, 2}, new float[]{width, width, width, width, 4, 4}, new int[]{1, 1},
+            new int[]{-1, -1}, new byte[]{ChannelVectors.END_OCEAN, ChannelVectors.END_OCEAN}, new float[0], new int[0], -64, -64, 4, 4,
+            offsets, pairs);
+        return new FluvialReader(new StoredForm(new Header(VERSION, -64, -64, 8, 16, 16, 63, rp), new Tile[]{tile(-1)}, vectors));
+    }
+
+    @Test
+    void theBanksOfTwoRiversHoldTheGroundBesideAFall() {
+        try (var free = besideAFall(false, 8, 6); var held = besideAFall(true, 8, 6)) {
+            var before = new BlockSample();
+            var after = new BlockSample();
+            double lowest = Double.POSITIVE_INFINITY;
+            for (int z = -40; z <= 40; z++) for (int x = -40; x <= 40; x++) {
+                free.sample(x, z, 145, before);
+                held.sample(x, z, 145, after);
+                String at = x + ", " + z;
+                assertEquals(before.water, after.water, at);
+                assertTrue(after.height >= before.height, at);
+                // From here on the water of the lower river itself leans towards the fall.
+                if (z < -10 || z > 6 || x > -6 || !Double.isNaN(after.water)) continue;
+                lowest = Math.min(lowest, before.height);
+                assertTrue(after.height > 126 - 4, at + ": " + after.height);
+            }
+            assertTrue(lowest < 126 - 8, "the fall has cut nothing: " + lowest);
+        }
+    }
+
+    @Test
+    void theGroundBesideAFallFollowsTheRiver() {
+        try (var free = besideAFall(false, 8, 55); var held = besideAFall(true, 8, 55)) {
+            var before = new BlockSample();
+            var after = new BlockSample();
+            double dam = 0, left = 0;
+            for (int side = -1; side <= 1; side += 2) for (int x = -40; x <= -3; x++) for (int behind = 7; behind <= 9; behind++) {
+                free.sample(x, -10 + side * behind, 145, before);
+                held.sample(x, -10 + side * behind, 145, after);
+                assertTrue(Double.isNaN(after.water));
+                dam = Math.max(dam, 127 - before.height);
+                left = Math.max(left, 127 - after.height);
+                // The water below the fall reaches no farther.
+                if (x < -20) assertEquals(before.height, after.height, x + ", " + behind);
+            }
+            double last = Double.NaN;
+            for (int x = -20; x <= 26; x++) {
+                held.sample(x, 0, 145, after);
+                assertFalse(Math.abs(last - after.height) > 3, "a wall beside the fall at " + x + ": " + last + " to " + after.height);
+                last = after.height;
+            }
+            assertTrue(dam > 8, "the fall has cut nothing: " + dam);
+            assertTrue(left < 4, "the upper river stands on a dam: " + left);
+        }
+    }
+
+    @Test
+    void theGroundBetweenAHighAndALowWaterFallsEvenly() {
+        try (var held = twoRivers(true, 4, 126, 6, 94)) {
+            var out = new BlockSample();
+            // From the bank of the upper water at z = -8 to that of the lower one at z = 4 it falls 32 blocks, 2.7 on each.
+            double last = 127;
+            for (int z = -8; z <= 4; z++) {
+                held.sample(0, z, 145, out);
+                assertTrue(Double.isNaN(out.water));
+                assertTrue(out.height <= last && out.height > last - 4.5, z + ": " + last + " to " + out.height);
+                last = out.height;
+            }
+            assertEquals(95, last);
+        }
+    }
+
+    @Test
+    void aHigherRiverBehindABankMakesNoLedge() {
+        try (var free = besideAFall(false, 3, -1); var held = besideAFall(true, 3, -1)) {
+            var before = new BlockSample();
+            var after = new BlockSample();
+            int kept = 0;
+            for (int z = -40; z <= -10; z++) for (int x = -40; x <= 40; x++) {
+                free.sample(x, z, 145, before);
+                held.sample(x, z, 145, after);
+                // Below the reach of the fall itself.
+                if (x > 26) assertEquals(before.height, after.height, 2, x + ", " + z);
+                else if (after.height > before.height + 2) kept++;
+            }
+            assertTrue(kept > 10, "nothing held beside the fall: " + kept);
+        }
+    }
+
+    @Test
+    void aBankWeighsTheSameHoweverItIsDivided() {
+        for (double beside : new double[]{1, 6, 15}) for (double along : new double[]{-9, 0, 4, 10, 25}) {
+            double whole = DryBankCut.nearness(beside, along, 10), sum = 0;
+            int steps = 10_000;
+            for (int i = 0; i < steps; i++) {
+                double s = 10 * (i + 0.5) / steps - along;
+                sum += 10.0 / steps / (beside * beside + s * s);
+            }
+            assertEquals(sum, whole, 1e-6 * sum, beside + ", " + along);
+            assertEquals(whole, DryBankCut.nearness(beside, along, 3) + DryBankCut.nearness(beside, along - 3, 7), 1e-12);
+        }
+    }
+
+    @Test
+    void anyOrderAndAnyReaderGivesTheSectionOfAllSegments() {
+        sectionOfAllSegments(false);
+        sectionOfAllSegments(true);
+    }
+
+    private static void sectionOfAllSegments(boolean held) {
+        var rp = new ReadParameters();
+        rp.c4Hydraulics = rp.confinedTerrainWrites = true;
+        rp.heldBetweenRivers = held;
+        try (var high = windingRivers(rp, 120); var low = windingRivers(rp, 100)) {
+            var out = new BlockSample();
+            var all = new BlockSample();
+            int wet = 0, cut = 0, kept = 0;
+            for (int i = 0; i < 96 * 96; i++) {
+                // A step without a common divisor visits every block once, far from the last one.
+                int at = i * 2_003 % (96 * 96), x = at % 96 - 48, z = at / 96 - 48;
+                var reader = i % 3 == 0 ? low : high;
+                double surface = 96 + 0.45 * Math.abs(z) + (x & 7);
+                reader.sample(x, z, surface, out);
+                var v = reader.vectors();
+                double nearestWater = 1, nearestEdge = rp.waterSearch, tops = 0, weights = 0;
+                DryBankCut.begin(all, surface);
+                for (int q = 0; q + 1 < v.x.length; q++) {
+                    if (q + 1 == v.start[1]) continue;
+                    double t = ChannelBanks.parameterOn(v, q, x, z), w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+                    double dx = v.x[q] + t * ((double) v.x[q + 1] - v.x[q]) - x, dz = v.z[q] + t * ((double) v.z[q + 1] - v.z[q]) - z;
+                    double distance = Math.sqrt(dx * dx + dz * dz), half = Math.max(0.5 * w, rp.minHalfWidth), edge = distance - half;
+                    double cap = rp.sideReach + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
+                    nearestWater = Math.min(nearestWater, distance / half);
+                    double top = reader.sectionLevel(q, t) + rp.freeboard;
+                    nearestEdge = Math.min(nearestEdge, edge);
+                    if (edge >= cap) continue;
+                    DryBankCut.include(all, rp, q, t, edge, surface, top, cap);
+                    double length = Math.hypot((double) v.x[q + 1] - v.x[q], (double) v.z[q + 1] - v.z[q]);
+                    double fromX = x - (double) v.x[q], fromZ = z - (double) v.z[q];
+                    double ex = (v.x[q + 1] - (double) v.x[q]) / length, ez = (v.z[q + 1] - (double) v.z[q]) / length;
+                    double beside = Math.abs(fromX * ez - fromZ * ex) - half, along = fromX * ex + fromZ * ez;
+                    double parts = reader.sectionLevel(q, 0) - reader.sectionLevel(q, 1) > 1 ? Math.ceil(length) : 1, part = length / parts;
+                    for (double start = 0; start < length - 1e-9; start += part) {
+                        double weight = DryBankCut.nearness(beside, along - start, part) * (1 - edge * edge / (cap * cap));
+                        double foot = Math.max(start, Math.min(start + part, along)) / length;
+                        tops += weight * (reader.sectionLevel(q, Math.min(1, foot)) + rp.freeboard);
+                        weights += weight;
+                    }
+                }
+                String place = "block " + x + ", " + z;
+                assertEquals(nearestWater < 1, out.landform == BlockSample.CHANNEL, place);
+                if (nearestWater < 1) {
+                    wet++;
+                    continue;
+                }
+                assertEquals(nearestEdge, out.distanceToWater, place);
+                assertEquals(all.highBound, out.highBound, place);
+                double banks = tops / weights + 0.7 * nearestEdge;
+                double least = Math.max(all.lowBound, Math.min(all.highBound, surface - all.sideMost));
+                // Nothing holds ground that is not cut.
+                if (held && all.highSegment >= 0 && least < surface && banks > least + 1e-9) {
+                    kept++;
+                    assertEquals(banks, out.lowBound, 1e-9, place);
+                    continue;
+                }
+                assertEquals(all.lowBound, out.lowBound, place);
+                if (all.highBound < surface) {
+                    cut++;
+                    assertEquals(all.highSegment, out.highSegment, place);
+                    assertEquals(all.lowSegment, out.lowSegment, place);
+                }
+            }
+            assertTrue(wet > 1_000 && cut > 1_000 && (kept > 30) == held, wet + " wet, " + cut + " cut, " + kept + " kept");
+        }
+    }
+
+    @Test
     void supportCertificateRespectsTheFiniteCapAndBothAprons() {
         var out = new BlockSample();
         var complete = tile(-1);

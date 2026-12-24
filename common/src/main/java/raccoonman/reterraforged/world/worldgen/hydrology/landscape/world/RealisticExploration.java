@@ -418,6 +418,8 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 				"The world closed before the hydrology export could finish.");
 			case IO -> Component.translatableWithFallback("reterraforged.server.hydrology.export.failed",
 				"Hydrology export failed.");
+			case OLDER_WORLD -> Component.translatableWithFallback("reterraforged.server.hydrology.export.olderWorld",
+				"This world was created with an older version, so its hydrology cannot be exported as a datapack.");
 		};
 	}
 

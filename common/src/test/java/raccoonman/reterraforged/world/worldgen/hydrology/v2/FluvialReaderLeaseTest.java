@@ -144,7 +144,9 @@ class FluvialReaderLeaseTest {
         var external = new Round6Contracts.PointFacts();
         try (var reader = FluvialReader.open(form, ledger)) {
             long alone = ledger.live;
-            long initial = 144 + 2 * (480 + 2 * 64 + 160) + 80 + 5 * 96 + 128 + 2 * 96;
+            // Four channel windows of 32 segments each belong to a sample, as in PublicationPointLeaseTest.
+            long windows = 64 + 4 * (208 + 2 * 160 + 1568);
+            long initial = 144 + 2 * (480 + 2 * 64 + 160 + windows) + 80 + 5 * 96 + 128 + 2 * 96;
             ledger.limit = alone + initial - 1;
             assertThrows(Denied.class, () -> FluvialReader.PointDetail.open(ledger));
             ledger.limit = Long.MAX_VALUE;

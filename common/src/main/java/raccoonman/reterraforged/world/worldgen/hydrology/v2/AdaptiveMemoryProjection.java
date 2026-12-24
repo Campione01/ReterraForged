@@ -20,7 +20,9 @@ public record AdaptiveMemoryProjection(long hierarchy, long graph, long solving,
         public long validation() { return Math.max(materialProjectionBound, callbackIncrementBound); }
     }
 
-    public static Bound afterGraph(AdaptiveDrainage.GraphSize graph, int nodes, int interior, boolean moving, boolean belt) {
+    /** @param reach at most how many of the {@code nodes} are ever on a stack or in a flood
+     *  @param interior at most how many of them can give material to a port */
+    public static Bound afterGraph(AdaptiveDrainage.GraphSize graph, int nodes, int reach, int interior, boolean moving, boolean belt) {
         int ports = graph.portSources();
         // At least N-K distinct owned pairs carry a selected internal receiver.
         // Such a pair is in one basin and can never contribute a saddle.
@@ -37,7 +39,7 @@ public record AdaptiveMemoryProjection(long hierarchy, long graph, long solving,
         long rehash = AdaptiveFlowSaddles.tablePeak(saddles);
         long working = fields + passes + Math.max(crossings + Math.max(selected,
             AdaptiveFloodQueue.queueBytes(graph.active(), graph.edges())), selected + rows + rehash);
-        long projection = ErosionSolver.validationIncrement(nodes, donors, true);
+        long projection = ErosionSolver.validationIncrement(nodes, reach, donors, true);
         // Only the requested replacement can exceed D. The entering rows, saved
         // volumes and final receipt are backed by actual donors on the same graph.
         long entry = Math.subtractExact(projection, AdaptiveMaterialRouting.projectionBytes(nodes, donors));
@@ -76,46 +78,80 @@ public record AdaptiveMemoryProjection(long hierarchy, long graph, long solving,
     }
 
     public static long rollbackArrays(int n) {
-        return 5 * RollbackBank.backup(n) + arrayBytes(4L * n) + RollbackBank.touchedBits(n)
+        return 5 * EpochRollbackLayer.maximumBytes(n) + arrayBytes(4L * n) + RollbackBank.touchedBits(n)
             + EpochRollbackPages.maximumBytes(n);
     }
 
-    public static long floodBytes(int nodes) { return RollbackBank.flood(nodes, nodes); }
+    public static long floodBytes(int nodes) { return RollbackBank.flood(nodes, nodes, HeapRegions.NONE); }
 
-    /** The bank's previous payload is a live-heap credit, not a future allocation limit. */
+    /** What a proposal of one solve can still take. Its counts hold for every epoch: land and outlets are final before the first. */
     static final class RollbackBank {
-        private final boolean touched;
-        RollbackBank(boolean touched) { this.touched = touched; }
-        private boolean savedSubstrate;
+        // Bit sets that the passes of an epoch keep or make beside the masks of the state, each of one bit a node.
+        static final int PASS_SETS = 11;
+        private final ErosionState state;
+        /** Land nodes and the fixed ones beside them. No other node is ever on a stack or in a flood. */
+        final int reach;
+        /** Pages of {@link SparseWords} columns that hold land. */
+        final int land;
 
-        ErosionSolver.ProposalBudget budget(ErosionState st, EpochTransaction proposal, AdaptiveMaterialRouting entry,
-                                            long live, int donors, int memoryPages, boolean datum, boolean terminal, boolean pits) {
-            int n = st.lattice.size;
-            int rows = entry == null ? 0 : entry.size();
-            long previous = entry == null ? 0 : entry.bytes();
-            long saved = entry != null && entry.needsSnapshot() ? AdaptiveMaterialRouting.snapshotBytes(rows) : 0;
-            long replacement = AdaptiveMaterialRouting.projectionBytes(n, Math.min(n, donors));
-            long sediment = terminal ? AdaptiveMaterialRouting.sedimentBytes(rows) : 0;
-            // Restoring the lake beds that differ from the datum allocates nothing. Their figures
-            // below, a full column, bound the pages that the epoch may still add to them.
-            boolean substrate = st.hasOwnBeds();
-            // A copied z0 survives a subsequent epoch without a datum change. The
-            // right-hand side of snapshotSubmergedBeds can overlap the old copy.
-            long rollback = capture(st, substrate, savedSubstrate, proposal.copiesBase());
-            savedSubstrate = substrate;
-            return new ErosionSolver.ProposalBudget(live, proposal.retainedRollbackBytes(), previous, replacement, saved,
-                sediment, EpochDrainage.saddlePeakBytes(n, memoryPages), retainedSaddles(n, memoryPages), FlowRouting.stackGrowthBytes(n),
-                flood(n, st.lakeCount), substrate ? arrayBytes(4L * n) : 0, rollback,
-                masks(n, st.epochWriteMask != null), pits ? PitCheck.workspace(n) : 0);
+        RollbackBank(ErosionState state) {
+            this.state = state;
+            var lattice = state.lattice;
+            int reach = state.activeCount, land = 0, page = -1;
+            for (int i = 0; i < lattice.size; i++) {
+                if (!state.active(i)) {
+                    if (besideLand(state, i)) reach++;
+                } else if (i / SparseWords.PAGE != page) {
+                    page = i / SparseWords.PAGE;
+                    land++;
+                }
+            }
+            this.reach = reach;
+            this.land = land;
         }
 
-        private static long capacity(int count, int initial) {
+        EpochEnvelope.Counts counts(long ownBytes) {
+            return new EpochEnvelope.Counts(state.lattice.size, state.lattice.height, reach, land, ownBytes, state.regions);
+        }
+
+        private static boolean besideLand(ErosionState state, int node) {
+            var lattice = state.lattice;
+            boolean border = lattice.onBorder(node);
+            int x = node % lattice.width, z = node / lattice.width;
+            for (int k = 0; k < 8; k++) {
+                if (border && (x + Lattice.DX[k] < 0 || x + Lattice.DX[k] >= lattice.width
+                    || z + Lattice.DZ[k] < 0 || z + Lattice.DZ[k] >= lattice.height)) continue;
+                if (state.active(node + lattice.offset[k])) return true;
+            }
+            return false;
+        }
+
+        /** {@code columns} byte columns are alive at a time while the lakes settle. The bank's payload is a credit in the heap
+         * reading, never a limit of what comes. */
+        ErosionSolver.ProposalBudget budget(EpochTransaction proposal, EpochDrainage topology, AdaptiveMaterialRouting entry, long live,
+                                            int donors, int memoryPages, int columns, boolean datum, boolean terminal, boolean pits) {
+            int n = state.lattice.size;
+            var regions = state.regions;
+            int rows = entry == null ? 0 : entry.size();
+            long previous = entry == null ? 0 : entry.bytes();
+            long saved = entry != null && entry.needsSnapshot() ? AdaptiveMaterialRouting.snapshotBytes(rows) + regions.end(8L * rows) : 0;
+            long replacement = AdaptiveMaterialRouting.projectionBytes(n, Math.min(n, donors));
+            long sediment = terminal ? AdaptiveMaterialRouting.sedimentBytes(rows) : 0;
+            long growth = state.layerGrowth(land) + topology.growthBytes() + PASS_SETS * touchedBits(n)
+                + (state.epochColumns == null ? 0L : state.epochColumns.missingBytes(regions));
+            return new ErosionSolver.ProposalBudget(live, growth, proposal.retainedRollbackBytes(), proposal.bankBound(datum), previous,
+                replacement, saved, sediment, EpochDrainage.saddlePeakBytes(n, memoryPages), retainedSaddles(n, memoryPages),
+                FlowRouting.stackGrowthBytes(n, reach), Math.max(0L, flood(reach, state.lakeCount, regions) - topology.floodHeapBytes()),
+                columns * regions.array(n), pits ? PitCheck.workspace(n, reach, regions) : 0);
+        }
+
+        static long capacity(int count, int initial) {
             return count <= initial ? initial : Math.multiplyExact(2L, Integer.highestOneBit(count - 1));
         }
 
         // One EpochDrainage.SaddleRows, including the two-level reference
         // directory, 20-byte records and one read buffer if a run is external.
-        private static long retainedSaddles(int n, int memoryPages) {
+        static long retainedSaddles(int n, int memoryPages) {
             long pages = Math.ceilDiv(4L * n, EpochDrainage.SADDLE_PAGE);
             long kept = Math.min(memoryPages, pages);
             long blocks = Math.ceilDiv(kept, 256L);
@@ -124,62 +160,17 @@ public record AdaptiveMemoryProjection(long hierarchy, long graph, long solving,
             return Math.addExact(160L + directory, rows);
         }
 
-        private long capture(ErosionState st, boolean substrate, boolean oldSubstrate, boolean base) {
-            int n = st.lattice.size;
-            long word = arrayBytes(4L * n);
-            // Three nine-slot directories. The flag and shape payloads are already
-            // in loopBytes, include their headers and alignment.
-            long columns = 3L * arrayBytes(9L * Long.BYTES) + word - 4L * n + arrayBytes(n) - n;
-            if (touched) columns = Math.addExact(columns, touchedBits(n));
-            // The saved z, and z0 when it cannot be derived.
-            columns = Math.addExact(columns, base ? 2L * word : word);
-            // Each sparse column, floor or backup can already own a full bank after
-            // a previous epoch, even when this generation no longer writes it. The
-            // lake ids have a backup like the four layers.
-            columns = Math.addExact(columns, 5L * backup(n));
-            // Saved lake arrays follow the two monotonically growing state arrays.
-            long levels = arrayBytes(4L * st.lakeLevel.length);
-            long outlets = arrayBytes(4L * st.lakeOutlet.length);
-            columns = Math.addExact(columns, levels + outlets + Math.max(levels, outlets));
-            if (st.corridor != null) columns = Math.addExact(columns, arrayBytes(st.corridor.length));
-            if (substrate) columns = Math.addExact(columns, 2L * word);
-            if (oldSubstrate) columns = Math.addExact(columns, 2L * word);
-            // Each backup holder with its blank block and all four variable logs, including heap fallback.
-            return Math.addExact(columns, 5L * (56 + arrayBytes(4L * 256)) + EpochRollbackPages.maximumBytes(n));
-        }
-
         static long touchedBits(int n) { return arrayBytes(8L * Math.ceilDiv(n, Long.SIZE)); }
-
-        // EpochRollbackLayer packs nonempty blocks of 256 values into 16,384-int pages, never
-        // more ints than nodes. Include both full bitmaps, the directory, the exact tail and
-        // what its save tasks allocate.
-        private static long backup(int n) {
-            int page = 16_384;
-            long pages = Math.multiplyExact((long) n / page, arrayBytes(4L * page));
-            if (n % page != 0) pages = Math.addExact(pages, arrayBytes(4L * (n % page)));
-            return Math.addExact(pages, 3L * arrayBytes(8L * Math.ceilDiv(n, page)) + EpochRollbackLayer.scratchBytes(n));
-        }
 
         // Priority flood visits each node once. Sparse refill switches to that
         // flood above half the active nodes. A boundary seed may also receive
         // one improvement from the first (lowest) settled neighbour.
-        private static long flood(int n, int lakes) {
-            long slots = capacity(n, 1024);
-            long heap = 2L * arrayBytes(4L * slots) + (slots == 1024 ? 0 : arrayBytes(2L * slots));
+        static long flood(int reach, int lakes, HeapRegions regions) {
+            long slots = capacity(reach, 1024);
+            long heap = 2L * regions.array(4L * slots) + (slots == 1024 ? 0 : regions.array(2L * slots));
             long labels = 3L * arrayBytes(4L * FlowRouting.CHUNKS) + 2L * arrayBytes(8L * FlowRouting.CHUNKS);
             long recovery = 2L * arrayBytes(lakes) + arrayBytes(4L * lakes);
             return Math.addExact(labels, Math.addExact(heap, recovery));
-        }
-
-        private static long masks(int n, boolean writable) {
-            if (!writable) return 0;
-            // Five growable BitSets. A doubling can leave one old column live.
-            // The pending drainage mask uses fixed 1,024-bit pages.
-            long words = Math.ceilDiv(n, Long.SIZE);
-            int pages = Math.ceilDiv(n, 1024);
-            long full = 5L * arrayBytes(16L * words) + arrayBytes(8L * words);
-            long pending = arrayBytes(8L * pages) + pages * arrayBytes(1024 / Byte.SIZE);
-            return Math.addExact(full, pending);
         }
     }
 
@@ -187,13 +178,13 @@ public record AdaptiveMemoryProjection(long hierarchy, long graph, long solving,
      * continue to use the full fixed coarse reservation when the solver resumes. */
     public static long suspendedMaterial(int nodes, ErosionParameters p, boolean wide, long coarse) {
         if (wide) return coarse;
+        // Beside the columns of the epochs: base slope, own copies of rock, rain and opening cover, and for unpaired slopes the
+        // cliff share, the diffused heights, the critical slopes and their zone. Then every sparse layer with all its pages.
         boolean paired = p.epochFlow && p.sediment;
-        long loop = ErosionSolver.loopBytes(nodes, ErosionSolver.SHARED_SCRATCH_BYTES_PER_NODE,
-            p.sediment, !paired, paired && p.diffusion > 0, p.uplift());
-        long layers = 20 + 9 + Float.BYTES * (1L + (p.uplift() ? 1 : 0) + (p.sediment ? 5 : 0)
-            + (p.hillslopeRhoMax > 0 && !paired ? 1 : 0));
-        long transport = p.sediment ? 9L * nodes : 0;
-        return Math.min(coarse, (14L + 55 + layers) * nodes + loop + transport + FlowRouting.stackGrowthBytes(nodes));
+        long columns = SolverColumns.INPUT + SolverColumns.SETTLED + SolverColumns.EPOCHS + 4L * Float.BYTES
+            + (paired ? 0 : 3 * Float.BYTES + Byte.BYTES);
+        long layers = 10L * SparseWords.maximumBytes(nodes) + FloorRecord.maximumBytes(nodes);
+        return Math.min(coarse, columns * nodes + layers + NodeRanks.bytes(nodes) + FlowRouting.stackGrowthBytes(nodes));
     }
 
     public static AdaptiveMemoryProjection project(AdaptiveDrainage.Bounds bounds, AdaptiveDrainage.Profile profile,

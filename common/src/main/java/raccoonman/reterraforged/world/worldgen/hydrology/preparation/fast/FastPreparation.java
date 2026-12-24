@@ -6,18 +6,38 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.util.Map;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SparseColumn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /** Adapts the single-pass FAST solve to the standard stored form. */
 public final class FastPreparation {
+	// Three columns of the input, the runoff, five of the state, three of the routing, three of the river network. The surface and the
+	// correction of the stored form come behind the last ones.
+	private static final int WORDS = 15;
+	// Three columns of the frame, two of the input, the flags of the state, the rock, the directions of the routing, the order of the rivers,
+	// the flags of the stored form, the marks of sediment at the sea.
+	private static final int FLAGS = 11;
+	// What follows the terrain and not the lattice: rivers, the lists of the lakes, pages of a traversal, the queue of the conditioning,
+	// the sediment at the sea. The stored tiles, 8.7 bytes a node, stand here and in the columns of the network that have gone.
+	private static final int TERRAIN_BYTES = 10;
+	/**
+	 * Heap bytes that a solve holds at its largest for each node of its lattice, without the climate and the ends of its columns. A
+	 * traversal that needs more tells the owner of its stack ({@link FastRealistic.StackOwner}).
+	 */
+	public static final int BYTES_PER_NODE = WORDS * Float.BYTES + FLAGS + TERRAIN_BYTES;
+	/** The same once the stored form is complete: the input, the state, the routing, the tiles and the rivers. */
+	public static final int KEPT_BYTES_PER_NODE = 66;
 	private static final PreparedPacker PACKER = FrozenCorePacking::pack;
 
 	private FastPreparation() {
@@ -39,6 +59,22 @@ public final class FastPreparation {
 		return new Detailed(pack(input, routed), fast.terrain(), routed.routing(), fast.network());
 	}
 
+	/** Heap bytes that these regions leave empty behind the columns of a solve, those of the climate and of the stored lake numbers included. */
+	public static long endBytes(int nodes, HeapRegions regions) {
+		return (WORDS + 1) * regions.end((long) Float.BYTES * nodes) + regions.end((long) Short.BYTES * nodes) + FLAGS * regions.end(nodes);
+	}
+
+	/**
+	 * Heap bytes that a solve holds at its largest, traversals included and the climate not.
+	 *
+	 * @param land nodes of the lattice that its traversals reach
+	 * @param lakeNodes those of them that lie in lakes
+	 * @param valleyWidth the player's setting, 1 for the usual width
+	 */
+	public static long peakBytes(int nodes, int land, int lakeNodes, double valleyWidth, HeapRegions regions) {
+		return Math.max((long) BYTES_PER_NODE * nodes + endBytes(nodes, regions), StackWorkspace.most(nodes, land, lakeNodes, valleyWidth, regions));
+	}
+
 	private static void requireOwnedDivide(HydrologyInput input) {
 		if (input.boundaryMode != HydrologyInput.BoundaryMode.OWNED_DIVIDE) {
 			throw new UnsupportedDomainException("FAST preparation requires an owned-divide lattice");
@@ -51,13 +87,58 @@ public final class FastPreparation {
 		var read = new ReadParameters();
 		input.read.asMap().forEach((name, value) -> read.set(name, String.valueOf(value)));
 		read.riserWidth = ReadParameters.DEFAULT_RISER_WIDTH;
+		read.heldBetweenRivers = fast.network().params.naturalCourses;
+		read.biomeRiverBeds = fast.network().params.naturalCourses;
 		var header = new StoredForm.Header(input.originX, input.originZ, input.spacing,
 			input.width, input.height, input.seaLevel, read);
 		Map<String, Object> statistics = routed.runoffReceipt() == null ? Map.of() : Map.of("climateRunoff", routed.runoffReceipt());
+		var shore = fast.network().params.naturalCourses ? ShoreDeposits.of(input, fast) : ShoreDeposits.NONE;
 		var result = PACKER.pack(header, fast.terrain(), fast.network(), fast.correction(), fast.surface(),
-			fast.flags(), fast.lakes(), fast.rock(), statistics, input.control);
+			fast.flags(), fast.lakes(), fast.rock(), shore, statistics, input.control);
 		input.control.progress("stored form", 1.0);
 		return result;
+	}
+
+	/**
+	 * Sediment on land whose nodes shape blocks beside the sea, stored as a full solve stores it: the reader then lets it build no land
+	 * where the sea was. Farther inland the marks would change nothing.
+	 *
+	 * @param details the second flags of every node, or null without any
+	 * @param laid blocks of sediment on every node, or null without any
+	 */
+	private record ShoreDeposits(@Nullable byte[] details, @Nullable SparseColumn laid) {
+		static final ShoreDeposits NONE = new ShoreDeposits(null, null);
+		/** Two nodes that shape the same block are at most this many rows or columns apart. */
+		private static final int REACH_NODES = 3;
+
+		static ShoreDeposits of(HydrologyInput input, FastRealistic.Result fast) {
+			byte[] flags = fast.flags(), details = null;
+			SparseColumn laid = null;
+			for (int i = 0; i < flags.length; i++) {
+				if ((i & 0xffff) == 0) input.control.check();
+				// Erosion only lowers, and a filled hollow has its own flag.
+				float raised = fast.correction()[i];
+				if (!(raised > 0F) || (flags[i] & (StoredForm.OCEAN | StoredForm.OUTSIDE | StoredForm.LAKE | StoredForm.FILLED)) != 0
+					|| !besideSea(flags, input.width, input.height, i)) continue;
+				if (laid == null) {
+					details = new byte[flags.length];
+					laid = new SparseColumn(flags.length, 0F);
+				}
+				details[i] = StoredForm.RAISED;
+				laid.set(i, raised);
+			}
+			return laid == null ? NONE : new ShoreDeposits(details, laid);
+		}
+
+		private static boolean besideSea(byte[] flags, int width, int height, int node) {
+			int x = node % width, z = node / width;
+			for (int j = Math.max(0, z - REACH_NODES); j <= Math.min(height - 1, z + REACH_NODES); j++) {
+				for (int i = Math.max(0, x - REACH_NODES); i <= Math.min(width - 1, x + REACH_NODES); i++) {
+					if ((flags[j * width + i] & StoredForm.OCEAN) != 0) return true;
+				}
+			}
+			return false;
+		}
 	}
 
 	public static final class UnsupportedDomainException extends IllegalArgumentException {
@@ -71,7 +152,7 @@ public final class FastPreparation {
 	@FunctionalInterface
 	private interface PreparedPacker {
 		HydrologyResult pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
-			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock,
+			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock, ShoreDeposits shore,
 			Map<String, Object> statistics, SolveControl control);
 	}
 
@@ -86,7 +167,7 @@ public final class FastPreparation {
 				var lookup = MethodHandles.lookup();
 				BUILD_TILES = MethodHandles.privateLookupIn(StoredForm.class, lookup).findStatic(StoredForm.class, "buildTiles",
 					methodType(StoredForm.Tile[].class, StoredForm.Header.class, float[].class, float[].class,
-						byte[].class, short[].class, byte[].class));
+						byte[].class, short[].class, byte[].class, byte[].class, byte[].class, SparseColumn.class));
 				BUILD_VECTORS = MethodHandles.privateLookupIn(ChannelVectors.class, lookup).findStatic(ChannelVectors.class, "build",
 					methodType(ChannelVectors.class, ChannelNetwork.class, ErosionState.class, ReadParameters.class,
 						double.class, double.class));
@@ -98,11 +179,12 @@ public final class FastPreparation {
 		}
 
 		private static HydrologyResult pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
-			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock,
+			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock, ShoreDeposits shore,
 			Map<String, Object> statistics, SolveControl control) {
 			try {
 				control.check();
-				var tiles = (StoredForm.Tile[]) BUILD_TILES.invokeExact(header, correction, elevation, flags, lake, rock);
+				var tiles = (StoredForm.Tile[]) BUILD_TILES.invokeExact(header, correction, elevation, flags, lake, rock,
+					(byte[]) null, shore.details(), shore.laid());
 				control.check();
 				var vectors = (ChannelVectors) BUILD_VECTORS.invokeExact(network, state, header.read, header.originX, header.originZ);
 				var stored = new StoredForm(header, tiles, vectors);

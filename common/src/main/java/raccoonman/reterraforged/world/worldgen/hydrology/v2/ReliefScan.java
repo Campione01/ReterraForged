@@ -21,7 +21,7 @@ final class ReliefScan {
     private static final int CELLS = EDGE * EDGE, MAX_RADIUS = 768;
     // A code is a row and a column inside the panel's tiles. Codes compare like the row-major index of the panel, and
     // that index breaks every tie.
-    private static final int ROW = 1 << 11;
+    private static final int ROW = 1 << 11, CODE = ROW * ROW - 1;
     private static final int DIRECTORY = across(MAX_RADIUS) << 7;
     private static final int PRICED = 4096;
 
@@ -47,7 +47,23 @@ final class ReliefScan {
     private final BooleanSupplier late;
     private final int span, capacity, budget;
     private final float[] elevation, base;
-    private final int[] marks, frontier;
+    // For each line of a tile sixteen bits for the columns the flood has seen, above them as many for those that wait.
+    // Between searches the upper ones stand for columns with a known way out instead.
+    private final int[] marks;
+    private boolean ways;
+    private static final int WAITS = 1 << 16;
+    // For each row of the panel the tiles with a waiting column. No row above the top has one.
+    private final long[] waiting = new long[4 * (MAX_RADIUS + EDGE)];
+    private int top;
+    // The rows the flood has seen.
+    private int above = ROW, below;
+    // The columns above the ceiling, lowest first, each with its code. The crests lie at the far end. A search keeps the
+    // columns it has seen here, each above it with the place after the next one of the same distance.
+    private final long[] heap;
+    private int size, crests;
+    // For each distance from the anchor the place after the last column that waits there. None is farther than the outmost.
+    private final int[] rings = new int[MAX_RADIUS + 1];
+    private int outmost, open;
     // Tiles by absolute position. The table is open addressing with tile + 1, at most half full.
     private final long[] keys;
     private final int[] owner, table;
@@ -58,12 +74,13 @@ final class ReliefScan {
     private final boolean[] covered;
     private final float[] bound;
     private final int[] list, found;
-    private int stamp, size, left;
+    private int left;
     private Test test;
-    private boolean exit;
-    // The flood of the present low, which a pause interrupts.
-    private boolean flooding;
-    private int mark, popped, prefix;
+    private boolean exits, exit;
+    // The search or the flood of the present low, which a pause interrupts: its columns around the anchor so far, how many
+    // of them lie below the last crest, and the exits it has seen.
+    private boolean seeking, flooding;
+    private int start, popped, inner, strict, ends;
     private float ceiling, spill;
     private final double[] change = new double[2], spline = new double[PRICED], fade = new double[PRICED];
 
@@ -74,13 +91,15 @@ final class ReliefScan {
 
     static long bytes(int tiles, int radius, int spacing) {
         long cells = (long) tiles * CELLS, around = 2L * spacing + 1;
-        return 4096 + 4L * DIRECTORY + 16L * PRICED + 16 * cells + 28L * tiles + 13 * around * around
-            + 4L * reserve(tiles, radius, NATIVE_BUDGET);
+        return 4096 + 4L * DIRECTORY + 16L * PRICED + 36L * (MAX_RADIUS + EDGE) + 16 * cells + 92L * tiles
+            + 13 * around * around + 8L * reserve(tiles, radius, NATIVE_BUDGET);
     }
 
-    // With room for the whole panel the native proof must fit beside a flood of all its columns.
+    // Of n columns at most two thirds are crests of ground among them, and these and the heap hold at most four thirds.
+    // With room for the whole panel both must fit, and then a native proof beside the crests.
     private static int reserve(int tiles, int radius, int budget) {
-        return tiles < tiles(radius) ? 0 : Math.min(tiles * CELLS, 2 * budget + 4);
+        int cells = tiles * CELLS;
+        return tiles < tiles(radius) ? 0 : Math.max(cells / 3, Math.min(cells, 2 * budget + 4) - cells / 3) + 4;
     }
 
     ReliefScan(Ground ground, int spacing, int radius, int tiles, int budget, SolveControl control, BooleanSupplier late) {
@@ -94,8 +113,8 @@ final class ReliefScan {
         int cells = tiles * CELLS, around = 2 * spacing + 1;
         elevation = new float[cells];
         base = new float[cells];
-        marks = new int[cells];
-        frontier = new int[cells + reserve(tiles, radius, budget)];
+        marks = new int[tiles * EDGE];
+        heap = new long[cells + reserve(tiles, radius, budget)];
         keys = new long[tiles];
         owner = new int[tiles];
         table = new int[Integer.highestOneBit(2 * tiles - 1) << 1];
@@ -108,17 +127,19 @@ final class ReliefScan {
     /**
      * Decides the panel whose first column is given. Without {@code proven} the first deep column below a material crest
      * asks for the dense panel, and its reason and exit are the answer. The site still settles with them when the native
-     * surface is as deep below every such column: the dense panel would change nothing.
+     * surface is as deep below every such column: the dense panel would change nothing. Without {@code exits}
+     * {@link #dry} may miss an exit. Then one flood settles most sites.
      */
-    int decide(int x, int z, int radius, boolean proven) {
+    int decide(int x, int z, int radius, boolean proven, boolean exits) {
         open(x, z, radius);
-        dry = flooding = false;
+        dry = seeking = flooding = false;
+        this.exits = exits;
         reason = 0;
         test = proven ? Test.BOTH : Test.MATERIAL;
         return resume();
     }
 
-    boolean paused() { return flooding; }
+    boolean paused() { return seeking || flooding; }
 
     int resume() {
         int answer = search();
@@ -135,6 +156,7 @@ final class ReliefScan {
     }
 
     void open(int x, int z, int radius) {
+        forget();
         tileX = x >> 4;
         tileZ = z >> 4;
         firstX = x & EDGE - 1;
@@ -145,7 +167,7 @@ final class ReliefScan {
         middleZ = firstZ + radius;
         around = Math.min(radius - 1, span);
         site++;
-        held = 0;
+        held = crests = 0;
         for (int row = 0; row <= lastZ >> 4; row++) Arrays.fill(directory, row << 7, (row << 7) + (lastX >> 4) + 1, -1);
         Arrays.fill(covered, false);
         Arrays.fill(bound, Float.NEGATIVE_INFINITY);
@@ -154,7 +176,7 @@ final class ReliefScan {
 
     private int search() {
         for (;;) {
-            if (!flooding) {
+            if (!paused()) {
                 int low = -1;
                 float lowest = 0;
                 for (int z = middleZ - around; z <= middleZ + around; z++) {
@@ -168,7 +190,23 @@ final class ReliefScan {
                     }
                 }
                 if (low < 0) return SETTLED;
-                begin(low, lowest);
+                start = low;
+                ceiling = lowest + 8;
+                if (ceiling - lowest > 8) ceiling = Math.nextDown(ceiling);
+                // Which way out comes first counts only while the exit flag is open.
+                if (dry || !exits || test == Test.NATIVE) aim();
+                else begin();
+            }
+            if (seeking) {
+                int answer = seek();
+                if (answer == PAUSED) return PAUSED;
+                seeking = false;
+                if (answer == FULL) return FULL;
+                if (answer == SETTLED) {
+                    settle();
+                    continue;
+                }
+                begin();
             }
             int answer = flood();
             if (answer == PAUSED) return PAUSED;
@@ -178,68 +216,167 @@ final class ReliefScan {
         }
     }
 
-    private void begin(int low, float lowest) {
-        flooding = true;
-        mark = ++stamp;
-        ceiling = lowest + 8;
-        if (ceiling - lowest > 8) ceiling = Math.nextDown(ceiling);
-        spill = ceiling;
-        popped = prefix = size = 0;
-        offer(low, mark);
+    private void aim() {
+        seeking = true;
+        if (!ways) forget();
+        ways = true;
+        popped = inner = size = open = outmost = 0;
+        Arrays.fill(rings, 0);
     }
 
-    // The extracted columns lie in reverse order at the end of the frontier.
-    private int flood() {
-        int mark = this.mark, popped = this.popped, from = popped, end = frontier.length;
-        float spill = this.spill;
-        boolean finite = true;
-        while (size > 0) {
+    // Looks for any way out at or below the ceiling, always from the column farthest from the anchor. It is SETTLED with
+    // the first one, and DENSE without any.
+    private int seek() {
+        int first = popped == 0 ? reach(start) : DENSE;
+        if (first != DENSE) return first;
+        for (int from = popped; open > 0; popped++) {
             if ((popped & 8191) == 0) {
                 control.check();
-                if (popped > from && late.getAsBoolean()) {
-                    this.popped = popped;
-                    this.spill = spill;
-                    return PAUSED;
+                if (popped > from && late.getAsBoolean()) return PAUSED;
+            }
+            while (rings[outmost] == 0) outmost--;
+            long next = heap[rings[outmost] - 1];
+            rings[outmost] = (int) (next >> 32);
+            open--;
+            int k = (int) next;
+            for (int side = 0; side < 4; side++) {
+                int answer = reach(side == 0 ? k - ROW : side == 1 ? k - 1 : side == 2 ? k + 1 : k + ROW);
+                if (answer != DENSE) return answer;
+            }
+        }
+        return DENSE;
+    }
+
+    // SETTLED for a way out, or a column that is known to have one below an earlier and so no higher ceiling.
+    private int reach(int k) {
+        int p = fetch(k);
+        if (p < 0) return FULL;
+        int bit = 1 << (p & 15), known = marks[p >> 4];
+        if ((known & bit * WAITS) != 0) return SETTLED;
+        if ((known & bit) != 0 || elevation[p] > ceiling) return DENSE;
+        saw(k, p, bit);
+        if (inside(k)) list[inner++] = k;
+        int away = Math.max(Math.abs(k % ROW - middleX), Math.abs(k / ROW - middleZ));
+        heap[size++] = (long) rings[away] << 32 | k;
+        rings[away] = size;
+        outmost = Math.max(outmost, away);
+        open++;
+        return rim(k) || !Float.isFinite(elevation[p]) ? SETTLED : DENSE;
+    }
+
+    // No column a search has seen is lower than its low, so none lies more than eight below the way out.
+    private void settle() {
+        for (int j = 0; j < size; j++) {
+            int p = slot((int) heap[j]);
+            marks[p >> 4] |= (1 << (p & 15)) * WAITS;
+        }
+        size = 0;
+        if (inner == 0) list[inner++] = start;
+        for (int j = 0; j < inner; j++) cover(list[j]);
+        spread(inner);
+    }
+
+    private void begin() {
+        flooding = true;
+        spill = ceiling;
+        forget();
+        ways = false;
+        top = start / ROW;
+        popped = inner = strict = ends = size = crests = 0;
+        offer(start);
+    }
+
+    // All that the last flood or proof of this site has left behind.
+    private void forget() {
+        if (above > below) return;
+        Arrays.fill(waiting, 2 * above, 2 * below + 2, 0);
+        for (int row = above >> 4; row <= below >> 4; row++) {
+            for (int entry = row << 7; entry <= (row << 7) + (lastX >> 4); entry++) {
+                int line = directory[entry] >> 4;
+                if (line >= 0) Arrays.fill(marks, line, line + EDGE, 0);
+            }
+        }
+        above = ROW;
+        below = 0;
+    }
+
+    // Columns at the ceiling or below leave in the order of the panel and before all others. Those leave by height, and
+    // in the order of the panel at one height.
+    private int flood() {
+        for (int from = popped; ; ) {
+            if ((popped & 8191) == 0) {
+                control.check();
+                if (popped > from && late.getAsBoolean()) return PAUSED;
+            }
+            while (top <= below && (waiting[2 * top] | waiting[2 * top + 1]) == 0) top++;
+            int k;
+            if (top <= below) k = first();
+            else {
+                long next = pop();
+                k = (int) next & CODE;
+                float value = height(next);
+                if (value > spill) {
+                    spill = value;
+                    strict = inner;
+                    if (!rise(next)) return FULL;
                 }
             }
-            int k = pop();
-            float value = value(k);
-            if (value > spill) {
-                spill = value;
-                prefix = popped;
+            popped++;
+            if (inside(k)) list[inner++] = k;
+            if (ends > 0 && (rim(k) || !Float.isFinite(value(k)))) {
+                if (Float.isFinite(value(k))) dry = true;
+                return SETTLED;
             }
-            frontier[end - ++popped] = k;
-            finite = Float.isFinite(value);
-            if (!finite || rim(k)) break;
-            if (!offer(k - ROW, mark) || !offer(k - 1, mark) || !offer(k + 1, mark) || !offer(k + ROW, mark)) return FULL;
+            if (!offer(k - ROW) || !offer(k - 1) || !offer(k + 1) || !offer(k + ROW)) return FULL;
         }
-        this.popped = popped;
-        this.spill = spill;
-        if (finite) dry = true;
-        return SETTLED;
     }
+
+    // Takes the first waiting column of the top row.
+    private int first() {
+        int word = waiting[2 * top] != 0 ? 2 * top : 2 * top + 1;
+        int tile = (word & 1) << 6 | Long.numberOfTrailingZeros(waiting[word]);
+        int line = (directory[top >> 4 << 7 | tile] >> 4) + (top & 15), columns = marks[line] >>> 16;
+        marks[line] ^= Integer.lowestOneBit(columns) << 16;
+        if ((columns & columns - 1) == 0) waiting[word] &= waiting[word] - 1;
+        return top * ROW + (tile << 4) + Integer.numberOfTrailingZeros(columns);
+    }
+
+    // Before the flood goes on from a higher column, all others of that height it has seen lie beside the ground below,
+    // like this one. So they are the crests, unless it rises again.
+    private boolean rise(long crest) {
+        long height = crest >> 32;
+        int end = heap.length - 1;
+        // Places in the heap at first. This one stands above its root.
+        heap[end] = -1;
+        for (int j = end; j >= end; j--) {
+            int at = (int) heap[j];
+            for (int child = Math.max(0, 2 * at + 1); child < Math.min(size, 2 * at + 3); child++) {
+                if (heap[child] >> 32 != height) continue;
+                if (end == size) return false;
+                heap[--end] = child;
+            }
+            heap[j] = at < 0 ? crest : heap[at];
+        }
+        crests = heap.length - end;
+        return true;
+    }
+
+    private int crest(int i) { return (int) heap[heap.length - 1 - i] & CODE; }
 
     // A low with a path at most eight above it cannot be severe. If its escape L is higher, every column connected to
     // it strictly below L has exactly the same minimax label. The exit of that strict component is a neighbouring L
     // vertex. Test all such crests, including ties, before ruling out a material cause.
     private int judge() {
-        int end = frontier.length;
         if (spill <= ceiling) {
-            for (int j = end - popped; j < end; j++) if (inside(frontier[j])) cover(frontier[j]);
+            for (int j = 0; j < inner; j++) cover(list[j]);
             // The search above has to run until the exit flag is set for good. After that its certificate also holds
             // for the lows around the anchor that connect to it below the ceiling, as none of them is lower.
-            if (dry) spread(popped);
+            if (dry) spread(inner);
             return SETTLED;
         }
-        // The popped suffix starts with all strict members, so the crests fit in front of it.
-        int crests = 0, lows = 0;
-        for (int j = end - prefix; j < end; j++) {
-            int k = frontier[j];
-            crests = crest(k - ROW, spill, mark, crests);
-            crests = crest(k - 1, spill, mark, crests);
-            crests = crest(k + 1, spill, mark, crests);
-            crests = crest(k + ROW, spill, mark, crests);
-            if (!inside(k)) continue;
+        int lows = 0;
+        for (int j = 0; j < strict; j++) {
+            int k = list[j];
             cover(k);
             int p = slot(k);
             if (elevation[p] < base[p] && spill - elevation[p] > 8) list[lows++] = k;
@@ -249,7 +386,7 @@ final class ReliefScan {
             int k = list[j];
             float value = value(k);
             if (test == Test.NATIVE) {
-                int answer = excess(k, spill - value, crests, end - prefix);
+                int answer = excess(k, spill - value);
                 if (answer != SETTLED) return answer;
                 continue;
             }
@@ -261,17 +398,17 @@ final class ReliefScan {
                     change[0] = spline[i];
                     change[1] = fade[i];
                 } else {
-                    split(frontier[i]);
+                    split(crest(i));
                     if (i < PRICED) {
                         spline[i] = change[0];
                         fade[i] = change[1];
                         priced++;
                     }
                 }
-                double nativePart = base[slot(frontier[i])] - base[slot(k)];
+                double nativePart = base[slot(crest(i))] - base[slot(k)];
                 if (!ReliefPanel.caused(nativePart, change[0] - lowSpline, change[1] - lowFade, spill - value)) continue;
                 if (test == Test.BOTH) {
-                    int answer = excess(k, spill - value, crests, end - prefix);
+                    int answer = excess(k, spill - value);
                     if (answer == SETTLED) break;
                     if (answer == FULL) return FULL;
                 }
@@ -284,9 +421,7 @@ final class ReliefScan {
         return DENSE;
     }
 
-    private void spread(int popped) {
-        int n = 0;
-        for (int j = frontier.length - popped; j < frontier.length; j++) if (inside(frontier[j])) list[n++] = frontier[j];
+    private void spread(int n) {
         for (int j = 0; j < n; j++) {
             int k = list[j];
             n = spread(k - ROW, n);
@@ -304,15 +439,6 @@ final class ReliefScan {
         return n;
     }
 
-    private int crest(int k, float spill, int mark, int n) {
-        int p = slot(k);
-        if (elevation[p] == spill && marks[p] == mark) {
-            marks[p] = 0;
-            frontier[n++] = k;
-        }
-        return n;
-    }
-
     private void split(int k) {
         ground.change((tileX << 4) + k % ROW, (tileZ << 4) + k / ROW, base[slot(k)], change);
     }
@@ -322,27 +448,22 @@ final class ReliefScan {
      * whole native panel would say. The test is monotone in the native height, so it holds exactly when columns that
      * pass it connect the low to an exit. The search grows that component from its lowest open column. When that one
      * fails at height K, no column found has an exit below K, which bounds later lows among them. Past the budget the
-     * answer is {@link #DENSE} and the dense panel decides.
+     * answer is {@link #DENSE} and the dense panel decides. What the flood has seen is lost, its crests are not.
      */
-    int excess(int k, float depth) {
-        int p = fetch(k);
-        return p < 0 ? FULL : excess(k, depth, 0, frontier.length);
-    }
-
-    /** The code of a column of the open panel, counted from its first row and column. */
-    int code(int x, int z) { return (firstZ + z) * ROW + firstX + x; }
-
-    // The heap lies in the frontier between the two bounds.
-    private int excess(int low, float depth, int from, int end) {
-        float bottom = base[slot(low)];
+    int excess(int low, float depth) {
+        int first = fetch(low);
+        if (first < 0) return FULL;
+        float bottom = base[first];
         if (!(depth > bound[near(low)] - bottom + SpillClosure.CLOSED_DEPTH)) return SETTLED;
-        int mark = ++stamp, n = 0;
-        size = from;
-        if (!admit(low, mark, from, end)) return FULL;
-        while (size > from) {
+        forget();
+        ways = false;
+        size = 0;
+        int n = 0;
+        if (!admit(low)) return FULL;
+        while (size > 0) {
             if (left == 0) return DENSE;
             if ((--left & 8191) == 0) control.check();
-            int k = lowest(from);
+            int k = (int) pop() & CODE;
             float level = base[slot(k)];
             if (!(depth > level - bottom + SpillClosure.CLOSED_DEPTH)) {
                 for (int j = 0; j < n; j++) bound[found[j]] = Math.max(bound[found[j]], level);
@@ -350,92 +471,75 @@ final class ReliefScan {
             }
             if (inside(k)) found[n++] = near(k);
             if (!Float.isFinite(level) || rim(k)) return DENSE;
-            if (!admit(k - ROW, mark, from, end) || !admit(k - 1, mark, from, end)
-                    || !admit(k + 1, mark, from, end) || !admit(k + ROW, mark, from, end)) return FULL;
+            if (!admit(k - ROW) || !admit(k - 1) || !admit(k + 1) || !admit(k + ROW)) return FULL;
         }
         return DENSE;
     }
 
-    private boolean admit(int k, int mark, int from, int end) {
+    /** The code of a column of the open panel, counted from its first row and column. */
+    int code(int x, int z) { return (firstZ + z) * ROW + firstX + x; }
+
+    private boolean admit(int k) {
         int p = fetch(k);
         if (p < 0) return false;
-        if (marks[p] == mark) return true;
-        if (size == end) return false;
-        marks[p] = mark;
-        int at = size++ - from;
-        float value = base[p];
-        while (at > 0) {
-            int up = (at - 1) >>> 1, other = frontier[from + up];
-            float level = base[slot(other)];
-            if (!(value < level || value == level && k < other)) break;
-            frontier[from + at] = other;
-            at = up;
+        int bit = 1 << (p & 15);
+        if ((marks[p >> 4] & bit) != 0) return true;
+        saw(k, p, bit);
+        return push(k, base[p]);
+    }
+
+    private boolean offer(int k) {
+        int p = fetch(k);
+        if (p < 0) return false;
+        int bit = 1 << (p & 15);
+        if ((marks[p >> 4] & bit) != 0) return true;
+        float value = elevation[p];
+        if (rim(k) || !Float.isFinite(value)) ends++;
+        if (value > ceiling) {
+            saw(k, p, bit);
+            return push(k, value);
         }
-        frontier[from + at] = k;
+        saw(k, p, bit | bit * WAITS);
+        int row = k / ROW;
+        waiting[2 * row + (k >> 10 & 1)] |= 1L << (k >> 4);
+        if (row < top) top = row;
         return true;
     }
 
-    private int lowest(int from) {
-        int result = frontier[from], last = frontier[--size], count = size - from, at = 0;
-        float value = base[slot(last)];
-        while (2 * at + 1 < count) {
-            int child = 2 * at + 1, next = frontier[from + child];
-            float level = base[slot(next)];
-            if (child + 1 < count) {
-                int other = frontier[from + child + 1];
-                float second = base[slot(other)];
-                if (second < level || second == level && other < next) {
-                    child++;
-                    next = other;
-                    level = second;
-                }
-            }
-            if (!(level < value || level == value && next < last)) break;
-            frontier[from + at] = next;
-            at = child;
-        }
-        frontier[from + at] = last;
-        return result;
+    private void saw(int k, int p, int bits) {
+        marks[p >> 4] |= bits;
+        above = Math.min(above, k / ROW);
+        below = Math.max(below, k / ROW);
     }
 
-    private boolean offer(int k, int mark) {
-        int p = fetch(k);
-        if (p < 0) return false;
-        if (marks[p] == mark) return true;
-        marks[p] = mark;
+    // Compares like the height and then the code. The two zeros are one height.
+    private boolean push(int k, float height) {
+        if (size == heap.length - crests) return false;
+        long value = (long) ValleyFlood.order(height + 0f) << 32 | k;
         int at = size++;
-        float value = Math.max(ceiling, elevation[p]);
         while (at > 0) {
-            int up = (at - 1) >>> 1, other = frontier[up];
-            float level = Math.max(ceiling, value(other));
-            if (!(value < level || value == level && k < other)) break;
-            frontier[at] = other;
+            int up = (at - 1) >>> 1;
+            if (heap[up] <= value) break;
+            heap[at] = heap[up];
             at = up;
         }
-        frontier[at] = k;
+        heap[at] = value;
         return true;
     }
 
-    private int pop() {
-        int result = frontier[0], last = frontier[--size], at = 0;
-        float value = Math.max(ceiling, value(last));
+    private static float height(long entry) { return ValleyFlood.height((int) (entry >> 32)); }
+
+    private long pop() {
+        long result = heap[0], last = heap[--size];
+        int at = 0;
         while (2 * at + 1 < size) {
-            int child = 2 * at + 1, next = frontier[child];
-            float level = Math.max(ceiling, value(next));
-            if (child + 1 < size) {
-                int other = frontier[child + 1];
-                float second = Math.max(ceiling, value(other));
-                if (second < level || second == level && other < next) {
-                    child++;
-                    next = other;
-                    level = second;
-                }
-            }
-            if (!(level < value || level == value && next < last)) break;
-            frontier[at] = next;
+            int child = 2 * at + 1;
+            if (child + 1 < size && heap[child + 1] < heap[child]) child++;
+            if (last <= heap[child]) break;
+            heap[at] = heap[child];
             at = child;
         }
-        frontier[at] = last;
+        heap[at] = last;
         return result;
     }
 
@@ -481,7 +585,6 @@ final class ReliefScan {
             keys[tile] = key;
             table[at] = tile + 1;
             owner[tile] = site;
-            Arrays.fill(marks, tile * CELLS, tile * CELLS + CELLS, 0);
             ground.load(x << 4, z << 4, base, elevation, tile * CELLS);
             held++;
         } else if (owner[tile] != site) {

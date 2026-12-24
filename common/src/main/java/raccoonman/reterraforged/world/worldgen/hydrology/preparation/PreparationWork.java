@@ -9,8 +9,11 @@ import org.jetbrains.annotations.Nullable;
 
 /** Caller-owned controls. Nonblocking probes may come from workers; only a quiescent coordinator may await admission. */
 public interface PreparationWork {
-	/** Only speculative neighbour work needs the entire estimated peak up front. */
-	default boolean idle() { return false; }
+	/**
+	 * Whether neither a chunk nor a player waits for the landmass and nobody has asked for it by hand. Such work begins only with room for what
+	 * it is expected to need ({@link MemoryNeed#forecast}).
+	 */
+	default boolean background() { return false; }
 
 	/**
 	 * Who waits for this work now. Work somebody waits for gives its place up early instead of waiting for memory in it, and it may ask

@@ -111,9 +111,10 @@ class ErosionForcingTest {
 	void productionIdentityIncludesRound6SettingsAndAControlForcingHasItsOwn() {
 		FluvialErosionSettings settings = FluvialErosionSettings.makeDefault();
 		// Pin the wire order independently of the fingerprint builder. Only production
-		// extends the Round 6 settings and runoff profile with the layered bank model.
+		// extends the Round 6 settings and runoff profile with the layered bank model and the river rules.
 		byte[] settingsSuffix = ("round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1"
-			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\"}").getBytes(StandardCharsets.UTF_8);
+			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\",\"naturalCourses\":true,\"naturalReceivers\":true}")
+			.getBytes(StandardCharsets.UTF_8);
 		var bytes = ByteBuffer.allocate(40 + settingsSuffix.length);
 		bytes.putInt(0x52544653).putInt(CanonicalSettingsFingerprint.VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
 		bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed);

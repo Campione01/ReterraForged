@@ -40,7 +40,7 @@ class ElevationChanceModifier extends RangeChanceModifier {
 			int chunkX = SectionPos.blockToSectionCoord(x);
 			int chunkZ = SectionPos.blockToSectionCoord(z);
 			Tile.Chunk chunk = generatorContext.cache.provideAtChunk(chunkX, chunkZ).getChunkReader(chunkX, chunkZ);
-			return rtfRandomState.generatorContext().generator.getHeightmap().levels().elevation(chunk.getCell(x, z).height);
+			return rtfRandomState.generatorContext().generator.getHeightmap().levels().elevation(chunk.getHeight(x, z));
 		} else {
 			throw new UnsupportedOperationException();
 		}

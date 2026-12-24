@@ -45,18 +45,10 @@ final class UnboundSmoothing {
 
     void apply() {
         int n = network.streams.size();
-        BitSet[] pins = new BitSet[n];
+        BitSet[] pins = pins(network, control);
         for (int k = 0; k < n; k++) {
             control.check();
-            Stream s = network.streams.get(k);
-            pins[k] = new BitSet();
-            for (int j = s.junctions.nextSetBit(0); j >= 0; j = s.junctions.nextSetBit(j + 1)) {
-                pins[k].set(ChannelNetwork.atOrAfter(s.param, j));
-            }
-            bands.replace(k, s);
-        }
-        for (Stream s : network.streams) {
-            if (s.receivingStream >= 0 && s.joinStation >= 0) pins[s.receivingStream].set(s.joinStation);
+            bands.replace(k, network.streams.get(k));
         }
         Change[] changes = new Change[n];
         for (int k = 0; k < n; k++) {
@@ -65,7 +57,7 @@ final class UnboundSmoothing {
             if (s.mouthVertex < 2 || s.approachRefused) continue;
             double[][] rows = ChannelNetwork.profile(s);
             double[] arc = ChannelNetwork.arc(rows);
-            BitSet fixed = protectedKnots(s, pins[k], arc);
+            BitSet fixed = protectedKnots(network, s, pins[k], arc, spacing);
             List<Bend> bends = new ArrayList<>();
             for (int a = 0, b; a < s.mouthVertex; a = b) {
                 b = a + 1;
@@ -97,7 +89,26 @@ final class UnboundSmoothing {
         }
     }
 
-    private BitSet protectedKnots(Stream s, BitSet pins, double[] arc) {
+    /** Vertices at which another river ends, for each stream. */
+    static BitSet[] pins(ChannelNetwork network, SolveControl control) {
+        BitSet[] pins = new BitSet[network.streams.size()];
+        for (int k = 0; k < pins.length; k++) {
+            control.check();
+            Stream s = network.streams.get(k);
+            pins[k] = new BitSet();
+            for (int j = s.junctions.nextSetBit(0); j >= 0; j = s.junctions.nextSetBit(j + 1)) {
+                pins[k].set(ChannelNetwork.atOrAfter(s.param, j));
+            }
+        }
+        for (Stream s : network.streams) {
+            if (s.receivingStream >= 0 && s.joinStation >= 0) pins[s.receivingStream].set(s.joinStation);
+        }
+        return pins;
+    }
+
+    /** Vertices that keep their place: head, certified approach, sea or lake mouth, committed corridors and two widths round every pin.
+     * {@code arc} is the length along the stream in blocks, {@code spacing} the lattice step. */
+    static BitSet protectedKnots(ChannelNetwork network, Stream s, BitSet pins, double[] arc, double spacing) {
         BitSet fixed = new BitSet();
         double head = s.headTaperEnd;
         if (network.reaches.get(s.reaches[0]).fromLake >= 0) head = Math.max(1, head);

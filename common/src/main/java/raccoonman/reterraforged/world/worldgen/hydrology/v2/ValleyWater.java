@@ -134,6 +134,10 @@ final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
         @Override public float height(int x, int z) { return wet(x, z) ? Float.NaN : source.height(x, z); }
 
         @Override public void heights(int[] x, int[] z, int count, float[] heights) {
+            if (dry(x, z, count)) {
+                source.heights(x, z, count, heights);
+                return;
+            }
             if (at.length < count) {
                 dryX = new int[count];
                 dryZ = new int[count];
@@ -155,10 +159,42 @@ final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
         }
     }
 
+    // Whether no column of a list can be wet. Lists of one page are short enough to ask first. No segment is wet farther
+    // out than its wider end says, and a block more covers all rounding.
+    private boolean dry(int[] x, int[] z, int count) {
+        int west = Integer.MAX_VALUE, north = west, east = Integer.MIN_VALUE, south = east;
+        for (int i = 0; i < count; i++) {
+            west = Math.min(west, x[i]);
+            east = Math.max(east, x[i]);
+            north = Math.min(north, z[i]);
+            south = Math.max(south, z[i]);
+        }
+        if (Math.max((long) east - west, (long) south - north) >= HeightColumns.PAGE) return false;
+        var v = vectors;
+        int x0 = Math.max(0, cell(west, v.indexOriginX)), x1 = Math.min(v.cellsX - 1, cell(east, v.indexOriginX));
+        int z0 = Math.max(0, cell(north, v.indexOriginZ)), z1 = Math.min(v.cellsZ - 1, cell(south, v.indexOriginZ));
+        if (x0 > x1) return true;
+        for (int cz = z0; cz <= z1; cz++) {
+            for (int k = v.cellStart[cz * v.cellsX + x0], end = v.cellStart[cz * v.cellsX + x1 + 1]; k < end; k++) {
+                int q = v.cellSegment[k];
+                if (dry.get(q)) continue;
+                double reach = Math.max(minHalfWidth, Math.max(v.width[q], v.width[q + 1]) * 0.5) + 1;
+                if (Math.max(v.x[q], v.x[q + 1]) + reach >= west && Math.min(v.x[q], v.x[q + 1]) - reach <= east
+                        && Math.max(v.z[q], v.z[q + 1]) + reach >= north && Math.min(v.z[q], v.z[q + 1]) - reach <= south) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static int cell(int block, double origin) {
+        return (int) Math.floor((block - origin) / ChannelVectors.INDEX_CELL);
+    }
+
     boolean wet(int x, int z) {
         var v = vectors;
-        int cx = (int) Math.floor((x - v.indexOriginX) / ChannelVectors.INDEX_CELL);
-        int cz = (int) Math.floor((z - v.indexOriginZ) / ChannelVectors.INDEX_CELL);
+        int cx = cell(x, v.indexOriginX), cz = cell(z, v.indexOriginZ);
         if (cx < 0 || cz < 0 || cx >= v.cellsX || cz >= v.cellsZ) return false;
         int cell = cz * v.cellsX + cx;
         for (int k = v.cellStart[cell]; k < v.cellStart[cell + 1]; k++) {

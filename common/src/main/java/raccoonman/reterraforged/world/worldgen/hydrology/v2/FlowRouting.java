@@ -62,11 +62,11 @@ public final class FlowRouting {
 
     /** Owned primitive columns, including the actual stack pages. Borrowed exit
      * scratch and separately leased material projections are excluded. */
-    public long bytes() {
-        long words = AdaptiveLeaves.arrayBytes(Math.multiplyExact(4L, lattice.size));
-        long flags = AdaptiveLeaves.arrayBytes(lattice.size);
-        return Math.addExact(retainedStackScratchBytes(), Math.addExact(3 * words + flags,
-            AdaptiveLeaves.arrayBytes(Math.multiplyExact(4L, chunkStart.length))));
+    public long bytes() { return Math.addExact(retainedStackScratchBytes(), columnBytes(lattice.size, HeapRegions.NONE)); }
+
+    /** The columns of a routing without its stack pages, with what these regions leave empty behind them. */
+    public static long columnBytes(int nodes, HeapRegions regions) {
+        return 3 * regions.array((long) Integer.BYTES * nodes) + regions.array(nodes) + regions.array(Integer.BYTES * (CHUNKS + 1L));
     }
 
     private static long bytes(int chunks, int slots, int allocated) {
@@ -92,12 +92,16 @@ public final class FlowRouting {
     }
 
     /** Maximum live traversal storage, including the directory and a partial page per stack per chunk. */
-    public static long stackGrowthBytes(int nodes) {
-        if (nodes < 0) throw new IllegalArgumentException("negative node count");
+    public static long stackGrowthBytes(int nodes) { return stackGrowthBytes(nodes, nodes); }
+
+    /** The same when at most {@code reach} nodes of the lattice are ever on the stack. The directory has a slot for all of them. */
+    public static long stackGrowthBytes(int nodes, int reach) {
+        if (nodes < 0 || reach < 0) throw new IllegalArgumentException("negative node count");
         int chunks = Math.min(CHUNKS, nodes / 2);
         if (chunks == 0) return 0;
         int slots = pageSlots(nodes, chunks);
-        return bytes(chunks, slots, slots);
+        // Each walk, of a chunk or of a cut basin, starts one page of either stack. PAGE more entries take the next one.
+        return bytes(chunks, slots, (int) Math.min(slots, 2L * (chunks + BasinCuts.LIMIT + reach / PAGE)));
     }
 
     private void openStackScratch() {
@@ -210,6 +214,39 @@ public final class FlowRouting {
     }
 
     /**
+     * The direction in which a node drains, so that rivers do not run straight along the eight directions. {@code best} is the
+     * direction of its steepest link and {@code bestSlope} the fall per block there, {@code left} and {@code right} are the falls
+     * in the directions 45 degrees before and after it. Zero or less stands for a neighbour that may not take the node, in the
+     * epochs by {@link #sideFall}. The steeper of these two takes the node with probability dither * side / (bestSlope + side), by
+     * a hash that the node keeps for the whole solve.
+     * <p>
+     * This share is chosen for the look of the rivers, not for a true mean direction. On a plane the steepest link draws the course
+     * towards the nearest of the eight directions, and this one draws it away from it, by up to 20 degrees where the plane falls
+     * almost along one of them.
+     * <p>
+     * In the epochs the hash counts from the other end for a left neighbour. The right one of two links is then taken more surely
+     * the more of the fall it has, so a river that lowers the bed it has chosen keeps it. With the plain hash of FAST the lowered
+     * bed becomes the steepest link and the same hash points back to the other one.
+     */
+    static int spread(ErosionParameters p, int node, int best, double bestSlope, double left, double right) {
+        boolean onLeft = left >= right;
+        double side = onLeft ? left : right;
+        if (!(side > 0.0)) return best;
+        double hash = ditherHash(p.seed, node);
+        if (onLeft && p.naturalReceivers) hash = 1.0 - hash;
+        return hash < side / (bestSlope + side) * p.dither ? best + (onLeft ? 7 : 1) & 7 : best;
+    }
+
+    /**
+     * Fall per block to a legal neighbour beside the steepest link {@code best}, or zero where it may not take the node. A diagonal
+     * beside a straight steepest link has to end lower than that link. It then ends on the lowest corner of its lattice cell, as a
+     * steepest diagonal does, and two falling links never cross in a cell. Rounded slopes would not tell this, so the heights do.
+     */
+    static double sideFall(int best, float ground, float steepest, float side, double inverseDistance) {
+        return side < ground && ((best & 1) != 0 || side < steepest) ? ((double) ground - side) * inverseDistance : 0.0;
+    }
+
+    /**
      * Receivers for rows [rowFrom, rowTo). A pure function of z and the previous area, so rows may be computed in any order or
      * in parallel. {@code previousArea} may be null (no node is stable yet).
      */
@@ -238,18 +275,13 @@ public final class FlowRouting {
                     best = k;
                 }
             }
-            if (best < 0) throw new IllegalStateException("node " + i + " has no lower neighbour (pit)");
+            if (best < 0) throw new EpochDrainage.InvalidDrainage("node " + i + " has no lower neighbour (pit)");
             if (dither > 0.0 && (previousArea == null || previousArea[i] < areaStable)) {
                 int left = (best + 7) & 7;
                 int right = (best + 1) & 7;
                 double sl = (zi - z[i + off[left]]) * inv[left];
                 double sr = (zi - z[i + off[right]]) * inv[right];
-                int side = sl >= sr ? left : right;
-                double sideSlope = Math.max(sl, sr);
-                if (sideSlope > 0.0) {
-                    double pSide = sideSlope / (bestSlope + sideSlope);
-                    if (ditherHash(p.seed, i) < pSide * dither) best = side;
-                }
+                best = spread(p, i, best, bestSlope, sl, sr);
             }
             receiver[i] = i + off[best];
             direction[i] = (byte) best;

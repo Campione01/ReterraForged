@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -26,12 +27,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import raccoonman.reterraforged.world.worldgen.feature.SnowLayers;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LevelStructureLocateService;
 import raccoonman.reterraforged.world.worldgen.structure.locate.WantedStructures;
 
@@ -135,5 +139,11 @@ abstract class MixinChunkGenerator {
 		if (pending.get() != null && candidates != null && HydrologySearch.owns(candidates.getFirst())) {
 			candidates.getSecond().put(callback.getReturnValue(), pending.get());
 		}
+	}
+
+	// After every feature of every mod, so the snow is final. The terrain tile is dropped only later in the same chunk step.
+	@Inject(method = "applyBiomeDecoration", at = @At("TAIL"))
+	private void reterraforged$raiseSnowLayers(WorldGenLevel level, ChunkAccess chunk, StructureManager structures, CallbackInfo callback) {
+		SnowLayers.raise(level, chunk);
 	}
 }

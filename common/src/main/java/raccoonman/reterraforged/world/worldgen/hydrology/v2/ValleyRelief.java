@@ -23,7 +23,7 @@ final class ValleyRelief {
     private ReliefUndo undo;
     private BitSet savedNodes;
     private final BitSet candidates, extended, downstream;
-    private int mandatory, additional, unresolvedExits;
+    private int mandatory, additional;
     static final long JOURNAL_MARGIN = 1024;
     private int examined, expanded, dense, changes, attempted;
     private long units, floods;
@@ -322,7 +322,7 @@ final class ValleyRelief {
                 + " invalidated=" + invalidated);
             System.err.println("RTF_PITS_RELIEF origin=" + origin() + " examined=" + examined
                 + " committedGrade=" + mandatory + " downstream=" + downstream.cardinality()
-                + " unresolvedExits=" + unresolvedExits + " extraDense=" + additional + " dense=" + dense + " panels=" + candidateCount + " wide=" + expanded + " attempts=" + attempted
+                + " extraDense=" + additional + " dense=" + dense + " panels=" + candidateCount + " wide=" + expanded + " attempts=" + attempted
                 + " changes=" + changes + " returnedUnits=" + units + " surveyNs=" + (surveyed - start)
                 + " workerNs=" + (stats.workerNs - worker) + " cpuNs=" + (time() - start));
         }
@@ -374,7 +374,7 @@ final class ValleyRelief {
         window.begin(ReliefPanel.reach(radius, h));
         while (!window.done()) {
             rounds++;
-            scan(radius, sites == extended);
+            scan(radius, sites);
             panels(radius);
             commit(radius, sites);
         }
@@ -396,48 +396,62 @@ final class ValleyRelief {
     }
 
     // The coefficients stay as they are during a scan and during the panels. A turn on a run of sites ends between two
-    // of them or inside the flood of a wide one.
-    private void scan(int radius, boolean middle) {
+    // of them or inside the flood of a wide one. The sites behind one that turned out shallow follow in the next pass.
+    private void scan(int radius, BitSet sites) {
         int whole = ReliefScan.tiles(radius);
         long fixed = ReliefScan.bytes(0, radius, h) + ValleySection.readerBytes();
         long tile = Math.ceilDiv(ReliefScan.bytes(whole, radius, h) - ReliefScan.bytes(0, radius, h), whole);
-        for (int attempt = 0; ; attempt++) {
-            int runs = window.split();
-            if (runs == 0) return;
-            if (attempt == 0) scanned += window.runs[runs];
-            else overflowed += window.runs[runs];
-            int most = attempt == 0 && crew.lanes > 1 ? Math.min(whole, SCAN_TILES) : whole;
-            int count = (int) Math.clamp(room() / (fixed + tile * Math.min(most, 256)), 1,
-                Math.min(runs, attempt == 0 ? crew.lanes : attempt == 1 ? Math.min(crew.lanes, 4) : 1));
-            // A single lane that scans again gets all tiles, so every site is decided in the end.
-            int tiles = count == 1 && attempt > 0 ? whole
-                : (int) Math.clamp((room() / count - fixed) / tile, Math.min(most, 256), most);
-            long bytes = count * (ReliefScan.bytes(tiles, radius, h) + ValleySection.readerBytes());
-            crew.borrow(bytes);
-            var scans = new ReliefScan[count];
-            int[] done = new int[count];
-            crew.run(count, runs, (lane, run) -> {
-                if (scans[lane] == null) scans[lane] = new ReliefScan(new Tiles(section.reader(), crew.terrain(lane)),
-                    h, radius, tiles, ReliefScan.NATIVE_BUDGET, crew.control, () -> crew.late(lane));
-                var scan = scans[lane];
-                for (int j = window.runs[run] + done[lane]; j < window.runs[run + 1]; j++) {
-                    crew.control.check();
-                    if (crew.late(lane)) return false;
-                    int i = (int) window.order[j], anchor = window.anchors[i];
-                    int answer = scan.paused() ? scan.resume()
-                        : scan.decide(anchor % width * h - radius + Math.floorMod(ox, ReliefScan.EDGE),
-                            anchor / width * h - radius + Math.floorMod(oz, ReliefScan.EDGE), radius, !middle);
-                    if (answer == ReliefScan.PAUSED) return false;
-                    done[lane]++;
-                    if (answer == ReliefScan.FULL) continue;
-                    window.scanned(i, scan.reason, scan.dry, answer == ReliefScan.DENSE);
-                }
-                done[lane] = 0;
-                return true;
-            });
-            crew.giveBack(bytes);
+        // Passes in a row in which a site did not fit. They get fewer lanes, and a single one all tiles, so every site
+        // is decided in the end.
+        int tight = 0, tiles = 0;
+        long room = room(), bytes = 0;
+        ReliefScan[] scans = {};
+        for (int runs; (runs = window.split()) > 0; ) {
+            scanned += window.runs[runs];
+            int most = tight == 0 && crew.lanes > 1 ? Math.min(whole, SCAN_TILES) : whole;
+            int count = (int) Math.clamp(room / (fixed + tile * Math.min(most, 256)), 1,
+                Math.min(runs, tight == 0 ? crew.lanes : tight == 1 ? Math.min(crew.lanes, 4) : 1));
+            // Enough lanes of the last pass go on with the tiles they have.
+            if (tight > 0 || count > scans.length) {
+                crew.giveBack(bytes);
+                tiles = count == 1 && tight > 0 ? whole
+                    : (int) Math.clamp((room / count - fixed) / tile, Math.min(most, 256), most);
+                bytes = count * (ReliefScan.bytes(tiles, radius, h) + ValleySection.readerBytes());
+                crew.borrow(bytes);
+                scans = new ReliefScan[count];
+            }
+            int full = scan(radius, tiles, sites, scans, count, runs);
+            overflowed += full;
+            tight = full > 0 ? tight + 1 : 0;
             scansAbreast = Math.max(scansAbreast, count);
         }
+        crew.giveBack(bytes);
+    }
+
+    // Returns the number of sites that did not fit.
+    private int scan(int radius, int tiles, BitSet sites, ReliefScan[] scans, int count, int runs) {
+        int[] done = new int[count], full = new int[count];
+        crew.run(count, runs, (lane, run) -> {
+            if (scans[lane] == null) scans[lane] = new ReliefScan(new Tiles(section.reader(), crew.terrain(lane)),
+                h, radius, tiles, ReliefScan.NATIVE_BUDGET, crew.control, () -> crew.late(lane));
+            var scan = scans[lane];
+            for (int j = window.runs[run] + done[lane]; j < window.runs[run + 1]; j++) {
+                crew.control.check();
+                if (crew.late(lane)) return false;
+                int i = (int) window.order[j], anchor = window.anchors[i];
+                int answer = scan.paused() ? scan.resume()
+                    : scan.decide(anchor % width * h - radius + Math.floorMod(ox, ReliefScan.EDGE),
+                        anchor / width * h - radius + Math.floorMod(oz, ReliefScan.EDGE), radius,
+                        sites != extended, sites != downstream);
+                if (answer == ReliefScan.PAUSED) return false;
+                done[lane]++;
+                if (answer == ReliefScan.FULL) full[lane]++;
+                else window.scanned(i, scan.reason, scan.dry, answer == ReliefScan.DENSE);
+            }
+            done[lane] = 0;
+            return true;
+        });
+        return java.util.Arrays.stream(full).sum();
     }
 
     /** The blocks of the section, shifted so that sixteen of them never cross a page of the world. */
@@ -466,14 +480,16 @@ final class ValleyRelief {
         int n = window.pick();
         if (n == 0) return;
         int events = journal ? eventRoom : 0;
-        long each = ReliefPanel.bytes(radius, h, events), readers = crew.lanes * ValleySection.readerBytes();
-        int count = (int) Math.clamp((room() - readers) / each, 1, Math.min(n, crew.lanes));
+        long each = ReliefPanel.bytes(radius, h, events), readers = crew.lanes * ValleySection.readerBytes(), room = room();
+        int count = (int) Math.clamp((room - readers) / each, 1, Math.min(n, crew.lanes));
         panelsAbreast = Math.max(panelsAbreast, count);
         crew.borrow(count * each + readers);
         var sections = new ValleySection[crew.lanes];
         for (int i = 0; i < sections.length; i++) sections[i] = section.reader();
         var panels = new ReliefPanel[count];
-        for (int i = 0; i < count; i++) panels[i] = new ReliefPanel(in, section, radius, events, stats.log, crew.control);
+        for (int i = 0; i < count; i++) {
+            panels[i] = new ReliefPanel(in, section, radius, events, stats.log, stats.panelTrials, crew.control);
+        }
         long kept = 0;
         boolean cramped = false;
         int[] strips = new int[count + 1];
@@ -490,11 +506,13 @@ final class ValleyRelief {
                 panels[g].sample(strip - strips[g], sections[lane], crew.terrain(lane));
                 return true;
             });
-            crew.run(crew.lanes, 2 * group, (lane, layer) -> {
-                panels[layer / 2].label(layer & 1);
+            ReliefLevels.label(panels, group, crew);
+            crew.run(crew.lanes, group, (lane, g) -> {
+                panels[g].select();
                 return true;
             });
-            crew.run(crew.lanes, group, (lane, g) -> panels[g].advance());
+            ReliefRows.solve(panels, group, section, h, ReliefRows.parts(radius), crew,
+                count * ReliefPanel.rowBytes(radius), room - readers - count * each);
             for (int g = 0; g < group; g++) {
                 int i = window.picked[first + g];
                 window.outcome[i] = panels[g].outcome();
@@ -528,11 +546,8 @@ final class ValleyRelief {
                         window.changed(i, outcome.nodes[j], this);
                     }
                 }
-                if (exit) {
-                    if (sites == candidates) extended.set(anchor);
-                    else if (sites == extended) downstream.set(anchor);
-                    else unresolvedExits++;
-                }
+                if (exit && sites == candidates) extended.set(anchor);
+                else if (exit && sites == extended) downstream.set(anchor);
                 if (outcome != null || (i & 63) == 0) in.control().check();
             }
 
@@ -553,7 +568,7 @@ final class ValleyRelief {
     }
 
     private void report(int radius, int site, ReliefPanel.Outcome outcome) {
-        int anchor = window.anchors[site];
+        int anchor = window.anchors[site], x = ox + anchor % width * h, z = oz + anchor / width * h;
         for (int e = 0; journal && e < outcome.events.length; e++) {
             int node = outcome.events[e] >> 2, kind = outcome.events[e] & 3;
             if (kind != ReliefPanel.VISITED) asked(anchor, node, kind == ReliefPanel.GRANTED);
@@ -563,11 +578,17 @@ final class ValleyRelief {
         attempted += outcome.attempted;
         units += outcome.units;
         floods += outcome.floods;
+        if (outcome.stopped) {
+            org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").debug(
+                "Relief panel ended by the limit of trials: landmass={} x={} z={} radius={} trials={}",
+                origin(), x, z, radius, outcome.floods);
+        }
         if (!stats.log) return;
         if (outcome.residual != null) System.err.println(outcome.residual);
         System.err.println("RTF_PITS_PANEL origin=" + origin() + " anchor=" + anchor
-            + " x=" + (ox + anchor % width * h) + " z=" + (oz + anchor / width * h)
+            + " x=" + x + " z=" + z
             + " radius=" + radius + " reason=" + window.reason[site] + " outcome=" + outcome.result + outcome.spans
-            + " probeExit=" + window.exit[site] + " exit=" + outcome.dry + " floods=" + outcome.floods);
+            + (radius > RADIUS ? "" : " probeExit=" + window.exit[site] + " exit=" + outcome.dry)
+            + " floods=" + outcome.floods);
     }
 }

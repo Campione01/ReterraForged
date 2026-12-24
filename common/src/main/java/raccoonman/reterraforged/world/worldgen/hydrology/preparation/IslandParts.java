@@ -30,6 +30,7 @@ final class IslandParts implements BlockCompositionAssembly.Lease, WorkspacePlan
 	private @Nullable SpillWorkspacePlan join;
 	private long sharedJoin;
 	private long carryBytes;
+	private @Nullable RawHeightPages heightPages;
 
 	IslandParts(Charge charge) { this.charge = charge; }
 
@@ -74,13 +75,17 @@ final class IslandParts implements BlockCompositionAssembly.Lease, WorkspacePlan
 		spillWorkspace(plan, sharedWorkers, 0);
 	}
 
+	/** The next plan of a join that is still open covers this one and takes its place. */
 	long spillWorkspace(SpillWorkspacePlan plan, long sharedWorkers, long retired) {
-		if (this.join != null || this.carryBytes != 0) throw new IllegalStateException("Previous join still active");
+		if (this.carryBytes != 0) throw new IllegalStateException("Previous join still active");
+		if (this.join != null && plan.footprint().totalBytes() < this.join.footprint().totalBytes()) {
+			throw new IllegalStateException("An open join keeps what it has asked for");
+		}
 		if (sharedWorkers < 0 || sharedWorkers > plan.workers() || retired < 0) throw new IllegalArgumentException("Invalid shared join scratch");
 		long shared = sharedWorkers + FullModeWorkspace.sharedJoinStorage(plan, sharedWorkers, retired);
 		long extra = joinExtra(plan) - shared;
 		if (extra < 0) throw new IllegalArgumentException("Unknown join capacity");
-		replaceJoin(0, extra);
+		replaceJoin(this.join == null ? 0 : joinExtra(this.join) - this.sharedJoin, extra);
 		this.join = plan;
 		this.sharedJoin = shared;
 		return shared - sharedWorkers;
@@ -99,10 +104,15 @@ final class IslandParts implements BlockCompositionAssembly.Lease, WorkspacePlan
 	}
 
 	private void replaceJoin(long prior, long next) {
-		long capacity = Math.addExact(this.total - prior, next);
-		this.charge.update("join-certify", capacity, this.allocated);
-		this.total = capacity;
-		this.peak = Math.max(this.peak, capacity);
+		charge("join-certify", Math.addExact(this.total - prior, next), this.allocated);
+	}
+
+	/** The height pages can end inside the charge, to make room for it. */
+	private void charge(String name, long capacity, long live) {
+		long before = this.total;
+		this.charge.update(name, capacity, live);
+		this.total = capacity - (before - this.total);
+		this.peak = Math.max(this.peak, this.total);
 	}
 
 	@Override public void reserveRequired(String name, long bytes) {
@@ -135,10 +145,8 @@ final class IslandParts implements BlockCompositionAssembly.Lease, WorkspacePlan
 		long floor = joinFloor(name);
 		long next = Math.addExact(this.total - Math.max(floor, part.capacity), Math.max(floor, capacity));
 		long held = Math.addExact(this.allocated - part.live, live);
-		if (next != this.total || held != this.allocated) this.charge.update(name, next, held);
-		this.total = next;
+		if (next != this.total || held != this.allocated) charge(name, next, held);
 		this.allocated = held;
-		this.peak = Math.max(this.peak, next);
 		part.capacity = capacity;
 		part.live = live;
 	}
@@ -169,15 +177,26 @@ final class IslandParts implements BlockCompositionAssembly.Lease, WorkspacePlan
 			return null;
 		}
 		try {
-			return new RawHeightPages(key, generation, capacity, scratch, measured, event -> {
+			return this.heightPages = new RawHeightPages(key, generation, capacity, scratch, measured, event -> {
 				// RawHeightPages.release already checked the generation, pins and drain barrier.
-				if (event.event() == LeaseEvent.RELEASE) window(name, 0);
+				if (event.event() == LeaseEvent.RELEASE) {
+					this.heightPages = null;
+					window(name, 0);
+				}
 				if (observer != null) observer.accept(event);
 			});
 		} catch (RuntimeException | Error failure) {
 			window(name, 0);
 			throw failure;
 		}
+	}
+
+	/** Coordinator only: the pool gives its memory back, see {@link RawHeightPages#giveUp}. Returns the bytes that other parts can have now. */
+	long endHeightPages() {
+		if (this.heightPages == null) return 0L;
+		long before = this.total;
+		window("height-pages", this.heightPages.giveUp());
+		return before - this.total;
 	}
 
 	void clear() {

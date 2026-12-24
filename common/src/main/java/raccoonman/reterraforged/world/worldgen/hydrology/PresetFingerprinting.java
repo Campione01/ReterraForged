@@ -18,6 +18,7 @@ import com.mojang.serialization.JsonOps;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
@@ -30,6 +31,8 @@ final class PresetFingerprinting {
 			.result()
 			.orElseThrow(() -> new IllegalStateException("Failed to encode preset for fingerprint"))
 			.getAsJsonObject();
+		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.
+		encoded.getAsJsonObject("miscellaneous").remove(SnowLayerSettings.KEY);
 		// Keep the previous identity field convention independently of the preset's new omitted default.
 		var profile = preset.fluvialErosion().runoffProfile;
 		var settings = encoded.getAsJsonObject("fluvialErosion");

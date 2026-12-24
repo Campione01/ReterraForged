@@ -32,8 +32,10 @@ public final class StoredFormFiles {
 	public static final int CONFLUENCE_PROD_ALGORITHM_VERSION = 22;
 	public static final int RETREAT_PROD_ALGORITHM_VERSION = 23;
 	public static final int LAYERED_BANKS_PROD_ALGORITHM_VERSION = 24;
+	/** The producer of the release 0.0.9, whose worlds this build opens. */
 	public static final int BANK_AND_LAKE_PROD_ALGORITHM_VERSION = 25;
-	public static final int PROD_ALGORITHM_VERSION = BANK_AND_LAKE_PROD_ALGORITHM_VERSION;
+	public static final int NATURAL_RIVERS_PROD_ALGORITHM_VERSION = 26;
+	public static final int PROD_ALGORITHM_VERSION = NATURAL_RIVERS_PROD_ALGORITHM_VERSION;
 	public static final int COVERAGE_PROD_ALGORITHM_VERSION = 19;
 	public static final int PORTABLE_PROD_ALGORITHM_VERSION = 18;
 	public static final int BLOCK_PROD_ALGORITHM_VERSION = 17;
@@ -531,11 +533,11 @@ public final class StoredFormFiles {
 	}
 
 	public static void requireReadableProducer(String format, int storedVersion, int algorithm) throws UnsupportedArtifactVersionException {
-		// Keep producer 22. Versions 23 and 24 were unpublished and have no compatible reader.
+		// Keep producers 22 and 25. Versions 23 and 24 were unpublished and have no compatible reader.
 		if (storedVersion == STORED_FORM_VERSION
 				&& (algorithm == BLOCK_PROD_ALGORITHM_VERSION || algorithm == PORTABLE_PROD_ALGORITHM_VERSION
 					|| algorithm == COVERAGE_PROD_ALGORITHM_VERSION || algorithm == SEGMENTED_PROD_ALGORITHM_VERSION
-						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION)) return;
+						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION || algorithm == BANK_AND_LAKE_PROD_ALGORITHM_VERSION)) return;
 		int expectedAlgorithm = switch (storedVersion) {
 			case StoredForm.LEGACY_VERSION -> LEGACY_PROD_ALGORITHM_VERSION;
 			case StoredForm.ADAPTIVE_VERSION -> ADAPTIVE_PROD_ALGORITHM_VERSION;
@@ -606,7 +608,8 @@ public final class StoredFormFiles {
 
 	private static AdaptiveSegments vectorsCodec(RasterContainer.Header header) {
 		return switch (header.prodAlgorithmVersion()) {
-			case SEGMENTED_PROD_ALGORITHM_VERSION, CONFLUENCE_PROD_ALGORITHM_VERSION, PROD_ALGORITHM_VERSION -> AdaptiveSegments.CURRENT;
+			case SEGMENTED_PROD_ALGORITHM_VERSION, CONFLUENCE_PROD_ALGORITHM_VERSION, BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
+				PROD_ALGORITHM_VERSION -> AdaptiveSegments.CURRENT;
 			default -> AdaptiveSegments.HISTORICAL;
 		};
 	}

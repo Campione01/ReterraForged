@@ -5,17 +5,20 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModeMemoryForecast.Input;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModeMemoryForecast.Peak;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast.FastPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection.Occupancy;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationColumns;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.RegularMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SpillWorkspacePlan;
 
 /** Per-island reservations on the same basis as the fixed lease checks. The live
@@ -24,6 +27,9 @@ final class FullModeWorkspace {
 	private static final int HEIGHT_SLOTS = 16_384;
 	/** Heap bytes of the pages alone when the largest height pool is full. */
 	static final long HEIGHT_PAGE_BYTES = RawHeightPages.Capacity.pageBytes(HEIGHT_SLOTS);
+
+	/** Of the land of a QUICK solve, one node of so many lies in a lake. A step that meets more counts them and asks. */
+	private static final int QUICK_LAKES_SHARE = 32;
 
 	private FullModeWorkspace() {}
 
@@ -75,22 +81,38 @@ final class FullModeWorkspace {
 	static final int JOIN_STRIDE = 512;
 
 	static long joinBytes(PreparationLattice grid, int workers, ErosionParameters parameters, long tileBytes) {
-		return joinBytes(grid, workers, parameters, tileBytes, 0);
-	}
-
-	private static long joinBytes(PreparationLattice grid, int workers, ErosionParameters parameters, long tileBytes,
-			long released) {
 		int x = joinTiles(grid.width(), grid.spacing());
 		int z = joinTiles(grid.height(), grid.spacing());
-		boolean local = "local".equals(System.getProperty("rtf.fluvial.seams", "local"));
-		boolean trace = Boolean.getBoolean("bench.t2Features") && Boolean.getBoolean("rtf.fluvial.publicationMetrics");
-		var plan = SpillWorkspacePlan.forGrid(JOIN_STRIDE, x, z, workers, false, local, trace);
-		if (!parameters.epochFlow || !parameters.uplift() || !parameters.stepSchedule.isEmpty()) {
-			return plan.footprint().totalBytes();
-		}
+		var plan = SpillWorkspacePlan.forGrid(JOIN_STRIDE, x, z, workers, false, localJoins(), tracedJoins());
+		if (!sharesJoins(parameters)) return plan.footprint().totalBytes();
 		plan = c4Join(plan, grid);
+		return plan.footprint().totalBytes() - sharedJoinWorkers(plan, tileBytes, parameters.sediment);
+	}
+
+	/**
+	 * What the joins add to the window of the network behind the last epoch when one of {@code share} panels differs, with one worker.
+	 *
+	 * @param bank bytes of that window that nobody uses at that time
+	 */
+	static long expectedJoinBytes(PreparationLattice grid, int workers, ErosionParameters parameters, long tileBytes, int share, long bank) {
+		int x = joinTiles(grid.width(), grid.spacing());
+		int z = joinTiles(grid.height(), grid.spacing());
+		// Without the local proof every panel is read.
+		if (!localJoins()) return joinBytes(grid, workers, parameters, tileBytes);
+		var plan = SpillWorkspacePlan.locally(JOIN_STRIDE, x, z, workers, Math.ceilDiv(Math.multiplyExact(x, z), share), tracedJoins());
+		if (!sharesJoins(parameters)) return plan.footprint().totalBytes();
 		long tiles = sharedJoinWorkers(plan, tileBytes, parameters.sediment);
-		return plan.footprint().totalBytes() - tiles - sharedJoinStorage(plan, tiles, released);
+		return plan.footprint().totalBytes() - tiles - sharedJoinStorage(plan, tiles, bank);
+	}
+
+	private static boolean localJoins() { return "local".equals(System.getProperty("rtf.fluvial.seams", "local")); }
+
+	private static boolean tracedJoins() {
+		return Boolean.getBoolean("bench.t2Features") && Boolean.getBoolean("rtf.fluvial.publicationMetrics");
+	}
+
+	private static boolean sharesJoins(ErosionParameters parameters) {
+		return parameters.epochFlow && parameters.uplift() && parameters.stepSchedule.isEmpty();
 	}
 
 	/** Queue, proof and trace have their own grants. The released window can
@@ -213,9 +235,11 @@ final class FullModeWorkspace {
 	static Bound bound(AdaptiveDrainage.GraphSize graph, PreparationLattice lattice, long provider, long controls,
 		NativeAdaptivePlacementBase.Layout layout, long tileBytes, boolean moving, boolean belt) {
 		int interior = (lattice.width() - 2) * (lattice.height() - 2);
-		var flow = AdaptiveMemoryProjection.afterGraph(graph, lattice.nodes(), interior, moving, belt);
+		// The graph of the regular engine has a node for each lattice node that drains or takes drainage.
+		int reach = EvolutionEngine.regularSelected() ? graph.active() : lattice.nodes();
+		var flow = AdaptiveMemoryProjection.afterGraph(graph, lattice.nodes(), reach, interior, moving, belt);
 		long first = provider + graph.retainedBytes();
-		long held = graph.retainedPayload() + controls + graph.initialMaterial() + 55L * lattice.nodes();
+		long held = graph.retainedPayload() + controls + graph.initialMaterial() + (long) SolverColumns.SETTLED * lattice.nodes();
 		boolean hybrid = PublicationMode.selected() == PublicationMode.HYBRID;
 		long survey = NativePublicationSurvey.boundedBytes(layout, tileBytes, hybrid);
 		if (hybrid) {
@@ -231,8 +255,9 @@ final class FullModeWorkspace {
 		// A belt refresh can leave its last fixed index charge on the lease until the
 		// survey handoff. Do not spend that increment twice, even after its private retirement.
 		long rebound = flow.retained() + flow.corridor();
-		long live = Math.addExact(69L * lattice.nodes(), graph.initialMaterial());
-		long excess = Coarse.of((long) SolveBackends.BYTES_PER_NODE * lattice.nodes(), live,
+		long live = Math.addExact((long) (SolverColumns.INPUT + SolverColumns.SETTLED) * lattice.nodes(), graph.initialMaterial());
+		// Epochs that are counted ask for all of this themselves.
+		long excess = EvolutionEngine.regularSelected() ? 0L : Coarse.of((long) SolveBackends.BYTES_PER_NODE * lattice.nodes(), live,
 			flow.validation(), true).extra();
 		return new Bound(first, held, flow.working(), rebound, rebound + survey, survey, flow.replay(), flow, excess, graph);
 	}
@@ -240,9 +265,13 @@ final class FullModeWorkspace {
 	// Shore points are owned, and FluvialReader accepts lake strips of at most eight blocks.
 	// The ordinary material input stays charged by OutputBytes while the union is packed.
 	private static long hybridParts(AdaptiveDrainage.Bounds frame, int side, long consumed, long union, long body) {
+		return shoreBytes(frame, side) + PublicationColumns.storageBound(consumed) + PublicationColumns.mergeBound(union, body);
+	}
+
+	/** What the hybrid survey has beside its pages and tables, for tiles of {@code side} blocks. */
+	static long shoreBytes(AdaptiveDrainage.Bounds frame, int side) {
 		int words = HybridPublication.ShoreGrid.enclosing(frame, 8, side).words();
-		return HybridPublication.workspaceBytes(words) + PublicationColumns.storageBound(consumed)
-			+ PublicationColumns.mergeBound(union, body);
+		return HybridPublication.workspaceBytes(words) + (CourseRules.enabled() ? CoastColumns.bytes(side) : 0);
 	}
 
 	record Stages(long initial, long sampling, long hierarchy, long flow, long proposal, long validation,
@@ -250,8 +279,8 @@ final class FullModeWorkspace {
 		Peak peak() {
 			long peak = Math.max(Math.max(initial, sampling), Math.max(hierarchy, flow));
 			peak = Math.max(peak, Math.max(Math.max(proposal, validation), Math.max(Math.max(packing, joins), publication)));
-			// Every cold start must pass the initial fixed check, even before sampling.
-			return new Peak(peak, peak - initial);
+			// Every cold start must pass the initial fixed check, even before sampling. Only a FULL solve of production names a routing.
+			return new Peak(peak, peak - initial, this.flow == 0L ? peak : Math.max(initial, this.flow));
 		}
 	}
 
@@ -260,94 +289,42 @@ final class FullModeWorkspace {
 		var lattice = plan.maximumLattice();
 		long initial = plan.initialHeapBytes();
 		long fixed = Math.max(plan.heapBytes(lattice.nodes()), plan.growthHeapBytes(input.lattice(), lattice));
-		if (plan.profile().isFast() || input.forcing() != ErosionForcing.PRODUCTION) {
-			return new Stages(initial, fixed, 0, 0, 0, 0, 0, 0, 0, 0, 0, null);
-		}
+		if (plan.profile().isFast()) return new Stages(initial, Math.max(fixed, quick(input, lattice)), 0, 0, 0, 0, 0, 0, 0, 0, 0, null);
+		if (input.forcing() != ErosionForcing.PRODUCTION) return new Stages(initial, fixed, 0, 0, 0, 0, 0, 0, 0, 0, 0, null);
 		long columns = (1L + lattice.maxX() - lattice.originX()) * (1L + lattice.maxZ() - lattice.originZ());
 		var limits = plan.nativeLimits(lattice, columns, input.quality().nodeBudget());
-		int points = plan.descriptor().coarseLandMask().length;
-		if (EvolutionEngine.regularSelected()) return regular(input, lattice, limits, points, fixed);
-		var demand = occupancy(input, lattice, limits, points);
+		if (EvolutionEngine.regularSelected()) {
+			return RegularForecast.stages(input, lattice, limits, LandCounts.of(plan.descriptor(), lattice, limits.profile()), fixed);
+		}
+		var demand = occupancy(input, lattice, limits, plan.descriptor().coarseLandMask().length);
 		return project(input, lattice, limits, demand, fixed);
 	}
 
-	private record Shared(long sampling, long provider) {}
+	/** The largest request of a QUICK solve on this lattice, with the land that the mask promises. */
+	static long quick(Input input, PreparationLattice lattice) {
+		var plan = input.plan();
+		int nodes = lattice.nodes(), land = LandCounts.reach(plan.descriptor(), lattice);
+		long solve = FastPreparation.peakBytes(nodes, land, land / QUICK_LAKES_SHARE, input.settings().valleyWidth(), input.regions());
+		return plan.heapBytes(nodes) - plan.coarseBytes(nodes) + solve
+			+ (input.settings().runoffProfile() == RunoffProfile.LEGACY ? 0L : NativeAdaptivePreparation.climateWorkspace(lattice));
+	}
 
-	private static Shared shared(Input input, PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits,
+	/** The stage of the sampling as a whole, and what the graph of a solve is built from as long as its coverage is not counted. */
+	record Shared(long sampling, long provider) {}
+
+	static Shared shared(Input input, PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits,
 			long fixed, boolean sediment) {
 		var placement = input.placement();
-		long provider = NativeAdaptivePreparation.workspaceBytes(lattice, limits,
-			placement.tileBytes() + placement.coastalBytes(), sediment);
+		long provider = NativeAdaptivePreparation.workspaceBytes(lattice, limits, placement.tileBytes(), placement.coastalBytes(), sediment);
 		boolean climate = input.settings().runoffProfile() != RunoffProfile.LEGACY;
 		long sampling = fixed + provider + NativeAdaptivePreparation.samplingPhase(lattice, limits, input.workers())
 			+ (climate ? NativeAdaptivePreparation.climateWorkspace(lattice) : 0);
 		if (climate) {
 			var bounds = ClimateRunoffControls.ControlBounds.enclosing(lattice.originX(), lattice.originZ(),
 				lattice.spacing(), lattice.width(), lattice.height());
-			provider += NativeAdaptivePreparation.runoffWorkspace(lattice, 4L * bounds.width() * bounds.height());
+			provider += NativeAdaptivePreparation.runoffWorkspace(lattice, 4L * bounds.width() * bounds.height(), input.regions());
 		}
 		return new Shared(sampling, provider);
-	}
-
-	// Regular routing has one resident solver grid, not the native leaf hierarchy,
-	// directed arc pages and adaptive pass tables. Keep the full growth envelope.
-	static Stages regular(Input input, PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits,
-			int points, long fixed) {
-		int n = lattice.nodes(), spacing = lattice.spacing();
-		var params = SolveBackends.erosion(input.settings(), input.forcing(), input.overrides(), 0, 0, input.workers(), true);
-		var placement = input.placement();
-		long tile = placement.tileBytes();
-		var common = shared(input, lattice, limits, fixed, params.sediment);
-
-		// Final 14/42/29: the excess over land area / cell area, expressed in
-		// blocks of terminal perimeter per 256-grid sample, was 91.8/95.8/75.5.
-		int step = input.plan().descriptor().coarseSpacing();
-		long area = Math.min(limits.columnLimit(), (long) points * step * step);
-		int land = (int) Math.min(n, Math.ceilDiv(area, (long) spacing * spacing));
-		int fringe = (int) Math.min(n, Math.ceilDiv(96L * points, spacing));
-		var grid = RegularMemoryProjection.estimate(lattice.width(), lattice.height(), spacing,
-			input.workers(), land, fringe, params.beltPlaneMax > 0);
-		long handback = fixed + common.provider() + grid.routing();
-		long coarse = input.plan().coarseBytes(n);
-		// At first handback the three receipts hold 73.625 B/node of loop and
-		// material data plus the 69 B/node persistent bank and five packing masks.
-		// The admitted stack is already inside validation. Keep the saddle and flood overlap.
-		long bootstrap = grid.validation() + SaddleStorage.boundedHeapBytes(n) + AdaptiveMemoryProjection.floodBytes(n);
-		long validation = handback + Math.max(0, (69L + 74 + 5) * n + bootstrap - coarse);
-		long proposal = handback + grid.corridor();
-		// resumeCoarse drops the transaction index before joinReference starts.
-		long packing = params.epochFlow && params.uplift() ? handback + valleyEstimate(spacing) : 0;
-		// The coarse estimate already contains the transaction and flood.
-		// They close before joins. Start estimates their share here; only the
-		// measured final proposal can establish it for the actual grant.
-		// Wide inputs have no staged network handoff, but still reserve rills
-		// until the publication solve returns and the planner starts.
-		long released = limits.columnLimit() > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT
-			? input.plan().rillWorkspace(n)
-			: Math.min(coarse, AdaptiveMemoryProjection.rollbackArrays(n) + AdaptiveMemoryProjection.floodBytes(n));
-		long joins = handback + joinBytes(lattice, input.workers(), params, tile, released);
-
-		// The 3 products contain one exact row per 163..213 owned blocks.
-		// Include placement neighbours, two live tables, and one mandatory renderer.
-		long rows = Math.ceilDiv(area, 160);
-		long consumed = Math.min(area, 2 * rows);
-		long tiles = Math.min(consumed, Math.ceilDiv(rows, 768));
-		boolean hybrid = PublicationMode.selected() == PublicationMode.HYBRID;
-		long survey = NativePublicationSurvey.requiredBytes(placement.layout(), tile, tiles, consumed, 0,
-			BlockCompositionAssembly.dryBufferBytes(), hybrid);
-		if (hybrid) {
-			long added = Math.min(area - rows, consumed);
-			survey += hybridParts(NativeAdaptiveDrainage.frame(lattice, limits), placement.layout().blocks().size(),
-				consumed, rows + added, 71 * rows + 47 * added);
-		}
-		// The coarse bank is released at exact handoff. Retain the input and
-		// permanent columns (69), material after topology retirement (37), and
-		// the frozen raster and reference columns (16). The original table
-		// overlaps its union writer. Extra lanes and replay are discretionary.
-		long publication = handback - coarse + (69L + 37 + 16) * n
-			+ PublicationColumns.mergeBound(rows, 100 * rows) + survey;
-		return new Stages(input.plan().initialHeapBytes(), common.sampling(), 0, handback, proposal, validation,
-			packing, joins, publication, bootstrap, survey, null);
 	}
 
 	static Stages project(Input input, PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits,

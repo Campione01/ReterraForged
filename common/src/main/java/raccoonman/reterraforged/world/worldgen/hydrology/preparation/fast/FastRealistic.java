@@ -1,7 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast;
 
+import java.util.function.IntPredicate;
+
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
@@ -9,6 +12,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologicalConditio
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeEvolution;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeFillReturn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
@@ -139,6 +143,18 @@ public final class FastRealistic {
 						}
 					}
 				}
+				if (basins.nodes().length != 0) {
+					// The shores ask where rivers run. A lake upstream may leave too little water for one.
+					workspace.beforeSpill(terrain, basins);
+					LakeWaterBalance.budget(terrain, flow, basins, rows, control, null);
+					var before = basins;
+					var after = new LakeRouting.Basins[] {basins};
+					LakeFillReturn.applyQuick(terrain, flow, input.network.areaChannel, lakes, joined -> {
+						workspace.regained(terrain, before, joined);
+						after[0] = LakeRouting.rebuild(terrain, flow, erosion, rows, control);
+					});
+					basins = after[0];
+				}
 				// Only the final routing feeds sediment. Without a surviving lake the final budget is a no-op.
 				if (erosion.sediment || basins.nodes().length == 0) flow.accumulateArea(terrain, rows);
 			}
@@ -148,6 +164,7 @@ public final class FastRealistic {
 			workspace.settling(terrain, basins, discharge);
 			LakeWaterBalance.apply(terrain, flow, basins, rows, input.network.areaChannel, control, discharge);
 			workspace.finishTraversal();
+			ValleyFloors.plane(terrain, flow, basins, input.erosion, profile, rows, workspace);
 			control.progress("erosion", 1.0);
 			incised = System.nanoTime();
 
@@ -164,25 +181,38 @@ public final class FastRealistic {
 		// The existing C4 draw uses slope, width and valley room to place bends.
 		channels.planform = null;
 		channels.entrenched = false;
+		channels.naturalCourses = CourseRules.enabled();
 		control.progress("network", 0.0);
 		var network = ChannelNetwork.extract(terrain, flow, channels, input.originX, input.originZ,
 			erosion.threads, input.threadFactory);
-		LakeRouting.joinOutlets(terrain, flow, network, input, basins.spills());
+		float[] surface = terrain.finalElevation();
+		for (int i = 0; i < lattice.size; i++) if (!terrain.active(i)) surface[i] = input.baseElevation[i];
+		if (channels.naturalCourses) {
+			LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
+			try (var rows = new RowParallel(erosion.threads, input.threadFactory, control)) {
+				network.drawCourses(terrain, surface, input.owned, input.originX, input.originZ, rows, control,
+					StackWorkspace.courses(input, terrain, network));
+			}
+			LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
+		} else {
+			LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
+			LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
+		}
 		control.progress("network", 1.0);
 		long networkBuilt = System.nanoTime();
 
 		FlowRouting routing = retainRouting ? flow : null;
-		float[] surface = terrain.finalElevation();
 		float[] correction = new float[lattice.size];
 		byte[] flags = new byte[lattice.size];
 		short[] lakes = new short[lattice.size];
 		if (terrain.lakeCount > Short.MAX_VALUE) throw new IllegalStateException("Fast lake IDs exceed stored-form range");
+		IntPredicate ocean = node -> boundary.kind[node] == HydrologyInput.OCEAN;
 		for (int i = 0; i < lattice.size; i++) {
 			if ((i & 0xffff) == 0) control.check();
 			byte kind = boundary.kind[i];
 			byte f = 0;
 			if (input.owned[i] != 0 && (kind == HydrologyInput.LAND || kind == HydrologyInput.OCEAN)) f |= StoredForm.OWNED;
-			if (kind == HydrologyInput.OCEAN) f |= StoredForm.OCEAN;
+			if (ocean.test(i)) f |= StoredForm.OCEAN;
 			else if (!terrain.active(i)) f |= (byte) StoredForm.OUTSIDE;
 			if (terrain.active(i)) {
 				correction[i] = surface[i] - input.baseElevation[i];
@@ -191,10 +221,8 @@ public final class FastRealistic {
 					lakes[i] = (short) (terrain.lakeId.get(i) + 1);
 				}
 				if ((terrain.flags[i] & NodeFlags.FILLED) != 0) f |= StoredForm.FILLED;
-				if ((terrain.flags[i] & NodeFlags.FLOODPLAIN) != 0) f |= StoredForm.FLOODPLAIN;
+				if (StoredForm.keepsFloor(terrain.flags[i], lattice, ocean, i)) f |= StoredForm.FLOODPLAIN;
 				if (network.nodeOrder[i] != 0) f |= StoredForm.CHANNEL;
-			} else {
-				surface[i] = input.baseElevation[i];
 			}
 			flags[i] = f;
 		}

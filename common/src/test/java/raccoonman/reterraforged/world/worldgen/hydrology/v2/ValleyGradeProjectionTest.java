@@ -221,6 +221,26 @@ class ValleyGradeProjectionTest {
         return rows;
     }
 
+    /** Most rows have few shares, so the shares outgrow their arrays at other times than the rows. */
+    @Test void growingRowsAskForTheArraysTheyReplaceOnly() {
+        var rows = new ValleyRows(new int[]{0, 1}, new double[]{12, 12});
+        int alone = 0;
+        for (int low = 0; low < 5000; low++) {
+            if (low % 8 == 0) {
+                long bytes = rows.bytes(), growth = rows.growth(8), outgrown = rows.outgrown(8);
+                rows.grow(8);
+                assertEquals(bytes + growth - outgrown, rows.bytes());
+                assertEquals(0, rows.growth(8));
+                assertEquals(0, rows.outgrown(8));
+                if (growth > 0 && growth < rows.bytes() - 2048) alone++;
+            }
+            rows.open();
+            rows.add(low % 2, 0.5, false);
+            rows.close(low, 9999, 1);
+        }
+        assertTrue(alone > 2, alone + " growths of one kind");
+    }
+
     @Test void cappedSupportsLeaveTheRemainingConstraintToTheirNeighbours() {
         var rows = rows(1, 6);
         rows.open();
@@ -347,7 +367,7 @@ class ValleyGradeProjectionTest {
     }
 
     private ValleyReceipts snapshot(ValleyGradeProjection.Inputs input) {
-        var book = new ValleyReceipts(1 << 20);
+        var book = new ValleyReceipts(ValleyReceipts.RELIEF + (1 << 20));
         book.saveProfile(input, new ValleyReceipts.Profile(I, 2, 0, false, false, null));
         return book;
     }
@@ -455,9 +475,9 @@ class ValleyGradeProjectionTest {
     @Test void aNearbyButDistinctLowIsNotCovered() {
         var active = new java.util.BitSet();
         active.set(3 * 8 + 3);
-        assertTrue(ValleyComponent.within(active, 8, 3, 3));
-        assertFalse(ValleyComponent.within(active, 8, 4, 3));
-        assertFalse(ValleyComponent.within(active, 8, -5, 4));
+        assertTrue(ValleyComponent.within(active::get, 8, 3, 3));
+        assertFalse(ValleyComponent.within(active::get, 8, 4, 3));
+        assertFalse(ValleyComponent.within(active::get, 8, -5, 4));
     }
 
     @Test void duplicateWitnessUsesTheStrictestBoundInEitherOrder() {
@@ -508,7 +528,7 @@ class ValleyGradeProjectionTest {
         var tiny = new ValleyReceipts(1024);
         var members = new int[]{I, R};
         assertNull(tiny.saveGroup(members, new int[]{I, 3}, 1, 1));
-        var book = new ValleyReceipts(1 << 20);
+        var book = new ValleyReceipts(ValleyReceipts.RELIEF + (1 << 20));
         var group = book.saveGroup(members, new int[]{I, 3}, 1, 1);
         assertTrue(ValleyReceipts.sameGroup(group, members));
         assertFalse(ValleyReceipts.sameGroup(group, new int[]{I}));

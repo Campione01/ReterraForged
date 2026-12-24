@@ -27,6 +27,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveSurfaceBatch
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveWorkingSurface;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
@@ -106,7 +107,8 @@ final class NativeAdaptiveDrainage implements AdaptiveDrainage.Source, AdaptiveS
 		default float terminalElevation(int x, int z, Terminal terminal, float raw) { return raw; }
 	}
 
-	static long proofBudget(long columns) { return Math.min(PROOF_CACHE_BYTES, columns * 228L); }
+	/** Heap bytes for each of the two caches of support proofs. The regular engine routes on its grid and never asks for a proof. */
+	static long proofBudget(long columns) { return EvolutionEngine.regularSelected() ? 0L : Math.min(PROOF_CACHE_BYTES, columns * 228L); }
 
 	/** Provider workspace only. The native owner scope and sampled graph have their own admission. */
 	static long estimatedBytes(PreparationLattice lattice, Limits limits) {

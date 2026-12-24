@@ -2,10 +2,12 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -28,9 +30,9 @@ class PublicationHandoverTest {
         var written = List.of("flow work", "flow routes", "last drop", "pack columns");
         var settled = List.of("flow work", "flow routes", "last drop", "runoff", "layers", "pack columns");
         assertEquals(Map.of("network", routes, "belt planing", routes, "stored form", layout, "shore", written, "finish", settled), published.missing);
-        // The ledger counts the layers as if they were still there, without the opening cover as before.
-        kept.layers.merge("finish", -4L * form.state.lattice.size, Long::sum);
-        assertEquals(kept.layers, published.layers);
+        // What a step no longer holds has left the ledger with it.
+        for (String step : kept.layers.keySet()) assertTrue(published.layers.get(step) < kept.layers.get(step), step);
+        assertTrue(published.layers.get("finish") + 4L * form.state.lattice.size < published.layers.get("shore"), "the opening cover and layers");
         assertNull(form.solve.routing.stack);
         assertArrayEquals(whole.solve.routing.receiver, form.solve.routing.receiver);
         assertArrayEquals(whole.solve.routing.area, form.solve.routing.area);
@@ -40,6 +42,34 @@ class PublicationHandoverTest {
         assertArrayEquals(Objects.requireNonNull(SparseColumns.plain(whole.state.supply)), SparseColumns.plain(form.state.supply));
         assertArrayEquals(Objects.requireNonNull(SparseColumns.plain(whole.state.minElevation)), SparseColumns.plain(form.state.minElevation));
         whole.solve.releaseMaterial();
+    }
+
+    /** The account reserves nothing for the graph from the survey on. */
+    @Test void nothingOfTheGraphIsLeftForTheSurvey() {
+        var graph = new TreeMap<String, WeakReference<Object>>();
+        var run = new DriverLoanTest.Preparation(false, 16, false) {
+            @Override void atShore() {
+                graph.put("flow", new WeakReference<>(flow));
+                graph.put("columns", new WeakReference<>(flow.data));
+                graph.put("layout", new WeakReference<>(flow.mesh));
+                flow = null;
+                assertEquals(graph.keySet(), living(graph), "the coverage still reads it");
+            }
+
+            @Override BlockFacts finish() {
+                assertEquals(Set.of(), living(graph));
+                return super.finish();
+            }
+        };
+        HydrologySolver.solveForPublication(run.input);
+        assertEquals(3, graph.size());
+    }
+
+    private static Set<String> living(Map<String, WeakReference<Object>> parts) {
+        System.gc();
+        var living = new java.util.TreeSet<>(parts.keySet());
+        living.removeIf(name -> parts.get(name).refersTo(null));
+        return living;
     }
 
     @Test void theBeltRoutesAgainOnAFlowThatGaveItsColumnsBack() {

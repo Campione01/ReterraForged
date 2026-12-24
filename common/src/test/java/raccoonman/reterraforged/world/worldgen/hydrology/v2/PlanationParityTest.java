@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
@@ -62,6 +63,9 @@ class PlanationParityTest {
                     Valley old = new Valley(entryBound, rows), now = new Valley(entryBound, rows);
                     var legacy = new LegacyPlanation(old.state.lattice);
                     var planation = new LateralPlanation(now.state.lattice, true);
+                    var lists = new AtomicLong();
+                    planation.lists = lists::addAndGet;
+                    long kept = planation.retainedOutputBytes();
                     int[] chunk = now.flow.chunkStart;
                     int longest = 0;
                     for (int c = 0; c < now.flow.chunkCount; c++) longest = Math.max(longest, chunk[c + 1] - chunk[c]);
@@ -76,6 +80,7 @@ class PlanationParityTest {
                         assertEquals(expected.lowered, actual.lowered, at);
                         assertEquals(expected.knobsFilled, actual.knobsFilled, at);
                         assertEquals(expected.loweredVolume, actual.loweredVolume, at);
+                        assertEquals(planation.retainedOutputBytes() - kept, lists.get(), at);
                         same(old.state, now.state, at);
                     }
                 }
@@ -105,12 +110,17 @@ class PlanationParityTest {
                 for (int i = 0; i < state.lattice.size; i += 7) closed.set(i);
                 var expected = new LegacyPlanation(state.lattice).capacities(state, valley.flow, PARAMETERS, valley.proposal, closed,
                     node -> state.z[node] + 0.5, 0.25);
-                var offers = new LateralPlanation(state.lattice, true).ringOffers(state, valley.flow, PARAMETERS,
-                    valley.proposal, rows, closed, node -> state.z[node] + 0.5, 0.25);
+                var planation = new LateralPlanation(state.lattice, true);
+                var lists = new AtomicLong();
+                planation.lists = lists::addAndGet;
+                var offers = planation.ringOffers(state, valley.flow, PARAMETERS, valley.proposal, rows, closed, node -> state.z[node] + 0.5, 0.25);
                 assertTrue(expected.size() > 50, "only " + expected.size() + " rings");
                 for (int node = 0; node < state.lattice.size; node++) {
                     assertEquals(expected.getOrDefault(node, 0.0), offers.hold(node, Double.POSITIVE_INFINITY), "node " + node);
                 }
+                assertTrue(lists.get() >= new HeldArrays().from(offers).bytes() + 128L * expected.size());
+                offers.release();
+                assertEquals(0, lists.get());
             }
         }
     }

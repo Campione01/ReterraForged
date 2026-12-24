@@ -125,8 +125,11 @@ class FarViewFlightCancellationTest {
 				assertFalse(generated.isDone(), "the reader leaves the shared tile computation pending");
 
 				var tile = tile();
+				tile.lookup(5, 9).height = 0.25F;
 				generated.complete(tile);
-				assertSame(tile, cache.provide(0, 0));
+				var served = cache.provide(0, 0);
+				assertEquals(0.25F, served.lookup(5, 9).height, "the reader gets the tile that was made");
+				assertSame(served, cache.provide(0, 0));
 				assertEquals(1, generations.get(), "the next reader uses the same cache entry");
 			} finally {
 				generated.cancel(false);

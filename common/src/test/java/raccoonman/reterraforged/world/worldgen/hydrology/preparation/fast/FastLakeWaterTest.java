@@ -6,7 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
@@ -20,6 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologicalConditioner;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeEvolution;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeFillReturn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
@@ -272,6 +276,75 @@ class FastLakeWaterTest {
 			LakeDeltas.deposit(state, flow, params, rows, SolveControl.NONE, baseline);
 			assertEquals(localRunoff + 2f, flow.area[junction]);
 			assertEquals(1f, flow.area[westDonor]);
+			LakeWaterBalance.budget(state, flow, basins, rows, SolveControl.NONE, baseline);
+			assertTrue(Arrays.stream(baseline.ordered).allMatch(Objects::isNull), "nothing counts these lists after the last budget");
+		}
+	}
+
+	/** The rule of the shores leaves no pit behind, so the test digs one into the ground that has joined. */
+	@Test
+	void theWorkersThatFindAPitInANewShoreDrainTheOldOne() {
+		String[] rows = {
+			"######.######",
+			"######o######",
+			"#~~~~~~~~~~~#",
+			"#fffffffffff#",
+			"#############"};
+		var lattice = new Lattice(rows[0].length() + 2, rows.length + 2, 1.0);
+		float[] ground = new float[lattice.size];
+		float[] height = new float[lattice.size];
+		float[] one = new float[lattice.size];
+		byte[] land = new byte[lattice.size];
+		Arrays.fill(one, 1f);
+		for (int z = 0; z < rows.length; z++) {
+			for (int x = 0; x < rows[z].length(); x++) {
+				int node = (z + 1) * lattice.width + x + 1;
+				land[node] = 1;
+				// A flooded lake rises a little from its outlet. Its shore was filled when it stood three blocks higher.
+				switch (rows[z].charAt(x)) {
+					case '~' -> {
+						ground[node] = 15f;
+						height[node] = 20f + 0.001f * Math.max(1, Math.abs(x - 6));
+					}
+					case 'f' -> {
+						ground[node] = 12f;
+						height[node] = 23f;
+					}
+					case 'o' -> ground[node] = height[node] = 19.99f;
+					case '.' -> ground[node] = height[node] = 10f;
+					default -> ground[node] = height[node] = 30f;
+				}
+			}
+		}
+		var state = new ErosionState(lattice, ground, land, one, one, 0);
+		int lake = state.addLake(20f, 2 * lattice.width + 7);
+		int pit = 4 * lattice.width + 7;
+		for (int node = 0; node < lattice.size; node++) {
+			if (!state.active(node)) continue;
+			state.z[node] = height[node];
+			if (ground[node] != 15f) continue;
+			state.lakeId.set(node, lake);
+			state.flags[node] |= NodeFlags.LAKE;
+		}
+		var flow = new FlowRouting(lattice);
+		var params = ErosionParameters.builder().set("dither", "0").build();
+		var drained = new ArrayList<Integer>();
+		try (var workers = new RowParallel(4, null, SolveControl.NONE)) {
+			LakeRouting.rebuild(state, flow, params, workers, SolveControl.NONE);
+			int[] receivers = flow.receiver.clone();
+			byte[] flags = state.flags.clone();
+			assertEquals(0, LakeFillReturn.applyQuick(state, flow, 20, new LakeEvolution(lattice), joined -> {
+				drained.add(joined);
+				if (joined != 0) state.z[pit] = 0f;
+				LakeRouting.rebuild(state, flow, params, workers, SolveControl.NONE);
+			}));
+			assertEquals(List.of(11, 0), drained);
+			assertArrayEquals(receivers, flow.receiver);
+			assertArrayEquals(flags, state.flags);
+		}
+		for (int node = 0; node < lattice.size; node++) {
+			if (state.active(node)) assertEquals(height[node], state.z[node]);
+			assertEquals(ground[node] == 15f ? lake : -1, state.lakeId.get(node));
 		}
 	}
 

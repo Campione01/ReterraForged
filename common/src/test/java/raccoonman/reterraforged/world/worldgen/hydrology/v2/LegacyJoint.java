@@ -437,6 +437,12 @@ final class LegacyJoint {
         }
     }
 
+    static BitSet columns(ValleyReceipts.Panel panel) {
+        var columns = new BitSet();
+        for (int k = 0, edge = 2 * panel.radius() + 1; k < edge * edge; k++) if (panel.hot().get(k)) columns.set(k);
+        return columns;
+    }
+
     static boolean within(BitSet hot, int edge, int x, int z) {
         return x >= 0 && z >= 0 && x < edge && z < edge && hot.get(z * edge + x);
     }
@@ -556,7 +562,7 @@ final class LegacyJoint {
             size = edge * edge;
             left = anchor % width * h - radius;
             top = anchor / width * h - radius;
-            hot = saved.hot();
+            hot = columns(saved);
             receipt = saved.group();
         }
 
@@ -564,7 +570,7 @@ final class LegacyJoint {
 
         ValleyReceipts.Panel snapshot() {
             return new ValleyReceipts.Panel(anchor, radius, stats.wide.contains(anchor),
-                expanded, extend, hot, null, null);
+                expanded, extend, ValleyHollows.of(hot), null, null);
         }
 
         void allocate() {

@@ -43,7 +43,7 @@ final class ValleyWindow {
         h = (int) lattice.spacing;
         width = lattice.width;
         edge = 2 * radius + 1;
-        flood = ValleyFlood.withoutTrial(edge, control);
+        flood = new ValleyFlood(edge, control);
         raw = new float[edge * edge];
         initial = new float[raw.length];
         qualified = new BitSet(raw.length);

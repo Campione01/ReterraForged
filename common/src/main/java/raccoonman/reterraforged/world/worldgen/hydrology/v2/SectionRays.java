@@ -96,7 +96,7 @@ final class SectionRays implements AutoCloseable {
         evidence.settle();
         for (int i = 0; i < size; i++) {
             if (state[i] != PENDING) continue;
-            // These rows were the first to reach a column. Every column on them is decided now.
+            // These rows were the first to reach a column. One that is still pending after this is walked in order.
             measure();
             return;
         }

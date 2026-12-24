@@ -19,11 +19,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Lea
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Sample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveSurfaceBatch;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveWorkingSurface;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeEvolutionFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Terminal;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.WorkingSurfaceFixture;
 
+@NativeEvolutionFixture
 class NativeEpochBatchTest {
 	@BeforeAll static void bootstrap() { TestContexts.bootstrapMinecraft(); }
 

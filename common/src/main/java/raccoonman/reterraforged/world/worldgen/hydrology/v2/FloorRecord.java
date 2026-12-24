@@ -45,6 +45,23 @@ public final class FloorRecord {
         stepMask = wideSteps == null ? mask : 0;
     }
 
+    /** Heap bytes of a record with every page in use, for steps that its marks can hold. */
+    static long maximumBytes(int nodes) { return bytes(nodes, Math.ceilDiv(nodes, PAGE)); }
+
+    /** Heap bytes of a record with so many pages in use. It has the pages of a sparse column with two words a node. */
+    static long bytes(int nodes, int open) {
+        return 2 * SparseWords.bytes(nodes, open) - (long) Integer.BYTES * Math.ceilDiv(nodes, PAGE);
+    }
+
+    /** Pages in use. Coordinator only, while nothing writes. */
+    int openPages() { return pages; }
+
+    /** Heap bytes that the record can still take while no more than {@code open} pages are used. Coordinator only. */
+    long growthBytes(int open) {
+        long steps = wideSteps == null ? 0L : (long) Integer.BYTES * size;
+        return Math.max(0L, bytes(size, Math.max(open, pages)) + steps - retainedBytes());
+    }
+
     /** Lattice nodes, written or not. */
     public int size() {
         return size;

@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 import java.util.function.IntUnaryOperator;
 
 /**
@@ -62,6 +63,26 @@ public final class StoredForm {
     public static final int OCEAN = 64;
     /** OUTSIDE (given or excluded) and the frozen band around it. */
     public static final int OUTSIDE = 128;
+
+    /** The nodes that shape a block lie at most this many rows or columns from the one nearest to it. */
+    private static final int REACH_NODES = 2;
+
+    /**
+     * Whether a node is stored as {@link #FLOODPLAIN}. The reader fills the hollows of a floor, and beside the sea those are sea.
+     *
+     * @param solved the node's {@link NodeFlags}
+     * @param ocean the nodes that are stored as {@link #OCEAN}
+     */
+    public static boolean keepsFloor(int solved, Lattice lattice, IntPredicate ocean, int node) {
+        if ((solved & NodeFlags.FLOODPLAIN) == 0) return false;
+        int width = lattice.width, x = node % width, z = node / width;
+        for (int j = Math.max(0, z - REACH_NODES); j <= Math.min(lattice.height - 1, z + REACH_NODES); j++) {
+            for (int i = Math.max(0, x - REACH_NODES); i <= Math.min(width - 1, x + REACH_NODES); i++) {
+                if (ocean.test(j * width + i)) return false;
+            }
+        }
+        return true;
+    }
 
     /** Revision 5b, second flag raster: node raised by the sediment pass by at least one block (the reader's floor rule). */
     public static final int DEPOSIT = 4;

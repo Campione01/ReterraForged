@@ -60,8 +60,11 @@ public class WorldSettingsPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
-		
-		Preset preset = this.preset.getPreset();
+		this.addSettings(this.preset.getPreset());
+	}
+
+	// The rows alone, without the previews and the screen of init.
+	void addSettings(Preset preset) {
 		WorldSettings world = preset.world();
 		WorldSettings.Continent continent = world.continent;
 		WorldSettings.ControlPoints controlPoints = world.controlPoints;
@@ -219,7 +222,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.continentNoiseLacunarity);
 
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_CONTROL_POINTS));
-		this.left.addWidget(this.islandInland);
+		this.addRow(this.islandInland, RTFTranslationKeys.GUI_SLIDER_ISLAND_INLAND);
 		this.left.addWidget(this.islandCoast);
 		this.left.addWidget(this.deepOcean);
 		this.left.addWidget(this.shallowOcean);

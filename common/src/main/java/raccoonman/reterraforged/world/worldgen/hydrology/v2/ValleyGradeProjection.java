@@ -129,6 +129,8 @@ final class ValleyGradeProjection {
         long groupHits, groupMiss, panelHits, terrainHits, terrainMiss, proven, rebuilds, trialFloods, residentPeak;
         /** Room for all the groups of the joint solve need at once, in bytes. Below that one window at a time still runs. */
         long groupRoom = 48L << 20;
+        /** Trials without a change after which a relief panel begins no further row. */
+        int panelTrials = ReliefPanel.TRIALS;
         Workspace workspace = new Workspace(BlockCompositionAssembly.Lease.none());
         long expansions, unresolved, hits;
         Memo previous, capture;

@@ -385,18 +385,75 @@ final class EpochTransaction implements Round6Contracts.Proposal {
         return bytes;
     }
 
+    HeapRegions regions() { return state.regions; }
+
+    /** Heap bytes of the node marks. They belong to no single epoch. */
+    long markBytes() { return state.regions.bytes(flags); }
+
+    /** Heap bytes of the bank at most when {@link #begin} saves this state, with or without a change of the datum. What earlier
+     * epochs have left in it is part of them. */
+    long bankBound(boolean datum) {
+        int n = flags.length;
+        var regions = state.regions;
+        // The directories of the slots, the header of the marks, the heights and a base level that cannot be computed.
+        long bytes = 3 * AdaptiveLeaves.arrayBytes(9L * Long.BYTES) + AdaptiveLeaves.arrayBytes(n) - n
+            + (datum && copiesBase() || oldLayers[1] != null ? 2 : 1) * regions.array((long) Float.BYTES * n);
+        if (touched != null) bytes += AdaptiveLeaves.arrayBytes((long) Long.BYTES * Math.ceilDiv(n, Long.SIZE));
+        if (state.alluvium != null) bytes += EpochRollbackLayer.maximumBytes(n);
+        bytes += EpochRollbackLayer.bytes(lakeIds, state.lakeId) + EpochRollbackLayer.bytes(loose[0], state.lastDrop);
+        if (state.supply != null) bytes += EpochRollbackLayer.bytes(loose[1], state.supply);
+        if (state.deposited != null) bytes += EpochRollbackLayer.bytes(loose[2], state.deposited);
+        bytes += logBound(lakeFill, state.lakeBedFill) + logBound(seaFill, state.seaFill) + logBound(incisionFloor, state.minElevation);
+        if (state.floorRecord != null) {
+            bytes += Math.max(floors == null ? 0L : floors.retainedBytes(),
+                EpochRollbackPages.floorBytes(n, (long) SparseWords.PAGE * state.floorRecord.openPages()));
+        }
+        // The saved lakes follow the two arrays of the state, which only grow. An old copy goes after its successor exists.
+        long levels = AdaptiveLeaves.arrayBytes((long) Float.BYTES * state.lakeLevel.length);
+        long outlets = AdaptiveLeaves.arrayBytes((long) Integer.BYTES * state.lakeOutlet.length);
+        bytes += levels + outlets + Math.max(levels, outlets) + 2 * AdaptiveLeaves.arrayBytes((long) Float.BYTES * state.ownBeds());
+        if (oldSubmergedBeds != null) bytes += 2 * AdaptiveLeaves.arrayBytes((long) Float.BYTES * oldSubmergedBeds.nodes().length);
+        return state.corridor == null ? bytes : bytes + regions.array(state.corridor.length);
+    }
+
+    /** {@link #bankBound} of any epoch at most, for a base level that is computed: with {@code land} pages of {@link SparseWords} that
+     * hold land, lake arrays of {@code lakes} slots and {@code beds} lake nodes with a bed of their own. */
+    static long maximumBank(int nodes, int land, int lakes, int beds, HeapRegions regions) {
+        return bank(nodes, land, Math.ceilDiv(nodes, SparseWords.PAGE), lakes, beds, regions);
+    }
+
+    /** The same when {@code wet} pages hold the deposits and the fill of the sea. */
+    static long bank(int nodes, int land, int wet, int lakes, int beds, HeapRegions regions) {
+        long entries = (long) SparseWords.PAGE * land;
+        return 3 * AdaptiveLeaves.arrayBytes(9L * Long.BYTES) + AdaptiveLeaves.arrayBytes(nodes) - nodes
+            + regions.array((long) Float.BYTES * nodes) + AdaptiveLeaves.arrayBytes((long) Long.BYTES * Math.ceilDiv(nodes, Long.SIZE))
+            // Alluvium everywhere, deposits, and lake ids, last drops and supply on land.
+            + EpochRollbackLayer.maximumBytes(nodes) + EpochRollbackLayer.maximumBytes(nodes, wet) + 3 * EpochRollbackLayer.maximumBytes(nodes, land)
+            + 2 * EpochRollbackPages.sparseBytes(nodes, entries)
+            + EpochRollbackPages.sparseBytes(nodes, Math.min(nodes, (long) SparseWords.PAGE * wet))
+            + EpochRollbackPages.floorBytes(nodes, entries)
+            + 3 * AdaptiveLeaves.arrayBytes((long) Float.BYTES * lakes) + 4 * AdaptiveLeaves.arrayBytes((long) Float.BYTES * beds)
+            + regions.array(nodes);
+    }
+
+    private static long logBound(SparseLayer old, SparseColumn column) {
+        if (column == null) return 0;
+        return Math.max(old == null ? 0L : old.retainedBytes(),
+            EpochRollbackPages.sparseBytes(column.size(), (long) SparseWords.PAGE * column.openPages()));
+    }
+
     /** Distinct rollback storage retained across a synchronous graph call. Do not include original
      * arrays or the flag and shape buffers already counted by runFixedEpochs. */
     long retainedRollbackBytes() {
         long bytes = rollbackLayerPayload();
-        for (float[] layer : oldLayers) if (layer != null) bytes += (long) Float.BYTES * layer.length;
+        for (float[] layer : oldLayers) bytes += state.regions.bytes(layer);
         if (oldTouched != null) bytes += (long) Long.BYTES * oldTouched.length;
         if (lakeFill != null) bytes += lakeFill.retainedBytes();
         if (seaFill != null) bytes += seaFill.retainedBytes();
         if (incisionFloor != null) bytes += incisionFloor.retainedBytes();
         bytes += (long) Float.BYTES * oldLakeLevels.length + (long) Integer.BYTES * oldLakeOutlets.length;
         if (oldSubmergedBeds != null) bytes += (long) (Integer.BYTES + Float.BYTES) * oldSubmergedBeds.nodes().length;
-        if (savedCorridor != null) bytes += savedCorridor.length;
+        bytes += state.regions.bytes(savedCorridor);
         return floors == null ? bytes : bytes + floors.retainedBytes();
     }
 

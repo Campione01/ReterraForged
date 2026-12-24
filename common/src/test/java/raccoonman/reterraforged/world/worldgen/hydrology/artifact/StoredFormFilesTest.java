@@ -636,7 +636,9 @@ class StoredFormFilesTest {
 			"BlockCompositionAssembly.java:RING_X", "BlockCompositionAssembly.java:RING_Z",
 			"ExactProfileAssembly.java:DX", "ExactProfileAssembly.java:DZ",
 			// Foundation wave: the backed-up columns of an epoch, an enum decoding table and the four sides of a column.
-			"EpochTransaction.java:BACKED", "MergeLanes.java:KINDS", "SurfaceMaterial.java:SIDE_X", "SurfaceMaterial.java:SIDE_Z");
+			"EpochTransaction.java:BACKED", "MergeLanes.java:KINDS", "SurfaceMaterial.java:SIDE_X", "SurfaceMaterial.java:SIDE_Z",
+			// The empty list of a mask without regained shore: it has no element to change.
+			"EpochWriteMask.java:NO_SHORE");
 		Set<String> orderings = Set.of("ActiveChannelSelection.java:ORDER", "AdaptiveLeafContacts.java:ORDER",
 			"BlockFacts.java:ORDER", "CaptureEpoch.java:ORDER", "EpochHistoryFacts.java:PHASE_ORDER",
 			"JointBlockComposition.java:GROUP_ORDER", "JointBlockComposition.java:LIFT_ORDER", "LakeShoreRefinement.java:COLUMN_ORDER",
@@ -704,6 +706,7 @@ class StoredFormFilesTest {
 								// Room for no floor: its arrays are empty and with() returns another table.
 								case "TerraceFloors.java:NONE" -> declaredType.toString().equals("TerraceFloors")
 									&& initializer.equals("new TerraceFloors(0)");
+								case "HeapRegions.java:NONE" -> declaredType.toString().equals("HeapRegions") && initializer.equals("new HeapRegions(0L)");
 								case "AdaptiveDrainage.java:NONE" -> type.getSimpleName().contentEquals("IndexCost")
 									&& declaredType.toString().equals("IndexCost") && initializer.equals("new IndexCost(0, 0)");
 								case "AdaptiveMaterialRouting.java:NONE", "FlowRouting.java:NONE", "EpochDrainage.java:NONE" -> {

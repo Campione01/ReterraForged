@@ -27,18 +27,25 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Epoc
 class RegularFloodUpdateTest {
     private static final int SPACING = 4;
 
-    private record Case(int seed, int side, int epoch, boolean zeros) {}
+    /** {@code rule} is null while every node drains to its steepest neighbour. */
+    private record Case(int seed, int side, int epoch, boolean zeros, ErosionParameters rule) {
+        Case(int seed, int side, int epoch, boolean zeros) { this(seed, side, epoch, zeros, null); }
+    }
 
     @Test void refinementRoundsEndInTheFlowOfOneFloodFromScratch() {
+        var natural = EpochReceiversTest.natural(5);
         for (var test : new Case[]{new Case(0, 256, 5, false), new Case(1, 256, 5, false), new Case(0, 256, 15, false),
                 new Case(1, 256, 20, false), new Case(0, 512, 30, false),
                 // Zeros of both signs. These rounds may not reuse labels.
-                new Case(2, 256, 5, true)}) {
+                new Case(2, 256, 5, true),
+                new Case(0, 256, 5, false, natural), new Case(1, 256, 20, false, natural), new Case(1, 256, 30, false, natural)}) {
             var state = terrain(test);
+            if (test.rule != null) EpochReceiversTest.stairLakes(state, test.seed);
+            int[] epochs = receivers(state, test.rule);
             Object[] expected = null;
             for (int workers : new int[]{1, 16}) {
                 String run = test + " workers " + workers;
-                var grid = grid(state);
+                var grid = grid(state, test.rule, SolveControl.NONE);
                 try (var rows = new RowParallel(workers)) {
                     var key = new EpochKey("carry", 30, test.epoch);
                     var flow = grid.route(key, false, rows);
@@ -47,6 +54,12 @@ class RegularFloodUpdateTest {
                         if (!test.zeros) assertEquals(owned(flow), flow.reused + flow.unresolved, run + " did not carry its labels");
                     }
                     verify(flow, run);
+                    if (test.epoch >= 20) {
+                        agreeWithTheEpochs(flow, epochs, run);
+                        assertEquals(state.activeCount, owned(flow), run + " has no layout of single nodes");
+                        int beside = RegularDrainage.besideSquares(grid);
+                        assertTrue(0 < flow.portCount && flow.portCount <= beside && beside < owned(flow), run + " " + flow.portCount + " " + beside);
+                    }
                     assertTrue(workers == 1 || flow.strips.length > 3, run + " is one strip");
                     var carried = columns(flow);
                     // The grid keeps the split supports, so this route floods the same final layout from scratch.
@@ -134,6 +147,50 @@ class RegularFloodUpdateTest {
         }
     }
 
+    @Test void theFiguresOfAFlowCountItsArraysAsTheRegionsStoreThem() {
+        for (long region : new long[] {0L, 40_000L, 1L << 17, 1L << 19}) {
+            var state = terrain(new Case(0, 256, 5, false));
+            state.regions = new HeapRegions(region);
+            var grid = grid(state);
+            var storage = grid.work;
+            assertTrue(stored(storage) > 53L * storage.mesh.origin.length, "every support has twelve columns");
+            assertEquals(stored(storage), storage.payload() - FIXED);
+            assertEquals(RegularFlow.Storage.payload(grid), storage.payload());
+            storage.pairs = new long[9_000];
+            storage.crests = new float[9_000];
+            assertEquals(stored(storage), storage.payload() - FIXED);
+            storage.pairs = new long[0];
+            storage.crests = new float[0];
+            long whole = storage.payload();
+            RegularFlow flow;
+            try (var rows = new RowParallel(1)) {
+                flow = grid.route(new EpochKey("carry", 30, 25), false, rows);
+            }
+            assertTrue(storage.mesh.missingRootBytes(2 * SPACING) > 0, "the finest layout has no roots");
+            for (Runnable release : new Runnable[] {() -> {}, flow::keepRoutes, flow::keepLayout}) {
+                release.run();
+                assertEquals(stored(storage), storage.payload() - (storage.faces == null ? LinkColumns.Known.PAYLOAD_BYTES : FIXED));
+                assertEquals(whole, storage.payload() + storage.missing() + storage.mesh.missingRootBytes(2 * SPACING));
+            }
+        }
+    }
+
+    /** The tables of a storage, whose size does not depend on the lattice. */
+    private static final long FIXED = RegularFaces.TABLE_PAYLOAD + LinkColumns.Known.PAYLOAD_BYTES;
+
+    /** What the columns of a storage take from the heap, its short tables aside. */
+    private static long stored(RegularFlow.Storage storage) {
+        var mesh = storage.mesh;
+        var columns = new HeldArrays().from(mesh.owners, mesh.origin, storage.pairs, storage.crests);
+        for (String name : new String[] {"kind", "counts", "visits", "pairRoots", "quadRoots"}) take(columns, HeldArrays.field(mesh, name));
+        for (Object column : new Object[] {storage.height, storage.level, storage.weight, storage.area, storage.basin, storage.rank, storage.recv,
+                storage.order, storage.selected, storage.portNodes}) take(columns, column);
+        if (storage.faces != null) for (Object column : new Object[] {storage.faces.surface, storage.faces.closed, storage.faces.hint}) take(columns, column);
+        return columns.bytes() + columns.ends((HeapRegions) HeldArrays.field(mesh, "regions"));
+    }
+
+    private static void take(HeldArrays columns, Object column) { if (column != null) columns.from(column); }
+
     /** Cancels once, at the given check made inside one of these frames. */
     private static final class Stop implements SolveControl {
         final Predicate<StackWalker.StackFrame> inside;
@@ -161,6 +218,24 @@ class RegularFloodUpdateTest {
                 var carried = columns(flow);
                 assertArrayEquals(columns(grid.route(key, false, rows)), carried);
             }
+        }
+    }
+
+    private static int[] receivers(ErosionState state, ErosionParameters rule) {
+        var routed = new FlowRouting(state.lattice);
+        try (var rows = new RowParallel(1)) {
+            new EpochDrainage(state, routed, EpochDrainage.SaddleLease.NONE, rule)
+                .rebuild(new EpochKey("carry", 30, 1), rows, SolveControl.NONE, new StageTimer(), 1);
+        }
+        return routed.receiver;
+    }
+
+    /** Once every support is one node, both flows of an epoch take the same link from every node that is not on a flat. */
+    private static void agreeWithTheEpochs(RegularFlow flow, int[] receiver, String run) {
+        for (int i = 0; i < flow.n; i++) {
+            assertEquals(1, flow.mesh.span(i), run);
+            if (!flow.owned(i) || flow.rank[i] != 0) continue;
+            assertEquals(receiver[flow.mesh.anchor(i)], flow.mesh.anchor(flow.recv[i]), run + " receiver of " + i);
         }
     }
 
@@ -290,7 +365,9 @@ class RegularFloodUpdateTest {
 
     private static RegularGrid grid(ErosionState state) { return grid(state, SolveControl.NONE); }
 
-    private static RegularGrid grid(ErosionState state, SolveControl control) {
+    private static RegularGrid grid(ErosionState state, SolveControl control) { return grid(state, null, control); }
+
+    private static RegularGrid grid(ErosionState state, ErosionParameters rule, SolveControl control) {
         int extent = SPACING * state.lattice.width;
         var source = new AdaptiveDrainage.Source() {
             // The grid asks for whole cells and once for the frame.
@@ -309,7 +386,8 @@ class RegularFloodUpdateTest {
         var domain = new AdaptiveDrainage.Domain(new Bounds(0, 0, extent, extent),
             new AdaptiveDrainage.Profile(128, 32, 4), source, 2 * state.lattice.size);
         var input = new AdaptiveEpochInput("carry", domain, (st, flow) -> leaf -> leaf.site().base(), null, 30_000);
-        var grid = new RegularGrid(state, new EpochDrainage(state, new FlowRouting(state.lattice)), input, control);
+        var drainage = new EpochDrainage(state, new FlowRouting(state.lattice), EpochDrainage.SaddleLease.NONE, rule);
+        var grid = new RegularGrid(state, drainage, input, control);
         grid.work = new RegularFlow.Storage(grid);
         return grid;
     }

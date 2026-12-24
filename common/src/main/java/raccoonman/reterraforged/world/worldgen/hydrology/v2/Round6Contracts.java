@@ -100,6 +100,8 @@ public final class Round6Contracts {
         float sedimentSupply(int node);
         /** False once a publication has committed its last epoch. */
         default boolean hasSedimentSupply() { return true; }
+        /** Heap bytes of layers that only these fields hold. Zero when their values belong to the input or to the state. */
+        default long heldBytes() { return 0L; }
         ReliefHistory baseLevelHistory();
         double upliftRate();
         double climatePulse();

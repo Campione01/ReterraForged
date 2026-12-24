@@ -66,7 +66,10 @@ final class RegularFloodTiles {
             }
         }
         flow.unresolved = count;
-        if (count != 0) solve(flow, poll, rows, count);
+        if (count != 0) {
+            solve(flow, poll, rows, count);
+            if (flow.spreading != null) flow.forTasks(rows, tiles.length, t -> tiles[t].beside(strips[t], strips[t + 1]));
+        }
         EvolutionMetrics.mark(rows, "engineReceivers");
         flow.forTasks(rows, tiles.length, t -> {
             tiles[t].receivers(strips[t], strips[t + 1]);
@@ -333,23 +336,44 @@ final class RegularFloodTiles {
         offer(i);
     }
 
+    // A spread link depends on both neighbours of the steepest one, so every node beside a label that was undecided chooses again.
+    // Workers can only race to store the same mark, which none of them takes for an undecided label.
+    private void beside(int lo, int hi) {
+        var faces = flow.grid.cursor();
+        for (int i = lo; i < hi; i++) {
+            if ((i & 1023) == 0) poll.check();
+            if (unresolved[i] != 1) continue;
+            faces.read(i);
+            for (int k = 0; k < faces.size; k++) {
+                int j = faces.target[k];
+                if (unresolved[j] == 0 && flow.owned(j)) unresolved[j] = 2;
+            }
+        }
+    }
+
     private void receivers(int lo, int hi) {
         var faces = flow.grid.cursor();
         for (int i = lo; i < hi; i++) {
             if ((i & 1023) == 0) poll.check();
             if (unresolved[i] == 0) continue;
             int j = recv[i];
-            if (j >= 0 && level[i] == height[i] && level[j] == height[j]) continue;
+            if (flow.spreading == null && j >= 0 && level[i] == height[i] && level[j] == height[j]) continue;
             recv[i] = choose(flow, faces, i, level, rank[i]);
             if (recv[i] < 0 && closed < 0) closed = i;
         }
     }
 
-    /** Best descending neighbour of i on {@code surface}, by tier, slope and node key, or -1. */
+    /** Receiver of i on {@code surface}: the best descending neighbour by tier, slope and node key, or with
+     * {@link RegularFlow#spreading} the link that the epochs spread from it. -1 without a descending neighbour. */
     static int choose(RegularFlow flow, RegularFaces.Cursor faces, int i, float[] surface, int flatRank) {
+        faces.read(i);
+        int choice = steepest(flow, faces, i, surface, flatRank, false);
+        return flow.spreading == null || choice < 0 || !(surface[choice] < surface[i]) ? choice : spread(flow, faces, i, choice, surface);
+    }
+
+    private static int steepest(RegularFlow flow, RegularFaces.Cursor faces, int i, float[] surface, int flatRank, boolean besideLakes) {
         float[] height = flow.height;
         int[] rank = flow.rank;
-        faces.read(i);
         int choice = -1, best = Integer.MAX_VALUE;
         double grade = Double.NEGATIVE_INFINITY;
         float h = surface[i];
@@ -360,7 +384,7 @@ final class RegularFloodTiles {
             // The raw pass supplies zero and must never read another worker's rank.
             if (!down && (flatRank == 0 || rank[j] >= flatRank)) continue;
             int tier = down ? -1 : rank[j];
-            if (tier > best) continue;
+            if (tier > best || besideLakes && flow.crossesLake(i, j)) continue;
             double drop = down ? (double) h - surface[j] : (double) height[i] - height[j];
             double slope = drop / faces.distance(i, j);
             if (tier < best || slope > grade || slope == grade && flow.nodeKey(j) < flow.nodeKey(choice)) {
@@ -370,6 +394,37 @@ final class RegularFloodTiles {
             }
         }
         return choice;
+    }
+
+    /** The rule of the epochs between single nodes of the lattice. A wider support has no links of 45 degrees and keeps its best one. */
+    private static int spread(RegularFlow flow, RegularFaces.Cursor faces, int i, int steepest, float[] surface) {
+        var mesh = flow.mesh;
+        if (flow.crossesLake(i, steepest)) {
+            int beside = steepest(flow, faces, i, surface, 0, true);
+            if (beside >= 0) steepest = beside;
+        }
+        if (mesh.span(i) != 1 || mesh.span(steepest) != 1) return steepest;
+        var lattice = mesh.grid.st.lattice;
+        int node = mesh.anchor(i), best = 0, left = steepest, right = steepest;
+        while (node + lattice.offset[best] != mesh.anchor(steepest)) best++;
+        int before = best + 7 & 7, after = best + 1 & 7;
+        float h = surface[i];
+        double leftFall = 0, rightFall = 0;
+        for (int k = 0; k < faces.size; k++) {
+            int j = faces.target[k];
+            if (!(faces.pass[k] <= h) || mesh.span(j) != 1 || flow.crossesLake(i, j)) continue;
+            int at = mesh.anchor(j) - node;
+            if (at == lattice.offset[before]) {
+                left = j;
+                leftFall = FlowRouting.sideFall(best, h, surface[steepest], surface[j], lattice.inverseDistance[before]);
+            } else if (at == lattice.offset[after]) {
+                right = j;
+                rightFall = FlowRouting.sideFall(best, h, surface[steepest], surface[j], lattice.inverseDistance[after]);
+            }
+        }
+        double fall = ((double) h - surface[steepest]) * lattice.inverseDistance[best];
+        int taken = FlowRouting.spread(flow.spreading, node, best, fall, leftFall, rightFall);
+        return taken == best ? steepest : taken == before ? left : right;
     }
 
     private boolean less(int i, int j) {

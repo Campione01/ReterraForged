@@ -664,11 +664,12 @@ final class RegionalSpill {
             if (kept == null || kept[p] == null || candidate == null || candidate[p]) work.add(p);
             else merge(p, kept[p], kept[p], false, 0, next);
         }
-        var out = new Built[Math.min(batch, work.size)];
+        int lanes = workers.proof() == null ? batch : workers.proof().reserve(Math.min(batch, work.size), read + work.size);
+        var out = new Built[Math.min(lanes, work.size)];
         for (int i = 0; i < out.length; i++) out[i] = new Built();
-        for (int first = 0; first < work.size; first += batch) {
+        for (int first = 0; first < work.size; first += lanes) {
             workers.control().check();
-            int from = first, n = Math.min(batch, work.size - first);
+            int from = first, n = Math.min(lanes, work.size - first);
             workers.phase("load");
             load(work.values, from, n, null);
             workers.phase("build");
@@ -966,10 +967,11 @@ final class RegionalSpill {
                 default -> SeamDemand.PortReason.RECOVERY;
             });
         }
-        var results = new Object[Math.min(batch, panels.length)];
-        for (int first = 0; first < panels.length; first += batch) {
+        int lanes = workers.proof() == null ? batch : workers.proof().reserve(Math.min(batch, panels.length), read);
+        var results = new Object[Math.min(lanes, panels.length)];
+        for (int first = 0; first < panels.length; first += lanes) {
             workers.control().check();
-            int from = first, n = Math.min(batch, panels.length - first);
+            int from = first, n = Math.min(lanes, panels.length - first);
             workers.phase("load");
             load(panels, from, n, reason);
             workers.phase("recover");
@@ -1022,6 +1024,7 @@ final class RegionalSpill {
         if (!inSet[index] && workers.proof() != null) requirePanels(new int[]{index});
         if (!inSet[index]) throw new IllegalArgumentException("Panel outside the read set");
         if (workers.demand() != null) workers.demand().panelPorts(index, SeamDemand.PortReason.RAISE_CAP);
+        if (workers.proof() != null) workers.proof().reserve(1, read);
         float[] frame = null;
         if (raw != null) {
             if (workers.metrics() != null) workers.metrics().frames++;

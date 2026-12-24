@@ -1,15 +1,21 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.IntConsumer;
 
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.widget.Slider;
+import raccoonman.reterraforged.client.gui.widget.WidgetList;
 import raccoonman.reterraforged.data.worldgen.preset.settings.MiscellaneousSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 
 public class MiscellaneousPage extends PresetEditorPage {
 	private CycleButton<Boolean> smoothLayerDecorator;
@@ -38,8 +44,11 @@ public class MiscellaneousPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
-		
-		Preset preset = this.preset.getPreset();
+		this.addSettings(this.preset.getPreset());
+	}
+
+	// The rows alone, without the previews and the screen of init.
+	void addSettings(Preset preset) {
 		MiscellaneousSettings miscellaneous = preset.miscellaneous();
 		
 		this.smoothLayerDecorator = PresetWidgets.createToggle(miscellaneous.smoothLayerDecorator, RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR, (button, value) -> {
@@ -85,19 +94,54 @@ public class MiscellaneousPage extends PresetEditorPage {
 			return value;
 		});
 		
-		this.left.addWidget(this.smoothLayerDecorator);
+		this.addRow(this.smoothLayerDecorator, RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR);
 		this.left.addWidget(this.strataRegionSize);
 		this.left.addWidget(this.strataDecorator);
-		this.left.addWidget(this.oreCompatibleStoneOnly);
-		this.left.addWidget(this.erosionDecorator);
-		this.left.addWidget(this.plainStoneErosion);
-		this.left.addWidget(this.naturalSnowDecorator);
+		this.addRow(this.oreCompatibleStoneOnly, RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY);
+		this.addRow(this.erosionDecorator, RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR);
+		this.addRow(this.plainStoneErosion, RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION);
+		this.addRow(this.naturalSnowDecorator, RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR);
 		this.left.addWidget(this.customBiomeFeatures);
 		this.left.addWidget(this.vanillaSprings);
 		this.left.addWidget(this.vanillaLavaLakes);
 		this.left.addWidget(this.vanillaLavaSprings);
-		this.left.addWidget(this.mountainBiomeUsage);
-		this.left.addWidget(this.volcanoBiomeUsage);
+		this.addRow(this.mountainBiomeUsage, RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE);
+		this.addRow(this.volcanoBiomeUsage, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE);
+
+		SnowLayerSettings snow = miscellaneous.snowLayers;
+		List<WidgetList.Entry<AbstractWidget>> snowRows = snowSliders(snow).stream().map(WidgetList.Entry<AbstractWidget>::new).toList();
+		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_SNOW));
+		this.left.addWidget(PresetWidgets.createToggle(snow.enabled, RTFTranslationKeys.GUI_BUTTON_SNOW_LAYERS, (button, value) -> {
+			snow.enabled = value;
+			this.showLastRows(snowRows, value);
+		}));
+		this.showLastRows(snowRows, snow.enabled);
+	}
+
+	static List<Slider> snowSliders(SnowLayerSettings snow) {
+		return List.of(
+			snowSlider(SnowLayerSettings.MAX_LAYERS, snow.maxLayers, RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_LAYERS, (layers) -> snow.maxLayers = layers),
+			snowSlider(SnowLayerSettings.WAVE_HEIGHT_LAYERS, snow.waveHeightLayers, RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_HEIGHT, (layers) -> snow.waveHeightLayers = layers),
+			snowSlider(SnowLayerSettings.WAVE_WIDTH_BLOCKS, snow.waveWidthBlocks, RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_WIDTH, (blocks) -> snow.waveWidthBlocks = blocks),
+			snowSlider(SnowLayerSettings.MAX_SLOPE_DEGREES, snow.maxSlopeDegrees, RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_SLOPE, (degrees) -> snow.maxSlopeDegrees = degrees)
+		);
+	}
+
+	private static Slider snowSlider(SnowLayerSettings.Bounds bounds, int initial, String text, IntConsumer change) {
+		return PresetWidgets.createIntSlider(initial, bounds.min(), bounds.max(), text, (slider, value) -> {
+			change.accept((int) slider.scaleValue(value));
+			return value;
+		});
+	}
+
+	private void showLastRows(List<WidgetList.Entry<AbstractWidget>> last, boolean show) {
+		var rows = new ArrayList<>(this.left.children());
+		rows.removeAll(last);
+		if (show) {
+			rows.addAll(last);
+		}
+		this.left.replaceEntries(rows);
+		this.left.setScrollAmount(this.left.getScrollAmount());
 	}
 	
 	@Override

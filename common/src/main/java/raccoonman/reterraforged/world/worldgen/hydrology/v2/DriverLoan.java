@@ -43,6 +43,21 @@ final class DriverLoan implements AutoCloseable {
         }
     }
 
+    /**
+     * Heap bytes that a solve on such a lattice needs for its drivers beside the input: the packed values of a loan, or three columns of
+     * its own where a loan would have too many runs.
+     *
+     * @param controls distance in blocks of the values that rock and rain are sampled from, each over a square of its own
+     */
+    static long expectedBytes(int width, int height, int spacing, int controls, HeapRegions regions) {
+        long nodes = (long) width * height;
+        long runs = (Math.ceilDiv((long) width * spacing, controls) + 1) * (Math.ceilDiv((long) height * spacing, controls) + 1);
+        return runs > nodes / Rows.RUN_BYTES ? 3 * regions.bytes(Float.BYTES * nodes) : 2 * (Rows.RUN_BYTES * runs + (long) Integer.BYTES * height);
+    }
+
+    /** Heap bytes of the packed values. */
+    long heldBytes() { return rock.heldBytes() + rain.heldBytes(); }
+
     float[] rock() { return input.erodibility; }
 
     float[] rain() { return input.rain; }
@@ -124,6 +139,8 @@ final class DriverLoan implements AutoCloseable {
             }
             return true;
         }
+
+        long heldBytes() { return SolverColumns.bytes(first) + SolverColumns.bytes(runs); }
 
         void restore(float[] values) {
             for (int row = 0, at = 0; row < first.length; row++, at += width) {

@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
@@ -18,6 +19,9 @@ final class EpochWriteMask {
     private final BitSet passage;
     private final BitSet transition;
     private final BitSet pendingPassage;
+    private static final int[] NO_SHORE = {};
+    // Lake bed that was dry shore until its lake regained it, in ascending order. Empty again once the support is complete.
+    private int[] regainedShore = NO_SHORE;
     // Rock failure can release sediment, but grants no rights to incision,
     // valley history, belt planing or optional deposition.
     private final BitSet collapse;
@@ -33,8 +37,36 @@ final class EpochWriteMask {
         pendingCollapse = new BitSet(nodes);
     }
 
-    static long retreatBytes(int nodes) {
-        return 5L * AdaptiveLeaves.arrayBytes(Long.BYTES * Math.ceilDiv((long) nodes, 64));
+    private static final int MASKS = 10;
+
+    private BitSet[] masks() {
+        return new BitSet[] {land, lakeHeads, capture, committed, drainage, passage, transition, pendingPassage, collapse, pendingCollapse};
+    }
+
+    /** Heap bytes of the masks. The final basins are a column of the topology. */
+    long heldBytes() {
+        long bytes = 0;
+        for (var mask : masks()) bytes += SolverColumns.bytes(mask);
+        if (pendingDrainage != null) for (var page : pendingDrainage) bytes += SolverColumns.bytes(page);
+        return bytes + SolverColumns.bytes(regainedShore);
+    }
+
+    /** Heap bytes that the masks of so many nodes can still take. */
+    long growthBytes(int nodes) {
+        long full = (long) Long.BYTES * Math.ceilDiv(nodes, Long.SIZE), bytes = 0;
+        for (var mask : masks()) {
+            // A set doubles, so it ends below twice its need. One old array can be alive beside its successor.
+            if (mask.size() < nodes) bytes = Math.max(bytes, full) + 2 * full - SolverColumns.bytes(mask);
+        }
+        int pages = Math.ceilDiv(nodes, PAGE_NODES), open = 0;
+        if (pendingDrainage != null) for (var page : pendingDrainage) if (page != null) open++;
+        return bytes + (long) Long.BYTES * pages + (pages - open) * AdaptiveLeaves.arrayBytes(PAGE_NODES / Byte.SIZE);
+    }
+
+    /** {@link #heldBytes()} and {@link #growthBytes} of any such mask together, at most. */
+    static long maximumBytes(int nodes) {
+        long full = (long) Long.BYTES * Math.ceilDiv(nodes, Long.SIZE), pages = Math.ceilDiv(nodes, PAGE_NODES);
+        return (2 * MASKS + 1) * full + pages * (Long.BYTES + AdaptiveLeaves.arrayBytes(PAGE_NODES / Byte.SIZE));
     }
 
     boolean collapse(int node) { return collapse.get(node); }
@@ -58,6 +90,10 @@ final class EpochWriteMask {
         if (kind == Retreat.TRANSITION) transition.set(node);
         else pendingPassage.set(node);
     }
+
+    /** The ground behind these nodes keeps the read support that it has from a dry shore. {@code nodes} ascend and are not copied. */
+    void admitRegainedShore(int[] nodes) { regainedShore = nodes; }
+    boolean regainedShore(int node) { return Arrays.binarySearch(regainedShore, node) >= 0; }
 
     // After the last transaction this empty proposal buffer is available
     // for simultaneous transition additions. Never read it as committed.
@@ -371,6 +407,7 @@ final class EpochWriteMask {
     /** Channel extraction needs the final basin labels after the epoch transaction has released its entry drainage. */
     void finish(int[] basins) {
         pendingDrainage = null;
+        regainedShore = NO_SHORE;
         finalBasins = basins;
     }
 

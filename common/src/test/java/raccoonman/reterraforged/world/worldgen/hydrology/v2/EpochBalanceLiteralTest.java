@@ -69,7 +69,7 @@ class EpochBalanceLiteralTest {
             for (var fault : new RuntimeException[]{denied, new CancellationException("after settlement")}) {
                 proposal.begin(NEXT, sediment, false);
                 proposal.stage(TRANSPORT);
-                var rings = new LateralPlanation.RingOffers(java.util.List.of());
+                var rings = new LateralPlanation.RingOffers(java.util.List.of(), bytes -> {}, 0);
                 var trial = transport.transportTrial(state, routing, parameters, serial, rings, null);
                 proposal.stage(SETTLEMENT);
                 add.invoke(pending, admission(2));

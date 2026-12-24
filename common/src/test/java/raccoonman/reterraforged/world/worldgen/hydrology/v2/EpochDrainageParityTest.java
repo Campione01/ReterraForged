@@ -24,7 +24,13 @@ class EpochDrainageParityTest {
     private static final class Island {
         final ErosionState state = terrain();
         final FlowRouting flow = new FlowRouting(GRID);
-        final EpochDrainage topology = new EpochDrainage(state, flow);
+        final ErosionParameters rule;
+        final EpochDrainage topology;
+
+        Island(ErosionParameters rule) {
+            this.rule = rule;
+            topology = new EpochDrainage(state, flow, EpochDrainage.SaddleLease.NONE, rule);
+        }
 
         void rebuild(int epoch, RowParallel rows) {
             topology.rebuild(new EpochKey("parity", 30, epoch), rows, SolveControl.NONE, new StageTimer(), 1);
@@ -60,9 +66,13 @@ class EpochDrainageParityTest {
         }
     }
 
-    @Test void receiversFoundAgainAreThoseOfAWholeSecondPass() {
-        var alone = new Island();
-        var shared = new Island();
+    @Test void receiversFoundAgainAreThoseOfAWholeSecondPass() { compareRebuilds(ErosionParameters.builder().build()); }
+
+    @Test void naturalReceiversFoundAgainAreThoseOfAWholeSecondPass() { compareRebuilds(EpochReceiversTest.natural(14)); }
+
+    private static void compareRebuilds(ErosionParameters rule) {
+        var alone = new Island(rule);
+        var shared = new Island(rule);
         int refills = 0, cut = 0;
         try (var one = new RowParallel(1); var many = new RowParallel(16)) {
             for (int epoch = 0; epoch < 6; epoch++) {
@@ -91,7 +101,9 @@ class EpochDrainageParityTest {
             if (!state.active(i)) continue;
             assertEquals(level[i], island.topology.spill(i), at + " level of " + i);
             assertEquals(rank[i], island.topology.flatRank(i), at + " rank of " + i);
-            assertEquals(direction(state, level, rank, i), island.flow.direction[i], at + " direction of " + i);
+            int steepest = direction(state, level, rank, i);
+            assertEquals(island.rule.naturalReceivers && rank[i] == 0 ? natural(level, i, steepest, island.rule.seed) : steepest,
+                island.flow.direction[i], at + " direction of " + i);
         }
     }
 
@@ -154,6 +166,22 @@ class EpochDrainageParityTest {
             if (best < 0 || better(state, level, rank, i, k, best)) best = k;
         }
         return best;
+    }
+
+    /** The neighbour beside the steepest one with the larger fall, by the share of the fall and the node's number. A diagonal one
+     * counts only if it lies lower than a straight steepest one. */
+    private static int natural(float[] level, int i, int steepest, int seed) {
+        double[] fall = new double[8];
+        for (int k = 0; k < 8; k++) fall[k] = ((double) level[i] - level[i + GRID.offset[k]]) * GRID.inverseDistance[k];
+        int before = Math.floorMod(steepest - 1, 8), after = Math.floorMod(steepest + 1, 8);
+        if (steepest % 2 == 0) for (int side : new int[] {before, after}) {
+            if (level[i + GRID.offset[side]] >= level[i + GRID.offset[steepest]]) fall[side] = 0;
+        }
+        double number = FlowRouting.ditherHash(seed, i);
+        if (fall[before] >= fall[after]) {
+            if (fall[before] > 0 && 1 - number < 0.9 * (fall[before] / (fall[steepest] + fall[before]))) return before;
+        } else if (fall[after] > 0 && number < 0.9 * (fall[after] / (fall[steepest] + fall[after]))) return after;
+        return steepest;
     }
 
     private static boolean better(ErosionState state, float[] level, int[] rank, int i, int k, int best) {

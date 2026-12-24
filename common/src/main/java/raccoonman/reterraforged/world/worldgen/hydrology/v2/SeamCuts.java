@@ -8,7 +8,7 @@ import java.util.Arrays;
  */
 final class SeamCuts {
     /** Panels between two updates of the upper bounds. Fixed, so no count depends on the number of workers. */
-    private static final int PANELS_PER_WAVE = 64;
+    static final int PANELS_PER_WAVE = 64;
     /** 0.25 to 0.4 s at 0.46 to 0.70 microseconds a step. A running game can lower the number of workers only between two tasks. */
     private static final long STEPS_PER_TASK = 1L << 19;
 
@@ -73,9 +73,10 @@ final class SeamCuts {
      */
     private int dispatch(int[] sides, int[] ports, int n) {
         workers.control().check();
+        int lanes = proof.reserve(Math.min(n, workers.pool().threads()), 0);
         var answers = new Answers[n];
         int[] left = new int[1];
-        SeamTasks.run(workers.pool(), n, i -> answers[i] = search(sides[i] / 2, sides[i] % 2, ports[i]), i -> {
+        SeamTasks.run(workers.pool(), lanes, n, i -> answers[i] = search(sides[i] / 2, sides[i] % 2, ports[i]), i -> {
             apply(answers[i], sides[i] % 2);
             if (answers[i].next == spill.ports) return;
             sides[left[0]] = sides[i];

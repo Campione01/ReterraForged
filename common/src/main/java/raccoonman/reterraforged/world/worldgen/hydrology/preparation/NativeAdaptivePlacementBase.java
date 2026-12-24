@@ -238,16 +238,12 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		}
 	}
 
-	static long workspaceBytes(GeneratorContext terrain) {
-		return workspaceBytes(terrain, serverLayout(terrain));
+	/** Heap bytes that the shared heightmap keeps of the coast for all views over it, also when they have closed. */
+	static long coastalWorkspaceBytes(GeneratorContext terrain) {
+		return terrain.generator.getHeightmap().coastalProfile() == null ? 0L : COASTAL_WORKSPACE;
 	}
 
-	static long workspaceBytes(GeneratorContext terrain, Layout layout) {
-		// The shared heightmap may keep coastal support after a filtered placement view closes.
-		long coast = terrain.generator.getHeightmap().coastalProfile() == null ? 0L : COASTAL_WORKSPACE;
-		return tileWorkspaceBytes(terrain, layout) + coast;
-	}
-
+	/** Heap bytes of one open view, without {@link #coastalWorkspaceBytes}. */
 	static long tileWorkspaceBytes(GeneratorContext terrain, Layout layout) {
 		var blocks = layout.blocks();
 		int side = blocks.size();

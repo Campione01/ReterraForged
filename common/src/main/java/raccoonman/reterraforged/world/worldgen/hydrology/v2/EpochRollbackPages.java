@@ -32,14 +32,26 @@ public final class EpochRollbackPages {
 
     /** The four logs can all fill up, including when a segment is declined. The frame can
      * also overlap every page retained from a previous in-memory epoch during acquisition. */
-    static long maximumBytes(int nodes) {
-        long pages = Math.ceilDiv(nodes, PAGE);
-        long logs = 3 * sparseDirectory(pages) + floorDirectory(pages);
-        logs += (nodes / PAGE) * fullBankPage(PAGE);
-        if (nodes % PAGE != 0) logs += fullBankPage(nodes % PAGE);
+    static long maximumBytes(int nodes) { return 3 * sparseBytes(nodes, nodes) + floorBytes(nodes, nodes); }
+
+    /** Heap bytes of the log of one sparse column with at most {@code entries} values of its own. */
+    static long sparseBytes(int nodes, long entries) {
+        return sparseDirectory(Math.ceilDiv(nodes, PAGE)) + logBytes(nodes, entries, EpochRollbackPages::sparsePageBytes);
+    }
+
+    /** Heap bytes of the floor log with at most {@code entries} floors, without a segment or while one is opened. */
+    static long floorBytes(int nodes, long entries) {
+        long log = floorDirectory(Math.ceilDiv(nodes, PAGE)) + logBytes(nodes, entries, EpochRollbackPages::floorPageBytes);
         // One heap frame, codec + two NIO views + CRC, and the provider's lease and channel.
-        if (nodes >= (HOT + 1) * PAGE) logs += arrayBytes(FRAME) + 512 + 4096;
-        return logs;
+        return nodes >= (HOT + 1) * PAGE ? log + arrayBytes(FRAME) + 512 + 4096 : log;
+    }
+
+    // Only the last page of a full log is shorter than the others.
+    private static long logBytes(int nodes, long entries, java.util.function.IntToLongFunction page) {
+        long used = Math.min(nodes, entries);
+        int full = nodes / PAGE;
+        return used > (long) full * PAGE ? full * page.applyAsLong(PAGE) + page.applyAsLong(nodes % PAGE)
+            : Math.ceilDiv(used, PAGE) * page.applyAsLong(PAGE);
     }
 
     // All four holders and directories stay reachable even after clear().
@@ -57,10 +69,6 @@ public final class EpochRollbackPages {
 
     private static long floorPageBytes(int length) {
         return 48L + 3 * arrayBytes(4L * length) + arrayBytes(length);
-    }
-
-    private static long fullBankPage(int length) {
-        return 3 * sparsePageBytes(length) + floorPageBytes(length);
     }
 
     private record SparsePage(int[] nodes, float[] values) {

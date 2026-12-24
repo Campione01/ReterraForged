@@ -43,6 +43,7 @@ class IslandPartsTest {
 		try (var fixture = new GraphAdmissionFixture(35 * mib)) {
 			var lease = (LandmassPreparation.HeapAllowance) fixture.publication();
 			lease.handoff(1, () -> false);
+			fixture.budget--; // the byte of the handoff is in the heap
 			assertTrue(lease.reserve(mib, false));
 			assertEquals(3 * mib, fixture.reservations.reserved());
 			assertThrows(LandmassPreparation.HeapRefusal.class, () -> lease.reserveRequired("table", mib + 1, mib));
@@ -158,6 +159,29 @@ class IslandPartsTest {
 			account.stackLease().retire(100);
 			account.saddleLease().release(300);
 			account.retire(200);
+			assertEquals(0, paid.get());
+		}
+	}
+
+	@Test
+	void listsOfTheStepsComeOnTopOfThePagesAndEndWithTheProposal() {
+		var paid = new AtomicLong();
+		try (var account = new EpochWorkspace(null, 625, budget -> {}, () -> assertEquals(100, paid.get()), bytes -> {
+			if (bytes > 1_000) throw new IllegalStateException("no heap");
+			paid.set(bytes);
+		})) {
+			account.bind(17);
+			account.stackLease().reserveRequired(100);
+			account.stackLease().allocated(100);
+			account.kernelScratch(600);
+			account.kernelScratch(-200);
+			assertEquals(500, paid.get());
+			assertThrows(IllegalStateException.class, () -> account.kernelScratch(501));
+			// A refused list has left the account as it was.
+			account.kernelScratch(500);
+			assertEquals(1_000, paid.get());
+			account.releaseRollback();
+			account.stackLease().retire(100);
 			assertEquals(0, paid.get());
 		}
 	}

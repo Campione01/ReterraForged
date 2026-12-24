@@ -64,13 +64,28 @@ final class RegularDrainage extends EvolutionEngine {
         return new GraphSize(grid.domain.bounds(), grid.coverage.owned(), nodes, nodes, nodes, edges,
             CompactAdaptiveGraph.pageSize(nodes), 0L, geometry,
             sea + foreign + unowned + partition, owned, owned, edges / 2, owned, edges, edges,
-            sea, foreign, unowned, partition, owned, grid.payload() + grid.work.payload(), material);
+            sea, foreign, unowned, partition, besideSquares(grid), grid.payload() + grid.work.payload(), material);
+    }
+
+    // A material row belongs to a link between two squares of the profile. In the finest layout only the outer nodes of a square
+    // have one. A layout with cells of several sizes can have more, and each page of rows is asked for before it is filled.
+    static int besideSquares(RegularGrid grid) {
+        int square = grid.domain.profile().square(grid.s), count = 0;
+        var outer = new boolean[grid.width];
+        for (int col = 0; col < grid.width; col++) outer[col] = AdaptiveDrainage.Profile.besideSquare(grid.ox + (long) col * grid.s, grid.s, square);
+        for (int row = 0; row < grid.height; row++) {
+            boolean all = AdaptiveDrainage.Profile.besideSquare(grid.oz + (long) row * grid.s, grid.s, square);
+            for (int col = 0; col < grid.width; col++) {
+                if ((all || outer[col]) && grid.st.active(row * grid.st.lattice.width + col)) count++;
+            }
+        }
+        return count;
     }
 
     @Override boolean staged() { return admission instanceof StagedAdmission stage && stage.stageCoarse(); }
 
     @Override EpochPlanformCorridor.Workspace corridor(boolean needed, int[] prefix) {
-        return needed && admission instanceof StagedAdmission ? new EpochPlanformCorridor.Workspace(prefix) : null;
+        return needed && admission instanceof StagedAdmission ? new EpochPlanformCorridor.Workspace(prefix, grid.st.regions) : null;
     }
 
     @Override void begin() { grid.begin(); }
@@ -104,6 +119,8 @@ final class RegularDrainage extends EvolutionEngine {
 
     @Override void resumeCoarse(long material, Snapshot base, Snapshot last) {
         resume(new Live(base, last), material);
+        settle(base, material);
+        settle(last, material);
         Reference.reachabilityFence(base);
         Reference.reachabilityFence(last);
     }
@@ -135,7 +152,8 @@ final class RegularDrainage extends EvolutionEngine {
         for (Snapshot snapshot : retained) {
             if (snapshot instanceof RegularFlow f && f.data == grid.work) pinned = true;
         }
-        long extra = pinned ? RegularFlow.Storage.payload(grid) + 8192L : grid.work.mesh.missingRootBytes(grid.step(key.epoch()));
+        long extra = pinned ? RegularFlow.Storage.payload(grid) + 8192L
+            : grid.work.missing() + grid.work.mesh.missingRootBytes(grid.step(key.epoch()));
         AllocationAdmission.forward(admission, prior.total + extra, prior.payload, material, Allocation.REQUIRED);
         if (pinned) grid.work = new RegularFlow.Storage(grid);
         else if (grid.work.pairs.length != 0) {
@@ -160,13 +178,22 @@ final class RegularDrainage extends EvolutionEngine {
         return flow;
     }
 
+    /** @param material heap bytes that the solver holds beside the input, the settled columns and the graph */
     record Publication(Domain domain, SolveControl control, long total, long payload, long material, long census) {}
+
+    /** The solver holds something else now than when it routed the flow. Whoever still reads the flow asks for memory beside this. */
+    static void settle(Snapshot snapshot, long material) {
+        if (!(snapshot instanceof RegularFlow flow) || flow.publication == null) return;
+        var published = flow.publication;
+        flow.publication = new Publication(published.domain, published.control, published.total, published.payload, material, published.census);
+    }
+
     static Domain coverageDomain(RegularFlow flow) { return flow.publication.domain(); }
     static SolveControl coverageControl(RegularFlow flow) { return flow.publication.control(); }
 
     static void reserveSaddles(RegularFlow flow, int count) {
         var published = flow.publication;
-        long bytes = 12L * count;
+        long bytes = flow.data.saddleBytes(count);
         AllocationAdmission.forward(published.domain.graphAdmission(), published.total + bytes + 128L,
             published.payload, published.material, Allocation.REQUIRED);
     }
@@ -174,7 +201,7 @@ final class RegularDrainage extends EvolutionEngine {
     static void resumeSaddles(RegularFlow flow) {
         var published = flow.publication;
         if (published.domain.graphAdmission() instanceof MaterialAdmission owner) {
-            long extra = 12L * flow.data.pairs.length;
+            long extra = flow.data.saddleBytes(flow.data.pairs.length);
             owner.admit(published.total + extra + 128L, published.payload + extra, published.material, true);
         }
     }
@@ -185,6 +212,6 @@ final class RegularDrainage extends EvolutionEngine {
         var published = flow.publication;
         long payload = published.census + flow.data.payload();
         AllocationAdmission.forward(published.domain.graphAdmission(), payload + 12288L + additionalBytes,
-            payload + additionalPayload, 0L, Allocation.REQUIRED);
+            payload + additionalPayload, published.material, Allocation.REQUIRED);
     }
 }

@@ -299,6 +299,35 @@ class RillPlannerTest {
 	}
 
 	@Test
+	void withNaturalCoursesASpringLiesFourWidthsAboveTheHeadOfItsRiver() {
+		Fixture fixture = new Fixture();
+		fixture.source(ROW);
+		var solved = fixture.solve(1, null);
+		Survey survey = sourceSurvey(Z, 0);
+		double[] width = solved.network.streams.getFirst().width;
+		assertSame(fixture.parameters, solved.network.params);
+		fixture.parameters.naturalCourses = false;
+		var ordinary = RillPlanner.plan(fixture.input, solved, survey);
+		int before = HEAD - ordinary.witnesses().source().startX();
+		assertTrue(before < 4 * 9 - 2);
+		for (int blocks : new int[]{2, 6, 9}) {
+			width[0] = blocks;
+			fixture.parameters.naturalCourses = false;
+			assertEquals(ordinary.plan().columns(), RillPlanner.plan(fixture.input, solved, survey).plan().columns());
+			fixture.parameters.naturalCourses = true;
+			var natural = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(1, natural.metrics().fittedSources());
+			// The spring may lie two blocks nearer along the guide than its rill is long.
+			assertTrue(HEAD - natural.witnesses().source().startX() >= 4 * blocks - 2);
+			assertAllColumnsContained(natural, survey);
+			if (4 * blocks <= 12) assertEquals(ordinary.plan().columns(), natural.plan().columns());
+		}
+		// No spring is that far away.
+		width[0] = 40;
+		assertTrue(RillPlanner.plan(fixture.input, solved, survey).plan().isEmpty());
+	}
+
+	@Test
 	void reservationVetoStopsTheRouteAndTheSearchCanBypassALocalReservation() {
 		Fixture fixture = new Fixture();
 		fixture.source(ROW);

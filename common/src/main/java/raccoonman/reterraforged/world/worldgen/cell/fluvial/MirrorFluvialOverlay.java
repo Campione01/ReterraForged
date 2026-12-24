@@ -97,6 +97,11 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
+	public boolean biomeRiverBeds(int x, int z) {
+		return this.owner().biomeRiverBeds(x, z);
+	}
+
+	@Override
 	public boolean keepsSurface(int x, int z, Object scratch) {
 		return this.owner().keepsSurface(x, z, scratch);
 	}

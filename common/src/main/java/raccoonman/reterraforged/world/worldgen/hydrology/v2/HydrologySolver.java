@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
+import java.util.function.IntPredicate;
 import java.util.function.IntUnaryOperator;
 
 /**
@@ -366,6 +367,8 @@ public final class HydrologySolver {
             var usedCorridors = in.network.c4Hydraulics && out.network != null
                 ? out.network.usedFineCorridors : out.solve.fineCorridors;
             long coverageStart = EvolutionMetrics.startCoverage(), coverageCpu = EvolutionMetrics.coordinator();
+            // The columns of the network and the pack have gone.
+            RegularDrainage.settle(out.solve.adaptiveFlow, ErosionSolver.networkMaterial(out.solve));
             var stored = result.stored.withAdaptiveFacts(shore, usedCorridors, out.solve.adaptiveFlow, in.adaptiveEpoch.coverage());
             EvolutionMetrics.coverage(coverageStart, coverageCpu, out.solve.adaptiveFlow);
             if (out.solve.epochEvents != null) {
@@ -610,6 +613,7 @@ public final class HydrologySolver {
         read.sameLakeInletBed = p.epochFlow && p.uplift();
         read.localBankFreeboard = p.epochFlow && p.uplift();
         read.c4Hydraulics = epochChannels(in);
+        read.heldBetweenRivers = in.network.naturalCourses;
         if (!p.terraces || solvable == 0) read.riserWidth = ReadParameters.DEFAULT_RISER_WIDTH;
         int version = in.adaptiveEpoch == null && in.climateRunoff == null ? StoredForm.LEGACY_VERSION : StoredForm.VERSION;
         StoredForm.Header header = new StoredForm.Header(version, in.originX, in.originZ, in.spacing, in.width, in.height,
@@ -656,7 +660,9 @@ public final class HydrologySolver {
         ErosionState st = new ErosionState(lat, borrowed ? in.baseElevation : in.baseElevation.clone(), land, erodibility,
             materialRain, runoff, in.seaLevel);
         land = null;
+        st.regions = ErosionSolver.regions(control);
         st.epochDrivers = drivers == null || preparedRunoff == null ? drivers : drivers.withRunoff(runoff);
+        st.ownsDrivers = drivers != null && loan == null;
         drivers = null;
         if (loan != null) loan.borrower(st);
         for (int i = 0; i < n; i++) if (kind[i] == HydrologyInput.OUTSIDE || cutFrozen.get(i)) st.makeWall(i);
@@ -690,16 +696,12 @@ public final class HydrologySolver {
             if (loan != null) loan.rainToOpeningCover();
         }
         if (read.c4Hydraulics) st.placedChannelParameters = in.network;
-        // These packing masks and the optional fixed-outlet band survive every wide native
-        // graph call, including routing after belt planing. Exclude input and temporary masks. The kinds, the three frozen
-        // masks and the band still count a byte a node, as in the workspace this is taken from: the kinds are the input's
-        // own by now and the others hold a bit.
-        long retainedMasks = 0;
-        if (ownedDivide && in.adaptiveEpoch != null && in.adaptiveEpoch.domain().bounds().area() > Integer.MAX_VALUE - 8L) {
-            retainedMasks = (4L + (rock == null ? 0 : 1) + (st.hasBand() ? 1 : 0)) * n;
-        }
+        // What waits here for the pack, beside the solver and the routing after belt planing. Every array once.
+        long callerBytes = st.regions.bytes(rock) + SolverColumns.bytes(cutFrozen) + SolverColumns.bytes(foreignFrozen)
+            + SolverColumns.bytes(edgeFrozen) + (frozen == cutFrozen ? 0L : SolverColumns.bytes(frozen))
+            + (kind == in.nodeKind ? 0L : st.regions.bytes(kind)) + (loan == null ? 0L : loan.heldBytes());
         ErosionSolver.Result solved = ErosionSolver.run(st, p, null, control, in.threadFactory, pitCheck, stepOffset,
-            in.adaptiveEpoch, in.network.planform, keepBaseFlow, retainedMasks, graph);
+            in.adaptiveEpoch, in.network.planform, keepBaseFlow, callerBytes, graph);
         material.held = solved;
         java.lang.ref.Reference.reachabilityFence(out);
         java.lang.ref.Reference.reachabilityFence(rock);
@@ -720,7 +722,7 @@ public final class HydrologySolver {
         control.check();
         // The transaction bank and loop scratch are gone. Restore the network and rill
         // allowance with the final graph still live, before allocating the first selection.
-        if (solved.adaptiveHierarchy != null && solved.adaptiveHierarchy.staged()) {
+        if (solved.adaptiveHierarchy != null && (st.regularEvolution || solved.adaptiveHierarchy.staged())) {
             NetworkWorkspace.prepare(in, st, solved.routing, statistics);
             solved.adaptiveHierarchy.resumeCoarse(ErosionSolver.networkMaterial(solved),
                 solved.adaptiveBaseFlow, solved.adaptiveFlow);
@@ -931,6 +933,7 @@ public final class HydrologySolver {
         read.sameLakeInletBed = in.erosion.epochFlow && in.erosion.uplift();
         read.localBankFreeboard = in.erosion.epochFlow && in.erosion.uplift();
         read.c4Hydraulics = epochChannels(in);
+        read.heldBetweenRivers = in.network.naturalCourses;
         int version = in.adaptiveEpoch == null && in.climateRunoff == null ? StoredForm.LEGACY_VERSION : StoredForm.VERSION;
         var header = new StoredForm.Header(version, in.originX, in.originZ, in.spacing, in.width, in.height, in.seaLevel, read);
         return pack(in, header, st, solved, network, kind, frozen, rock, read, false, false, null, false).stored;
@@ -938,10 +941,23 @@ public final class HydrologySolver {
 
     private static AdaptiveLakeShore.OwnedBase exactOwnedSupport(HydrologyInput in) {
         if (in.adaptiveEpoch == null || !in.erosion.uplift()) return null;
-        var terrain = in.adaptiveEpoch.domain().source();
-        return (x, z) -> {
-            var site = terrain.exactSample(x, z);
-            return site == null || site.kind() != AdaptiveDrainage.Kind.OWNED ? Double.NaN : site.base().elevation();
+        var domain = in.adaptiveEpoch.domain();
+        var terrain = domain.source();
+        return new AdaptiveLakeShore.OwnedBase() {
+            @Override public double height(int x, int z) {
+                var site = terrain.exactSample(x, z);
+                return site == null || site.kind() != AdaptiveDrainage.Kind.OWNED ? Double.NaN : site.base().elevation();
+            }
+
+            // The census is immutable and open to workers. It answers without a native read.
+            @Override public boolean owns(int x, int z) {
+                if (!(terrain instanceof AdaptiveSamplingRows census)) return AdaptiveLakeShore.OwnedBase.super.owns(x, z);
+                if (!domain.bounds().contains(x, z)) return false;
+                boolean[] owned = {false};
+                census.samplingRuns(new AdaptiveDrainage.Bounds(x, z, x + 1, z + 1),
+                    (row, x0, x1, kind) -> owned[0] = kind == AdaptiveDrainage.Kind.OWNED);
+                return owned[0];
+            }
         };
     }
 
@@ -963,6 +979,7 @@ public final class HydrologySolver {
         byte[] flags2 = st.deposited == null && st.corridor == null && terraces == null && restoration == null
             && !header.read.confinedTerrainWrites ? null : columns.details();
         float areaChannel = (float) in.network.areaChannel;
+        IntPredicate ocean = i -> kind[i] == HydrologyInput.OCEAN;
         IntConsumer packNode = i -> {
             boolean active = st.active(i);
             if (!active) zFinal[i] = seaFill == null ? st.z0[i] : st.z0[i] + seaFill.get(i);
@@ -977,7 +994,9 @@ public final class HydrologySolver {
                 f |= StoredForm.LAKE;
                 if (st.lakeId.get(i) + 1 > Short.MAX_VALUE) throw new IllegalStateException("more than 32767 lakes");
             }
-            if ((sf & NodeFlags.FLOODPLAIN) != 0) f |= StoredForm.FLOODPLAIN;
+            // The reference route, which has no epochs, keeps its pinned form.
+            boolean floor = in.erosion.epochFlow ? StoredForm.keepsFloor(sf, st.lattice, ocean, i) : (sf & NodeFlags.FLOODPLAIN) != 0;
+            if (floor) f |= StoredForm.FLOODPLAIN;
             if ((sf & NodeFlags.FILLED) != 0) f |= StoredForm.FILLED;
             boolean channel = planeBelt || solved.epochEvents != null ? net.nodeOrder[i] != 0
                 : active && (sf & NodeFlags.LAKE) == 0 && solved.routing.area[i] >= areaChannel;
@@ -985,7 +1004,7 @@ public final class HydrologySolver {
             if (active && !channel && (sf & (NodeFlags.LAKE | NodeFlags.FLOODPLAIN | NodeFlags.FILLED)) == 0 && dz[i] < -1f) {
                 f |= StoredForm.WALL;
             }
-            if (kind[i] == HydrologyInput.OCEAN) f |= StoredForm.OCEAN;
+            if (ocean.test(i)) f |= StoredForm.OCEAN;
             if (outside) f |= StoredForm.OUTSIDE;
             if (restored != 0) f = BeltRestoration.flags(f, restored);
             flags[i] = (byte) f;
@@ -1066,6 +1085,7 @@ public final class HydrologySolver {
         @Override public float bankResistance(int node) { return bank.get(node); }
         @Override public float sedimentSupply(int node) { return supply.get(node); }
         @Override public boolean hasSedimentSupply() { return supply != null; }
+        @Override public long heldBytes() { return SolverColumns.bytes(bank) + SolverColumns.bytes(supply); }
         @Override public double upliftRate() { return 0.0; }
         @Override public double climatePulse() { return 0.0; }
     }

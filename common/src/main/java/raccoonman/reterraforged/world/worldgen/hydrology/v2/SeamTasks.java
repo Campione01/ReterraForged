@@ -18,8 +18,17 @@ final class SeamTasks {
      * failure is thrown.
      */
     static void run(RowParallel pool, int count, IntConsumer work, IntConsumer merge) {
+        run(pool, pool.threads(), count, work, merge);
+    }
+
+    /** The same with at most {@code lanes} of the workers at once. */
+    static void run(RowParallel pool, int lanes, int count, IntConsumer work, IntConsumer merge) {
         var tasks = new SeamTasks(count);
-        pool.forTasks(count, i -> tasks.run(i, work));
+        int wave = lanes < pool.threads() ? lanes : count;
+        for (int from = 0; from < count; from += wave) {
+            int first = from;
+            pool.forTasks(Math.min(wave, count - from), i -> tasks.run(first + i, work));
+        }
         Throwable failure = tasks.failure();
         for (int i = 0; i < tasks.end; i++) merge.accept(i);
         if (failure instanceof Error error) throw error;

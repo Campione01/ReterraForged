@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
+import java.util.function.IntPredicate;
 
 /** A common material projection for all overlapping local dry depressions.
  * The grid contains evidence, never overrides. Each physical coefficient has
@@ -102,7 +103,7 @@ final class ValleyComponent {
         if (find.known != null) stats.panelHits++;
         if (find.truncated) stats.unresolved++;
         if (find.proven) stats.proven++;
-        if (!find.hot.isEmpty()) {
+        if (find.hollow()) {
             stats.windows++;
             var window = new ValleyGroup.Window(i, find, expanded, width, h);
             windows.add(window);
@@ -209,7 +210,8 @@ final class ValleyComponent {
             if (saved != null) {
                 for (var window : job.windows) {
                     book.savePanel(stats.inputs, new ValleyReceipts.Panel(window.anchor, window.radius,
-                        stats.wide.contains(window.anchor), window.expansions, window.truncated, window.hot, null, null), saved);
+                        stats.wide.contains(window.anchor), window.expansions, window.truncated,
+                        ValleyHollows.of(window.hot), null, null), saved);
                 }
             }
         }
@@ -256,7 +258,7 @@ final class ValleyComponent {
             + " rebuilds=" + window.rebuilds + " supportMoves=" + moved + " supportUnits=" + units);
     }
 
-    static boolean within(BitSet hot, int edge, int x, int z) {
-        return x >= 0 && z >= 0 && x < edge && z < edge && hot.get(z * edge + x);
+    static boolean within(IntPredicate hot, int edge, int x, int z) {
+        return x >= 0 && z >= 0 && x < edge && z < edge && hot.test(z * edge + x);
     }
 }

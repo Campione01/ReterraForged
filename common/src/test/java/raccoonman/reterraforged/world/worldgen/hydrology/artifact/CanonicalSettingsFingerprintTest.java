@@ -26,6 +26,36 @@ class CanonicalSettingsFingerprintTest {
     }
 
     @Test
+    void theCourseRuleIsNamedInTheIdentity() {
+        isNamedInTheIdentity("naturalCourses", "rtf.fluvial.course");
+    }
+
+    @Test
+    void theReceiverRuleIsNamedInTheIdentity() {
+        isNamedInTheIdentity("naturalReceivers", "rtf.fluvial.receivers");
+    }
+
+    private static void isNamedInTheIdentity(String entry, String property) {
+        var settings = TestContexts.preset().fluvialErosion();
+        String given = System.getProperty(property);
+        try {
+            System.clearProperty(property);
+            var identity = CanonicalSettingsFingerprint.of(settings);
+            var control = CanonicalSettingsFingerprint.of(settings, ErosionForcing.A);
+            // Named also at its default, so the entry stays the same once the switch is gone.
+            assertTrue(CanonicalSettingsFingerprint.modelOverrides(new Model(0.20, false, "LEGACY", true)).get(entry).getAsBoolean());
+            System.setProperty(property, "true");
+            assertEquals(identity, CanonicalSettingsFingerprint.of(settings), "the rule is on without the property");
+            System.setProperty(property, "false");
+            assertNotEquals(identity, CanonicalSettingsFingerprint.of(settings), "without the rule it is another world");
+            assertEquals(control, CanonicalSettingsFingerprint.of(settings, ErosionForcing.A), "the control does not know the rule");
+        } finally {
+            if (given == null) System.clearProperty(property);
+            else System.setProperty(property, given);
+        }
+    }
+
+    @Test
     void detailedPreparationAndBalancedExplorationHaveTheSameShapingIdentity() {
         var detailed = TestContexts.preset();
         detailed.fluvialErosion().quality = FluvialQuality.DETAILED;

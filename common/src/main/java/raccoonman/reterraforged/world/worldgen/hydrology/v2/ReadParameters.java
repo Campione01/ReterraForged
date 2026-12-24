@@ -84,6 +84,12 @@ public final class ReadParameters {
     public boolean localBankFreeboard;
     /** Native Standard beds and bank transitions. Absent in previously written forms. */
     public boolean c4Hydraulics;
+    /** Keep the ground beside rivers and between them at least at the mean height of the banks around it. Absent in previously written
+     * forms, which are read as they were: up to 0.0.9 the valley side of the lowest water alone decided. */
+    public boolean heldBetweenRivers;
+    /** A river bed without exact material facts takes the bed material of its biome. Absent in previously written forms, whose beds
+     * are gravel. */
+    public boolean biomeRiverBeds;
     /** Use the committed terrain support carried by the second flag raster. */
     public boolean confinedTerrainWrites;
     public static final double DEFAULT_RISER_WIDTH = 5.0;
@@ -138,6 +144,8 @@ public final class ReadParameters {
         if (sameLakeInletBed) m.put("sameLakeInletBed", 1.0);
         if (localBankFreeboard) m.put("localBankFreeboard", 1.0);
         if (c4Hydraulics) m.put("c4Hydraulics", 1.0);
+        if (heldBetweenRivers) m.put("heldBetweenRivers", 1.0);
+        if (biomeRiverBeds) m.put("biomeRiverBeds", 1.0);
         if (confinedTerrainWrites) m.put("confinedTerrainWrites", 1.0);
         if (riserWidth != DEFAULT_RISER_WIDTH) m.put("riserWidth", riserWidth);
         if (cliffBands != 0.0) m.put("cliffBands", cliffBands);
@@ -193,6 +201,14 @@ public final class ReadParameters {
             case "c4Hydraulics" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("c4Hydraulics must be 0 or 1");
                 c4Hydraulics = v == 1.0;
+            }
+            case "heldBetweenRivers" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("heldBetweenRivers must be 0 or 1");
+                heldBetweenRivers = v == 1.0;
+            }
+            case "biomeRiverBeds" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("biomeRiverBeds must be 0 or 1");
+                biomeRiverBeds = v == 1.0;
             }
             case "confinedTerrainWrites" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("confinedTerrainWrites must be 0 or 1");

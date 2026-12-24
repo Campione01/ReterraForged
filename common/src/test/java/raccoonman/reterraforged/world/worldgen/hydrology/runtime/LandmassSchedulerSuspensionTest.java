@@ -53,6 +53,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.GraphAdmissionFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PlayHeap;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationWork;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFlowStorageTest;
@@ -312,13 +313,13 @@ class LandmassSchedulerSuspensionTest {
 			var passed = new CountDownLatch(1);
 			var observer = Thread.currentThread();
 			var idle = this.submit("idle validation", LandmassPriority.IDLE, run -> {
-				fixture.admitIdleEpoch(500, true);
+				fixture.admitIdleEpoch(440, true);
 				assertTrue(account.underPressure());
 				assertTrue(account.underPressureFor(observer));
-				assertEquals(701L << 20, account.reserved());
+				assertEquals(494L << 20, account.reserved());
 				assertEquals(14L << 20, account.settled());
 				assertEquals(1, run.checkpoint(true));
-				fixture.admitIdleEpoch(550, false);
+				fixture.admitIdleEpoch(440, false);
 				assertTrue(account.underPressure());
 				assertEquals(1, run.checkpoint(true));
 				passed.countDown();
@@ -340,7 +341,7 @@ class LandmassSchedulerSuspensionTest {
 			var drain = new CountDownLatch(1);
 			var resumed = new CountDownLatch(1);
 			var idle = this.submit("idle", LandmassPriority.IDLE, run -> {
-				fixture.admitIdleEpoch(500, true);
+				fixture.admitIdleEpoch(440, true);
 				entered.countDown();
 				gate(run, drain);
 				assertEquals(1, run.checkpoint(true));
@@ -348,7 +349,7 @@ class LandmassSchedulerSuspensionTest {
 				resumed.countDown();
 			});
 			assertTrue(TestDeadlines.await(entered, 2, TimeUnit.SECONDS), this.failures::toString);
-			assertEquals(701L << 20, account.reserved());
+			assertEquals(494L << 20, account.reserved());
 			assertTrue(account.underPressure());
 			assertFalse(account.underPressureFor(this.scheduler.idleCoordinator()));
 			this.scheduler.promote(idle, LandmassPriority.ARRIVAL);
@@ -588,6 +589,47 @@ class LandmassSchedulerSuspensionTest {
 				this.scheduler.close();
 			}
 		}
+	}
+
+	/** A landmass ahead of the player holds half of the room and has been paused for a nearer one, which wants more than the other half. */
+	@ParameterizedTest
+	@CsvSource({"false", "true"})
+	void aPausedLandmassInTheWayGetsTheOnlySlotBack(boolean graph) throws Exception {
+		var heap = new PlayHeap(1000L << 20);
+		heap.waitForReal();
+		var events = new CopyOnWriteArrayList<String>();
+		var held = new CountDownLatch(1);
+		var asks = new AtomicBoolean();
+		var ended = new CountDownLatch(2);
+		var far = this.submit("far", LandmassPriority.PREGENERATION, run -> {
+			try (var solve = heap.account.open()) {
+				assertTrue(heap.step(solve, 400L << 20, run::cancelled, () -> run.checkpoint(false) == 0, false));
+				held.countDown();
+				while (!asks.get()) {
+					run.checkpoint(true);
+					Thread.sleep(1L);
+				}
+				run.checkpoint(true);
+				events.add("far ends");
+			}
+			ended.countDown();
+		});
+		assertTrue(TestDeadlines.await(held, 10, TimeUnit.SECONDS), this.failures::toString);
+		var near = this.submit("near", LandmassPriority.START_AHEAD, run -> {
+			try (var solve = heap.account.open()) {
+				assertTrue(heap.step(solve, 300L << 20, run::cancelled, () -> run.checkpoint(false) == 0, false));
+				asks.set(true);
+				boolean admitted = heap.step(solve, 500L << 20, run::cancelled, () -> run.checkpoint(false) == 0, graph);
+				events.add(admitted ? "near has its memory" : "near is refused");
+				if (!graph) assertEquals(0L, heap.clockNanos.get(), "it has not waited in the slot that the other needs");
+			}
+			ended.countDown();
+		});
+		assertTrue(TestDeadlines.await(ended, 30, TimeUnit.SECONDS), this.failures::toString);
+		assertEquals(graph ? List.of("far ends", "near has its memory") : List.of("near is refused", "far ends"), events);
+		assertEquals(Map.of(), this.failures);
+		assertEquals(List.of(1, 1), List.of(far.runs(), near.runs()));
+		assertEquals(0L, heap.account.reserved());
 	}
 
 	@Test

@@ -23,7 +23,7 @@ class ValleyDiscovery {
         final int radius;
         /** Whether a hollow leaves the window, whether the rim alone proved it empty, whether a hollow is deep. */
         final boolean truncated, proven, deep;
-        /** Columns of the hollows, row by row in a window of this radius. */
+        /** Columns of the hollows, row by row in a window of this radius. Null when the memo knew the window. */
         final BitSet hot;
         /** See {@link ValleyWindow#cells}. Null when the memo knew the window. */
         final int[] cells;
@@ -53,6 +53,14 @@ class ValleyDiscovery {
 
         static Find empty(int radius, boolean proven, RuntimeException failure) {
             return new Find(radius, false, proven, false, new BitSet(), new int[0], null, failure);
+        }
+
+        /** Without a hollow the seed is native ground. */
+        boolean hollow() { return !(known == null ? hot.isEmpty() : known.hot().isEmpty()); }
+
+        /** Whether a column of the window, counted from its corner, lies in a hollow. */
+        boolean hollow(int x, int z) {
+            return ValleyComponent.within(known == null ? hot::get : known.hot()::get, 2 * radius + 1, x, z);
         }
 
         /** The hollows of a known window belong to the memo. */
@@ -146,7 +154,7 @@ class ValleyDiscovery {
             var known = stats.previous == null ? null
                 : stats.previous.book.panel(stats.inputs, seeds[k], stats.wide.contains(seeds[k]));
             if (known != null) {
-                finds[k] = new Find(known.radius(), known.truncated(), false, false, known.hot(), null, known, null);
+                finds[k] = new Find(known.radius(), known.truncated(), false, false, null, null, known, null);
                 states[k] = FOUND;
             } else if (radius[k] == narrow) narrowOpen++;
         }
@@ -245,10 +253,9 @@ class ValleyDiscovery {
     // Whether a window that was found will cover a later seed near by, if it is not covered itself.
     private boolean holds(int k, int j) {
         var find = finds[k];
-        if (!sections) return !find.hot.isEmpty();
+        if (!sections) return find.hollow();
         int r = find.radius;
-        return ValleyComponent.within(find.hot, 2 * r + 1, (int) lows[j] - seeds[k] % width * h + r,
-            (int) (lows[j] >> 32) - seeds[k] / width * h + r);
+        return find.hollow((int) lows[j] - seeds[k] % width * h + r, (int) (lows[j] >> 32) - seeds[k] / width * h + r);
     }
 
     // Enters or removes what an undecided seed can still do to the later ones.
@@ -290,7 +297,7 @@ class ValleyDiscovery {
                 continue;
             }
             if (states[k] != FOUND) continue;
-            if (!finds[k].hot.isEmpty()) {
+            if (finds[k].hollow()) {
                 if (!sections) anchors.add(seeds[k]);
                 else {
                     for (int j = k + 1, end = horizon(k); j < end; j++) {

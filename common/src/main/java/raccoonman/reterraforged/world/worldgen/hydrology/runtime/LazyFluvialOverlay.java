@@ -113,6 +113,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private static final long RELEASE_RETRY_NANOS = 5_000_000_000L;
 	// The timed retries come less and less often until this many have failed.
 	private static final int RETRY_STEPS = 3;
+	// What a landmass needs that has exhausted the heap.
+	private static final MemoryNeed MORE_THAN_THERE_IS = new MemoryNeed(Long.MAX_VALUE, true, false);
 	// How long a lookup that a chunk, an arrival or a tick cannot go on without waits for memory in all, and the least time between two tries.
 	private static final long DISCOVERY_WAIT_NANOS = CanonicalLandmassSource.FLOOD_ROOM_WAIT_NANOS;
 	private static final long DISCOVERY_PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
@@ -237,6 +239,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		/** The last refusal for memory was certain for its mode. */
 		boolean outOfReach;
 		private int releaseRetries;
+		/** The failure that this background flight comes after. */
+		private @Nullable Failed before;
 
 		Flight(LandmassPriority wanted, @Nullable String reason, Demand demand, Function<Flight, FlightMemory> memory) {
 			this.wanted = wanted;
@@ -348,7 +352,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	/**
-	 * @param need what did not fit
+	 * @param need what has to fit before background work tries it again
 	 * @param outOfReach whether it never can in the mode of {@code computation}
 	 * @param releases how often memory had been given back ({@link HeapReservations#releases}) by then
 	 */
@@ -359,12 +363,15 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			return this.outOfReach && (this.computation == null || this.computation.configuredFast() == fastMode) && !account.fits(this.need);
 		}
 
-		/** @param asked the priority of the background work that would try it again */
-		boolean due(long now, HeapReservations account, boolean fastMode, LandmassPriority asked) {
-			if (this.need.forecast() && asked != LandmassPriority.IDLE) return true;
+		/** @param nodeBudget of the landmass now */
+		boolean due(long now, HeapReservations account, boolean fastMode, int nodeBudget) {
 			long pause = this.retryPriority == null ? BACKGROUND_RETRY_NANOS : BACKGROUND_RETRY_NANOS << Math.min(this.retries, RETRY_STEPS);
-			if (now - this.atNanos < pause || this.givenUp(account, fastMode)) return false;
-			return this.retryPriority == null || this.retries < RETRY_STEPS || !this.need.known() || account.fits(this.need);
+			if (now - this.atNanos < pause) return false;
+			var then = this.computation;
+			// Another mode or quality needs another amount.
+			if (!this.need.known() || then != null && (then.configuredFast() != fastMode || then.nodeBudget() != nodeBudget)) return true;
+			// Where the JVM tells nothing of its collections, garbage can hide the room: the first tries go without asking then.
+			return account.fits(this.need) || !this.outOfReach && this.retries < RETRY_STEPS && !account.seesCollections();
 		}
 
 		/** Whether another workspace has given memory back and the refused step fits now. It does not use up a timed retry. */
@@ -518,8 +525,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		}
 
 		@Override
-		public boolean idle() {
-			return this.run.priority() == LandmassPriority.IDLE;
+		public boolean background() {
+			return !this.flight.machineFallback;
 		}
 
 		@Override
@@ -886,9 +893,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	/** The background flight that tries a failed landmass again; null while it is not time for one. */
 	private @Nullable Flight nextFlight(Landmass landmass, Failed failed, LandmassPriority priority, @Nullable String reason) {
 		long now = this.scheduler.wallNanos();
-		boolean due = failed.due(now, this.reservations, this.effectiveFastMode(this.exploration.settings().get()), priority);
+		var settings = this.exploration.settings().get();
+		boolean due = failed.due(now, this.reservations, this.effectiveFastMode(settings), this.nodeBudget(landmass.plan, settings));
 		if (!due && !failed.roomReturned(now, this.reservations)) return null;
 		var flight = this.newFlight(landmass, priority, reason, Demand.PREFETCH);
+		flight.before = failed;
 		if (failed.retryPriority != null) {
 			flight.retries = due ? failed.retries + 1 : failed.retries;
 			flight.releaseRetries = due ? failed.releaseRetries : failed.releaseRetries + 1;
@@ -1709,6 +1718,12 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
 		Ready owner = this.ownerAt(x, z);
 		return owner == null ? null : owner.single.hardFaceLayers(x, z, gorge);
+	}
+
+	@Override
+	public boolean biomeRiverBeds(int x, int z) {
+		Ready owner = this.ownerAt(x, z);
+		return owner != null && owner.single.biomeRiverBeds(x, z);
 	}
 
 	@Override
@@ -2707,7 +2722,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 				flight.want(priority, this.scheduler, demand);
 				if (priority == LandmassPriority.BLOCKING && flight.arrivalLookup) this.beginArrivalLookup(landmass, flight, null);
 			} else {
-				flight = this.newFlight(landmass, priority, null, demand);
+				flight = this.flightAfter(state, landmass, priority, null, demand);
+				if (flight == null) {
+					throw new LandmassUnavailableException("REALISTIC hydrology could not get the landmass at " + landmass.plan.startBlockX() + ", "
+						+ landmass.plan.startBlockZ() + ". It is tried again once background work has a prospect of finishing it");
+				}
 				if (!landmass.state.compareAndSet(state, flight)) {
 					continue;
 				}
@@ -3254,14 +3273,19 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 				flight.want(priority, this.scheduler, demand);
 				return flight;
 			}
-			Flight flight = state instanceof Failed failed && demand == Demand.PREFETCH ? this.nextFlight(landmass, failed, priority, reason)
-				: this.newFlight(landmass, priority, reason, demand);
+			Flight flight = this.flightAfter(state, landmass, priority, reason, demand);
 			if (flight == null) return null;
 			if (landmass.state.compareAndSet(state, flight)) {
 				this.begin(landmass, flight);
 				return flight;
 			}
 		}
+	}
+
+	/** The flight that follows an open state of a landmass; null while background work has to leave the landmass alone. */
+	private @Nullable Flight flightAfter(@Nullable Object state, Landmass landmass, LandmassPriority priority, @Nullable String reason, Demand demand) {
+		return state instanceof Failed failed && demand == Demand.PREFETCH ? this.nextFlight(landmass, failed, priority, reason)
+			: this.newFlight(landmass, priority, reason, demand);
 	}
 
 	private Flight newFlight(Landmass landmass, LandmassPriority priority, @Nullable String reason, Demand demand) {
@@ -3585,16 +3609,30 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		var reason = failureReason(failure);
 		boolean retry = reason == HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY && !flight.machineFallback
 			&& !flight.arrivalLookup && !flight.manual && !SEARCH_REQUEST.equals(flight.reason);
-		var need = failure instanceof LandmassUnavailableException unavailable ? unavailable.memoryNeed() : MemoryNeed.UNKNOWN;
+		var need = failure instanceof LandmassUnavailableException unavailable ? unavailable.memoryNeed().again() : MemoryNeed.UNKNOWN;
+		var before = flight.before;
+		// A try that ends sooner than the one before it says less about the landmass.
+		if (before != null && need.known() && !before.need.forecast() && before.need.bytes() > need.bytes()
+			&& Objects.equals(before.computation, flight.computation)) need = before.need;
+		// Nobody knows what a solve lacked that has exhausted the heap. The whole game was short of memory then, so background work leaves it alone.
+		boolean exhausted = exhausted(failure);
+		if (exhausted) need = MORE_THAN_THERE_IS;
+		// Background work is held to a forecast, so one beyond the heap is out of its reach, although nothing is certain for a player.
+		boolean outOfReach = exhausted || need.known() && (flight.outOfReach || need.forecast() && this.reservations.exceedsHeap(need));
 		landmass.state.compareAndSet(flight, failure instanceof LandmassScheduler.SpeculationEvicted ? null
 			: new Failed(this.scheduler.wallNanos(), reason, flight.attempt, retry ? flight.wanted : null, flight.retries, need,
-				flight.outOfReach && need.known(), flight.computation, this.reservations.releases(), flight.releaseRetries));
+				outOfReach, flight.computation, this.reservations.releases(), flight.releaseRetries));
 		flight.done.countDown();
 		this.trimLandmasses();
 		if (!(failure instanceof LandmassUnavailableException) && !(failure instanceof LandmassScheduler.SpeculationEvicted)
 			&& !(flight.wanted == LandmassPriority.IDLE && failure instanceof CancellationException)) {
 			LOGGER.error("REALISTIC hydrology failed to get the landmass at {}, {}", landmass.plan.startBlockX(), landmass.plan.startBlockZ(), failure);
 		}
+	}
+
+	private static boolean exhausted(Throwable failure) {
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) if (cause instanceof OutOfMemoryError) return true;
+		return false;
 	}
 
 	private static HydrologySnapshot.Reason failureReason(Throwable failure) {

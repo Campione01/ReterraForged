@@ -11,8 +11,24 @@ public final class DrainageJoins {
         BlockCompositionAssembly.Lease proofLease();
         java.io.BufferedWriter openSeamTrace();
 
-        /** Capacity projection for JOIN_CERTIFY. Includes existing named subleases. */
+        /**
+         * Coordinator only. The capacity of JOIN_CERTIFY with the named subleases in it, before the arrays are made. A certification
+         * asks again before it makes more. Each plan covers the one before and takes its place, until {@link #spillReleased}.
+         */
         default void spillWorkspace(SpillWorkspacePlan plan) {}
+
+        /**
+         * Like {@link #spillWorkspace}, for a plan whose only new part is scratch for more workers, which the certification can do
+         * without.
+         *
+         * @param whole the most that the certification can come to with these workers. It has to fit now, so that they take nothing
+         *        away from a later plan.
+         * @return false when it does not fit. The plan before stays then.
+         */
+        default boolean spillWorkspaceIfFree(SpillWorkspacePlan plan, SpillWorkspacePlan whole) {
+            spillWorkspace(plan);
+            return true;
+        }
 
         /** F1 handoff after the last reader drains. Both snapshots cover only the
          * pool and forest retained by the carry, never the stored form or trace. */
@@ -144,17 +160,18 @@ public final class DrainageJoins {
         StitchedFillPlan.Plan plan;
         boolean local = localEnabled() && in.blockBase.source() instanceof TerraceDrainage.ParallelHeightSource;
         var owner = in.control instanceof ProofOwner observer ? observer : null;
-        if (owner != null) {
-            owner.spillWorkspace(SpillWorkspacePlan.forGrid(grid.stride(), grid.tilesX(), grid.tilesZ(),
-                in.erosion.threads, false, local, demand != null));
-        }
         int lanes = Math.min(RegionalSpill.BATCH, in.erosion.threads);
-        try (var last = new FinalUse(carry == null ? new RegionalSpill.Cache() : carry.cache, owner);
+        var cache = carry == null ? new RegionalSpill.Cache() : carry.cache;
+        var room = owner == null ? null : new SpillRoom(owner, grid, cache.retained(), lanes, local, demand != null);
+        try (var last = new FinalUse(cache, owner);
              var proof = local ? new SeamProof(grid, in.erosion.threads,
                 owner != null ? owner.proofLease() : BlockCompositionAssembly.Lease.none()) : null;
              var pool = new RowParallel(lanes, in.threadFactory, Limited.of(in.control, lanes))) {
             if (metrics != null && proof != null) metrics.proof = proof.stats;
-            if (proof != null) proof.footprint = StitchedJoinInputs.footprint(grid, in.blockBase, support.frames());
+            if (proof != null) {
+                proof.footprint = StitchedJoinInputs.footprint(grid, in.blockBase, support.frames());
+                proof.room = room;
+            }
             var selected = StitchedJoinInputs.panels(grid, in.blockBase, frames);
             if (demand != null) demand.selection(selected);
             plan = StitchedFillPlan.measure(grid, new StitchedJoinInputs.ReaderSurface(before), formed, selected,

@@ -1,6 +1,7 @@
 # Members of ReTerraForged that companion mods use or hook, private ones included: class, member, descriptor, kind.
 raccoonman/reterraforged/concurrent/Resource			class
 raccoonman/reterraforged/concurrent/SimpleResource	<init>	(Ljava/lang/Object;Ljava/util/function/Consumer;)V	ctor
+raccoonman/reterraforged/concurrent/ThreadPools	<clinit>	()V	method
 raccoonman/reterraforged/concurrent/ThreadPools	BACKGROUND	Ljava/util/concurrent/ThreadPoolExecutor;	field
 raccoonman/reterraforged/concurrent/ThreadPools	WORLD_GEN	Ljava/util/concurrent/ThreadPoolExecutor;	field
 raccoonman/reterraforged/concurrent/ThreadPools	availableProcessors	()I	method
@@ -26,6 +27,7 @@ raccoonman/reterraforged/concurrent/cache/map/LongMap	remove	(J)V	method
 raccoonman/reterraforged/concurrent/cache/map/LongMap	remove	(JLjava/util/function/Consumer;)V	method
 raccoonman/reterraforged/concurrent/cache/map/LongMap	removeIf	(Ljava/util/function/Predicate;)I	method
 raccoonman/reterraforged/concurrent/cache/map/LongMap	size	()I	method
+raccoonman/reterraforged/concurrent/pool/ArrayPool	of	(ILjava/util/function/IntFunction;)Lraccoonman/reterraforged/concurrent/pool/ArrayPool;	method
 raccoonman/reterraforged/config/PerformanceConfig	DEFAULT_FILE_PATH	Ljava/nio/file/Path;	field
 raccoonman/reterraforged/config/PerformanceConfig	batchCount	()I	method
 raccoonman/reterraforged/config/PerformanceConfig	makeDefault	()Lraccoonman/reterraforged/config/PerformanceConfig;	method
@@ -109,6 +111,7 @@ raccoonman/reterraforged/world/worldgen/cell/Cell	continentEdgeBeforeBay	F	field
 raccoonman/reterraforged/world/worldgen/cell/Cell	continentId	F	field
 raccoonman/reterraforged/world/worldgen/cell/Cell	continentX	I	field
 raccoonman/reterraforged/world/worldgen/cell/Cell	continentZ	I	field
+raccoonman/reterraforged/world/worldgen/cell/Cell	copyFrom	(Lraccoonman/reterraforged/world/worldgen/cell/Cell;)V	method
 raccoonman/reterraforged/world/worldgen/cell/Cell	erosion	F	field
 raccoonman/reterraforged/world/worldgen/cell/Cell	erosionMask	Z	field
 raccoonman/reterraforged/world/worldgen/cell/Cell	fakeWaterBiome	Lraccoonman/reterraforged/world/worldgen/cell/terrain/fakewater/FakeWaterBiomeTarget;	field
@@ -212,10 +215,12 @@ raccoonman/reterraforged/world/worldgen/densityfunction/CellSampler$Field	read	(
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size			class
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	arraySize	()I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	arraySize	I	field
+raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	blockToChunk	(I)I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	blocks	(II)Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Size;	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	border	()I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	border	I	field
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	chunks	(II)Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Size;	method
+raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	indexOf	(II)I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	lowerBorder	()I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	lowerBorder	I	field
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Size	mask	()I	method
@@ -244,7 +249,6 @@ raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getBlockX	()I	
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getBlockZ	()I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getChunkReader	(II)Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile$Chunk;	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getChunkWriter	(II)Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile$Chunk;	method
-raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getChunksSize	()Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Size;	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getX	()I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	getZ	()I	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile	lookup	(II)Lraccoonman/reterraforged/world/worldgen/cell/Cell;	method
@@ -287,6 +291,7 @@ raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/Filterable	g
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/Filterable	getCellRaw	(II)Lraccoonman/reterraforged/world/worldgen/cell/Cell;	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/Steepness	visit	(Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/Filterable;Lraccoonman/reterraforged/world/worldgen/cell/Cell;II)V	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/generation/TileGenerator	applyFilters	(Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile;ZFFFLraccoonman/reterraforged/world/worldgen/densityfunction/tile/generation/TileCost;Ljava/lang/Runnable;)V	method
+raccoonman/reterraforged/world/worldgen/densityfunction/tile/generation/TileGenerator	cellPool	Lraccoonman/reterraforged/concurrent/pool/ArrayPool;	field
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/generation/TileGenerator	composeWithOverlay	(Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile;Lraccoonman/reterraforged/world/worldgen/cell/fluvial/FluvialOverlay;ZFFF)V	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/generation/TileGenerator	fill	(Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile;Lraccoonman/reterraforged/world/worldgen/cell/fluvial/FluvialOverlay;IIIIZFFF)V	method
 raccoonman/reterraforged/world/worldgen/densityfunction/tile/generation/TileGenerator	filters	Lraccoonman/reterraforged/world/worldgen/WorldFilters;	field
@@ -372,6 +377,12 @@ raccoonman/reterraforged/world/worldgen/hydrology/rill/RillPlan$Column	z	()I	met
 raccoonman/reterraforged/world/worldgen/hydrology/rill/RillPlan$Column	z	I	field
 raccoonman/reterraforged/world/worldgen/hydrology/rill/RillPlan$Role	CREEK	Lraccoonman/reterraforged/world/worldgen/hydrology/rill/RillPlan$Role;	field
 raccoonman/reterraforged/world/worldgen/hydrology/rill/RillPlan$Role	values	()[Lraccoonman/reterraforged/world/worldgen/hydrology/rill/RillPlan$Role;	method
+raccoonman/reterraforged/world/worldgen/hydrology/runtime/LandmassScheduler	execute	(Lraccoonman/reterraforged/world/worldgen/hydrology/runtime/LandmassScheduler$Job;)V	method
+raccoonman/reterraforged/world/worldgen/hydrology/runtime/LazyFluvialOverlay	arrivalLocator	Ljava/util/concurrent/ThreadPoolExecutor;	field
+raccoonman/reterraforged/world/worldgen/hydrology/runtime/LazyFluvialOverlay	locator	(Ljava/lang/String;)Ljava/util/concurrent/ThreadPoolExecutor;	method
+raccoonman/reterraforged/world/worldgen/hydrology/runtime/LazyFluvialOverlay	locator	Ljava/util/concurrent/ThreadPoolExecutor;	field
+raccoonman/reterraforged/world/worldgen/hydrology/scheduler/HydrologyWorkers$Pool	EXECUTOR	Ljava/util/concurrent/ThreadPoolExecutor;	field
+raccoonman/reterraforged/world/worldgen/hydrology/scheduler/HydrologyWorkers$Pool	executor	()Ljava/util/concurrent/ThreadPoolExecutor;	method
 raccoonman/reterraforged/world/worldgen/hydrology/v2/BlockFacts			class
 raccoonman/reterraforged/world/worldgen/hydrology/v2/BlockFacts$Column			class
 raccoonman/reterraforged/world/worldgen/hydrology/v2/BlockFacts$Column	<init>	(IIIILraccoonman/reterraforged/world/worldgen/hydrology/v2/Round6Contracts$WetKind;Lraccoonman/reterraforged/world/worldgen/hydrology/v2/Round6Contracts$Material;IJZJLraccoonman/reterraforged/world/worldgen/hydrology/v2/BlockFacts$Section;Ljava/util/List;Ljava/util/List;ZZ)V	ctor
@@ -444,6 +455,7 @@ raccoonman/reterraforged/world/worldgen/noise/NoiseUtil	round	(F)I	method
 raccoonman/reterraforged/world/worldgen/noise/module/ErosionInputCache			class
 raccoonman/reterraforged/world/worldgen/noise/module/Noise	compute	(FFI)F	method
 raccoonman/reterraforged/world/worldgen/noise/module/Noises	white	(II)Lraccoonman/reterraforged/world/worldgen/noise/module/Noise;	method
+raccoonman/reterraforged/world/worldgen/structure/StructureProbe	bypass	(Ljava/lang/Object;III)Z	method
 raccoonman/reterraforged/world/worldgen/structure/StructureProbe	enter	()V	method
 raccoonman/reterraforged/world/worldgen/structure/StructureProbe	exit	()V	method
 raccoonman/reterraforged/world/worldgen/surface/fluvial/FluvialFeatureGuard	refuses	(Lraccoonman/reterraforged/world/worldgen/GeneratorContext;Lnet/minecraft/world/level/levelgen/feature/Feature;Lnet/minecraft/world/level/levelgen/feature/configurations/FeatureConfiguration;Lnet/minecraft/core/BlockPos;)Z	method

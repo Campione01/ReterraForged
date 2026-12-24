@@ -11,7 +11,9 @@ import java.util.Objects;
  * only after the end of its batch, as with a plain array.
  */
 abstract class SparseWords {
-    private static final int PAGE_SHIFT = 5, PAGE = 1 << PAGE_SHIFT, CHUNK_SHIFT = 15, CHUNK = 1 << CHUNK_SHIFT;
+    private static final int PAGE_SHIFT = 5, CHUNK_SHIFT = 15, CHUNK = 1 << CHUNK_SHIFT;
+    /** Nodes that take space together. */
+    static final int PAGE = 1 << PAGE_SHIFT;
     private static final VarHandle PAGE_AT = MethodHandles.arrayElementVarHandle(int[].class);
 
     private final int size, common;
@@ -26,6 +28,29 @@ abstract class SparseWords {
         pageAt = new int[Math.ceilDiv(size, PAGE)];
         chunks = new int[Math.ceilDiv(pageAt.length + 1 << PAGE_SHIFT, CHUNK)][];
     }
+
+    /** Heap bytes of a column with every page in use. */
+    static long maximumBytes(int nodes) { return bytes(nodes, Math.ceilDiv(nodes, PAGE)); }
+
+    /** Heap bytes of a column with so many pages in use. */
+    static long bytes(int nodes, int open) {
+        long pages = Math.ceilDiv(nodes, PAGE), directory = Integer.BYTES * pages;
+        if (open == 0) return directory;
+        return directory + Integer.BYTES * Math.min((pages + 1) * PAGE, Math.ceilDiv((open + 1L) * PAGE, CHUNK) * CHUNK);
+    }
+
+    /** Pages in use. Coordinator only, while nothing writes. */
+    final int openPages() { return pages; }
+
+    /** Pages in use from node {@code from}, where one begins, to {@code to}. Coordinator only, while nothing writes. */
+    final int openPages(int from, int to) {
+        int open = 0;
+        for (int page = from >>> PAGE_SHIFT, end = Math.ceilDiv(to, PAGE); page < end; page++) if (pageAt[page] != 0) open++;
+        return open;
+    }
+
+    /** Heap bytes that the column can still take while no more than {@code open} pages are used. Coordinator only. */
+    final long growthBytes(int open) { return Math.max(0L, bytes(size, Math.max(open, pages)) - retainedBytes()); }
 
     /** Number of nodes. */
     public final int size() { return size; }

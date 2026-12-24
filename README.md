@@ -2,7 +2,20 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also holds a Fabric module, but 0.0.9.1 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also holds a Fabric module, but 0.0.10 is neither built nor tested for Fabric.
+
+## 0.0.10
+
+- Realistic Hydrology: rivers run in natural bends, tributaries join at an angle, riverbeds match the biome down to the sea, and lake shores follow the terrain. Larger rivers have flat valley floors with Quick Hydrology too, though it produces narrower valleys and fewer lakes than full mode.
+- Worlds with Realistic Hydrology from 0.0.9 and 0.0.9.1 can be opened. Landmasses that are already computed keep their rivers and lakes; landmasses computed in 0.0.10 get the new ones. Once the first new landmass is computed, those older versions cannot open the world, so back it up first. 0.0.10 cannot export rivers from these older worlds, and river datapacks from older versions cannot be used for new worlds.
+- Worlds without Realistic Hydrology from 0.0.9.1 keep their terrain, in new chunks too.
+- Computing a landmass needs much less memory, and extremely compressed terrain is computed in minutes. The terrain data kept in memory while you explore takes about 0.1 GB.
+- New option: "Variable Snow Depth" on the "Miscellaneous Settings" page of the preset editor (new worlds only, off by default). Monsters and animals do not spawn on snow 2 to 7 layers deep.
+- The preset editor hides settings that have no effect. Presets keep their values.
+
+## 0.0.9.1
+
+- RTF's support for TerraBlender and C2ME works on NeoForge.
 
 ## 0.0.9
 

@@ -19,7 +19,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 /** One dedicated file for a topology's old result, source bands and merge target.
  * The next topology (belt rebind) borrows it after the previous result retires. */
 final class SaddleStorage implements EpochDrainage.SaddleLease, AutoCloseable {
-	private static final int MEMORY_PAGES = 1024, WORDS = 5 * 4096, PAGE_BYTES = WORDS * Integer.BYTES;
+	private static final int LEAST_PAGES = 256, ROWS = 4096, WORDS = 5 * ROWS, PAGE_BYTES = WORDS * Integer.BYTES;
 	private static final int BLOCK = 256, RUNS = 64 + 2;
 	// Same channel, lock and lease allowance as NativeAdaptiveArcStorage.
 	private static final long FILE_BYTES = 4096, RUN_BYTES = 64, BLOCK_BYTES = array(8L * BLOCK);
@@ -55,13 +55,19 @@ final class SaddleStorage implements EpochDrainage.SaddleLease, AutoCloseable {
 		return RUN_BYTES + array(8 * Math.ceilDiv(pages, BLOCK));
 	}
 
+	/** Pages of one generation of rows that stay in the heap. All others have to fit into the largest file. */
+	static int memoryPages(int nodes) {
+		long file = TerrainScratch.ISLAND_BYTES / (3L * PAGE_BYTES);
+		return (int) Math.max(LEAST_PAGES, Math.ceilDiv(4L * nodes, (long) ROWS) - file);
+	}
+
 	static long externalBytes(int nodes) {
-		return EpochDrainage.saddleExternalBytes(nodes, MEMORY_PAGES);
+		return EpochDrainage.saddleExternalBytes(nodes, memoryPages(nodes));
 	}
 
 	static long boundedHeapBytes(int nodes) {
 		long pages = externalBytes(nodes) / PAGE_BYTES;
-		long rows = EpochDrainage.saddlePeakBytes(nodes, MEMORY_PAGES);
+		long rows = EpochDrainage.saddlePeakBytes(nodes, memoryPages(nodes));
 		if (pages == 0) return rows;
 		// Each run has at most one partial or pending index block. All other blocks
 		// cover disjoint groups of 256 physical pages, including during reduction.
@@ -112,7 +118,7 @@ final class SaddleStorage implements EpochDrainage.SaddleLease, AutoCloseable {
 	}
 
 	@Override public synchronized int inMemoryPages() {
-		return this.file == null ? Integer.MAX_VALUE : MEMORY_PAGES;
+		return this.file == null ? Integer.MAX_VALUE : memoryPages(this.nodes);
 	}
 
 	@Override public synchronized void reserve(long bytes) {

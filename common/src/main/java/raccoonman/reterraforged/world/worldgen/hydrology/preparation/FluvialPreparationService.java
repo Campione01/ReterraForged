@@ -431,7 +431,7 @@ public final class FluvialPreparationService {
 
 	// QUICK admits the actual first lattice. A possible later expansion must not veto an island at Start.
 	private static long required(FullModeMemoryForecast.Input input, FullModeMemoryForecast model) {
-		return input.plan().profile().isFast() ? input.plan().initialHeapBytes() : model.estimate(input).bytes();
+		return input.plan().profile().isFast() ? FullModeWorkspace.quick(input, input.lattice()) : model.estimate(input).bytes();
 	}
 
 	static @Nullable FluvialPreparationRefusedException editorMemory(List<FullModeMemoryForecast.Input> inputs,
@@ -447,7 +447,7 @@ public final class FluvialPreparationService {
 			List<LandmassPreparation.Plan> plans, @Nullable StartWindow start, @Nullable EditorMemory previous,
 			BooleanSupplier cancelled, boolean alternatives) {
 		var placement = FullModeMemoryForecast.Placement.from(context);
-		var inputs = plans.stream().map(plan -> preparation.memoryInput(plan, this.workers, placement)).toList();
+		var inputs = plans.stream().map(plan -> preparation.memoryInput(plan, this.workers, placement, this.forecastHeap.regions())).toList();
 		var projection = project(inputs, this.forecastHeap, this.forecastModel, start, this.availableHeap, previous, cancelled);
 		if (previous != null && previous.heap() == projection.heap && (!projection.primaryOnly || plans.size() == 1)) {
 			return previous;
@@ -484,7 +484,7 @@ public final class FluvialPreparationService {
 						peak = -1;
 						break;
 					}
-					var input = preparation.memoryInput(alternative, this.workers, placement);
+					var input = preparation.memoryInput(alternative, this.workers, placement, this.forecastHeap.regions());
 					peak = Math.max(peak, required(input, this.forecastModel));
 				}
 				options.add(heap.option(candidate, profile.isFast(), peak));

@@ -81,7 +81,8 @@ public final class ExploredLandscape implements FluvialWorldSession {
 	public static ExploredLandscape open(LandmassStore store, FluvialOverlayRequest request, int cacheTiles, Consumer<String> info, Consumer<String> warn)
 		throws IOException, FluvialOverlayUnavailableException {
 		HolderGetter<Noise> noises = Objects.requireNonNull(request.noises(), "a landscape that follows exploration needs the world's noise registry");
-		store.requireCanonicalIdentity(FluvialRepository.Identity.of(request.preset(), request.seed()), IslandDomainFingerprint.from(request.preset()));
+		store.requireCanonicalIdentity(FluvialRepository.Identity.ofWorld(request.preset(), request.seed(), store.world().prodAlgorithmVersion()),
+			IslandDomainFingerprint.from(request.preset()));
 		Preset preset = request.preset();
 		var dispatch = WorldFluvialRepositoryLoader.readPreparationDispatch(store);
 		Path work = store.root().resolve(WORK);

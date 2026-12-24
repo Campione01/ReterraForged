@@ -36,6 +36,8 @@ public final class ErosionParameters {
 
     public final double dither;
     public final double areaStable;
+    /** The fixed epochs route with {@link #dither} too, by {@link FlowRouting#spread}. Off: always to the steepest neighbour. */
+    public final boolean naturalReceivers;
 
     /** K * T, the user-facing erosion strength times landscape age. */
     public final double strength;
@@ -183,6 +185,7 @@ public final class ErosionParameters {
         lakeSettleRounds = b.lakeSettleRounds;
         dither = b.dither;
         areaStable = b.areaStable;
+        naturalReceivers = b.naturalReceivers;
         strength = b.strength;
         steps = b.steps;
         epochFlow = b.epochFlow;
@@ -323,6 +326,7 @@ public final class ErosionParameters {
         m.put("lakeSettleRounds", lakeSettleRounds);
         m.put("dither", dither);
         m.put("areaStable", areaStable);
+        if (naturalReceivers) m.put("naturalReceivers", true);
         m.put("strength", strength);
         m.put("steps", steps);
         if (epochFlow) m.put("epochFlow", true);
@@ -423,6 +427,7 @@ public final class ErosionParameters {
         private int lakeSettleRounds = 32;
         private double dither = 0.9;
         private double areaStable = Double.POSITIVE_INFINITY;
+        private boolean naturalReceivers;
         private double strength = 3.0;
         private int steps = 30;
         private boolean epochFlow;
@@ -510,6 +515,7 @@ public final class ErosionParameters {
                 case "lakeSettleRounds" -> lakeSettleRounds = Integer.parseInt(value);
                 case "dither" -> dither = Double.parseDouble(value);
                 case "areaStable" -> areaStable = Double.parseDouble(value);
+                case "naturalReceivers" -> naturalReceivers = Boolean.parseBoolean(value);
                 case "strength" -> strength = Double.parseDouble(value);
                 case "steps" -> steps = Integer.parseInt(value);
                 case "epochFlow" -> epochFlow = Boolean.parseBoolean(value);
@@ -595,6 +601,9 @@ public final class ErosionParameters {
             }
             if (epochFlow && (stepSchedule == null || !stepSchedule.isEmpty() || climatePulse != 0.0)) {
                 throw new IllegalArgumentException("epoch replay takes one fixed-age schedule with dormant climate");
+            }
+            if (naturalReceivers && !(epochFlow && areaStable == Double.POSITIVE_INFINITY && dither > 0.0 && dither <= 1.0)) {
+                throw new IllegalArgumentException("naturalReceivers needs epochFlow, an infinite areaStable and dither in (0, 1]");
             }
             if (lakeSettleRounds < 0) throw new IllegalArgumentException("lakeSettleRounds must be >= 0");
             if (!(epsilon > 0f)) throw new IllegalArgumentException("epsilon must be > 0");

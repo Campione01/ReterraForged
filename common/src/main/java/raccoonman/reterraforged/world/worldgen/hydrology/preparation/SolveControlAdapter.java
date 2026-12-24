@@ -25,6 +25,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionMetrics;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochRollbackPages;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.DrainageJoins;
@@ -131,6 +132,11 @@ final class SolveControlAdapter implements SolveControl {
 			if (this.island != null) this.island.spillWorkspace(plan);
 		}
 
+		@Override public boolean spillWorkspaceIfFree(raccoonman.reterraforged.world.worldgen.hydrology.v2.SpillWorkspacePlan plan,
+				raccoonman.reterraforged.world.worldgen.hydrology.v2.SpillWorkspacePlan whole) {
+			return this.island == null || this.island.spillWorkspaceIfFree(plan, whole);
+		}
+
 		@Override public void spillReleased(
 				raccoonman.reterraforged.world.worldgen.hydrology.v2.SpillWorkspacePlan.Retained before,
 				raccoonman.reterraforged.world.worldgen.hydrology.v2.SpillWorkspacePlan.Retained after) {
@@ -156,6 +162,7 @@ final class SolveControlAdapter implements SolveControl {
 		java.util.function.LongConsumer fastStack = ignored -> {};
 		@Override public void fastStackBytes(long liveAndStack) { this.fastStack.accept(liveAndStack); }
 
+		HeapRegions regions = HeapRegions.NONE;
 		LandmassPreparation.HeapAllowance island;
 		@Override public void observeEvolution(EvolutionMetrics clock) {
 			if (this.island != null) this.island.evolutionMetrics = clock;
@@ -187,11 +194,16 @@ final class SolveControlAdapter implements SolveControl {
 		}
 		@Override public EpochDrainage.SaddleLease saddleLease() { return this.material.saddleLease(); }
 		@Override public int donorBound(int nodes) { return this.material.donorBound(nodes); }
+		@Override public HeapRegions regions() { return this.regions; }
+		@Override public void epochCounts(raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochEnvelope.Counts counts) {
+			this.material.epochCounts(counts);
+		}
 		@Override public void reserveRequired(long bytes) { this.material.reserveRequired(bytes); }
 		@Override public void allocated(long bytes) { this.material.allocated(bytes); }
 		@Override public void retire(long bytes) { this.material.retire(bytes); }
 		@Override public void reserveRollback(ErosionSolver.ProposalBudget budget) { this.material.reserveRollback(budget); }
 		@Override public void releaseRollback() { this.material.releaseRollback(); }
+		@Override public void kernelScratch(long bytes) { this.material.kernelScratch(bytes); }
 
 		BaseFlowReuse baseFlow = (source, solve) -> solve.get();
 		java.util.function.BiConsumer<int[], Object[]> workspace = (array, columns) -> {};

@@ -1,60 +1,39 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast;
 
+import java.util.function.LongConsumer;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 
 /** FAST traversals borrow private pages. The published downstream-first stack
  * is a permanent routing column and remains valid after the pages return. */
 final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
+	/** At valley width 1, where the rings of large islands take 4. */
+	private static final long RINGS_BYTES_PER_LAND_NODE = 8;
+
 	private FastRealistic.StackOwner owner;
+	private final Sizes sizes;
 	private final FlowRouting flow;
 	private final long fixed;
-	private long columns, stack, pending;
-	private boolean flooded;
+	private long columns, stack, pending, planing;
+	/** Lake nodes before the update at hand, and the most that an update has flooded again. Its lists keep their size. */
+	private int members, flooded;
 
 	StackWorkspace(HydrologyInput input, ErosionState state) {
 		this.owner = input.control instanceof FastRealistic.StackOwner account ? account : null;
+		this.sizes = new Sizes(ErosionSolver.regions(input.control));
 		this.flow = new FlowRouting(state.lattice, this.owner == null ? FlowRouting.Lease.NONE : this);
-		this.fixed = this.owner == null ? 0 : Math.addExact(this.flow.bytes(), fixedColumns(input, state));
+		this.fixed = this.owner == null ? 0 : this.sizes.fixed(input, state);
 		this.columns = this.fixed;
 	}
 
 	FlowRouting flow() { return this.flow; }
 
-	private static long array(long count, int width) {
-		long payload = Math.multiplyExact(count, width);
-		return Math.addExact(32L, Math.addExact(payload, 15L) & ~15L);
-	}
-
-	private static long fixedColumns(HydrologyInput input, ErosionState state) {
-		int n = state.lattice.size;
-		long word = array(n, 4);
-		long flag = array(n, 1);
-		// The state borrows baseElevation, erodibility and rain. Controls and
-		// sampled weights have a climate grant. The masked runoff copy is local.
-		long inputBytes = word + flag;
-		if (input.nodeKind != input.owned) inputBytes += flag;
-		if (input.erodibility != input.baseElevation) inputBytes += word;
-		if (input.rain != input.erodibility && input.rain != input.baseElevation) inputBytes += word;
-		if (state.runoff != input.rain) inputBytes += word;
-		// Boundary kind/cut/divide, packed rock, state flags, elevation, both
-		// slopes, lake IDs and last drop. The BFS queue and active mask are gone.
-		long stateBytes = 5 * flag + 5 * word;
-		if (state.minElevation != null) stateBytes += word;
-		long lattice = array(8, 4) + 2 * array(8, 8);
-		return Math.addExact(inputBytes + stateBytes, lattice);
-	}
-
-	private long lakeColumns(ErosionState state) {
-		long arrays = array(state.lakeLevel.length, 4) + array(state.lakeOutlet.length, 4);
-		if (state.lakeBedFill != null) arrays += array(state.lakeBedFill.size(), 4);
-		return Math.addExact(this.fixed, arrays);
-	}
-
-	private static long basinColumns(int lakes, int members) {
-		return array(lakes, 4) + array(lakes + 1L, 4) + array(members, 4);
-	}
+	private long lakeColumns(ErosionState state) { return Math.addExact(this.fixed, this.sizes.lakes(state)); }
 
 	private void transition(long columns) {
 		if (this.stack != 0 && columns != this.columns) this.owner.fastStackBytes(Math.addExact(columns, this.stack));
@@ -63,68 +42,47 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 
 	void initial(ErosionState state, LakeRouting.Basins basins) {
 		if (this.owner == null) return;
-		long initial = basins == LakeRouting.Basins.EMPTY ? 0 : basinColumns(basins.spills().length, basins.nodes().length);
+		long initial = basins == LakeRouting.Basins.EMPTY ? 0 : this.sizes.basins(basins.spills().length, basins.nodes().length);
 		transition(lakeColumns(state) + initial);
 	}
 
 	void beforeIncision(ErosionState state, LakeRouting.Basins basins) {
 		if (this.owner == null) return;
 		int chunks = this.flow.chunkCount;
-		long incision = 2 * array(chunks, 8) + array(chunks, 4);
-		transition(lakeColumns(state) + Math.max(incision, basinColumns(state.lakeCount, basins.nodes().length)
-			+ array(state.lakeCount, 8) + curves(basins.nodes().length, chunks)));
+		long incision = 2 * this.sizes.longs(chunks) + this.sizes.words(chunks);
+		transition(lakeColumns(state) + Math.max(incision, this.sizes.basins(state.lakeCount, basins.nodes().length)
+			+ this.sizes.longs(state.lakeCount) + Sizes.curves(basins.nodes().length, chunks)));
 	}
 
 	void beforeUpdate(ErosionState state, int members) {
 		if (this.owner == null) return;
-		// Each new component consumes a wet cell. The two lake directories
-		// double one column at a time, leaving at most one old column live.
-		long limit = state.lakeCount + (long) members;
-		long capacity = state.lakeLevel.length;
-		while (capacity < limit) capacity = Math.max(8L, Math.multiplyExact(2L, capacity));
-		long directories = 2 * array(capacity, 4) + array(capacity / 2, 4);
-		long update = 2 * array(state.lakeCount, 1) + array(members, 4);
-		// Region, rim and heap grow serially. The arm lists partition the
-		// reached nodes, with at most one array and one list slot per cell.
-		long old = array(Math.max(4096, state.lattice.size), 4);
-		long arms = array(members, 4) + members * array(1, 4) + 2 * array(Math.max(10L, 2L * members), 8);
-		transition(this.fixed + evolutionColumns(state.lattice.size, true) + directories + update + Math.max(old, arms));
+		this.members = members;
+		transition(this.fixed + this.sizes.evolution(state.lattice.size, Math.max(this.flooded, members))
+			+ this.sizes.update(state.lattice.size, state.lakeCount, state.lakeLevel.length, members));
 	}
 
 	void rebuilding(ErosionState state, boolean changed) {
 		if (this.owner == null) return;
-		this.flooded |= changed;
-		// LakeRouting builds the member list internally. It visits each active
-		// lake member once. The previous basins and pools have been dropped.
-		long nearLake = array(2L * Math.ceilDiv(state.lattice.size, Long.SIZE), 8);
-		transition(lakeColumns(state) + basinColumns(state.lakeCount, state.activeCount)
-			+ evolutionColumns(state.lattice.size, this.flooded) + nearLake);
+		if (changed) this.flooded = Math.max(this.flooded, this.members);
+		// LakeRouting builds the member list internally. It visits each
+		// lake member once, and an update adds none. The previous basins and pools have been dropped.
+		transition(lakeColumns(state) + this.sizes.basins(state.lakeCount, this.members)
+			+ this.sizes.evolution(state.lattice.size, this.flooded) + this.sizes.shores(state.lattice.size));
 	}
 
-	private static long evolutionColumns(int n, boolean flooded) {
-		// LakeEvolution retains fill/parent/mark. Region and rim double, pit
-		// and component grow to the region size. Flood marks each node once.
-		long base = 2 * array(n, 4) + array(n, 1);
-		long expanded = flooded ? 2L * Integer.highestOneBit(n - 1) : 0L;
-		long region = Math.max(1024L, expanded);
-		long heap = Math.max(4096L, expanded);
-		long exact = flooded ? Math.max(1024, n) : 1024;
-		long shape = flooded ? 3 * array(n, 4) : 0;
-		return base + 2 * array(region, 4) + 2 * array(exact, 4) + 2 * array(heap, 4) + shape;
-	}
-
-	// Each chunk can fit a coverage curve for one member range at a time.
-	// Those disjoint ranges contain at most the complete basin membership.
-	private static long curves(int members, int chunks) {
-		return 12L * members + Math.min(members, chunks) * (2 * 48L + 8);
+	/** The lakes of {@code before} have grown by so many nodes since the last update. Their links are built anew. */
+	void regained(ErosionState state, LakeRouting.Basins before, int joined) {
+		if (this.owner == null) return;
+		int lakes = state.lakeCount, members = before.nodes().length;
+		transition(lakeColumns(state) + this.sizes.evolution(state.lattice.size, this.flooded) + this.sizes.basins(lakes, members)
+			+ this.sizes.regained(state.lattice.size, lakes, members, joined));
 	}
 
 	void beforeSpill(ErosionState state, LakeRouting.Basins basins) {
 		if (this.owner == null) return;
 		int members = basins.nodes().length;
-		long pools = 2 * array(state.lakeCount, 8) + curves(members, this.flow.chunkCount);
-		transition(lakeColumns(state) + evolutionColumns(state.lattice.size, this.flooded)
-			+ basinColumns(state.lakeCount, members) + pools + array(13, 4) + array(13, 8));
+		transition(lakeColumns(state) + this.sizes.evolution(state.lattice.size, this.flooded)
+			+ this.sizes.basins(state.lakeCount, members) + this.sizes.pools(state.lakeCount, members, this.flow.chunkCount));
 	}
 
 	void beforeDeposit(ErosionState state, LakeRouting.Basins basins, boolean sediment) {
@@ -135,16 +93,8 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 			return;
 		}
 		if (!sediment) return;
-		int n = state.lattice.size;
-		int chunks = this.flow.chunkCount;
-		// Chunk order lists grow up to their own stack length. Across workers,
-		// even the old and new lists together have at most twice that payload.
-		long orders = array(chunks, 8) + array(chunks, 4) + 2L * (4L * this.flow.stackSize + 48L * chunks);
-		long delivery = array(n, 4) + array(Math.ceilDiv(n, Long.SIZE), 8);
-		long delta = 2 * array(n, 4) + 3 * array(members + 1L, 4) + array(members + 1L, 8)
-			+ array(members, 4) + 2 * array(state.lakeCount, 4) + array(state.lakeCount, 8);
-		transition(lakeColumns(state) + basinColumns(state.lakeCount, members)
-			+ orders + array(n, 4) + Math.max(delivery, delta));
+		transition(lakeColumns(state) + this.sizes.basins(state.lakeCount, members)
+			+ this.sizes.deposit(state.lattice.size, this.flow.stackSize, this.flow.chunkCount, state.lakeCount, members));
 	}
 
 	void settling(ErosionState state, LakeRouting.Basins basins, LakeWaterBalance.Baseline baseline) {
@@ -153,16 +103,33 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		// Its retreat queue and pool directory survive the stack rebuild.
 		int lakes = basins.spills().length;
 		int members = basins.nodes().length;
-		long scratch = Math.max(array(members, 4), array(lakes, 8) + curves(members, this.flow.chunkCount));
-		long live = lakeColumns(state) + basinColumns(lakes, members) + scratch + array(lakes, 8);
+		long scratch = Math.max(this.sizes.words(members), this.sizes.longs(lakes) + Sizes.curves(members, this.flow.chunkCount));
+		long live = lakeColumns(state) + this.sizes.basins(lakes, members) + scratch + this.sizes.longs(lakes);
 		if (baseline != null) {
 			// finish() has released affected and donorSums. There are at most
 			// FlowRouting.CHUNKS order arrays, independent of lattice area.
-			live += array(baseline.ordered.length, 8) + array(baseline.counts.length, 4);
-			for (int[] order : baseline.ordered) if (order != null) live += array(order.length, 4);
+			live += this.sizes.longs(baseline.ordered.length) + this.sizes.words(baseline.counts.length);
+			for (int[] order : baseline.ordered) if (order != null) live += this.sizes.words(order.length);
 		}
 		transition(live);
 	}
+
+	/** Once the pages of the traversals have gone. */
+	void beforePlaning(ErosionState state, LakeRouting.Basins basins) {
+		if (this.owner == null) return;
+		this.columns = lakeColumns(state) + this.sizes.basins(state.lakeCount, basins.nodes().length);
+		planing(this.sizes.planing(state.lattice.size));
+	}
+
+	/** What the lists of the pass take, or give back with a minus sign. Its workers ask for it. */
+	synchronized void planing(long bytes) {
+		if (this.owner == null) return;
+		long next = Math.addExact(this.planing, bytes);
+		this.owner.fastStackBytes(next == 0 ? 0L : Math.addExact(this.columns, next));
+		this.planing = next;
+	}
+
+	void planed() { planing(-this.planing); }
 
 	@Override public void reserveRequired(long bytes) {
 		if (this.owner == null) return;
@@ -202,7 +169,157 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 
 	@Override public void close() {
 		finishTraversal();
+		if (this.planing != 0) planed();
 		// Retained preview routing must not hold the preparation owner.
 		this.owner = null;
+	}
+
+	/**
+	 * The account for {@link ChannelNetwork#drawCourses}, after the traversals: what the courses need comes on top of the columns, the
+	 * surface and the network, and with 0 bytes the borrowing ends. A landmass without a river borrows nothing.
+	 */
+	static LongConsumer courses(HydrologyInput input, ErosionState state, ChannelNetwork network) {
+		if (!(input.control instanceof FastRealistic.StackOwner owner)) return bytes -> {};
+		var sizes = new Sizes(ErosionSolver.regions(input.control));
+		long columns = sizes.fixed(input, state) + sizes.lakes(state) + sizes.words(state.lattice.size) + sizes.flags(state.lattice.size);
+		for (var stream : network.streams) {
+			columns += sizes.words(stream.nodes.length);
+			for (double[] row : ChannelNetwork.profile(stream)) columns += sizes.longs(row.length);
+		}
+		long held = columns;
+		return new LongConsumer() {
+			private long borrowed;
+
+			@Override public void accept(long bytes) {
+				if (bytes == this.borrowed) return;
+				owner.fastStackBytes(bytes == 0 ? 0L : Math.addExact(held, bytes));
+				this.borrowed = bytes;
+			}
+		};
+	}
+
+	/**
+	 * The most that the owner is asked for on a lattice of {@code n} nodes.
+	 *
+	 * @param land nodes that a traversal reaches
+	 * @param lakeNodes nodes in lakes, as many of which are counted as there can be: each is a lake of its own
+	 * @param valleyWidth the player's setting, 1 for the usual width
+	 */
+	static long most(int n, int land, int lakeNodes, double valleyWidth, HeapRegions regions) {
+		var sizes = new Sizes(regions);
+		int chunks = FlowRouting.CHUNKS;
+		// Three columns of the input, the runoff and the floors of the lakes. Both input masks.
+		long fixed = sizes.fixed(n, 5, 2);
+		long lakes = 2 * sizes.words(Sizes.doubled(8, lakeNodes)) + sizes.basins(lakeNodes, lakeNodes);
+		long evolution = sizes.evolution(n, lakeNodes);
+		long rebuilding = lakes + evolution + Math.max(sizes.regained(n, lakeNodes, 0, lakeNodes), sizes.pools(lakeNodes, lakeNodes, chunks));
+		long deposit = lakes + sizes.deposit(n, land, chunks, lakeNodes, lakeNodes);
+		long traversing = Math.max(evolution + sizes.update(n, lakeNodes, 0, lakeNodes), Math.max(rebuilding, deposit)) + FlowRouting.stackGrowthBytes(n, land);
+		return fixed + Math.max(traversing, lakes + sizes.planing(n) + rings(land, valleyWidth));
+	}
+
+	/** Forecast of the lists of a planing pass. A ring grows with the square of its radius, but its margin beyond the floor never narrows. */
+	static long rings(int land, double valleyWidth) {
+		return (long) Math.ceil(RINGS_BYTES_PER_LAND_NODE * Math.max(1.0, valleyWidth * valleyWidth) * land);
+	}
+
+	/** Heap bytes of what the steps hold, with what the regions leave empty behind their arrays. */
+	private record Sizes(HeapRegions regions) {
+		long flags(long count) { return this.regions.array(count); }
+		long words(long count) { return this.regions.array(Math.multiplyExact(count, 4L)); }
+		long longs(long count) { return this.regions.array(Math.multiplyExact(count, 8L)); }
+
+		/** Slots of a list that starts with {@code first} and doubles when it is full. */
+		static long doubled(long first, long entries) {
+			long slots = first;
+			while (slots < entries) slots = Math.multiplyExact(2L, slots);
+			return slots;
+		}
+
+		/** The lattice, the routing and the state, with so many further columns. */
+		long fixed(int n, int words, int flags) {
+			// Boundary kind/cut/divide, packed rock, state flags, elevation, base
+			// slope, lake IDs and last drop. The BFS queue and active mask are gone.
+			return FlowRouting.columnBytes(n, this.regions) + (4 + words) * words(n) + (5 + flags) * flags(n) + words(8) + 2 * longs(8);
+		}
+
+		long fixed(HydrologyInput input, ErosionState state) {
+			// The state borrows baseElevation, erodibility and rain. Controls and
+			// sampled weights have a climate grant. The masked runoff copy is local.
+			int words = 1, flags = 1;
+			if (input.nodeKind != input.owned) flags++;
+			if (input.erodibility != input.baseElevation) words++;
+			if (input.rain != input.erodibility && input.rain != input.baseElevation) words++;
+			if (state.runoff != input.rain) words++;
+			if (state.minElevation != null) words++;
+			return fixed(state.lattice.size, words, flags);
+		}
+
+		/** Level and outlet of every lake, and the sediment on their beds. */
+		long lakes(ErosionState state) {
+			long arrays = words(state.lakeLevel.length) + words(state.lakeOutlet.length);
+			return state.lakeBedFill == null ? arrays : arrays + words(state.lakeBedFill.size());
+		}
+
+		long basins(int lakes, int members) { return words(lakes) + words(lakes + 1L) + words(members); }
+
+		/** Entries of the flood's queue: lake nodes and the dry ones around them, each at most once. */
+		private static long queued(int n, int nodes) { return Math.min(n, 9L * nodes); }
+
+		/** @param nodes lake nodes that an update has flooded again at most */
+		long evolution(int n, int nodes) {
+			// LakeEvolution retains fill/parent/mark. Region and rim double, pit
+			// and component grow to the region size. Flood marks each node once.
+			long columns = 2 * words(n) + flags(n);
+			long lists = words(doubled(1024, nodes)) + words(doubled(1024, Math.min(n, 8L * nodes))) + 2 * words(Math.max(1024, nodes))
+				+ 2 * words(doubled(4096, queued(n, nodes)));
+			// The shape of a lake: a bit for each node of the lattice, a queue, and where each distance starts in it.
+			long shape = nodes == 0 ? 0 : longs(Math.ceilDiv(n, Long.SIZE)) + words(doubled(256, nodes)) + words(doubled(64, nodes));
+			return columns + lists + shape;
+		}
+
+		/** What an update has beside those. {@code directory} is the length of the two columns with an entry for each lake. */
+		long update(int n, int lakes, int directory, int members) {
+			// Each new component consumes a wet cell. The two lake directories
+			// double one column at a time, leaving at most one old column live.
+			long limit = lakes + (long) members;
+			long capacity = directory;
+			while (capacity < limit) capacity = Math.max(8L, Math.multiplyExact(2L, capacity));
+			long directories = 2 * words(capacity) + words(capacity / 2);
+			long update = 2 * flags(lakes) + words(members);
+			// Region, rim and heap grow serially. The arm lists partition the
+			// reached nodes, with at most one array and one list slot per cell.
+			long old = words(Math.max(4096, queued(n, members)));
+			long arms = words(members) + members * words(1) + 2 * longs(Math.max(10L, 2L * members));
+			return directories + update + Math.max(old, arms);
+		}
+
+		/** The ground before a planing pass, the columns of the pass and its three first lists of knobs. Its rings report themselves. */
+		long planing(int n) { return 4 * words(n) + flags(n) + 3 * words(1024); }
+
+		/** The bits of the nodes beside a lake. */
+		long shores(int n) { return longs(2L * Math.ceilDiv(n, Long.SIZE)); }
+
+		/** The new links of lakes that have grown, with a record of 40 bytes for each joined node in a list that grows by half. */
+		long regained(int n, int lakes, int members, int joined) {
+			return shores(n) + basins(lakes, members + joined) + 50L * joined + flags(lakes) + words(lakes);
+		}
+
+		// Each chunk can fit a coverage curve for one member range at a time.
+		// Those disjoint ranges contain at most the complete basin membership.
+		static long curves(int members, int chunks) {
+			return 12L * members + Math.min(members, chunks) * (2 * 48L + 8);
+		}
+
+		long pools(int lakes, int members, int chunks) { return 2 * longs(lakes) + curves(members, chunks) + words(13) + longs(13); }
+
+		long deposit(int n, int stackSize, int chunks, int lakes, int members) {
+			// Chunk order lists grow up to their own stack length. Across workers,
+			// even the old and new lists together have at most twice that payload.
+			long orders = longs(chunks) + words(chunks) + 2L * (4L * stackSize + 48L * chunks);
+			long delivery = words(n) + longs(Math.ceilDiv(n, Long.SIZE));
+			long delta = 2 * words(n) + 3 * words(members + 1L) + longs(members + 1L) + words(members) + 2 * words(lakes) + longs(lakes);
+			return orders + words(n) + Math.max(delivery, delta);
+		}
 	}
 }

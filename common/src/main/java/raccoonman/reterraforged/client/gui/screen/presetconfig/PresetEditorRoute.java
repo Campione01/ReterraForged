@@ -18,13 +18,18 @@ public enum PresetEditorRoute {
 	MISCELLANEOUS;
 
 	public Optional<PresetEditorRoute> previous() {
-		int index = this.ordinal() - 1;
-		return index >= 0 ? Optional.of(values()[index]) : Optional.empty();
+		return this.step(-1);
 	}
 
 	public Optional<PresetEditorRoute> next() {
-		int index = this.ordinal() + 1;
+		return this.step(1);
+	}
+
+	private Optional<PresetEditorRoute> step(int direction) {
 		PresetEditorRoute[] routes = values();
-		return index < routes.length ? Optional.of(routes[index]) : Optional.empty();
+		for (int index = this.ordinal() + direction; index >= 0 && index < routes.length; index += direction) {
+			if (!HiddenSettings.hides(routes[index])) return Optional.of(routes[index]);
+		}
+		return Optional.empty();
 	}
 }

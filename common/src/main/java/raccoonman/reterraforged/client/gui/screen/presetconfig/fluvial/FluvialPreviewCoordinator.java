@@ -750,6 +750,11 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 
 		@Override
+		public boolean biomeRiverBeds(int x, int z) {
+			return this.delegate.biomeRiverBeds(x, z);
+		}
+
+		@Override
 		public boolean keepsSurface(int x, int z, Object scratch) {
 			return this.delegate.keepsSurface(x, z, scratch);
 		}

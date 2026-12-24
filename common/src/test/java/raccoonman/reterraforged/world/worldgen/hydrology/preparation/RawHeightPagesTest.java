@@ -238,6 +238,65 @@ class RawHeightPagesTest {
 		}
 	}
 
+	@Test void aPoolThatGivesUpKeepsEveryValueAndNoPage(@TempDir Path dir) throws Exception {
+		var scratch = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("give-up"), ignored -> 32L << 30);
+		var pool = new Pool(4, 8, scratch, 1 << 20, 64);
+		try (pool) {
+			var reader = pool.raw.reader();
+			for (int page = 0; page < 6; page++) page(pool, page, RawHeightPagesTest::height);
+			assertHeight(160, 0, reader.raw(160, 0, true, RawHeightPagesTest::none));
+			long before = pool.pages.retainedBytes(), left;
+			try (var held = pool.raw.pin(RawHeightKey.address(160, 0))) {
+				left = pool.pages.giveUp();
+				assertTrue(left < before - 3 * 5120, () -> before + " " + pool.pages.retainedBytes());
+				assertTrue(pool.pages.retainedBytes() <= left);
+				assertEquals(0, files(dir));
+				assertNull(pool.raw.pin(RawHeightKey.address(0, 0)), "no page is lent again");
+				assertHeight(160, 0, held.raw(160, 0, true, RawHeightPagesTest::none));
+				assertHeight(191, 31, held.raw(191, 31, true, RawHeightPagesTest::height));
+			}
+			assertEquals(left, pool.pages.giveUp(), "there is nothing more to give");
+			for (int page = 0; page < 6; page++) page(pool, page, RawHeightPagesTest::height);
+			assertHeight(160, 0, reader.raw(160, 0, true, RawHeightPagesTest::height));
+			assertEquals(0, pool.pages.park(() -> {}));
+			var split = pool.pages.drain(pool.sample("give-up"), null, null);
+			assertEquals(6 * DENSE + 1, split.costs().rawNewlyEvaluated());
+			assertEquals(6 * DENSE + 1, split.costs().rawRecomputed());
+			assertEquals(6, split.volumes().retiredPages());
+		}
+		assertEquals(0, pool.pages.retainedBytes());
+	}
+
+	/** Pages are on their way to the file and back while the pool ends. */
+	@Test @Timeout(120) void readersGoOnWhileThePoolGivesUp(@TempDir Path dir) throws Exception {
+		var scratch = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("race"), ignored -> 32L << 30);
+		for (int round = 0; round < 20; round++) {
+			var threads = new ArrayList<Thread>();
+			var reads = new ArrayList<FutureTask<Void>>();
+			var pool = new Pool(8, -1, scratch, 1 << 20, 256);
+			try (pool) {
+				var warm = new CountDownLatch(400);
+				for (int lane = 0; lane < 4; lane++) {
+					var random = new SplittableRandom(4 * round + lane);
+					reads.add(start(threads, () -> {
+						for (int i = 0; i < 1000; i++) {
+							int x = random.nextInt(-1024, 1024), z = random.nextInt(64);
+							assertHeight(x, z, pool.raw.raw(x, z, true, RawHeightPagesTest::height));
+							warm.countDown();
+						}
+						return null;
+					}));
+				}
+				warm.await();
+				long left = pool.pages.giveUp();
+				for (var read : reads) read.get();
+				assertTrue(pool.pages.retainedBytes() <= left);
+				assertEquals(0, files(dir));
+			}
+			assertEquals(0, pool.pages.retainedBytes());
+		}
+	}
+
 	/** More than 96 columns, so that the page takes 4,352 bytes in the file. */
 	private static final int DENSE = 97;
 

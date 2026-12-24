@@ -33,10 +33,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.Worl
 record PendingLandmassCommit(LandmassEntry entry, List<EnvelopeRef> geometry) {
 	static final String SUFFIX = ".pending-commit";
 	private static final String RASTER_SUFFIX = ".pending-raster";
-	private static final int MAGIC = 0x52544650;
-	private static final int VERSION = 1;
+	static final int MAGIC = 0x52544650;
+	static final int VERSION = 1;
 	private static final int FIXED_BYTES = 4 * Integer.BYTES + ArtifactFingerprint.BYTE_LENGTH;
 	private static final int MINIMUM_ENTRY_BYTES = 2 * Integer.BYTES + ArtifactFingerprint.BYTE_LENGTH;
+	static final int MINIMUM_BYTES = FIXED_BYTES + MINIMUM_ENTRY_BYTES;
 	private static final int MAXIMUM_GEOMETRY_REFERENCES = LandmassCommitReceipt.MAXIMUM_GEOMETRY_REFERENCES;
 	private static final long MAXIMUM_BYTES = encodedLength(LandmassEntry.MAXIMUM_BYTES, MAXIMUM_GEOMETRY_REFERENCES);
 
@@ -91,7 +92,7 @@ record PendingLandmassCommit(LandmassEntry entry, List<EnvelopeRef> geometry) {
 			return null;
 		}
 		long size = attributes.size();
-		if (!attributes.isRegularFile() || size < encodedLength(MINIMUM_ENTRY_BYTES, 0) || size > MAXIMUM_BYTES) {
+		if (!attributes.isRegularFile() || size < MINIMUM_BYTES || size > MAXIMUM_BYTES) {
 			throw new IOException("Invalid pending landmass commit file type or size: " + file);
 		}
 		var digest = ArtifactFingerprint.sha256();

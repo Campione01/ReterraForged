@@ -59,7 +59,8 @@ final class RegularCoast {
             biggest = Math.max(biggest, band.biggest);
         }
         int columns = Math.toIntExact(mixed), scratch = biggest;
-        long directory = 4L * (grid.cells + mixed);
+        var regions = grid.st.regions;
+        long directory = regions.bytes(4L * grid.cells) + regions.bytes(4L * mixed);
         admit(grid.payload(), directory + 4L * scratch * lanes());
         index = new int[grid.cells];
         labels = new int[columns];
@@ -78,7 +79,7 @@ final class RegularCoast {
         }
         int size = Math.addExact(count, 1);
         int slots = Math.max(size, grid.cells);
-        admit(grid.payload() + directory, 8L * size + 4L * slots + 4L * idle);
+        admit(grid.payload() + directory, 2 * regions.bytes(4L * size) + regions.bytes(4L * slots) + regions.bytes(4L * idle));
         owner = new int[size];
         target = new int[size];
         queue = new int[slots];
@@ -415,8 +416,10 @@ final class RegularCoast {
         });
         for (int b = 0; b < bands; b++) before[b + 1] += before[b];
         int size = before[bands];
-        long working = 4L * (index.length + (long) labels.length + owner.length + target.length + queue.length + inactive.length);
-        admit(grid.payload() + working, 20L * size);
+        var regions = grid.st.regions;
+        long working = regions.bytes(index) + regions.bytes(labels) + regions.bytes(owner) + regions.bytes(target) + regions.bytes(queue)
+            + regions.bytes(inactive);
+        admit(grid.payload() + working, RegularGrid.coastBytes(size, regions));
         var result = new Inputs(new int[size], new long[size], new double[size]);
         forBands(bands, b -> {
             int next = before[b];

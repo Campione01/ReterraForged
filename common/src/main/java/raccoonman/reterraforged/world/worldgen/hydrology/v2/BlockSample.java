@@ -98,7 +98,9 @@ public final class BlockSample {
     /** Scratch for a partially limited terrace floor that is absent in the reference. */
     BlockSample withoutTerraces;
     int candidateCount;
-    /** Segment and parameter that gave the last wetted neighbour its level, and those of the highest one. */
+    /** The segments around the squares read last, null before the first block near a channel. */
+    ChannelWindow[] windows;
+    /** Segment and parameter that wet this block or the neighbour asked for last, and those of the highest neighbour. */
     int waterSegment;
     double waterParameter;
     int ringSegment;

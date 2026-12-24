@@ -147,13 +147,12 @@ class SolveControlAdapterTest {
 		});
 		var input = ProposalRenewalTest.input(adapter.controlled(PreparationWork.fixed(1, Thread.NORM_PRIORITY, () -> false)));
 		var working = new NativeAdaptivePreparation.EpochProjection(input, 65L * 65);
-		long initialMasks = working.residentMaterial();
 		long initialDeferred = working.deferredBytes(300, 500, false);
 		var budget = NativeAdaptivePreparation.graphWorkspace((total, resident, material, allocation, deferred, increment, indexCost) -> {
 			if (allocation == AdaptiveDrainage.Allocation.RESUME) {
 				(released.get() ? retry : first).add(new Resume(total, resident, material, deferred, increment));
 			}
-		}, 300, 0, () -> 0, working::residentMaterial, validating -> working.deferredBytes(300, 500, validating));
+		}, 300, 0, () -> 0, validating -> working.deferredBytes(300, 500, validating));
 		var states = new ArrayList<ErosionState>();
 		var topologies = new ArrayList<Round6Contracts.Topology>();
 		var adaptive = source.adaptive(budget, (state, topology) -> {
@@ -170,10 +169,8 @@ class SolveControlAdapterTest {
 					assertTrue(closed.get());
 					assertTrue(source.backed());
 					assertFalse(released.getAndSet(true));
-					assertEquals(initialMasks + input.nodeKind.length, working.residentMaterial());
 					assertEquals(initialDeferred - 200, working.deferredBytes(300, 500, false));
 					working.release();
-					assertEquals(initialMasks, working.residentMaterial());
 					assertEquals(initialDeferred, working.deferredBytes(300, 500, false));
 				}
 				@Override public void close() {

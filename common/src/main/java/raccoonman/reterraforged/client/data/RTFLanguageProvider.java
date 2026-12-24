@@ -41,6 +41,7 @@ public final class RTFLanguageProvider {
 			this.add("reterraforged.server.hydrology.export.notReady", "A selected landmass is unknown or its hydrology is not ready.");
 			this.add("reterraforged.server.hydrology.export.snapshotInvalid", "Could not verify the hydrology data for export.");
 			this.add("reterraforged.server.hydrology.export.terrainUnportable", "This world's terrain settings cannot be included in a hydrology datapack.");
+			this.add("reterraforged.server.hydrology.export.olderWorld", "This world was created with an older version, so its hydrology cannot be exported as a datapack.");
 			this.add("reterraforged.server.hydrology.export.busy", "A hydrology export is already in progress.");
 			this.add("reterraforged.server.hydrology.export.worldClosed", "The world closed before the hydrology export could finish.");
 			this.add("reterraforged.server.hydrology.travel.unavailable", "Hydrology travel: the destination is unavailable.");
@@ -119,6 +120,7 @@ public final class RTFLanguageProvider {
 			this.add(RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR, "Erosion Decorator");
 			this.add(RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION, "Plain Stone Erosion");
 			this.add(RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR, "Natural Snow Decorator");
+			this.add(RTFTranslationKeys.GUI_BUTTON_SNOW_LAYERS, "Variable Snow Depth");
 			this.add(RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES, "Custom Biome Features");
 			this.add(RTFTranslationKeys.GUI_BUTTON_VANILLA_SPRINGS, "Vanilla Springs");
 			this.add(RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_LAKES, "Vanilla Lava Lakes");
@@ -160,6 +162,10 @@ public final class RTFLanguageProvider {
 			this.add(RTFTranslationKeys.GUI_SLIDER_ROCK_STEEPNESS, "Rock Steepness");
 			this.add(RTFTranslationKeys.GUI_SLIDER_DIRT_STEEPNESS, "Dirt Steepness");
 			this.add(RTFTranslationKeys.GUI_SLIDER_SCREE_STEEPNESS, "Scree Steepness");
+			this.add(RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_LAYERS, "Max Snow Depth");
+			this.add(RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_HEIGHT, "Snow Drift Height");
+			this.add(RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_WIDTH, "Snow Drift Width");
+			this.add(RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_SLOPE, "Thick Snow Slope Limit");
 			this.add(RTFTranslationKeys.GUI_SLIDER_ENTRANCE_CAVE_PROBABILITY, "Entrance Cave Chance");
 			this.add(RTFTranslationKeys.GUI_SLIDER_CHEESE_CAVE_DEPTH_OFFSET, "Cheese Cave Depth Offset");
 			this.add(RTFTranslationKeys.GUI_SLIDER_CHEESE_CAVE_PROBABILITY, "Cheese Cave Chance");
@@ -841,6 +847,7 @@ public final class RTFLanguageProvider {
 			this.add(RTFTranslationKeys.GUI_LABEL_CONTROL_POINTS, "Control Points");
 			this.add(RTFTranslationKeys.GUI_LABEL_PROPERTIES, "Properties");
 			this.add(RTFTranslationKeys.GUI_LABEL_TRANSITIONS, "Transitions");
+			this.add(RTFTranslationKeys.GUI_LABEL_SNOW, "Snow");
 			this.add(RTFTranslationKeys.GUI_LABEL_NOISE_CAVES, "Noise Caves");
 			this.add(RTFTranslationKeys.GUI_LABEL_CARVERS, "Carvers");
 			this.add(RTFTranslationKeys.GUI_LABEL_TEMPERATURE, "Temperature");
@@ -895,12 +902,13 @@ public final class RTFLanguageProvider {
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE), "Selects the data layer and color scheme shown by this preview.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_DISABLED), "Prevent this structure from generating.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR), "Modifies layer block levels (ie snow) to fit the terrain");
-			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR), "Generates strata (rock layers) instead of just stone");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR), "Prevents vanilla pockets of dirt, gravel, granite, diorite, and andesite from generating underground in the Overworld");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY), "Only use stone types that ores can generate in");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR), "Replace surface materials where erosion has occurred");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION), "Changes most exposed rock surfaces to plain stone");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR), "Removes snow from the terrain where it shouldn't naturally settle");
-			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES), "Use custom biome features in place of vanilla ones (such as trees)");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_SNOW_LAYERS), "In new chunks, snow varies from 1 to 8 layers with the terrain, smoothing gentle slopes. Mobs cannot spawn naturally on snow 2 to 7 layers thick.");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES), "Gives irregular edges to underwater patches of clay, gravel, and sand");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_VANILLA_SPRINGS), "Allow vanilla springs (water source blocks) to generate");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_LAKES), "Allow vanilla lava-lakes to generate");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_SPRINGS), "Allow vanilla springs (lava source blocks) to generate");
@@ -932,6 +940,10 @@ public final class RTFLanguageProvider {
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_ROCK_STEEPNESS), "Slopes steeper than this turn to bare rock at any height. Lower it for more exposed rock");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_DIRT_STEEPNESS), "Slopes steeper than this turn grass into coarse dirt above Dirt Min");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_SCREE_STEEPNESS), "Slopes at least this steep collect gravel scree where sediment gathers");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_LAYERS), "Maximum snow depth in layers. Lowering this thins all snow evenly instead of just flattening the tops.");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_HEIGHT), "Height of snow drifts on flat ground from trough to peak, in layers. Set to 0 for no drifts.");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_WIDTH), "Average distance in blocks between snow drift peaks.");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_SLOPE), "Snow stays at one layer on slopes steeper than this angle in degrees, thinning gradually near the limit.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_ENTRANCE_CAVE_PROBABILITY), "Controls the probability that an entrance cave will generate");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_CHEESE_CAVE_DEPTH_OFFSET), "Controls the depth at which cheese caves start to generate");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_CHEESE_CAVE_PROBABILITY), "Controls probability that a cheese cave will generate");

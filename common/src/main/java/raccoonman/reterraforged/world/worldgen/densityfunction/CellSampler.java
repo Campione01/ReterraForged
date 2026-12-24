@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction;
 
+import java.util.Arrays;
 import java.util.function.Supplier;
 
 import com.mojang.serialization.MapCodec;
@@ -73,6 +74,8 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		/** Whether a tile gave the cell when it was read last. */
 		boolean fromTile;
 		private final Cell cell = new Cell.BiomeSample();
+		@Nullable
+		private ChunkValues chunkValues;
 		
 		public Cell getAndUpdate(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate) {
 			return this.sampleQuart(lookup, blockX, blockZ, sampleClimate, this.loadsTiles());
@@ -116,12 +119,50 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			return this.cell;
 		}
 
+		private float readChunk(Field field, Tile.Chunk chunk, int blockX, int blockZ, Heightmap heightmap) {
+			ChunkValues values = this.chunkValues;
+			if (values == null || values.chunk != chunk) {
+				this.chunkValues = values = new ChunkValues(chunk);
+			}
+			return values.read(field, blockX, blockZ, heightmap);
+		}
+
 		/** Explicit tile-backed climate reads stay accurate even with filteredSamplers disabled. */
 		protected boolean loadsTiles() {
 			return false;
 		}
 	}
 	
+	/**
+	 * What the samplers of a NoiseChunk have read in its own chunk so far. The tile does not change, and noise asks for the height in every
+	 * block and biomes for the climate in every quart, so each column is worked out once.
+	 */
+	private static final class ChunkValues {
+		private static final int FIELDS = Field.values().length;
+		private final Tile.Chunk chunk;
+		/** By field and column, NaN where nothing was read yet. */
+		private final float[][] read = new float[FIELDS][];
+		private final Cell cell = new Cell();
+
+		private ChunkValues(Tile.Chunk chunk) {
+			this.chunk = chunk;
+		}
+
+		private float read(Field field, int blockX, int blockZ, Heightmap heightmap) {
+			float[] columns = this.read[field.ordinal()];
+			if (columns == null) {
+				this.read[field.ordinal()] = columns = new float[16 * 16];
+				Arrays.fill(columns, Float.NaN);
+			}
+			int column = (blockZ & 15) << 4 | blockX & 15;
+			float value = columns[column];
+			if (Float.isNaN(value)) {
+				columns[column] = value = field.read(this.chunk.sample(field, blockX, blockZ, this.cell), heightmap);
+			}
+			return value;
+		}
+	}
+
 	public class CacheChunk implements MarkerFunction.Mapped {
 		@Nullable
 		private Tile.Chunk chunk;
@@ -151,16 +192,14 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 				return land.read(CellSampler.this.field, worldLookup, blockX, blockZ);
 			}
 			boolean chunkBound = this.chunk != null && !searching;
-			Cell cell;
 			if (chunkBound && this.chunkX == chunkX && this.chunkZ == chunkZ) {
-				cell = this.chunk.getCell(blockX, blockZ);
-			} else {
-				boolean load = this.cache2d.loadsTiles() || worldLookup.requiresSamplerTile(this.chunk != null);
-				// Aquifer centres can be off the quart grid. Both chunks must read the same block.
-				cell = chunkBound && load
-					? this.cache2d.sampleBlock(worldLookup, blockX, blockZ, false, true)
-					: this.cache2d.sampleQuart(worldLookup, blockX, blockZ, false, load);
+				return this.cache2d.readChunk(CellSampler.this.field, this.chunk, blockX, blockZ, worldLookup.getHeightmap());
 			}
+			boolean load = this.cache2d.loadsTiles() || worldLookup.requiresSamplerTile(this.chunk != null);
+			// Aquifer centres can be off the quart grid. Both chunks must read the same block.
+			Cell cell = chunkBound && load
+				? this.cache2d.sampleBlock(worldLookup, blockX, blockZ, false, true)
+				: this.cache2d.sampleQuart(worldLookup, blockX, blockZ, false, load);
 			return CellSampler.this.field.read(cell, worldLookup.getHeightmap());
 		}
 

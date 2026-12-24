@@ -33,6 +33,8 @@ import raccoonman.reterraforged.world.worldgen.terrablender.TBClimateSampler;
  * the beds (underwater materials) and give raised banks the local surface material.
  */
 public final class FluvialWaterPlacement {
+	private static final BlockState GRAVEL = Blocks.GRAVEL.defaultBlockState();
+
 	private FluvialWaterPlacement() {
 	}
 
@@ -45,7 +47,7 @@ public final class FluvialWaterPlacement {
 	 */
 	public static boolean place(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context, BlockState stone) {
 		if (context.fluvialOverlay() == null) return false;
-		var facts = new BedFacts(chunk.getPos());
+		var facts = new BedFacts(chunk.getPos(), context.fluvialOverlay());
 		WaterPlan plan = planFor(chunk, biomes, context, facts);
 		return plan != null && apply(chunk, biomes, plan, stone, facts);
 	}
@@ -100,7 +102,7 @@ public final class FluvialWaterPlacement {
 			Climate.Sampler sampler = tileClimate(router, stateSampler, region);
 			beyond = biomes.withDifferentSource((x, y, z) -> source.getNoiseBiome(x, y, z, sampler));
 		}
-		var facts = new BedFacts(chunk.getPos());
+		var facts = new BedFacts(chunk.getPos(), overlay);
 		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(beyond), facts);
 		if (plan.isEmpty()) {
 			return false;
@@ -305,11 +307,19 @@ public final class FluvialWaterPlacement {
 
 	static final class BedFacts {
 		private final int x0, z0;
+		private final FluvialOverlay overlay;
 		private BlockFacts.Column[] columns;
 
-		BedFacts(ChunkPos pos) {
+		BedFacts(ChunkPos pos, FluvialOverlay overlay) {
 			this.x0 = pos.getMinBlockX();
 			this.z0 = pos.getMinBlockZ();
+			this.overlay = overlay;
+		}
+
+		/** The block of a wetted bed without exact material facts. */
+		BlockState bed(BiomeManager biomes, byte landform, BlockPos floor, BlockState rock) {
+			if (landform != FluvialLandform.CHANNEL || !this.overlay.biomeRiverBeds(floor.getX(), floor.getZ())) return GRAVEL;
+			return FluvialMaterialPalette.at(biomes.getBiome(floor), floor).block(Round6Contracts.Material.BED_GRAVEL.code, rock);
 		}
 
 		void record(int x, int z, BlockFacts.Column column) {
@@ -328,9 +338,9 @@ public final class FluvialWaterPlacement {
 	 * Writes a plan into its chunk: open the narrow rill grooves and place the seals, then each water column's settled blocks from
 	 * the block above its bed (source, flowing or falling water at the planned level, ice where the game would freeze the exposed
 	 * source) whatever the noise stage left there. Bedrock is preserved. Beds with exact material facts are dressed by the surface
-	 * rule. Other wetted beds receive gravel where the block below is solid. Every water block written is
-	 * marked for post-processing, which gives it one fluid tick when the chunk is promoted. Sources restored in place of
-	 * ineligible ice are free to flow when that tick runs.
+	 * rule. Other wetted beds receive gravel, or the bed material of the biome (FluvialOverlay.biomeRiverBeds), where the block below
+	 * is solid. Every water block written is marked for post-processing, which gives it one fluid tick when the chunk is promoted.
+	 * Sources restored in place of ineligible ice are free to flow when that tick runs.
 	 *
 	 * @return whether a block changed
 	 */
@@ -341,7 +351,6 @@ public final class FluvialWaterPlacement {
 	static boolean apply(ChunkAccess chunk, BiomeManager biomes, WaterPlan plan, BlockState stone, @Nullable BedFacts facts) {
 		BlockState source = Blocks.WATER.defaultBlockState();
 		BlockState ice = Blocks.ICE.defaultBlockState();
-		BlockState gravel = Blocks.GRAVEL.defaultBlockState();
 		int minY = chunk.getMinBuildHeight();
 		int maxY = chunk.getMaxBuildHeight() - 1;
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -409,7 +418,8 @@ public final class FluvialWaterPlacement {
 			BlockState cover = chunk.getBlockState(pos.set(x, bed + 1, z));
 			boolean frozenShallowBed = blocks.length == 1 && blocks[0] == WaterPlan.ICE && cover.is(Blocks.ICE);
 			if ((cover.is(Blocks.WATER) || frozenShallowBed) && isSolid(chunk.getBlockState(pos.set(x, bed - 1, z)))) {
-				chunk.setBlockState(pos.set(x, bed, z), gravel, false);
+				pos.set(x, bed, z);
+				chunk.setBlockState(pos, facts == null ? GRAVEL : facts.bed(biomes, plan.landform(column), pos, stone), false);
 				changed = true;
 			}
 		}

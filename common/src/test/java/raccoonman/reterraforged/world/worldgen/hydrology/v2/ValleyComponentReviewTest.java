@@ -110,7 +110,7 @@ class ValleyComponentReviewTest {
     }
 
     // One outlet below the leftmost column. The reverse pass opens that column,
-    // then FIFO propagation must cross the remaining interior from left to right.
+    // and the next step must cross the remaining interior from left to right.
     private static float[] bowl() {
         float[] ground = new float[SIZE];
         for (int k = 0; k < SIZE; k++) if (rim(k)) ground[k] = 10;
@@ -118,20 +118,34 @@ class ValleyComponentReviewTest {
         return ground;
     }
 
+    // During the passes the links hold the labels.
+    private float label(int k) { return ValleyFlood.height(flood.outlet[k]); }
+
     @Test void forwardScanStopsWhileTheLowerRowsAreUnvisited() {
-        control.stop = () -> flood.level[FIRST] == 10 && flood.level[LAST] == 0;
+        control.stop = () -> label(FIRST) == 10 && flood.outlet[LAST] == Integer.MAX_VALUE;
         assertThrows(CancellationException.class, () -> flood.levels(bowl()));
     }
 
     @Test void backwardScanStopsWhileTheOutletColumnIsPartlyOpen() {
         int bottomLeft = SIZE - 2 * EDGE + 1;
-        control.stop = () -> flood.level[FIRST] == 10 && flood.level[bottomLeft] == 0 && flood.level[LAST] == 10;
+        control.stop = () -> label(FIRST) == 10 && label(bottomLeft) == 0 && label(LAST) == 10;
         assertThrows(CancellationException.class, () -> flood.levels(bowl()));
     }
 
+    // One channel winds up from the outlet. Each pair of passes gets it past two bends, the queue has to follow the rest.
     @Test void relaxationStopsBeforeTheOutletReachesTheFarSide() {
-        control.stop = () -> flood.level[FIRST + 1] == 0 && flood.level[LAST] == 10;
-        assertThrows(CancellationException.class, () -> flood.levels(bowl()));
+        float[] ground = new float[SIZE];
+        Arrays.fill(ground, 10);
+        for (int row = 1; row < EDGE - 1; row += 2) {
+            Arrays.fill(ground, row * EDGE + 1, row * EDGE + EDGE - 1, 0);
+            ground[(row + 1) * EDGE + (row % 4 == 1 ? EDGE - 2 : 1)] = 0;
+        }
+        int near = SIZE - 18 * EDGE + 64;
+        control.stop = () -> flood.level[near] == 0 && flood.level[FIRST] == 10;
+        assertThrows(CancellationException.class, () -> flood.levels(ground));
+        control.stop = () -> false;
+        flood.levels(ground);
+        assertEquals(0, flood.level[FIRST]);
     }
 
     @Test void denseScanStopsBeforeTheLastSeed() {

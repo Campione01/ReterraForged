@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlacement;
 
 /** The cold-search regression from SamplerBlockMatrixTest, without an external island or report directory. */
@@ -27,6 +28,14 @@ class CellSamplerColdTileTest {
 		TestContexts.bootstrapMinecraft();
 		var context = TestContexts.cached(42);
 		try {
+			// Put the two cells on opposite sides of vanilla's deep-dark threshold.
+			TestTiles.edit(context, edited -> {
+				if (edited.getX() != 0 || edited.getZ() != 0) return;
+				edited.lookup(16, 4).terrain = TerrainType.MOUNTAINS_1;
+				edited.lookup(16, 4).erosion = -0.20F;
+				edited.lookup(17, 5).terrain = TerrainType.MOUNTAINS_1;
+				edited.lookup(17, 5).erosion = -0.25F;
+			});
 			var tile = context.cache.provideAtChunk(0, 0);
 			var erosion = new CellSampler(() -> context.lookup, CellSampler.Field.EROSION);
 			var owner = erosion.new CacheChunk(tile.getChunkReader(1, 0), null, 1, 0);
@@ -35,11 +44,6 @@ class CellSamplerColdTileTest {
 			var depth = DensityFunctions.constant(1.0D);
 			var quart = new DensityFunction.SinglePointContext(16, -36, 4);
 			var centre = new DensityFunction.SinglePointContext(17, -36, 5);
-			// Put the two cells on opposite sides of vanilla's deep-dark threshold.
-			tile.lookup(16, 4).terrain = TerrainType.MOUNTAINS_1;
-			tile.lookup(16, 4).erosion = -0.20F;
-			tile.lookup(17, 5).terrain = TerrainType.MOUNTAINS_1;
-			tile.lookup(17, 5).erosion = -0.25F;
 
 			assertTrue(OverworldBiomeBuilder.isDeepDarkRegion(owner, depth, centre));
 			assertFalse(OverworldBiomeBuilder.isDeepDarkRegion(neighbour, depth, quart));

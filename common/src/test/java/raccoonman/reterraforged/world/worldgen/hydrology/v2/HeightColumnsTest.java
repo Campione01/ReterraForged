@@ -109,6 +109,32 @@ class HeightColumnsTest {
                 assertArrayEquals(bits(expectedRaw), bits(gotRaw), label);
                 assertArrayEquals(bits(expected), bits(got), label);
             }
+            for (int trial = 0; trial < 6 && !broken; trial++) {
+                int n = 1 + random.nextInt(70), m = 1 + random.nextInt(50), stride = n + 3, offset = 5;
+                int x0 = (column + 1) * h + random.nextInt((width - 4) * h - Math.min(n, (width - 4) * h - 1));
+                int z0 = (row + 1) * h + random.nextInt((rows - 7) * h - Math.min(m, (rows - 7) * h - 1));
+                n = Math.min(n, (column + width - 3) * h - x0);
+                m = Math.min(m, (row + rows - 5) * h - z0);
+                float[] heights = new float[offset + stride * m], expected = new float[heights.length], got = new float[heights.length];
+                Arrays.fill(heights, Float.NEGATIVE_INFINITY);
+                Arrays.fill(expected, Float.NaN);
+                Arrays.fill(got, Float.NaN);
+                for (int k = random.nextInt(9); k < cut.length; k += 9) {
+                    cut[k] -= 3 * random.nextFloat();
+                    bed[k] += random.nextFloat();
+                }
+                for (int j = 0; j < m; j++) for (int i = 0; i < n; i++) {
+                    int k = offset + j * stride + i;
+                    expected[k] = Float.NEGATIVE_INFINITY;
+                    if (windowed.sample(x0 + i, z0 + j, single) == Double.NEGATIVE_INFINITY) continue;
+                    heights[k] = (float) windowed.raw();
+                    expected[k] = (float) windowed.compose(x0 + i, z0 + j, heights[k]);
+                }
+                float[] kept = heights.clone();
+                windowed.recompose(x0, z0, n, m, heights, got, offset, stride);
+                assertArrayEquals(bits(expected), bits(got), "h=" + h + " round " + round + " again " + trial);
+                assertArrayEquals(bits(kept), bits(heights));
+            }
             assertTrue(list.lists > 0);
             assertEquals(broken, refused > 0);
         }
@@ -149,7 +175,7 @@ class HeightColumnsTest {
     @Test void aWetColumnOfAListNeverReachesTheBase() {
         float x = 64;
         var vectors = new ChannelVectors(new int[]{0, 2}, new float[]{x, x}, new float[]{0, 31},
-            new float[]{90, 90}, new float[]{1, 1}, new float[]{4, 4}, new int[]{1}, new int[]{-1},
+            new float[]{90, 90}, new float[]{1, 1}, new float[]{4, 16}, new int[]{1}, new int[]{-1},
             new byte[]{ChannelVectors.END_OCEAN}, new float[0], new int[0], x - 16, 0, 1, 1,
             new int[]{0, 1}, new int[]{0});
         var wet = new ValleyWater[1];
@@ -166,10 +192,11 @@ class HeightColumnsTest {
         var lane = assertInstanceOf(HeightColumns.class, wet[0].pointSampler());
         int[] xs = new int[33], zs = new int[33];
         float[] list = new float[33];
-        for (int count : new int[]{5, 33, 9}) {
+        // Lists longer than a page, and lists that end before and in the water next to the wide end.
+        for (int count : new int[]{5, 33, 9, 10, 11, 12, 20}) {
             for (int i = 0; i < count; i++) {
                 xs[i] = 48 + i;
-                zs[i] = 3 + i % 7;
+                zs[i] = 24 + i % 7;
             }
             lane.heights(xs, zs, count, list);
             int dry = 0;
@@ -180,7 +207,15 @@ class HeightColumnsTest {
                 if (!Float.isNaN(single)) dry++;
             }
             assertTrue(dry > 0);
-            if (count == 33) assertTrue(dry < count);
+            assertEquals(count > 9, dry < count, "count " + count);
+        }
+        for (int west : new int[]{-100, 900}) {
+            for (int i = 0; i < 9; i++) {
+                xs[i] = west + i;
+                zs[i] = 5;
+            }
+            lane.heights(xs, zs, 9, list);
+            for (int i = 0; i < 9; i++) assertEquals(xs[i] * 3 + 5, list[i], "beside the index");
         }
     }
 

@@ -51,11 +51,11 @@ class FoundationMaterialSettlementTest {
             log("SOURCE", x, z, parcel, bits(available));
         }
 
-        @Override public void plan(boolean guarded, int cuts, int parcels, int count) {
+        @Override public void plan(boolean guarded, int parcels, int count) {
             lifts.clear();
             groups.clear();
             debits.clear();
-            log("PLAN", ++pass, guarded, cuts, parcels, count);
+            log("PLAN", ++pass, guarded, parcels, count);
         }
 
         @Override public void reserve(long parcel, double available) { log("RESERVE", pass, parcel, bits(available)); }

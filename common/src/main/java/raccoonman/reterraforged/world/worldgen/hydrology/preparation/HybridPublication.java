@@ -9,6 +9,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.NativePublicationSurvey.Page;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.NativePublicationSurvey.Renderer;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveSamplingRows;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly.Lease;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
@@ -35,6 +36,7 @@ final class HybridPublication implements AutoCloseable {
 	private final Page[] cache;
 	private final long[] admission;
 	private final byte[] admitted;
+	private final CoastColumns coast;
 	private int hand;
 	private boolean builtPatch;
 	private UnitPriceTrace.View prices;
@@ -45,6 +47,12 @@ final class HybridPublication implements AutoCloseable {
 
 	HybridPublication(GeneratorContext context, FluvialOverlay overlay, FluvialReader reader, int side, Lease lease,
 			SolveControl control) {
+		this(context, overlay, reader, side, lease, control, null);
+	}
+
+	/** With a census the tiles at the coast are certified by column. Without one (null) they have no placements. */
+	HybridPublication(GeneratorContext context, FluvialOverlay overlay, FluvialReader reader, int side, Lease lease,
+			SolveControl control, AdaptiveSamplingRows census) {
 		this.side = side;
 		this.context = context;
 		this.overlay = overlay;
@@ -54,7 +62,7 @@ final class HybridPublication implements AutoCloseable {
 		double strip = reader.header().read.lakeStrip;
 		var columns = shore == null ? List.<LakeShoreRefinement.WetColumn>of() : shore.columns();
 		this.grid = ShoreGrid.enclosing(columns, strip, side, control);
-		this.bytes = workspaceBytes(this.grid.words());
+		this.bytes = workspaceBytes(this.grid.words()) + (census == null ? 0 : CoastColumns.bytes(side));
 		lease.reserveRequired(PART, this.bytes);
 		boolean allocated = false;
 		try {
@@ -65,6 +73,7 @@ final class HybridPublication implements AutoCloseable {
 			this.admission = new long[SLOTS];
 			this.admitted = new byte[SLOTS];
 			this.patches = new LightPublicationBase(context, overlay, PATCH);
+			this.coast = census == null ? null : new CoastColumns(census, reader::owned, this.frame(), side, control);
 			lease.allocated(PART, this.bytes);
 			allocated = true;
 			this.columns = new PublicationColumns(lease, control);
@@ -140,8 +149,9 @@ final class HybridPublication implements AutoCloseable {
 	boolean light(long key) { return !this.grid.contains(this.shores, (int) (key >> 32), (int) key); }
 
 	/** The stored lattice frame, which holds every certified tile. Null unless clear native stencils give finite placements. */
-	Bounds provableFrame() {
-		if (!this.patches.convex()) return null;
+	Bounds provableFrame() { return this.patches.convex() ? this.frame() : null; }
+
+	private Bounds frame() {
 		var h = this.reader.header();
 		return new Bounds((int) Math.floor(h.originX), (int) Math.floor(h.originZ),
 			(int) Math.floor(h.originX + (h.width - 1) * h.spacing) + 1, (int) Math.floor(h.originZ + (h.height - 1) * h.spacing) + 1);
@@ -168,6 +178,12 @@ final class HybridPublication implements AutoCloseable {
 				this.delegate = null;
 			}
 		};
+	}
+
+	/** The columns at the coast when this tile is LIGHT, not certified as a whole and has any. Null otherwise. */
+	CoastColumns coast(long key, NativePublicationSurvey survey) {
+		return this.coast != null && this.light(key) && !this.certified(key, survey)
+			&& this.coast.any((int) (key >> 32), (int) key) ? this.coast : null;
 	}
 
 	boolean certified(long key, NativePublicationSurvey survey) {

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -98,6 +99,98 @@ class HeapReservationsTest {
 	void liveRouteReferencesCreditOnlyThePhysicalSlotWidth() {
 		assertEquals(4, HeapReservations.referenceBytes(true));
 		assertEquals(8, HeapReservations.referenceBytes(false));
+	}
+
+	/** Between two admissions the account cannot tell what a solve has allocated from what the game has. */
+	@Test
+	void aMandatoryRequestBetweenTwoAdmissionsCountsAsPartOfTheFirst() {
+		long max = 1000 * MIB;
+		var free = new AtomicLong(900 * MIB);
+		var account = new HeapReservations(new AdmissionCollector(() -> 0, () -> {}), () -> 0, max, free::get);
+		try (var solve = account.open()) {
+			// 900 MiB are free and 100 are held, so the whole workspace can have 800 MiB beside the reserve of 200.
+			solve.admitSolve(600 * MIB, 600 * MIB, 100 * MIB, 0, max, NOTHING);
+			free.set(500 * MIB);
+			assertThrows(HeapReservations.Shortage.class, () -> solve.parts(201 * MIB, 0, 0, 0, max, NOTHING));
+			assertThrows(HeapReservations.Shortage.class,
+				() -> solve.withinRoom(() -> solve.parts(200 * MIB + 1, 0, 0, 0, max, NOTHING)));
+			assertEquals(600 * MIB, account.reserved());
+			solve.withinRoom(() -> solve.parts(200 * MIB, 0, 0, 0, max, NOTHING));
+			assertEquals(800 * MIB, account.reserved());
+			solve.parts(0, 0, 0, 0, max, NOTHING);
+
+			// Now the solve names all of its 500 MiB, and the game has taken 150.
+			free.set(350 * MIB);
+			solve.admitSolve(650 * MIB, 650 * MIB, 100 * MIB, 0, max, NOTHING, 400 * MIB, 0);
+			assertThrows(HeapReservations.Shortage.class, () -> solve.withinRoom(() -> solve.parts(1, 0, 0, 0, max, NOTHING)));
+
+			// The game gives them back. The next strict request shows it.
+			free.set(900 * MIB);
+			solve.parts(MIB, 0, 0, 0, max, NOTHING);
+			free.set(350 * MIB);
+			assertThrows(HeapReservations.Shortage.class, () -> solve.parts(2 * MIB, 0, 0, 0, max, NOTHING), "strict without the mark");
+			solve.withinRoom(() -> solve.parts(150 * MIB, 0, 0, 0, max, NOTHING));
+			assertThrows(HeapReservations.Shortage.class, () -> solve.withinRoom(() -> solve.parts(150 * MIB + 1, 0, 0, 0, max, NOTHING)));
+		}
+	}
+
+	@Test
+	void theRoomThatASolveKeepsIsMissingForOthersOnly() {
+		long max = 1000 * MIB;
+		// The reserve is 200 MiB.
+		var free = new AtomicLong(max);
+		var account = new HeapReservations(new AdmissionCollector(() -> 0, () -> {}), () -> 0, max, free::get);
+		try (var solve = account.open(); var other = account.open()) {
+			solve.admitSolve(700 * MIB, 700 * MIB, 0, 0, max, NOTHING);
+			solve.keep(true);
+			solve.admitSolve(300 * MIB, 300 * MIB, 0, 0, max, NOTHING);
+			assertEquals(700 * MIB, account.reserved());
+			assertThrows(HeapReservations.Shortage.class, () -> other.admit(100 * MIB + (1 << 20), 100 * MIB + (1 << 20), max, NOTHING));
+			other.admit(100 * MIB, 100 * MIB, max, NOTHING);
+
+			// The game takes 300 MiB. Beside the other workspace 400 are left, too little for what is kept.
+			free.set(700 * MIB);
+			assertTrue(account.underPressure());
+			assertFalse(account.underPressureFor(Thread.currentThread()));
+			assertThrows(HeapReservations.Shortage.class, () -> solve.parts(100 * MIB + 1, 0, 0, 0, max, NOTHING));
+			solve.parts(100 * MIB, 0, 0, 0, max, NOTHING);
+			assertEquals(800 * MIB, account.reserved(), "a part has room in what is kept");
+			assertThrows(HeapReservations.Shortage.class, () -> solve.admitSolve(301 * MIB, 301 * MIB, 0, 0, max, NOTHING));
+
+			solve.keep(false);
+			assertEquals(500 * MIB, account.reserved());
+			free.set(max);
+			other.admit(400 * MIB, 400 * MIB, max, NOTHING);
+		}
+	}
+
+	@Test
+	void whatASolveWasGrantedIsNoEvidenceAgainstItsNextStep() {
+		long max = 1000 * MIB;
+		var free = new AtomicLong(900 * MIB);
+		var account = new HeapReservations(new AdmissionCollector(() -> 0, () -> {}), () -> 0, max, free::get);
+		try (var solve = account.open()) {
+			solve.admitSolve(600 * MIB, 600 * MIB, 100 * MIB, 0, max, NOTHING);
+			record Case(long workspace, long free, int rounds, MemoryVerdict.Ground ground) {}
+			for (var row : new Case[] {
+				// The solve holds up to 600 MiB of the 700. The account knows of 100 and misses 450 of the other 600.
+				new Case(700 * MIB, 350 * MIB, 2, null),
+				new Case(790 * MIB, 350 * MIB, 1, null),
+				new Case(790 * MIB, 350 * MIB, 2, MemoryVerdict.Ground.TWO_COLLECTIONS),
+				new Case(790 * MIB, 289 * MIB, 1, MemoryVerdict.Ground.ONE_COLLECTION),
+				new Case(801 * MIB, 350 * MIB, 0, MemoryVerdict.Ground.MAXIMUM_HEAP)}) {
+				free.set(row.free);
+				var refusal = assertThrows(HeapReservations.Shortage.class,
+					() -> solve.admitSolve(row.workspace, row.workspace, 100 * MIB, 0, max, NOTHING));
+				var earlier = new ArrayList<MemoryVerdict.Round>();
+				for (int i = row.rounds; i > 0; i--) {
+					long end = -20L * SECOND * (i - 1);
+					refusal = account.refusedAfter(new AdmissionCollector.Reading(row.free, true, true, end), refusal, solve.bytes());
+					earlier.add(refusal.need().round());
+				}
+				assertEquals(row.ground, account.ground(refusal.need(), earlier), row::toString);
+			}
+		}
 	}
 
 	@Test

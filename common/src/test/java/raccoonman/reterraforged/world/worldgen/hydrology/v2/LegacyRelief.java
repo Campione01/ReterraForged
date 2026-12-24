@@ -43,6 +43,7 @@ final class LegacyRelief {
     // Offline receipts only (RTF_A9_CPU). They never feed a decision.
     private int probeReason, spanDeep, spanNative, spanImmaterial, panelFloods;
     private long floods;
+    private int trials;
     // The capture journal is optional. Its arrays and the receipt built
     // from them live in the handoff room the memo already reserved, never
     // in the workspace, and the journal is dropped when they would not fit.
@@ -650,7 +651,8 @@ final class LegacyRelief {
         float start = flood.level[low] - ground[low];
         int first = low, high = flood.outlet[low];
         int accepted = 0;
-        while (low >= 0 && accepted < ROUNDS) {
+        trials = 0;
+        while (low >= 0 && accepted < ROUNDS && trials < stats.panelTrials) {
             in.control().check();
             attempted++;
             int ticks = resolve(anchor, low);
@@ -663,6 +665,7 @@ final class LegacyRelief {
                 count += ticks;
                 changes++;
                 accepted++;
+                trials = 0;
                 // Shared controls and the minimax crest may both have changed.
                 stalled.clear();
             }
@@ -693,6 +696,7 @@ final class LegacyRelief {
             trial(low);
             flood.compute(flood.trial);
             count(1);
+            trials++;
             int conflict = -1;
             for (int k = 0; k < ground.length; k++) {
                 if (!protectedHigh.get(k) && severe(k, flood.trial[k])) {
@@ -746,6 +750,7 @@ final class LegacyRelief {
             refresh(low);
             flood.compute(flood.trial);
             count(1);
+            trials++;
             if (flood.level[low] - flood.trial[low] >= old) break;
             low = -1;
             for (int k = 0; k < ground.length; k++) {

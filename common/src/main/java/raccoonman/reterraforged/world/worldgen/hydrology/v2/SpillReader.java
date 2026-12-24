@@ -5,8 +5,6 @@ import java.util.Arrays;
 /** Reads ownership, ground height and water level for drainage certification. */
 final class SpillReader {
     private static final int RASTER_EDGE = StoredForm.EDGE;
-    private static final int FLOOR_FLAGS = StoredForm.FLOODPLAIN | StoredForm.FILLED | StoredForm.LAKE;
-    private static final int SHAPED_SUPPORT = StoredForm.DEPOSIT | StoredForm.TERRACE_MASK | StoredForm.SUPPORT_BELT;
 
     private final StoredForm.Header header;
     private final TileSource tiles;
@@ -77,7 +75,8 @@ final class SpillReader {
             int tx = x.tile[localX];
             int tz = z.tile[localZ];
             StoredForm.Tile tile = tx < 0 || tz < 0 ? null : spill.tiles.tile(tx, tz);
-            if (tile == null || (tile.flags[z.nearest[localZ] + x.nearest[localX]] & StoredForm.OWNED) == 0) {
+            int nearest = z.nearest[localZ] + x.nearest[localX];
+            if (tile == null || (tile.flags[nearest] & StoredForm.OWNED) == 0) {
                 out.owned = false;
                 out.height = base;
                 out.water = Double.NaN;
@@ -117,8 +116,8 @@ final class SpillReader {
             int wz = localZ * 4;
             double dzq = 0.0;
             for (int b = 0; b < 4; b++) dzq += z.weights[wz + b] * rowSums[wx + b];
-            double dz = dzq * StoredForm.DZ_QUANTUM;
-            double hgt = base + dz;
+            double hgt = base + RasterStencil.change(dzq,
+                RasterStencil.support(spill.header.read, tile, nearest, x.offset[localX], z.offset[localZ]));
             double sea = spill.header.seaLevel;
             if (hgt < sea) {
                 double aboveSea = spill.header.read.landAboveSea;
@@ -151,18 +150,7 @@ final class SpillReader {
     }
 
     private static boolean plain(StoredForm.Tile tile, int first) {
-        int support2 = tile.support2 == null ? 0 : tile.support2[first];
-        if ((support2 & SHAPED_SUPPORT) != 0) return false;
-        int mask = FLOOR_FLAGS;
-        // Raised coastal supports can omit sea-node corrections or take the sea cap.
-        if ((support2 & StoredForm.RAISED) != 0) mask |= StoredForm.OCEAN;
-        byte[] flags = tile.flags;
-        int combined = 0;
-        for (int b = 0; b < 4; b++) {
-            int row = first + b * RASTER_EDGE;
-            combined |= flags[row] | flags[row + 1] | flags[row + 2] | flags[row + 3];
-        }
-        return (combined & mask) == 0;
+        return ColumnComposer.plain(tile.support2 == null ? 0 : tile.support2[first], RasterStencil.footprintFlags(tile.flags, first));
     }
 
     private static final class Axis {
@@ -170,6 +158,7 @@ final class SpillReader {
         private int[] tile = new int[0];
         private int[] first = new int[0];
         private int[] nearest = new int[0];
+        private double[] offset = new double[0];
         private int[] bin = new int[0];
         private int[] group = new int[0];
         private double[] weights = new double[0];
@@ -181,6 +170,7 @@ final class SpillReader {
                 tile = new int[edge];
                 first = new int[edge];
                 nearest = new int[edge];
+                offset = new double[edge];
                 bin = new int[edge];
                 group = new int[edge];
                 weights = new double[edge * 4];
@@ -204,7 +194,9 @@ final class SpillReader {
                 int origin = t * StoredForm.TILE - StoredForm.APRON_LO;
                 tile[local] = t;
                 first[local] = (i - 1 - origin) * rasterStride;
-                nearest[local] = ((int) Math.floor(u + 0.5) - origin) * rasterStride;
+                int node = (int) Math.floor(u + 0.5);
+                nearest[local] = (node - origin) * rasterStride;
+                offset[local] = u - node;
                 int c = (int) Math.floor((world - vectorOrigin) / ChannelVectors.INDEX_CELL);
                 bin[local] = c < 0 || c >= bins ? -1 : c * binStride;
                 CubicBSpline.weights(u - i, scratch);

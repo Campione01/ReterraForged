@@ -131,11 +131,7 @@ public class WorldLookup {
 	private boolean computeAccurate(Cell cell, int x, int z) {
 		int rx = this.cache.chunkToTile(x >> 4);
 		int rz = this.cache.chunkToTile(z >> 4);
-		Tile tile = this.cache.provide(rx, rz);
-		Cell c = tile.lookup(x, z);
-		if (c != null) {
-			cell.copyFrom(c);
-		}
+		this.cache.provide(rx, rz).read(x, z, cell);
 		this.classifyIslandBeach(cell);
 		return cell.terrain != null;
 	}
@@ -145,10 +141,7 @@ public class WorldLookup {
 		int rz = this.cache.chunkToTile(z >> 4);
 		Tile tile = this.cache.provideIfPresent(rx, rz);
 		if (tile != null) {
-			Cell c = tile.lookup(x, z);
-			if (c != null) {
-				cell.copyFrom(c);
-			}
+			tile.read(x, z, cell);
 			this.classifyIslandBeach(cell);
 			return cell.terrain != null;
 		}

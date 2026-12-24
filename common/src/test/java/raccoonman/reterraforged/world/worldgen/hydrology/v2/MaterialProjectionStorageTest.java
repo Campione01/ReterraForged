@@ -277,19 +277,19 @@ class MaterialProjectionStorageTest {
         var owner = new Account();
         var grid = new Grid();
         var ports = grid.flow.materialPorts = grid.project(CHANNEL.drainage().solveBase(START), CHANNEL, owner);
-        var tx = new EpochTransaction(grid.state, new EpochDrainage(grid.state, grid.flow),
-            ErosionParameters.builder().build(), owner, null);
-        var bank = new AdaptiveMemoryProjection.RollbackBank(false);
+        var topology = new EpochDrainage(grid.state, grid.flow);
+        var tx = new EpochTransaction(grid.state, topology, ErosionParameters.builder().build(), owner, null);
+        var bank = new AdaptiveMemoryProjection.RollbackBank(grid.state);
         var key = new Round6Contracts.EpochKey("projection", 15, 1);
         ports.transfer(ports.donor(0), ports.receiver(0), 0.125);
-        var loaded = bank.budget(grid.state, tx, ports, 0, DONORS, 1, false, false, false);
+        var loaded = bank.budget(tx, topology, ports, 0, DONORS, 1, 1, false, false, false);
         assertEquals(2_096, loaded.snapshot());
         tx.begin(key, new SedimentTransport.Report(), false, loaded);
         assertEquals(ports.bytes() + loaded.snapshot(), owner.live);
         ports.transfer(ports.donor(256), ports.receiver(256), -0.125);
         tx.commit();
 
-        var cancelled = bank.budget(grid.state, tx, ports, 0, DONORS, 1, false, false, false);
+        var cancelled = bank.budget(tx, topology, ports, 0, DONORS, 1, 1, false, false, false);
         assertEquals(0, cancelled.snapshot());
         tx.begin(key, new SedimentTransport.Report(), false, cancelled);
         assertEquals(ports.bytes(), owner.live);
@@ -324,13 +324,13 @@ class MaterialProjectionStorageTest {
         account.refuseGrowth = false;
         proposal.begin(next, new SedimentTransport.Report(), false);
         assertEquals(projection + saved, account.live);
-        assertEquals(scratch + projection + saved, ErosionSolver.validationIncrement(NODES, 0, DONORS, false, false, proposal));
+        assertEquals(scratch + projection + saved, ErosionSolver.validationIncrement(NODES, NODES, 0, DONORS, false, false, proposal));
         assertEquals(scratch + projection + saved + receipt,
-            ErosionSolver.validationIncrement(NODES, 258, 0, false, true, proposal));
+            ErosionSolver.validationIncrement(NODES, NODES, 258, 0, false, true, proposal));
         assertEquals(scratch + 2 * projection + saved + receipt,
-            ErosionSolver.validationIncrement(NODES, 258, DONORS, false, true, proposal));
+            ErosionSolver.validationIncrement(NODES, NODES, 258, DONORS, false, true, proposal));
         assertEquals(scratch + projection + saved + 30_960,
-            ErosionSolver.validationIncrement(NODES, 1, DONORS, false, false, proposal));
+            ErosionSolver.validationIncrement(NODES, NODES, 1, DONORS, false, false, proposal));
         assertEquals(131_856, ErosionSolver.materialBound(NODES, DONORS, true));
         assertEquals(241_284_816, ErosionSolver.materialBound(9_604_161, 870_175, true));
         assertEquals(88_757_136, ErosionSolver.materialBound(7_956_745, 312_958, true));

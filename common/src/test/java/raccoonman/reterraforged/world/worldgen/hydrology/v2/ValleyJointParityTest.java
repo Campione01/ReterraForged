@@ -202,9 +202,9 @@ class ValleyJointParityTest {
         assertNotNull(first, label);
         assertNotNull(second, label);
         // The midpoint between the controls belongs to both masks, in panel-local coordinates.
-        assertTrue(ValleyComponent.within(first.hot(), 2 * first.radius() + 1,
+        assertTrue(ValleyComponent.within(first.hot()::get, 2 * first.radius() + 1,
             first.radius() + SPACING, first.radius()), label);
-        assertTrue(ValleyComponent.within(second.hot(), 2 * second.radius() + 1,
+        assertTrue(ValleyComponent.within(second.hot()::get, 2 * second.radius() + 1,
             second.radius() - SPACING, second.radius()), label);
         var group = first.group();
         assertNotNull(group, label);
@@ -420,7 +420,8 @@ class ValleyJointParityTest {
                     for (boolean wide : new boolean[]{false, true}) {
                         var panel = memo.book.panel(in, i, wide);
                         if (panel == null) continue;
-                        held.add(List.of(i, panel.radius(), wide, panel.expansions(), panel.truncated(), panel.hot(), list(panel.basin())));
+                        held.add(List.of(i, panel.radius(), wide, panel.expansions(), panel.truncated(),
+                            LegacyJoint.columns(panel), list(panel.basin())));
                         if (panel.group() != null) held.add(List.of(list(panel.group().members()), list(panel.group().moves()),
                             panel.group().rows(), panel.group().rounds()));
                     }

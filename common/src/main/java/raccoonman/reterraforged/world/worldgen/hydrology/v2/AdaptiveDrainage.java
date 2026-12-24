@@ -14,6 +14,15 @@ public final class AdaptiveDrainage extends EvolutionEngine {
                 throw new IllegalArgumentException("unsupported adaptive sampling profile");
             }
         }
+
+        /** Edge in blocks of the squares of this profile that a regular grid of the given spacing moves its material between. */
+        public int square(int spacing) { return spacing == 1 ? thalweg : spacing == thalweg ? middle : coarse; }
+
+        /** Whether a node at block {@code at} has a neighbour on this axis in another square of the given edge. */
+        public static boolean besideSquare(long at, int spacing, int square) {
+            long own = Math.floorDiv(at, (long) square);
+            return Math.floorDiv(at - spacing, (long) square) != own || Math.floorDiv(at + spacing, (long) square) != own;
+        }
     }
 
     /** World block bounds, inclusive at the low edges and exclusive at the high edges. */

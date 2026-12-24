@@ -71,7 +71,7 @@ final class ColumnComposer {
             return;
         }
 
-        double support = rp.confinedTerrainWrites ? RasterStencil.writeSupport(t, nearest, u - nearX, v0 - nearZ) : 1.0;
+        double support = RasterStencil.support(rp, t, nearest, u - nearX, v0 - nearZ);
         double fu = u - iu;
         double fv = v0 - iv;
         CubicBSpline.weights(fu, out.wu);
@@ -88,11 +88,9 @@ final class ColumnComposer {
         // Revision 5b: one look at the support's OR of flags2; supports without deposits do no 5b work.
         int marks = t.support2 == null ? 0 : t.support2[firstRow];
         int flags = RasterStencil.footprintFlags(t.flags, firstRow);
-        // One test for all marks: each branch of its own would discard the compiled code when a session first takes it.
-        int shaped = marks & SHAPED | flags & FLOORS | (marks & StoredForm.RAISED) * (flags & StoredForm.OCEAN);
         double hgt;
-        if (shaped == 0 && !bare && trace == null) {
-            hgt = base + RasterStencil.interpolate(t.dz, firstRow, out.wu, out.wv) * StoredForm.DZ_QUANTUM * support;
+        if (plain(marks, flags) && !bare && trace == null) {
+            hgt = base + RasterStencil.change(RasterStencil.interpolate(t.dz, firstRow, out.wu, out.wv), support);
         } else {
             if (shapedColumn(r, x, z, base, bare, withTerraces, trace, t, firstRow, fu, fv, marks, flags, support, out)) return;
             hgt = out.height;
@@ -106,6 +104,15 @@ final class ColumnComposer {
             hgt = out.height;
         }
         finish(r, x, z, base, hgt, t, firstRow, nearest, fu, fv, bare, withJoins, shoreRead, out);
+    }
+
+    /**
+     * Whether the ground of a column is its base plus the stored change alone. The arguments are the unions of support2's marks
+     * and of the flags over the nodes of its support.
+     */
+    static boolean plain(int marks, int flags) {
+        // One test for all marks: each branch of its own would discard the compiled code when a session first takes it.
+        return (marks & SHAPED | flags & FLOORS | (marks & StoredForm.RAISED) * (flags & StoredForm.OCEAN)) == 0;
     }
 
     /** The answer for a column the overlay does not decide, and the scratch the phases hand on. */
@@ -210,7 +217,7 @@ final class ColumnComposer {
                 }
             }
         }
-        double dz = dzq * StoredForm.DZ_QUANTUM * support;
+        double dz = RasterStencil.change(dzq, support);
         floorW *= support;
         if (trace != null) {
             trace.tile = t;
@@ -316,10 +323,32 @@ final class ColumnComposer {
         double edgeW = 0.0;
         boolean manyCandidates = false;
         double channelDistance = rp.waterSearch;
-        beginChannels(t, firstRow, out);
-        if (ordinarySides) out.softBankSupport = softBank(t, nearest, support, rp.c4Hydraulics, out.shape);
-        if (section) DryBankCut.begin(out, hgt);
         boolean gorgeCandidates = r.gorgeCells != null && r.gorgeCells[cell];
+        ChannelWindow window = side ? ChannelWindow.at(r, x, z, cell, out) : null;
+        if (side) {
+            // A wet block needs nothing else from the channels around it, not even the lake at the head of one of them.
+            double nd = window.nearestWater(r, x, z, out);
+            if (nd < 1.0) {
+                wetChannel(r, base, hgt, out.waterSegment, out.waterParameter, nd, gorgeCandidates, out);
+                if (t.joins != null && withJoins) t.joins.apply(x, z, base, out);
+                return true;
+            }
+        }
+        beginChannels(t, firstRow, out);
+        if (!ordinarySides) {
+            window.measureDry(r, x, z, hgt, out);
+            double edge = window.nearestEdge;
+            if (waterDistance) out.distanceToWater = Math.min(Math.min(rp.waterSearch, edge), out.distanceToWater);
+            if (window.nearest >= 0) {
+                if (nearerEdge(r, x, z, cell, cx, cz, window.nearest, edge, window.nearestWidth)) edge = Double.POSITIVE_INFINITY;
+                hgt = sideBanks(r, x, z, hgt, support, t, nearest, offsetX, offsetZ, window.nearest, window.nearestT, edge,
+                    window.nearestWidth, floorAbs, window.crowded, out);
+            }
+            out.height = dryAt == null ? hgt : relictGround(r, x, z, hgt, cell, cx, cz, out);
+            return false;
+        }
+        out.softBankSupport = softBank(t, nearest, support, rp.c4Hydraulics, out.shape);
+        if (section) DryBankCut.begin(out, hgt);
         int streamEnd = -1;
         double nearE = Double.POSITIVE_INFINITY;
         double nearWl = 0.0;
@@ -330,20 +359,11 @@ final class ColumnComposer {
         double nearT = 0.0;
         double nearW = 0.0;
         int streamFrom = v.cellStart[cell];
-        boolean checkWet = r.pending != null && side;
-        boolean skipDry = false;
         for (int k = v.cellStart[cell], e = v.cellStart[cell + 1]; k < e; k++) {
             int q = v.cellSegment[k];
             if (!r.inOrdinaryCell(q, cx, cz)) continue;
             if (dryAt != null && dryAt[q]) continue;
-            if (checkWet) {
-                StreamBends.Outlet head = r.pending[streamAt[q]];
-                if (head != null && head.confirmed == null) {
-                    skipDry = bestNd < 1.0 || wetAhead(r, x, z, cx, cz, k, e);
-                    checkWet = false;
-                }
-            }
-            if (!skipDry && ordinarySides && q >= streamEnd) {
+            if (q >= streamEnd) {
                 if (!side) floorAbs = Math.max(floorAbs, streamFloor(rp, nearWl, nearS, ringFloor));
                 else if (nearQ >= 0 && ChannelBanks.sideAt(r, nearQ, nearE, nearW, wideW, hgt, gorgeCandidates)) {
                     floorAbs = Math.max(floorAbs, ChannelBanks.streamSide(r, nearQ, nearT, nearE, nearW, wideW, hgt, x, z,
@@ -368,9 +388,8 @@ final class ColumnComposer {
             double d = Math.sqrt(px * px + pz * pz);
             double w = v.width[q] + tt * (v.width[q + 1] - v.width[q]);
             double hw = Math.max(0.5 * w, rp.minHalfWidth);
-            // The normalized winner in side mode is only used to wet the block.
-            // The older bank blend also needs its dry winner.
-            if (!side || !(hw > 0.0) || d < hw) {
+            // The older bank blend also needs the dry winner.
+            if (!side) {
                 double nd = d / hw;
                 if (nd < bestNd) {
                     bestNd = nd;
@@ -380,9 +399,6 @@ final class ColumnComposer {
                     bestHw = hw;
                 }
             }
-            // Once certainly wet, no dry profile is consumed. Still test
-            // every subsequent segment for a strictly better wet winner.
-            if (skipDry || section && bestNd < 1.0) continue;
             if (waterDistance && d - hw < channelDistance) channelDistance = Math.max(0.0, d - hw);
             if (side && d < r.ringBand[q]) {
                 if (out.candidateCount < out.candidates.length) out.candidates[out.candidateCount++] = q;
@@ -399,8 +415,8 @@ final class ColumnComposer {
                             double top = r.sectionLevel(q, tt) + rp.freeboard;
                             DryBankCut.include(out, rp, q, tt, edgeDist, hgt, top, cap);
                         }
-                        if (ordinarySides && w > wideW) wideW = w;
-                        if (ordinarySides && edgeDist < nearE) {
+                        if (w > wideW) wideW = w;
+                        if (edgeDist < nearE) {
                             nearE = edgeDist;
                             nearQ = q;
                             nearT = tt;
@@ -778,7 +794,7 @@ final class ColumnComposer {
     }
 
     /** The old clamped quotient, with the two finite-length endpoint cases decided before division. */
-    private static double projectionT(double x, double z, double ex, double ez, double length2) {
+    static double projectionT(double x, double z, double ex, double ez, double length2) {
         if (!(length2 > 0.0)) return 0.0;
         double dot = x * ex + z * ez;
         if (dot > 0.0 && dot < length2) return dot / length2;
@@ -812,22 +828,23 @@ final class ColumnComposer {
         out.distanceToWater = 0.0;
     }
 
-    // An earlier dry candidate can project onto a lake's approach even
-    // when a later segment wets this very block. Before the first unresolved
-    // side in a cell, rule out that otherwise entirely unused dependency.
-    private static boolean wetAhead(FluvialReader r, int x, int z, int cx, int cz, int from, int end) {
+    /**
+     * Whether a channel outside the window has its water nearer to the dry block than the one found, segment edgeQ at distance
+     * edge. It shapes nothing here, but it takes the block out of the bank zone of the wider river behind it.
+     */
+    private static boolean nearerEdge(FluvialReader r, int x, int z, int cell, int cx, int cz, int edgeQ, double edge, double edgeW) {
         ChannelVectors v = r.v;
         ReadParameters rp = r.rp;
-        boolean[] dryAt = r.dryAt;
-        for (int k = from; k < end; k++) {
+        if (edge < rp.sideReach + rp.minBankBlocks || edge >= rp.bankBlendWidths * edgeW) return false;
+        for (int k = v.cellStart[cell], e = v.cellStart[cell + 1]; k < e; k++) {
             int q = v.cellSegment[k];
-            if (!r.inOrdinaryCell(q, cx, cz) || dryAt != null && dryAt[q]) continue;
+            if (!r.inOrdinaryCell(q, cx, cz) || r.dryAt != null && r.dryAt[q]) continue;
             double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
             double t = projectionT(x - (double) v.x[q], z - (double) v.z[q], ex, ez, ex * ex + ez * ez);
             double dx = v.x[q] + t * ex - x, dz = v.z[q] + t * ez - z;
             double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
-            double half = Math.max(0.5 * w, rp.minHalfWidth);
-            if (Math.sqrt(dx * dx + dz * dz) / half < 1.0) return true;
+            double other = Math.sqrt(dx * dx + dz * dz) - Math.max(0.5 * w, rp.minHalfWidth);
+            if (other < edge || other == edge && q < edgeQ) return true;
         }
         return false;
     }

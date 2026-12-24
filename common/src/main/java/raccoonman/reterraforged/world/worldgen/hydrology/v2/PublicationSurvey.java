@@ -10,6 +10,9 @@ public interface PublicationSurvey extends AdaptiveLakeShore.OwnedBase {
     /** Only a hybrid final placement view requests the additional component proof. */
     default boolean hybrid() { return false; }
 
+    /** Whether the top water block of a river may lie level with a bank, which still holds it. Natural courses allow it. */
+    default boolean levelBanks() { return false; }
+
     /** A rejected channel candidate consumes only its classification. A later numeric
      * use of the same cell, including a cached bank read, must still settle the base. */
     final class Probe {
@@ -41,7 +44,10 @@ public interface PublicationSurvey extends AdaptiveLakeShore.OwnedBase {
          */
         boolean ready();
 
-        /** Any worker. An UNKNOWN column is registered with the lane and decided by the next settle(). */
+        /**
+         * Any worker. An UNKNOWN column is registered with the lane and decided by the next settle(). One that is UNKNOWN again
+         * after that belongs to the coordinator alone, whose ordered read of it is prepared.
+         */
         Finite probe(int lane, int x, int z);
 
         /** Any worker, after each row. An abandoned row leaves no trace in the publication counters. */
@@ -89,7 +95,7 @@ public interface PublicationSurvey extends AdaptiveLakeShore.OwnedBase {
      */
     default HeldHeights heldHeights(long fixedBytes, long laneBytes, Runnable withdrawn) { return null; }
 
-    /** Optional ordered replay. A denied page selects a complete second walk after global resolution. */
+    /** Optional ordered replay. A denied page selects a complete second walk. */
     boolean reserve(long bytes);
 
     /** All replay pages are unreachable after emission or the first denied page. */

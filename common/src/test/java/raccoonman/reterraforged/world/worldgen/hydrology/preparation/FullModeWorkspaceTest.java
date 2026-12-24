@@ -6,6 +6,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationColumns;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -83,7 +84,8 @@ class FullModeWorkspaceTest {
 			assertEquals(resident + 4321, value.first());
 			assertEquals(value.flow().working(), value.working());
 			// The two ends of the frame are in tile -1 and 64 after shore expansion.
-			long light = HybridPublication.workspaceBytes(Math.ceilDiv(66 * 66, 64));
+			// The coast keeps the masks of 64 tiles, here of 32 blocks, for the courses of the rivers.
+			long light = HybridPublication.workspaceBytes(Math.ceilDiv(66 * 66, 64)) + 21_376;
 			long body = Integer.MAX_VALUE - 44L * graph.leaves() - 60;
 			long consumed = PublicationColumns.storageBound(graph.owned());
 			long merge = PublicationColumns.mergeBound(graph.owned(), body);
@@ -116,11 +118,23 @@ class FullModeWorkspaceTest {
 			preparation.plan(descriptor, new LandmassPreparation.Named(FluvialQuality.BALANCED)));
 		var layout = new NativeAdaptivePlacementBase.Layout(3, 2, 2);
 		var placement = new FullModeMemoryForecast.Placement(layout, 192L * 192 * 704 + (1L << 20), 32L << 20, true);
-		var input = preparation.memoryInput(plan, 16, placement);
+		var input = preparation.memoryInput(plan, 16, placement, HeapRegions.NONE);
 		var frame = new PreparationLattice(-2496, -5376, 12, 3297, 2913, true);
 		var grown = LatticeGrowth.canonical(frame, plan.rule().nodeBudget(), true).maximumFrame();
 		assertEquals(3383, grown.width());
 		assertEquals(2999, grown.height());
+		// Only the native engine has this projection.
+		String engine = System.setProperty("rtf.fluvial.evolutionEngine", "native");
+		try {
+			checkNativePhases(plan, input, frame, grown);
+		} finally {
+			if (engine == null) System.clearProperty("rtf.fluvial.evolutionEngine");
+			else System.setProperty("rtf.fluvial.evolutionEngine", engine);
+		}
+	}
+
+	private static void checkNativePhases(LandmassPreparation.Plan plan, FullModeMemoryForecast.Input input, PreparationLattice frame,
+			PreparationLattice grown) {
 		long columns = (1L + grown.maxX() - grown.originX()) * (1L + grown.maxZ() - grown.originZ());
 		var limits = plan.nativeLimits(grown, columns, plan.rule().nodeBudget());
 		var demand = FullModeWorkspace.occupancy(input, grown, limits, 11039);
@@ -138,7 +152,7 @@ class FullModeWorkspaceTest {
 			long exact = Math.min(limits.columnLimit(), Math.ceilDiv(2L * demand.active(), 3));
 			long added = Math.min(exact, limits.columnLimit() - exact);
 			int words = HybridPublication.ShoreGrid.enclosing(NativeAdaptiveDrainage.frame(grown, limits), 8, 128).words();
-			long extra = HybridPublication.workspaceBytes(words) + PublicationColumns.storageBound(exact)
+			long extra = HybridPublication.workspaceBytes(words) + 283_648 + PublicationColumns.storageBound(exact)
 				+ PublicationColumns.mergeBound(exact + added, 71 * exact + 47 * added);
 			long pages = 3073 + Math.min(exact, Math.ceilDiv(demand.active(), 1024L));
 			assertEquals(extra + pages * BlockCompositionAssembly.Lease.array(8L * 256),
@@ -165,6 +179,6 @@ class FullModeWorkspaceTest {
 		var b = AdaptiveMemoryProjection.project(bounds, profile, 2048, 4096, 65, ordinary, 0, 0);
 		assertEquals(2048 * 8 + 32, a.graph() - b.graph());
 		assertEquals(a.corridor(), b.corridor(), "route updates and repeated cell crossings do not grow a source index");
-		assertEquals(25088, a.replay() - b.replay());
+		assertEquals(20992, a.replay() - b.replay());
 	}
 }

@@ -70,6 +70,22 @@ public final class FluvialRepository {
 		}
 
 		/**
+		 * What an opened sealed world carries whose record names {@code producer}: {@link #of(Preset, long)} for this build's producer,
+		 * for the release 0.0.9 the same with that release's settings fingerprint.
+		 *
+		 * @throws IllegalArgumentException this build opens no world of that producer
+		 */
+		public static Identity ofWorld(Preset preset, long seed, int producer) {
+			ArtifactFingerprint settings = CanonicalSettingsFingerprint.ofWorld(preset.fluvialErosion(), producer);
+			if (settings == null) throw new IllegalArgumentException("This build opens no world of producer " + producer);
+			return of(preset, seed).withSettings(settings);
+		}
+
+		public Identity withSettings(ArtifactFingerprint settings) {
+			return new Identity(this.seed, this.inputFingerprint, settings, this.unitsPerNormalized, this.seaLevel);
+		}
+
+		/**
 		 * The sea level in blocks, the one definition for the solver's input, the raster header and this identity: RTF's land test is
 		 * cell.height > Levels.water, so the shoreline lies at Levels.water x worldHeight (62 for a preset sea level of 63), not at
 		 * Levels.waterLevel. Exactly this expression (float times int, then widened), so writer and reader agree bit for bit.

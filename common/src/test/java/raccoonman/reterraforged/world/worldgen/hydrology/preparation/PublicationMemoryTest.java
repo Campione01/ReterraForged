@@ -32,6 +32,7 @@ class PublicationMemoryTest {
 			account.handoff(1, () -> false);
 			account.reserveRequired("table", 40 * MIB);
 			account.allocated("table", 40 * MIB);
+			fixture.budget -= 40 * MIB + 1; // the table and the byte of the handoff are in the heap
 			assertTrue(account.reserve(64 * MIB, true));
 			account.mandatoryPublicationGrant(64 * MIB, "GENERATE");
 			assertEquals(138 * MIB, account.publicationGrantPeak());
@@ -53,21 +54,13 @@ class PublicationMemoryTest {
 		try (var fixture = new GraphAdmissionFixture(100 * MIB)) {
 			var owner = (LandmassPreparation.HeapAllowance) fixture.publication();
 			long before = fixture.reservations.reserved();
+			fixture.budget -= MIB; // the graph that the retry keeps is in the heap
 			var refusal = assertThrows(LandmassPreparation.HeapRefusal.class,
 				() -> owner.restoreAttempt(68 * MIB + 1, MIB));
 			assertEquals(100 * MIB + 1, refusal.outcome().memory().requiredBytes());
 			assertEquals(before, fixture.reservations.reserved());
 			owner.restoreAttempt(68 * MIB, MIB);
 			assertEquals(68 * MIB, fixture.reservations.reserved());
-		}
-	}
-
-	@Test
-	void publicationRetainsTheLastBasinColumnAndDefersOnlyFourTopologyArrays() {
-		for (var item : new int[][]{{9_604_161, 38_416_688}, {7_956_745, 31_827_024}}) {
-			int n = item[0];
-			assertEquals(16L * n, LandmassPreparation.HeapAllowance.retiredTopology(n));
-			assertEquals(4L * n + item[1], LandmassPreparation.HeapAllowance.publicationLayers(24L * n, n));
 		}
 	}
 
@@ -109,7 +102,7 @@ class PublicationMemoryTest {
 			assertThrows(CancellationException.class, () -> memory.handoff(material, () -> true));
 			assertSame(before, fixture.reservations.snapshot());
 			var denied = assertThrows(LandmassPreparation.HeapRefusal.class, () -> memory.handoff(material, () -> false));
-			assertEquals(2_904_129_808L + MARGIN, denied.outcome().memory().requiredBytes());
+			assertEquals(GraphAdmissionFixture.HANDOFF + MARGIN, denied.outcome().memory().requiredBytes());
 			assertSame(before, fixture.reservations.snapshot());
 			assertEquals(1, fixture.collector.collections(), "the interval still applies");
 			fixture.switchPublication(true, () -> false);
@@ -121,6 +114,30 @@ class PublicationMemoryTest {
 			assertEquals(denied.outcome().memory().requiredBytes() + material, exit.outcome().memory().requiredBytes());
 			assertSame(entered, fixture.reservations.snapshot());
 			assertFalse(fixture.reservations.underPressureFor(owner));
+		}
+	}
+
+	@Test
+	void afterAWaitAMandatoryGrantCountsAsPartOfTheHandoff() throws Exception {
+		try (var fixture = GraphAdmissionFixture.materialEpoch()) {
+			fixture.beforePublication();
+			fixture.switchPublication(true, () -> false);
+			var memory = fixture.publication();
+			fixture.free.addAndGet(8 * MIB);
+			assertTrue(memory.reserve(1, true));
+			// Product columns that the account does not know. The rest of the handoff still has its room.
+			fixture.free.addAndGet(-100 * MIB);
+			assertFalse(memory.reserve(8 * MIB - 1, true), "no grant before the heap has been read again");
+			memory.measure(8 * MIB);
+			assertFalse(memory.reserve(8 * MIB, true), "the handoff had eight MiB to spare");
+			assertFalse(memory.reserve(8 * MIB - 1, false), "an optional grant has to fit now");
+			assertTrue(memory.reserve(8 * MIB - 1, true));
+			memory.release();
+			fixture.free.addAndGet(100 * MIB);
+			fixture.switchPublication(true, () -> false);
+			assertTrue(memory.reserve(1, true));
+			fixture.free.addAndGet(-100 * MIB);
+			assertFalse(memory.reserve(1, true), "the next handoff begins without a wait");
 		}
 	}
 

@@ -95,8 +95,8 @@ public final class BlockFacts {
                 || (wet == WetKind.WETLAND && waterTopY != (long) solidTopY + 1)) {
                 throw new IllegalArgumentException("invalid exact block water interval");
             }
-            if (section != null && wet == WetKind.RIVER && section.bankY() != NO_Y && waterTopY >= section.bankY()) {
-                throw new IllegalArgumentException("exact water reaches its active bank");
+            if (section != null && wet == WetKind.RIVER && section.bankY() != NO_Y && waterTopY > section.bankY()) {
+                throw new IllegalArgumentException("exact water stands above its active bank");
             }
             if (sectionOnly && (section == null || wet != WetKind.RIVER || geometrySource < 0)) {
                 throw new IllegalArgumentException("section-only facts require an active river survey");

@@ -135,6 +135,8 @@ public final class RiverCapture {
     private byte[] hopVictim;
     private byte[] hopHead;
 
+    long heldBytes(HeapRegions regions) { return regions.bytes(label) + regions.bytes(hopVictim) + regions.bytes(hopHead); }
+
     public RiverCapture(Lattice lattice) {
         this.lattice = lattice;
     }
@@ -181,8 +183,8 @@ public final class RiverCapture {
     }
 
     /**
-     * FlowRouting.computeReceivers for one node (steepest link, then the dither toward the steeper 45-degree neighbour with
-     * the node's fixed hash), on z or on the surface a rescale makes. The fixed outlet rule (base: none) is the caller's.
+     * The receiver that {@link FlowRouting#computeReceivers} gives one node next, on z or on the surface a rescale makes, -1 in a pit.
+     * The fixed outlet rule (base: none) is the caller's.
      */
     static int receiverOf(Lattice lat, ErosionParameters p, float[] z, Rescaled view, int i) {
         int[] off = lat.offset;
@@ -205,14 +207,7 @@ public final class RiverCapture {
             int right = (best + 1) & 7;
             float zl = view == null ? z[i + off[left]] : view.at(i + off[left]);
             float zr = view == null ? z[i + off[right]] : view.at(i + off[right]);
-            double sl = (zi - zl) * inv[left];
-            double sr = (zi - zr) * inv[right];
-            int side = sl >= sr ? left : right;
-            double sideSlope = Math.max(sl, sr);
-            if (sideSlope > 0.0) {
-                double pSide = sideSlope / (bestSlope + sideSlope);
-                if (FlowRouting.ditherHash(p.seed, i) < pSide * p.dither) best = side;
-            }
+            best = FlowRouting.spread(p, i, best, bestSlope, (zi - zl) * inv[left], (zi - zr) * inv[right]);
         }
         return i + off[best];
     }

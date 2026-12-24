@@ -18,9 +18,6 @@ class EpochScratchTest {
         var lakes = new LakeEvolution(lattice);
         var shared = new LateralPlanation(lattice, true, lakes);
         var separate = new LateralPlanation(lattice, true);
-        assertEquals(5, ErosionSolver.SHARED_SCRATCH_BYTES_PER_NODE);
-        assertEquals(ErosionSolver.SHARED_SCRATCH_BYTES_PER_NODE, shared.sharedScratchBytesPerNode(lakes));
-        assertEquals(0, separate.sharedScratchBytesPerNode(lakes));
         Arrays.fill(lakes.scratchNodes(), -1);
         Arrays.fill(lakes.scratchHeights(), Float.NaN);
         // The id of the first knob pass. A stamp left by another step would hide a knob.
@@ -65,6 +62,28 @@ class EpochScratchTest {
     }
 
     @Test
+    void whatTheKernelsKeepBetweenTheStepsIsCounted() {
+        var lattice = new Lattice(WIDTH, WIDTH, 1);
+        var columns = new EpochColumns(lattice.size, false);
+        var work = new EpochWork();
+        work.lakes = new LakeEvolution(lattice, columns);
+        work.planation = new LateralPlanation(lattice, true, work.lakes);
+        work.diffusion = new CorrectionDiffusion(lattice);
+        work.valley = new EpochSlopeRelaxation(lattice, true, null);
+        work.sediment = new SedimentTransport(lattice, columns);
+        work.capture = new RiverCapture(lattice);
+        try (var rows = new RowParallel(3)) {
+            var state = planeAndDrain(lattice, work.planation, work.lakes, rows);
+            work.diffusion.prepare(state, PARAMETERS);
+            // The second pass meets a sea that has its shoals already, and allocates its marks for them.
+            var river = riverToTheSea(lattice);
+            for (int pass = 0; pass < 2; pass++) carry(river, work.sediment, rows);
+        }
+        var held = new HeldArrays(columns, columns.heights(), columns.shape(), columns.nodes(), columns.ids(), columns.marks()).from(work);
+        assertEquals(held.bytes(), work.heldBytes(HeapRegions.NONE), held::toString);
+    }
+
+    @Test
     void transportIgnoresWhatOtherStepsLeftInItsColumns() {
         var lattice = new Lattice(WIDTH, WIDTH, 1);
         for (int threads : new int[] {1, 3}) {
@@ -89,8 +108,10 @@ class EpochScratchTest {
                     assertArrayEquals(SparseColumns.plain(expected.seaFill), SparseColumns.plain(actual.seaFill));
                 }
                 long marks = 3L * Long.BYTES * Math.ceilDiv(lattice.size, Long.SIZE);
-                assertEquals((long) Float.BYTES * lattice.size + marks, separate.retainedTransportScratchBytes());
-                assertEquals(marks, shared.retainedTransportScratchBytes(), "the shared column has another owner");
+                // The list of a shoal, the room of the one lake and the nodes that it holds.
+                long lists = 256L * Integer.BYTES + (Integer.BYTES + 4L * Double.BYTES) + (Double.BYTES + (3L + 16) * Integer.BYTES);
+                assertEquals(marks + lists, shared.retainedTransportScratchBytes(), "the shared columns have another owner");
+                assertEquals(2L * Float.BYTES * lattice.size + marks + lists, separate.retainedTransportScratchBytes());
             }
         }
     }

@@ -110,16 +110,17 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * continents, whether the lattice encloses the landmass) comes from the caller again.
  * <p>
  * Unsealed stores support the Decision 19 development migration that drops older seeds and discards older explored entries.
- * Sealed stores keep these entries and report the incompatible version.
+ * Players' worlds are sealed. They keep every entry: a world of the release 0.0.9 stays as that release stored it, and landmasses
+ * of this build are added beside the old ones; any other older producer is refused.
  */
 public final class LandmassStore {
 	/** Layout 5 binds the imported world record to its exact transport identity and producer. */
 	public static final int LAYOUT_VERSION = 5;
 	public static final ArtifactLimits LIMITS = FluvialRepository.LIMITS;
 	private static final Logger LOGGER = LogManager.getLogger("ReTerraForged");
-	/** Decision 19: what a log line about a stale landmass adds. */
-	public static final String STALE_SEAMS = "No landscape of an older build was released; in a development world, chunks generated before keep their rivers"
-		+ " and a seam where they meet the recomputed rivers is accepted";
+	/** Decision 19: what a log line about a stale landmass adds. Only unsealed stores come to it. */
+	public static final String STALE_SEAMS = "Only a development world without an import seal does this, players' worlds keep their landmasses;"
+		+ " chunks generated before keep their rivers, and a seam where they meet the recomputed rivers is accepted";
 	private static final String RASTER_SUFFIX = ArtifactKey.suffix(ArtifactKind.RASTER);
 	private static final String VECTORS_SUFFIX = ArtifactKey.suffix(ArtifactKind.VECTORS);
 	private static final String RILLS_SUFFIX = ArtifactKey.suffix(ArtifactKind.RILLS);
@@ -259,6 +260,9 @@ public final class LandmassStore {
 	private final EntryAdmission admission;
 	private volatile RepairProbe repairProbe = (step, domainId) -> {
 	};
+	private final Object markLock = new Object();
+	/** The producer named by the world's {@link NewerLandmassMark}, 0 without one. */
+	private int markedProducer;
 	private final LongAdder staleDiscarded = new LongAdder();
 	private final Set<String> staleRasters = ConcurrentHashMap.newKeySet();
 
@@ -557,20 +561,38 @@ public final class LandmassStore {
 	 * @throws FluvialOverlayUnavailableException a failure of the world: CORRUPT, BOUND_ELSEWHERE or UNSUPPORTED_VERSION
 	 */
 	public static LandmassStore open(Path storeRoot, FluvialRepository.Identity expected, Consumer<String> warn) throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, null, null, warn, EntryAdmission.SHARED, Map.of());
+		return openStore(storeRoot, expected, null, null, warn, EntryAdmission.SHARED, Map.of(), OlderWorldSettings.NONE);
 	}
 
 	/** Test hook: {@link #open} with its own free-heap reading and collection for entry reads. */
 	static LandmassStore open(Path storeRoot, FluvialRepository.Identity expected, Consumer<String> warn, EntryAdmission admission)
 		throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, null, null, warn, admission, Map.of());
+		return openStore(storeRoot, expected, null, null, warn, admission, Map.of(), OlderWorldSettings.NONE);
 	}
 
-	/** Opens a sealed world against its exact current inputs. */
+	/** The settings fingerprint a sealed world of an older producer carries for the caller's preset; null when this build opens no such world. */
+	@FunctionalInterface
+	public interface OlderWorldSettings {
+		OlderWorldSettings NONE = producer -> null;
+
+		@Nullable ArtifactFingerprint of(int prodAlgorithmVersion);
+	}
+
+	/** Opens a sealed world of this build's producer against its exact current inputs. */
 	public static LandmassStore openSealed(Path storeRoot, FluvialRepository.Identity expected, IslandDomainFingerprint expectedDomain,
 		FluvialTransportIdentity expectedTransport, Consumer<String> warn) throws FluvialOverlayUnavailableException {
+		return openSealed(storeRoot, expected, expectedDomain, expectedTransport, OlderWorldSettings.NONE, warn);
+	}
+
+	/**
+	 * Opens a sealed world against its exact inputs. The producer its record names decides which settings fingerprint is expected:
+	 * the one in {@code expected} for this build's, the one of {@code older} for an earlier one. Nothing else may differ, and the store
+	 * keeps the identity its world was made with.
+	 */
+	public static LandmassStore openSealed(Path storeRoot, FluvialRepository.Identity expected, IslandDomainFingerprint expectedDomain,
+		FluvialTransportIdentity expectedTransport, OlderWorldSettings older, Consumer<String> warn) throws FluvialOverlayUnavailableException {
 		return openStore(storeRoot, expected, Objects.requireNonNull(expectedDomain), Objects.requireNonNull(expectedTransport), warn, EntryAdmission.SHARED,
-			Map.of());
+			Map.of(), Objects.requireNonNull(older));
 	}
 
 	/** Opens an unsealed canonical world. Legacy seeded identities are refused before an old quality fingerprint can mask their age. */
@@ -598,7 +620,8 @@ public final class LandmassStore {
 	public static LandmassStore openCanonicalWithPredecessors(Path storeRoot, FluvialRepository.Identity expected,
 		IslandDomainFingerprint expectedDomain, Consumer<String> warn, Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
 		throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, Objects.requireNonNull(expectedDomain), null, warn, EntryAdmission.SHARED, Map.copyOf(predecessors));
+		return openStore(storeRoot, expected, Objects.requireNonNull(expectedDomain), null, warn, EntryAdmission.SHARED, Map.copyOf(predecessors),
+			OlderWorldSettings.NONE);
 	}
 
 	/**
@@ -719,12 +742,12 @@ public final class LandmassStore {
 
 	private static LandmassStore openStore(Path storeRoot, FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
 		@Nullable FluvialTransportIdentity expectedTransport, Consumer<String> warn, EntryAdmission admission,
-		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
+		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors, OlderWorldSettings older)
 		throws FluvialOverlayUnavailableException {
 		LandmassStore store;
 		try {
 			store = admitted(admission.opening(), admission.freeHeap(),
-				() -> openOnce(storeRoot, expected, expectedDomain, expectedTransport, warn, admission, predecessors));
+				() -> openOnce(storeRoot, expected, expectedDomain, expectedTransport, warn, admission, predecessors, older));
 		} catch (MemoryRefusedException refused) {
 			throw notEnoughMemory(storeRoot.toString(), refused);
 		} catch (FluvialOverlayUnavailableException | RuntimeException | OutOfMemoryError failure) {
@@ -739,7 +762,7 @@ public final class LandmassStore {
 
 	private static LandmassStore openOnce(Path storeRoot, FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
 		@Nullable FluvialTransportIdentity expectedTransport, Consumer<String> warn, EntryAdmission admission,
-		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
+		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors, OlderWorldSettings older)
 		throws FluvialOverlayUnavailableException {
 		Path directory = directory(storeRoot);
 		String where = storeRoot.toString();
@@ -762,9 +785,18 @@ public final class LandmassStore {
 		}
 		WorldRecord world = WorldRecord.parse(encoded, where);
 		if (expectedTransport != null) {
-			requireSealedIdentity(world, expected, expectedTransport, where);
-			LandmassStore store = construct(storeRoot, expected, world, warn, admission);
-			store.requireCanonicalIdentityOnce(expected, Objects.requireNonNull(expectedDomain));
+			FluvialRepository.Identity carried = expected;
+			FluvialTransportIdentity transport = expectedTransport;
+			if (world.prodAlgorithmVersion() != StoredFormFiles.PROD_ALGORITHM_VERSION) {
+				ArtifactFingerprint settings = older.of(world.prodAlgorithmVersion());
+				if (settings == null) throw WorldRecord.unsupportedProducer(world.prodAlgorithmVersion(), where);
+				carried = expected.withSettings(settings);
+				transport = expectedTransport.withShaping(settings);
+			}
+			requireSealedIdentity(world, carried, transport, where);
+			LandmassStore store = construct(storeRoot, carried, world, warn, admission);
+			store.requireCanonicalIdentityOnce(carried, Objects.requireNonNull(expectedDomain));
+			store.requireNoNewerProducer(where);
 			store.recoverPendingCommits(where);
 			store.verifySeeded(where);
 			store.verifySealedCoverage(where);
@@ -2417,12 +2449,37 @@ public final class LandmassStore {
 		RillPlanArtifact.read(this.artifacts, key, id, prepared.storedFormHash());
 	}
 
+	private void requireNoNewerProducer(String where) throws FluvialOverlayUnavailableException {
+		synchronized (this.markLock) {
+			try {
+				this.markedProducer = NewerLandmassMark.read(this.directory);
+			} catch (IOException unreadable) {
+				// It keeps older builds out and holds nothing of the landscape. The next landmass stored writes it again.
+				this.warn.accept("The landscape in " + where + " is used without its mark for older builds: " + unreadable.getMessage());
+			}
+			if (this.markedProducer > StoredFormFiles.PROD_ALGORITHM_VERSION) {
+				throw FluvialOverlayUnavailableException.unsupportedVersion("the landscape in " + where + " holds landmasses of producer algorithm "
+					+ this.markedProducer + " (this build reads " + StoredFormFiles.PROD_ALGORITHM_VERSION + ")", VersionDirection.NEWER);
+			}
+		}
+	}
+
+	/** Before the landmass is stored: a world begun by an older build is from now on refused by that build when it is opened. */
+	private void markNewerProducer(int producer) throws IOException {
+		if (this.world.seal() == null || producer <= this.world.prodAlgorithmVersion()) return;
+		synchronized (this.markLock) {
+			if (producer <= this.markedProducer) return;
+			NewerLandmassMark.write(this.directory, producer);
+			this.markedProducer = producer;
+		}
+	}
+
 	private void recoverPendingCommits(String where) throws FluvialOverlayUnavailableException {
 		try (DirectoryStream<Path> files = Files.newDirectoryStream(this.directory, "*" + PendingLandmassCommit.SUFFIX)) {
 			for (Path file : files) {
 				String name = file.getFileName().toString();
 				String id = name.substring(0, name.length() - PendingLandmassCommit.SUFFIX.length());
-				if (!LandmassEntry.isDomainId(id)) continue;
+				if (!LandmassEntry.isDomainId(id) || name.equals(NewerLandmassMark.FILE_NAME)) continue;
 				var publication = this.publicationLock(id);
 				if (!publication.tryLock()) continue;
 				try {
@@ -2530,6 +2587,7 @@ public final class LandmassStore {
 
 	private void commitEntry(LandmassEntry entry, Probe probe, List<WorldFluvialManifestV4.EnvelopeRef> geometry) throws IOException {
 		String id = entry.domainId();
+		if (entry.ready()) this.markNewerProducer(entry.storedForm().prodAlgorithmVersion());
 		var receipt = this.world.seal() == null ? null : LandmassCommitReceipt.of(entry, geometry);
 		Path target = this.directory.resolve(entry.fileName());
 		byte[] encoded = entry.serialize();
@@ -2617,12 +2675,13 @@ public final class LandmassStore {
 		return new Slot(entry, null, encoded.length);
 	}
 
+	// A world begun by an older build holds that build's landmasses and newer ones. None is older than its record.
 	private StoredFormReader reader(LandmassEntry entry) throws StoredLandmassException {
 		LandmassEntry.StoredFormRef stored = entry.storedForm();
 		if (this.world.seal() != null && stored.storedFormVersion() != this.world.storedFormVersion()) {
 			throw unsupported(entry.domainId(), StoredLandmassException.Part.RASTER, "stored form", stored.storedFormVersion(), this.world.storedFormVersion());
 		}
-		if (this.world.seal() != null && stored.prodAlgorithmVersion() != this.world.prodAlgorithmVersion()) {
+		if (this.world.seal() != null && stored.prodAlgorithmVersion() < this.world.prodAlgorithmVersion()) {
 			throw unsupported(entry.domainId(), StoredLandmassException.Part.RASTER, "producer algorithm", stored.prodAlgorithmVersion(),
 				this.world.prodAlgorithmVersion());
 		}

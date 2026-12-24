@@ -70,6 +70,11 @@ public final class LakeEvolution {
     int[] scratchIds() { return columns.ids(); }
     byte[] scratchMarks() { return columns.marks(); }
 
+    /** Heap bytes of the lists and the heap, beside the step columns. */
+    long heldBytes(HeapRegions regions) {
+        return heap.heldBytes(regions) + regions.bytes(region) + regions.bytes(rim) + regions.bytes(pit) + regions.bytes(comp);
+    }
+
     // This prefix is free between lake passes. A consumer must finish
     // before update fills the region column or a later pass borrows it.
     int[] scratchLengths() { return region; }
@@ -245,7 +250,6 @@ public final class LakeEvolution {
         int count = 0;
         int n = lattice.size;
         int[] off = lattice.offset;
-        int regionSize = 0;
         int candidates = n;
         if (workers != null) {
             candidates = lakes == 0 ? 0 : selectDirty(workers, st, DIRTY_DROP, dirty, parent);
@@ -267,9 +271,54 @@ public final class LakeEvolution {
                 }
             }
         }
-        if (count == 0) return 0;
+        if (count != 0) reflood(st, p, footprint, workers != null, candidates, dirty);
+        return count;
+    }
+
+    /**
+     * Lowers every lake to the river that runs along its shore below its water. {@link #update} leaves a rim alone that has dropped by
+     * DIRTY_DROP or less. A river on such a rim has no way into the lake and would keep beside it, on land narrower than a bank. The
+     * lake at the height of its rim is the steepest way for that river. The water that has left the lake by its outlet may lie below
+     * it. {@code flow} holds the receivers and areas of the present ground. The drainage has to be rebuilt if any lake was lowered.
+     * Returns the number of such lakes.
+     */
+    int lowerToRivers(ErosionState st, ErosionParameters p, FlowRouting flow, RowParallel workers) {
+        if (st.lakeCount == 0) return 0;
+        takeColumns();
+        boolean[] low = new boolean[st.lakeCount], beside = new boolean[st.lakeCount];
+        int wet = selectDirty(workers, st, 0f, low, parent), count = 0;
+        for (int at = 0; at < wet; at++) {
+            int i = parent[at], id = st.lakeId.get(i);
+            if (!low[id] || beside[id]) continue;
+            for (int offset : lattice.offset) {
+                int j = i + offset;
+                if (st.lakeId.get(j) >= 0 || !st.active(j) || !(st.z[j] < st.lakeLevel[id]) || !(flow.area[j] >= p.areaChannel)
+                    || leavesLake(st, flow, id, j)) continue;
+                beside[id] = true;
+                count++;
+                break;
+            }
+        }
+        if (count != 0) reflood(st, p, null, true, wet, beside);
+        return count;
+    }
+
+    /** Whether the water of a lake passes this node on its way from the outlet, before it has left the shore. */
+    private boolean leavesLake(ErosionState st, FlowRouting flow, int lake, int node) {
+        for (int i = st.lakeOutlet[lake]; i >= 0 && st.active(i); i = flow.receiver[i]) {
+            if (i == node) return true;
+            boolean shore = false;
+            for (int offset : lattice.offset) shore |= st.lakeId.get(i + offset) == lake;
+            if (!shore) return false;
+        }
+        return false;
+    }
+
+    /** Floods these lakes again from their rims. {@code candidates} counts the nodes to look at: a prefix of the parent column, or all. */
+    private void reflood(ErosionState st, ErosionParameters p, boolean[] footprint, boolean listed, int candidates, boolean[] dirty) {
+        int lakes = dirty.length, regionSize = 0;
         for (int at = 0; at < candidates; at++) {
-            int i = workers == null ? at : parent[at];
+            int i = listed ? parent[at] : at;
             int id = st.lakeId.get(i);
             if (id < 0 || !dirty[id]) continue;
             if (regionSize == region.length) region = java.util.Arrays.copyOf(region, regionSize * 2);
@@ -315,7 +364,6 @@ public final class LakeEvolution {
         clearFloors(st, regionSize, rimSize);
         for (int q = 0; q < regionSize; q++) mark[region[q]] = 0;
         for (int q = 0; q < rimSize; q++) mark[rim[q]] = 0;
-        return count;
     }
 
     /**

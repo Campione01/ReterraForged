@@ -23,7 +23,7 @@ final class CompositionRows implements BlockFacts.GroupedRows {
 
     /** Coordinator. The table of these rows, in the segment of the lease where it has one. */
     static BlockFacts pack(BlockCompositionAssembly.Rows rows, Lease lease) {
-        if (rows.size == 0 || !rows.active.sectioned() || !(lease instanceof BlockFacts.MaterialLease owner)
+        if (rows.size == 0 || !(lease instanceof BlockFacts.MaterialLease owner)
                 || owner.materialWorkers() == null) return BlockFacts.fromOrdered(rows, rows.size, lease);
         int groups = Math.ceilDiv(rows.size, GROUP_ROWS);
         long bytes = 32 + Lease.array(8L * (groups + 1)) + 2 * Lease.array(4L * groups);

@@ -18,7 +18,7 @@ public class ExactProfileAssemblyTest {
     }
 
     @Test
-    void crossingASegmentBoundaryRestoresItsAxisBeforeTheGlobalSolveAndOrderedRewalk() {
+    void crossingASegmentBoundaryRestoresItsAxisBeforeTheOrderedRewalk() {
         var form = river();
         form.vectors.z[2] = 20;
         var order = new ArrayList<Long>();
@@ -43,46 +43,37 @@ public class ExactProfileAssemblyTest {
     }
 
     @Test
-    void originalIdsKeepEmptySlotsAndTheSixtyThreeStepBoundary() {
-        try (var table = new ExactProfileAssembly.Stations(8192, BlockCompositionAssembly.Lease.none())) {
+    void originalIdsKeepEmptySlots() {
+        try (var table = new ExactProfileAssembly.Stations(8192, BlockCompositionAssembly.Lease.none(), false)) {
             int s = table.intern(7400, 0, 0);
             assertEquals(0, s);
             assertEquals(1, table.intern(3, 0, 0));
             assertEquals(-1, table.slot(4));
             assertEquals(s, table.slot(7400));
             assertEquals(s, table.intern(7400, 0, 0));
-            table.contact(s, 63);
-            table.contact(s, 64);
-            assertTrue(table.connects(s, 63, true));
-            assertFalse(table.connects(s, 64, true));
-            assertFalse(table.connects(s, 0, false));
-            table.joined(s);
-            assertTrue(table.connects(s, 0, false));
-            assertFalse(table.connects(s, 0, true));
-            assertEquals(128 + 32 + 8192 * 4 + 32 + 4 * 8 + 48 + 3 * 32 + 2048 * 128, table.bytes());
+            assertEquals(128 + 32 + 8192 * 4 + 32 + 4 * 8 + 48 + 2 * 32 + 2048 * 92, table.bytes());
             assertEquals(table.bytes(), ExactProfileAssembly.Stations.bytes(8192, 2));
-            assertEquals(80_791_536L, BlockCompositionAssembly.stationBytes(32_089, 454, 456_615, 456_615, 456_615, 0));
-            assertEquals(95_880_672L, BlockCompositionAssembly.stationBytes(30_416, 509, 542_421, 542_421, 542_421, 0));
+            assertEquals(44_249_072L, ExactProfileAssembly.stationBytes(32_089, 454, 456_615, 456_615));
+            assertEquals(52_471_616L, ExactProfileAssembly.stationBytes(30_416, 509, 542_421, 542_421));
         }
     }
 
     @Test
-    void joinedStationsMatchTheOriginalStationRowsAndRefuseAsOneTree() {
+    void joinedStationsMatchTheOriginalStationRowsAndAreRefusedOneByOne() {
         for (boolean forward : new boolean[]{false, true}) {
             var form = confluence(forward);
             for (boolean missing : new boolean[]{false, true}) {
                 AdaptiveLakeShore.OwnedBase raw = (x, z) -> missing && x == 0 && z == -7 ? Double.NaN : 96;
                 var actual = compile(form, raw, SolveControl.NONE);
-                assertEquals(missing ? 0 : 1, actual.certifiedTrees());
-                assertEquals(missing ? 1 : 0, actual.refusedTrees());
                 assertEquals(10, actual.surveyedColumns());
+                assertTrue(missing == actual.columns().size() < 10);
                 assertEquals(originalConfluence(form, raw), actual.columns());
             }
         }
     }
 
     @Test
-    void slopingTreesMatchTheOriginalSolveAndFallBackIndependently() {
+    void slopingStationsMatchTheOriginalRowsAndFallBackIndependently() {
         var form = confluence(true);
         var v = form.vectors;
         // Streams 0 and 2 meet at (0,0). Stream 1 has two equally close columns at every step.
@@ -95,15 +86,16 @@ public class ExactProfileAssemblyTest {
         v.depth[2] = 10;
         v.depth[3] = 7;
         v.width[2] = 2;
-        for (int bank : new int[]{82, 80}) {
+        int kept = 0;
+        for (int bank : new int[]{96, 82, 80}) {
             AdaptiveLakeShore.OwnedBase raw = (x, z) -> x == -3 && z == 1 ? bank : 96;
-            var expected = originalSlopes(form, raw, bank == 82);
+            var expected = originalSlopes(form, raw);
             var actual = compile(form, raw, SolveControl.NONE);
             try (var columns = actual.columns()) {
                 assertEquals(15, actual.surveyedColumns());
-                assertEquals(bank == 82 ? 2 : 1, actual.certifiedTrees());
-                assertEquals(bank == 82 ? 0 : 1, actual.refusedTrees());
                 assertEquals(expected, columns);
+                if (bank == 96) kept = columns.size();
+                else assertTrue(columns.size() < kept, "the bank of one column refuses its station");
             }
         }
     }
@@ -111,18 +103,12 @@ public class ExactProfileAssemblyTest {
     private record Point(int x, int z, int bed, int water, int segment, int station) {}
 
     private static final class OriginalStation {
-        Point centre;
-        int lowest, cut = Integer.MIN_VALUE, high = Integer.MIN_VALUE;
-        int floor = Integer.MAX_VALUE, target = Integer.MAX_VALUE, bank = Integer.MAX_VALUE;
-        int upper = Integer.MAX_VALUE, needed, bed, water;
+        int high = Integer.MIN_VALUE, floor = Integer.MAX_VALUE, bank = Integer.MAX_VALUE;
         double left, right;
-        boolean solved;
     }
 
-    // The old object rows in 4762d9fa. On these straight arms all members tie for centre,
-    // so the first z,x visit wins. Use the terrain reader only for the unsolved inputs.
-    private static List<ExactProfileAssembly.Column> originalSlopes(StoredForm form, AdaptiveLakeShore.OwnedBase raw,
-                                                                    boolean joinedFeasible) {
+    // The object rows of 4762d9fa for straight arms, without its solver. Use the terrain reader only for the measured inputs.
+    private static List<ExactProfileAssembly.Column> originalSlopes(StoredForm form, AdaptiveLakeShore.OwnedBase raw) {
         var rows = new OriginalStation[9];
         Arrays.setAll(rows, i -> new OriginalStation());
         var points = new ArrayList<Point>();
@@ -139,15 +125,7 @@ public class ExactProfileAssemblyTest {
                 var p = new Point(x, z, (int) Math.floor(sample.height), (int) Math.floor(sample.water), q, id);
                 points.add(p);
                 var row = rows[id];
-                double depth = form.vectors.depth[q] + t * (form.vectors.depth[q + 1] - form.vectors.depth[q]);
-                int limit = Math.min(p.bed, (int) Math.floor(sample.water - depth));
-                if (row.centre == null) {
-                    row.centre = p;
-                    row.lowest = limit;
-                }
-                row.cut = Math.max(row.cut, limit);
                 row.floor = Math.min(row.floor, p.bed);
-                row.target = Math.min(row.target, p.water);
                 row.high = Math.max(row.high, p.water);
                 for (int side = 0; side < 4; side++) {
                     int nx = x + (side == 1 ? -1 : side == 2 ? 1 : 0);
@@ -161,46 +139,14 @@ public class ExactProfileAssemblyTest {
                 }
             }
         }
-        assertEquals(joinedFeasible, solveOriginal(rows, 0, 1, 6, 7, 8, 2));
-        assertTrue(solveOriginal(rows, 3, 4, 5));
         var result = new ArrayList<ExactProfileAssembly.Column>();
         for (var p : points) {
             var row = rows[p.station];
-            if (!row.solved && row.high >= row.bank) continue;
-            int water = row.solved ? row.water : p.water;
-            int bed = row.solved && row.centre == p ? row.bed : Math.min(p.bed, water - 1);
-            int floor = row.solved ? Math.min(row.floor, row.bed) : row.floor;
-            var section = new BlockFacts.Section(row.bank, floor, row.left, row.right);
-            result.add(new ExactProfileAssembly.Column(p.x, p.z, p.bed, p.water, bed, water, p.segment, section, p.station, null));
+            if (row.high >= row.bank) continue;
+            var section = new BlockFacts.Section(row.bank, row.floor, row.left, row.right);
+            result.add(new ExactProfileAssembly.Column(p.x, p.z, p.bed, p.water, p.segment, section, p.station, null));
         }
         return result;
-    }
-
-    // Original three passes with the fixture's topology supplied independently of packed station ranks.
-    private static boolean solveOriginal(OriginalStation[] rows, int... order) {
-        int[] receiver = {1, 2, -1, 4, 5, -1, 7, 8, 2};
-        for (int i : order) {
-            var row = rows[i];
-            int r = receiver[i];
-            row.upper = Math.min(row.upper, row.bank - 1);
-            if (r < 0) row.upper = Math.min(row.upper, row.target);
-            else rows[r].upper = Math.min(rows[r].upper, row.upper);
-        }
-        for (int k = order.length - 1; k >= 0; k--) {
-            int i = order[k], r = receiver[i];
-            var row = rows[i];
-            row.needed = r < 0 ? row.lowest : Math.max(row.lowest, rows[r].needed);
-            int lower = Math.max(Math.max(row.cut, row.needed) + 1, r < 0 ? row.target : rows[r].water);
-            if (row.needed > row.centre.bed || lower > row.upper) return false;
-            row.water = Math.max(lower, Math.min(row.upper, row.target));
-            row.bed = Math.min(row.centre.bed, row.water - 1);
-        }
-        for (int i : order) {
-            int r = receiver[i];
-            if (r >= 0) rows[r].bed = Math.min(rows[r].bed, rows[i].bed);
-            rows[i].solved = true;
-        }
-        return true;
     }
 
     private static StoredForm confluence(boolean forward) {
@@ -226,8 +172,7 @@ public class ExactProfileAssemblyTest {
             .withLandformFacts(LandformFacts.of(List.of(), List.of(), List.of(), pieces));
     }
 
-    // Object-per-station reference for two straight arms. All centres are on the axis,
-    // so the pinned 80 plane and its 76 bed also describe the untreated fallback.
+    // Object-per-station reference for two straight arms.
     private static List<ExactProfileAssembly.Column> originalConfluence(StoredForm form, AdaptiveLakeShore.OwnedBase base) {
         var reader = new FluvialReader(form);
         var frontiers = new ActiveBankFrontier.SectionSurvey[9];
@@ -242,7 +187,7 @@ public class ExactProfileAssemblyTest {
                 int q = sample.geometrySegment;
                 int station = q / 2 * 3 + Math.min(2, (int) (3 * sample.geometryParameter));
                 if (pass == 1) {
-                    if (!refused[station]) result.add(new ExactProfileAssembly.Column(x, z, 76, 80, 76, 80, q,
+                    if (!refused[station]) result.add(new ExactProfileAssembly.Column(x, z, 76, 80, q,
                         frontiers[station].section(76), station, null));
                     continue;
                 }
@@ -272,7 +217,6 @@ public class ExactProfileAssemblyTest {
             ordinary.add(BlockWindow.key(x, z));
             return raw(x, z);
         }, SolveControl.NONE);
-        assertEquals(1, expected.certifiedTrees());
         assertTrue(expected.columns().size() > 2048);
         assertEquals(0, expected.columns().stream().filter(c -> c.x() == 0 && c.z() == 0)
             .findFirst().orElseThrow().geometrySource(), "the first equal-distance segment owns the joint");
@@ -283,17 +227,17 @@ public class ExactProfileAssemblyTest {
         for (int allowed : new int[] {Integer.MAX_VALUE, 0, 1}) {
             var publication = new Probe(allowed);
             var result = compile(form, publication, SolveControl.NONE);
-            assertEquals(List.of("PLAN", "MEASURE", "RESOLVE", "REPLAY", "COMPOSE"), publication.stages);
+            assertEquals(List.of("PLAN", "MEASURE", "REPLAY", "RESOLVE", "COMPOSE"), publication.stages);
+            assertEquals(publication.releases, publication.releasedBeforeRays, "the transects may need the credit of the recording");
             assertIterableEquals(plan, publication.requests);
             assertEquals(expected.surveyedColumns(), result.surveyedColumns());
-            assertEquals(expected.certifiedTrees(), result.certifiedTrees());
-            assertEquals(expected.refusedTrees(), result.refusedTrees());
             assertIterableEquals(expected.columns(), result.columns());
-            assertEquals(publication.bytes / 25_088, publication.attached);
+            assertEquals(publication.bytes / 20_992, publication.attached);
+            assertEquals(allowed == Integer.MAX_VALUE ? 0 : 1, publication.walks);
             assertEquals(allowed == 0 ? 0 : 1, publication.releases);
             if (allowed == Integer.MAX_VALUE) {
                 assertTrue(publication.pages > 1);
-                assertTrue(publication.bytes >= 6L * Integer.BYTES * result.surveyedColumns());
+                assertTrue(publication.bytes >= 5L * Integer.BYTES * result.surveyedColumns());
                 assertIterableEquals(ordinary.subList(0, split), publication.reads);
             } else {
                 assertEquals(allowed + 1, publication.pages, "stop recording at the first denied page");
@@ -410,58 +354,50 @@ public class ExactProfileAssemblyTest {
 
     @Test
     void everyRadixPassChecksBothScansAndRetiresScratchOnCancellation() {
-        for (boolean hybrid : new boolean[]{false, true}) {
-            class SortProbe extends Probe implements BlockCompositionAssembly.Lease, SolveControl {
-                long scratch;
-                int checks;
+        class SortProbe extends Probe implements BlockCompositionAssembly.Lease, SolveControl {
+            long scratch;
+            int checks;
 
-                SortProbe() { super(Integer.MAX_VALUE); }
-                @Override public boolean hybrid() { return hybrid; }
-                @Override public void allocated(String part, long bytes) {
-                    if (part.equals("profile-sort")) scratch += bytes;
-                }
-                @Override public void retire(String part, long bytes) {
-                    if (part.equals("profile-sort")) scratch -= bytes;
-                }
-                // The river fits one polling interval and uses six count/scatter passes.
-                @Override public boolean cancelled() { return scratch > 0 && ++checks == 12; }
-                @Override public void progress(String phase, double fraction) {}
+            SortProbe() { super(Integer.MAX_VALUE); }
+            @Override public void allocated(String part, long bytes) {
+                if (part.equals("profile-sort")) scratch += bytes;
             }
-            var source = new SortProbe();
-            assertThrows(CancellationException.class, () -> compile(river(), source, source));
-            assertEquals(hybrid ? "RESOLVE" : "REPLAY", source.stages.getLast());
-            assertEquals(0, source.scratch);
+            @Override public void retire(String part, long bytes) {
+                if (part.equals("profile-sort")) scratch -= bytes;
+            }
+            // The river fits one polling interval and uses six count/scatter passes.
+            @Override public boolean cancelled() { return scratch > 0 && ++checks == 12; }
+            @Override public void progress(String phase, double fraction) {}
         }
+        var source = new SortProbe();
+        assertThrows(CancellationException.class, () -> compile(river(), source, source));
+        assertEquals("REPLAY", source.stages.getLast());
+        assertEquals(0, source.scratch);
     }
 
     @Test
-    void hybridContactChecksVisitATreeWithoutAnyAlignedRow() {
-        var form = confluence(true);
-        // Separate stream 1. Only the first tree owns raw row zero.
-        form.vectors.receiving[1] = -1;
-        form.vectors.x[2] = form.vectors.x[3] = 8;
-        class ContactProbe extends Probe implements BlockCompositionAssembly.Lease, SolveControl {
-            boolean gate, secondTree;
-            int checks;
+    void profileMemoryIsReturnedOnFailedAllocation() {
+        for (String part : List.of("profile-columns", "profile-sort")) {
+            class Account extends Probe implements BlockCompositionAssembly.Lease {
+                long pending, live;
 
-            ContactProbe() { super(Integer.MAX_VALUE); }
-            @Override public boolean hybrid() {
-                if (gate) secondTree = true;
-                return true;
+                Account() { super(Integer.MAX_VALUE); }
+                @Override public void reserveRequired(String name, long bytes) { if (name.startsWith("profile-")) pending += bytes; }
+                @Override public void allocated(String name, long bytes) {
+                    if (name.equals(part)) throw new IllegalStateException(part);
+                    if (!name.startsWith("profile-")) return;
+                    assertTrue(pending >= bytes);
+                    pending -= bytes;
+                    live += bytes;
+                }
+                @Override public void retire(String name, long bytes) { if (name.startsWith("profile-")) live -= bytes; }
             }
-            @Override public void allocated(String part, long bytes) {
-                if (part.equals("profile-contacts") && stages.getLast().equals("RESOLVE")) gate = true;
-            }
-            @Override public void retire(String part, long bytes) {
-                if (part.equals("profile-contacts")) gate = false;
-            }
-            // One bed walk and two graph walks. A raw-index check misses the bed walk.
-            @Override public boolean cancelled() { return gate && secondTree && ++checks == 3; }
-            @Override public void progress(String phase, double fraction) {}
+            var account = new Account();
+            assertEquals(part, assertThrows(IllegalStateException.class, () -> compile(river(), account, SolveControl.NONE)).getMessage());
+            assertEquals(0, account.pending);
+            assertEquals(0, account.live);
+            assertEquals(1, account.releases);
         }
-        var source = new ContactProbe();
-        assertThrows(CancellationException.class, () -> compile(form, source, source));
-        assertFalse(source.gate);
     }
 
     @Test
@@ -516,6 +452,24 @@ public class ExactProfileAssemblyTest {
         assertTrue(empty.requests.isEmpty());
     }
 
+    @Test
+    void aBankLevelWithTheWaterHoldsARiverOfANaturalCourse() {
+        for (int low = 79; low <= 81; low++) for (boolean natural : new boolean[] {false, true}) {
+            int bank = low;
+            var base = new Probe(Integer.MAX_VALUE) {
+                @Override public double height(int x, int z) { return Math.min(super.height(x, z), x >= 8 && x < 12 ? bank : 96); }
+                @Override public boolean levelBanks() { return natural; }
+            };
+            var columns = compile(river(), base, SolveControl.NONE).columns();
+            assertTrue(columns.get(columns.search(BlockWindow.key(4, 0))).section().bankY() > 80);
+            int at = columns.search(BlockWindow.key(10, 0));
+            assertEquals(bank > 80 || natural && bank == 80, at >= 0, "a bank at " + bank + ", natural " + natural);
+            if (at < 0) continue;
+            assertEquals(bank, columns.get(at).section().bankY());
+            assertEquals(80, columns.block(at).waterTopY());
+        }
+    }
+
     private static ExactProfileAssembly.Result compile(StoredForm form, AdaptiveLakeShore.OwnedBase base, SolveControl control) {
         return ExactProfileAssembly.compile(form, base, new Round6Contracts.Quantizer() {
             @Override public int solidTopY(double ground) { return (int) Math.floor(ground); }
@@ -533,19 +487,23 @@ public class ExactProfileAssemblyTest {
         final List<Long> requests = new ArrayList<>(), reads = new ArrayList<>();
         final int allowed;
         boolean prepared;
-        int pages, attached, releases;
+        int pages, attached, releases, releasedBeforeRays, walks;
         long bytes;
 
         @Override public void replayAllocated(long payload) {
-            assertEquals(24_576, payload);
-            assertEquals(++attached * 25_088L, bytes);
+            assertEquals(20_480, payload);
+            assertEquals(++attached * 20_992L, bytes);
         }
 
         @Override public void releaseReplay() { releases++; }
+        @Override public void replayWalk() { walks++; }
 
         Probe(int allowed) { this.allowed = allowed; }
 
-        @Override public void stage(String name) { stages.add(name); }
+        @Override public void stage(String name) {
+            stages.add(name);
+            if (name.equals("RESOLVE")) releasedBeforeRays = releases;
+        }
         @Override public boolean reserve(long increment) {
             assertEquals("MEASURE", stages.getLast());
             assertTrue(increment > 0);
@@ -583,7 +541,7 @@ public class ExactProfileAssemblyTest {
         return result;
     }
 
-    /** Two wet rows in tiles -8 through 8. The low bank forces the initial 80 plane down to 79. */
+    /** Two wet rows in tiles -8 through 8. */
     public static BlockCompositionAssembly.Result twoRows(AdaptiveLakeShore.OwnedBase base) {
         var form = river(2);
         var vectors = form.vectors;
@@ -597,7 +555,7 @@ public class ExactProfileAssemblyTest {
         float[] heights = new float[lattice.size];
         var state = new ErosionState(lattice, heights, new byte[lattice.size], heights, heights, 63);
         var quantizer = new Round6Contracts.Quantizer() {
-            public int solidTopY(double ground) { return Math.min(80, (int) Math.floor(ground)); }
+            public int solidTopY(double ground) { return (int) Math.floor(ground); }
             public int waterTopY(double water) { return (int) Math.floor(water); }
         };
         return BlockCompositionAssembly.compile(form, state, base, quantizer, SolveControl.NONE);

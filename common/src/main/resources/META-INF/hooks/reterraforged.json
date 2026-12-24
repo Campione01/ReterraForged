@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "addon": "reterraforged",
-  "addonVersion": "0.0.9.1",
+  "addonVersion": "0.0.10",
   "hosts": [
     {
       "modId": "minecraft",

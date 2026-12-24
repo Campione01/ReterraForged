@@ -36,6 +36,43 @@ final class EpochRollbackLayer {
             + AdaptiveLeaves.arrayBytes((long) Integer.BYTES * (MASK + BLOCK)));
     }
 
+    /** Heap bytes of a layer with every page in use while all parts are being saved. */
+    static long maximumBytes(int nodes) {
+        long page = AdaptiveLeaves.arrayBytes((long) Integer.BYTES * PAGE);
+        return fixedBytes(nodes) + nodes / PAGE * page
+            + (nodes % PAGE == 0 ? 0 : AdaptiveLeaves.arrayBytes((long) Integer.BYTES * (nodes % PAGE)));
+    }
+
+    /** Heap bytes at most of the copies of a column of which never more than {@code open} pages are in use, wherever they lie. */
+    static long maximumBytes(int nodes, int open) {
+        long blocks = Math.ceilDiv(nodes, BLOCK);
+        long words = (long) open * SparseWords.PAGE + MASK * Math.min(open, blocks);
+        // Each part begins a page of its own.
+        return Math.min(maximumBytes(nodes), fixedBytes(nodes)
+            + (words / PAGE + parts(nodes)) * AdaptiveLeaves.arrayBytes((long) Integer.BYTES * PAGE));
+    }
+
+    /** Heap bytes at most while {@code column} is saved over what {@code old} still holds. A null has nothing. */
+    static long bytes(EpochRollbackLayer old, SparseWords column) {
+        int nodes = column.size();
+        long used = 0;
+        for (int part = 0; part < parts(nodes); part++) {
+            int from = start(part), to = end(part, nodes), last = Math.ceilDiv(to, PAGE), kept = 0;
+            if (old != null) for (int page = from / PAGE; page < last; page++) if (old.pages[page] != null) kept++;
+            // A saved block keeps the words of its open pages and a mask, or all its words when that is shorter.
+            int open = column.openPages(from, to);
+            long words = Math.min(to - from, (long) open * SparseWords.PAGE + (long) MASK * Math.min(open, Math.ceilDiv(to - from, BLOCK)));
+            used += Math.max(kept, Math.ceilDiv(words, (long) PAGE));
+        }
+        return Math.min(maximumBytes(nodes), fixedBytes(nodes) + used * AdaptiveLeaves.arrayBytes((long) Integer.BYTES * PAGE));
+    }
+
+    // The layer, its blank block, both bitmaps, the directory and what the save tasks allocate.
+    private static long fixedBytes(int nodes) {
+        return 56 + AdaptiveLeaves.arrayBytes((long) Integer.BYTES * BLOCK)
+            + 3 * AdaptiveLeaves.arrayBytes((long) Long.BYTES * Math.ceilDiv(nodes, PAGE)) + scratchBytes(nodes);
+    }
+
     static int start(int part) { return part * PART; }
     static int end(int part, int nodes) { return (int) Math.min(nodes, (part + 1L) * PART); }
 

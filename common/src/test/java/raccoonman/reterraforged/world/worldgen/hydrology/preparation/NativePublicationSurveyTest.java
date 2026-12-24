@@ -638,10 +638,10 @@ class NativePublicationSurveyTest {
 	}
 
 	@Test
-	void twoRowsOfSeventeenTilesReuseMeasuredCuts() {
+	void twoRowsOfEditsInSeventeenTilesLoadEachTileOnce() {
 		var expected = ExactProfileAssemblyTest.twoRows(NativePublicationSurveyTest::riverHeight).facts().columns();
 		for (int z : new int[]{1, 2}) {
-			var tiles = expected.stream().filter(c -> c.z() == z && c.overridesPlacement())
+			var tiles = expected.stream().filter(c -> c.z() == z && c.wet() == Round6Contracts.WetKind.RIVER)
 				.map(c -> Math.floorDiv(c.x(), 8)).distinct().toList();
 			assertEquals(java.util.stream.IntStream.rangeClosed(-8, 8).boxed().toList(), tiles);
 		}
@@ -669,9 +669,13 @@ class NativePublicationSurveyTest {
 			int composeLoads = JsonParser.parseString(scan.metrics()).getAsJsonObject().get("lookupLoads").getAsInt();
 			int profileAndCompose = full.get();
 			int before = renders.get();
+			// A section needs no height for its material. The same columns as edits do.
+			var edits = actual.stream().filter(c -> c.wet() == Round6Contracts.WetKind.RIVER)
+				.map(c -> new BlockFacts.Column(c.x(), c.z(), c.solidTopY(), c.waterTopY(), c.wet(), c.material(), c.materialDepth(),
+					c.materialSource(), c.bareBedrock(), c.geometrySource(), c.section(), c.faces(), c.layers())).toList();
+			scan.materialColumns(edits);
 			scan.stage("MATERIAL");
-			for (var column : actual) {
-				if (!column.overridesPlacement()) continue;
+			for (var column : edits) {
 				int x = column.x(), z = column.z();
 				assertEquals(riverHeight(x, z), scan.height(x, z));
 				assertEquals(riverHeight(x, z == 1 ? 0 : 3), scan.height(x, z == 1 ? 0 : 3));
@@ -990,7 +994,7 @@ class NativePublicationSurveyTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(longs = {0, 25_088, 131_072})
+	@ValueSource(longs = {0, 20_992, 131_072})
 	void boundedProfileReplaysOnlyCompleteRecordingsAndNeverUsesScalar(long replayRoom) {
 		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
 		long tile = 64L * 64 * 704 + 16L * 32 * 32 * 4;
@@ -1034,7 +1038,7 @@ class NativePublicationSurveyTest {
 			assertEquals(replayRoom < 131_072, metrics.get("replayWalk").getAsBoolean());
 			assertEquals(replayRoom < 131_072 ? 8 : 4, metrics.get("profileBatches").getAsInt());
 			if (replayRoom < 131_072) assertEquals(replayRoom, metrics.get("replayPeakBytes").getAsLong());
-			else assertTrue(metrics.get("replayPeakBytes").getAsLong() > 25_088);
+			else assertTrue(metrics.get("replayPeakBytes").getAsLong() > 20_992);
 
 			// Later transects must use full tiles, including the first nonfinite ordered column.
 			assertTrue(scan.finiteHeight(100_000, 1));

@@ -29,6 +29,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 /** Fits small tributaries and lake outlets to the finished terrain without changing the solve. */
 public final class RillPlanner {
 	private static final int MIN_SOURCE_LENGTH = 12;
+	/** With natural courses a spring lies at least this many widths of its river's head above it. A shorter thread looks like a flaw. */
+	private static final int MIN_SOURCE_WIDTHS = 4;
 	private static final int MAX_SOURCE_LENGTH = 112;
 	private static final int MIN_SOURCE_RELIEF = 4;
 	private static final int MAX_LAKE_LENGTH = 256;
@@ -734,9 +736,11 @@ public final class RillPlanner {
 			Waypoint headPoint = new Waypoint(channel.x[0], channel.z[0], this.routing.area[head]);
 			Endpoint end = new Endpoint(-1, stream, headPoint, this.joinRadius());
 			int count = this.sourceDonors(head);
+			int least = !this.network.params.naturalCourses ? MIN_SOURCE_LENGTH
+				: Math.max(MIN_SOURCE_LENGTH, (int) Math.ceil(MIN_SOURCE_WIDTHS * channel.width[0]));
 			boolean eligible = false;
 			for (int j = 0; j < count; j++) {
-				Route route = this.sourceRoute(head, this.donors[j], headPoint, channel.water[0], end);
+				Route route = this.sourceRoute(head, this.donors[j], headPoint, channel.water[0], end, least);
 				if (route == null) continue;
 				if (!eligible) this.eligibleSources++;
 				eligible = true;
@@ -747,7 +751,7 @@ public final class RillPlanner {
 			}
 		}
 
-		private Route sourceRoute(int head, int donor, Waypoint headPoint, double headWater, Endpoint end) {
+		private Route sourceRoute(int head, int donor, Waypoint headPoint, double headWater, Endpoint end, int least) {
 			this.guide.begin(headPoint, true);
 			int node = head;
 			double length = 0;
@@ -756,7 +760,7 @@ public final class RillPlanner {
 				length += this.distance(node, donor);
 				if (length > MAX_SOURCE_LENGTH) break;
 				this.guide.add(this.point(donor));
-				if (firstRelief == 0 && length >= MIN_SOURCE_LENGTH && this.state.z[donor] - headWater >= MIN_SOURCE_RELIEF) {
+				if (firstRelief == 0 && length >= least && this.state.z[donor] - headWater >= MIN_SOURCE_RELIEF) {
 					firstRelief = length;
 				}
 				if (firstRelief > 0 && length >= firstRelief + 24) break;
@@ -769,7 +773,7 @@ public final class RillPlanner {
 			}
 			if (firstRelief == 0) return null;
 			this.guide.finish(this.network.params.seed ^ head);
-			return new Route(this.guide, null, end, firstRelief);
+			return new Route(this.guide, null, end, firstRelief, least);
 		}
 
 		private int sourceDonors(int receiver) {
@@ -874,7 +878,7 @@ public final class RillPlanner {
 			Route rejected = this.lakeRoute(donor, false);
 			Endpoint end = rejected.end;
 			var receiving = new Endpoint(end.lake, end.stream, end.anchor, Math.min(16, end.radius + 4));
-			var route = new Route(rejected.guide, rejected.start, receiving, rejected.distanceToRelief);
+			var route = new Route(rejected.guide, rejected.start, receiving, rejected.distanceToRelief, 0);
 			this.outcome = LAST_RETRY;
 			if (!this.fit(route, true).retryLake()) return;
 			this.outcome = COMPLETE;
@@ -1059,7 +1063,7 @@ public final class RillPlanner {
 				!tarnRoute || this.routing.receiver[donor] == outlet);
 			Endpoint end = new Endpoint(lower, lower >= 0 ? -1 : this.streamOf[trace.node] - 1, this.guide.last, this.joinRadius());
 			this.guide.finish(this.network.params.seed ^ outlet);
-			return new Route(this.guide, start, end, trace.length);
+			return new Route(this.guide, start, end, trace.length, 0);
 		}
 
 		/** Includes the actual donor edge and every D8 edge to the first lake or stream, in that order. */
@@ -1157,7 +1161,8 @@ public final class RillPlanner {
 		}
 	}
 
-	private record Route(Guide guide, Spill start, Endpoint end, double distanceToRelief) {
+	/** @param least blocks from its spring to its river, for a source */
+	private record Route(Guide guide, Spill start, Endpoint end, double distanceToRelief, int least) {
 		boolean source() {
 			return this.start == null;
 		}
@@ -1801,7 +1806,7 @@ public final class RillPlanner {
 
 		private Cell finished(Step step) {
 			if (this.route.source()) {
-				if (step.steps < MIN_SOURCE_LENGTH || this.route.guide.length - step.cell.projection.station < MIN_SOURCE_LENGTH - 2
+				if (step.steps < this.route.least || this.route.guide.length - step.cell.projection.station < this.route.least - 2
 					|| this.open.top(step.downstream) != step.top) return null;
 				return step.top - step.key.receivingY >= MIN_SOURCE_RELIEF && this.contained(step, null, step.top) ? step.cell : null;
 			}

@@ -28,6 +28,8 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest.Origin;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ExactProfileAssemblyTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RegularMemoryProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
@@ -60,7 +62,7 @@ class RegularMemoryForecastTest {
 		}
 	}
 
-	@Test void editorDispatchesTheOwnerIslandAtEightGiBButRefusesFour(@TempDir Path directory) throws Exception {
+	@Test void editorDispatchesTheOwnerIslandAtThreeGiBButRefusesTwoAndAHalf(@TempDir Path directory) throws Exception {
 		// K3 shares the owner's filters and vertical settings. Restore the owner's
 		// continental field and terrain instead of using the 3,000-block factory island.
 		var json = fixture("islands-d240-k3");
@@ -92,13 +94,15 @@ class RegularMemoryForecastTest {
 		assertFalse(input.plan().profile().isFast());
 		assertEquals(9_604_161, input.lattice().nodes());
 		long peak = FullModeMemoryForecast.MODEL.estimate(input).bytes();
-		assertTrue(peak >= 4_795_627_804L && peak <= (3914L << 20) * 5 / 4, "regular projection " + peak);
-		var small = account(4L << 30, CLIENT_USED);
+		// What the solver itself has live after a collection is 1,614 MiB at most, less a quiet game's 90 MiB.
+		assertTrue(peak >= 1524L << 20 && peak <= (1614L << 20) * 3 / 2, "regular projection " + peak);
 		var start = new FluvialPreparationService.StartWindow(input.plan(), () -> false);
+		assertNull(FluvialPreparationService.editorMemory(List.of(input), account(3L << 30, CLIENT_USED), FullModeMemoryForecast.MODEL, start));
+		var small = account(5L << 29, CLIENT_USED);
 		var refusal = FluvialPreparationService.editorMemory(List.of(input), small, FullModeMemoryForecast.MODEL, start);
 		assertNotNull(refusal);
 		assertEquals(FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY, refusal.kind());
-		assertEquals(new FluvialPreparationRefusedException.Forecast(6144, 4096, false), refusal.forecast());
+		assertEquals(new FluvialPreparationRefusedException.Forecast(3072, 2560, false), refusal.forecast());
 		var game = account(MAX, 1280L << 20);
 		assertTrue(game.forecast(null, peak, MAX - (1280L << 20), game.snapshot(), Origin.OTHER, false).available() >= peak);
 		assertTrue(peak > small.editorForecast(peak, false).available());
@@ -112,34 +116,45 @@ class RegularMemoryForecastTest {
 		assertEquals(8704, FluvialPreparationRefusedException.displayedHeapMiB(reading.minimumHeap(Origin.EDITOR)));
 	}
 
-	@Test void regularStagesRespectObservedHeapAndMandatoryGrants() {
-		// Replay the resolved maximum frames and growth charges from the Final inputs
-		// without asking a machine's current terrain setup to rediscover three islands.
+	/** Heap bytes of the headroom, the allowance for the geometry and the mask of so many points, which a solve has beside everything else. */
+	private static long surroundings(int points) { return (32L << 20) + (64L << 20) + 32L * points; }
+
+	/**
+	 * What two recorded solves asked for at most in each stage, without the height pool and the other grants that may be refused. Of the
+	 * second, which is older, without the proof pages and the second coast that no solve asks for any more, and without what its joins asked
+	 * for before they counted the panels that differ.
+	 */
+	@Test void theForecastCoversWhatRecordedSolvesAskedForAndIsClose() {
 		var preset = syntheticPreset();
 		var prep = new LandmassPreparation(preset, TestContexts.noise(preset), 42L, true);
 		var plan = (LandmassPreparation.Plan) prep.plan(LandmassPreparationTest.descriptor(preset),
 			new LandmassPreparation.Named(FluvialQuality.BALANCED));
-		var layout = new NativeAdaptivePlacementBase.Layout(3, 2, 6);
-		var input = prep.memoryInput(plan, 16, new FullModeMemoryForecast.Placement(layout, 27_000_832, 32L << 20, true));
-		check(input, new PreparationLattice(11392, -29888, 8, 1665, 1689, true), 1274, 1_223_372_333L, 1448, 1_722_169_285L);
-		check(input, new PreparationLattice(-3012, -5892, 12, 3383, 2999, true), 11039, 4_005_907_749L, 3914, 4_795_627_804L);
-		check(input, new PreparationLattice(-10176, -18624, 16, 2785, 2857, true), 12323, 3_213_345_981L, 3482, 4_009_761_494L);
+		var placement = new FullModeMemoryForecast.Placement(new NativeAdaptivePlacementBase.Layout(3, 2, 6), 27_000_832, 32L << 20, true);
+		var first = stages(prep.memoryInput(plan, 16, placement, HeapRegions.NONE), new PreparationLattice(11904, -29376, 8, 1537, 1561, true),
+			new RegularMemoryProjection.Land(1_319_199, 12_482, 41_225, 571_513));
+		covers(first, 1274, new long[] {700_982_253L, 729_727_030L, 758_541_841L, 688_807_663L, 604_860_495L, 429_118_267L});
+		var second = stages(prep.memoryInput(plan, 4, placement, HeapRegions.NONE), new PreparationLattice(39360, 38592, 12, 2849, 2529, true),
+			new RegularMemoryProjection.Land(2_751_939, 46_552, 85_999, 483_244));
+		covers(second, 5933, new long[] {0, 1_427_552_122L, 1_470_709_989L, 1_328_783_203L, 1_210_294_115L, 0});
 	}
 
-	private static void check(FullModeMemoryForecast.Input input, PreparationLattice frame, int samples, long fixed,
-			long gcMiB, long mandatory) {
+	/** Sampling, flow, proposal, packing, joins and publication. */
+	private static long[] stages(FullModeMemoryForecast.Input input, PreparationLattice frame, RegularMemoryProjection.Land land) {
 		long columns = (1L + frame.maxX() - frame.originX()) * (1L + frame.maxZ() - frame.originZ());
 		var limits = input.plan().nativeLimits(frame, columns, input.quality().nodeBudget());
-		var stages = FullModeWorkspace.regular(input, frame, limits, samples, fixed);
-		long peak = stages.peak().bytes();
-		assertTrue(peak >= mandatory && peak >= ((gcMiB + 1) << 20) && peak <= (gcMiB << 20) * 5 / 4, stages::toString);
-		assertTrue(stages.publication() > stages.mandatorySurvey() && stages.mandatorySurvey() > 0);
-		assertTrue(stages.publication() >= stages.flow() - input.plan().coarseBytes(frame.nodes())
-			+ (69L + 37 + 16) * frame.nodes() + stages.mandatorySurvey());
-		assertEquals(NativeAdaptiveDrainage.samplingBytes(frame, limits, input.workers()),
-			NativeAdaptivePreparation.samplingPhase(frame, limits, input.workers()));
-		assertTrue(stages.validation() >= stages.flow() && stages.proposal() > stages.flow());
-		assertEquals(stages.flow() + FullModeWorkspace.valleyEstimate(frame.spacing()), stages.packing());
+		long outside = input.plan().outsideHeapBytes();
+		var stages = RegularForecast.stages(input, frame, limits, land, input.plan().heapBytes(frame.nodes()));
+		return new long[] {stages.sampling() - outside, stages.flow() - outside, stages.proposal() - outside, stages.packing() - outside,
+			stages.joins() - outside, stages.publication() - outside};
+	}
+
+	private static void covers(long[] forecast, int points, long[] recorded) {
+		for (int i = 0; i < forecast.length; i++) {
+			assertTrue(forecast[i] >= recorded[i] - surroundings(points), "stage " + i + ": " + forecast[i] + " for " + recorded[i]);
+		}
+		long most = java.util.Arrays.stream(recorded).max().orElseThrow() - surroundings(points);
+		assertEquals(forecast[2], java.util.Arrays.stream(forecast).max().orElseThrow(), "an epoch asks for the most");
+		assertTrue(forecast[2] <= most * 11 / 10, forecast[2] + " for " + most);
 	}
 
 	@Test void inWorldPressureUsesTheSharedForecastWithoutAProfileRefusal() {
@@ -150,9 +165,11 @@ class RegularMemoryForecastTest {
 		var plan = (LandmassPreparation.Plan) prep.plan(LandmassPreparationTest.descriptor(preset),
 			new LandmassPreparation.Named(FluvialQuality.BALANCED));
 		var layout = new NativeAdaptivePlacementBase.Layout(3, 2, 6);
-		var input = prep.memoryInput(plan, 16, new FullModeMemoryForecast.Placement(layout, 27_000_832, 32L << 20, true));
+		var input = prep.memoryInput(plan, 16, new FullModeMemoryForecast.Placement(layout, 27_000_832, 32L << 20, true), HeapRegions.NONE);
 		assertTrue(EvolutionEngine.regularSelected());
-		long peak = FullModeMemoryForecast.MODEL.estimate(input).bytes();
+		var forecast = FullModeMemoryForecast.MODEL.estimate(input);
+		long peak = forecast.bytes(), routing = forecast.routingBytes();
+		assertTrue(plan.initialHeapBytes() < routing && routing < peak);
 		String previous = System.setProperty(ENGINE, "native");
 		try {
 			assertNotNull(FullModeWorkspace.estimate(input).occupancy());
@@ -161,32 +178,101 @@ class RegularMemoryForecastTest {
 			else System.setProperty(ENGINE, previous);
 		}
 		assertNull(FullModeWorkspace.estimate(input).occupancy());
-		for (int deficit : new int[]{0, 1}) {
-			free.set(peak + Origin.OTHER.headroom(MAX) - deficit);
+		for (long room : new long[]{peak, peak - 1, routing, routing - 1}) {
+			free.set(room + Origin.OTHER.headroom(MAX));
 			var account = account(MAX, MAX - free.get());
 			try (var heap = prep.new HeapAllowance(plan, account)) {
 				heap.admit(plan.initialHeapBytes(), plan.initialHeapBytes() - (32L << 20));
-				var idle = new PreparationWork() {
-					@Override public boolean idle() { return true; }
+				var background = new PreparationWork() {
+					@Override public boolean background() { return true; }
 					@Override public boolean cancelled() { return false; }
 					@Override public int checkpoint(boolean await) { return 1; }
 					@Override public int threadPriority() { return Thread.MIN_PRIORITY; }
 				};
-				if (deficit == 0) {
-					heap.planSurvey(input, idle);
+				if (room >= routing) {
+					heap.planSurvey(input, background);
 				} else {
-					var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> heap.planSurvey(input, idle));
-					assertEquals(peak, refused.outcome().memory().requiredBytes());
-					assertEquals(peak - 1, refused.outcome().memory().availableBytes());
+					var refused = assertThrows(LandmassPreparation.HeapRefusal.class, () -> heap.planSurvey(input, background)).outcome().memory();
+					assertEquals(routing, refused.requiredBytes());
+					assertEquals(routing - 1, refused.availableBytes());
+					assertTrue(refused.need().forecast());
 				}
 				heap.planSurvey(input, PreparationWork.fixed(1, Thread.NORM_PRIORITY, () -> false));
 				assertEquals(Long.MAX_VALUE, heap.surveyLimit(), "shore recovery is unchanged");
 				heap.handoff(1, () -> false);
-				assertEquals(deficit == 0 ? Long.MAX_VALUE : NativePublicationSurvey.boundedBytes(layout, 27_000_832, true),
+				assertEquals(room == peak ? Long.MAX_VALUE : NativePublicationSurvey.boundedBytes(layout, 27_000_832, true),
 					heap.surveyLimit());
 				assertFalse(plan.profile().isFast());
 				heap.handoff(0, () -> false);
 			}
+		}
+	}
+
+	@Test void aMandatoryPartEndsTheHeightPoolBeforeItIsRefused() {
+		var preset = syntheticPreset();
+		// The grant of 16,384 slots without a file, what stays of it for the readers, and its pages.
+		long whole = 88_215_584L, rest = 135_200L, pages = 83_886_080L;
+		long peak = 3_000_000_000L, workspace = peak - (32L << 20);
+		var free = new AtomicLong(peak + Origin.OTHER.headroom(MAX) + whole + pages);
+		var collector = new AdmissionCollector(System::nanoTime, () -> {});
+		var prep = new LandmassPreparation(preset, TestContexts.noise(preset), 42, free::get,
+			() -> fail("no terrain"), collector, Origin.OTHER);
+		var plan = (LandmassPreparation.Plan) prep.plan(LandmassPreparationTest.descriptor(preset),
+			new LandmassPreparation.Named(FluvialQuality.BALANCED));
+		var account = new HeapReservations(collector, System::nanoTime, MAX, free::get);
+		try (var heap = prep.new HeapAllowance(plan, account)) {
+			heap.planPages(peak);
+			heap.openHeights(96, TerrainBlockSource.Options.NONE, 30);
+			free.addAndGet(-pages);
+			heap.admit(peak, workspace);
+			// The solve fills a part of its window, which the account does not see.
+			free.addAndGet(-(1L << 30));
+			heap.reserveRequired("fits beside no pool", whole - rest);
+			assertEquals(workspace + whole, account.reserved());
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> heap.reserveRequired("one byte", 1));
+			assertEquals(workspace + whole, account.reserved());
+			heap.releaseReserved("fits beside no pool", whole - rest);
+			assertEquals(workspace + rest, account.reserved());
+			heap.reserveRequired("one byte", 1);
+			heap.releaseReserved("one byte", 1);
+		}
+		assertEquals(0, account.reserved());
+	}
+
+	@Test void aPoolThatGarbageRefusedAtTheStartIsAskedForAgainAfterTheSampling() {
+		var preset = syntheticPreset();
+		var game = new PlayHeap(MAX);
+		game.collection = () -> fail("no collection for background work");
+		var prep = new LandmassPreparation(preset, TestContexts.noise(preset), 42, game.freeBytes::get,
+			() -> fail("no terrain"), game.collector, Origin.OTHER);
+		var plan = (LandmassPreparation.Plan) prep.plan(LandmassPreparationTest.descriptor(preset),
+			new LandmassPreparation.Named(FluvialQuality.BALANCED));
+		var input = prep.memoryInput(plan, 2, new FullModeMemoryForecast.Placement(new NativeAdaptivePlacementBase.Layout(1, 1, 1),
+			64L * 64 * 704 + 16L * 32 * 32 * 4, 32L << 20, true), HeapRegions.NONE);
+		long headroom = Origin.OTHER.headroom(MAX), peak = FullModeMemoryForecast.MODEL.estimate(input).bytes();
+		long required = plan.initialHeapBytes(), workspace = required - (32L << 20), whole = 88_215_584L, pages = 83_886_080L;
+		long roomy = headroom + peak + whole + pages, garbage = headroom + required - 1;
+		// Free at the start, before the admission, after its wait and after the sampling, what the last collection has left by then, and the pool.
+		for (long[] row : new long[][] {{headroom + peak - 1, roomy, roomy, MAX, whole}, {peak - 1, garbage, roomy, MAX, whole},
+				{peak - 1, roomy, roomy, MAX, whole}, {headroom + peak - 1, garbage, headroom + peak, MAX, 0},
+				{headroom + required, headroom + required, 1L << 20, MAX - roomy, whole}, {headroom + required, headroom + required, 1L << 20, MAX, 0}}) {
+			game.account.forgetReadings();
+			game.freeBytes.set(row[0]);
+			game.whileWaiting = () -> game.freeBytes.set(row[2]);
+			try (var heap = prep.new HeapAllowance(plan, game.account)) {
+				heap.planSurvey(input, PreparationWork.fixed(2, Thread.NORM_PRIORITY, () -> false));
+				heap.openHeights(96, TerrainBlockSource.Options.NONE, 30);
+				assertEquals(0, game.account.reserved());
+				game.freeBytes.set(row[1]);
+				heap.admit(required, workspace);
+				game.freeBytes.set(row[2]);
+				game.marked(row[3]);
+				assertEquals(row[4] != 0, heap.planPagesAgain());
+				heap.openHeights(96, TerrainBlockSource.Options.NONE, 30);
+				assertEquals(workspace + row[4], game.account.reserved());
+				if (row[4] != 0) assertFalse(heap.planPagesAgain(), "one pool for one island");
+			}
+			assertEquals(0, game.account.reserved());
 		}
 	}
 
@@ -228,7 +314,7 @@ class RegularMemoryForecastTest {
 			new LandmassPreparation.Named(FluvialQuality.BALANCED));
 		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
 		long tile = 64L * 64 * 704 + 16L * 32 * 32 * 4;
-		var input = prep.memoryInput(plan, 2, new FullModeMemoryForecast.Placement(layout, tile, 32L << 20, true));
+		var input = prep.memoryInput(plan, 2, new FullModeMemoryForecast.Placement(layout, tile, 32L << 20, true), HeapRegions.NONE);
 		long start = FullModeMemoryForecast.MODEL.estimate(input).bytes() + Origin.OTHER.headroom(MAX) - (3L << 20);
 		free.set(start);
 		var account = new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {}), System::nanoTime, MAX, free::get);
@@ -264,7 +350,15 @@ class RegularMemoryForecastTest {
 					assertEquals(second == SecondAnswer.REFUSED ? 0 : 4L << 20, grants.optional);
 					assertEquals(expected, ExactProfileAssemblyTest.twoRows(scan).facts().columns());
 					assertEquals(second == SecondAnswer.REFUSED, scan.batchProfiles());
-					assertTrue(grants.required <= limit, "no required grant pays for the longer plan");
+					long asked = grants.optional, recording = 8L << 20;
+					free.set(0);
+					assertFalse(scan.reserve(recording));
+					assertEquals(asked, grants.optional);
+					free.set(start);
+					assertTrue(scan.reserve(recording));
+					assertTrue(grants.optional >= asked + recording - (1L << 20), "the plan leaves less than one grant");
+					scan.releaseReplay();
+					assertTrue(grants.required <= limit, "no required grant pays for the longer plan or its recording");
 				}
 			};
 			if (second == SecondAnswer.CANCELLED) {

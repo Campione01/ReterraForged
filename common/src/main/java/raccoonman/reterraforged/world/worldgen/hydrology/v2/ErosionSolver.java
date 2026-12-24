@@ -5,16 +5,8 @@ import java.util.function.Supplier;
 
 /** Runs stages 0 to 5 for N steps, then a final routing, the outlet settling and (unless skipped) the pit check. */
 public final class ErosionSolver {
-    /** Lake parents and marks also serve as the planation work list and floor flags. */
-    public static final int SHARED_SCRATCH_BYTES_PER_NODE = Integer.BYTES + Byte.BYTES;
-
     static boolean pairedSlopes(ErosionState state, ErosionParameters parameters) {
         return parameters.epochFlow && parameters.sediment && state.epochDrivers != null;
-    }
-
-    static long loopBytes(int nodes, int shared, boolean transport, boolean diffusion, boolean pairs, boolean uplift) {
-        return (27L - shared + (transport ? 4 : 0) + (diffusion ? 4 : 0) + (uplift ? 1 + Float.BYTES : 0)) * nodes
-            + (pairs ? NodeRanks.bytes(nodes) : 0L);
     }
 
     @FunctionalInterface
@@ -88,9 +80,8 @@ public final class ErosionSolver {
         String adaptiveBaseFingerprint;
         public AdaptiveDrainage.Snapshot adaptiveFlow;
         EvolutionEngine adaptiveHierarchy;
-        private long retainedMasks;
-        // Bytes of the topology columns that went after the last commit.
-        private long retiredTopology;
+        // What the caller of the solver keeps beside it, and the topology that stays reachable after the last commit.
+        private long callerBytes, topologyBytes;
         EpochEventHistory epochEvents;
         EpochPlanform.Result epochPlanform;
         RelictTerraceAssembly.Result relictTerraces;
@@ -196,13 +187,13 @@ public final class ErosionSolver {
 
     static Result run(ErosionState st, ErosionParameters p, Consumer<String> log, SolveControl control,
                       java.util.concurrent.ThreadFactory threads, boolean pitCheck, int stepOffset,
-                      AdaptiveEpochInput adaptive, Planform.Parameters movingPlanform, boolean keepBaseFlow, long retainedMasks) {
-        return run(st, p, log, control, threads, pitCheck, stepOffset, adaptive, movingPlanform, keepBaseFlow, retainedMasks, null);
+                      AdaptiveEpochInput adaptive, Planform.Parameters movingPlanform, boolean keepBaseFlow, long callerBytes) {
+        return run(st, p, log, control, threads, pitCheck, stepOffset, adaptive, movingPlanform, keepBaseFlow, callerBytes, null);
     }
 
     static Result run(ErosionState st, ErosionParameters p, Consumer<String> log, SolveControl control,
                       java.util.concurrent.ThreadFactory threads, boolean pitCheck, int stepOffset,
-                      AdaptiveEpochInput adaptive, Planform.Parameters movingPlanform, boolean keepBaseFlow, long retainedMasks,
+                      AdaptiveEpochInput adaptive, Planform.Parameters movingPlanform, boolean keepBaseFlow, long callerBytes,
                       RetryGraph retry) {
         ClimatePulse pulse = p.climatePulse == 0.0 ? null : new ClimatePulse(p);
         Result result = new Result();
@@ -278,13 +269,14 @@ public final class ErosionSolver {
             if (p.epochFlow) {
                 result.materialOwner = control instanceof AdaptiveMaterialRouting.Lease lease ? lease : owner;
                 routing.exitScratch = work.lakes.scratchNodes();
-                try (var topology = new TopologyLease(st, routing, owner.saddleLease())) {
+                try (var topology = new TopologyLease(st, routing, owner.saddleLease(), p)) {
                     runFixedEpochs(st, p, log, control, pitCheck, parallel, result, routing, work, rtf, outletRtf, touched,
-                        scale, adaptive, movingPlanform, keepBaseFlow, retainedMasks, retry, topology, owner);
+                        scale, adaptive, movingPlanform, keepBaseFlow, callerBytes, retry, topology, owner);
                     routing.exitScratch = null;
                     st.epochColumns.endEpochs();
                     st.epochColumns = null;
-                    result.retiredTopology = topology.topology().retireRouting();
+                    topology.topology().retireRouting();
+                    result.topologyBytes = topology.topology().heldBytes();
                     var lakes = work.retireSteps();
                     finishEpochs(st, control, pitCheck, parallel, result, topology.topology(), rtf, touched, lakes);
                     st.packColumns = new PackColumns(lat.size);
@@ -421,51 +413,20 @@ public final class ErosionSolver {
         return result;
     }
 
-
-    private static long floats(float[] array) { return array == null ? 0L : (long) Float.BYTES * array.length; }
-
-    /** Counted like a plain column, as the workspace does. It holds less. */
-    private static long floats(SparseColumn column) { return column == null ? 0L : (long) Float.BYTES * column.size(); }
-
-    static long graphMaterial(ErosionState st, FlowRouting routing, SedimentTransport transport) {
-        // The EpochDrainage columns exist even when the final routing pass recreates the topology.
-        // Native admission counts the separate original input, permanent ErosionState, drivers and FlowRouting.
-        return publicationMaterial(st) + routing.retainedStackScratchBytes()
-            + (transport == null ? 0L : transport.retainedTransportScratchBytes());
-    }
-
-    /** As graphMaterial, in bytes, once the last step has committed and its topology has retired the routing columns. */
+    /** Heap bytes beside the input, {@link SolverColumns#SETTLED} and the graph, once the last step has committed. */
     static long networkMaterial(Result result) {
-        return graphMaterial(result.state, result.routing, null) - result.retiredTopology;
+        return behindEpochs(result, result.topologyBytes);
     }
 
-    /** Five topology columns and the actual material layers. They are live at graph handoff.
-     * The spill level and the flat rank no longer have a column. Like the workspace, this counts them until both change.
-     * During exact publication the topology has retired and cannot be rebuilt until the survey closes. */
-    public static long publicationMaterial(ErosionState st) {
-        return (Float.BYTES + 4L * Integer.BYTES) * st.lattice.size + layerBytes(st) + st.retiredLayerBytes();
+    private static long behindEpochs(Result result, long topology) {
+        var columns = result.state.packColumns;
+        var regions = result.state.regions;
+        return result.callerBytes + result.state.heldBytes() + topology + regions.bytes(result.upliftTouched)
+            + (columns == null ? 0L : columns.heldBytes(regions)) + result.routing.retainedStackScratchBytes();
     }
 
-    /** Bytes of the material layers that a state holds. */
-    static long layerBytes(ErosionState st) {
-        return floats(st.minElevation) + floats(st.cliff) + (st.openingCoverLent ? 0L : floats(st.openingNativeCover))
-            + floats(st.alluvium) + floats(st.supply) + floats(st.lakeBedFill) + floats(st.seaFill) + floats(st.deposited)
-            + (st.floorRecord == null ? 0L : 9L * st.lattice.size);
-    }
-
-    /** Count live, non-aliased primitive arrays only for the call that overlaps the open transaction.
-     * These bytes reduce the pending projection, never the fixed reservation or another owner's charge. */
-    static long retainedEpochBytes(ErosionState st, EpochTransaction proposal, LateralPlanation planation,
-                                   EpochSlopeRelaxation valley) {
-        return Math.addExact(proposal.retainedRollbackBytes(), retainedWork(st, planation, valley));
-    }
-
-    private static long retainedWork(ErosionState st, LateralPlanation planation, EpochSlopeRelaxation valley) {
-        long bytes = planation.retainedOutputBytes();
-        if (valley != null) bytes += valley.retainedFaceBytes();
-        if (st.corridor != null) bytes += st.corridor.length;
-        return bytes + st.ownBedBytes();
-    }
+    /** Heap bytes that the exact survey meets beside the input and {@link SolverColumns#PUBLISHED}. */
+    public static long publicationMaterial(ErosionState st) { return st.heldBytes(); }
 
     /** An owner may provide the verified geometric donor ceiling. No projection may
      * actually allocate a page without first obtaining its own grant. */
@@ -474,8 +435,15 @@ public final class ErosionSolver {
         default FlowRouting.Lease stackLease() { return FlowRouting.Lease.NONE; }
         default EpochDrainage.SaddleLease saddleLease() { return EpochDrainage.SaddleLease.NONE; }
         default int donorBound(int nodes) { return nodes; }
+        /** The regions of the heap that the figures of this solve are about. They stay the same for the whole solve. */
+        default HeapRegions regions() { return HeapRegions.NONE; }
+        /** What bounds the heap of all epochs, once before the graph is built. */
+        default void epochCounts(EpochEnvelope.Counts counts) {}
         default void reserveRollback(ProposalBudget budget) {}
         default void releaseRollback() {}
+        /** Heap bytes of a list that a step is about to take beside its columns, or a negative number once one has gone. Any thread
+         * may call it, between a reservation of the rollback and its release. What a step keeps longer is in the next proposal. */
+        default void kernelScratch(long bytes) {}
         default void reserveTopology(long bytes) {}
         default void releaseTopology() {}
         default void observeEvolution(EvolutionMetrics clock) {}
@@ -485,37 +453,40 @@ public final class ErosionSolver {
         return control instanceof MaterialLease lease ? lease : MaterialLease.Unmetered.INSTANCE;
     }
 
+    /** The regions of the heap that a solve with this control is admitted to. */
+    public static HeapRegions regions(SolveControl control) { return materialLease(control).regions(); }
+
     private record TopologyLease(EpochDrainage topology, EpochDrainage.SaddleLease saddles) implements AutoCloseable {
-        TopologyLease(ErosionState state, FlowRouting routing, EpochDrainage.SaddleLease saddles) {
-            this(new EpochDrainage(state, routing, saddles), saddles);
+        TopologyLease(ErosionState state, FlowRouting routing, EpochDrainage.SaddleLease saddles, ErosionParameters parameters) {
+            this(new EpochDrainage(state, routing, saddles, parameters), saddles);
         }
 
         @Override public void close() { topology.releaseSaddles(); }
     }
 
-    /** Totals for one proposal. The preparation owner adds its permanent input and state.
-     * bankLive is only the payload already in the heap reading, included in rollback.
-     * Abort rebuilds the topology after dropping the replacement and before unpinning the entry. */
-    public record ProposalBudget(long live, long bankLive, long previous, long replacement, long snapshot,
-                                 long sediment, long saddles, long retainedSaddles, long stack, long flood, long restore,
-                                 long rollback, long masks, long pits) {
-        public long abortBytes() {
-            return Math.addExact(Math.addExact(stack, saddles), Math.addExact(flood, restore));
-        }
+    /** Heap bytes of one proposal, each at most and beside the input, the settled columns and the graph.
+     * @param live what is there before the bank and the rows, with all that the steps have kept
+     * @param growth what the columns, layers and masks can still take
+     * @param bankLive the part of {@code rollback} that is already in the heap reading
+     * @param marks byte columns that a step or the settling of the lakes makes for a while
+     * @param flood without the heap that an earlier flood has left, which is live */
+    public record ProposalBudget(long live, long growth, long bankLive, long rollback, long previous, long replacement, long snapshot,
+                                 long sediment, long saddles, long retainedSaddles, long stack, long flood, long marks, long pits) {
+        /** What the drainage can take while a failed epoch restores it, beside the saved rows. */
+        public long abortBytes() { return stack + saddles + flood; }
+
+        /** The part that has a lease and is asked for page by page. */
+        public long pages() { return stack + previous + snapshot + Math.max(saddles, retainedSaddles + replacement + sediment); }
 
         public long increment() {
-            long bank = Math.addExact(rollback, masks);
-            long entry = Math.addExact(previous, snapshot);
-            // Each rebuild drops the replacement before opening saddle tables.
-            // Only one finished saddle generation survives to validation. The
-            // substrate may be restored before a pending replacement retires.
-            long rebuild = Math.addExact(entry, abortBytes());
-            long validation = Math.addExact(entry, Math.max(restore, sediment));
-            // The pit check follows commit, after releasing the entry and snapshot.
-            long committed = Math.addExact(sediment, pits);
-            long routed = Math.addExact(Math.addExact(stack, flood), Math.addExact(retainedSaddles, replacement));
-            long finish = Math.addExact(routed, Math.max(validation, committed));
-            return Math.addExact(bank, Math.max(rebuild, finish));
+            long entry = previous + snapshot;
+            // Each rebuild drops the replacement before it opens saddle tables. Only one finished generation of saddles survives it.
+            long rebuild = entry + abortBytes() + marks;
+            // The steps have the first replacement, the graph the second one. The lists of the steps ask for more than fits here.
+            long routed = entry + stack + retainedSaddles + replacement + Math.max(marks, flood + sediment);
+            // The pit check runs when the transaction has gone, with its bank and the entering rows.
+            long committed = stack + flood + retainedSaddles + replacement + sediment + pits;
+            return growth + Math.max(rollback + Math.max(rebuild, routed), committed);
         }
 
         public long total() { return Math.addExact(live, increment()); }
@@ -530,23 +501,37 @@ public final class ErosionSolver {
         return Math.addExact(projections, Math.addExact(saved, receipt));
     }
 
-    private static long validationScratch(int nodes, boolean pits) {
+    // The bank goes before the pit check starts.
+    private static long validationScratch(int nodes, int reach, boolean pits, long bank, HeapRegions regions) {
         // The protected exit and the restored lake substrate are not simultaneous.
         long masks = 5L * AdaptiveLeaves.arrayBytes(Long.BYTES * Math.ceilDiv(nodes, Long.SIZE));
-        long check = AdaptiveLeaves.arrayBytes((long) Float.BYTES * nodes) + masks;
-        return Math.addExact(FlowRouting.stackGrowthBytes(nodes), Math.max(check, pits ? PitCheck.workspace(nodes) : 0L));
+        long check = regions.array((long) Float.BYTES * nodes) + masks;
+        return Math.addExact(FlowRouting.stackGrowthBytes(nodes, reach),
+            Math.max(check, pits ? PitCheck.workspace(nodes, reach, regions) - bank : 0L));
     }
 
     public static long validationIncrement(int nodes, int candidates, boolean pits) {
-        return Math.addExact(validationScratch(nodes, pits), materialBound(nodes, Math.min(nodes, candidates), true));
+        return validationIncrement(nodes, nodes, candidates, pits);
+    }
+
+    static long validationIncrement(int nodes, int reach, int candidates, boolean pits) {
+        return Math.addExact(validationScratch(nodes, reach, pits, 0L, HeapRegions.NONE), materialBound(nodes, Math.min(nodes, candidates), true));
     }
 
     // The first projection after deposition is retired by the rebuild. The entry
     // projection and its load snapshot survive both solves, even at zero new ports.
-    static long validationIncrement(int nodes, int ports, int donorBound, boolean pits, boolean terminal,
+    static long validationIncrement(int nodes, int reach, int ports, int donorBound, boolean pits, boolean terminal,
                                     EpochTransaction proposal) {
         long next = AdaptiveMaterialRouting.projectionBytes(nodes, Math.min(nodes, Math.min(ports, donorBound)));
-        return Math.addExact(validationScratch(nodes, pits), Math.addExact(proposal.entryMaterialBytes(terminal), next));
+        return Math.addExact(validationScratch(nodes, reach, pits, proposal.retainedRollbackBytes(), proposal.regions()),
+            Math.addExact(proposal.entryMaterialBytes(terminal), next));
+    }
+
+    /** What the caller keeps, columns that others borrow, and those of the slopes that are not paired. They stay through the epochs. */
+    private static long ownColumns(ErosionState st, EpochWork work, long callerBytes) {
+        int nodes = st.lattice.size;
+        return callerBytes + st.ownColumns() + (st.epochColumns.lendsToFlow() ? 0L : EpochColumns.lentBytes(nodes, st.regions))
+            + (work.diffusion == null ? 0L : CorrectionDiffusion.columnBytes(nodes, st.regions));
     }
 
     private static void runFixedEpochs(ErosionState st, ErosionParameters p, Consumer<String> log,
@@ -554,7 +539,7 @@ public final class ErosionSolver {
                                        Result result, FlowRouting routing, EpochWork work,
                                        float[] rtf, float[] outletRtf, boolean[] touched, double scale,
                                        AdaptiveEpochInput adaptive, Planform.Parameters movingPlanform, boolean keepBaseFlow,
-                                       long retainedMasks, RetryGraph retry, TopologyLease lease, MaterialLease owner) {
+                                       long callerBytes, RetryGraph retry, TopologyLease lease, MaterialLease owner) {
         LakeEvolution lakes = work.lakes;
         LateralPlanation planation = work.planation;
         CorrectionDiffusion diffusion = work.diffusion;
@@ -581,24 +566,22 @@ public final class ErosionSolver {
         }
         var bootstrap = new Round6Contracts.EpochKey(domain, p.steps, 0);
         st.adaptiveDatumScale = scale;
-        // Only the masks follow the hierarchy beyond the loop into the belt reroute.
-        if (writeMask != null) retainedMasks += EpochWriteMask.retreatBytes(st.lattice.size);
-        result.retainedMasks = retainedMasks;
-        // LakeEvolution (9), LateralPlanation (13 before sharing) and transaction flags/shapeReference (5).
-        long loopMaterial = retainedMasks + loopBytes(st.lattice.size, planation.sharedScratchBytesPerNode(lakes),
-            transport != null, diffusion != null, valley != null && p.diffusion > 0, touched != null);
-        long bootstrapMaterial = adaptive == null ? 0 : loopMaterial + graphMaterial(st, routing, transport);
+        result.callerBytes = callerBytes;
+        var ledger = new EpochLedger(st, topology, routing, work, proposal, touched, callerBytes);
+        var bank = owner == MaterialLease.Unmetered.INSTANCE ? null : new AdaptiveMemoryProjection.RollbackBank(st);
+        int reach = bank == null ? st.lattice.size : bank.reach;
+        if (bank != null) owner.epochCounts(bank.counts(ownColumns(st, work, callerBytes)));
         var progress = adaptive == null ? null : new AdaptiveBootstrapProgress(control);
         if (progress != null) progress.complete(10);
         var hierarchy = adaptive == null ? null
-            : EvolutionEngine.open(adaptive, progress, bootstrapMaterial, retry, st, topology, rtf, parallel, control);
+            : EvolutionEngine.open(adaptive, progress, ledger.besideGraph(), retry, st, topology, rtf, parallel, control);
         result.adaptiveHierarchy = hierarchy;
         if (hierarchy != null) {
             progress.complete(65);
-            if (keepBaseFlow) result.adaptiveBaseFlow = hierarchy.solveBase(bootstrap, parallel, bootstrapMaterial);
+            if (keepBaseFlow) result.adaptiveBaseFlow = hierarchy.solveBase(bootstrap, parallel, ledger.besideGraph());
             else {
                 Supplier<String> solve = () -> hierarchy.baseFingerprint(
-                    hierarchy.solveBase(bootstrap, parallel, bootstrapMaterial), parallel, control);
+                    hierarchy.solveBase(bootstrap, parallel, ledger.besideGraph()), parallel, control);
                 result.adaptiveBaseFingerprint = !st.regularEvolution && control instanceof BaseFlowReuse reuse
                     ? reuse.fingerprint(adaptive.domain().source(), solve) : solve.get();
             }
@@ -616,7 +599,7 @@ public final class ErosionSolver {
         if (hierarchy != null) {
             progress.complete(82);
             var flow = hierarchy.solve(bootstrap, adaptive.surface().bind(st, topology), parallel,
-                loopMaterial + graphMaterial(st, routing, transport), result.adaptiveBaseFlow);
+                ledger.besideGraph(), result.adaptiveBaseFlow);
             progress.complete(98);
             topology.applyAdaptive(flow, adaptive.domain().source(), parallel, control, timer);
         }
@@ -630,7 +613,8 @@ public final class ErosionSolver {
         if (trace != null) trace.finish("bootstrap");
         int rows = st.lattice.height;
         int stable = 0;
-        var captureParameters = capture == null ? p : p.toBuilder().set("dither", "0").build();
+        // The captures of an event history ask the topology. Others, which no production solve has, go by the steepest link.
+        var captureParameters = capture == null ? p : p.toBuilder().set("naturalReceivers", "false").set("dither", "0").build();
         var history = adaptive == null || !p.uplift() ? null : new EpochEventHistory(p.captureBudget);
         result.epochEvents = history;
         double incomingSlopeCarry = 0.0;
@@ -641,7 +625,7 @@ public final class ErosionSolver {
 
         result.evolutionMetrics = EvolutionMetrics.begin(parallel);
         if (result.evolutionMetrics != null) owner.observeEvolution(result.evolutionMetrics);
-        var bank = owner == MaterialLease.Unmetered.INSTANCE ? null : new AdaptiveMemoryProjection.RollbackBank(touched != null);
+        work.lease(owner::kernelScratch);
         for (int epoch = 1; epoch <= p.steps; epoch++) {
             if (scale == 1.0) st.completeRelief();
             EvolutionMetrics.mark(parallel, "other");
@@ -658,8 +642,7 @@ public final class ErosionSolver {
             // The previous transient Flow is no longer borrowed. Before any backup grows,
             // readmit the entire unallocated coarse balance, not the previous sparse page count.
             if (epoch > 1 && hierarchy != null && hierarchy.staged()) {
-                hierarchy.resumeCoarse(loopMaterial + graphMaterial(st, routing, transport)
-                    + retainedEpochBytes(st, proposal, planation, valley), result.adaptiveBaseFlow, null);
+                hierarchy.resumeCoarse(ledger.besideGraph(), result.adaptiveBaseFlow, null);
             }
             EvolutionMetrics.mark(parallel, "proposal");
             timer.start("epochProposal");
@@ -669,11 +652,9 @@ public final class ErosionSolver {
                 if (hierarchy != null) hierarchy.begin();
                 proposal.stage(initial);
                 if (bank != null) {
-                    long live = Math.addExact(loopMaterial + (geology == null ? 0L : BankCapacity.scratchBytes(nodes)),
-                        retainedWork(st, planation, valley));
-                    live = Math.addExact(live, graphMaterial(st, routing, transport) - routing.retainedStackScratchBytes());
-                    var budget = bank.budget(st, proposal, routing.materialPorts, live, donors,
-                        lease.saddles().inMemoryPages(), changeDatum, terminal, pits);
+                    long live = Math.addExact(ledger.columns(), geology == null ? 0L : BankCapacity.scratchBytes(nodes));
+                    var budget = bank.budget(proposal, topology, routing.materialPorts, live, donors,
+                        lease.saddles().inMemoryPages(), terminal && p.lakeSettleRounds > 0 ? 3 : 1, changeDatum, terminal, pits);
                     owner.reserveRollback(budget);
                     reserved = budget;
                 }
@@ -794,6 +775,19 @@ public final class ErosionSolver {
                 if (lakeBefore != null) {
                     settleEpoch(st, p, lakes, topology, routing, parallel, timer, lakeBefore, result, control, key);
                 }
+                if (terminal && p.naturalReceivers) {
+                    timer.start("lakes");
+                    int lowered = lakes.lowerToRivers(st, p, routing, parallel);
+                    result.lakeUpdates += lowered;
+                    if (lowered != 0) topology.rebuild(key, parallel, control, timer, 1.0);
+                    if (trace != null) trace.sample("rivers");
+                }
+                if (terminal) {
+                    timer.start("lakes");
+                    LakeFillReturn.apply(st, topology, routing, p.areaChannel, lakes, result.sediment,
+                        () -> topology.rebuild(key, parallel, control, timer, 1.0));
+                    if (trace != null) trace.sample("shore");
+                }
                 EvolutionMetrics.mark(parallel, "capture");
                 proposal.stage(Round6Contracts.Stage.CAPTURE);
                 RiverCapture.EpochResult acceptedCapture = null;
@@ -835,17 +829,15 @@ public final class ErosionSolver {
                 // The entry and its volume copy stay pinned through both graph
                 // solves. Only the independent terminal receipt is still pending.
                 long entry = hierarchy == null ? 0 : proposal.entryMaterialBytes(false);
-                long epochMaterial = Math.addExact(loopMaterial, entry);
                 boolean staged = hierarchy != null && hierarchy.staged();
                 java.util.function.IntToLongFunction validation = staged
-                    ? ports -> Math.subtractExact(validationIncrement(nodes, ports, donors, pits, terminal, proposal),
+                    ? ports -> Math.subtractExact(validationIncrement(nodes, reach, ports, donors, pits, terminal, proposal),
                         Math.addExact(entry, routing.retainedStackScratchBytes())) : null;
                 boolean moving = history != null && movingPlanform != null && movingPlanform.active();
                 var index = hierarchy == null ? null : hierarchy.corridor(moving, lakes.scratchNodes());
                 EvolutionMetrics.mark(parallel, "routing");
                 var nextFlow = hierarchy == null ? null : hierarchy.solveTransaction(key, adaptive.surface().bind(st, topology), parallel,
-                    Math.addExact(epochMaterial + graphMaterial(st, routing, transport), retainedEpochBytes(st, proposal, planation, valley)),
-                    0L, validation, index, result.adaptiveBaseFlow);
+                    Math.addExact(ledger.besideGraph(), entry), 0L, validation, index, result.adaptiveBaseFlow);
                 if (nextFlow != null) topology.applyAdaptive(nextFlow, adaptive.domain().source(), parallel, control, timer);
                 if (trace != null) trace.sample("projected");
                 EvolutionMetrics.mark(parallel, "planform");
@@ -886,8 +878,7 @@ public final class ErosionSolver {
                         // The relict pass can grow the live material columns.
                         EvolutionMetrics.mark(parallel, "routing");
                         nextFlow = hierarchy.solveTransaction(key, adaptive.surface().bind(st, topology), parallel,
-                            Math.addExact(epochMaterial + graphMaterial(st, routing, transport), retainedEpochBytes(st, proposal, planation, valley)),
-                            0L, validation, index, result.adaptiveBaseFlow);
+                            Math.addExact(ledger.besideGraph(), entry), 0L, validation, index, result.adaptiveBaseFlow);
                         topology.applyAdaptive(nextFlow, adaptive.domain().source(), parallel, control, timer);
                         EvolutionMetrics.mark(parallel, "planform");
                         if (nextPlanform != null) {
@@ -1621,13 +1612,13 @@ public final class ErosionSolver {
         @Override public void close() { rebound(); }
     }
 
-    private static long beltIncrement(int nodes, int ports, int donors, boolean pitCheck, long liveStack) {
+    private static long beltIncrement(int nodes, int ports, int donors, boolean pitCheck, long liveStack, HeapRegions regions) {
         long remaining = Math.subtractExact(FlowRouting.stackGrowthBytes(nodes), liveStack);
         long projection = AdaptiveMaterialRouting.projectionBytes(nodes, Math.min(nodes, Math.min(ports, donors)));
         // Belt routing has no borrowed lake parent column. Projection releases
         // the protected exits before the second pit check starts.
-        long exits = ports == 0 ? 0L : AdaptiveLeaves.arrayBytes(4L * nodes);
-        long scratch = Math.max(exits, pitCheck ? PitCheck.workspace(nodes) : 0L);
+        long exits = ports == 0 ? 0L : regions.array(4L * nodes);
+        long scratch = Math.max(exits, pitCheck ? PitCheck.workspace(nodes, nodes, regions) : 0L);
         return Math.addExact(remaining, Math.addExact(projection, scratch));
     }
 
@@ -1636,7 +1627,7 @@ public final class ErosionSolver {
         int nodes = result.state.lattice.size;
         try (var parallel = new RowParallel(p.threads, in.threadFactory, in.control);
              var overlap = p.epochFlow && in.adaptiveEpoch != null ? new TopologyOverlap(owner, nodes) : null;
-             var lease = p.epochFlow ? new TopologyLease(result.state, result.routing, owner.saddleLease()) : null) {
+             var lease = p.epochFlow ? new TopologyLease(result.state, result.routing, owner.saddleLease(), p) : null) {
             if (lease != null) {
                 var topology = lease.topology();
                 var adaptive = in.adaptiveEpoch;
@@ -1658,12 +1649,13 @@ public final class ErosionSolver {
                     var surface = adaptive.surface().bind(result.state, topology);
                     overlap.rebound();
                     // The write mask still reads the original basin labels.
-                    long oldBasins = result.state.epochWriteMask == null ? 0 : AdaptiveLeaves.arrayBytes(4L * nodes);
-                    long resident = Math.addExact(result.retainedMasks, graphMaterial(result.state, result.routing, null));
+                    var regions = result.state.regions;
+                    long oldBasins = result.state.epochWriteMask == null ? 0 : regions.array(4L * nodes);
+                    long resident = behindEpochs(result, topology.heldBytes());
                     long stack = result.routing.retainedStackScratchBytes();
                     result.adaptiveFlow = result.adaptiveHierarchy.solveTransaction(key, surface, parallel,
                         Math.addExact(resident, oldBasins), 0,
-                        ports -> beltIncrement(nodes, ports, owner.donorBound(nodes), pitCheck, stack), index, result.adaptiveBaseFlow);
+                        ports -> beltIncrement(nodes, ports, owner.donorBound(nodes), pitCheck, stack, regions), index, result.adaptiveBaseFlow);
                     topology.applyAdaptive(result.adaptiveFlow, adaptive.domain().source(), parallel, in.control, result.timer);
                     if (result.epochPlanform == null) {
                         result.fineCorridors = adaptive.refine(result.adaptiveFlow, result.state, in.control);

@@ -40,7 +40,7 @@ class BiomeEdgeChanceModifier extends RangeChanceModifier {
 			int chunkX = SectionPos.blockToSectionCoord(x);
 			int chunkZ = SectionPos.blockToSectionCoord(z);
 			Tile.Chunk chunk = generatorContext.cache.provideAtChunk(chunkX, chunkZ).getChunkReader(chunkX, chunkZ);
-			return chunk.getCell(x, z).biomeRegionEdge;
+			return chunk.getBiomeRegionEdge(x, z);
 		} else {
 			throw new UnsupportedOperationException();
 		}

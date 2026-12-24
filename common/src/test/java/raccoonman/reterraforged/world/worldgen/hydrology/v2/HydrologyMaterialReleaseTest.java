@@ -45,7 +45,9 @@ class HydrologyMaterialReleaseTest {
         var owner = new Owner("");
         HydrologySolver.solveForPreparation(input(owner)).solve.releaseMaterial();
         assertEquals(4L * 69 * 9, owner.networkColumns, "only the basin labels stay");
-        assertEquals(owner.graphAtNetwork - (owner.loopColumns - owner.networkColumns), owner.admittedAtNetwork);
+        assertEquals((4L + 2) * 69 * 9, owner.loopColumns - owner.networkColumns, "the ranks and the link history go");
+        // Beside what the state and the topology reach there are the pages of the stack and the empty set of the cut nodes.
+        assertEquals(owner.heldAtNetwork + owner.stackAtNetwork + Long.BYTES, owner.admittedAtNetwork);
     }
 
     private static final class Owner implements SolveControl, ErosionSolver.MaterialLease, StagedAdmission {
@@ -55,7 +57,7 @@ class HydrologyMaterialReleaseTest {
         long stack, material;
         ErosionState state;
         EpochDrainage topology;
-        long resumed, loopColumns, networkColumns, graphAtNetwork, admittedAtNetwork;
+        long resumed, loopColumns, networkColumns, heldAtNetwork, stackAtNetwork, admittedAtNetwork;
 
         Owner(String stage) { cancel = new CancellationException(stage); }
         @Override public boolean cancelled() { return false; }
@@ -71,15 +73,17 @@ class HydrologyMaterialReleaseTest {
             }
             if (fraction == 0 && stage.equals("network")) {
                 networkColumns = topologyColumns();
-                graphAtNetwork = ErosionSolver.publicationMaterial(state) + stack;
+                var routing = (FlowRouting) HeldArrays.field(topology, "flow");
+                heldAtNetwork = new HeldArrays(state.z, state.flags, state.kRock, state.rain, routing.receiver, routing.area,
+                    routing.stack, routing.direction).from(state, topology).bytes();
+                stackAtNetwork = stack;
                 admittedAtNetwork = resumed;
             }
         }
         @Override public void admitStage(long total, long resident, long live, Allocation allocation, long increment, IndexCost index) {
             if (allocation == Allocation.RESUME) resumed = live;
         }
-        // The node columns of the topology that no longer belong to the flow, each array once. The link history has two bytes
-        // a node, but the material of the graph counts it with four.
+        // The node columns of the topology that no longer belong to the flow, each array once.
         long topologyColumns() {
             var columns = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
             long bytes = 0;
@@ -89,7 +93,7 @@ class HydrologyMaterialReleaseTest {
                     field.setAccessible(true);
                     var column = field.get(topology);
                     if (column instanceof int[] ints && ints.length == state.lattice.size && columns.add(ints)) bytes += 4L * ints.length;
-                    if (column instanceof short[] history && history.length == state.lattice.size) bytes += 4L * history.length;
+                    if (column instanceof short[] history && history.length == state.lattice.size) bytes += 2L * history.length;
                     if (column instanceof float[] floats && floats.length == state.lattice.size && columns.add(floats)) bytes += 4L * floats.length;
                 }
             } catch (IllegalAccessException failure) {

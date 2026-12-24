@@ -145,6 +145,18 @@ class LightFiniteEvidenceTest {
 					assertTrue(evidence.counts().bounded() > 0, "the certified bounds decide most squares");
 				}
 				assertTrue(proved > 1024 && proved < SIDE * SIDE, "proved " + proved);
+				try (var rows = new RowParallel(lanes);
+					 var evidence = evidence(map, new Bounds(left - 32, top - 32, left + SIDE + 32, top + SIDE + 32), rows, lanes,
+						(x, z) -> Tile.COAST, room)) {
+					for (int i = 0; i < known.length; i++) evidence.probe(0, left + i % SIDE, top + i / SIDE);
+					evidence.settle();
+					for (int i = 0; i < known.length; i++) {
+						int x = left + i % SIDE, z = top + i / SIDE;
+						boolean dry = known[i] == Finite.PROVED.ordinal();
+						assertEquals(dry ? Finite.UNKNOWN : Finite.UNPROVEN, evidence.probe(0, x, z), "no worker asks for a certificate");
+						assertEquals(dry && Math.floorMod(x, 3) != 0 ? Finite.PROVED : Finite.UNPROVEN, evidence.known(x, z));
+					}
+				}
 				if (first == null) first = known;
 				assertArrayEquals(first, known);
 			}
@@ -172,6 +184,7 @@ class LightFiniteEvidenceTest {
 			new LightFiniteEvidence.Owner() {
 				@Override public void current() {}
 				@Override public Tile tile(int x, int z) { return tiles.at(x, z); }
+				@Override public boolean land(int x, int z) { return Math.floorMod(x, 3) != 0; }
 				@Override public void requests(long light, long complete) {}
 				@Override public void read(int x, int z) {}
 				@Override public void released(long bytes) { room.addAndGet(bytes); }

@@ -60,23 +60,19 @@ class ValleyJointFloodTest {
         }
     }
 
-    // The relief panel keeps no ends. It asks for the end of a few cells after the raster passes, in several turns.
-    @Test void knownLevelsGiveTheEndsAndDepthsOfTheFullFlood() {
+    // The relief panel keeps no ends. It asks for those of a few cells after the raster passes.
+    @Test void knownLevelsGiveTheEndsOfTheFullFlood() {
         var random = new java.util.Random(71);
-        int dry = 0, wet = 0, stops = 0;
-        for (int n : new int[]{5, 12, 41}) {
+        int dry = 0, wet = 0;
+        for (int n : new int[]{5, 12, 41, 289}) {
             var full = new ValleyFlood(n);
             var lean = ValleyFlood.withoutEnds(n, SolveControl.NONE);
-            for (int round = 0; round < 120; round++) {
-                float[] g = new float[n * n], raw = new float[n * n], natural = new float[n * n];
+            for (int round = 0; round < (n > 100 ? 9 : 120); round++) {
+                float[] g = new float[n * n];
                 for (int k = 0; k < g.length; k++) {
-                    g[k] = random.nextInt(round % 3 == 0 ? 400 : 23) == 0 ? Float.NEGATIVE_INFINITY : random.nextInt(1 + round % 9);
-                    raw[k] = Float.isFinite(g[k]) ? random.nextInt(9) : g[k];
+                    g[k] = random.nextInt(round % 3 == 0 ? 400 : 23) == 0 ? Float.NEGATIVE_INFINITY : random.nextInt(1 + round % 9) - 4;
                 }
                 lean.levels(g);
-                lean.depths(raw, natural);
-                full.compute(raw);
-                for (int k = 0; k < g.length; k++) assertEquals(full.level[k] - raw[k], natural[k]);
                 full.compute(g);
                 assertArrayEquals(full.level, lean.level);
                 var cells = new java.util.BitSet();
@@ -87,10 +83,13 @@ class ValleyJointFloodTest {
                     cells.set(k);
                     finite |= Float.isFinite(g[full.end[k]]);
                 }
-                lean.seedEnds(g);
-                int answer;
-                while ((answer = lean.finiteEnd(g, cells, 7)) < 0) stops++;
-                assertEquals(finite ? 1 : 0, answer, "n=" + n + " round " + round);
+                assertEquals(finite, lean.finiteEnd(g, cells), "n=" + n + " round " + round);
+                var one = new java.util.BitSet();
+                for (int k = random.nextInt(7); k < g.length; k += n > 100 ? 997 : 7) {
+                    one.clear();
+                    one.set(k);
+                    assertEquals(Float.isFinite(g[full.end[k]]), lean.finiteEnd(g, one), "n=" + n + " round " + round + " cell " + k);
+                }
                 if (finite) dry++;
                 else wet++;
                 // The outlets are free again for the canonical crests.
@@ -99,7 +98,7 @@ class ValleyJointFloodTest {
                 }
             }
         }
-        assertTrue(dry > 50 && wet > 20 && stops > 100, dry + " dry, " + wet + " wet, " + stops + " stops");
+        assertTrue(dry > 50 && wet > 20, dry + " dry, " + wet + " wet");
     }
 
     @Test void aCancelledCrestCanBeAskedForAgainOnNewLevels() {

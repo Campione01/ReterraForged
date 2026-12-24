@@ -145,6 +145,11 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		};
 	}
 
+	/** Adds a row unless {@link HiddenSettings} lists it under this name. */
+	protected final void addRow(AbstractWidget row, String... name) {
+		if (!HiddenSettings.hides(name)) this.left.addWidget(row);
+	}
+
 	// A settings edit: the draft and its estimate follow at once, the previews once the edits pause, as a dragged slider sends many.
 	protected void regenerate() {
 		this.updateFluvialDraft();

@@ -12,6 +12,11 @@ final class LakeRooms {
 
     LakeRooms(Lattice lattice) { this.lattice = lattice; }
 
+    long heldBytes() {
+        return SolverColumns.bytes(nodes) + SolverColumns.bytes(volume) + SolverColumns.bytes(filled) + SolverColumns.bytes(capacity)
+            + SolverColumns.bytes(length);
+    }
+
     /** Measures every lake after lakes changed. Without workers or a free node column it goes over the lattice alone. */
     void measure(ErosionState st, ErosionParameters p, FlowRouting routing, RowParallel parallel) {
         int lakes = st.lakeCount;

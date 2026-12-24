@@ -1033,21 +1033,32 @@ final class LandmassScheduler {
 		}
 	}
 
+	/** Whether the job gives its memory back without the slot of another: it has one, it only has to stop, or it can be told to. */
+	private static boolean goesOn(Job job, boolean asked) {
+		State state = job.state;
+		return state == State.RUNNING || state == State.SUSPENDING || job.stop || asked && !job.priority.waiting();
+	}
+
 	// The capability belongs to this specific coordinator, never to a worker that
 	// borrows the graph callback. Drop the job reference when the thread exits.
 	private static final class Coordinator extends Thread implements AdmissionCollector.GraphCoordinator, HeapReservations.Holder {
 		private AdmissionWait admission;
-		private volatile Runnable displace;
+		private volatile HeapReservations.Holder holder;
 
-		Coordinator(Runnable body, String name, AdmissionWait admission, Runnable displace) {
+		Coordinator(Runnable body, String name, AdmissionWait admission, HeapReservations.Holder holder) {
 			super(body, name);
 			this.admission = admission;
-			this.displace = displace;
+			this.holder = holder;
 		}
 
 		@Override public void giveWay() {
-			Runnable request = this.displace;
-			if (request != null) request.run();
+			var holder = this.holder;
+			if (holder != null) holder.giveWay();
+		}
+
+		@Override public boolean goesOn(boolean asked) {
+			var holder = this.holder;
+			return holder == null || holder.goesOn(asked);
 		}
 
 		@Override public void awaitCollection(Runnable wait) {
@@ -1063,7 +1074,7 @@ final class LandmassScheduler {
 				super.run();
 			} finally {
 				this.admission = null;
-				this.displace = null;
+				this.holder = null;
 			}
 		}
 	}
@@ -1085,7 +1096,10 @@ final class LandmassScheduler {
 		String threadName = this.name + "-" + this.threads.incrementAndGet();
 		Thread thread = job.resumable
 			? new Coordinator(() -> this.execute(job), threadName, (wait, collection) -> this.awaitAdmission(job, wait, collection),
-				() -> this.giveWay(job))
+				new HeapReservations.Holder() {
+					@Override public void giveWay() { LandmassScheduler.this.giveWay(job); }
+					@Override public boolean goesOn(boolean asked) { return LandmassScheduler.goesOn(job, asked); }
+				})
 			: new Thread(() -> this.execute(job), threadName);
 		job.coordinator = thread;
 		thread.setDaemon(true);

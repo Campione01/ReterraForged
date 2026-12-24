@@ -17,7 +17,7 @@ class EpochWorkspaceLeaseTest {
     private static final int WIDTH = 69, HEIGHT = 9, NODES = WIDTH * HEIGHT;
     private static final long PROJECTION = AdaptiveMaterialRouting.projectionBytes(NODES, 1);
     private static final long RECEIPT = AdaptiveMaterialRouting.sedimentBytes(1);
-    private static final long COLUMN = 2_528;
+    private static final long COLUMN = 2_528, MASK = 112;
 
     // The two selected interfaces lead to another owned leaf at x=32 and to
     // the sea at x=64. Only the first can project onto the eastward slope.
@@ -162,7 +162,8 @@ class EpochWorkspaceLeaseTest {
             }
             if (increment != Long.MAX_VALUE) {
                 assertNotNull(held);
-                assertEquals(ErosionSolver.validationIncrement(NODES, 0, held.pits() > 0)
+                // The pit check of the last epoch comes when the bank has gone.
+                assertEquals(held.stack() + Math.max(COLUMN + 5 * MASK, held.pits() == 0 ? 0 : held.pits() - held.bankLive())
                     + PROJECTION + held.sediment() - stack, increment);
                 validations++;
             }
@@ -176,12 +177,12 @@ class EpochWorkspaceLeaseTest {
             assertEquals(material, budget.previous());
             assertEquals(PROJECTION, budget.replacement());
             assertEquals(opened == 0 ? 48 : 0, budget.snapshot());
-            assertEquals(FlowRouting.stackGrowthBytes(NODES), budget.stack());
+            assertEquals(FlowRouting.stackGrowthBytes(NODES, 3), budget.stack());
             assertEquals(EpochDrainage.saddlePeakBytes(NODES, 1), budget.saddles());
             assertEquals(opened == 14 ? RECEIPT : 0, budget.sediment());
             assertEquals(opened == 14 ? PitCheck.workspace(NODES) : 0, budget.pits());
             assertTrue(budget.rollback() >= budget.bankLive());
-            assertEquals(budget.stack() + budget.saddles() + budget.flood() + budget.restore(), budget.abortBytes());
+            assertEquals(budget.stack() + budget.saddles() + budget.flood(), budget.abortBytes());
             assertTrue(budget.increment() >= budget.abortBytes() + budget.rollback() + PROJECTION);
             assertEquals(budget.live() + budget.increment(), budget.total());
             if (failReservation) throw refusal;
@@ -231,23 +232,26 @@ class EpochWorkspaceLeaseTest {
             state.floorRecord.put(i, 1, i, 1);
             assertTrue(state.preserveSubmergedBed(i, 1, 0));
         }
-        var bank = new AdaptiveMemoryProjection.RollbackBank(true);
-        var tx = new EpochTransaction(state, new EpochDrainage(state, new FlowRouting(grid)),
-            ErosionParameters.builder().build(), SolveControl.NONE, new boolean[n]);
-        var first = bank.budget(state, tx, null, 0, 0, 1, true, false, false);
-        assertEquals(1_253_091, first.rollback());
-        assertEquals(587_835_888L, AdaptiveMemoryProjection.rollbackArrays(9_604_161));
-        assertEquals(487_037_616L, AdaptiveMemoryProjection.rollbackArrays(7_956_745));
+        var bank = new AdaptiveMemoryProjection.RollbackBank(state);
+        assertEquals(0, bank.reach);
+        assertEquals(0, bank.land);
+        var topology = new EpochDrainage(state, new FlowRouting(grid));
+        var tx = new EpochTransaction(state, topology, ErosionParameters.builder().build(), SolveControl.NONE, new boolean[n]);
+        var first = bank.budget(tx, topology, null, 0, 0, 1, 1, true, false, false);
+        // Every column with all its pages, beside the lake ids, which have none.
+        assertEquals(1_186_407, first.rollback());
+        assertEquals(587_841_448L, AdaptiveMemoryProjection.rollbackArrays(9_604_161));
+        assertEquals(487_043_176L, AdaptiveMemoryProjection.rollbackArrays(7_956_745));
         assertEquals(298_448_720L, 654_312_112L - (4 * 48L + EpochRollbackPages.maximumBytes(9_604_161)));
-        assertEquals(356_704, first.flood());
-        assertEquals(66_608, first.restore());
-        assertEquals(26_064, first.masks());
+        // The labels of the chunks, no lake, and of the heap of 1,024 entries only what an account of its columns leaves out.
+        assertEquals(3 * 4_128 + 2 * 8_224 + 3 * 32 + 2 * 32, first.flood());
+        assertEquals(16_688, first.marks());
         assertEquals(0, first.pits());
         tx.begin(new Round6Contracts.EpochKey("dense", 15, 1), new SedimentTransport.Report(), true);
         assertTrue(tx.retainedRollbackBytes() > first.bankLive());
         assertTrue(tx.retainedRollbackBytes() < first.rollback());
         tx.commit();
-        var next = bank.budget(state, tx, null, 0, 0, 1, false, false, false);
+        var next = bank.budget(tx, topology, null, 0, 0, 1, 1, false, false, false);
         assertEquals(tx.retainedRollbackBytes(), next.bankLive());
         assertEquals(first.rollback() + 2 * 66_608, next.rollback(), "old substrate still live while copying the new one");
     }

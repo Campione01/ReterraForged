@@ -7,7 +7,7 @@ import java.util.BitSet;
 // has already been extracted, so no decrease-key operation is needed.
 final class ValleyFlood {
     final int edge;
-    final float[] level, trial;
+    final float[] level;
     final int[] heap, outlet, end;
     private final SolveControl control;
     private int count;
@@ -17,37 +17,38 @@ final class ValleyFlood {
     }
 
     ValleyFlood(int edge, SolveControl control) {
-        this(edge, control, true, true);
+        this(edge, control, true);
     }
 
-    /** Without the end array only {@link #levels}, {@link #depths(float[], float[])}, {@link #seedEnds} with
-     * {@link #finiteEnd} and {@link #crest} on a whole panel work. */
-    static ValleyFlood withoutEnds(int edge, SolveControl control) { return new ValleyFlood(edge, control, true, false); }
+    /**
+     * Without the end array only {@link #levels}, {@link #finiteEnd} and {@link #crest} on a whole panel work. The levels
+     * leave the heap alone.
+     */
+    static ValleyFlood withoutEnds(int edge, SolveControl control) { return new ValleyFlood(edge, control, false); }
 
-    /** Without the trial array only {@link #levels}, {@link #keepDepths}, {@link #discover} and {@link #crest} work. */
-    static ValleyFlood withoutTrial(int edge, SolveControl control) { return new ValleyFlood(edge, control, false, true); }
-
-    private ValleyFlood(int edge, SolveControl control, boolean trials, boolean ends) {
+    private ValleyFlood(int edge, SolveControl control, boolean ends) {
         this.edge = edge;
         this.control = control;
         level = new float[edge * edge];
-        trial = trials ? new float[level.length] : null;
         heap = new int[level.length];
         outlet = new int[level.length];
         end = ends ? new int[level.length] : null;
-        surfacePass = new JointRaster(level, outlet);
-        rawPass = trials ? new JointRaster(trial, ends ? end : heap) : null;
     }
 
-    // Only the escape levels are needed for depth tests. The raster passes
-    // establish feasible paths from the rim. A FIFO relaxes every edge still
-    // able to lower a label, to convergence. Labels are input heights, with
-    // no arithmetic or epsilon. Recover tied crests and ends separately.
-    private final JointRaster surfacePass;
-    private final JointRaster rawPass;
+    /** Integers that compare like the heights. The negative zero comes before the other one. */
+    static int order(float height) {
+        int bits = Float.floatToRawIntBits(height);
+        return bits ^ bits >> 31 & Integer.MAX_VALUE;
+    }
 
-    void levels(float[] ground) {
-        surfacePass.run(ground);
+    static float height(int order) { return Float.intBitsToFloat(order ^ order >> 31 & Integer.MAX_VALUE); }
+
+    // Only the escape levels are needed for depth tests. Recover tied crests and ends separately.
+    void levels(float[] ground) { rows(ground, 0, edge).run(); }
+
+    /** Some rows of the {@link #levels(float[])}, to label them beside the others. */
+    LevelRaster rows(float[] ground, int top, int bottom) {
+        return new LevelRaster(edge, top, bottom, ground, level, outlet, control);
     }
 
     /**
@@ -56,13 +57,7 @@ final class ValleyFlood {
      */
     void levels(float[] ground, int[] cells, int count) {
         Arrays.fill(outlet, -2);
-        surfacePass.part(ground, cells, count);
-    }
-
-    /** Native escape depth of every cell. Shares no array with {@link #levels}, so two lanes may run the two at once. */
-    void depths(float[] raw, float[] natural) {
-        rawPass.run(raw);
-        for (int k = 0; k < raw.length; k++) natural[k] = trial[k] - raw[k];
+        rows(ground, 0, edge).part(cells, count);
     }
 
     /** Native escape depth of every cell, for {@link #keptDepth} until the next {@link #discover}. Overwrites the levels. */
@@ -75,103 +70,6 @@ final class ValleyFlood {
     }
 
     float keptDepth(int k) { return Float.intBitsToFloat(end[k]); }
-
-    private final class JointRaster {
-        final float[] level;
-        final int[] outlet;
-        private int first, last;
-
-        JointRaster(float[] levels, int[] queue) {
-            this.level = levels;
-            this.outlet = queue;
-        }
-
-        void run(float[] ground) {
-            int size = level.length;
-            first = last = -1;
-            Arrays.fill(outlet, -1);
-            System.arraycopy(ground, 0, level, 0, size);
-            int forward = 0;
-            for (int row = edge; row < size - edge; row += edge) {
-                for (int k = row + 1; k < row + edge - 1; k++) {
-                    if ((forward++ & 4095) == 0) control.check();
-                    float g = ground[k];
-                    if (Float.isFinite(g)) level[k] = Math.max(g, Math.min(level[k - 1], level[k - edge]));
-                }
-            }
-            int backward = 0;
-            for (int row = size - 2 * edge; row > 0; row -= edge) {
-                for (int k = row + edge - 2; k > row; k--) {
-                    if ((backward++ & 4095) == 0) control.check();
-                    open(k, ground);
-                }
-            }
-            relax(ground);
-        }
-
-        void part(float[] ground, int[] cells, int count) {
-            first = last = -1;
-            for (int j = 0; j < count; j++) {
-                if ((j & 4095) == 0) control.check();
-                int k = cells[j];
-                if (k < 0) {
-                    k = ~k;
-                    level[k] = ground[k];
-                } else level[k] = Math.max(ground[k], Math.min(level[k - 1], level[k - edge]));
-                outlet[k] = -1;
-            }
-            for (int j = count - 1; j >= 0; j--) {
-                if ((j & 4095) == 0) control.check();
-                if (cells[j] >= 0) open(cells[j], ground);
-            }
-            relax(ground);
-        }
-
-        // Lets a cell drain to its later neighbours. It waits in the queue when they in turn may drain through it.
-        private void open(int k, float[] ground) {
-            float g = ground[k];
-            if (!(level[k] > g)) return;
-            float back = Math.min(level[k + 1], level[k + edge]);
-            if (back >= level[k]) return;
-            float value = Math.max(g, back);
-            level[k] = value;
-            if (canLower(k + 1, value, ground) || canLower(k + edge, value, ground)) enqueue(k);
-        }
-
-        private void relax(float[] ground) {
-            int relaxations = 0;
-            while (first >= 0) {
-                if ((relaxations++ & 4095) == 0) control.check();
-                int k = first;
-                first = outlet[k];
-                outlet[k] = -1;
-                float value = level[k];
-                lower(k - edge, value, ground);
-                lower(k - 1, value, ground);
-                lower(k + 1, value, ground);
-                lower(k + edge, value, ground);
-            }
-        }
-
-        private boolean canLower(int k, float value, float[] ground) {
-            return value < level[k] && ground[k] < level[k];
-        }
-
-        private void lower(int k, float value, float[] ground) {
-            if (canLower(k, value, ground)) {
-                level[k] = Math.max(ground[k], value);
-                if (outlet[k] == -1) enqueue(k);
-            }
-        }
-
-        private void enqueue(int k) {
-            if (first < 0) first = k;
-            else outlet[last] = k;
-            last = k;
-            outlet[k] = -2;
-        }
-
-    }
 
     // Discovery needs the canonical end as well as the crest. Removing
     // vertices strictly above the bound leaves the lower heap prefix
@@ -291,46 +189,108 @@ final class ValleyFlood {
         drain(ground);
     }
 
-    /** Starts the search of {@link #finiteEnd} on labelled ground. */
-    void seedEnds(float[] ground) {
-        count = 0;
+    // While ends are searched, an outlet is the entry of its cell: the one by which the way of compute() came onto the
+    // plateau. A wet entry is known to have no finite end.
+    private static final int JOINED = -3, ENTRY = -4, WET = -5;
+
+    /**
+     * Whether {@link #compute} gives one of the cells a finite end. The ground is labelled and no outlet resolved, and so
+     * it is afterwards. A cell comes from its first extracted neighbour. That is the lowest, and only where several are
+     * equal does the order inside their plateaus matter. So the ways out can be followed without a flood.
+     */
+    boolean finiteEnd(float[] ground, BitSet cells) {
+        boolean finite = false;
+        for (int low = cells.nextSetBit(0); low >= 0 && !finite; low = cells.nextSetBit(low + 1)) {
+            int k = entry(low, ground);
+            for (int steps = 0; outlet[k] != WET; steps++) {
+                if ((steps & 4095) == 0) control.check();
+                outlet[k] = WET;
+                if (seed(k, ground)) finite = Float.isFinite(ground[k]);
+                else k = entry(source(k, ground), ground);
+            }
+        }
         Arrays.fill(outlet, -1);
-        for (int k = 0; k < ground.length; k++) {
-            if ((k & 4095) == 0) control.check();
-            if (k < edge || k >= ground.length - edge || k % edge == 0
-                    || k % edge == edge - 1 || !Float.isFinite(ground[k])) {
+        return finite;
+    }
+
+    private boolean seed(int k, float[] ground) {
+        return k < edge || k + edge >= ground.length || k % edge == 0 || k % edge == edge - 1 || !Float.isFinite(ground[k]);
+    }
+
+    private int entry(int k, float[] ground) {
+        if (outlet[k] == -1) enter(ground, k);
+        return outlet[k] == WET ? k : outlet[k];
+    }
+
+    // The neighbour from which an entry has come. It is no seed, so all four exist and one is lower.
+    private int source(int k, float[] ground) {
+        int[] sides = {k - edge, k - 1, k + 1, k + edge};
+        int lowest = sides[0], equal = 0;
+        for (int side : sides) if (level[side] < level[lowest]) lowest = side;
+        boolean same = true;
+        for (int j = 0; j < 4; j++) {
+            if (level[sides[j]] != level[lowest]) continue;
+            sides[equal++] = sides[j];
+            same &= entry(sides[equal - 1], ground) == entry(lowest, ground);
+        }
+        return same ? lowest : enter(ground, Arrays.copyOf(sides, equal));
+    }
+
+    // Finds the entries of all cells around these, which are on one level, and returns the one of these that is extracted
+    // first. Seeds and cells with a lower neighbour wait in the heap before any cell of their level leaves it. So the
+    // order among the others does not depend on what lies behind an entry.
+    private int enter(float[] ground, int... cells) {
+        int n = 0, entries = 0, entry = -1;
+        for (int k : cells) n = join(k, level[k], n);
+        for (int j = 0; j < n; j++) {
+            if ((j & 4095) == 0) control.check();
+            int k = heap[j];
+            float at = level[k];
+            if (seed(k, ground) || level[k - edge] < at || level[k - 1] < at || level[k + 1] < at || level[k + edge] < at) {
+                outlet[entry = k] = ENTRY;
+                entries++;
+                continue;
+            }
+            n = join(k - edge, at, n);
+            n = join(k - 1, at, n);
+            n = join(k + 1, at, n);
+            n = join(k + edge, at, n);
+        }
+        // The heap never overwrites an unread member.
+        count = 0;
+        for (int j = 0; j < n; j++) {
+            int k = heap[j];
+            if (entries == 1) outlet[k] = entry;
+            else if (outlet[k] == ENTRY) {
                 outlet[k] = k;
                 push(k);
             }
         }
+        int first = -1;
+        for (int pops = 0; count > 0; pops++) {
+            if ((pops & 4095) == 0) control.check();
+            int k = pop();
+            for (int j = 0; j < cells.length && first < 0; j++) if (cells[j] == k) first = k;
+            if (k >= edge) lead(k - edge, k);
+            if (k % edge > 0) lead(k - 1, k);
+            if (k % edge < edge - 1) lead(k + 1, k);
+            if (k + edge < level.length) lead(k + edge, k);
+        }
+        return first;
     }
 
-    /**
-     * Whether one of the cells drains to a finite end: 1 or 0, or -1 when more than {@code most} cells have to be
-     * visited, then call again. With the levels known, the extraction order of {@link #compute} is known too, so these
-     * are the ends it assigns. The last call leaves every outlet unresolved for {@link #crest}.
-     */
-    int finiteEnd(float[] ground, BitSet cells, int most) {
-        int open = 0;
-        for (int k = cells.nextSetBit(0); k >= 0; k = cells.nextSetBit(k + 1)) if (outlet[k] == -1) open++;
-        boolean finite = false;
-        for (int pops = 0; count > 0 && open > 0 && !finite; pops++) {
-            if ((pops & 4095) == 0) control.check();
-            if (pops == most) return -1;
-            int k = pop();
-            for (int side = 0; side < 4; side++) {
-                int n = side == 0 ? k - edge : side == 1 ? k - 1 : side == 2 ? k + 1 : k + edge;
-                if (n < 0 || n >= ground.length || side == 1 && k % edge == 0 || side == 2 && n % edge == 0
-                        || outlet[n] != -1) continue;
-                outlet[n] = outlet[k];
-                push(n);
-                if (!cells.get(n)) continue;
-                open--;
-                finite |= Float.isFinite(ground[outlet[k]]);
-            }
+    private int join(int k, float at, int n) {
+        if (level[k] == at && outlet[k] != JOINED && outlet[k] != ENTRY) {
+            outlet[k] = JOINED;
+            heap[n++] = k;
         }
-        Arrays.fill(outlet, -1);
-        return finite ? 1 : 0;
+        return n;
+    }
+
+    private void lead(int k, int from) {
+        if (outlet[k] != JOINED) return;
+        outlet[k] = outlet[from];
+        push(k);
     }
 
     private void drain(float[] ground) {

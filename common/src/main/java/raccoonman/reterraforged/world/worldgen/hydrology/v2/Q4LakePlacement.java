@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 import java.util.function.LongConsumer;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate.Column;
 
@@ -860,6 +861,7 @@ public final class Q4LakePlacement {
         var lake = new short[n];
         var flags2 = st.q4Placement.filteredBase() == null ? null : new byte[n];
         var writes = st.epochWriteMask;
+        IntPredicate ocean = node -> st.terminal(node) == Round6Contracts.Terminal.SEA;
         for (int z = 0, at = 0; z < h; z++) {
             control.check();
             for (int x = 0; x < w; x++, at++) {
@@ -876,9 +878,9 @@ public final class Q4LakePlacement {
                 dz[at] = ground - st.z0[node];
                 if (st.epochOwned[node] != 0 && !st.wall(node)) flags[at] |= StoredForm.OWNED;
                 if (st.wall(node)) flags[at] |= StoredForm.OUTSIDE;
-                if (st.terminal(node) == Round6Contracts.Terminal.SEA) flags[at] |= StoredForm.OCEAN;
+                if (ocean.test(node)) flags[at] |= StoredForm.OCEAN;
                 if ((current & NodeFlags.FILLED) != 0) flags[at] |= StoredForm.FILLED;
-                if ((current & NodeFlags.FLOODPLAIN) != 0) flags[at] |= StoredForm.FLOODPLAIN;
+                if (StoredForm.keepsFloor(current, st.lattice, ocean, node)) flags[at] |= StoredForm.FLOODPLAIN;
                 if ((current & NodeFlags.LAKE) != 0) {
                     flags[at] |= StoredForm.LAKE;
                     lake[at] = (short) (st.lakeId.get(node) + 1);

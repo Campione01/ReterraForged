@@ -18,6 +18,9 @@ public final class FluvialTransportTestBootstrap {
 			if (RTFBuiltInRegistries.NOISE_TYPE.getKey(IslandGround.CODEC) == null) {
 				RegistryUtil.register(RTFBuiltInRegistries.NOISE_TYPE, "test_stored_world_island_ground", IslandGround.CODEC);
 			}
+			if (RTFBuiltInRegistries.NOISE_TYPE.getKey(ReleaseWorldFixture.Ground.CODEC) == null) {
+				RegistryUtil.register(RTFBuiltInRegistries.NOISE_TYPE, "test_release_world_ground", ReleaseWorldFixture.Ground.CODEC);
+			}
 			RTFBuiltInRegistries.NOISE_TYPE.freeze();
 		}
 		synchronized (RTFBuiltInRegistries.DOMAIN_TYPE) {

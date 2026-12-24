@@ -612,6 +612,21 @@ final class ValleySection {
         block.load(x0, z0, width, depth, terrain, nativeHeight, surface, offset, stride);
     }
 
+    /**
+     * Composes a rectangle of a panel again, whose native heights are known, with the same bits as {@link #sample}
+     * column by column. A column without dry ground is negative infinity in both layers.
+     */
+    void recompose(int x0, int z0, int width, int depth, float[] nativeHeight, float[] surface, int offset, int stride) {
+        if (block == null) block = new Block();
+        for (int j = 0; j < depth; j += Block.EDGE) {
+            for (int i = 0; i < width; i += Block.EDGE) {
+                int across = Math.min(Block.EDGE, width - i), down = Math.min(Block.EDGE, depth - j);
+                block.axes(x0 + i, z0 + j, across, down);
+                block.compose(x0 + i, z0 + j, across, down, nativeHeight, surface, offset + j * stride + i, stride);
+            }
+        }
+    }
+
     /** Number of world page rows a square panel meets. */
     int pageRows(int top, int side) {
         return Math.floorDiv(oz + top + side - 1, Block.EDGE) - Math.floorDiv(oz + top, Block.EDGE) + 1;
@@ -633,63 +648,79 @@ final class ValleySection {
     final class Block {
         static final int EDGE = HeightColumns.PAGE;
         static final long BYTES = 48L << 10;
-        private static final int SEALED = 1, COVERED = 2, PLAIN = 4, LOOSE = 8;
+        private static final int SEALED = 1, COVERED = 2, PLAIN = 4, LOOSE = 8, FIRM = 16;
         private final int[] x = new int[EDGE * EDGE], z = new int[EDGE * EDGE], at = new int[EDGE * EDGE];
         private final float[] heights = new float[EDGE * EDGE];
-        private final int[] cellX = new int[EDGE], cellZ = new int[EDGE];
+        // The lattice cell and the nearest knot of a column or a line, negative without one.
+        private final int[] cellX = new int[EDGE], cellZ = new int[EDGE], nearX = new int[EDGE], nearZ = new int[EDGE];
         private final double[] partX = new double[EDGE], partZ = new double[EDGE];
         private final double[] weightX = new double[4 * EDGE], weightZ = new double[4 * EDGE];
-        private final double[] lineCut = new double[4 * EDGE], lineBed = new double[4 * EDGE];
+        // For each column of a line what the four rows of controls of its cell give, and the kinds of them all.
+        private final double[] lineCut = new double[4 * EDGE], lineBed = new double[4 * EDGE], delta = new double[EDGE];
+        private final int[] kinds = new int[EDGE];
         private final int nodes = EDGE / h + 6;
         private final double[] cut = new double[nodes * nodes], bed = new double[nodes * nodes];
         private final byte[] kind = new byte[nodes * nodes];
         private int firstColumn, firstRow;
+        private boolean beds, simple;
 
         private void load(int x0, int z0, int width, int depth, TerraceDrainage.HeightSource terrain,
                           float[] nativeHeight, float[] surface, int offset, int stride) {
-            for (int j = 0, from = offset; j < depth; j++, from += stride) {
-                java.util.Arrays.fill(nativeHeight, from, from + width, Float.NEGATIVE_INFINITY);
-                java.util.Arrays.fill(surface, from, from + width, Float.NEGATIVE_INFINITY);
-            }
-            axis(x0, width, (w - 2) * h, cellX, partX, weightX, exactX);
-            axis(z0, depth, (rows - 2) * h, cellZ, partZ, weightZ, exactZ);
+            axes(x0, z0, width, depth);
             int n = 0;
-            for (int j = 0; j < depth; j++) {
-                if (cellZ[j] < 0) continue;
-                int line = cellZ[j] * w + (partZ[j] >= 0.5 ? w : 0);
-                for (int i = 0; i < width; i++) {
-                    if (cellX[i] < 0 || barred(line + cellX[i] + (partX[i] >= 0.5 ? 1 : 0))) continue;
-                    x[n] = ox + x0 + i;
-                    z[n] = oz + z0 + j;
-                    at[n++] = j * EDGE + i;
+            for (int j = 0, from = offset; j < depth; j++, from += stride) {
+                for (int i = 0, end; i < width; i = end) {
+                    int near = nearX[i];
+                    for (end = i + 1; end < width && nearX[end] == near; ) end++;
+                    if (near < 0 || nearZ[j] < 0 || barred(nearZ[j] * w + near)) {
+                        java.util.Arrays.fill(nativeHeight, from + i, from + end, Float.NEGATIVE_INFINITY);
+                        continue;
+                    }
+                    for (int k = i; k < end; k++) {
+                        x[n] = ox + x0 + k;
+                        z[n] = oz + z0 + j;
+                        at[n++] = from + k;
+                    }
                 }
             }
-            if (n == 0) return;
-            read(terrain, n);
-            boolean quick = controls(width, depth);
-            int row = -1, column = -1, kinds = 0;
+            if (n > 0) read(terrain, n);
             for (int k = 0; k < n; k++) {
-                if (!Float.isFinite(heights[k])) continue;
-                int i = at[k] & EDGE - 1, j = at[k] / EDGE;
-                double value;
-                if (quick) {
-                    if (cellZ[j] != row) {
-                        row = cellZ[j];
-                        lines(row, width);
-                        column = -1;
+                nativeHeight[at[k]] = Float.isFinite(heights[k]) ? heights[k] : Float.NEGATIVE_INFINITY;
+            }
+            compose(x0, z0, width, depth, nativeHeight, surface, offset, stride);
+        }
+
+        private void axes(int x0, int z0, int width, int depth) {
+            axis(x0, width, (w - 2) * h, cellX, nearX, partX, weightX, exactX);
+            axis(z0, depth, (rows - 2) * h, cellZ, nearZ, partZ, weightZ, exactZ);
+        }
+
+        // A column without a native height is negative infinity, and so is every sum with it.
+        private void compose(int x0, int z0, int width, int depth, float[] nativeHeight, float[] surface,
+                             int offset, int stride) {
+            boolean quick = controls(width, depth);
+            int row = -1;
+            for (int j = 0, from = offset; j < depth; j++, from += stride) {
+                if (quick && cellZ[j] >= 0) {
+                    if (cellZ[j] != row) lines(row = cellZ[j], width);
+                    cuts(j, width);
+                    if (simple) {
+                        for (int i = 0; i < width; i++) {
+                            surface[from + i] = (float) (nativeHeight[from + i] + delta[i] * StoredForm.DZ_QUANTUM);
+                        }
+                        continue;
                     }
-                    if (cellX[i] != column) {
-                        column = cellX[i];
-                        kinds = kinds(row, column);
-                    }
-                    value = compose(heights[k], i, j, kinds);
-                } else {
-                    value = ValleySection.this.compose(x0 + i, z0 + j, heights[k]);
                 }
-                if (value == Double.NEGATIVE_INFINITY) continue;
-                int p = offset + j * stride + i;
-                nativeHeight[p] = heights[k];
-                surface[p] = (float) value;
+                for (int i = 0; i < width; i++) {
+                    float height = nativeHeight[from + i];
+                    double value = Double.NEGATIVE_INFINITY;
+                    if (height != Float.NEGATIVE_INFINITY) {
+                        value = quick ? compose(height, i, j, kinds[i])
+                            : ValleySection.this.compose(x0 + i, z0 + j, height);
+                        if (value == Double.NEGATIVE_INFINITY) nativeHeight[from + i] = Float.NEGATIVE_INFINITY;
+                    }
+                    surface[from + i] = (float) value;
+                }
             }
         }
 
@@ -708,16 +739,18 @@ final class ValleySection {
             }
         }
 
-        private void axis(int first, int count, int limit, int[] cell, double[] part, double[] weight, double[] line) {
+        private void axis(int first, int count, int limit, int[] cell, int[] near, double[] part, double[] weight,
+                          double[] line) {
             for (int j = 0; j < count; j++) {
                 int p = first + j;
                 if (p < h || p >= limit) {
-                    cell[j] = -1;
+                    cell[j] = near[j] = -1;
                     continue;
                 }
                 double u = p * (1.0 / h);
                 cell[j] = (int) u;
                 part[j] = u - cell[j];
+                near[j] = cell[j] + (part[j] >= 0.5 ? 1 : 0);
                 double[] from = basis[p % h];
                 if ((h & (h - 1)) != 0) CubicBSpline.weights(part[j], from = line);
                 System.arraycopy(from, 0, weight, 4 * j, 4);
@@ -735,17 +768,21 @@ final class ValleySection {
                 lastRow = Math.max(lastRow, cellZ[j] + 2);
                 firstRow = cellZ[j] - 1;
             }
+            beds = false;
             for (int r = firstRow; r <= lastRow; r++) {
                 for (int c = firstColumn; c <= lastColumn; c++) {
                     int i = r * w + c, k = (r - firstRow) * nodes + c - firstColumn;
                     int q = (r - windowRow) * windowWidth + c - windowColumn;
-                    int bits = supported(i) ? 0 : LOOSE;
+                    int bits = supported(i) ? FIRM : LOOSE;
                     if (sealed(i)) {
                         cut[k] = bed[k] = 0;
                         kind[k] = (byte) (bits | SEALED);
                         continue;
                     }
-                    if (covered(i)) bits |= COVERED;
+                    if (covered(i)) {
+                        bits |= COVERED;
+                        beds = true;
+                    }
                     if ((flags[i] & StoredForm.FLOODPLAIN) != 0) bits |= PLAIN;
                     kind[k] = (byte) bits;
                     try {
@@ -764,17 +801,34 @@ final class ValleySection {
                 int line = (row - 1 + r - firstRow) * nodes - 1 - firstColumn;
                 for (int i = 0; i < width; i++) {
                     if (cellX[i] < 0) continue;
-                    double sumCut = 0, sumBed = 0;
-                    for (int c = 0, q = line + cellX[i]; c < 4; c++, q++) {
-                        sumCut += weightX[4 * i + c] * cut[q];
-                        sumBed += weightX[4 * i + c] * bed[q];
-                    }
-                    lineCut[r * EDGE + i] = sumCut;
-                    lineBed[r * EDGE + i] = sumBed;
+                    double sum = 0;
+                    for (int c = 0, q = line + cellX[i]; c < 4; c++, q++) sum += weightX[4 * i + c] * cut[q];
+                    lineCut[r * EDGE + i] = sum;
                 }
+                for (int i = 0; beds && i < width; i++) {
+                    if (cellX[i] < 0) continue;
+                    double sum = 0;
+                    for (int c = 0, q = line + cellX[i]; c < 4; c++, q++) sum += weightX[4 * i + c] * bed[q];
+                    lineBed[r * EDGE + i] = sum;
+                }
+            }
+            int all = 0;
+            for (int i = 0; i < width; i++) {
+                if (cellX[i] < 0) continue;
+                all |= kinds[i] = i > 0 && cellX[i] == cellX[i - 1] ? kinds[i - 1] : kinds(row, cellX[i]);
+            }
+            simple = (all & (SEALED | COVERED | LOOSE)) == 0;
+        }
+
+        private void cuts(int j, int width) {
+            double a = weightZ[4 * j], b = weightZ[4 * j + 1], c = weightZ[4 * j + 2], d = weightZ[4 * j + 3];
+            for (int i = 0; i < width; i++) {
+                delta[i] = 0.0 + a * lineCut[i] + b * lineCut[EDGE + i] + c * lineCut[2 * EDGE + i]
+                    + d * lineCut[3 * EDGE + i];
             }
         }
 
+        // Of the support only the corners of the cell count: LOOSE when one lacks it, FIRM when one has it.
         private int kinds(int row, int column) {
             int all = 0, corner = 0;
             for (int r = 0; r < 4; r++) {
@@ -784,10 +838,13 @@ final class ValleySection {
                     if ((r == 1 || r == 2) && (c == 1 || c == 2)) corner |= kind[line + c];
                 }
             }
-            return all & ~LOOSE | corner & LOOSE;
+            return all & ~(LOOSE | FIRM) | corner & (LOOSE | FIRM);
         }
 
         private double compose(double height, int i, int j, int kinds) {
+            // Away from the valleys no control is supported, and in their middle all are.
+            if ((kinds & (SEALED | COVERED | LOOSE)) == 0) return height + delta[i] * StoredForm.DZ_QUANTUM;
+            if ((kinds & (SEALED | FIRM)) == 0) return height + delta[i] * StoredForm.DZ_QUANTUM * 0.0;
             int line = (cellZ[j] - 1 - firstRow) * nodes + cellX[i] - 1 - firstColumn;
             if ((kinds & SEALED) != 0) {
                 for (int r = 0; r < 4; r++) {
@@ -799,9 +856,7 @@ final class ValleySection {
                 }
             }
             double support = (kinds & LOOSE) == 0 ? 1 : support(cellZ[j] * w + cellX[i], partX[i], partZ[j]);
-            double delta = 0;
-            for (int r = 0; r < 4; r++) delta += weightZ[4 * j + r] * lineCut[r * EDGE + i];
-            double value = height + delta * StoredForm.DZ_QUANTUM * support;
+            double value = height + delta[i] * StoredForm.DZ_QUANTUM * support;
             if ((kinds & COVERED) == 0) return value;
             double zf = 0, cover = 0, plainWeight = 0, plainHeight = 0;
             for (int r = 0; r < 4; r++) {

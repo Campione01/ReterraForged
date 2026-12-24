@@ -204,6 +204,50 @@ class EpochRollbackLayerTest {
     }
 
     @Test
+    void theBudgetOfAnEpochCoversItsBankAndThePagesThatItsLayersOpen() {
+        // Two parts: the pages that one of them has kept do not serve the other.
+        var grid = new Lattice(1_100, 1_000, 8);
+        int n = grid.size;
+        var random = new SplittableRandom(20261223);
+        var land = new byte[n];
+        var ones = new float[n];
+        Arrays.fill(ones, 1f);
+        for (int i = 0; i < n; i++) land[i] = (byte) (grid.onBorder(i) || i / 7_777 % 3 == 0 ? 0 : 1);
+        var state = new ErosionState(grid, new float[n], land, ones, ones, 0);
+        state.alluvium = new float[n];
+        state.supply = new SparseColumn(n, 0f);
+        state.deposited = new SparseColumn(n, 0f);
+        state.lakeBedFill = new SparseColumn(n, 0f);
+        state.minElevation = new SparseColumn(n, Float.NEGATIVE_INFINITY);
+        state.floorRecord = new FloorRecord(n, 15);
+        var layers = new SparseColumn[] {state.lastDrop, state.supply, state.deposited, state.lakeBedFill, state.minElevation};
+        var topology = new EpochDrainage(state, new FlowRouting(grid));
+        var bank = new AdaptiveMemoryProjection.RollbackBank(state);
+        var touched = new boolean[n];
+        var tx = new EpochTransaction(state, topology, ErosionParameters.builder().build(), SolveControl.NONE, touched);
+        for (int epoch = 1; epoch <= 6; epoch++) {
+            boolean datum = epoch % 3 == 1;
+            var budget = bank.budget(tx, topology, null, state.heldBytes(), 0, 1, 1, datum, false, false);
+            long most = EpochTransaction.maximumBank(n, bank.land, state.lakeCount, state.ownBeds(), HeapRegions.NONE);
+            assertTrue(budget.rollback() <= most, () -> budget + " " + most);
+            tx.begin(new Round6Contracts.EpochKey("bank", 15, epoch), new SedimentTransport.Report(), datum);
+            // The marks and the shape reference belong to the frame of the solver.
+            long saved = new HeldArrays(topology, touched).from(state, tx).bytes() - new HeldArrays(topology, touched).from(state).bytes() - 5L * n;
+            assertTrue(saved > 4L * n && saved <= budget.rollback(), () -> saved + " " + budget);
+            tx.commit();
+            for (var layer : layers) {
+                if (random.nextInt(4) == 0) layer.clear();
+                // Nearly every node of one stretch, one in a hundred of the next.
+                for (int i = random.nextInt(n); i < n; i += random.nextInt(i / 50_000 % 2 == 0 ? 3 : 200) + 1) {
+                    if (state.active(i)) layer.set(i, 1 + i % 9);
+                }
+            }
+            for (int i = random.nextInt(n); i < n; i += 5) if (state.active(i)) state.floorRecord.put(i, 1, i, 1);
+            assertTrue(state.heldBytes() <= budget.live() + budget.growth(), () -> state.heldBytes() + " " + budget);
+        }
+    }
+
+    @Test
     void theBaseLevelIsRestoredFromTheOriginalTerrainAsFromItsCopy() {
         var grid = new Lattice(40, 40, 8);
         int n = grid.size;

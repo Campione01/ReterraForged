@@ -194,6 +194,8 @@ public class TileCache implements TileFactory {
 			Throwable cause = failure;
 			if(cause == null) {
 				try {
+					// In the parameter itself, so that a companion's hook at complete() gets the tile that readers get.
+					value = PackedTile.of(value);
 					Entry ready = new Entry(value);
 					entry.settled = System.currentTimeMillis();
 					entry.result.complete(ready);
@@ -270,7 +272,7 @@ public class TileCache implements TileFactory {
 			this.tile = tile;
 		}
 
-		// The tile is only forgotten here. Readers may still hold it, so its arrays are never reset or reused.
+		// The tile is only forgotten here: readers may still hold it.
 		public boolean drop() {
 			return this.refCount.incrementAndGet() >= this.chunkCount;
 		}

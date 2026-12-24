@@ -28,11 +28,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FineCorridor;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreRefinement;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
@@ -394,20 +396,21 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	}
 
 	private long workspaceBytes(HydrologyInput input) {
-		return workspaceBytes(this.lattice, this.limits, NativeAdaptivePlacementBase.workspaceBytes(this.context, this.placementLayout),
-			input.erosion.sediment);
+		return workspaceBytes(this.lattice, this.limits, NativeAdaptivePlacementBase.tileWorkspaceBytes(this.context, this.placementLayout),
+			NativeAdaptivePlacementBase.coastalWorkspaceBytes(this.context), input.erosion.sediment);
 	}
 
-	static long workspaceBytes(PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits, long placement, boolean sediment) {
-		long views = sediment ? Math.multiplyExact(2L, placement) : placement;
-		long workspace = Math.addExact(NativeAdaptiveDrainage.estimatedBytes(lattice, limits, false),
+	/** @param tileBytes of one placement view. With sediment a trial opens two of them at once, over the same coast. */
+	static long workspaceBytes(PreparationLattice lattice, NativeAdaptiveDrainage.Limits limits, long tileBytes, long coastalBytes, boolean sediment) {
+		long views = Math.addExact(coastalBytes, sediment ? Math.multiplyExact(2L, tileBytes) : tileBytes);
+		return Math.addExact(NativeAdaptiveDrainage.estimatedBytes(lattice, limits, false),
 			Math.addExact(NativeAdaptiveDriverControls.workspaceBytes(lattice), views));
-		return Math.addExact(workspace, (long) lattice.nodes() * Float.BYTES);
 	}
 
-	static long runoffWorkspace(PreparationLattice lattice, long climateControls) {
+	/** The controls of the climate and what a solve samples from them: a runoff column of its own instead of the rain. */
+	static long runoffWorkspace(PreparationLattice lattice, long climateControls, HeapRegions regions) {
 		// The producer's filter rows have drained. A Q4 retry reuses the immutable controls.
-		return climateControls == 0 ? 0 : climateControls + (long) lattice.nodes() * Float.BYTES
+		return climateControls == 0 ? 0 : climateControls + regions.bytes((long) lattice.nodes() * Float.BYTES)
 			+ (long) lattice.width() * (Integer.BYTES + Double.BYTES) + 4096L;
 	}
 
@@ -420,7 +423,8 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 				this.placementLayout, input.erosion.threads);
 		}
 		long climateControls = input.climateRunoff == null ? 0L : input.climateRunoff.retainedPayloadBytes();
-		long workspace = this.workspaceBytes(input) + runoffWorkspace(this.lattice, climateControls);
+		var regions = ErosionSolver.regions(input.control);
+		long workspace = this.workspaceBytes(input) + runoffWorkspace(this.lattice, climateControls, regions);
 		var terrain = this.terrain = new NativeAdaptiveTerrain(this.context.generator.getHeightmap(), this.descriptor, this.owner,
 			input.control, input.erosion.threads, input.threadFactory, this.scratch);
 		// The caller prepared the owner scope over this very heightmap.
@@ -432,8 +436,8 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		long tiles = NativeAdaptivePlacementBase.tileWorkspaceBytes(this.context, this.placementLayout) * (input.erosion.sediment ? 2L : 1L);
 		var graph = graphWorkspace(this.reserveGraph, tiles, climateControls + NativeAdaptiveDriverControls.retainedFloatBytes(this.lattice),
 			() -> input.climateRunoff != null && working.state != null && working.state.runoff != working.state.rain
-				? (long) Float.BYTES * working.state.runoff.length : 0L,
-			working::residentMaterial, validating -> working.deferredBytes(tiles, this.rillWorkspace, validating));
+				? regions.bytes((long) Float.BYTES * working.state.runoff.length) : 0L,
+			validating -> working.deferredBytes(tiles, this.rillWorkspace, validating));
 		AdaptiveEpochInput layout;
 		try (var interval = this.observe("CENSUS", input.erosion.threads)) {
 			layout = NativeAdaptiveDrainage.create(prepared, this.lattice, terrain, this.limits,
@@ -494,13 +498,13 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	}
 
 	static AdaptiveDrainage.StagedAdmission graphWorkspace(GraphBudget target, long placementTiles,
-		long retainedControls, LongSupplier sampledRunoff, LongSupplier residentMaterial, java.util.function.ToLongFunction<Boolean> deferred) {
+		long retainedControls, LongSupplier sampledRunoff, java.util.function.ToLongFunction<Boolean> deferred) {
 		// Filtered tile views close before the synchronous graph calls. Restore their full
 		// allowance before handing control back to the material/placement solver.
 		return (total, resident, material, allocation, increment, index) -> {
 			boolean resume = allocation == AdaptiveDrainage.Allocation.RESUME;
 			target.admit(resume ? total : total - placementTiles, resident + retainedControls + sampledRunoff.getAsLong(),
-				material + (resume ? residentMaterial.getAsLong() : 0L), allocation,
+				material, allocation,
 				resume ? deferred.applyAsLong(increment != Long.MAX_VALUE) : 0L, increment, index);
 		};
 	}
@@ -624,7 +628,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 	private BlockFacts compose(StoredForm form, ErosionState state, SolveControl control, NativeQ4Placement quantizer,
 			NativePublicationSurvey exact, FluvialReader reader) {
-		if (PublicationMode.selected() == PublicationMode.HYBRID) exact.enableHybrid(this.context, reader);
+		if (PublicationMode.selected() == PublicationMode.HYBRID) exact.enableHybrid(this.context, reader, CourseRules.enabled());
 		var composed = BlockCompositionAssembly.compile(form, state, exact, quantizer, control);
 		composed.reportSafety(state, control);
 		if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) {
@@ -739,7 +743,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 	static final class EpochProjection implements NativeAdaptiveDrainage.EpochProjection {
 		private final HydrologyInput input;
-		private final long packingMasks;
+		private final boolean wide;
 		private final long graphOnlyProofBytes;
 		private ErosionState state;
 		private AdaptiveWorkingSurface surface;
@@ -747,16 +751,12 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 		EpochProjection(HydrologyInput input, long columns) {
 			this.input = input;
-			// HydrologySolver already reports these arrays on wide frames. The same four
-			// packing masks and optional rock bytes stay reachable on ordinary native frames.
-			var p = input.erosion;
-			this.packingMasks = columns > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT ? 0L
-				: (4L + (p.hillslopeRhoMax > 0 ? 1 : 0)) * input.nodeKind.length;
+			this.wide = columns > NativeAdaptiveDrainage.LINEAR_PIN_LIMIT;
 			this.graphOnlyProofBytes = NativeAdaptiveDrainage.proofBudget(columns) / 2;
 		}
 
 		long deferredBytes(long placementTiles, long rillWorkspace, boolean validating) {
-			if (this.packingMasks == 0) return 0;
+			if (this.wide) return 0;
 			// The next Proposal creates its sample directory before graph admission. Keep its
 			// entire half-budget. The changed-proof cache grows only inside an admitted graph.
 			// Validation includes its own pit estimate. Rills cannot start until network
@@ -764,12 +764,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			boolean terminal = !validating && this.previousTopology != null
 				&& this.previousTopology.key().epoch() == this.input.erosion.steps;
 			return this.graphOnlyProofBytes + (terminal ? Math.min(placementTiles, rillWorkspace) : rillWorkspace);
-		}
-
-		// The solver supplies the actual transaction bank at validation and proposal boundaries.
-		long residentMaterial() {
-			if (this.packingMasks == 0 || this.state == null) return this.packingMasks;
-			return this.packingMasks + (this.state.hasBand() ? this.input.nodeKind.length : 0);
 		}
 
 		void release() {

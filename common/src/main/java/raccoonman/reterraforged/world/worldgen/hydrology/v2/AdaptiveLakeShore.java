@@ -9,6 +9,9 @@ public final class AdaptiveLakeShore {
     public interface OwnedBase {
         /** Exact reader base in blocks. NaN denotes absent or uncertified owned support. */
         double height(int x, int z);
+
+        /** Whether the column is owned. Workers ask this too: override it where {@link #height} belongs to the solving thread. */
+        default boolean owns(int x, int z) { return Double.isFinite(height(x, z)); }
     }
 
     /** The fixed overlay makes the seed coordinates knowable before any component is visited.

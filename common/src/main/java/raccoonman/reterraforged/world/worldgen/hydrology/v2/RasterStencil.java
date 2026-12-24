@@ -79,6 +79,19 @@ final class RasterStencil {
         return sum;
     }
 
+    /**
+     * Blocks by which the stored change raises (or lowers) the ground of a column over its base: B(dz) in quanta and the share
+     * from {@link #support}. The world and the drainage certification both take it from here, so they see the same ground.
+     */
+    static double change(double dzQuanta, double support) {
+        return dzQuanta * StoredForm.DZ_QUANTUM * support;
+    }
+
+    /** Share of the stored change that a column takes, 0 .. 1. The offsets lead from its nearest node, in node spacings. */
+    static double support(ReadParameters read, StoredForm.Tile tile, int nearest, double offsetX, double offsetZ) {
+        return read.confinedTerrainWrites ? writeSupport(tile, nearest, offsetX, offsetZ) : 1.0;
+    }
+
     private static boolean writeSupported(StoredForm.Tile tile, int index) {
         return (tile.flags[index] & StoredForm.OCEAN) != 0
             || tile.flags2 != null && (tile.flags2[index] & StoredForm.WRITE_SUPPORT) != 0;

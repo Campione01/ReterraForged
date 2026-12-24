@@ -65,12 +65,13 @@ public class ErodeFeature extends Feature<Config> {
 			Config config = placeContext.config();
 			@Nullable
 			GeneratorContext fluvial = fluvialContext(generatorContext, chunkPos);
+			Cell cell = new Cell();
 			for(int x = 0; x < 16; x++) {
 				for(int z = 0; z < 16; z++) {
 					int worldX = chunkPos.getBlockX(x);
 					int worldZ = chunkPos.getBlockZ(z);
 					
-					Cell cell = tileChunk.getCell(x, z);
+					tileChunk.read(x, z, cell);
 					int scaledY = levels.scale(cell.height);
 					if (fluvial != null && hasDressedSurface(cell, scaledY, chunk)) continue;
 					int surfaceY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);

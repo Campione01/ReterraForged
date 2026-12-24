@@ -20,7 +20,7 @@ class PublicationPointLeaseTest {
     };
 
     @Test
-    void firstStationRefusalRetiresAllSevenProfileArrays() {
+    void firstStationRefusalRetiresAllFourProfileArrays() {
         var form = overlappingValleys();
         var lease = new Account("stations");
         var failure = assertThrows(IllegalStateException.class,
@@ -30,7 +30,7 @@ class PublicationPointLeaseTest {
         assertTrue(lease.index.grants.isEmpty());
         assertTrue(lease.detail.grants.isEmpty());
         assertEquals("stations", failure.getMessage());
-        assertEquals(336, lease.liveAtFirstStation);
+        assertEquals(192, lease.liveAtFirstStation);
         lease.assertDrained();
     }
 
@@ -48,7 +48,7 @@ class PublicationPointLeaseTest {
     void successfulSurveyRetiresTheIndexExactlyOnce() {
         var lease = new Account("");
         try (var active = ExactProfileAssembly.compile(river(), lease, levels, SolveControl.NONE).columns()) {
-            assertEquals(336, lease.liveAtFirstStation);
+            assertEquals(192, lease.liveAtFirstStation);
             lease.assertDrained();
         }
         lease.assertDrained();
@@ -84,8 +84,10 @@ class PublicationPointLeaseTest {
     }
 
     // PointDetail holds two samples. Each adds 80 reserved bytes for the SECTION
-    // bounds (eight doubles and two segment ids) and support centre/flag, with padding.
-    private static final long INITIAL = 144 + 2 * (480 + 2 * 64 + 160) + 80 + 5 * 96 + 128 + 2 * 96;
+    // bounds (eight doubles and two segment ids) and support centre/flag, with padding, and four
+    // channel windows with room for 32 segments: two rows of ids and six bounds each.
+    private static final long WINDOWS = 64 + 4 * (208 + 2 * 160 + 1568);
+    private static final long INITIAL = 144 + 2 * (480 + 2 * 64 + 160 + WINDOWS) + 80 + 5 * 96 + 128 + 2 * 96;
 
     private static long valleyBytes() {
         return 32 + 80 + 5 * 96 + PointMembershipIndex.capacity(9, 1, 9, false);
@@ -260,8 +262,8 @@ class PublicationPointLeaseTest {
         void assertDrained() {
             assertPointsClosed();
             // V=2 and m=1 give seven int arrays with a 48-byte charge each.
-            assertEquals(336, liveAtGeometry);
-            assertEquals(336, retired);
+            assertEquals(192, liveAtGeometry);
+            assertEquals(192, retired);
             assertEquals(0, live);
             assertEquals(0, reserved);
         }

@@ -1,12 +1,20 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -150,6 +158,52 @@ class ValleyReliefParityTest {
         }
     }
 
+    @Test void aPanelWithoutTrialsLeftKeepsItsAcceptedRows() {
+        var hollows = new Hollows(133);
+        var whole = hollows.settle(1, null, SolveControl.NONE, true);
+        hollows.trials = 3;
+        var expected = hollows.settle(1, null, SolveControl.NONE, true);
+        assertTrue(expected.receipt.nodes().length > 0);
+        assertFalse(Arrays.equals(whole.dz, expected.dz), "no panel has used up its trials");
+        var ended = limits(() -> expected.assertSame(hollows.settle(1, null, SolveControl.NONE, false), "one worker"));
+        assertFalse(ended.isEmpty());
+        String form = "DEBUG .* landmass=" + hollows.ox + "," + hollows.oz
+            + " x=-?\\d+ z=-?\\d+ radius=\\d+ trials=\\d+";
+        for (String line : ended) {
+            assertTrue(line.matches(form), line);
+            assertTrue(Integer.parseInt(line.substring(line.lastIndexOf('=') + 1)) >= hollows.trials, line);
+        }
+        var again = limits(() -> expected.assertSame(hollows.settle(16, null, SolveControl.NONE, false), "16 workers"));
+        assertEquals(ended, again);
+        hollows.trials = ReliefPanel.TRIALS;
+        var none = limits(() -> whole.assertSame(hollows.settle(1, null, SolveControl.NONE, false), "whole"));
+        assertEquals(List.of(), none);
+    }
+
+    /** What the log says about panels that the limit of trials has ended, each line with its level. */
+    private static List<String> limits(Runnable run) {
+        var logger = (Logger) LogManager.getLogger("ReTerraForged");
+        var lines = new ArrayList<String>();
+        var appender = new AbstractAppender("ReliefLimits", null, null, true, Property.EMPTY_ARRAY) {
+            @Override public void append(LogEvent event) {
+                String text = event.getMessage().getFormattedMessage();
+                if (text.startsWith("Relief panel ended by the limit")) lines.add(event.getLevel() + " " + text);
+            }
+        };
+        appender.start();
+        var level = logger.getLevel();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        try {
+            run.run();
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(level);
+            appender.stop();
+        }
+        return lines;
+    }
+
     // The scan has settled the later site, then the correction of the earlier one raises a sill near the rim of its
     // panel. A window that reckons with a shorter reach keeps the old answer.
     @Test void aCorrectionFarAwayBringsASettledSiteBack() {
@@ -226,7 +280,7 @@ class ValleyReliefParityTest {
     private static final class ScanCheck {
         final LegacyRelief old;
         final ReliefPanel panel;
-        final ReliefScan whole, few, slow;
+        final ReliefScan whole, few, slow, last;
         final ValleySection section;
         final TerraceDrainage.HeightSource base;
         final int width, h, radius, shiftX, shiftZ;
@@ -242,11 +296,12 @@ class ValleyReliefParityTest {
             shiftZ = Math.floorMod(oz, ReliefScan.EDGE);
             old = new LegacyRelief(in, read, base, ox, oz, new ValleyGradeProjection.Counts());
             section = new ValleySection(state, ox, oz, in.dz(), in.floor(), in.flags(), in.extra(), read, 0);
-            panel = new ReliefPanel(in, section, radius, 0, false, SolveControl.NONE);
+            panel = new ReliefPanel(in, section, radius, 0, false, ReliefPanel.TRIALS, SolveControl.NONE);
             int tiles = ReliefScan.tiles(radius);
             whole = scan(tiles, false);
             few = scan(tiles / 3, true);
             slow = scan(tiles, true);
+            last = scan(tiles, true);
         }
 
         private ReliefScan scan(int tiles, boolean late) {
@@ -264,7 +319,8 @@ class ValleyReliefParityTest {
         }
 
         private int decide(ReliefScan scan, int site, boolean both) {
-            int answer = scan.decide(site % width * h - radius + shiftX, site / width * h - radius + shiftZ, radius, both);
+            int answer = scan.decide(site % width * h - radius + shiftX, site / width * h - radius + shiftZ, radius,
+                both, scan != last);
             for (; answer == ReliefScan.PAUSED; answer = scan.resume()) pauses++;
             return answer;
         }
@@ -286,6 +342,9 @@ class ValleyReliefParityTest {
                     assertEquals(whole.dry, scan.dry, label);
                     assertEquals(whole.reason, scan.reason, label);
                 }
+                // The last stage asks for no exit.
+                assertEquals(answer, decide(last, site, both), label);
+                assertEquals(whole.reason, last.reason, label);
                 if (answer == ReliefScan.SETTLED) {
                     if (whole.reason != 0) proven++;
                     var outcome = solve(site, whole.dry);
@@ -298,34 +357,89 @@ class ValleyReliefParityTest {
         }
 
         ReliefPanel.Outcome solve(int site, boolean dry) {
-            panel.open(site, dry);
-            for (int row = 0; row < panel.rows(); row++) panel.sample(row, section, base);
-            panel.label(0);
-            panel.label(1);
-            while (!panel.advance()) continue;
+            var crew = new ReliefCrew(base, SolveControl.NONE, new ValleyGradeProjection.Counts());
+            select(panel, site, dry, section, crew);
+            ReliefRows.solve(new ReliefPanel[]{panel}, 1, section, h, ReliefRows.parts(radius), crew, 0, 0);
             return panel.outcome();
         }
     }
 
-    // The solve can be paused only between two turns, and labelling a wide panel is the longest step of one.
-    @Test void aPanelIsLabelledOnceInATurn() {
+    private static void select(ReliefPanel panel, int site, boolean dry, ValleySection section, ReliefCrew crew) {
+        panel.open(site, dry);
+        for (int row = 0; row < panel.rows(); row++) panel.sample(row, section, crew.terrain(0));
+        ReliefLevels.label(new ReliefPanel[]{panel}, 1, crew);
+        panel.select();
+    }
+
+    // The solve can be paused only between two steps of a row.
+    @Test void aStepOfARowIsAtMostOneTrial() {
         var hollows = new Hollows(133);
         var in = hollows.inputs(SolveControl.NONE);
         var section = new ValleySection(hollows.state, hollows.ox, hollows.oz, in.dz(), in.floor(), in.flags(), in.extra(), hollows.read, 0);
-        var panel = new ReliefPanel(in, section, 8 * hollows.h, 0, false, SolveControl.NONE);
+        var panel = new ReliefPanel(in, section, 8 * hollows.h, 0, false, ReliefPanel.TRIALS, SolveControl.NONE);
+        var row = new ReliefRow(panel.edge, 128, section, hollows.h, SolveControl.NONE);
+        var crew = new ReliefCrew(hollows.base, SolveControl.NONE, new ValleyGradeProjection.Counts());
         int most = 0;
         for (int site = 0; site < in.dz().length; site++) {
             if (in.dz()[site] > -4 || !ValleyGradeProjection.dryBasis(in, site)) continue;
-            panel.open(site, false);
-            for (int row = 0; row < panel.rows(); row++) panel.sample(row, section, hollows.base);
-            panel.label(0);
-            panel.label(1);
-            int turns = 1;
-            while (!panel.advance()) turns++;
-            assertTrue(panel.outcome().floods < turns, "site " + site + " turns " + turns + " floods " + panel.outcome().floods);
-            most = Math.max(most, panel.outcome().floods);
+            select(panel, site, false, section, crew);
+            for (int low = 0; low < panel.lows(); low++) {
+                row.open(panel, low);
+                for (boolean ended = false; !ended; ) {
+                    int trials = row.trials;
+                    ended = row.advance();
+                    assertTrue(row.trials <= trials + 1);
+                }
+                most = Math.max(most, row.trials);
+            }
         }
-        assertTrue(most > 2, "no site needed several labellings");
+        assertTrue(most > 2, "no low needed several trials");
+    }
+
+    // A panel with many lows, on few parts at first and on enough.
+    @Test void rowsWithoutRoomBeginAgainWithMore() {
+        var hollows = new Hollows(133);
+        int trials = 0;
+        for (int workers : new int[]{1, 8}) {
+            var in = hollows.inputs(SolveControl.NONE);
+            var stats = new ValleyGradeProjection.Counts();
+            long[] booked = {0};
+            stats.workspace = new ValleyGradeProjection.Workspace(new BlockCompositionAssembly.Lease() {
+                @Override public void reserveRequired(String name, long bytes) { booked[0] += bytes; }
+            });
+            try (var pool = workers == 1 ? null : new RowParallel(workers, null, SolveControl.NONE)) {
+                stats.pool = pool;
+                var crew = new ReliefCrew(hollows.base, SolveControl.NONE, stats);
+                var section = new ValleySection(hollows.state, hollows.ox, hollows.oz, in.dz(), in.floor(), in.flags(), in.extra(), hollows.read, 0);
+                var panels = new ReliefPanel[2];
+                for (int i = 0; i < 2; i++) panels[i] = new ReliefPanel(in, section, 96, 1 << 14, true, ReliefPanel.TRIALS, crew.control);
+                for (int site = 0; site < in.dz().length; site++) {
+                    if (in.dz()[site] > -4 || !ValleyGradeProjection.dryBasis(in, site)) continue;
+                    for (int i = 0; i < 2; i++) {
+                        select(panels[i], site, false, section, crew);
+                        ReliefRows.solve(new ReliefPanel[]{panels[i]}, 1, section, hollows.h, i == 0 ? 1 : 128, crew, 0, 1 << 24);
+                    }
+                    var few = panels[0].outcome();
+                    var enough = panels[1].outcome();
+                    String label = "workers " + workers + " site " + site;
+                    assertArrayEquals(enough.nodes, few.nodes, label);
+                    assertArrayEquals(bits(enough.dz), bits(few.dz), label);
+                    assertArrayEquals(bits(enough.floor), bits(few.floor), label);
+                    assertArrayEquals(enough.events, few.events, label);
+                    assertEquals(enough.floods, few.floods, label);
+                    assertEquals(enough.residual, few.residual, label);
+                    trials += few.floods;
+                }
+                crew.close();
+                assertEquals(0, stats.workspace.used(), "workers " + workers);
+                // Every lane has had a row with enough parts. The workspace books whole pages.
+                long rows = workers * ReliefRow.bytes(panels[1].edge, 128, hollows.h);
+                assertTrue(booked[0] >= rows && booked[0] < rows + (1 << 20), rows + " bytes, booked " + booked[0]);
+            } finally {
+                stats.workspace.close();
+            }
+        }
+        assertTrue(trials > 100, "trials " + trials);
     }
 
     private static int[] bits(float[] values) {
@@ -361,6 +475,7 @@ class ValleyReliefParityTest {
         private final float[] dz, heights;
         private final byte[] flags, extra;
         private final boolean lists;
+        private int trials = ReliefPanel.TRIALS;
 
         Hollows(long seed) {
             var random = new Random(seed);
@@ -513,6 +628,7 @@ class ValleyReliefParityTest {
         Result settle(int workers, ThreadFactory threads, SolveControl control, boolean legacy) {
             var in = inputs(control);
             var stats = new ValleyGradeProjection.Counts();
+            stats.panelTrials = trials;
             stats.capture = new ValleyGradeProjection.Memo(null, state, in.flow(), read);
             try (var pool = workers == 1 ? null : new RowParallel(workers, threads, control)) {
                 stats.pool = pool;

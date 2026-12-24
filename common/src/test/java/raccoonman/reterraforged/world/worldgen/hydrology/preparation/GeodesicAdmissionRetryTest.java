@@ -75,16 +75,14 @@ class GeodesicAdmissionRetryTest {
 		var watch = new AdmissionWatch();
 		var preparation = preparation(() -> {
 			reads.incrementAndGet();
-			long value = heap.get();
-			heap.set(AMPLE);
-			return value;
+			return watch.collections() > 0 ? AMPLE : heap.get();
 		}, watch);
 		var plan = plan(preparation);
-		// The computation's first reading sees garbage only; the reading after the collection sees ample heap.
+		// Garbage fills the heap until the collection.
 		heap.set(SHORT);
 		reads.set(0);
 		assertInstanceOf(LandmassPreparation.Computed.class, preparation.compute(plan, PreparationWork.fixed(1, 4, () -> false)));
-		assertEquals(2, reads.get());
+		assertEquals(3, reads.get(), "the first reading, the one after the refusal and the one after the collection");
 		assertEquals(1, watch.collections());
 		assertEquals(List.of(), watch.violations());
 	}

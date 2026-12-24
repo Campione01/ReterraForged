@@ -261,6 +261,7 @@ public final class RTFTranslationKeys {
 	public static final String GUI_BUTTON_EROSION_DECORATOR = resolve("gui.button.erosionDecorator");
 	public static final String GUI_BUTTON_PLAIN_STONE_EROSION = resolve("gui.button.stoneErosion");
 	public static final String GUI_BUTTON_NATURAL_SNOW_DECORATOR = resolve("gui.button.naturalSnowDecorator");
+	public static final String GUI_BUTTON_SNOW_LAYERS = resolve("gui.button.snowLayers");
 	public static final String GUI_BUTTON_CUSTOM_BIOME_FEATURES = resolve("gui.button.customBiomeFeatures");
 	public static final String GUI_BUTTON_VANILLA_SPRINGS = resolve("gui.button.vanillaSprings");
 	public static final String GUI_BUTTON_VANILLA_LAVA_LAKES = resolve("gui.button.vanillaLavaLakes");
@@ -300,6 +301,10 @@ public final class RTFTranslationKeys {
 	public static final String GUI_SLIDER_ROCK_STEEPNESS = resolve("gui.slider.rockSteepness");
 	public static final String GUI_SLIDER_DIRT_STEEPNESS = resolve("gui.slider.dirtSteepness");
 	public static final String GUI_SLIDER_SCREE_STEEPNESS = resolve("gui.slider.screeSteepness");
+	public static final String GUI_SLIDER_SNOW_MAX_LAYERS = resolve("gui.slider.snowMaxLayers");
+	public static final String GUI_SLIDER_SNOW_WAVE_HEIGHT = resolve("gui.slider.snowWaveHeight");
+	public static final String GUI_SLIDER_SNOW_WAVE_WIDTH = resolve("gui.slider.snowWaveWidth");
+	public static final String GUI_SLIDER_SNOW_MAX_SLOPE = resolve("gui.slider.snowMaxSlope");
 	public static final String GUI_SLIDER_ENTRANCE_CAVE_PROBABILITY = resolve("gui.slider.entranceCaveProbability");
 	public static final String GUI_SLIDER_CHEESE_CAVE_DEPTH_OFFSET = resolve("gui.slider.cheeseCaveDepthOffset");
 	public static final String GUI_SLIDER_CHEESE_CAVE_PROBABILITY = resolve("gui.slider.cheeseCaveProbability");
@@ -396,6 +401,7 @@ public final class RTFTranslationKeys {
 	public static final String GUI_LABEL_CONTROL_POINTS = resolve("gui.label.controlPoints");
 	public static final String GUI_LABEL_PROPERTIES = resolve("gui.label.properties");
 	public static final String GUI_LABEL_TRANSITIONS = resolve("gui.label.transitions");
+	public static final String GUI_LABEL_SNOW = resolve("gui.label.snow");
 	public static final String GUI_LABEL_NOISE_CAVES = resolve("gui.label.noiseCaves");
 	public static final String GUI_LABEL_CARVERS = resolve("gui.label.carvers");
 	public static final String GUI_LABEL_TEMPERATURE = resolve("gui.label.temperature");

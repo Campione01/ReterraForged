@@ -51,9 +51,10 @@ class ReliefScanTest {
         return new ReliefScan(terrain, H, RADIUS, tiles, ReliefScan.NATIVE_BUDGET, SolveControl.NONE, late);
     }
 
-    @Test void neitherTilesNorPausesChangeAnAnswer() {
+    // Without exits any way out ends a search, so only the exit flag may be another one.
+    @Test void neitherTilesNorPausesNorTheWayOutChangeAnAnswer() {
         int[] answers = new int[4];
-        int full = 0, pauses = 0, exits = 0, proofs = 0;
+        int full = 0, pauses = 0, exits = 0, proofs = 0, fewer = 0;
         for (long seed = 1; seed <= 6; seed++) {
             var terrain = new Terrain(seed);
             var few = scan(terrain, ReliefScan.tiles(RADIUS) / 3, () -> false);
@@ -64,44 +65,47 @@ class ReliefScanTest {
                 for (boolean proven : new boolean[]{false, true}) {
                     String label = "seed " + seed + " at " + x + "," + z + " proven=" + proven;
                     var fresh = scan(terrain, ReliefScan.tiles(RADIUS), () -> false);
-                    int answer = fresh.decide(x, z, RADIUS, proven);
+                    int answer = fresh.decide(x, z, RADIUS, proven, true);
                     assertTrue(answer == ReliefScan.SETTLED || answer == ReliefScan.DENSE, label);
                     answers[answer + (proven ? 2 : 0)]++;
                     if (fresh.dry) exits++;
                     if (answer == ReliefScan.SETTLED && fresh.reason != 0) proofs++;
 
-                    int again = few.decide(x, z, RADIUS, proven);
-                    if (again == ReliefScan.FULL) full++;
-                    else {
-                        assertEquals(answer, again, label);
-                        assertEquals(fresh.dry, few.dry, label);
-                        assertEquals(fresh.reason, few.reason, label);
-                    }
+                    for (boolean flag : new boolean[]{true, false}) {
+                        int again = few.decide(x, z, RADIUS, proven, flag);
+                        if (again == ReliefScan.FULL) full += flag ? 1 : 0;
+                        else {
+                            fewer += flag ? 0 : 1;
+                            assertEquals(answer, again, label);
+                            if (flag) assertEquals(fresh.dry, few.dry, label);
+                            assertEquals(fresh.reason, few.reason, label);
+                        }
 
-                    again = slow.decide(x, z, RADIUS, proven);
-                    while (again == ReliefScan.PAUSED) {
-                        assertTrue(slow.paused());
-                        pauses++;
-                        again = slow.resume();
+                        again = slow.decide(x, z, RADIUS, proven, flag);
+                        while (again == ReliefScan.PAUSED) {
+                            assertTrue(slow.paused());
+                            pauses++;
+                            again = slow.resume();
+                        }
+                        assertFalse(slow.paused());
+                        assertEquals(answer, again, label);
+                        if (flag) assertEquals(fresh.dry, slow.dry, label);
+                        assertEquals(fresh.reason, slow.reason, label);
                     }
-                    assertFalse(slow.paused());
-                    assertEquals(answer, again, label);
-                    assertEquals(fresh.dry, slow.dry, label);
-                    assertEquals(fresh.reason, slow.reason, label);
                 }
             }
         }
         for (int count : answers) assertTrue(count > 0, java.util.Arrays.toString(answers));
-        assertTrue(full > 0 && pauses > 0 && exits > 0 && proofs > 0,
-            full + " full, " + pauses + " pauses, " + exits + " exits, " + proofs + " proofs");
+        assertTrue(full > 0 && pauses > 0 && exits > 0 && proofs > 0 && fewer > 0,
+            full + " full, " + pauses + " pauses, " + exits + " exits, " + proofs + " proofs, " + fewer + " with few tiles");
     }
 
     @Test void aSiteReusesTheTilesOfItsNeighbour() {
         var terrain = new Terrain(2);
         var scan = scan(terrain, ReliefScan.tiles(RADIUS), () -> false);
-        scan.decide(100, 100, RADIUS, true);
+        scan.decide(100, 100, RADIUS, true, true);
         int first = terrain.loads;
-        scan.decide(100, 100, RADIUS, true);
+        scan.decide(100, 100, RADIUS, true, true);
         assertEquals(first, terrain.loads);
     }
 }

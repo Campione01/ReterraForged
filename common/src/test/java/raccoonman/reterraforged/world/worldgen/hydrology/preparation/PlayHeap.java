@@ -5,6 +5,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
 
+import org.jetbrains.annotations.Nullable;
+
 /**
  * The heap of a running game as a test wants it, under the real account and the real collector. Time passes by hand, and when the code under
  * test waits.
@@ -29,7 +31,10 @@ public final class PlayHeap {
 	public final AdmissionCollector collector;
 	public final HeapReservations account;
 
-	public PlayHeap(long maxBytes) {
+	public PlayHeap(long maxBytes) { this(maxBytes, 0L); }
+
+	/** @param regionBytes how this heap stores large arrays, see {@link HeapCeiling.Collections#regionBytes} */
+	PlayHeap(long maxBytes, long regionBytes) {
 		this.freeBytes = new AtomicLong(maxBytes);
 		this.collector = new AdmissionCollector(this.clockNanos::get, () -> {
 			this.collection.run();
@@ -41,7 +46,13 @@ public final class PlayHeap {
 		this.account = new HeapReservations(this.collector, this.clockNanos::get, maxBytes, this.freeBytes::get, this::park, new HeapCeiling.Collections() {
 			@Override public long[] completed() { return new long[] {PlayHeap.this.markingPauses.get()}; }
 			@Override public boolean whole(int collector) { return true; }
-			@Override public long usedAfterLast(int collector) { return PlayHeap.this.usedAfterMarkingBytes; }
+			@Override public boolean freesNewObjects(int collector) { return true; }
+			@Override public long regionBytes() { return regionBytes; }
+			@Override public HeapCeiling.@Nullable Left last(int collector) {
+				long runs = PlayHeap.this.markingPauses.get();
+				return runs == 0L ? null : new HeapCeiling.Left(runs, TimeUnit.NANOSECONDS.toMillis(PlayHeap.this.clockNanos.get()),
+					PlayHeap.this.usedAfterMarkingBytes);
+			}
 		});
 	}
 
@@ -62,6 +73,25 @@ public final class PlayHeap {
 		this.usedAfterMarkingBytes = usedBytes;
 		this.markingPauses.addAndGet(pauses);
 	}
+
+	/**
+	 * The step of a running solve that wants to be so large in all, made by its coordinator.
+	 *
+	 * @param graph whether no lane of the solve works then
+	 * @return whether it was admitted, at once or in the end
+	 */
+	public boolean step(HeapReservations.Reservation solve, long bytes, BooleanSupplier cancelled, BooleanSupplier placeWanted, boolean graph) {
+		Runnable step = () -> solve.admitSolve(bytes, bytes, 0L, 0L, this.freeBytes.get(), this.account.snapshot());
+		try {
+			step.run();
+			return true;
+		} catch (HeapReservations.Shortage refused) {
+			return new SolveWait(this.account, solve, cancelled, () -> false, placeWanted, graph).await(refused, step) == null;
+		}
+	}
+
+	/** Lets a millisecond pass for the other threads with each short wait of the code under test. */
+	public void waitForReal() { this.whileWaiting = () -> java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L)); }
 
 	/** How long a wait that has lasted for ever still has to go on before the next round of collections; 0 while none has ended. */
 	public long secondsUntilRound(MemoryWaiter waiter) {

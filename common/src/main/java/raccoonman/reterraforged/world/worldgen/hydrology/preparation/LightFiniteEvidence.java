@@ -25,19 +25,24 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
  */
 final class LightFiniteEvidence implements RayEvidence {
 	private static final int SQUARE = 16, PARENT = 2 * SQUARE;
-	private static final byte UNKNOWN = 0, PROVED = 1, UNPROVEN = 2, COMPLETE = 3;
+	private static final byte UNKNOWN = 0, PROVED = 1, UNPROVEN = 2, COMPLETE = 3, COAST = 4;
 	/** Demand words of one task, each of sixteen parents. Even when every square is sampled it takes a small part of a second. */
 	private static final int WORDS_PER_TASK = 2;
 	private static final VarHandle WORDS = MethodHandles.arrayElementVarHandle(long[].class);
 
-	/** LIGHT: certified through the apron, placed by {@link LightPublicationBase}. COMPLETE: every column is held and finite. */
-	enum Tile { ORDERED, LIGHT, COMPLETE }
+	/**
+	 * LIGHT: certified through the apron, placed by {@link LightPublicationBase}. COAST: the same, but only its land() columns are
+	 * certified. COMPLETE: every column is held and finite.
+	 */
+	enum Tile { ORDERED, LIGHT, COAST, COMPLETE }
 
 	/** Coordinator side of the survey that opened this evidence. */
 	interface Owner {
 		/** The view this evidence speaks for is still the current one, or an exception. */
 		void current();
 		Tile tile(int tileX, int tileZ);
+		/** Whether this column of a COAST tile is certified. Asked for in the order of the coordinator's reads only. */
+		boolean land(int x, int z);
 		/** Proved requests in LIGHT and in COMPLETE tiles, after all rays. */
 		void requests(long light, long complete);
 		/** A tile read by at least one finished row, in row-major order. */
@@ -165,8 +170,11 @@ final class LightFiniteEvidence implements RayEvidence {
 		if (((long) WORDS.getOpaque(bits, word) & bit) == 0) WORDS.getAndBitwiseOr(bits, word, bit);
 	}
 
-	/** Any thread while nothing is being settled. */
-	Finite known(int x, int z) { return this.known(x, z, false); }
+	/** Coordinator, with no worker running. */
+	Finite known(int x, int z) {
+		var known = this.known(x, z, false);
+		return known != Finite.PROVED || this.tiles[this.grid.tile(x, z)] != COAST || this.owner.land(x, z) ? known : Finite.UNPROVEN;
+	}
 
 	private Finite known(int x, int z, boolean demand) {
 		int tile = this.grid.tile(x, z);
@@ -194,6 +202,7 @@ final class LightFiniteEvidence implements RayEvidence {
 		var known = this.known(x, z, true);
 		if (known != Finite.PROVED) return known;
 		int tile = this.grid.tile(x, z);
+		if (this.tiles[tile] == COAST) return Finite.UNKNOWN;
 		if (own.touches == 0 || own.touched[own.touches - 1] != tile) {
 			if (own.touches == Lane.TOUCHED) return Finite.UNPROVEN;
 			own.touched[own.touches++] = tile;
@@ -229,6 +238,7 @@ final class LightFiniteEvidence implements RayEvidence {
 						this.grid.tileZ + tile / this.grid.tilesX)) {
 					case ORDERED -> UNPROVEN;
 					case LIGHT -> PROVED;
+					case COAST -> COAST;
 					case COMPLETE -> COMPLETE;
 				};
 			}

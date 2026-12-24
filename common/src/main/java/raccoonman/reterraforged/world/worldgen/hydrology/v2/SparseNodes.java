@@ -50,7 +50,7 @@ final class SparseNodes {
         }
         if (values.length < total) {
             values = null;
-            values = new int[Math.min(nodes, total + total / 8)];
+            values = new int[values(total)];
         }
         workers.forTasks(bands, b -> {
             for (int w = b * BAND_WORDS, end = Math.min(kept.length, w + BAND_WORDS); w < end; w++) {
@@ -60,6 +60,23 @@ final class SparseNodes {
                 }
             }
         });
+    }
+
+    /** Heap bytes of the arrays held now. */
+    long retainedBytes() { return (long) Long.BYTES * kept.length + SolverColumns.bytes(before) + SolverColumns.bytes(values); }
+
+    /** Heap bytes that the column can still take while it keeps at most so many nodes. */
+    long growthBytes(int most) {
+        return Math.max(0L, (long) Integer.BYTES * values(most) - SolverColumns.bytes(values));
+    }
+
+    private int values(int kept) { return values(nodes, kept); }
+
+    private static int values(int nodes, int kept) { return Math.min(nodes, kept + kept / 8); }
+
+    /** Heap bytes of a column that has never kept more than so many nodes, at most. */
+    static long maximumBytes(int nodes, int kept) {
+        return (long) (Long.BYTES + Integer.BYTES) * Math.ceilDiv(nodes, Long.SIZE) + (long) Integer.BYTES * values(nodes, kept);
     }
 
     boolean keeps(int node) { return (kept[node >>> 6] & 1L << node) != 0; }
