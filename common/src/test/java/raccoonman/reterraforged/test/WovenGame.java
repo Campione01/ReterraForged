@@ -38,6 +38,8 @@ import org.spongepowered.asm.service.MixinServiceAbstract;
 
 import com.llamalad7.mixinextras.MixinExtrasBootstrap;
 
+import raccoonman.reterraforged.platform.ModLoaderUtil;
+
 /** Runs a test program in a JVM of its own, where Mixin changes the game as it does in a mod loader. In the JVM of JUnit it does not. */
 public final class WovenGame {
 	/** There is one of each of these. All other classes, the program's too, belong to the loader that applies the mixins. */
@@ -46,14 +48,20 @@ public final class WovenGame {
 
 	private WovenGame() {}
 
+	/** Runs the program without another mod. */
+	public static void run(Path folder, Class<?> program, String... configurations) throws Exception {
+		run(folder, program, List.of(), configurations);
+	}
+
 	/**
 	 * Waits for the program and fails with its output unless it returns normally.
 	 *
 	 * @param folder an empty one, in which the program runs
 	 * @param program a public class whose {@code main} gets no arguments
+	 * @param otherMods the mods that {@link ModLoaderUtil#isLoaded} knows
 	 * @param configurations of the mixins, for a dedicated server
 	 */
-	public static void run(Path folder, Class<?> program, String... configurations) throws Exception {
+	public static void run(Path folder, Class<?> program, List<String> otherMods, String... configurations) throws Exception {
 		// Among the test resources these files would take the place of Fabric's in every test.
 		Path services = Files.createDirectories(folder.resolve("services/META-INF/services"));
 		Files.writeString(services.resolve(IMixinService.class.getName()), Service.class.getName());
@@ -64,7 +72,7 @@ public final class WovenGame {
 		Files.writeString(arguments, "-cp\n\"" + classPath.replace("\\", "\\\\") + "\"\n");
 		// MixinExtras defines classes through a private method of the lookup.
 		List<String> command = TestJvm.command("woven-game", 1536, "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED", "@" + arguments,
-			WovenGame.class.getName(), program.getName());
+			"-D" + ModLoaderUtil.OTHER_MODS + "=" + String.join(",", otherMods), WovenGame.class.getName(), program.getName());
 		command.addAll(List.of(configurations));
 		Path output = folder.resolve("output.txt");
 		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
@@ -175,6 +183,8 @@ public final class WovenGame {
 
 		@Override
 		public ClassNode getClassNode(String name, boolean runTransformers, int readerFlags) throws ClassNotFoundException, IOException {
+			// Mixin's service for ModLauncher, and so for NeoForge, refuses this.
+			if (!runTransformers) throw new IllegalArgumentException("No untransformed bytecode of " + name);
 			try (InputStream bytes = CLASSES.getResourceAsStream(name.replace('.', '/') + ".class")) {
 				if (bytes == null) throw new ClassNotFoundException(name);
 				var node = new ClassNode();

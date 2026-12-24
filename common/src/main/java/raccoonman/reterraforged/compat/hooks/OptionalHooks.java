@@ -20,7 +20,6 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
-import org.spongepowered.asm.service.MixinService;
 
 import raccoonman.reterraforged.platform.ModLoaderUtil;
 
@@ -47,8 +46,7 @@ public final class OptionalHooks {
 	}
 
 	public static boolean c2meScheduler() {
-		return ModLoaderUtil.isLoaded("c2me_base") && C2ME_SCHEDULER.available(
-			name -> MixinService.getService().getBytecodeProvider().getClassNode(name.replace('/', '.'), false), WARN);
+		return ModLoaderUtil.isLoaded("c2me_base") && C2ME_SCHEDULER.available(ClassFiles::read, WARN);
 	}
 
 	@FunctionalInterface

@@ -2,7 +2,7 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also holds a Fabric module, but 0.0.9 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also holds a Fabric module, but 0.0.9.1 is neither built nor tested for Fabric.
 
 ## 0.0.9
 

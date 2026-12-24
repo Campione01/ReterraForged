@@ -19,6 +19,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.service.MixinService;
 
+import raccoonman.reterraforged.compat.hooks.ClassFiles;
 import raccoonman.reterraforged.compat.hooks.TerraBlenderHooks;
 import raccoonman.reterraforged.compat.hooks.TerraBlenderHooks.Branch;
 import raccoonman.reterraforged.compat.roadweaver.RoadWeaverHooks;
@@ -33,10 +34,7 @@ public class MixinPlugin implements IMixinConfigPlugin {
 	private Map<Branch, Boolean> terraBlenderBranches;
 
 	public MixinPlugin() {
-		this(TBCompat::isEnabled, () -> new TerraBlenderHooks(
-			name -> MixinService.getService().getBytecodeProvider().getClassNode(name.replace('/', '.'), false),
-			MixinPlugin::hasHostMixin
-		), LogUtils.getLogger()::warn);
+		this(TBCompat::isEnabled, () -> new TerraBlenderHooks(ClassFiles::read, MixinPlugin::hasHostMixin), LogUtils.getLogger()::warn);
 	}
 
 	MixinPlugin(BooleanSupplier hasTerraBlender, Supplier<TerraBlenderHooks> probe, Consumer<String> warn) {

@@ -4,8 +4,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Desc;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -24,7 +24,6 @@ import raccoonman.reterraforged.world.worldgen.terrablender.TBCompat;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBTargetPoint;
 import terrablender.api.RegionType;
 import terrablender.api.Regions;
-import terrablender.worldgen.IExtendedParameterList;
 
 @Mixin(
 	value = Climate.ParameterList.class,
@@ -53,9 +52,10 @@ class MixinParameterList<T> {
 	private final AtomicLong diagnosticDirectOverrides = new AtomicLong();
 	private final AtomicLong diagnosticUnderground = new AtomicLong();
 
+	// Selected by name, because Loom drops the args of a @Desc when it remaps the jar. TerraBlenderHooks checks the descriptors.
 	@Inject(
 		at = @At("HEAD"),
-		target = @Desc(value = "initializeForTerraBlender", args = {RegistryAccess.class, RegionType.class, long.class}),
+		method = "initializeForTerraBlender",
 		require = 1	
 	)
     public void initializeForTerraBlender(RegistryAccess registryAccess, RegionType regionType, long seed, CallbackInfo callback) {
@@ -92,7 +92,7 @@ class MixinParameterList<T> {
     }
 
 	@Redirect(
-		target = @Desc(value = "findValuePositional", args = {Climate.TargetPoint.class, int.class, int.class, int.class}, ret = Object.class),
+		method = "findValuePositional",
 		at = @At(
 			value = "INVOKE",
 			target = "Lnet/minecraft/world/level/biome/Climate$ParameterList;getUniqueness(III)I"
@@ -100,18 +100,17 @@ class MixinParameterList<T> {
 		require = 0	
 	)
     public int getUniqueness(Climate.ParameterList<T> parameterList, int x, int y, int z, Climate.TargetPoint targetPoint) {
-		IExtendedParameterList<?> original = (IExtendedParameterList<?>) (Object) parameterList;
 		if((Object) targetPoint instanceof TBTargetPoint tbTargetPoint) {
 			double uniqueness = tbTargetPoint.getUniqueness();
 			if(Double.isNaN(uniqueness)) {
-				int selected = original.getUniqueness(x, y, z);
+				int selected = this.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, false);
 				return selected;
 			}
 			float depth = Climate.unquantizeCoord(targetPoint.depth());
 			boolean underground = depth >= UNDERGROUND_DEPTH_THRESHOLD || (TBCompat.hasUndergroundBiomeCompatTarget() && QuartPos.toBlock(y) < TBCompat.CAVE_BIOME_COMPAT_Y_MAX);
 			if(underground) {
-				int selected = original.getUniqueness(x, y, z);
+				int selected = this.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, true);
 				return selected;
 			}
@@ -119,7 +118,7 @@ class MixinParameterList<T> {
 			this.recordDiagnosticSelection(selected, false, false);
 			return selected;
 		} else {
-			return original.getUniqueness(x, y, z);
+			return this.getUniqueness(x, y, z);
 		}
     }
 
@@ -138,6 +137,12 @@ class MixinParameterList<T> {
 		if(overridden) {
 			callback.setReturnValue(selected);
 		}
+	}
+
+	/** TerraBlender's own choice of the region. */
+	@Shadow
+	public int getUniqueness(int x, int y, int z) {
+		throw new UnsupportedOperationException();
 	}
 
 	private static CompatibilityMode getCaveCompatibilityMode(RegistryAccess registryAccess) {

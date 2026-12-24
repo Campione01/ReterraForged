@@ -38,7 +38,6 @@ public final class TerraBlenderHooks {
 	private static final String RESOURCE_LOCATION = MC + "resources/ResourceLocation";
 	private static final String QUART_POS = MC + "core/QuartPos";
 	private static final String HOST_MIXIN = "terrablender/mixin/MixinParameterList";
-	private static final String HOST_INTERFACE = "terrablender/worldgen/IExtendedParameterList";
 	private static final String REGIONS = "terrablender/api/Regions";
 	private static final String REGION_TYPE = "terrablender/api/RegionType";
 
@@ -152,8 +151,7 @@ public final class TerraBlenderHooks {
 			return missing(INITIALIZE, "target class");
 		}
 		ClassNode contributor = read(HOST_MIXIN);
-		if (contributor == null || !targets(contributor, target.name) || !hostMixinConfigured.test(HOST_MIXIN)
-			|| !contributor.interfaces.contains(HOST_INTERFACE)) {
+		if (contributor == null || !targets(contributor, target.name) || !hostMixinConfigured.test(HOST_MIXIN)) {
 			return missing(INITIALIZE, "TerraBlender mixin contribution");
 		}
 		MethodNode initialize = method(contributor, INITIALIZE.name, INITIALIZE.desc, null);
@@ -183,7 +181,6 @@ public final class TerraBlenderHooks {
 		String indexDesc = "(L" + REGION_TYPE + ";L" + RESOURCE_LOCATION + ";)I";
 		return firstMissing(
 			member(INITIALIZE, RESOURCE_LOCATION, "fromNamespaceAndPath", "(Ljava/lang/String;Ljava/lang/String;)L" + RESOURCE_LOCATION + ";", "method_60655", Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC),
-			member(POSITIONAL, HOST_INTERFACE, UNIQUENESS.name, UNIQUENESS.desc, null, Opcodes.ACC_PUBLIC),
 			member(INITIALIZE, REGIONS, "getCount", countDesc, null, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC),
 			member(INITIALIZE, REGIONS, "getIndex", indexDesc, null, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC),
 			field(INITIALIZE, REGION_TYPE, "OVERWORLD", "L" + REGION_TYPE + ";"),
