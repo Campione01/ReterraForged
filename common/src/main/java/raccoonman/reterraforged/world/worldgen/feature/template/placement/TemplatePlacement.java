@@ -17,6 +17,11 @@ public interface TemplatePlacement<T extends TemplateContext> {
     boolean canPlaceAt(LevelAccessor world, BlockPos pos, Dimensions dimensions);
 
     boolean canReplaceAt(LevelAccessor world, BlockPos pos);
+
+    /** Whether the template stands on a trunk (a tree or a huge mushroom), which must not stand in REALISTIC water. */
+    default boolean plantsTrunk() {
+        return false;
+    }
     
     T createContext();
     

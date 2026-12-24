@@ -19,8 +19,10 @@ public record TerrainPopulator(Terrain type, Noise base, Noise height, Noise ero
 
         cell.terrain = this.type;
         cell.height = Math.max(base + height, 0.0F);
-        cell.erosion = this.erosion.compute(x, z, 0);
-        cell.weirdness = this.weirdness.compute(x, z, 0);
+        if (!(cell instanceof Cell.GeometrySample)) {
+            cell.erosion = this.erosion.compute(x, z, 0);
+            cell.weirdness = this.weirdness.compute(x, z, 0);
+        }
     }
     
     public static TerrainPopulator make(Terrain type, Noise base, Noise height, Noise erosion, Noise weirdness, TerrainSettings.Terrain settings) {

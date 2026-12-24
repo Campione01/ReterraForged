@@ -1,41 +1,51 @@
 package raccoonman.reterraforged.world.worldgen.cell.terrain;
 
 public class ConfiguredTerrain extends Terrain {
-    private float erosionModifier;
-    private boolean isMountain;
-    private boolean overridesRiver;
     
     ConfiguredTerrain(int id, String name, TerrainCategory category, float erosionModifier) {
-        this(id, name, category, erosionModifier, category.isMountain(), category.overridesRiver());
+        this(id, name, category, erosionModifier, category.isMountain(), category.overridesRiver(), category.isVolcano());
     }
     
     ConfiguredTerrain(int id, String name, TerrainCategory category, boolean overridesRiver) {
-        this(id, name, category, category.erosionModifier(), category.isMountain(), overridesRiver);
+        this(id, name, category, category.erosionModifier(), category.isMountain(), overridesRiver, category.isVolcano());
     }
     
-    ConfiguredTerrain(int id, String name, TerrainCategory category, boolean isMountain, boolean overridesRiver) {
-        this(id, name, category, category.erosionModifier(), isMountain, overridesRiver);
+    ConfiguredTerrain(int id, String name, TerrainCategory category, boolean isMountain, boolean overridesRiver, boolean isVolcano) {
+        this(id, name, category, category.erosionModifier(), isMountain, overridesRiver, isVolcano);
     }
     
-    ConfiguredTerrain(int id, String name, TerrainCategory category, float erosionModifier, boolean isMountain, boolean overridesRiver) {
-        super(id, name, category);
-        this.erosionModifier = erosionModifier;
-        this.isMountain = isMountain;
-        this.overridesRiver = overridesRiver;
-    }
-    
-    @Override
-    public boolean overridesRiver() {
-        return this.overridesRiver;
-    }
-    
-    @Override
-    public boolean isMountain() {
-        return this.isMountain;
-    }
-    
-    @Override
-    public float erosionModifier() {
-        return this.erosionModifier;
+    /** A volcano also overrides the coast. */
+    ConfiguredTerrain(int id, String name, TerrainCategory category, float erosionModifier, boolean isMountain, boolean overridesRiver, boolean isVolcano) {
+        super(id, name, category, category, new ITerrain.Delegate() {
+            @Override
+            public ITerrain getDelegate() {
+                return category;
+            }
+
+            @Override
+            public float erosionModifier() {
+                return erosionModifier;
+            }
+
+            @Override
+            public boolean isMountain() {
+                return isMountain;
+            }
+
+            @Override
+            public boolean overridesRiver() {
+                return overridesRiver;
+            }
+
+            @Override
+            public boolean isVolcano() {
+                return isVolcano;
+            }
+
+            @Override
+            public boolean overridesCoast() {
+                return isVolcano;
+            }
+        });
     }
 }

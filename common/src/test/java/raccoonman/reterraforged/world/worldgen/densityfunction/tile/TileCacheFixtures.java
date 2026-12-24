@@ -1,7 +1,5 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction.tile;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import java.lang.reflect.Field;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -15,6 +13,7 @@ import java.util.function.Predicate;
 import raccoonman.reterraforged.concurrent.cache.Cache;
 import raccoonman.reterraforged.concurrent.cache.ExpiringEntry;
 import raccoonman.reterraforged.concurrent.cache.map.LongMap;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
@@ -124,11 +123,7 @@ final class TileCacheFixtures {
 	}
 
 	static void await(BooleanSupplier condition, String what) throws InterruptedException {
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-		while (!condition.getAsBoolean()) {
-			assertTrue(System.nanoTime() < deadline, what);
-			Thread.sleep(2);
-		}
+		TestDeadlines.await(condition, 60, TimeUnit.SECONDS, what);
 	}
 
 	/** The number of tasks a pool has finished, read when it is idle. */

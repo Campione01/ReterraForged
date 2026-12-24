@@ -1,0 +1,1903 @@
+{
+  "schema": 1,
+  "addon": "reterraforged",
+  "addonVersion": "0.0.7",
+  "hosts": [
+    {
+      "modId": "minecraft",
+      "verified": [
+        {
+          "version": "1.21.1+neoforge-21.1.268",
+          "jar": "client-1.21.1-20240808.144430-srg.jar",
+          "sha256": "A649BD3CE77F122D0F83AE1B37B4B303E662470F928B9BEE5FBC76580805FFD4",
+          "date": "2026-12-03"
+        },
+        {
+          "version": "1.21.1+neoforge-21.1.268",
+          "jar": "neoforge-21.1.268-client.jar",
+          "sha256": "374997701B28D3C9374D5DD5FA8BDD96E4143A6786CCBA660246B4451A0BE23D",
+          "date": "2026-12-03"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "terrablender-parameter-list-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Climate$ParameterList",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/resources/ResourceLocation",
+              "name": "fromNamespaceAndPath",
+              "desc": "(Ljava/lang/String;Ljava/lang/String;)Lnet/minecraft/resources/ResourceLocation;"
+            }
+          ]
+        },
+        {
+          "branch": "terrablender-parameter-list-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Climate$ParameterList",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/biome/Climate$TargetPoint",
+              "name": "depth",
+              "desc": "()J"
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/biome/Climate",
+              "name": "unquantizeCoord",
+              "desc": "(J)F"
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/core/QuartPos",
+              "name": "toBlock",
+              "desc": "(I)I"
+            }
+          ]
+        },
+        {
+          "branch": "climate-uniqueness",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Climate$Sampler",
+          "method": "sample",
+          "desc": "(III)Lnet/minecraft/world/level/biome/Climate$TargetPoint;",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/DensityFunction",
+              "name": "compute",
+              "desc": "(Lnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;)D"
+            }
+          ]
+        },
+        {
+          "branch": "climate-uniqueness",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Climate$TargetPoint",
+          "method": "<init>",
+          "desc": "(JJJJJJ)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "climate-uniqueness",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "method": "<init>",
+          "desc": "(ILnet/minecraft/world/level/levelgen/RandomState;IILnet/minecraft/world/level/levelgen/NoiseSettings;Lnet/minecraft/world/level/levelgen/DensityFunctions$BeardifierOrMarker;Lnet/minecraft/world/level/levelgen/NoiseGeneratorSettings;Lnet/minecraft/world/level/levelgen/Aquifer$FluidPicker;Lnet/minecraft/world/level/levelgen/blending/Blender;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "climate-uniqueness",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "method": "cachedClimateSampler",
+          "desc": "(Lnet/minecraft/world/level/levelgen/NoiseRouter;Ljava/util/List;)Lnet/minecraft/world/level/biome/Climate$Sampler;",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/NoiseChunk",
+              "name": "wrap",
+              "desc": "(Lnet/minecraft/world/level/levelgen/DensityFunction;)Lnet/minecraft/world/level/levelgen/DensityFunction;"
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "sampler",
+              "desc": "()Lnet/minecraft/world/level/biome/Climate$Sampler;"
+            }
+          ]
+        },
+        {
+          "branch": "mixin-CarvingMaskAccessor-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/CarvingMask",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/chunk/CarvingMask",
+              "name": "additionalMask",
+              "desc": "Lnet/minecraft/world/level/chunk/CarvingMask$Mask;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinBiome-reterraforged$keepFluvialWaterLiquid",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Biome",
+          "method": "shouldFreeze",
+          "desc": "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBiomeGenerationSettings-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/BiomeGenerationSettings",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/biome/BiomeGenerationSettings",
+              "name": "features",
+              "desc": "Ljava/util/List;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/biome/BiomeGenerationSettings",
+              "name": "flowerFeatures",
+              "desc": "Ljava/util/function/Supplier;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinChunkAccess-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ChunkAccess",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkGeneratorStructureState-reterraforged$placeStrongholdsFromOwnTerrain",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ChunkGeneratorStructureState",
+          "method": "generateRingPositions",
+          "desc": "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/levelgen/structure/placement/ConcentricRingsStructurePlacement;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/util/concurrent/CompletableFuture",
+              "name": "supplyAsync",
+              "desc": "(Ljava/util/function/Supplier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkGeneratorStructureState-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ChunkGeneratorStructureState",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/chunk/ChunkGeneratorStructureState",
+              "name": "randomState",
+              "desc": "Lnet/minecraft/world/level/levelgen/RandomState;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinChunkMap-ChunkMap",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ChunkMap",
+          "method": "<init>",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Ljava/util/concurrent/Executor;Lnet/minecraft/util/thread/BlockableEventLoop;Lnet/minecraft/world/level/chunk/LightChunkGetter;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/server/level/progress/ChunkProgressListener;Lnet/minecraft/world/level/entity/ChunkStatusUpdateListener;Ljava/util/function/Supplier;IZ)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkMap-close",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ChunkMap",
+          "method": "close",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkMap-reterraforged$closeGeneratorContext",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ChunkMap",
+          "method": "close",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkMap-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ChunkMap",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/level/ChunkMap",
+              "name": "randomState",
+              "desc": "Lnet/minecraft/world/level/levelgen/RandomState;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinChunkSerializer-reterraforged$loadFluvialFreezeProtection",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/storage/ChunkSerializer",
+          "method": "read",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/ai/village/poi/PoiManager;Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/nbt/CompoundTag;)Lnet/minecraft/world/level/chunk/ProtoChunk;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkSerializer-reterraforged$saveFluvialFreezeProtection",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/storage/ChunkSerializer",
+          "method": "write",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)Lnet/minecraft/nbt/CompoundTag;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkStatusTasks-reterraforged$shieldFluvialLandforms",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/status/ChunkStatusTasks",
+          "method": "generateCarvers",
+          "desc": "(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/status/ChunkStep;Lnet/minecraft/util/StaticCache2D;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/chunk/ChunkGenerator",
+              "name": "applyCarvers",
+              "desc": "(Lnet/minecraft/server/level/WorldGenRegion;JLnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/GenerationStep$Carving;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinClimateSampler-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Climate$Sampler",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinConfiguredFeature-reterraforged$keepTrunksAndRocksOutOfRivers",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/feature/ConfiguredFeature",
+          "method": "place",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinConfiguredFeature-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/feature/ConfiguredFeature",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/feature/ConfiguredFeature",
+              "name": "feature",
+              "desc": "Lnet/minecraft/world/level/levelgen/feature/Feature;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/feature/ConfiguredFeature",
+              "name": "config",
+              "desc": "Lnet/minecraft/world/level/levelgen/feature/configurations/FeatureConfiguration;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinContext-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceRules$Context",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCreateWorldScreen-reterraforged$closeEditorSession",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+          "method": "removeTempDataPackDir",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCreateWorldScreen-reterraforged$stopTheRealisticCheck",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+          "method": "popScreen",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCreateWorldScreen-reterraforged$reportApplicationThatDidNotStart",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+          "method": "tryApplyNewDataPacks",
+          "desc": "(Lnet/minecraft/server/packs/repository/PackRepository;ZLjava/util/function/Consumer;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCreateWorldScreen-reterraforged$observeDatapackApplication",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+          "method": "applyNewPackConfig",
+          "desc": "(Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/world/level/WorldDataConfiguration;Ljava/util/function/Consumer;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/util/concurrent/CompletableFuture",
+              "name": "handleAsync",
+              "desc": "(Ljava/util/function/BiFunction;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCreateWorldScreen-reterraforged$checkTheRealisticDatapack",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+          "method": "onCreate",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCreateWorldScreen-members",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+              "name": "onCreate",
+              "desc": "()V",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+              "name": "applyNewPackConfig",
+              "desc": "(Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/world/level/WorldDataConfiguration;Ljava/util/function/Consumer;)V",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+              "name": "uiState",
+              "desc": "Lnet/minecraft/client/gui/screens/worldselection/WorldCreationUiState;",
+              "access": [
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen",
+              "name": "tempDataPackDir",
+              "desc": "Ljava/nio/file/Path;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinEndPortalBlock-reterraforged$exploreEndEntry",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/block/EndPortalBlock",
+          "method": "getPortalDestination",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/portal/DimensionTransition;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/feature/EndPlatformFeature",
+              "name": "createEndPlatform",
+              "desc": "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Z)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationServer-reterraforged$exploreTick",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "tickServer",
+          "desc": "(Ljava/util/function/BooleanSupplier;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinFluvialChunkPromotion-reterraforged$copyFluvialFreezeProtection",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/LevelChunk",
+          "method": "<init>",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinFluvialChunkWater-reterraforged$forgetReplacedFluvialWater",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/LevelChunk",
+          "method": "setBlockState",
+          "desc": "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/chunk/LevelChunkSection",
+              "name": "setBlockState",
+              "desc": "(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinFluvialChunkWater-reterraforged$forgetReplacedFluvialWater",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ProtoChunk",
+          "method": "setBlockState",
+          "desc": "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/chunk/LevelChunkSection",
+              "name": "setBlockState",
+              "desc": "(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinIntegratedServer-reterraforged$explorePause",
+          "kind": "mixin",
+          "class": "net/minecraft/client/server/IntegratedServer",
+          "method": "tickServer",
+          "desc": "(Ljava/util/function/BooleanSupplier;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMinecraftFrameTiming-reterraforged$frameStarted",
+          "kind": "mixin",
+          "class": "net/minecraft/client/Minecraft",
+          "method": "runTick",
+          "desc": "(Z)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMinecraftServer-findSpawnPosition",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "setInitialSpawn",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/storage/ServerLevelData;ZZ)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/biome/Climate$Sampler",
+              "name": "findSpawnPosition",
+              "desc": "()Lnet/minecraft/core/BlockPos;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMinecraftWorldLoad-reterraforged$preflightRealisticWorld",
+          "kind": "mixin",
+          "class": "net/minecraft/client/Minecraft",
+          "method": "doWorldLoad",
+          "desc": "(Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Z)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNetherPortalBlock-reterraforged$explorePortal",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/block/NetherPortalBlock",
+          "method": "entityInside",
+          "desc": "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNoiseChunk-NoiseChunk",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "method": "<init>",
+          "desc": "(ILnet/minecraft/world/level/levelgen/RandomState;IILnet/minecraft/world/level/levelgen/NoiseSettings;Lnet/minecraft/world/level/levelgen/DensityFunctions$BeardifierOrMarker;Lnet/minecraft/world/level/levelgen/NoiseGeneratorSettings;Lnet/minecraft/world/level/levelgen/Aquifer$FluidPicker;Lnet/minecraft/world/level/levelgen/blending/Blender;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "router",
+              "desc": "()Lnet/minecraft/world/level/levelgen/NoiseRouter;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNoiseChunk-modifyFluidPicker",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "method": "<init>",
+          "desc": "(ILnet/minecraft/world/level/levelgen/RandomState;IILnet/minecraft/world/level/levelgen/NoiseSettings;Lnet/minecraft/world/level/levelgen/DensityFunctions$BeardifierOrMarker;Lnet/minecraft/world/level/levelgen/NoiseGeneratorSettings;Lnet/minecraft/world/level/levelgen/Aquifer$FluidPicker;Lnet/minecraft/world/level/levelgen/blending/Blender;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNoiseChunk-wrapNew",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "method": "wrapNew",
+          "desc": "(Lnet/minecraft/world/level/levelgen/DensityFunction;)Lnet/minecraft/world/level/levelgen/DensityFunction;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNoiseChunk-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/NoiseChunk",
+              "name": "firstNoiseX",
+              "desc": "I",
+              "access": [
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/NoiseChunk",
+              "name": "firstNoiseZ",
+              "desc": "I",
+              "access": [
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/NoiseChunk",
+              "name": "cellCountXZ",
+              "desc": "I",
+              "access": [
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$correctPosition",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "handleMovePlayer",
+          "desc": "(Lnet/minecraft/network/protocol/game/ServerboundMovePlayerPacket;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+              "name": "teleport",
+              "desc": "(DDDFF)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$correctPosition",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "updateAwaitingTeleport",
+          "desc": "()Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+              "name": "teleport",
+              "desc": "(DDDFF)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$holdConnectionTeleport",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "teleport",
+          "desc": "(DDDFFLjava/util/Set;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPortalProcessor-reterraforged$holdColdArrival",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/PortalProcessor",
+          "method": "processPortalTeleportation",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Z)Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRandomState-RandomState",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/RandomState",
+          "method": "<init>",
+          "desc": "(Lnet/minecraft/world/level/levelgen/NoiseGeneratorSettings;Lnet/minecraft/core/HolderGetter;J)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/NoiseRouter",
+              "name": "mapAll",
+              "desc": "(Lnet/minecraft/world/level/levelgen/DensityFunction$Visitor;)Lnet/minecraft/world/level/levelgen/NoiseRouter;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRandomState-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/RandomState",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "sampler",
+              "desc": "Lnet/minecraft/world/level/biome/Climate$Sampler;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "surfaceSystem",
+              "desc": "Lnet/minecraft/world/level/levelgen/SurfaceSystem;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinRegistryDataLoader-reterraforged$loadDimensionTypes",
+          "kind": "mixin",
+          "class": "net/minecraft/resources/RegistryDataLoader",
+          "method": "loadContentsFromManager",
+          "desc": "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/RegistryOps$RegistryInfoLookup;Lnet/minecraft/core/WritableRegistry;Lcom/mojang/serialization/Decoder;Ljava/util/Map;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRegistryDataLoader-reterraforged$widenDecodedType",
+          "kind": "mixin",
+          "class": "net/minecraft/resources/RegistryDataLoader",
+          "method": "loadElementFromResource",
+          "desc": "(Lnet/minecraft/core/WritableRegistry;Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;Lnet/minecraft/core/RegistrationInfo;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/mojang/serialization/DataResult",
+              "name": "getOrThrow",
+              "desc": "()Ljava/lang/Object;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRegistryDataLoader-members",
+          "kind": "mixin",
+          "class": "net/minecraft/resources/RegistryDataLoader",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/resources/RegistryDataLoader",
+              "name": "loadContentsFromManager",
+              "desc": "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/RegistryOps$RegistryInfoLookup;Lnet/minecraft/core/WritableRegistry;Lcom/mojang/serialization/Decoder;Ljava/util/Map;)V",
+              "access": [
+                "static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinRegistrySetBuilder$EmptyTagLookup-members",
+          "kind": "mixin",
+          "class": "net/minecraft/core/RegistrySetBuilder$EmptyTagLookup",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/core/RegistrySetBuilder$EmptyTagLookup",
+              "name": "owner",
+              "desc": "Lnet/minecraft/core/HolderOwner;",
+              "access": [
+                "protected",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$holdTeleport",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "teleportTo",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$holdLevelTeleport",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "teleportTo",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;DDDFF)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$exploreTeleport",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "teleportTo",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+              "name": "teleport",
+              "desc": "(DDDFFLjava/util/Set;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$exploreTeleportToLevel",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "teleportTo",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;DDDFF)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+              "name": "teleport",
+              "desc": "(DDDFF)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$exploreTransfer",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "changeDimension",
+          "desc": "(Lnet/minecraft/world/level/portal/DimensionTransition;)Lnet/minecraft/world/entity/Entity;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/level/ServerPlayer",
+              "name": "serverLevel",
+              "desc": "()Lnet/minecraft/server/level/ServerLevel;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$holdDimensionTransfer",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "changeDimension",
+          "desc": "(Lnet/minecraft/world/level/portal/DimensionTransition;)Lnet/minecraft/world/entity/Entity;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerWatchdog-reterraforged$landmassWaitsAreNoHang",
+          "kind": "mixin",
+          "class": "net/minecraft/server/dedicated/ServerWatchdog",
+          "method": "run",
+          "desc": "()V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/Util",
+              "name": "getNanos",
+              "desc": "()J"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerWatchdog-reterraforged$sampleChunkWait",
+          "kind": "mixin",
+          "class": "net/minecraft/server/dedicated/ServerWatchdog",
+          "method": "run",
+          "desc": "()V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/lang/Thread",
+              "name": "sleep",
+              "desc": "(J)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerWatchdog-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/dedicated/ServerWatchdog",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/dedicated/ServerWatchdog",
+              "name": "server",
+              "desc": "Lnet/minecraft/server/dedicated/DedicatedServer;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/dedicated/ServerWatchdog",
+              "name": "maxTickTimeNanos",
+              "desc": "J",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinSpawnFinder-findSpawnPosition",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/Climate",
+          "method": "findSpawnPosition",
+          "desc": "(Ljava/util/List;Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/BlockPos;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStrataBiomeManager-reterraforged$bindStrataBiomes",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;ZLnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStrataSurfaceContext-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceRules$Context",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStructure-isValidBiome",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/Structure",
+          "method": "isValidBiome",
+          "desc": "(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationStub;Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStructure-reterraforged$clearFluvialFootprint",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/Structure",
+          "method": "generate",
+          "desc": "(Lnet/minecraft/core/RegistryAccess;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/biome/BiomeSource;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;JLnet/minecraft/world/level/ChunkPos;ILnet/minecraft/world/level/LevelHeightAccessor;Ljava/util/function/Predicate;)Lnet/minecraft/world/level/levelgen/structure/StructureStart;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStructureCheck-reterraforged$probeGenerationPoint",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/StructureCheck",
+          "method": "canCreateStructure",
+          "desc": "(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/levelgen/structure/Structure;)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/structure/Structure",
+              "name": "findValidGenerationPoint",
+              "desc": "(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)Ljava/util/Optional;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-SurfaceSystem",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "<init>",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/block/state/BlockState;ILnet/minecraft/world/level/levelgen/PositionalRandomFactory;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-reterraforged$placeFluvialWater",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;ZLnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-reterraforged$fluvialFaceMaterials",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;ZLnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/SurfaceRules$RuleSource",
+              "name": "apply",
+              "desc": "(Ljava/lang/Object;)Ljava/lang/Object;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-reterraforged$closeFluvialSeals",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;ZLnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-reterraforged$discardFailedFluvialPlan",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;ZLnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-reterraforged$noIcebergPillarInRiverWater",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;ZLnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/SurfaceSystem",
+              "name": "frozenOceanExtension",
+              "desc": "(ILnet/minecraft/world/level/biome/Biome;Lnet/minecraft/world/level/chunk/BlockColumn;Lnet/minecraft/core/BlockPos$MutableBlockPos;III)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinSurfaceSystem-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/SurfaceSystem",
+              "name": "defaultBlock",
+              "desc": "Lnet/minecraft/world/level/block/state/BlockState;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinTeleportCommand-reterraforged$holdCommandTeleport",
+          "kind": "mixin",
+          "class": "net/minecraft/server/commands/TeleportCommand",
+          "method": "performTeleport",
+          "desc": "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FFLnet/minecraft/server/commands/TeleportCommand$LookAt;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/Entity",
+              "name": "teleportTo",
+              "desc": "(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinUtil-shutdownExecutors",
+          "kind": "mixin",
+          "class": "net/minecraft/Util",
+          "method": "shutdownExecutors",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinUtil-members",
+          "kind": "mixin",
+          "class": "net/minecraft/Util",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/Util",
+              "name": "shutdownExecutor",
+              "desc": "(Ljava/util/concurrent/ExecutorService;)V",
+              "access": [
+                "private",
+                "static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinWaterPlantFeature-reterraforged$stillWaterOnly",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/feature/SeagrassFeature",
+          "method": "place",
+          "desc": "(Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/WorldGenLevel",
+              "name": "getBlockState",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinWaterPlantFeature-reterraforged$stillWaterOnly",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/feature/KelpFeature",
+          "method": "place",
+          "desc": "(Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/WorldGenLevel",
+              "name": "getBlockState",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinWorldLoader-reterraforged$captureDimensionCensus",
+          "kind": "mixin",
+          "class": "net/minecraft/server/WorldLoader",
+          "method": "load",
+          "desc": "(Lnet/minecraft/server/WorldLoader$InitConfig;Lnet/minecraft/server/WorldLoader$WorldDataSupplier;Lnet/minecraft/server/WorldLoader$ResultFactory;Ljava/util/concurrent/Executor;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/WorldLoader$WorldDataSupplier",
+              "name": "get",
+              "desc": "(Lnet/minecraft/server/WorldLoader$DataLoadContext;)Lnet/minecraft/server/WorldLoader$DataLoadOutput;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-ScreenInvoker-members",
+          "kind": "mixin",
+          "class": "net/minecraft/client/gui/screens/Screen",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/client/gui/screens/Screen",
+              "name": "addRenderableWidget",
+              "desc": "(Lnet/minecraft/client/gui/components/events/GuiEventListener;)Lnet/minecraft/client/gui/components/events/GuiEventListener;",
+              "access": [
+                "protected",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "neoforge-mixin-MixinBiomeGenerationSettingsPlainsBuilder-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/BiomeGenerationSettings$PlainBuilder",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/biome/BiomeGenerationSettings$PlainBuilder",
+              "name": "features",
+              "desc": "Ljava/util/List;",
+              "access": [
+                "protected",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "neoforge-mixin-MixinChunkStatusTasks-generateStructureStarts",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/status/ChunkStatusTasks",
+          "method": "generateStructureStarts",
+          "desc": "(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/status/ChunkStep;Lnet/minecraft/util/StaticCache2D;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "neoforge-mixin-MixinChunkStatusTasks-generateFeatures",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/status/ChunkStatusTasks",
+          "method": "generateFeatures",
+          "desc": "(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/status/ChunkStep;Lnet/minecraft/util/StaticCache2D;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "neoforge-mixin-MixinMinecraftServer-MinecraftServer",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "<init>",
+          "desc": "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/ChunkProgressListenerFactory;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "neoforge-mixin-MixinMinecraftServer-lambda$reloadResources$26",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "lambda$reloadResources$30",
+          "desc": "(Ljava/util/Collection;Lnet/minecraft/server/MinecraftServer$ReloadableResources;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "neoforge-mixin-MixinMinecraftServer-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/server/MinecraftServer",
+              "name": "getResourceManager",
+              "desc": "()Lnet/minecraft/server/packs/resources/ResourceManager;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "neoforge-mixin-MixinTagsProvider-trackGenerated",
+          "kind": "mixin",
+          "class": "net/minecraft/data/tags/TagsProvider",
+          "method": "getOrCreateRawBuilder",
+          "desc": "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/tags/TagBuilder;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/neoforged/neoforge/common/data/ExistingFileHelper",
+              "name": "trackGenerated",
+              "desc": "(Lnet/minecraft/resources/ResourceLocation;Lnet/neoforged/neoforge/common/data/ExistingFileHelper$IResourceType;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-noise-chunk-members",
+          "kind": "api",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/NoiseChunk",
+              "name": "wrap",
+              "desc": "(Lnet/minecraft/world/level/levelgen/DensityFunction;)Lnet/minecraft/world/level/levelgen/DensityFunction;"
+            }
+          ]
+        },
+        {
+          "branch": "guard-minecraft-server-reload-resources",
+          "kind": "api",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "reloadResources",
+          "desc": "(Ljava/util/Collection;)Ljava/util/concurrent/CompletableFuture;"
+        },
+        {
+          "branch": "guard-minecraft-server-lambda-reload-resources-30",
+          "kind": "api",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "lambda$reloadResources$30",
+          "desc": "(Ljava/util/Collection;Lnet/minecraft/server/MinecraftServer$ReloadableResources;)V",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "net/minecraft/server/MinecraftServer",
+              "name": "resources",
+              "desc": "Lnet/minecraft/server/MinecraftServer$ReloadableResources;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager",
+              "name": "onResourceManagerReload",
+              "desc": "(Lnet/minecraft/server/packs/resources/ResourceManager;)V"
+            }
+          ]
+        },
+        {
+          "branch": "binding-minecraft-server-members",
+          "kind": "api",
+          "class": "net/minecraft/server/MinecraftServer",
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/MinecraftServer",
+              "name": "port",
+              "desc": "I"
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/MinecraftServer",
+              "name": "resources",
+              "desc": "Lnet/minecraft/server/MinecraftServer$ReloadableResources;"
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/server/MinecraftServer",
+              "name": "getLevel",
+              "desc": "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/server/level/ServerLevel;"
+            }
+          ]
+        },
+        {
+          "branch": "binding-random-state-members",
+          "kind": "api",
+          "class": "net/minecraft/world/level/levelgen/RandomState",
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "getOrCreateRandomFactory",
+              "desc": "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/world/level/levelgen/PositionalRandomFactory;"
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "router",
+              "desc": "()Lnet/minecraft/world/level/levelgen/NoiseRouter;"
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/levelgen/RandomState",
+              "name": "sampler",
+              "desc": "()Lnet/minecraft/world/level/biome/Climate$Sampler;"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "byepregen",
+      "verified": [
+        {
+          "version": "1.2.0.0",
+          "jar": "byepregen-1.21.1-1.2.0.0.jar",
+          "sha256": "A0494AE8F5865DEF4A1C44C44544F0C6C5FA1D2E4A95C60BC617E9A01B91FE17",
+          "date": "2026-12-03"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeManager",
+          "method": "getBiome",
+          "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeManager",
+              "name": "lookup",
+              "desc": "Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "uniformBiome",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/biome/BiomeManager",
+              "name": "getBiome",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeManager",
+              "name": "lookup",
+              "desc": "Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup;",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager",
+          "method": "getBiome",
+          "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager",
+              "name": "profiledLookup",
+              "desc": "Lcom/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager$ProfiledSurfaceBiomeLookup;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager$ProfiledSurfaceBiomeLookup",
+              "name": "uniformBiome",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/biome/BiomeManager",
+              "name": "getBiome",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager",
+              "name": "profiledLookup",
+              "desc": "Lcom/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager$ProfiledSurfaceBiomeLookup;",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/ProfiledSurfaceBiomeManager$ProfiledSurfaceBiomeLookup",
+          "method": "getNoiseBiome",
+          "desc": "(III)Lnet/minecraft/core/Holder;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "getNoiseBiome",
+              "desc": "(III)Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+          "method": "<init>",
+          "desc": "(Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$LookupInput;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$LookupInput",
+              "name": "delegate",
+              "desc": "()Lnet/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$LookupInput",
+              "name": "reader",
+              "desc": "()Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$FlatBiomeReader;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "flatten",
+              "desc": "(Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$FlatBiomeReader;)[Lnet/minecraft/core/Holder;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+              "name": "build",
+              "desc": "([Lnet/minecraft/core/Holder;I)Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates;"
+            }
+          ],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$LookupInput",
+              "name": "delegate",
+              "desc": "()Lnet/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$LookupInput",
+              "name": "reader",
+              "desc": "()Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$FlatBiomeReader;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+          "method": "inputFromChunk",
+          "desc": "(Lnet/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource;Lnet/minecraft/world/level/chunk/ChunkAccess;)Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup$LookupInput;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/chunk/ChunkAccess",
+              "name": "getSections",
+              "desc": "()[Lnet/minecraft/world/level/chunk/LevelChunkSection;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+          "method": "getNoiseBiome",
+          "desc": "(III)Lnet/minecraft/core/Holder;",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "delegate",
+              "desc": "Lnet/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource",
+              "name": "getNoiseBiome",
+              "desc": "(III)Lnet/minecraft/core/Holder;"
+            },
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "flatBiomes",
+              "desc": "[Lnet/minecraft/core/Holder;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "flatIndex",
+              "desc": "(III)I"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "delegate",
+              "desc": "Lnet/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource;",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "flatBiomes",
+              "desc": "[Lnet/minecraft/core/Holder;",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+          "method": "uniformBiome",
+          "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "insideInterior",
+              "desc": "(I)Z"
+            },
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "certificates",
+              "desc": "Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates;"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates",
+              "name": "at",
+              "desc": "(III)I"
+            },
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "flatBiomes",
+              "desc": "[Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeLookup",
+              "name": "certificates",
+              "desc": "Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates;",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+          "method": "build",
+          "desc": "([Lnet/minecraft/core/Holder;I)Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+              "name": "build",
+              "desc": "()Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+          "method": "build",
+          "desc": "()Lcom/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+              "name": "buildColumn",
+              "desc": "([SII)I"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+          "method": "buildColumn",
+          "desc": "([SII)I",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+              "name": "allCornersMatch",
+              "desc": "(Lnet/minecraft/core/Holder;III)Z"
+            },
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+              "name": "certificateIndex",
+              "desc": "(III)I"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+          "method": "allCornersMatch",
+          "desc": "(Lnet/minecraft/core/Holder;III)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificateBuilder",
+              "name": "biomeAt",
+              "desc": "(III)Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "byepregen-bounds",
+          "kind": "api",
+          "class": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates",
+          "method": "at",
+          "desc": "(III)I",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates",
+              "name": "values",
+              "desc": "[S"
+            },
+            {
+              "type": "FIELD",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates",
+              "name": "certificateHeight",
+              "desc": "I"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates",
+              "name": "values",
+              "desc": "[S",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/moepus/byepregen/worldgen/biome/SurfaceBiomeCertificates",
+              "name": "certificateHeight",
+              "desc": "I",
+              "access": [
+                "private",
+                "final",
+                "!static"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "c2me_base",
+      "verified": [
+        {
+          "version": "0.4.0-alpha.0.124+1.21.1",
+          "jar": "[C^2M 引擎] c2me-neoforge-mc1.21.1-0.4.0-alpha.0.124.jar!META-INF/jars/c2me-neoforge-base-mc1.21.1-0.4.0-alpha.0.124-all.jar",
+          "sha256": "9623C17D2A83AB6BD671AA6470DFA2520C41F761F7A2A80E35B023F1249069F7",
+          "date": "2026-12-03"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "c2me-scheduler",
+          "kind": "api",
+          "class": "com/ishland/c2me/base/common/GlobalExecutors",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/ishland/c2me/base/common/GlobalExecutors",
+              "name": "prioritizedScheduler",
+              "desc": "Lcom/ishland/flowsched/executor/ExecutorManager;",
+              "access": [
+                "public",
+                "static",
+                "final"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "terrablender",
+      "verified": [
+        {
+          "version": "4.1.0.0",
+          "jar": "TerraBlender-neoforge-1.21.1-4.1.0.0.jar",
+          "sha256": "9b08e07929dbb3de62ab5f3db242c571fcfd801064ae2bbcf2a4d698398b8bd0",
+          "date": "2026-12-03"
+        },
+        {
+          "version": "4.1.0.8",
+          "jar": "TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+          "sha256": "0c49b5ef447a7f09100e9a210888a7347fbda0aa75322063991f6063b25fe3f9",
+          "date": "2026-12-03"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "parameter-list",
+          "kind": "mixin",
+          "class": "terrablender/mixin/MixinParameterList",
+          "method": "initializeForTerraBlender",
+          "desc": "(Lnet/minecraft/core/RegistryAccess;Lterrablender/api/RegionType;J)V",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "terrablender/api/Regions",
+              "name": "getCount",
+              "desc": "(Lterrablender/api/RegionType;)I"
+            },
+            {
+              "kind": "method",
+              "owner": "terrablender/api/Regions",
+              "name": "getIndex",
+              "desc": "(Lterrablender/api/RegionType;Lnet/minecraft/resources/ResourceLocation;)I"
+            },
+            {
+              "kind": "field",
+              "owner": "terrablender/api/RegionType",
+              "name": "OVERWORLD",
+              "desc": "Lterrablender/api/RegionType;"
+            }
+          ]
+        },
+        {
+          "branch": "parameter-list",
+          "kind": "mixin",
+          "class": "terrablender/mixin/MixinParameterList",
+          "method": "findValuePositional",
+          "desc": "(Lnet/minecraft/world/level/biome/Climate$TargetPoint;III)Ljava/lang/Object;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "terrablender/mixin/MixinParameterList",
+              "name": "getUniqueness",
+              "desc": "(III)I"
+            }
+          ],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "terrablender/worldgen/IExtendedParameterList",
+              "name": "getUniqueness",
+              "desc": "(III)I"
+            }
+          ]
+        },
+        {
+          "branch": "parameter-list",
+          "kind": "mixin",
+          "class": "terrablender/mixin/MixinParameterList",
+          "method": "getUniqueness",
+          "desc": "(III)I",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "terrablender-original-mixin-members",
+          "kind": "api",
+          "class": "terrablender/mixin/MixinParameterList",
+          "members": [
+            {
+              "kind": "method",
+              "owner": "terrablender/mixin/MixinParameterList",
+              "name": "initializeForTerraBlender",
+              "desc": "(Lnet/minecraft/core/RegistryAccess;Lterrablender/api/RegionType;J)V"
+            },
+            {
+              "kind": "method",
+              "owner": "terrablender/mixin/MixinParameterList",
+              "name": "findValuePositional",
+              "desc": "(Lnet/minecraft/world/level/biome/Climate$TargetPoint;III)Ljava/lang/Object;"
+            },
+            {
+              "kind": "method",
+              "owner": "terrablender/mixin/MixinParameterList",
+              "name": "getUniqueness",
+              "desc": "(III)I"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

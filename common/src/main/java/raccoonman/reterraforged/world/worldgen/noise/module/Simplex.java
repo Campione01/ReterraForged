@@ -16,6 +16,7 @@ public record Simplex(float frequency, int octaves, float lacunarity, float gain
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(Simplex::interpolation)
 	).apply(instance, Simplex::new));
 	
+	static final float SCALE = 79.869484F;
 	private static final float[] SIGNALS = new float[] { 
 		1.0F, 0.989F, 0.81F, 0.781F, 0.708F, 0.702F, 0.696F 
 	};
@@ -60,7 +61,7 @@ public record Simplex(float frequency, int octaves, float lacunarity, float gain
 	}
     
     public static float sample(float x, float y, int seed) {
-        return singleSimplex(x, y, seed, 79.869484F);
+        return singleSimplex(x, y, seed, SCALE);
     }
     
     public static float singleSimplex(float x, float y, int seed, float scaler) {

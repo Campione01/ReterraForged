@@ -95,6 +95,22 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
         return this.getRowRight();
     }
 
+    public void setColumnWidth(int width) {
+    	this.setWidth(width);
+    }
+
+    public int getColumnLeft() {
+    	return this.getRowLeft();
+    }
+
+    public int getColumnWidth() {
+    	return this.width;
+    }
+
+    public int getColumnTop() {
+    	return this.getY();
+    }
+
     public static class Entry<T extends AbstractWidget> extends ContainerObjectSelectionList.Entry<Entry<T>> {
         private T widget;
 

@@ -14,6 +14,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.StringRepresentable;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.biome.Continentalness;
 import raccoonman.reterraforged.world.worldgen.biome.Erosion;
 import raccoonman.reterraforged.world.worldgen.biome.Humidity;
@@ -31,10 +32,9 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) implements MarkerFunction.Mapped {
-	private static final ThreadLocal<Cache2d> CELL = ThreadLocal.withInitial(Cache2d::new);
-	
+	/** @deprecated Direct samples no longer keep a shared thread-local cell. */
+	@Deprecated
 	public static void clearThreadLocalCache() {
-		CELL.remove();
 	}
 	
 	@Override
@@ -43,8 +43,11 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		if(worldLookup == null) {
 			return 0.0D;
 		}
-		Cell cell = CELL.get().getAndUpdate(worldLookup, ctx.blockX(), ctx.blockZ(), true);
-		return this.field.read(cell, worldLookup.getHeightmap());
+		CellSamples samples = worldLookup.samples();
+		if (samples == null) {
+			return this.field.read(HydrologySearch.columnCell(worldLookup, ctx.blockX(), ctx.blockZ()), worldLookup.getHeightmap());
+		}
+		return samples.read(this.field, worldLookup, ctx.blockX(), ctx.blockZ());
 	}
 
 	@Override
@@ -65,19 +68,33 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 	public static class Cache2d {
 		private long lastPos = Long.MAX_VALUE;
 		private Object lastLookupIdentity;
-		private Cell cell = new Cell();
+		private boolean lastLoad;
+		private boolean lastClimate;
+		/** Whether a tile gave the cell when it was read last. */
+		boolean fromTile;
+		private final Cell cell = new Cell.BiomeSample();
 		
 		public Cell getAndUpdate(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate) {
+			return this.sampleQuart(lookup, blockX, blockZ, sampleClimate, this.loadsTiles());
+		}
+
+		Cell sampleQuart(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate, boolean load) {
 			blockX = QuartPos.toBlock(QuartPos.fromBlock(blockX));
 			blockZ = QuartPos.toBlock(QuartPos.fromBlock(blockZ));
-			
+			return this.sampleBlock(lookup, blockX, blockZ, sampleClimate, load);
+		}
+
+		private Cell sampleBlock(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate, boolean load) {
 			long packedPos = PosUtil.pack(blockX, blockZ);
-			Object lookupIdentity = lookup.cacheIdentity();
-			if(this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity) {
-				lookup.applyCell(this.cell.reset(), blockX, blockZ, false, sampleClimate);
+			// A search must recheck its deadline and lazy owner, even at the same position.
+			// Never reuse or publish a search sample across the boundary with generation.
+			Object lookupIdentity = lookup.inBoundedSearch() ? null : lookup.cacheIdentity();
+			if(lookupIdentity == null || this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity
+					|| this.lastLoad != load || this.lastClimate != sampleClimate) {
+				// A deferred search can unwind after resetting this shared cell.
+				this.lastLookupIdentity = null;
+				this.fromTile = lookup.applyCell(this.cell.reset(), blockX, blockZ, load, sampleClimate);
 				lookup.getHeightmap().fakeWaterBiomeResolver().apply(this.cell);
-				this.lastPos = packedPos;
-				this.lastLookupIdentity = lookupIdentity;
 				if (this.cell.fakeWaterBiome.isRiver()) {
 					this.cell.erosion = Erosion.LEVEL_6.mid();
 					this.cell.weirdness = Weirdness.VALLEY.mid();
@@ -91,8 +108,17 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 					this.cell.temperature = Temperature.LEVEL_3.mid();
 					this.cell.moisture = Humidity.LEVEL_1.mid();
 				}
+				this.lastPos = packedPos;
+				this.lastLoad = load;
+				this.lastClimate = sampleClimate;
+				this.lastLookupIdentity = lookupIdentity;
 			}
 			return this.cell;
+		}
+
+		/** Explicit tile-backed climate reads stay accurate even with filteredSamplers disabled. */
+		protected boolean loadsTiles() {
+			return false;
 		}
 	}
 	
@@ -119,9 +145,22 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			if(worldLookup == null) {
 				return 0.0D;
 			}
-			Cell cell = (this.chunk != null && this.chunkX == chunkX && this.chunkZ == chunkZ) ? 
-				this.chunk.getCell(blockX, blockZ) :
-				this.cache2d.getAndUpdate(worldLookup, blockX, blockZ, false);
+			boolean searching = worldLookup.inBoundedSearch();
+			CellSamples land = searching ? HydrologySearch.landSamples() : null;
+			if (land != null) {
+				return land.read(CellSampler.this.field, worldLookup, blockX, blockZ);
+			}
+			boolean chunkBound = this.chunk != null && !searching;
+			Cell cell;
+			if (chunkBound && this.chunkX == chunkX && this.chunkZ == chunkZ) {
+				cell = this.chunk.getCell(blockX, blockZ);
+			} else {
+				boolean load = this.cache2d.loadsTiles() || worldLookup.requiresSamplerTile(this.chunk != null);
+				// Aquifer centres can be off the quart grid. Both chunks must read the same block.
+				cell = chunkBound && load
+					? this.cache2d.sampleBlock(worldLookup, blockX, blockZ, false, true)
+					: this.cache2d.sampleQuart(worldLookup, blockX, blockZ, false, load);
+			}
 			return CellSampler.this.field.read(cell, worldLookup.getHeightmap());
 		}
 

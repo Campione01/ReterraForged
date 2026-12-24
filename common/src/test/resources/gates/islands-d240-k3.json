@@ -1,0 +1,4740 @@
+{
+  "filters": {
+    "erosion": {
+      "dropletVelocity": 0.1,
+      "erosionRate": 1.0,
+      "depositeRate": 0.0,
+      "dropletsPerChunk": 250,
+      "dropletLifetime": 32,
+      "dropletVolume": 0.20017183
+    },
+    "smoothing": {
+      "iterations": 2,
+      "smoothingRadius": 1.8,
+      "smoothingRate": 0.20017183
+    }
+  },
+  "structures": {
+    "structures": {
+      "wabi_sabi_structures:turtle_soup_kitchen": {
+        "spacing": 160,
+        "separation": 80,
+        "salt": 1584543777,
+        "disabled": false
+      },
+      "discerning_the_eldritch:blood_cultist_hut": {
+        "spacing": 110,
+        "separation": 66,
+        "salt": 829496085,
+        "disabled": false
+      },
+      "lithereal:nouveau_common": {
+        "spacing": 60,
+        "separation": 20,
+        "salt": 1691898427,
+        "disabled": false
+      },
+      "ruinarium:aztec_savanna_ruins_2": {
+        "spacing": 74,
+        "separation": 10,
+        "salt": 1358244529,
+        "disabled": false
+      },
+      "chineseflyingislandtower:flying_temple": {
+        "spacing": 130,
+        "separation": 100,
+        "salt": 1601832229,
+        "disabled": false
+      },
+      "lithereal:tendril_statues": {
+        "spacing": 20,
+        "separation": 2,
+        "salt": 1067412586,
+        "disabled": false
+      },
+      "wabi_sabi_structures:wandering_trader_cart_temperate": {
+        "spacing": 100,
+        "separation": 70,
+        "salt": 41907044,
+        "disabled": false
+      },
+      "legendary_monsters:mossy_temple": {
+        "spacing": 70,
+        "separation": 48,
+        "salt": 12381234,
+        "disabled": false
+      },
+      "mss:red_sand": {
+        "spacing": 469,
+        "separation": 238,
+        "salt": 1326391487,
+        "disabled": false
+      },
+      "astral_dimension:pyrite_crypt": {
+        "spacing": 64,
+        "separation": 42,
+        "salt": 1062266904,
+        "disabled": false
+      },
+      "legendary_monsters:frostbitten_temple": {
+        "spacing": 76,
+        "separation": 56,
+        "salt": 6538645,
+        "disabled": false
+      },
+      "lios_outlandish_villages:hobbit_village": {
+        "spacing": 94,
+        "separation": 48,
+        "salt": 50192831,
+        "disabled": false
+      },
+      "wabi_sabi_structures:basalt_castle": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1011964540,
+        "disabled": false
+      },
+      "darkerdepths:rope_mine_desert": {
+        "spacing": 56,
+        "separation": 20,
+        "salt": 2131591131,
+        "disabled": false
+      },
+      "astral_dimension:faded_fortress": {
+        "spacing": 56,
+        "separation": 32,
+        "salt": 1408667149,
+        "disabled": false
+      },
+      "create_rustic_structures:rustic_windmill": {
+        "spacing": 48,
+        "separation": 24,
+        "salt": 1743961993,
+        "disabled": false
+      },
+      "nova_structures:villages_jungle": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 10387312,
+        "disabled": false
+      },
+      "tw:medieval_watchtower": {
+        "spacing": 84,
+        "separation": 74,
+        "salt": 1207930,
+        "disabled": false
+      },
+      "alexscaves:cake_cave": {
+        "spacing": 12,
+        "separation": 10,
+        "salt": 1148022411,
+        "disabled": false
+      },
+      "tw:jungle_ruin_beacon": {
+        "spacing": 70,
+        "separation": 60,
+        "salt": 1027930,
+        "disabled": false
+      },
+      "goetyawaken:nocturnal_rite": {
+        "spacing": 1024,
+        "separation": 512,
+        "salt": 184529402,
+        "disabled": false
+      },
+      "towns_and_towers:towns": {
+        "spacing": 96,
+        "separation": 48,
+        "salt": 10587309,
+        "disabled": false
+      },
+      "biomeswevegone:bog_trial": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 1820115846,
+        "disabled": false
+      },
+      "sky_whale_ship:frozen_whale": {
+        "spacing": 440,
+        "separation": 80,
+        "salt": 1132952700,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:elven_realm_set": {
+        "spacing": 64,
+        "separation": 32,
+        "salt": 445999623,
+        "disabled": false
+      },
+      "goetyawaken:rabbit_shed": {
+        "spacing": 384,
+        "separation": 64,
+        "salt": 184529402,
+        "disabled": false
+      },
+      "betterwitchhuts:witch_hut": {
+        "spacing": 30,
+        "separation": 8,
+        "salt": 79297177,
+        "disabled": false
+      },
+      "golemdungeons:piglin_factory": {
+        "spacing": 64,
+        "separation": 24,
+        "salt": 2056459773,
+        "disabled": false
+      },
+      "ruinarium:aztecjungletemple": {
+        "spacing": 68,
+        "separation": 12,
+        "salt": 2126092625,
+        "disabled": false
+      },
+      "wabi_sabi_structures:hide_tannery_cherry": {
+        "spacing": 120,
+        "separation": 70,
+        "salt": 70044418,
+        "disabled": false
+      },
+      "tw:viking_outpost": {
+        "spacing": 68,
+        "separation": 54,
+        "salt": 1287463,
+        "disabled": false
+      },
+      "tht:world_gen": {
+        "spacing": 2,
+        "separation": 0,
+        "salt": 1437058256,
+        "disabled": false
+      },
+      "arboria:lake_lava": {
+        "spacing": 48,
+        "separation": 24,
+        "salt": 76543210,
+        "disabled": false
+      },
+      "scguns:trench": {
+        "spacing": 180,
+        "separation": 100,
+        "salt": 109344445,
+        "disabled": false
+      },
+      "chinese:chinese_buildings": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 11059457,
+        "disabled": false
+      },
+      "nova_structures:nether_structures": {
+        "spacing": 170,
+        "separation": 80,
+        "salt": 704497472,
+        "disabled": false
+      },
+      "me:dolomite": {
+        "spacing": 40,
+        "separation": 18,
+        "salt": 1606494979,
+        "disabled": false
+      },
+      "trek:monster_room/lower": {
+        "spacing": 2,
+        "separation": 0,
+        "salt": 147863064,
+        "disabled": true
+      },
+      "astral_dimension:astral_marble_dungeon": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 2061386020,
+        "disabled": false
+      },
+      "grim_kingdoms:plains": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 560272597,
+        "disabled": false
+      },
+      "betteroceanmonuments:ocean_monument": {
+        "spacing": 100,
+        "separation": 40,
+        "salt": 784827271,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:enchantress_footsteps_mushroom_fields": {
+        "spacing": 72,
+        "separation": 32,
+        "salt": 469478109,
+        "disabled": false
+      },
+      "tw:viking_watchtower": {
+        "spacing": 76,
+        "separation": 44,
+        "salt": 3079201,
+        "disabled": false
+      },
+      "wetland_whimsy:wetland_ruins": {
+        "spacing": 20,
+        "separation": 10,
+        "salt": 2094103596,
+        "disabled": false
+      },
+      "tw:sandstone_tower": {
+        "spacing": 78,
+        "separation": 70,
+        "salt": 30795124,
+        "disabled": false
+      },
+      "twilight_treehouses:treehouse_structures": {
+        "spacing": 96,
+        "separation": 56,
+        "salt": 610439991,
+        "disabled": false
+      },
+      "nova_structures:witch_villa": {
+        "spacing": 160,
+        "separation": 40,
+        "salt": 3042970,
+        "disabled": false
+      },
+      "block_factorys_bosses:kraken_ship": {
+        "spacing": 104,
+        "separation": 48,
+        "salt": 9351770,
+        "disabled": false
+      },
+      "create_rustic_structures:rustic_barn": {
+        "spacing": 64,
+        "separation": 32,
+        "salt": 125914976,
+        "disabled": false
+      },
+      "astral_dimension:faded_fossil_3": {
+        "spacing": 68,
+        "separation": 44,
+        "salt": 1436110703,
+        "disabled": false
+      },
+      "irons_spellbooks:mangrove_hut": {
+        "spacing": 50,
+        "separation": 36,
+        "salt": 169476080,
+        "disabled": false
+      },
+      "twilightforest:hollow_tree": {
+        "spacing": 14,
+        "separation": 10,
+        "salt": 2136373153,
+        "disabled": false
+      },
+      "totw_modded:everbright": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 788314416,
+        "disabled": false
+      },
+      "nova_structures:badlands_miner_outpost": {
+        "spacing": 180,
+        "separation": 24,
+        "salt": 783,
+        "disabled": false
+      },
+      "grim_and_bleak:ice_vault": {
+        "spacing": 90,
+        "separation": 70,
+        "salt": 1426670001,
+        "disabled": false
+      },
+      "wabi_sabi_structures:badlands_dwelling": {
+        "spacing": 150,
+        "separation": 110,
+        "salt": 54062493,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_5": {
+        "spacing": 14,
+        "separation": 8,
+        "salt": 597437983,
+        "disabled": false
+      },
+      "wabi_sabi_structures:bee_farm_forest": {
+        "spacing": 80,
+        "separation": 30,
+        "salt": 52676275,
+        "disabled": false
+      },
+      "iss_magicfromtheeast:taoist_house": {
+        "spacing": 90,
+        "separation": 40,
+        "salt": 1660909046,
+        "disabled": false
+      },
+      "grim_kingdoms:taiga": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 1370774004,
+        "disabled": false
+      },
+      "mss:tree_4": {
+        "spacing": 360,
+        "separation": 271,
+        "salt": 363625254,
+        "disabled": false
+      },
+      "edo_japan:edo_temple": {
+        "spacing": 260,
+        "separation": 20,
+        "salt": 11565117,
+        "disabled": false
+      },
+      "mss:mangrove": {
+        "spacing": 125,
+        "separation": 106,
+        "salt": 111136452,
+        "disabled": false
+      },
+      "nova_structures:end_ship": {
+        "spacing": 80,
+        "separation": 20,
+        "salt": 1431176345,
+        "disabled": false
+      },
+      "tw:fantasy_tower": {
+        "spacing": 64,
+        "separation": 50,
+        "salt": 9703481,
+        "disabled": false
+      },
+      "sgjourney:goauld_temple": {
+        "spacing": 64,
+        "separation": 32,
+        "salt": 639925942,
+        "disabled": false
+      },
+      "mss:volcano": {
+        "spacing": 356,
+        "separation": 257,
+        "salt": 689865874,
+        "disabled": false
+      },
+      "wabi_sabi_structures:effigy_patch_swamp": {
+        "spacing": 30,
+        "separation": 18,
+        "salt": 59097140,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:yin_yang_altar_set": {
+        "spacing": 80,
+        "separation": 40,
+        "salt": 1642892357,
+        "disabled": false
+      },
+      "goety:crypt": {
+        "spacing": 240,
+        "separation": 80,
+        "salt": 1876543456,
+        "disabled": false
+      },
+      "crystal_chronicles:end/bismuth_crystals": {
+        "spacing": 4,
+        "separation": 2,
+        "salt": 399350875,
+        "disabled": false
+      },
+      "biomeswevegone:large_cold_lake": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 558957189,
+        "disabled": false
+      },
+      "totw_modded:overworld": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1685777,
+        "disabled": false
+      },
+      "tw:desert_starter_tower": {
+        "spacing": 90,
+        "separation": 62,
+        "salt": 2469710,
+        "disabled": false
+      },
+      "mebahelcreaturesdraugr:draugr_tower": {
+        "spacing": 120,
+        "separation": 60,
+        "salt": 67721488,
+        "disabled": false
+      },
+      "mebahelcreaturesdwarven:raldbthar": {
+        "spacing": 376,
+        "separation": 296,
+        "salt": 1502156251,
+        "disabled": false
+      },
+      "minecraft:woodland_mansions": {
+        "spacing": 80,
+        "separation": 20,
+        "salt": 10387319,
+        "disabled": false
+      },
+      "wabi_sabi_structures:ice_shanty": {
+        "spacing": 70,
+        "separation": 40,
+        "salt": 95554105,
+        "disabled": false
+      },
+      "tw:ballistic_tower": {
+        "spacing": 84,
+        "separation": 54,
+        "salt": 13759202,
+        "disabled": false
+      },
+      "tw:horse_stable": {
+        "spacing": 102,
+        "separation": 78,
+        "salt": 63078410,
+        "disabled": false
+      },
+      "astral_dimension:amethyst_sanctuary_library": {
+        "spacing": 168,
+        "separation": 144,
+        "salt": 35666202,
+        "disabled": false
+      },
+      "totw_modded:cavum_tenebrae": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 69707491,
+        "disabled": false
+      },
+      "joshie:village_ocean": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 980478937,
+        "disabled": false
+      },
+      "me:umbar": {
+        "spacing": 26,
+        "separation": 14,
+        "salt": 2091756007,
+        "disabled": false
+      },
+      "common_stargates:common_stargate": {
+        "spacing": 160,
+        "separation": 128,
+        "salt": 939392793,
+        "disabled": false
+      },
+      "edo_japan:edo_shrine": {
+        "spacing": 340,
+        "separation": 24,
+        "salt": 78519220,
+        "disabled": false
+      },
+      "adventuresmod:nether_dungeons": {
+        "spacing": 80,
+        "separation": 64,
+        "salt": 408611909,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_7": {
+        "spacing": 14,
+        "separation": 10,
+        "salt": 596283736,
+        "disabled": false
+      },
+      "astral_dimension:lunar_base_ruins_5": {
+        "spacing": 66,
+        "separation": 44,
+        "salt": 472436492,
+        "disabled": false
+      },
+      "valoria:small_structures": {
+        "spacing": 24,
+        "separation": 8,
+        "salt": 20083232,
+        "disabled": false
+      },
+      "adventuresmod:eternal_ship": {
+        "spacing": 110,
+        "separation": 90,
+        "salt": 493718041,
+        "disabled": false
+      },
+      "tw:brewing_tower": {
+        "spacing": 114,
+        "separation": 72,
+        "salt": 10792013,
+        "disabled": false
+      },
+      "illagerinvasion:illager_fort": {
+        "spacing": 84,
+        "separation": 56,
+        "salt": 169476082,
+        "disabled": false
+      },
+      "wabi_sabi_structures:totem_pole": {
+        "spacing": 90,
+        "separation": 10,
+        "salt": 58829375,
+        "disabled": false
+      },
+      "mss:palm_island": {
+        "spacing": 271,
+        "separation": 152,
+        "salt": 998651362,
+        "disabled": false
+      },
+      "grim_and_bleak:marsh_tower": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 1606620528,
+        "disabled": false
+      },
+      "netherman:nether_geyser": {
+        "spacing": 80,
+        "separation": 40,
+        "salt": 1552608628,
+        "disabled": false
+      },
+      "confluence:nether_tower": {
+        "spacing": 30,
+        "separation": 20,
+        "salt": 643630244,
+        "disabled": false
+      },
+      "feur_extension_desert:anubis_road": {
+        "spacing": 204,
+        "separation": 50,
+        "salt": 1439281717,
+        "disabled": false
+      },
+      "taxtg:giant_jungle_tree": {
+        "spacing": 90,
+        "separation": 60,
+        "salt": 654931306,
+        "disabled": false
+      },
+      "grim_and_bleak:ruined_chapel": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 1699714650,
+        "disabled": false
+      },
+      "nova_structures:firewatch_towers": {
+        "spacing": 100,
+        "separation": 30,
+        "salt": 123,
+        "disabled": false
+      },
+      "me:cardolan": {
+        "spacing": 34,
+        "separation": 16,
+        "salt": 1567190396,
+        "disabled": false
+      },
+      "integrated_villages:air_villages": {
+        "spacing": 115,
+        "separation": 90,
+        "salt": 1982700828,
+        "disabled": false
+      },
+      "nova_structures:shrines": {
+        "spacing": 100,
+        "separation": 52,
+        "salt": 1218759255,
+        "disabled": false
+      },
+      "minecraft:desert_pyramids": {
+        "spacing": 32,
+        "separation": 8,
+        "salt": 14357617,
+        "disabled": false
+      },
+      "tw:birch_starter_tower": {
+        "spacing": 100,
+        "separation": 86,
+        "salt": 2307810,
+        "disabled": false
+      },
+      "tw:viking_stable": {
+        "spacing": 82,
+        "separation": 56,
+        "salt": 41036975,
+        "disabled": false
+      },
+      "mss:cherry_river": {
+        "spacing": 178,
+        "separation": 106,
+        "salt": 1379941050,
+        "disabled": false
+      },
+      "abridged:bridges": {
+        "spacing": 8,
+        "separation": 4,
+        "salt": 930457394,
+        "disabled": false
+      },
+      "murasame:shrine": {
+        "spacing": 128,
+        "separation": 120,
+        "salt": 123456789,
+        "disabled": false
+      },
+      "eternal_starlight:portal_ruins_common": {
+        "spacing": 72,
+        "separation": 60,
+        "salt": 1912370790,
+        "disabled": false
+      },
+      "arboria:lake_common": {
+        "spacing": 12,
+        "separation": 6,
+        "salt": 45678901,
+        "disabled": false
+      },
+      "nova_structures:taverns": {
+        "spacing": 88,
+        "separation": 30,
+        "salt": 783,
+        "disabled": false
+      },
+      "tw:camel_farmstead": {
+        "spacing": 66,
+        "separation": 52,
+        "salt": 2469710,
+        "disabled": false
+      },
+      "ruinarium:aztec_jungle_ruins_2": {
+        "spacing": 70,
+        "separation": 4,
+        "salt": 33033460,
+        "disabled": false
+      },
+      "tw:medieval_deepslate_windmill": {
+        "spacing": 116,
+        "separation": 92,
+        "salt": 3078945,
+        "disabled": false
+      },
+      "minecraft:nether_fossils": {
+        "spacing": 4,
+        "separation": 2,
+        "salt": 954050899,
+        "disabled": false
+      },
+      "tw:birch_tower": {
+        "spacing": 76,
+        "separation": 58,
+        "salt": 4539250,
+        "disabled": false
+      },
+      "wabi_sabi_structures:water_tower_savanna": {
+        "spacing": 170,
+        "separation": 60,
+        "salt": 29121069,
+        "disabled": false
+      },
+      "mss:diorite_house": {
+        "spacing": 416,
+        "separation": 320,
+        "salt": 555222325,
+        "disabled": false
+      },
+      "monsterspellbooks:herobrine_shrine": {
+        "spacing": 70,
+        "separation": 46,
+        "salt": 1065223786,
+        "disabled": false
+      },
+      "wabi_sabi_structures:mushroom_house": {
+        "spacing": 100,
+        "separation": 50,
+        "salt": 29054525,
+        "disabled": false
+      },
+      "traveloptics:echo_shrine": {
+        "spacing": 80,
+        "separation": 48,
+        "salt": 1876543290,
+        "disabled": false
+      },
+      "minecraft:jungle_temples": {
+        "spacing": 32,
+        "separation": 8,
+        "salt": 14357619,
+        "disabled": false
+      },
+      "minecraft:end_cities": {
+        "spacing": 40,
+        "separation": 22,
+        "salt": 1407073050,
+        "disabled": false
+      },
+      "iss_magicfromtheeast:onmyoji_shrine": {
+        "spacing": 70,
+        "separation": 20,
+        "salt": 808550508,
+        "disabled": false
+      },
+      "wabi_sabi_structures:spruce_cabin": {
+        "spacing": 180,
+        "separation": 100,
+        "salt": 28325161,
+        "disabled": false
+      },
+      "feur_extension_desert:old_house": {
+        "spacing": 66,
+        "separation": 22,
+        "salt": 665973329,
+        "disabled": false
+      },
+      "mss:castle_tower": {
+        "spacing": 310,
+        "separation": 172,
+        "salt": 333265012,
+        "disabled": false
+      },
+      "enigmaticlegacyplus:spellstone_hut": {
+        "spacing": 64,
+        "separation": 22,
+        "salt": 1455384183,
+        "disabled": false
+      },
+      "wabi_sabi_structures:sphinx_hidey_hole_icy": {
+        "spacing": 44,
+        "separation": 30,
+        "salt": 27162599,
+        "disabled": false
+      },
+      "darkerdepths:rope_mine_forest": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 2096912413,
+        "disabled": false
+      },
+      "sgjourney:buried_stargate": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 1615123749,
+        "disabled": false
+      },
+      "block_factorys_bosses:dragon_tower": {
+        "spacing": 192,
+        "separation": 48,
+        "salt": 1990746104,
+        "disabled": false
+      },
+      "grim_and_bleak:dark_forge": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 127579765,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_1": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 604363463,
+        "disabled": false
+      },
+      "goetyawaken:ominous_castle": {
+        "spacing": 384,
+        "separation": 64,
+        "salt": 102421,
+        "disabled": false
+      },
+      "cataclysm:abandoned_structures": {
+        "spacing": 60,
+        "separation": 40,
+        "salt": 105262554,
+        "disabled": false
+      },
+      "trek:nether/rare": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 657850659,
+        "disabled": false
+      },
+      "totw_modded:permafrost": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 288332171,
+        "disabled": false
+      },
+      "wabi_sabi_structures:basalt_factory_ruin": {
+        "spacing": 80,
+        "separation": 32,
+        "salt": 30575689,
+        "disabled": false
+      },
+      "biomeswevegone:villages": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 1290129550,
+        "disabled": false
+      },
+      "sky_whale_ship:whale": {
+        "spacing": 380,
+        "separation": 70,
+        "salt": 1387282294,
+        "disabled": false
+      },
+      "feur_extension_desert:old_village": {
+        "spacing": 66,
+        "separation": 44,
+        "salt": 614651280,
+        "disabled": false
+      },
+      "totw_modded:planets": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1528135357,
+        "disabled": false
+      },
+      "totw_modded:iceika": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 434840748,
+        "disabled": false
+      },
+      "snowyspirit:gingerbread_house": {
+        "spacing": 70,
+        "separation": 48,
+        "salt": 784921483,
+        "disabled": false
+      },
+      "mss:jungle": {
+        "spacing": 172,
+        "separation": 119,
+        "salt": 1074494077,
+        "disabled": false
+      },
+      "unnamed_monster:stygian_zinogre_nest": {
+        "spacing": 124,
+        "separation": 114,
+        "salt": 2007916027,
+        "disabled": false
+      },
+      "totw_modded:otherside": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 582670799,
+        "disabled": false
+      },
+      "astral_dimension:amethyst_sanctuary_hallways": {
+        "spacing": 88,
+        "separation": 72,
+        "salt": 2010631598,
+        "disabled": false
+      },
+      "tw:fantasy_blossom_tower": {
+        "spacing": 66,
+        "separation": 50,
+        "salt": 1203782,
+        "disabled": false
+      },
+      "me:lothlorien": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 108674500,
+        "disabled": false
+      },
+      "unnamed_monster:barroth_nest": {
+        "spacing": 130,
+        "separation": 90,
+        "salt": 2146349206,
+        "disabled": false
+      },
+      "legendary_monsters:abandoned_crypt": {
+        "spacing": 80,
+        "separation": 68,
+        "salt": 59994312,
+        "disabled": false
+      },
+      "cataclysm:burning_arena": {
+        "spacing": 160,
+        "separation": 100,
+        "salt": 129778080,
+        "disabled": false
+      },
+      "grim_and_bleak:small_cabin": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 1937746980,
+        "disabled": false
+      },
+      "block_factorys_bosses:underworld_arena": {
+        "spacing": 96,
+        "separation": 80,
+        "salt": 967229731,
+        "disabled": false
+      },
+      "alexscaves:ocean_trench": {
+        "spacing": 4,
+        "separation": 2,
+        "salt": 657205258,
+        "disabled": false
+      },
+      "croaks:purple_mushroom": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 143706283,
+        "disabled": false
+      },
+      "tw:bamboo_watchpost": {
+        "spacing": 72,
+        "separation": 56,
+        "salt": 9013750,
+        "disabled": false
+      },
+      "totw_modded:tofu_world": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1932132149,
+        "disabled": false
+      },
+      "discerning_the_eldritch:electromancer_tower": {
+        "spacing": 70,
+        "separation": 46,
+        "salt": 364701554,
+        "disabled": false
+      },
+      "sgjourney:stargate_temple": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 1972579361,
+        "disabled": false
+      },
+      "minecraft:buried_treasures": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 0,
+        "disabled": false
+      },
+      "eternal_starlight:portal_ruins_forest": {
+        "spacing": 72,
+        "separation": 60,
+        "salt": 1826341940,
+        "disabled": false
+      },
+      "totw_modded:gaia_dimension": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 817703025,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:fairy_maid_cafe_set": {
+        "spacing": 70,
+        "separation": 36,
+        "salt": 1856473920,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_6": {
+        "spacing": 12,
+        "separation": 10,
+        "salt": 596476110,
+        "disabled": false
+      },
+      "wabi_sabi_structures:pumpkin_patch": {
+        "spacing": 50,
+        "separation": 2,
+        "salt": 47585503,
+        "disabled": false
+      },
+      "imst:rare": {
+        "spacing": 128,
+        "separation": 64,
+        "salt": 1749612425,
+        "disabled": false
+      },
+      "spore:biomass_tower": {
+        "spacing": 6,
+        "separation": 2,
+        "salt": 896836474,
+        "disabled": false
+      },
+      "feur_extension_jungle:tree_stump": {
+        "spacing": 30,
+        "separation": 14,
+        "salt": 920994736,
+        "disabled": false
+      },
+      "brewery:brewfest_tent": {
+        "spacing": 88,
+        "separation": 76,
+        "salt": 99761,
+        "disabled": false
+      },
+      "tw:mangrove_supply_tower": {
+        "spacing": 66,
+        "separation": 54,
+        "salt": 75315920,
+        "disabled": false
+      },
+      "firesenderexpansion:end_library": {
+        "spacing": 60,
+        "separation": 22,
+        "salt": 595462161,
+        "disabled": false
+      },
+      "wabi_sabi_structures:melon_field": {
+        "spacing": 160,
+        "separation": 80,
+        "salt": 1942100752,
+        "disabled": false
+      },
+      "wabi_sabi_structures:tree_cage": {
+        "spacing": 40,
+        "separation": 30,
+        "salt": 33746128,
+        "disabled": false
+      },
+      "youkaishomecoming:cirno_nest": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 762451051,
+        "disabled": false
+      },
+      "traveloptics:aqua_mage_tower": {
+        "spacing": 80,
+        "separation": 24,
+        "salt": 1248360482,
+        "disabled": false
+      },
+      "astral_dimension:electric_swamp_hut": {
+        "spacing": 54,
+        "separation": 42,
+        "salt": 2098830974,
+        "disabled": false
+      },
+      "astral_dimension:wisteria_arboretum": {
+        "spacing": 164,
+        "separation": 100,
+        "salt": 156973484,
+        "disabled": false
+      },
+      "create_rustic_structures:rustic_well": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 125285709,
+        "disabled": false
+      },
+      "goety:graveyard": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1102102011,
+        "disabled": false
+      },
+      "goety:secluded_igloo": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1012101201,
+        "disabled": false
+      },
+      "towns_and_towers:other": {
+        "spacing": 64,
+        "separation": 32,
+        "salt": 30084234,
+        "disabled": false
+      },
+      "grim_kingdoms:snowy": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 88,
+        "disabled": false
+      },
+      "jojo_ripples:hamon_temple": {
+        "spacing": 40,
+        "separation": 16,
+        "salt": 1977441211,
+        "disabled": false
+      },
+      "mss:leaf_hollow": {
+        "spacing": 310,
+        "separation": 205,
+        "salt": 889896532,
+        "disabled": false
+      },
+      "me:mirkwood_spider_nest": {
+        "spacing": 26,
+        "separation": 14,
+        "salt": 1395710039,
+        "disabled": false
+      },
+      "confluence:living_mahogany_tree": {
+        "spacing": 52,
+        "separation": 24,
+        "salt": 1178391401,
+        "disabled": false
+      },
+      "confluence:ebony_stone_thorn": {
+        "spacing": 20,
+        "separation": 4,
+        "salt": 929277977,
+        "disabled": false
+      },
+      "totw_modded:icaria": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 434730171,
+        "disabled": false
+      },
+      "unnamed_monster:bulldrome_nest": {
+        "spacing": 86,
+        "separation": 74,
+        "salt": 1369463862,
+        "disabled": false
+      },
+      "trek:overworld/common": {
+        "spacing": 48,
+        "separation": 24,
+        "salt": 1830083314,
+        "disabled": false
+      },
+      "minecraft:pillager_outposts": {
+        "spacing": 32,
+        "separation": 8,
+        "salt": 165745296,
+        "disabled": false
+      },
+      "adventuresmod:lost_fortress": {
+        "spacing": 80,
+        "separation": 50,
+        "salt": 319426142,
+        "disabled": false
+      },
+      "mss:castle_ruin": {
+        "spacing": 320,
+        "separation": 185,
+        "salt": 213548795,
+        "disabled": false
+      },
+      "wabi_sabi_structures:zen_chair_museum": {
+        "spacing": 260,
+        "separation": 100,
+        "salt": 24670125,
+        "disabled": false
+      },
+      "feur_extension_jungle:tree_ancestral_house": {
+        "spacing": 100,
+        "separation": 26,
+        "salt": 19957799,
+        "disabled": false
+      },
+      "astral_dimension:lunar_base_ruins_4": {
+        "spacing": 66,
+        "separation": 44,
+        "salt": 472436493,
+        "disabled": false
+      },
+      "wabi_sabi_structures:howlers_garrison": {
+        "spacing": 64,
+        "separation": 24,
+        "salt": 732026474,
+        "disabled": false
+      },
+      "alexscaves:donut_arch": {
+        "spacing": 22,
+        "separation": 14,
+        "salt": 49051868,
+        "disabled": false
+      },
+      "create_structures_overhaul:structures": {
+        "spacing": 60,
+        "separation": 12,
+        "salt": 1025409862,
+        "disabled": false
+      },
+      "totw_modded:undergarden": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1122438539,
+        "disabled": false
+      },
+      "lostriver:chip": {
+        "spacing": 40,
+        "separation": 12,
+        "salt": 1071808738,
+        "disabled": false
+      },
+      "adventuresmod:end_ruins": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1620096364,
+        "disabled": false
+      },
+      "nova_structures:nether_camps": {
+        "spacing": 40,
+        "separation": 20,
+        "salt": 1775279054,
+        "disabled": false
+      },
+      "nova_structures:illager_hideout": {
+        "spacing": 400,
+        "separation": 24,
+        "salt": 3094032,
+        "disabled": false
+      },
+      "sgjourney:cartouche": {
+        "spacing": 48,
+        "separation": 32,
+        "salt": 1601184052,
+        "disabled": false
+      },
+      "grim_and_bleak:unholy_garden": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 697481338,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:hidden_cherry_tree_set": {
+        "spacing": 400,
+        "separation": 200,
+        "salt": 1856473921,
+        "disabled": false
+      },
+      "totw_modded:alfheim": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1951350172,
+        "disabled": false
+      },
+      "aquamirae:shelter": {
+        "spacing": 80,
+        "separation": 40,
+        "salt": 901831489,
+        "disabled": false
+      },
+      "tw:radio_station_tower": {
+        "spacing": 100,
+        "separation": 62,
+        "salt": 5620178,
+        "disabled": false
+      },
+      "eternal_starlight:portal_ruins_jungle": {
+        "spacing": 72,
+        "separation": 60,
+        "salt": 1706401684,
+        "disabled": false
+      },
+      "me:gundabad": {
+        "spacing": 40,
+        "separation": 18,
+        "salt": 403758282,
+        "disabled": false
+      },
+      "me:isengard": {
+        "spacing": 26,
+        "separation": 12,
+        "salt": 1866122753,
+        "disabled": false
+      },
+      "wabi_sabi_structures:infested_castle_stony": {
+        "spacing": 90,
+        "separation": 70,
+        "salt": 93847951,
+        "disabled": false
+      },
+      "tw:jungle_watchtower": {
+        "spacing": 56,
+        "separation": 52,
+        "salt": 7159324,
+        "disabled": false
+      },
+      "tw:beekeeper_tower": {
+        "spacing": 70,
+        "separation": 58,
+        "salt": 8694652,
+        "disabled": false
+      },
+      "astral_dimension:long_faded_sewer": {
+        "spacing": 20,
+        "separation": 16,
+        "salt": 646894832,
+        "disabled": false
+      },
+      "jojo_ripples:pillarman_temple": {
+        "spacing": 128,
+        "separation": 40,
+        "salt": 2119280936,
+        "disabled": false
+      },
+      "lore_master:library": {
+        "spacing": 100,
+        "separation": 40,
+        "salt": 1281223668,
+        "disabled": false
+      },
+      "unnamed_monster:anjanath_nest": {
+        "spacing": 92,
+        "separation": 86,
+        "salt": 2051666705,
+        "disabled": false
+      },
+      "dungeons_arise_seven_seas:minor_structures": {
+        "spacing": 136,
+        "separation": 120,
+        "salt": 98123789,
+        "disabled": false
+      },
+      "irons_spellbooks:pyromancer_tower": {
+        "spacing": 170,
+        "separation": 100,
+        "salt": 1512684,
+        "disabled": false
+      },
+      "paraglider:underground_horned_statue": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 49788929,
+        "disabled": false
+      },
+      "deep_aether:combiner_corridor": {
+        "spacing": 16,
+        "separation": 6,
+        "salt": 1122466196,
+        "disabled": false
+      },
+      "souls_like_bosses:kiln_of_the_first_flame": {
+        "spacing": 150,
+        "separation": 148,
+        "salt": 184946374,
+        "disabled": false
+      },
+      "wabi_sabi_structures:firewatch_tower": {
+        "spacing": 200,
+        "separation": 150,
+        "salt": 19482044,
+        "disabled": false
+      },
+      "wabi_sabi_structures:effigy_patch_savanna": {
+        "spacing": 24,
+        "separation": 12,
+        "salt": 57760837,
+        "disabled": false
+      },
+      "souls_like_bosses:curse_rotten_sunflower": {
+        "spacing": 150,
+        "separation": 148,
+        "salt": 184946374,
+        "disabled": false
+      },
+      "goetyawaken:shelter": {
+        "spacing": 256,
+        "separation": 64,
+        "salt": 1320240118,
+        "disabled": false
+      },
+      "taxtg:giant_spruce_tree_001": {
+        "spacing": 80,
+        "separation": 50,
+        "salt": 35776568,
+        "disabled": false
+      },
+      "alekiships:unfinished_sloop": {
+        "spacing": 48,
+        "separation": 20,
+        "salt": 1644568644,
+        "disabled": false
+      },
+      "wabi_sabi_structures:abandoned_small_castle": {
+        "spacing": 180,
+        "separation": 120,
+        "salt": 85683942,
+        "disabled": false
+      },
+      "minecraft:trail_ruins": {
+        "spacing": 34,
+        "separation": 8,
+        "salt": 83469867,
+        "disabled": false
+      },
+      "imst:common": {
+        "spacing": 96,
+        "separation": 48,
+        "salt": 1832993920,
+        "disabled": false
+      },
+      "nova_structures:swamp_structure": {
+        "spacing": 160,
+        "separation": 40,
+        "salt": 1702526291,
+        "disabled": false
+      },
+      "astral_dimension:tormented_mansion": {
+        "spacing": 60,
+        "separation": 50,
+        "salt": 472914068,
+        "disabled": false
+      },
+      "mss:calcite_house": {
+        "spacing": 158,
+        "separation": 89,
+        "salt": 898754145,
+        "disabled": false
+      },
+      "mss:muddy_water_hole": {
+        "spacing": 436,
+        "separation": 238,
+        "salt": 1919181539,
+        "disabled": false
+      },
+      "totw_modded:twilightforest": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 504415675,
+        "disabled": false
+      },
+      "towns_and_towers:towers": {
+        "spacing": 96,
+        "separation": 48,
+        "salt": 205745294,
+        "disabled": false
+      },
+      "totw_modded:mortum": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 560837780,
+        "disabled": false
+      },
+      "irons_spellbooks:evoker_fort": {
+        "spacing": 170,
+        "separation": 100,
+        "salt": 684512,
+        "disabled": false
+      },
+      "the_afterdark:teleport_altar": {
+        "spacing": 40,
+        "separation": 12,
+        "salt": 12733412,
+        "disabled": false
+      },
+      "wabi_sabi_structures:gallows": {
+        "spacing": 100,
+        "separation": 20,
+        "salt": 11937847,
+        "disabled": false
+      },
+      "mss:tree_2": {
+        "spacing": 422,
+        "separation": 244,
+        "salt": 259875415,
+        "disabled": false
+      },
+      "edo_japan:edo_dungeon": {
+        "spacing": 200,
+        "separation": 20,
+        "salt": 5961920,
+        "disabled": false
+      },
+      "me:longbeards": {
+        "spacing": 42,
+        "separation": 20,
+        "salt": 1135837153,
+        "disabled": false
+      },
+      "sgjourney:destiny": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 428894332,
+        "disabled": false
+      },
+      "feur_extension_jungle:ancient_statue": {
+        "spacing": 58,
+        "separation": 30,
+        "salt": 270928645,
+        "disabled": false
+      },
+      "biomeswevegone:ironwood_gour_plateau": {
+        "spacing": 8,
+        "separation": 2,
+        "salt": 299432625,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:relic_sanctum_set": {
+        "spacing": 56,
+        "separation": 28,
+        "salt": 1181291204,
+        "disabled": false
+      },
+      "grim_and_bleak:gothic_ruins": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 812080559,
+        "disabled": false
+      },
+      "grim_and_bleak:chapel": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 1828099496,
+        "disabled": false
+      },
+      "wabi_sabi_structures:candlemaker_house": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 88902204,
+        "disabled": false
+      },
+      "sgjourney:stargate_outpost": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 1342401434,
+        "disabled": false
+      },
+      "confluence:jungle_underground_cabins": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 360583862,
+        "disabled": false
+      },
+      "hopo:underwater_small_ruins": {
+        "spacing": 22,
+        "separation": 4,
+        "salt": 913683641,
+        "disabled": false
+      },
+      "confluence:small_living_mahogany_tree": {
+        "spacing": 44,
+        "separation": 14,
+        "salt": 709535199,
+        "disabled": false
+      },
+      "souls_like_bosses:tree_of_light": {
+        "spacing": 200,
+        "separation": 198,
+        "salt": 184946374,
+        "disabled": false
+      },
+      "mebahelcreaturesdwarven:dwemer_tower": {
+        "spacing": 168,
+        "separation": 84,
+        "salt": 1343711149,
+        "disabled": false
+      },
+      "butchery:vindicator_butchers_house": {
+        "spacing": 242,
+        "separation": 240,
+        "salt": 934704211,
+        "disabled": false
+      },
+      "valoria:boss_structures": {
+        "spacing": 120,
+        "separation": 70,
+        "salt": 34222645,
+        "disabled": false
+      },
+      "sky_whale_ship:whaleship": {
+        "spacing": 356,
+        "separation": 70,
+        "salt": 1027865011,
+        "disabled": false
+      },
+      "twilightforest:camp": {
+        "spacing": 36,
+        "separation": 28,
+        "salt": 1154198738,
+        "disabled": false
+      },
+      "mss:small_pond": {
+        "spacing": 139,
+        "separation": 59,
+        "salt": 889574325,
+        "disabled": false
+      },
+      "edo_japan:edo_decoration": {
+        "spacing": 260,
+        "separation": 20,
+        "salt": 951179220,
+        "disabled": false
+      },
+      "samurai_dynasty:shrine": {
+        "spacing": 120,
+        "separation": 100,
+        "salt": 1152692808,
+        "disabled": false
+      },
+      "confluence:desert_underground_cabins": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 1430588146,
+        "disabled": false
+      },
+      "wabi_sabi_structures:frost_reactor_plant": {
+        "spacing": 100,
+        "separation": 90,
+        "salt": 92934491,
+        "disabled": false
+      },
+      "nova_structures:end_lighthouses": {
+        "spacing": 80,
+        "separation": 44,
+        "salt": 648351138,
+        "disabled": false
+      },
+      "alexscaves:ferrocave": {
+        "spacing": 12,
+        "separation": 6,
+        "salt": 706446836,
+        "disabled": false
+      },
+      "minecraft:ocean_ruins": {
+        "spacing": 20,
+        "separation": 8,
+        "salt": 14357621,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_big": {
+        "spacing": 24,
+        "separation": 18,
+        "salt": 1417141984,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_3": {
+        "spacing": 16,
+        "separation": 6,
+        "salt": 597053234,
+        "disabled": false
+      },
+      "wabi_sabi_structures:hide_tannery_oak": {
+        "spacing": 160,
+        "separation": 110,
+        "salt": 93198983,
+        "disabled": false
+      },
+      "totw_modded:end": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 885769149,
+        "disabled": false
+      },
+      "cataclysm:ancient_factory": {
+        "spacing": 224,
+        "separation": 140,
+        "salt": 319514301,
+        "disabled": false
+      },
+      "trek:overworld/medium": {
+        "spacing": 60,
+        "separation": 24,
+        "salt": 2106867836,
+        "disabled": false
+      },
+      "taxtg:giant_birch_tree": {
+        "spacing": 70,
+        "separation": 60,
+        "salt": 1999897154,
+        "disabled": false
+      },
+      "confluence:shimmer_lake": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 541885007,
+        "disabled": false
+      },
+      "totw_modded:abydos": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 205475176,
+        "disabled": false
+      },
+      "unnamed_monster:zinogre_nest": {
+        "spacing": 120,
+        "separation": 112,
+        "salt": 1102462844,
+        "disabled": false
+      },
+      "wabi_sabi_structures:old_tiny_house": {
+        "spacing": 110,
+        "separation": 60,
+        "salt": 84939291,
+        "disabled": false
+      },
+      "feur_extension_jungle:big_melon": {
+        "spacing": 60,
+        "separation": 22,
+        "salt": 1314464442,
+        "disabled": false
+      },
+      "tw:wavewatch_post": {
+        "spacing": 96,
+        "separation": 40,
+        "salt": 7896102,
+        "disabled": false
+      },
+      "goety:black_assembly": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1987656789,
+        "disabled": false
+      },
+      "astral_dimension:faded_fossil_2": {
+        "spacing": 68,
+        "separation": 44,
+        "salt": 1436110702,
+        "disabled": false
+      },
+      "me:dale": {
+        "spacing": 42,
+        "separation": 20,
+        "salt": 901837656,
+        "disabled": false
+      },
+      "valoria:crypts": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 20083232,
+        "disabled": false
+      },
+      "feur_extension_desert:old_tower": {
+        "spacing": 78,
+        "separation": 22,
+        "salt": 2115396701,
+        "disabled": false
+      },
+      "minecolonies:empty_colony": {
+        "spacing": 55,
+        "separation": 25,
+        "salt": 1225566777,
+        "disabled": false
+      },
+      "totw_modded:midnight": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 657430632,
+        "disabled": false
+      },
+      "totw_modded:arcanmira": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 665636018,
+        "disabled": false
+      },
+      "ruinarium:aztec_savanna_ruins_1": {
+        "spacing": 72,
+        "separation": 6,
+        "salt": 1358244530,
+        "disabled": false
+      },
+      "aether:bronze_dungeon": {
+        "spacing": 12,
+        "separation": 10,
+        "salt": 1025129238,
+        "disabled": false
+      },
+      "feur_extension_jungle:protector": {
+        "spacing": 60,
+        "separation": 58,
+        "salt": 610803464,
+        "disabled": false
+      },
+      "u_sea:raft": {
+        "spacing": 64,
+        "separation": 48,
+        "salt": 589357038,
+        "disabled": false
+      },
+      "wetland_whimsy:witch_hut": {
+        "spacing": 56,
+        "separation": 16,
+        "salt": 1955139806,
+        "disabled": false
+      },
+      "youkaishomecoming:hakurei_shrine": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 1495216848,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:hidden_retreat_set": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1492837521,
+        "disabled": false
+      },
+      "ruinarium:aztec_jungle_ruins_1": {
+        "spacing": 64,
+        "separation": 2,
+        "salt": 33033459,
+        "disabled": false
+      },
+      "mss:small_oak_house": {
+        "spacing": 182,
+        "separation": 116,
+        "salt": 226898754,
+        "disabled": false
+      },
+      "wabi_sabi_structures:wheat_patch": {
+        "spacing": 16,
+        "separation": 2,
+        "salt": 91783742,
+        "disabled": false
+      },
+      "wabi_sabi_structures:old_stable": {
+        "spacing": 160,
+        "separation": 78,
+        "salt": 39285927,
+        "disabled": false
+      },
+      "sgjourney:city": {
+        "spacing": 96,
+        "separation": 64,
+        "salt": 730613049,
+        "disabled": false
+      },
+      "trek:nether/medium": {
+        "spacing": 96,
+        "separation": 48,
+        "salt": 694429622,
+        "disabled": false
+      },
+      "common_stargates:cartouche": {
+        "spacing": 48,
+        "separation": 32,
+        "salt": 960068866,
+        "disabled": false
+      },
+      "me:shire": {
+        "spacing": 36,
+        "separation": 16,
+        "salt": 2093744763,
+        "disabled": false
+      },
+      "me:mordor": {
+        "spacing": 42,
+        "separation": 20,
+        "salt": 646633383,
+        "disabled": false
+      },
+      "wabi_sabi_structures:warped_ender_claw": {
+        "spacing": 40,
+        "separation": 20,
+        "salt": 586150064,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_4": {
+        "spacing": 10,
+        "separation": 4,
+        "salt": 597630357,
+        "disabled": false
+      },
+      "confluence:dungeon_altar": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 450108883,
+        "disabled": false
+      },
+      "confluence:living_tree": {
+        "spacing": 60,
+        "separation": 32,
+        "salt": 237902094,
+        "disabled": false
+      },
+      "netherman:head_altar": {
+        "spacing": 160,
+        "separation": 60,
+        "salt": 2062019341,
+        "disabled": false
+      },
+      "biomeswevegone:dripstone_arches": {
+        "spacing": 16,
+        "separation": 4,
+        "salt": 104775042,
+        "disabled": false
+      },
+      "totw_modded:wildwood": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1125887759,
+        "disabled": false
+      },
+      "betterdeserttemples:desert_temples": {
+        "spacing": 30,
+        "separation": 20,
+        "salt": 92746251,
+        "disabled": false
+      },
+      "irons_spellbooks:ancient_battleground": {
+        "spacing": 70,
+        "separation": 24,
+        "salt": 1934616778,
+        "disabled": false
+      },
+      "alexscaves:forlorn_bridge": {
+        "spacing": 16,
+        "separation": 14,
+        "salt": 1903442583,
+        "disabled": false
+      },
+      "spore:mines": {
+        "spacing": 70,
+        "separation": 50,
+        "salt": 4761645,
+        "disabled": false
+      },
+      "ancientstructures:german_buildings": {
+        "spacing": 240,
+        "separation": 22,
+        "salt": 613,
+        "disabled": false
+      },
+      "feur_extension_desert:oasis_big": {
+        "spacing": 140,
+        "separation": 60,
+        "salt": 1614595597,
+        "disabled": false
+      },
+      "tw:oak_defense_tower": {
+        "spacing": 72,
+        "separation": 54,
+        "salt": 6310972,
+        "disabled": false
+      },
+      "grim_and_bleak:small_tent_3": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 431371536,
+        "disabled": false
+      },
+      "alshanex_familiars:origin_island": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 352086352,
+        "disabled": false
+      },
+      "grim_and_bleak:swamp_dark_tower": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 69404628,
+        "disabled": false
+      },
+      "nova_structures:badlands_miner_outpost_mineshafts": {
+        "spacing": 120,
+        "separation": 24,
+        "salt": 1059002286,
+        "disabled": false
+      },
+      "cherry_samurai_temple:cherry_temple": {
+        "spacing": 62,
+        "separation": 60,
+        "salt": 1958368167,
+        "disabled": false
+      },
+      "wabi_sabi_structures:muddy_badlands_well": {
+        "spacing": 80,
+        "separation": 50,
+        "salt": 50077583,
+        "disabled": false
+      },
+      "astral_dimension:faded_temple": {
+        "spacing": 72,
+        "separation": 62,
+        "salt": 1202643204,
+        "disabled": false
+      },
+      "mss:large_tower": {
+        "spacing": 396,
+        "separation": 317,
+        "salt": 996503632,
+        "disabled": false
+      },
+      "tw:japanese_tower": {
+        "spacing": 82,
+        "separation": 42,
+        "salt": 30792108,
+        "disabled": false
+      },
+      "unearthed_journey:temple_to_methuselah": {
+        "spacing": 400,
+        "separation": 200,
+        "salt": 576285903,
+        "disabled": false
+      },
+      "confluence:ice_underground_cabins": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 802505856,
+        "disabled": false
+      },
+      "tw:cherry_blossom_crane": {
+        "spacing": 68,
+        "separation": 56,
+        "salt": 12307810,
+        "disabled": false
+      },
+      "mss:frozen_pond": {
+        "spacing": 211,
+        "separation": 102,
+        "salt": 336255419,
+        "disabled": false
+      },
+      "tw:prismarine_tower": {
+        "spacing": 94,
+        "separation": 78,
+        "salt": 7320197,
+        "disabled": false
+      },
+      "aether:large_aercloud": {
+        "spacing": 12,
+        "separation": 6,
+        "salt": 1057019520,
+        "disabled": false
+      },
+      "me:rohan": {
+        "spacing": 42,
+        "separation": 20,
+        "salt": 2094461226,
+        "disabled": false
+      },
+      "adventuresmod:necrotic_sanctum": {
+        "spacing": 140,
+        "separation": 90,
+        "salt": 1021574934,
+        "disabled": false
+      },
+      "tw:ominous_pillager_outpost": {
+        "spacing": 124,
+        "separation": 102,
+        "salt": 63017920,
+        "disabled": false
+      },
+      "astral_dimension:pyrite_grotto": {
+        "spacing": 100,
+        "separation": 72,
+        "salt": 1315241695,
+        "disabled": false
+      },
+      "hopo:underwater_warm_small_ruins": {
+        "spacing": 22,
+        "separation": 4,
+        "salt": 455827035,
+        "disabled": false
+      },
+      "trek:end/medium": {
+        "spacing": 64,
+        "separation": 32,
+        "salt": 2035050687,
+        "disabled": false
+      },
+      "edo_japan:edo_village": {
+        "spacing": 200,
+        "separation": 20,
+        "salt": 39220,
+        "disabled": false
+      },
+      "grim_and_bleak:dimensional_gate": {
+        "spacing": 400,
+        "separation": 200,
+        "salt": 725191002,
+        "disabled": false
+      },
+      "u_sea:ship": {
+        "spacing": 64,
+        "separation": 48,
+        "salt": 589320431,
+        "disabled": false
+      },
+      "wabi_sabi_structures:monster_egg_banquet": {
+        "spacing": 220,
+        "separation": 120,
+        "salt": 23108103,
+        "disabled": false
+      },
+      "mss:tree_1": {
+        "spacing": 419,
+        "separation": 241,
+        "salt": 226894852,
+        "disabled": false
+      },
+      "irons_spellbooks:catacombs": {
+        "spacing": 144,
+        "separation": 96,
+        "salt": 1794563212,
+        "disabled": false
+      },
+      "astral_dimension:postrum_moon": {
+        "spacing": 128,
+        "separation": 92,
+        "salt": 1474726958,
+        "disabled": false
+      },
+      "astral_dimension:short_faded_sewer": {
+        "spacing": 20,
+        "separation": 16,
+        "salt": 460430848,
+        "disabled": false
+      },
+      "dungeons_arise:major_structures": {
+        "spacing": 120,
+        "separation": 100,
+        "salt": 88371663,
+        "disabled": false
+      },
+      "goetyawaken:mirage": {
+        "spacing": 384,
+        "separation": 64,
+        "salt": 1876543457,
+        "disabled": false
+      },
+      "beachparty:excavated_treasure": {
+        "spacing": 15,
+        "separation": 2,
+        "salt": 1458759643,
+        "disabled": false
+      },
+      "totw_modded:ratlantis": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1348675022,
+        "disabled": false
+      },
+      "taxtg:giant_oak_tree": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 415936010,
+        "disabled": false
+      },
+      "goetyawaken:chaos_prison": {
+        "spacing": 256,
+        "separation": 64,
+        "salt": 1310200119,
+        "disabled": false
+      },
+      "eeeabsmobs:guling": {
+        "spacing": 228,
+        "separation": 102,
+        "salt": 1210042404,
+        "disabled": false
+      },
+      "nova_structures:bunker": {
+        "spacing": 100,
+        "separation": 20,
+        "salt": 679854,
+        "disabled": false
+      },
+      "mss:desert_pyramid": {
+        "spacing": 198,
+        "separation": 139,
+        "salt": 669695487,
+        "disabled": false
+      },
+      "sgjourney:end_stargate_pedestal": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 1772220430,
+        "disabled": false
+      },
+      "integrated_villages:regular_villages": {
+        "spacing": 26,
+        "separation": 19,
+        "salt": 1982700828,
+        "disabled": false
+      },
+      "adventuresmod:celestial_sanctuary": {
+        "spacing": 140,
+        "separation": 100,
+        "salt": 1003419966,
+        "disabled": false
+      },
+      "cataclysm_amethyst_crab_temple:ametyst_crab_temple": {
+        "spacing": 50,
+        "separation": 40,
+        "salt": 1166265414,
+        "disabled": false
+      },
+      "netherman:mansion_nether": {
+        "spacing": 90,
+        "separation": 32,
+        "salt": 1647128576,
+        "disabled": false
+      },
+      "wabi_sabi_structures:water_tower_forest": {
+        "spacing": 200,
+        "separation": 60,
+        "salt": 19209850,
+        "disabled": false
+      },
+      "darkerdepths:catacombs_set": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 702958461,
+        "disabled": false
+      },
+      "scguns:cog_chambers": {
+        "spacing": 80,
+        "separation": 62,
+        "salt": 413788846,
+        "disabled": false
+      },
+      "mss:arena": {
+        "spacing": 521,
+        "separation": 304,
+        "salt": 147037990,
+        "disabled": false
+      },
+      "betterwitchhuts:witch_circle": {
+        "spacing": 40,
+        "separation": 10,
+        "salt": 19797254,
+        "disabled": false
+      },
+      "cataclysm:frosted_prison": {
+        "spacing": 160,
+        "separation": 100,
+        "salt": 1577172143,
+        "disabled": false
+      },
+      "cataclysm:sunken_city": {
+        "spacing": 200,
+        "separation": 140,
+        "salt": 1673928450,
+        "disabled": false
+      },
+      "feur_extension_jungle:pyramid": {
+        "spacing": 98,
+        "separation": 58,
+        "salt": 1144996566,
+        "disabled": false
+      },
+      "ancientstructures:mayan_buildings": {
+        "spacing": 220,
+        "separation": 22,
+        "salt": 9994513,
+        "disabled": false
+      },
+      "eternal_starlight:portal_ruins_cold": {
+        "spacing": 72,
+        "separation": 60,
+        "salt": 560648621,
+        "disabled": false
+      },
+      "nova_structures:illager_camp": {
+        "spacing": 52,
+        "separation": 24,
+        "salt": 4533232,
+        "disabled": false
+      },
+      "samurai_dynasty:torii": {
+        "spacing": 360,
+        "separation": 160,
+        "salt": 1423789010,
+        "disabled": false
+      },
+      "totw_modded:skythern": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 611120004,
+        "disabled": false
+      },
+      "confluence:crimson_fossil": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 1306735854,
+        "disabled": false
+      },
+      "netherman:pipes": {
+        "spacing": 80,
+        "separation": 40,
+        "salt": 351845645,
+        "disabled": false
+      },
+      "terralith:rubble": {
+        "spacing": 18,
+        "separation": 12,
+        "salt": 920145,
+        "disabled": false
+      },
+      "tw:abandoned_ruin_tower": {
+        "spacing": 104,
+        "separation": 90,
+        "salt": 84461301,
+        "disabled": false
+      },
+      "wabi_sabi_structures:spruce_berry_farm": {
+        "spacing": 170,
+        "separation": 90,
+        "salt": 29583744,
+        "disabled": false
+      },
+      "adventuresmod:crystal_tree": {
+        "spacing": 10,
+        "separation": 4,
+        "salt": 41302558,
+        "disabled": false
+      },
+      "cataclysm:soul_black_smith": {
+        "spacing": 120,
+        "separation": 100,
+        "salt": 1968970354,
+        "disabled": false
+      },
+      "mss:desert_well": {
+        "spacing": 119,
+        "separation": 50,
+        "salt": 336251454,
+        "disabled": false
+      },
+      "nova_structures:ruin_town": {
+        "spacing": 120,
+        "separation": 24,
+        "salt": 39043,
+        "disabled": false
+      },
+      "astral_dimension:crystal_pool": {
+        "spacing": 152,
+        "separation": 120,
+        "salt": 2078952579,
+        "disabled": false
+      },
+      "discerning_the_eldritch:cultist_base": {
+        "spacing": 170,
+        "separation": 70,
+        "salt": 2069524770,
+        "disabled": false
+      },
+      "ribbits:ribbit_village": {
+        "spacing": 50,
+        "separation": 16,
+        "salt": 2937541,
+        "disabled": false
+      },
+      "alexscaves:forlorn_canyon": {
+        "spacing": 8,
+        "separation": 4,
+        "salt": 1890343896,
+        "disabled": false
+      },
+      "asterismarcanum:astral_observatory": {
+        "spacing": 50,
+        "separation": 30,
+        "salt": 1824910637,
+        "disabled": false
+      },
+      "minecraft:ocean_monuments": {
+        "spacing": 32,
+        "separation": 5,
+        "salt": 10387313,
+        "disabled": true
+      },
+      "sgjourney:jaffa_house": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 586590749,
+        "disabled": false
+      },
+      "tw:post_apocalyptic_watchtower": {
+        "spacing": 86,
+        "separation": 62,
+        "salt": 9063148,
+        "disabled": false
+      },
+      "biomeswevegone:rugged_fossils": {
+        "spacing": 16,
+        "separation": 12,
+        "salt": 1676442859,
+        "disabled": false
+      },
+      "grim_and_bleak:grim_portal_4": {
+        "spacing": 92,
+        "separation": 76,
+        "salt": 25428149,
+        "disabled": false
+      },
+      "confluence:enchanted_sword_shrine": {
+        "spacing": 44,
+        "separation": 34,
+        "salt": 37298578,
+        "disabled": false
+      },
+      "u_sea:lighthouse": {
+        "spacing": 48,
+        "separation": 32,
+        "salt": 1701285665,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_2": {
+        "spacing": 16,
+        "separation": 4,
+        "salt": 597245608,
+        "disabled": false
+      },
+      "mss:spruce_huts": {
+        "spacing": 310,
+        "separation": 158,
+        "salt": 225114645,
+        "disabled": false
+      },
+      "aquamirae:outpost": {
+        "spacing": 36,
+        "separation": 20,
+        "salt": 701829589,
+        "disabled": false
+      },
+      "lostriver:aurora": {
+        "spacing": 40,
+        "separation": 12,
+        "salt": 738972082,
+        "disabled": false
+      },
+      "minecraft:shipwrecks": {
+        "spacing": 24,
+        "separation": 4,
+        "salt": 165745295,
+        "disabled": false
+      },
+      "trek:overworld/very_rare": {
+        "spacing": 192,
+        "separation": 96,
+        "salt": 61438044,
+        "disabled": false
+      },
+      "biomeswevegone:aspen_manors": {
+        "spacing": 100,
+        "separation": 70,
+        "salt": 781285479,
+        "disabled": false
+      },
+      "trek:end/common": {
+        "spacing": 64,
+        "separation": 24,
+        "salt": 1758266165,
+        "disabled": false
+      },
+      "minecraft:trial_chambers": {
+        "spacing": 68,
+        "separation": 24,
+        "salt": 1712864523,
+        "disabled": false
+      },
+      "tw:swamp_bell_tower": {
+        "spacing": 58,
+        "separation": 50,
+        "salt": 2409710,
+        "disabled": false
+      },
+      "wabi_sabi_structures:ender_claw": {
+        "spacing": 60,
+        "separation": 18,
+        "salt": 1180735124,
+        "disabled": false
+      },
+      "astral_dimension:ambushed_gateway": {
+        "spacing": 136,
+        "separation": 118,
+        "salt": 265344723,
+        "disabled": false
+      },
+      "betterjungletemples:jungle_temples": {
+        "spacing": 24,
+        "separation": 8,
+        "salt": 996971851,
+        "disabled": false
+      },
+      "tw:steampunk_copper_watchtower": {
+        "spacing": 98,
+        "separation": 78,
+        "salt": 12012013,
+        "disabled": false
+      },
+      "unnamed_monster:great_girros_nest": {
+        "spacing": 84,
+        "separation": 80,
+        "salt": 351237270,
+        "disabled": false
+      },
+      "wabi_sabi_structures:hellish_orphanage": {
+        "spacing": 100,
+        "separation": 40,
+        "salt": 1945644539,
+        "disabled": false
+      },
+      "firesenderexpansion:endventurer_house": {
+        "spacing": 90,
+        "separation": 30,
+        "salt": 893539851,
+        "disabled": false
+      },
+      "wabi_sabi_structures:pumpkin_field": {
+        "spacing": 240,
+        "separation": 160,
+        "salt": 49875918,
+        "disabled": false
+      },
+      "wabi_sabi_structures:sunken_steamboat": {
+        "spacing": 70,
+        "separation": 56,
+        "salt": 69420842,
+        "disabled": false
+      },
+      "tw:mangrove_mud_tower": {
+        "spacing": 86,
+        "separation": 74,
+        "salt": 4105802,
+        "disabled": false
+      },
+      "wabi_sabi_structures:strider_stable": {
+        "spacing": 60,
+        "separation": 30,
+        "salt": 1281768545,
+        "disabled": false
+      },
+      "goetydelight:ectoplasmic_melon_fields": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1842981546,
+        "disabled": false
+      },
+      "nova_structures:mangrove_witch_hut": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 594,
+        "disabled": false
+      },
+      "darkerdepths:petrified_mineshaft": {
+        "spacing": 2,
+        "separation": 0,
+        "salt": 87064519,
+        "disabled": false
+      },
+      "trek:end/very_common": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 1936930314,
+        "disabled": false
+      },
+      "irons_spellbooks:mountain_tower": {
+        "spacing": 90,
+        "separation": 66,
+        "salt": 194767080,
+        "disabled": false
+      },
+      "mss:small_deepslate_house": {
+        "spacing": 277,
+        "separation": 119,
+        "salt": 976656987,
+        "disabled": false
+      },
+      "confluence:queen_bee_hive": {
+        "spacing": 26,
+        "separation": 16,
+        "salt": 2544196,
+        "disabled": false
+      },
+      "deep_aether:campfire": {
+        "spacing": 16,
+        "separation": 6,
+        "salt": 1631961479,
+        "disabled": false
+      },
+      "bettermineshafts:mineshafts": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 593751784,
+        "disabled": false
+      },
+      "paraglider:tarrey_town_goddess_statue": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 850796625,
+        "disabled": false
+      },
+      "spore:military_camp": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 5435346,
+        "disabled": false
+      },
+      "alekiships:unfinished_rowboat": {
+        "spacing": 44,
+        "separation": 20,
+        "salt": 1642136474,
+        "disabled": false
+      },
+      "mss:tree_8": {
+        "spacing": 581,
+        "separation": 211,
+        "salt": 858574474,
+        "disabled": false
+      },
+      "croaks:shed": {
+        "spacing": 140,
+        "separation": 100,
+        "salt": 785157620,
+        "disabled": false
+      },
+      "wabi_sabi_structures:birch_mushroom_cave": {
+        "spacing": 60,
+        "separation": 30,
+        "salt": 82950274,
+        "disabled": false
+      },
+      "tw:starter_stone_tower": {
+        "spacing": 150,
+        "separation": 80,
+        "salt": 10278502,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:fallen_sanctum_set": {
+        "spacing": 64,
+        "separation": 32,
+        "salt": 1816757067,
+        "disabled": false
+      },
+      "astral_dimension:void_egg": {
+        "spacing": 56,
+        "separation": 40,
+        "salt": 25767634,
+        "disabled": false
+      },
+      "firesenderexpansion:warped_treehouse": {
+        "spacing": 60,
+        "separation": 24,
+        "salt": 479961424,
+        "disabled": false
+      },
+      "trek:nether/very_rare": {
+        "spacing": 300,
+        "separation": 200,
+        "salt": 213672406,
+        "disabled": false
+      },
+      "illagerinvasion:firecaller_hut": {
+        "spacing": 84,
+        "separation": 56,
+        "salt": 169476076,
+        "disabled": false
+      },
+      "confluence:ice_thorn": {
+        "spacing": 48,
+        "separation": 36,
+        "salt": 1028733887,
+        "disabled": false
+      },
+      "astral_dimension:harsh_ice_keep": {
+        "spacing": 84,
+        "separation": 70,
+        "salt": 512710946,
+        "disabled": false
+      },
+      "nova_structures:desert_ruins": {
+        "spacing": 160,
+        "separation": 24,
+        "salt": 239021,
+        "disabled": false
+      },
+      "tw:pirate_savanna_outpost": {
+        "spacing": 72,
+        "separation": 52,
+        "salt": 2469710,
+        "disabled": false
+      },
+      "souls_like_bosses:catacombs_of_carthus": {
+        "spacing": 150,
+        "separation": 148,
+        "salt": 184946374,
+        "disabled": false
+      },
+      "minecraft:villages": {
+        "spacing": 34,
+        "separation": 8,
+        "salt": 10387312,
+        "disabled": false
+      },
+      "feur_extension_desert:redrock": {
+        "spacing": 6,
+        "separation": 4,
+        "salt": 1673932318,
+        "disabled": false
+      },
+      "mebahelcreaturesdwarven:blackreach": {
+        "spacing": 196,
+        "separation": 148,
+        "salt": 1502939953,
+        "disabled": false
+      },
+      "confluence:underground_cabins": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 2004194892,
+        "disabled": false
+      },
+      "goetyawaken:glacial_ghost_house": {
+        "spacing": 384,
+        "separation": 64,
+        "salt": 14357617,
+        "disabled": false
+      },
+      "terralith:rare_village": {
+        "spacing": 46,
+        "separation": 18,
+        "salt": 1798451114,
+        "disabled": false
+      },
+      "burnt_land:thewagonwreck": {
+        "spacing": 32,
+        "separation": 12,
+        "salt": 2048048501,
+        "disabled": false
+      },
+      "hopo:underwater_fossils": {
+        "spacing": 32,
+        "separation": 4,
+        "salt": 1269291557,
+        "disabled": false
+      },
+      "wabi_sabi_structures:rot_tree": {
+        "spacing": 132,
+        "separation": 74,
+        "salt": 58375910,
+        "disabled": false
+      },
+      "spore:mass_grave": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 978130840,
+        "disabled": false
+      },
+      "irons_spellbooks:citadel": {
+        "spacing": 200,
+        "separation": 160,
+        "salt": 310903564,
+        "disabled": false
+      },
+      "shellbound_for_airship:airship": {
+        "spacing": 112,
+        "separation": 56,
+        "salt": 2004367957,
+        "disabled": false
+      },
+      "wabi_sabi_structures:lumpy_tower": {
+        "spacing": 60,
+        "separation": 20,
+        "salt": 69835014,
+        "disabled": false
+      },
+      "totw_modded:bumblezone": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1092434075,
+        "disabled": false
+      },
+      "goety:spider_den": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1357997531,
+        "disabled": false
+      },
+      "feur_extension_jungle:lost_explorer": {
+        "spacing": 56,
+        "separation": 26,
+        "salt": 1209371648,
+        "disabled": false
+      },
+      "tw:bamboo_outpost": {
+        "spacing": 60,
+        "separation": 46,
+        "salt": 3969427,
+        "disabled": false
+      },
+      "astral_dimension:lunar_base_ruins_6": {
+        "spacing": 66,
+        "separation": 44,
+        "salt": 472436491,
+        "disabled": false
+      },
+      "roundabout:meteorite_site": {
+        "spacing": 38,
+        "separation": 36,
+        "salt": 99271346,
+        "disabled": false
+      },
+      "tw:eiffel_tower": {
+        "spacing": 98,
+        "separation": 62,
+        "salt": 69162650,
+        "disabled": false
+      },
+      "feur_extension_desert:pyramid": {
+        "spacing": 116,
+        "separation": 32,
+        "salt": 1680262593,
+        "disabled": false
+      },
+      "feur_extension_desert:oasis_small": {
+        "spacing": 98,
+        "separation": 24,
+        "salt": 351910810,
+        "disabled": false
+      },
+      "unnamed_monster:felyne_treehouse": {
+        "spacing": 68,
+        "separation": 54,
+        "salt": 141926461,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:enchantress_footsteps_outpost": {
+        "spacing": 72,
+        "separation": 32,
+        "salt": 875295085,
+        "disabled": false
+      },
+      "legendary_monsters:ruined_pyramid": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 5792349,
+        "disabled": false
+      },
+      "nova_structures:wells": {
+        "spacing": 80,
+        "separation": 30,
+        "salt": 430930,
+        "disabled": false
+      },
+      "roundabout:cinderella": {
+        "spacing": 110,
+        "separation": 108,
+        "salt": 99271345,
+        "disabled": false
+      },
+      "spore:iceberg_mines": {
+        "spacing": 70,
+        "separation": 50,
+        "salt": 4681645,
+        "disabled": false
+      },
+      "confluence:oasis": {
+        "spacing": 60,
+        "separation": 32,
+        "salt": 487765961,
+        "disabled": false
+      },
+      "goety:wind_shrine": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1321010123,
+        "disabled": false
+      },
+      "grim_kingdoms:water": {
+        "spacing": 140,
+        "separation": 90,
+        "salt": 1373555093,
+        "disabled": false
+      },
+      "spore:church": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 81284932,
+        "disabled": false
+      },
+      "tw:ice_spike_tower": {
+        "spacing": 82,
+        "separation": 66,
+        "salt": 8961028,
+        "disabled": false
+      },
+      "sky_whale_ship:whalearena": {
+        "spacing": 366,
+        "separation": 70,
+        "salt": 285035897,
+        "disabled": false
+      },
+      "trek:end/very_rare": {
+        "spacing": 300,
+        "separation": 200,
+        "salt": 672410495,
+        "disabled": false
+      },
+      "goety:ominous_blacksmith": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1246886421,
+        "disabled": false
+      },
+      "totw_modded:everdawn": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1715335222,
+        "disabled": false
+      },
+      "tide:fishing_boat": {
+        "spacing": 72,
+        "separation": 52,
+        "salt": 1084960202,
+        "disabled": false
+      },
+      "block_factorys_bosses:sandworm_nest": {
+        "spacing": 90,
+        "separation": 60,
+        "salt": 1917408581,
+        "disabled": false
+      },
+      "wabi_sabi_structures:memorial_of_tonkis": {
+        "spacing": 180,
+        "separation": 90,
+        "salt": 63482734,
+        "disabled": false
+      },
+      "nova_structures:undead_crypt": {
+        "spacing": 200,
+        "separation": 40,
+        "salt": 96586859,
+        "disabled": false
+      },
+      "wabi_sabi_structures:mossy_roof_house": {
+        "spacing": 140,
+        "separation": 90,
+        "salt": 83837866,
+        "disabled": false
+      },
+      "tw:cherry_blossom_watchtower": {
+        "spacing": 58,
+        "separation": 42,
+        "salt": 9317620,
+        "disabled": false
+      },
+      "feur_extension_desert:anubis_statue": {
+        "spacing": 220,
+        "separation": 24,
+        "salt": 1684230155,
+        "disabled": false
+      },
+      "mebahelcreaturesdwarven:end_dwarven_observatory": {
+        "spacing": 168,
+        "separation": 84,
+        "salt": 1655176311,
+        "disabled": false
+      },
+      "wabi_sabi_structures:carrot_patch": {
+        "spacing": 14,
+        "separation": 4,
+        "salt": 90519684,
+        "disabled": false
+      },
+      "feur_extension_desert:rock": {
+        "spacing": 6,
+        "separation": 2,
+        "salt": 882291393,
+        "disabled": false
+      },
+      "tw:dark_starter_tower": {
+        "spacing": 84,
+        "separation": 52,
+        "salt": 63017920,
+        "disabled": false
+      },
+      "goety:mangrove_tower": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1654323456,
+        "disabled": false
+      },
+      "wabi_sabi_structures:lost_foot": {
+        "spacing": 240,
+        "separation": 150,
+        "salt": 19670253,
+        "disabled": false
+      },
+      "unnamed_monster:jade_barroth_nest": {
+        "spacing": 130,
+        "separation": 110,
+        "salt": 53337560,
+        "disabled": false
+      },
+      "beachparty:beach_hut": {
+        "spacing": 15,
+        "separation": 2,
+        "salt": 1152883398,
+        "disabled": false
+      },
+      "adventuresmod:mythican_structures": {
+        "spacing": 50,
+        "separation": 16,
+        "salt": 847756669,
+        "disabled": false
+      },
+      "wabi_sabi_structures:forgotten_remnants": {
+        "spacing": 24,
+        "separation": 8,
+        "salt": 14609234,
+        "disabled": false
+      },
+      "wabi_sabi_structures:obsidian_egg": {
+        "spacing": 24,
+        "separation": 6,
+        "salt": 2087981633,
+        "disabled": false
+      },
+      "golemdungeons:abandoned_factory": {
+        "spacing": 128,
+        "separation": 48,
+        "salt": 920919322,
+        "disabled": false
+      },
+      "spore:hospital": {
+        "spacing": 96,
+        "separation": 80,
+        "salt": 35932459,
+        "disabled": false
+      },
+      "grim_and_bleak:grim_portal_3": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 491368643,
+        "disabled": false
+      },
+      "alexscaves:dino_bowl": {
+        "spacing": 8,
+        "separation": 4,
+        "salt": 948032302,
+        "disabled": false
+      },
+      "grim_and_bleak:grim_portal_1": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 491368641,
+        "disabled": false
+      },
+      "astral_dimension:faded_fossil_1": {
+        "spacing": 68,
+        "separation": 44,
+        "salt": 1436110701,
+        "disabled": false
+      },
+      "nova_structures:villages_swamp": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 10387312,
+        "disabled": false
+      },
+      "illagerinvasion:labyrinth": {
+        "spacing": 96,
+        "separation": 52,
+        "salt": 169476079,
+        "disabled": false
+      },
+      "adventuresmod:mythican_complexes": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 1104457311,
+        "disabled": false
+      },
+      "wabi_sabi_structures:llama_sanctuary_plateau": {
+        "spacing": 64,
+        "separation": 28,
+        "salt": 27141095,
+        "disabled": false
+      },
+      "wabi_sabi_structures:monster_egg": {
+        "spacing": 60,
+        "separation": 16,
+        "salt": 19270044,
+        "disabled": false
+      },
+      "bakeries:well": {
+        "spacing": 64,
+        "separation": 48,
+        "salt": 1194621085,
+        "disabled": false
+      },
+      "spore:cathedral": {
+        "spacing": 96,
+        "separation": 32,
+        "salt": 5345624,
+        "disabled": false
+      },
+      "tw:fantasy_prismarine_tower": {
+        "spacing": 76,
+        "separation": 62,
+        "salt": 1203782,
+        "disabled": false
+      },
+      "mss:tree_6": {
+        "spacing": 469,
+        "separation": 221,
+        "salt": 554551525,
+        "disabled": false
+      },
+      "sgjourney:stargate_pedestal": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 1375680682,
+        "disabled": false
+      },
+      "mss:small_tower": {
+        "spacing": 191,
+        "separation": 152,
+        "salt": 266989875,
+        "disabled": false
+      },
+      "wabi_sabi_structures:concrete_mill_ruins_desert": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 43989373,
+        "disabled": false
+      },
+      "wabi_sabi_structures:chorus_orchard": {
+        "spacing": 120,
+        "separation": 54,
+        "salt": 2000219216,
+        "disabled": false
+      },
+      "feur_extension_desert:sphynx": {
+        "spacing": 166,
+        "separation": 46,
+        "salt": 2039314743,
+        "disabled": false
+      },
+      "confluence:jungle_shrine": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 1174259773,
+        "disabled": false
+      },
+      "create_rustic_structures:rustic_smithy": {
+        "spacing": 48,
+        "separation": 24,
+        "salt": 247688837,
+        "disabled": false
+      },
+      "wabi_sabi_structures:effigy_patch_forest": {
+        "spacing": 48,
+        "separation": 32,
+        "salt": 28748113,
+        "disabled": false
+      },
+      "alshanex_familiars:end_laboratory": {
+        "spacing": 50,
+        "separation": 20,
+        "salt": 757952002,
+        "disabled": false
+      },
+      "tw:strawberry_farmhouse": {
+        "spacing": 104,
+        "separation": 76,
+        "salt": 84848022,
+        "disabled": false
+      },
+      "totw_modded:aether": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 208100317,
+        "disabled": false
+      },
+      "mss:tree_3": {
+        "spacing": 548,
+        "separation": 224,
+        "salt": 362598745,
+        "disabled": false
+      },
+      "feur_extension_desert:anubis_arena": {
+        "spacing": 290,
+        "separation": 60,
+        "salt": 136814924,
+        "disabled": false
+      },
+      "hopo:underwater_city": {
+        "spacing": 84,
+        "separation": 76,
+        "salt": 1891083831,
+        "disabled": false
+      },
+      "spore:lab": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 3254645,
+        "disabled": false
+      },
+      "cherry_villager_windmill:cherry_villager_windmill": {
+        "spacing": 160,
+        "separation": 100,
+        "salt": 39091858,
+        "disabled": false
+      },
+      "minecraft:ancient_cities": {
+        "spacing": 24,
+        "separation": 8,
+        "salt": 20083232,
+        "disabled": false
+      },
+      "grim_and_bleak:small_tent_2": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 431371535,
+        "disabled": false
+      },
+      "wabi_sabi_structures:old_fort": {
+        "spacing": 140,
+        "separation": 90,
+        "salt": 89543847,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_arc_1": {
+        "spacing": 24,
+        "separation": 10,
+        "salt": 1950734891,
+        "disabled": false
+      },
+      "cherry_grove_starter_house:cherry_grove_starter_house": {
+        "spacing": 56,
+        "separation": 52,
+        "salt": 1470248710,
+        "disabled": false
+      },
+      "astral_dimension:harsh_iceberg": {
+        "spacing": 28,
+        "separation": 20,
+        "salt": 1230302918,
+        "disabled": false
+      },
+      "feur_extension_jungle:old_house": {
+        "spacing": 88,
+        "separation": 18,
+        "salt": 1854001934,
+        "disabled": false
+      },
+      "terralith:rare_dungeon": {
+        "spacing": 36,
+        "separation": 18,
+        "salt": 1368854222,
+        "disabled": false
+      },
+      "spore:prison": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 45265465,
+        "disabled": false
+      },
+      "alshanex_familiars:hunter_campsite": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 8493762,
+        "disabled": false
+      },
+      "skyarena:sky_arena": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 1644986321,
+        "disabled": false
+      },
+      "alexscaves:underground_cabin": {
+        "spacing": 10,
+        "separation": 2,
+        "salt": 99,
+        "disabled": false
+      },
+      "cataclysm:desert_structures": {
+        "spacing": 60,
+        "separation": 40,
+        "salt": 938187729,
+        "disabled": false
+      },
+      "arboria:lake_uncommon": {
+        "spacing": 18,
+        "separation": 9,
+        "salt": 23456789,
+        "disabled": false
+      },
+      "terralith:regular": {
+        "spacing": 27,
+        "separation": 15,
+        "salt": 2358902,
+        "disabled": false
+      },
+      "alexscaves:abyssal_ruins": {
+        "spacing": 10,
+        "separation": 6,
+        "salt": 335011738,
+        "disabled": false
+      },
+      "illagerinvasion:sorcerer_hut": {
+        "spacing": 36,
+        "separation": 28,
+        "salt": 169476080,
+        "disabled": false
+      },
+      "minecraft:mineshafts": {
+        "spacing": 1,
+        "separation": 0,
+        "salt": 0,
+        "disabled": false
+      },
+      "grim_and_bleak:unholy_cauldron": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 1976614119,
+        "disabled": false
+      },
+      "immersive_gateways:portals": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 74858347,
+        "disabled": false
+      },
+      "twilightforest:fallen_trunk": {
+        "spacing": 14,
+        "separation": 10,
+        "salt": 1286591174,
+        "disabled": false
+      },
+      "astral_dimension:postrum_temple": {
+        "spacing": 128,
+        "separation": 80,
+        "salt": 64513594,
+        "disabled": false
+      },
+      "tw:fantasy_watermill": {
+        "spacing": 104,
+        "separation": 64,
+        "salt": 51037810,
+        "disabled": false
+      },
+      "yetrealm:cave_supply_station": {
+        "spacing": 14,
+        "separation": 4,
+        "salt": 132909443,
+        "disabled": false
+      },
+      "goety:buried_ritual": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 1432101234,
+        "disabled": false
+      },
+      "totw_modded:nether": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 580279280,
+        "disabled": false
+      },
+      "trek:monster_room/upper": {
+        "spacing": 2,
+        "separation": 0,
+        "salt": 139528311,
+        "disabled": true
+      },
+      "irons_spellbooks:ice_spider_den": {
+        "spacing": 170,
+        "separation": 100,
+        "salt": 126346,
+        "disabled": false
+      },
+      "grim_and_bleak:grim_portal_2": {
+        "spacing": 92,
+        "separation": 76,
+        "salt": 20426413,
+        "disabled": false
+      },
+      "forgottenruins:ruins": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 191447,
+        "disabled": false
+      },
+      "tw:post_apocalyptic_apartment": {
+        "spacing": 102,
+        "separation": 88,
+        "salt": 1207841,
+        "disabled": false
+      },
+      "alexscaves:volcano": {
+        "spacing": 28,
+        "separation": 16,
+        "salt": 1983701751,
+        "disabled": false
+      },
+      "mss:white_house": {
+        "spacing": 413,
+        "separation": 304,
+        "salt": 665411587,
+        "disabled": false
+      },
+      "wabi_sabi_structures:effigy_patch_jungle": {
+        "spacing": 28,
+        "separation": 16,
+        "salt": 31976610,
+        "disabled": false
+      },
+      "yetrealm:ancient_stone_house_ruins": {
+        "spacing": 144,
+        "separation": 64,
+        "salt": 1907793608,
+        "disabled": false
+      },
+      "mss:tree_7": {
+        "spacing": 515,
+        "separation": 271,
+        "salt": 663654858,
+        "disabled": false
+      },
+      "astral_dimension:lunar_base_ruins_3": {
+        "spacing": 62,
+        "separation": 40,
+        "salt": 472436494,
+        "disabled": false
+      },
+      "wabi_sabi_structures:effigy_patch_mushroom": {
+        "spacing": 16,
+        "separation": 8,
+        "salt": 13302459,
+        "disabled": false
+      },
+      "unnamed_monster:rathalos_nest": {
+        "spacing": 112,
+        "separation": 100,
+        "salt": 1493711439,
+        "disabled": false
+      },
+      "wabi_sabi_structures:xocolatl_farm": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 1824983655,
+        "disabled": false
+      },
+      "eternal_starlight:stranghoul_den": {
+        "spacing": 40,
+        "separation": 16,
+        "salt": 1075102867,
+        "disabled": false
+      },
+      "trek:overworld/rare": {
+        "spacing": 96,
+        "separation": 48,
+        "salt": 2147380375,
+        "disabled": false
+      },
+      "nova_structures:nether_skeleton_towers": {
+        "spacing": 80,
+        "separation": 40,
+        "salt": 374858972,
+        "disabled": false
+      },
+      "tw:steampunk_copper_turret": {
+        "spacing": 66,
+        "separation": 60,
+        "salt": 30179210,
+        "disabled": false
+      },
+      "wabi_sabi_structures:river_boat": {
+        "spacing": 90,
+        "separation": 2,
+        "salt": 40925850,
+        "disabled": false
+      },
+      "explore_ruins_aether:aether_structures": {
+        "spacing": 30,
+        "separation": 18,
+        "salt": 1930117179,
+        "disabled": false
+      },
+      "nova_structures:jungle_ruins": {
+        "spacing": 160,
+        "separation": 24,
+        "salt": 239021,
+        "disabled": false
+      },
+      "mss:mushroom": {
+        "spacing": 310,
+        "separation": 158,
+        "salt": 1070384379,
+        "disabled": false
+      },
+      "structure_:japanesecastle_wlsu": {
+        "spacing": 256,
+        "separation": 10,
+        "salt": 1544730785,
+        "disabled": false
+      },
+      "taxtg:giant_cherryblossom_tree": {
+        "spacing": 60,
+        "separation": 50,
+        "salt": 1535571978,
+        "disabled": false
+      },
+      "minecraft:swamp_huts": {
+        "spacing": 32,
+        "separation": 8,
+        "salt": 14357620,
+        "disabled": false
+      },
+      "wabi_sabi_structures:marine_observation_hub": {
+        "spacing": 320,
+        "separation": 10,
+        "salt": 50198703,
+        "disabled": false
+      },
+      "tsuki:torii": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 2130805617,
+        "disabled": false
+      },
+      "feur_extension_desert:cactus_arc_2": {
+        "spacing": 38,
+        "separation": 10,
+        "salt": 1950542516,
+        "disabled": false
+      },
+      "paraglider:nether_horned_statue": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 371965497,
+        "disabled": false
+      },
+      "legendary_monsters:cloudy_temple": {
+        "spacing": 70,
+        "separation": 48,
+        "salt": 443951123,
+        "disabled": false
+      },
+      "ancientstructures:roman_buildings": {
+        "spacing": 220,
+        "separation": 22,
+        "salt": 583611589,
+        "disabled": false
+      },
+      "netherman:maze": {
+        "spacing": 160,
+        "separation": 60,
+        "salt": 1928409545,
+        "disabled": false
+      },
+      "confluence:heaven_islands": {
+        "spacing": 114,
+        "separation": 2,
+        "salt": 1181845860,
+        "disabled": false
+      },
+      "samurai_dynasty:spirit_stone_boulders": {
+        "spacing": 6,
+        "separation": 2,
+        "salt": 999660055,
+        "disabled": false
+      },
+      "wabi_sabi_structures:wandering_trader_cart_cold": {
+        "spacing": 150,
+        "separation": 90,
+        "salt": 86291238,
+        "disabled": false
+      },
+      "nova_structures:stray_fort": {
+        "spacing": 200,
+        "separation": 32,
+        "salt": 709971604,
+        "disabled": false
+      },
+      "tw:cherry_blossom_tower": {
+        "spacing": 74,
+        "separation": 60,
+        "salt": 9317620,
+        "disabled": false
+      },
+      "tw:oak_watchtower": {
+        "spacing": 90,
+        "separation": 72,
+        "salt": 30784512,
+        "disabled": false
+      },
+      "totw_modded:eden": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1689049312,
+        "disabled": false
+      },
+      "nova_structures:creeping_crypt": {
+        "spacing": 200,
+        "separation": 20,
+        "salt": 7498398,
+        "disabled": false
+      },
+      "ecologics:desert_ruins": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 4216833,
+        "disabled": false
+      },
+      "wabi_sabi_structures:bamboo_firework_site": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 72434277,
+        "disabled": false
+      },
+      "nova_structures:remnants": {
+        "spacing": 240,
+        "separation": 60,
+        "salt": 623908039,
+        "disabled": false
+      },
+      "sky_whale_ship:whalelight": {
+        "spacing": 342,
+        "separation": 70,
+        "salt": 730522536,
+        "disabled": false
+      },
+      "goety:sorcerous_keep": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1242681785,
+        "disabled": false
+      },
+      "lios_outlandish_villages:spiral_tower_village_sea": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 371458236,
+        "disabled": false
+      },
+      "youkaishomecoming:youkai_nest": {
+        "spacing": 48,
+        "separation": 16,
+        "salt": 1662698244,
+        "disabled": false
+      },
+      "wabi_sabi_structures:potato_patch": {
+        "spacing": 14,
+        "separation": 2,
+        "salt": 73970953,
+        "disabled": false
+      },
+      "adventuresmod:ruinous_end_islands": {
+        "spacing": 40,
+        "separation": 16,
+        "salt": 1556755259,
+        "disabled": false
+      },
+      "cataclysm:cursed_pyramid": {
+        "spacing": 160,
+        "separation": 100,
+        "salt": 577299997,
+        "disabled": false
+      },
+      "lios_outlandish_villages:spiral_tower_village": {
+        "spacing": 86,
+        "separation": 44,
+        "salt": 1876395751,
+        "disabled": false
+      },
+      "adventuresmod:graveyard": {
+        "spacing": 60,
+        "separation": 16,
+        "salt": 1334473276,
+        "disabled": false
+      },
+      "deep_aether:altar_camp": {
+        "spacing": 16,
+        "separation": 6,
+        "salt": 554930632,
+        "disabled": false
+      },
+      "wabi_sabi_structures:mossy_roof_shed": {
+        "spacing": 100,
+        "separation": 40,
+        "salt": 67048129,
+        "disabled": false
+      },
+      "alexscaves:soda_bottle": {
+        "spacing": 16,
+        "separation": 6,
+        "salt": 624466813,
+        "disabled": false
+      },
+      "deep_aether:brass_dungeon": {
+        "spacing": 40,
+        "separation": 24,
+        "salt": 1283878826,
+        "disabled": false
+      },
+      "totw_modded:arcana": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 219593178,
+        "disabled": false
+      },
+      "tw:pumpkin_farmhouse": {
+        "spacing": 98,
+        "separation": 70,
+        "salt": 51037810,
+        "disabled": false
+      },
+      "minecraft:nether_complexes": {
+        "spacing": 54,
+        "separation": 8,
+        "salt": 2000855964,
+        "disabled": false
+      },
+      "wabi_sabi_structures:concrete_mill_ruins_shore": {
+        "spacing": 60,
+        "separation": 50,
+        "salt": 93083295,
+        "disabled": false
+      },
+      "confluence:crimson_cave": {
+        "spacing": 20,
+        "separation": 16,
+        "salt": 275837649,
+        "disabled": false
+      },
+      "wabi_sabi_structures:bee_farm_cherry": {
+        "spacing": 60,
+        "separation": 24,
+        "salt": 80145345,
+        "disabled": false
+      },
+      "nova_structures:conduit_ruin": {
+        "spacing": 280,
+        "separation": 180,
+        "salt": 394,
+        "disabled": false
+      },
+      "wabi_sabi_structures:llama_sanctuary_hills": {
+        "spacing": 60,
+        "separation": 26,
+        "salt": 81894083,
+        "disabled": false
+      },
+      "adventuresmod:end_complexes": {
+        "spacing": 64,
+        "separation": 40,
+        "salt": 1285964671,
+        "disabled": false
+      },
+      "spore:lodge": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 8945665,
+        "disabled": false
+      },
+      "confluence:caves": {
+        "spacing": 80,
+        "separation": 40,
+        "salt": 476686468,
+        "disabled": false
+      },
+      "wabi_sabi_structures:water_tower_spruce": {
+        "spacing": 200,
+        "separation": 40,
+        "salt": 31052885,
+        "disabled": false
+      },
+      "wabi_sabi_structures:water_tower_dark_oak": {
+        "spacing": 130,
+        "separation": 40,
+        "salt": 38087860,
+        "disabled": false
+      },
+      "totw_modded:apalachia": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 2591020,
+        "disabled": false
+      },
+      "me:arthedain": {
+        "spacing": 42,
+        "separation": 18,
+        "salt": 2101258656,
+        "disabled": false
+      },
+      "scguns:aboveground_medium": {
+        "spacing": 140,
+        "separation": 70,
+        "salt": 109345295,
+        "disabled": false
+      },
+      "minecraft:ruined_portals": {
+        "spacing": 40,
+        "separation": 15,
+        "salt": 34222645,
+        "disabled": false
+      },
+      "tw:steampunk_copper_tower": {
+        "spacing": 98,
+        "separation": 72,
+        "salt": 4397130,
+        "disabled": false
+      },
+      "astral_dimension:oog_dungeon": {
+        "spacing": 84,
+        "separation": 62,
+        "salt": 1658796534,
+        "disabled": false
+      },
+      "nova_structures:deepslate_camp": {
+        "spacing": 30,
+        "separation": 14,
+        "salt": 1685585498,
+        "disabled": false
+      },
+      "me:gondor": {
+        "spacing": 40,
+        "separation": 20,
+        "salt": 818527453,
+        "disabled": false
+      },
+      "wabi_sabi_structures:sphinx_hidey_hole_sandy": {
+        "spacing": 100,
+        "separation": 70,
+        "salt": 16948181,
+        "disabled": false
+      },
+      "trek:end/rare": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 1427959916,
+        "disabled": false
+      },
+      "netherman:gast_chamber": {
+        "spacing": 16,
+        "separation": 8,
+        "salt": 394637970,
+        "disabled": false
+      },
+      "grim_and_bleak:small_tent_1": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 431371534,
+        "disabled": false
+      },
+      "alshanex_familiars:graveyard": {
+        "spacing": 40,
+        "separation": 10,
+        "salt": 432331916,
+        "disabled": false
+      },
+      "irons_spellbooks:impaled_icebreaker": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 87959402,
+        "disabled": false
+      },
+      "tw:beach_lighthouse": {
+        "spacing": 86,
+        "separation": 44,
+        "salt": 3156481,
+        "disabled": false
+      },
+      "confluence:mine_tunnels": {
+        "spacing": 20,
+        "separation": 14,
+        "salt": 460519777,
+        "disabled": false
+      },
+      "golemdungeons:sculk_factory": {
+        "spacing": 64,
+        "separation": 24,
+        "salt": 515624874,
+        "disabled": false
+      },
+      "supplementaries:way_signs": {
+        "spacing": 19,
+        "separation": 10,
+        "salt": 431041527,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:enchantress_footsteps_igloo": {
+        "spacing": 72,
+        "separation": 32,
+        "salt": 1647382910,
+        "disabled": false
+      },
+      "aether:silver_and_gold_dungeons": {
+        "spacing": 72,
+        "separation": 48,
+        "salt": 1223375245,
+        "disabled": false
+      },
+      "nova_structures:wild_ruin": {
+        "spacing": 46,
+        "separation": 36,
+        "salt": 75489234,
+        "disabled": false
+      },
+      "astral_dimension:lunar_base_ruins_2": {
+        "spacing": 68,
+        "separation": 44,
+        "salt": 472436495,
+        "disabled": false
+      },
+      "wabi_sabi_structures:beetroot_patch": {
+        "spacing": 16,
+        "separation": 4,
+        "salt": 31742963,
+        "disabled": false
+      },
+      "feur_extension_desert:arena_oasis": {
+        "spacing": 180,
+        "separation": 20,
+        "salt": 2046895642,
+        "disabled": false
+      },
+      "wabi_sabi_structures:dark_witch_keep": {
+        "spacing": 120,
+        "separation": 100,
+        "salt": 80286661,
+        "disabled": false
+      },
+      "wabi_sabi_structures:vigilante_fort": {
+        "spacing": 100,
+        "separation": 70,
+        "salt": 50521235,
+        "disabled": false
+      },
+      "goety:dark_manor": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1543212345,
+        "disabled": false
+      },
+      "astral_dimension:soggy_arboretum": {
+        "spacing": 150,
+        "separation": 84,
+        "salt": 573642881,
+        "disabled": false
+      },
+      "trek:overworld/very_common": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 670936173,
+        "disabled": false
+      },
+      "nova_structures:trident_trial_monument": {
+        "spacing": 400,
+        "separation": 380,
+        "salt": 2003101564,
+        "disabled": false
+      },
+      "adventuresmod:skyshrine": {
+        "spacing": 60,
+        "separation": 40,
+        "salt": 1121926807,
+        "disabled": false
+      },
+      "trek:nether/common": {
+        "spacing": 48,
+        "separation": 24,
+        "salt": 417645100,
+        "disabled": false
+      },
+      "nova_structures:underground_house": {
+        "spacing": 40,
+        "separation": 20,
+        "salt": 23094,
+        "disabled": false
+      },
+      "arboria:lake_very_common": {
+        "spacing": 10,
+        "separation": 5,
+        "salt": 56789012,
+        "disabled": false
+      },
+      "totw_modded:darwin_iv": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 1028132269,
+        "disabled": false
+      },
+      "tw:frosthall_outpost": {
+        "spacing": 72,
+        "separation": 58,
+        "salt": 4379105,
+        "disabled": false
+      },
+      "dungeons_arise:minor_structures": {
+        "spacing": 70,
+        "separation": 50,
+        "salt": 342415935,
+        "disabled": false
+      },
+      "grim_and_bleak:portal_ruins": {
+        "spacing": 90,
+        "separation": 60,
+        "salt": 492252709,
+        "disabled": false
+      },
+      "feur_extension_jungle:fountain": {
+        "spacing": 72,
+        "separation": 30,
+        "salt": 699913134,
+        "disabled": false
+      },
+      "alexscaves:gingerbread_town": {
+        "spacing": 26,
+        "separation": 22,
+        "salt": 1655003574,
+        "disabled": false
+      },
+      "wabi_sabi_structures:melon_patch": {
+        "spacing": 34,
+        "separation": 2,
+        "salt": 1951111774,
+        "disabled": false
+      },
+      "biomeswevegone:red_rock_arches": {
+        "spacing": 32,
+        "separation": 8,
+        "salt": 1183137179,
+        "disabled": false
+      },
+      "biomeswevegone:prairie_houses": {
+        "spacing": 50,
+        "separation": 40,
+        "salt": 1179745465,
+        "disabled": false
+      },
+      "skyarena:ice_arena": {
+        "spacing": 150,
+        "separation": 100,
+        "salt": 985976643,
+        "disabled": false
+      },
+      "wabi_sabi_structures:moss_blob": {
+        "spacing": 10,
+        "separation": 2,
+        "salt": 75371766,
+        "disabled": false
+      },
+      "arboria:lake_normal": {
+        "spacing": 14,
+        "separation": 7,
+        "salt": 12345678,
+        "disabled": false
+      },
+      "astral_dimension:faded_fossil_5": {
+        "spacing": 100,
+        "separation": 80,
+        "salt": 1436110705,
+        "disabled": false
+      },
+      "souls_like_bosses:lothric_castle": {
+        "spacing": 150,
+        "separation": 148,
+        "salt": 184946374,
+        "disabled": false
+      },
+      "tw:scout_tower": {
+        "spacing": 96,
+        "separation": 44,
+        "salt": 9824113,
+        "disabled": false
+      },
+      "netherman:believer_house": {
+        "spacing": 128,
+        "separation": 80,
+        "salt": 254545353,
+        "disabled": false
+      },
+      "nova_structures:villages_birch": {
+        "spacing": 68,
+        "separation": 16,
+        "salt": 812876991,
+        "disabled": false
+      },
+      "mss:birch_river": {
+        "spacing": 251,
+        "separation": 112,
+        "salt": 33165454,
+        "disabled": false
+      },
+      "epic:witch_hut": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 1189549478,
+        "disabled": false
+      },
+      "feur_extension_jungle:small_temple": {
+        "spacing": 76,
+        "separation": 26,
+        "salt": 2101054273,
+        "disabled": false
+      },
+      "totw_modded:mythica": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 493871311,
+        "disabled": false
+      },
+      "gianttorii:giant_torii": {
+        "spacing": 100,
+        "separation": 70,
+        "salt": 1595399083,
+        "disabled": false
+      },
+      "illagerinvasion:illusioner_tower": {
+        "spacing": 84,
+        "separation": 56,
+        "salt": 169476081,
+        "disabled": false
+      },
+      "grim_and_bleak:ruined_tower": {
+        "spacing": 120,
+        "separation": 80,
+        "salt": 1840015618,
+        "disabled": false
+      },
+      "totw_modded:astral_dimension": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 778592742,
+        "disabled": false
+      },
+      "yetrealm:ice_snow_castle": {
+        "spacing": 36,
+        "separation": 12,
+        "salt": 1974943059,
+        "disabled": false
+      },
+      "minecraft:illager_manor": {
+        "spacing": 160,
+        "separation": 40,
+        "salt": 1136349741,
+        "disabled": false
+      },
+      "cataclysm:acropolis": {
+        "spacing": 160,
+        "separation": 100,
+        "salt": 913530101,
+        "disabled": false
+      },
+      "wabi_sabi_structures:woody_camp": {
+        "spacing": 100,
+        "separation": 50,
+        "salt": 64148635,
+        "disabled": false
+      },
+      "alexscaves:acid_pit": {
+        "spacing": 12,
+        "separation": 6,
+        "salt": 1454654750,
+        "disabled": false
+      },
+      "wabi_sabi_structures:lighthouse": {
+        "spacing": 216,
+        "separation": 84,
+        "salt": 48151623,
+        "disabled": false
+      },
+      "adventuresmod:forgotten_ruins": {
+        "spacing": 40,
+        "separation": 16,
+        "salt": 147861589,
+        "disabled": false
+      },
+      "astral_dimension:fiery_arboretum": {
+        "spacing": 128,
+        "separation": 76,
+        "salt": 1099561075,
+        "disabled": false
+      },
+      "tw:cartography_earth_tower": {
+        "spacing": 76,
+        "separation": 42,
+        "salt": 2641801,
+        "disabled": false
+      },
+      "astral_dimension:lunar_base_ruins_1": {
+        "spacing": 66,
+        "separation": 44,
+        "salt": 472436496,
+        "disabled": false
+      },
+      "confluence:sky_village": {
+        "spacing": 160,
+        "separation": 140,
+        "salt": 1173754636,
+        "disabled": false
+      },
+      "wabi_sabi_structures:spider_cellar": {
+        "spacing": 120,
+        "separation": 50,
+        "salt": 32377950,
+        "disabled": false
+      },
+      "nova_structures:shrine_tower": {
+        "spacing": 1200,
+        "separation": 624,
+        "salt": 523691668,
+        "disabled": false
+      },
+      "trek:nether/very_common": {
+        "spacing": 32,
+        "separation": 16,
+        "salt": 402602355,
+        "disabled": false
+      },
+      "me:barrow_downs": {
+        "spacing": 6,
+        "separation": 4,
+        "salt": 571675301,
+        "disabled": false
+      },
+      "grim_kingdoms:forest": {
+        "spacing": 100,
+        "separation": 60,
+        "salt": 843290785,
+        "disabled": false
+      },
+      "unnamed_monster:jyuratodus_nest": {
+        "spacing": 84,
+        "separation": 82,
+        "salt": 776491854,
+        "disabled": false
+      },
+      "spore:cell": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 89898954,
+        "disabled": false
+      },
+      "monsterspellbooks:draugr_camp": {
+        "spacing": 70,
+        "separation": 46,
+        "salt": 1940139317,
+        "disabled": false
+      },
+      "wabi_sabi_structures:tall_birch_house": {
+        "spacing": 120,
+        "separation": 60,
+        "salt": 84672050,
+        "disabled": false
+      },
+      "touhou_little_maid_spell:woods_perch": {
+        "spacing": 72,
+        "separation": 32,
+        "salt": 1264371867,
+        "disabled": false
+      },
+      "biomeswevegone:lush_arch": {
+        "spacing": 16,
+        "separation": 4,
+        "salt": 795280780,
+        "disabled": false
+      },
+      "tw:starter_tower": {
+        "spacing": 108,
+        "separation": 80,
+        "salt": 10792013,
+        "disabled": false
+      },
+      "astral_dimension:faded_fossil_4": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 1436110704,
+        "disabled": false
+      },
+      "totw_modded:setback": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 951156657,
+        "disabled": false
+      },
+      "eternal_starlight:portal_ruins_desert": {
+        "spacing": 72,
+        "separation": 60,
+        "salt": 1892805692,
+        "disabled": false
+      },
+      "legendary_monsters:ancient_stronghold": {
+        "spacing": 80,
+        "separation": 60,
+        "salt": 5792349,
+        "disabled": false
+      },
+      "mss:tree_5": {
+        "spacing": 446,
+        "separation": 327,
+        "salt": 951546454,
+        "disabled": false
+      },
+      "tw:steampunk_copper_station": {
+        "spacing": 84,
+        "separation": 76,
+        "salt": 7310289,
+        "disabled": false
+      },
+      "u_sea:island": {
+        "spacing": 64,
+        "separation": 48,
+        "salt": 322694570,
+        "disabled": false
+      },
+      "minecraft:igloos": {
+        "spacing": 32,
+        "separation": 8,
+        "salt": 14357618,
+        "disabled": false
+      },
+      "goety:blighted_shack": {
+        "spacing": 120,
+        "separation": 40,
+        "salt": 1765432345,
+        "disabled": false
+      },
+      "aquamirae:ice_maze": {
+        "spacing": 4,
+        "separation": 0,
+        "salt": 601831488,
+        "disabled": false
+      },
+      "feur_extension_jungle:tree_ancestral": {
+        "spacing": 70,
+        "separation": 12,
+        "salt": 1420745350,
+        "disabled": false
+      },
+      "mebahelcreaturesdraugr:draugr_crypt": {
+        "spacing": 328,
+        "separation": 240,
+        "salt": 469872378,
+        "disabled": false
+      },
+      "totw_modded:vethea": {
+        "spacing": 90,
+        "separation": 50,
+        "salt": 809312471,
+        "disabled": false
+      },
+      "deeperdarker:ancient_temples": {
+        "spacing": 56,
+        "separation": 16,
+        "salt": 1378048577,
+        "disabled": false
+      },
+      "beachparty:ritual_circle": {
+        "spacing": 15,
+        "separation": 2,
+        "salt": 2147483629,
+        "disabled": false
+      },
+      "astral_dimension:puffball_arboretum": {
+        "spacing": 140,
+        "separation": 76,
+        "salt": 327692792,
+        "disabled": false
+      },
+      "block_factorys_bosses:yeti_hideout": {
+        "spacing": 60,
+        "separation": 50,
+        "salt": 659309865,
+        "disabled": false
+      },
+      "ancientstructures:japanese_buildings": {
+        "spacing": 240,
+        "separation": 20,
+        "salt": 25449,
+        "disabled": false
+      },
+      "mss:taiga": {
+        "spacing": 215,
+        "separation": 139,
+        "salt": 336556874,
+        "disabled": false
+      },
+      "mss:nether_portal": {
+        "spacing": 228,
+        "separation": 172,
+        "salt": 889985412,
+        "disabled": false
+      },
+      "terralith:underground": {
+        "spacing": 11,
+        "separation": 3,
+        "salt": 838677219,
+        "disabled": false
+      },
+      "cataclysm:amethyst_nest": {
+        "spacing": 64,
+        "separation": 16,
+        "salt": 2000300719,
+        "disabled": false
+      },
+      "wabi_sabi_structures:water_tower_oak": {
+        "spacing": 200,
+        "separation": 40,
+        "salt": 37050964,
+        "disabled": false
+      },
+      "biomeswevegone:sharpened_rocks": {
+        "spacing": 24,
+        "separation": 6,
+        "salt": 1078821738,
+        "disabled": false
+      },
+      "aquamirae:ship": {
+        "spacing": 50,
+        "separation": 20,
+        "salt": 801831489,
+        "disabled": false
+      },
+      "wabi_sabi_structures:bat_monolith": {
+        "spacing": 280,
+        "separation": 190,
+        "salt": 63515397,
+        "disabled": false
+      },
+      "netherman:minor_points": {
+        "spacing": 16,
+        "separation": 8,
+        "salt": 848796453,
+        "disabled": false
+      },
+      "wabi_sabi_structures:infested_castle": {
+        "spacing": 90,
+        "separation": 70,
+        "salt": 25439096,
+        "disabled": false
+      },
+      "castle_in_the_sky:castle_in_the_sky": {
+        "spacing": 1000,
+        "separation": 600,
+        "salt": 19260817,
+        "disabled": false
+      },
+      "wabi_sabi_structures:sand_ship": {
+        "spacing": 120,
+        "separation": 118,
+        "salt": 669737017,
+        "disabled": false
+      },
+      "tw:post_apocalyptic_bunker": {
+        "spacing": 90,
+        "separation": 78,
+        "salt": 9063148,
+        "disabled": false
+      },
+      "spore:celltower": {
+        "spacing": 64,
+        "separation": 20,
+        "salt": 218493434,
+        "disabled": false
+      },
+      "alexscaves:licowitch_tower": {
+        "spacing": 42,
+        "separation": 32,
+        "salt": 2005906015,
+        "disabled": false
+      },
+      "cataclysm:ruined_citadel": {
+        "spacing": 100,
+        "separation": 50,
+        "salt": 279953253,
+        "disabled": false
+      }
+    }
+  },
+  "miscellaneous": {
+    "vanillaLavaLakes": false,
+    "vanillaLavaSprings": false,
+    "mountainBiomeUsage": 0.5,
+    "volcanoBiomeUsage": 0.29896906,
+    "naturalSnowDecorator": true,
+    "customBiomeFeatures": false,
+    "vanillaSprings": false,
+    "oreCompatibleStoneOnly": false,
+    "erosionDecorator": true,
+    "plainStoneErosion": false,
+    "smoothLayerDecorator": true,
+    "strataRegionSize": 600,
+    "strataDecorator": true
+  },
+  "island": {
+    "offshoreDepth": 0.5,
+    "beachWidth": 0.13103147,
+    "beachCoverage": 0.50174826,
+    "islandHorizontalScale": 1.3066434,
+    "mountainChance": 0.50174826,
+    "volcanoChance": 0.5043706,
+    "islandHeight": 0.8395105,
+    "islandBaseScale": 0.60821676,
+    "islandVerticalScale": 1.7122377,
+    "enableArchipelago": true,
+    "islandDensity": 0.3103147,
+    "islandSize": 210.48952
+  },
+  "fakeWaterBiomes": {
+    "enableFakeWaterBiomes": false,
+    "steppeBelowSeaLevelRiverBiomes": true,
+    "badlandsBelowSeaLevelOceanBiomes": true,
+    "heightOffset": 0.0
+  },
+  "rivers": {
+    "branchRivers": {
+      "bankWidth": 50,
+      "bedWidth": 20,
+      "fade": 0.021477664,
+      "bedDepth": 5,
+      "minBankHeight": 0,
+      "maxBankHeight": 1
+    },
+    "lakes": {
+      "sizeMin": 90,
+      "sizeMax": 424,
+      "minBankHeight": 2,
+      "maxBankHeight": 7,
+      "chance": 0.14329897,
+      "minStartDistance": 0.0,
+      "maxStartDistance": 0.058419243,
+      "depth": 12
+    },
+    "wetlands": {
+      "chance": 0.42336684,
+      "sizeMin": 220,
+      "sizeMax": 500
+    },
+    "seedOffset": 0,
+    "riverCount": 7,
+    "mainRivers": {
+      "bankWidth": 50,
+      "bedWidth": 20,
+      "fade": 0.055841923,
+      "bedDepth": 8,
+      "minBankHeight": 1,
+      "maxBankHeight": 3
+    }
+  },
+  "caves": {
+    "legacyCarverDistribution": false,
+    "deepCaveCarverProbability": 0.18092783,
+    "ravineCarverProbability": 0.0010309279,
+    "largeOreVeins": true,
+    "spaghettiCaveProbability": 0.9283505,
+    "noodleCaveProbability": 0.9242268,
+    "caveCarverProbability": 0.25206184,
+    "entranceCaveProbability": 0.22061856,
+    "cheeseCaveDepthOffset": 2.4584408,
+    "cheeseCaveProbability": 0.93247426
+  },
+  "climate": {
+    "temperature": {
+      "min": 0.0,
+      "max": 1.0,
+      "bias": 0.0,
+      "seedOffset": 0,
+      "scale": 7,
+      "falloff": 1
+    },
+    "moisture": {
+      "min": 0.0,
+      "max": 1.0,
+      "bias": 0.0,
+      "seedOffset": 0,
+      "scale": 10,
+      "falloff": 1
+    },
+    "biomeShape": {
+      "biomeSize": 284,
+      "macroNoiseSize": 20,
+      "biomeWarpScale": 149,
+      "biomeWarpStrength": 79
+    },
+    "biomeEdgeShape": {
+      "gain": 0.5,
+      "lacunarity": 2.65,
+      "strength": 14,
+      "type": "SIMPLEX",
+      "scale": 24,
+      "octaves": 5
+    }
+  },
+  "terrain": {
+    "torridonian": {
+      "weight": 5.2061853,
+      "baseScale": 1.6,
+      "verticalScale": 2.9948454,
+      "horizontalScale": 10.0
+    },
+    "mountains": {
+      "weight": 3.0824742,
+      "baseScale": 2.0,
+      "verticalScale": 6.4690723,
+      "horizontalScale": 5.5756016
+    },
+    "volcano": {
+      "weight": 0.29896906,
+      "baseScale": 2.0,
+      "verticalScale": 9.005155,
+      "horizontalScale": 3.1658292
+    },
+    "plateau": {
+      "weight": 1.5034364,
+      "baseScale": 0.7594502,
+      "verticalScale": 0.91065294,
+      "horizontalScale": 4.5446734
+    },
+    "badlands": {
+      "weight": 9.015464,
+      "baseScale": 0.849,
+      "verticalScale": 1.3316151,
+      "horizontalScale": 0.0
+    },
+    "plains": {
+      "weight": 4.046392,
+      "baseScale": 1.066,
+      "verticalScale": 1.0,
+      "horizontalScale": 4.19244
+    },
+    "hills": {
+      "weight": 3.5223367,
+      "baseScale": 1.5979382,
+      "verticalScale": 4.7027974,
+      "horizontalScale": 7.09622
+    },
+    "dales": {
+      "weight": 1.5567011,
+      "baseScale": 1.0104895,
+      "verticalScale": 3.9347079,
+      "horizontalScale": 5.24055
+    },
+    "general": {
+      "globalHorizontalScale": 5.0,
+      "fancyMountains": true,
+      "terrainSeedOffset": 0,
+      "terrainRegionSize": 3442,
+      "globalVerticalScale": 1.0,
+      "crossFadeRegionBorders": true
+    },
+    "steppe": {
+      "weight": 3.1443298,
+      "baseScale": 0.68041235,
+      "verticalScale": 1.3917526,
+      "horizontalScale": 0.077319585
+    }
+  },
+  "world": {
+    "noiseEngine": "legacy",
+    "continent": {
+      "continentNoiseLacunarity": 5.2,
+      "continentSkipping": 0.38065326,
+      "continentSizeVariance": 0.5232412,
+      "continentType": "MULTI_IMPROVED",
+      "continentShape": "NATURAL",
+      "continentScale": 10000,
+      "continentJitter": 0.7,
+      "continentNoiseOctaves": 6,
+      "continentNoiseGain": 0.32
+    },
+    "controlPoints": {
+      "shallowOcean": 0.361,
+      "beach": 0.366,
+      "coast": 0.375,
+      "inland": 0.535,
+      "islandCoast": 0.16917923,
+      "deepOcean": 0.337
+    },
+    "properties": {
+      "seaLevel": 63,
+      "oceanDepth": 90,
+      "lavaLevel": -45,
+      "spawnType": "CONTINENT_CENTER",
+      "worldHeight": 1024,
+      "worldDepth": 80
+    }
+  },
+  "surface": {
+    "erosion": {
+      "dirtMin": 599,
+      "rockSteepness": 1.3015463,
+      "dirtSteepness": 1.2061856,
+      "screeSteepness": 1.1108247,
+      "rockVariance": 122,
+      "rockMin": 599,
+      "dirtVariance": 95
+    }
+  }
+}

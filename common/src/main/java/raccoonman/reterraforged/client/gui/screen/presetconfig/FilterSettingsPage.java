@@ -6,6 +6,7 @@ import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession.Placement;
 import raccoonman.reterraforged.client.gui.widget.Slider;
 import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -37,11 +38,15 @@ class FilterSettingsPage extends PresetEditorPage {
 		
 		Erosion erosion = filters.erosion;
 		this.erosionDropletsPerChunk = PresetWidgets.createIntSlider(erosion.dropletsPerChunk, 10, 250, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLETS_PER_CHUNK, (slider, value) -> {
+			var previous = Placement.of(erosion);
 			erosion.dropletsPerChunk = (int) slider.scaleValue(value);
+			if (!previous.equals(Placement.of(erosion))) this.updateFluvialDraft();
 			return value;
 		});
 		this.erosionDropletLifetime = PresetWidgets.createIntSlider(erosion.dropletLifetime, 1, 32, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_LIFETIME, (slider, value) -> {
+			var previous = Placement.of(erosion);
 			erosion.dropletLifetime = (int) slider.scaleValue(value);
+			if (!previous.equals(Placement.of(erosion))) this.updateFluvialDraft();
 			return value;
 		});
 		this.erosionDropletVolume = PresetWidgets.createFloatSlider(erosion.dropletVolume, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_VOLUME, (slider, value) -> {
@@ -96,12 +101,12 @@ class FilterSettingsPage extends PresetEditorPage {
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new RiverSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.FILTER);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new StructureSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.FILTER);
 	}
 
 }

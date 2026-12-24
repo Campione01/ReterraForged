@@ -59,7 +59,6 @@ public class FeatureTemplate {
 
     private static final int PASTE_FLAG = 3 | 16;
     private static final Direction[] directions = Direction.values();
-    private static final ThreadLocal<PasteBuffer> PASTE_BUFFER = ThreadLocal.withInitial(PasteBuffer::new);
     private static final ThreadLocal<TemplateBuffer> TEMPLATE_BUFFER = ThreadLocal.withInitial(TemplateBuffer::new);
     private static final ThreadLocal<TemplateRegion> TEMPLATE_REGION = ThreadLocal.withInitial(TemplateRegion::new);
 
@@ -107,7 +106,7 @@ public class FeatureTemplate {
     private <T extends TemplateContext> boolean pasteUnChecked(LevelAccessor world, T ctx, BlockPos origin, Mirror mirror, Rotation rotation, TemplatePlacement<T> placement, PasteConfig config) {
         boolean placed = false;
         BlockReader reader = new BlockReader();
-        PasteBuffer buffer = PASTE_BUFFER.get();
+        PasteBuffer buffer = new PasteBuffer();
         TemplateRegion region = TEMPLATE_REGION.get().init(origin);
         buffer.setRecording(config.updatePostPaste());
 
@@ -297,6 +296,21 @@ public class FeatureTemplate {
             }
             setter.setBlock(pos2, state, 2);
         }
+    }
+
+    /**
+     * The columns (x, z offsets from the origin) of the template's full blocks at or below the origin's level: the trunk base, which
+     * the paste extends downwards through anything that does not occlude, water included.
+     */
+    public long[] baseColumns(Mirror mirror, Rotation rotation) {
+        BlockReader reader = new BlockReader();
+        java.util.Set<Long> columns = new java.util.LinkedHashSet<>();
+        for (BlockInfo block : this.template.get(mirror, rotation)) {
+            if (block.pos().getY() <= 0 && block.state().isCollisionShapeFullBlock(reader.setState(block.state()), BlockPos.ZERO)) {
+                columns.add(net.minecraft.world.level.ChunkPos.asLong(block.pos().getX(), block.pos().getZ()));
+            }
+        }
+        return columns.stream().mapToLong(Long::longValue).toArray();
     }
 
     public static BlockPos transform(BlockPos pos, Mirror mirror, Rotation rotation) {

@@ -27,10 +27,12 @@ import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.cache.CacheManager;
 import raccoonman.reterraforged.concurrent.cache.map.LongMap;
 import raccoonman.reterraforged.concurrent.cache.map.StampedBoundLongMap;
+import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.WorldErosion;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.rivermap.RiverCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCacheFixtures.HeldInsertMap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCacheFixtures.Scripted;
@@ -40,6 +42,9 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.T
 class ClosedCacheTest {
 	private static final int CHUNK_X = TileCacheFixtures.CHUNK_X;
 	private static final int CHUNK_Z = TileCacheFixtures.CHUNK_Z;
+	// Land for seed 42, as are the tiles 4096, 8192 and 12288 chunks east of it; CHUNK_X, CHUNK_Z is open ocean.
+	private static final int LAND_CHUNK_X = 64;
+	private static final int LAND_CHUNK_Z = 64;
 	private static GeneratorContext source;
 	private static Tile tile;
 	private static ExecutorService threads;
@@ -100,7 +105,7 @@ class ClosedCacheTest {
 		LongMap<CacheEntry<?>> held = new HeldInsertMap<>(new StampedBoundLongMap<>(256), () -> {
 			reached.countDown();
 			try {
-				proceed.await(60, TimeUnit.SECONDS);
+				assertTrue(TestDeadlines.await(proceed, 60, TimeUnit.SECONDS), "test did not release the held insert");
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
@@ -109,10 +114,10 @@ class ClosedCacheTest {
 		try {
 			// The lookup has seen an open cache and is about to insert when the cache closes.
 			Future<Tile> lookup = threads.submit(() -> tiles.provide(7, 9));
-			assertTrue(reached.await(60, TimeUnit.SECONDS), "the lookup reached its insert");
+			assertTrue(TestDeadlines.await(reached, 60, TimeUnit.SECONDS), "the lookup reached its insert");
 			tiles.close();
 			proceed.countDown();
-			assertSame(tile, lookup.get(60, TimeUnit.SECONDS), "the caller still gets its tile");
+			assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS), "the caller still gets its tile");
 			assertEquals(0, held.size(), "nothing is left in a cache that is no longer polled");
 		} finally {
 			proceed.countDown();
@@ -136,11 +141,17 @@ class ClosedCacheTest {
 					}
 				}));
 			}
-			TileCacheFixtures.await(() -> next.get() > 200, "lookups did not start");
-			tiles.close();
-			stop.set(true);
+			try {
+				TileCacheFixtures.await(() -> next.get() > 200, "lookups did not start");
+			} finally {
+				try {
+					tiles.close();
+				} finally {
+					stop.set(true);
+				}
+			}
 			for (Future<?> lookup : lookups) {
-				lookup.get(60, TimeUnit.SECONDS);
+				TestDeadlines.get(lookup, 60, TimeUnit.SECONDS);
 			}
 			assertEquals(0, TileCacheFixtures.entries(tiles), "round " + round + ": an entry survived the close");
 		}
@@ -158,7 +169,7 @@ class ClosedCacheTest {
 			tiles.close();
 			assertEquals(0, TileCacheFixtures.entries(tiles), "close empties the cache, tiles in flight included");
 			gate.complete(tile);
-			assertSame(tile, lookup.get(60, TimeUnit.SECONDS), "the waiting caller still gets its tile");
+			assertSame(tile, TestDeadlines.get(lookup, 60, TimeUnit.SECONDS), "the waiting caller still gets its tile");
 			assertEquals(0, TileCacheFixtures.entries(tiles), "the finished tile does not come back");
 		} finally {
 			gate.complete(tile);
@@ -170,7 +181,7 @@ class ClosedCacheTest {
 	void aClosedContextKeepsNoRiverMapsOrErosionTablesForGood() throws Exception {
 		GeneratorContext context = TestContexts.cached(42);
 		try {
-			context.cache.provideAtChunk(CHUNK_X, CHUNK_Z);
+			assertHoldsGround(context, context.cache.provideAtChunk(LAND_CHUNK_X, LAND_CHUNK_Z));
 			assertTrue(riverMaps(context) > 0, "an open context caches its river maps");
 			assertNotNull(erosionTables(context), "an open context keeps its erosion tables");
 
@@ -179,15 +190,26 @@ class ClosedCacheTest {
 			assertNull(erosionTables(context));
 
 			for (int i = 1; i <= 3; i++) {
-				assertNotNull(context.cache.provideAtChunk(CHUNK_X + i * 4096, CHUNK_Z));
+				assertHoldsGround(context, context.cache.provideAtChunk(LAND_CHUNK_X + i * 4096, LAND_CHUNK_Z));
 			}
 			assertEquals(0, riverMaps(context), "the cache that is no longer polled stays empty");
 			int late = lateRiverMaps(context);
 			assertTrue(late >= 1 && late <= 8, "late river maps are few and bounded: " + late);
+			assertNotNull(lateErosionTables(context), "late tiles on land are still eroded");
 			assertNull(erosionTables(context), "late erosion tables are not kept for good");
 		} finally {
 			context.close();
 		}
+	}
+
+	// The tile filters erode only a tile with ground (WorldFilters.canErode), so the erosion tables are asked for on land.
+	private static void assertHoldsGround(GeneratorContext context, Tile tile) {
+		assertNotNull(tile);
+		int ground = 0;
+		for (Cell cell : tile.getBacking()) {
+			if (!(cell.height < context.levels.ground)) ground++;
+		}
+		assertTrue(ground > 0, "the tile at " + tile.getX() + "," + tile.getZ() + " holds ground");
 	}
 
 	private static RiverCache riverCacheOf(GeneratorContext context) throws Exception {
@@ -214,8 +236,15 @@ class ClosedCacheTest {
 	}
 
 	private static Object erosionTables(GeneratorContext context) throws Exception {
+		return TileCacheFixtures.field(WorldErosion.class, "value").get(worldErosion(context));
+	}
+
+	private static Object lateErosionTables(GeneratorContext context) throws Exception {
+		return TileCacheFixtures.field(WorldErosion.class, "late").get(worldErosion(context));
+	}
+
+	private static Object worldErosion(GeneratorContext context) throws Exception {
 		Object filters = TileCacheFixtures.field(TileGenerator.class, "filters").get(context.generator);
-		Object erosion = TileCacheFixtures.field(WorldFilters.class, "erosion").get(filters);
-		return TileCacheFixtures.field(WorldErosion.class, "value").get(erosion);
+		return TileCacheFixtures.field(WorldFilters.class, "erosion").get(filters);
 	}
 }

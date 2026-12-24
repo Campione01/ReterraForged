@@ -2,6 +2,8 @@ package raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter;
 
 import java.util.function.IntFunction;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -40,8 +42,18 @@ public class Erosion implements Filter {
         return this.mapSize;
     }
     
+    /** Optional observation of the actual ordered loop. A stopped step transfers no material. */
+    interface Witness {
+        void drop(int iteration, int chunkX, int chunkZ, float x, float z);
+        void step(int index, float deltaHeight, float sediment, boolean stopped);
+    }
+
     @Override
     public void apply(Filterable map, int regionX, int regionZ, int iterationsPerChunk) {
+        apply(map, iterationsPerChunk, null);
+    }
+
+    void apply(Filterable map, int iterationsPerChunk, @Nullable Witness witness) {
         final int chunkX = map.getBlockX() >> 4;
         final int chunkZ = map.getBlockZ() >> 4;
         final int lengthChunks = map.getBlockSize().total() >> 4;
@@ -67,13 +79,14 @@ public class Erosion implements Filter {
                     float posZ = (float)(relZ + random.nextInt(16));
                     posX = NoiseUtil.clamp(posX, 1.0f, maxPos);
                     posZ = NoiseUtil.clamp(posZ, 1.0f, maxPos);
-                    this.applyDrop(posX, posZ, cells, mapSize, gradient1, gradient2);
+                    if (witness != null) witness.drop(i, seedX, seedZ, posX, posZ);
+                    this.applyDrop(posX, posZ, cells, mapSize, gradient1, gradient2, witness);
                 }
             }
         }
     }
     
-    private void applyDrop(float posX, float posY, final Cell[] cells, final int mapSize, final TerrainPos gradient1, final TerrainPos gradient2) {
+    private void applyDrop(float posX, float posY, final Cell[] cells, final int mapSize, final TerrainPos gradient1, final TerrainPos gradient2, @Nullable Witness witness) {
         float dirX = 0.0f;
         float dirY = 0.0f;
         float sediment = 0.0f;
@@ -101,6 +114,7 @@ public class Erosion implements Filter {
             posX += dirX;
             posY += dirY;
             if ((dirX == 0.0f && dirY == 0.0f) || posX < 0.0f || posX >= mapSize - 1 || posY < 0.0f || posY >= mapSize - 1) {
+                if (witness != null) witness.step(dropletIndex, 0, sediment, true);
                 return;
             }
             final float newHeight = gradient2.at(cells, mapSize, posX, posY).height;
@@ -126,6 +140,7 @@ public class Erosion implements Filter {
                     sediment += deltaSediment;
                 }
             }
+            if (witness != null) witness.step(dropletIndex, deltaHeight, sediment, false);
             speed = (float)Math.sqrt(speed * speed + deltaHeight * 3.0f);
             water *= 0.99f;
             if (Float.isNaN(speed)) {

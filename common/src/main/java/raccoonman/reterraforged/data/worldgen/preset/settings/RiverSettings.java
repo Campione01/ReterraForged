@@ -1,10 +1,22 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 public class RiverSettings {
-	public static final Codec<RiverSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+	private static final MapCodec<Boolean> RILLS_ENABLED = MapCodec.of(
+		Codec.BOOL.optionalFieldOf("rillsEnabled", true),
+		PresetCodecs.strictOptionalField(Codec.BOOL, "rillsEnabled", true)
+	);
+
+	private static final MapCodec<HydrologyMode> HYDROLOGY_MODE = MapCodec.of(
+		HydrologyMode.CODEC.optionalFieldOf("hydrologyMode", HydrologyMode.FLAT),
+		PresetCodecs.strictOptionalField(HydrologyMode.CODEC, "hydrologyMode", HydrologyMode.FLAT)
+	);
+
+	// Preserve the original field group and its JSON field order.
+	private static final MapCodec<RiverSettings> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.INT.fieldOf("seedOffset").forGetter((o) -> o.seedOffset),
 		Codec.INT.fieldOf("riverCount").forGetter((o) -> o.riverCount),
 		River.CODEC.fieldOf("mainRivers").forGetter((o) -> o.mainRivers),
@@ -12,6 +24,16 @@ public class RiverSettings {
 		Lake.CODEC.fieldOf("lakes").forGetter((o) -> o.lakes),
 		Wetland.CODEC.fieldOf("wetlands").forGetter((o) -> o.wetlands)
 	).apply(instance, RiverSettings::new));
+
+	public static final Codec<RiverSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+		BASE_CODEC.forGetter(settings -> settings),
+		HYDROLOGY_MODE.forGetter((o) -> o.hydrologyMode),
+		RILLS_ENABLED.forGetter((o) -> o.rillsEnabled)
+	).apply(instance, (settings, mode, rillsEnabled) -> {
+		settings.hydrologyMode = mode;
+		settings.rillsEnabled = rillsEnabled;
+		return settings;
+	}));
 	
     public int seedOffset;
     public int riverCount;
@@ -19,18 +41,27 @@ public class RiverSettings {
     public River branchRivers;
     public Lake lakes;
     public Wetland wetlands;
+    public HydrologyMode hydrologyMode;
+    public boolean rillsEnabled = true;
     
     public RiverSettings(int seedOffset, int riverCount, River mainRivers, River branchRivers, Lake lakes, Wetland wetlands) {
+        this(seedOffset, riverCount, mainRivers, branchRivers, lakes, wetlands, HydrologyMode.FLAT);
+    }
+
+    public RiverSettings(int seedOffset, int riverCount, River mainRivers, River branchRivers, Lake lakes, Wetland wetlands, HydrologyMode hydrologyMode) {
         this.seedOffset = seedOffset;
         this.riverCount = riverCount;
         this.mainRivers = mainRivers;
         this.branchRivers = branchRivers;
         this.lakes = lakes;
         this.wetlands = wetlands;
+        this.hydrologyMode = hydrologyMode;
     }
     
     public RiverSettings copy() {
-    	return new RiverSettings(this.seedOffset, this.riverCount, this.mainRivers.copy(), this.branchRivers.copy(), this.lakes.copy(), this.wetlands.copy());
+        var copy = new RiverSettings(this.seedOffset, this.riverCount, this.mainRivers.copy(), this.branchRivers.copy(), this.lakes.copy(), this.wetlands.copy(), this.hydrologyMode);
+        copy.rillsEnabled = this.rillsEnabled;
+        return copy;
     }
 
     public static class River {

@@ -65,7 +65,7 @@ public class SurfaceSettingsPage extends PresetEditorPage {
 			return value;
 		});
 		
-		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_SURFACE_EROSION));
+		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_TRANSITIONS));
 		this.left.addWidget(this.rockVariance);
 		this.left.addWidget(this.rockMin);
 		this.left.addWidget(this.dirtVariance);
@@ -77,11 +77,11 @@ public class SurfaceSettingsPage extends PresetEditorPage {
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new WorldSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.SURFACE);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new CaveSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.SURFACE);
 	}
 }

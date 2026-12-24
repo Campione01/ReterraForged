@@ -1,0 +1,107 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.v2;
+
+import java.util.Random;
+import java.util.function.BooleanSupplier;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ReliefScanTest {
+    private static final int SIDE = 420, H = 12, RADIUS = 96;
+
+    /** Broad hollows with cut channels, so that floods differ in size by orders of magnitude. The base of two in three has
+     * deep basins. In one of these a trench opens them, but only in the cut surface: a hollow in there is deep, but no
+     * deeper than the base. */
+    private static final class Terrain implements ReliefScan.Ground {
+        final float[] base = new float[SIDE * SIDE], surface = new float[SIDE * SIDE];
+        int loads;
+
+        Terrain(long seed) {
+            var random = new Random(seed);
+            boolean open = seed % 3 == 1;
+            int swing = seed % 3 == 0 ? 9 : open ? 40 : 24, gaps = seed % 3 == 0 ? 20 : 1;
+            for (int p = 0; p < base.length; p++) {
+                int x = p % SIDE, z = p / SIDE;
+                base[p] = Math.round(8 * (150 + swing * Math.sin(x * 0.031 + seed) * Math.cos(z * 0.027)) + random.nextInt(3)) / 8f;
+                boolean trench = Math.floorMod(z, 97) < 7, cut = Math.floorMod(x + 7 * (z / 40), 61) < 9;
+                if (open && trench) surface[p] = Math.min(base[p] - 1, 118);
+                else if (open ? cut && Math.floorMod(z + 3, 97) >= 13 : cut || trench) {
+                    surface[p] = base[p] - 3 - (x + z) % 5 * 3.5f;
+                } else surface[p] = base[p];
+                if (random.nextInt(180000) < gaps) surface[p] = base[p] = Float.NEGATIVE_INFINITY;
+            }
+        }
+
+        @Override public void load(int x, int z, float[] base, float[] surface, int offset) {
+            loads++;
+            for (int p = 0; p < ReliefScan.EDGE * ReliefScan.EDGE; p++) {
+                int a = x + p % ReliefScan.EDGE, b = z + p / ReliefScan.EDGE;
+                boolean out = a < 0 || b < 0 || a >= SIDE || b >= SIDE;
+                base[offset + p] = out ? Float.NEGATIVE_INFINITY : this.base[b * SIDE + a];
+                surface[offset + p] = out ? Float.NEGATIVE_INFINITY : this.surface[b * SIDE + a];
+            }
+        }
+
+        @Override public void change(int x, int z, float base, double[] splineAndFade) {
+            splineAndFade[0] = surface[z * SIDE + x] - (double) base;
+            splineAndFade[1] = 0;
+        }
+    }
+
+    private static ReliefScan scan(Terrain terrain, int tiles, BooleanSupplier late) {
+        return new ReliefScan(terrain, H, RADIUS, tiles, ReliefScan.NATIVE_BUDGET, SolveControl.NONE, late);
+    }
+
+    @Test void neitherTilesNorPausesChangeAnAnswer() {
+        int[] answers = new int[4];
+        int full = 0, pauses = 0, exits = 0, proofs = 0;
+        for (long seed = 1; seed <= 6; seed++) {
+            var terrain = new Terrain(seed);
+            var few = scan(terrain, ReliefScan.tiles(RADIUS) / 3, () -> false);
+            var slow = scan(terrain, ReliefScan.tiles(RADIUS), () -> true);
+            var random = new Random(seed);
+            for (int i = 0; i < 60; i++) {
+                int x = random.nextInt(SIDE - 2 * RADIUS), z = random.nextInt(SIDE - 2 * RADIUS);
+                for (boolean proven : new boolean[]{false, true}) {
+                    String label = "seed " + seed + " at " + x + "," + z + " proven=" + proven;
+                    var fresh = scan(terrain, ReliefScan.tiles(RADIUS), () -> false);
+                    int answer = fresh.decide(x, z, RADIUS, proven);
+                    assertTrue(answer == ReliefScan.SETTLED || answer == ReliefScan.DENSE, label);
+                    answers[answer + (proven ? 2 : 0)]++;
+                    if (fresh.dry) exits++;
+                    if (answer == ReliefScan.SETTLED && fresh.reason != 0) proofs++;
+
+                    int again = few.decide(x, z, RADIUS, proven);
+                    if (again == ReliefScan.FULL) full++;
+                    else {
+                        assertEquals(answer, again, label);
+                        assertEquals(fresh.dry, few.dry, label);
+                        assertEquals(fresh.reason, few.reason, label);
+                    }
+
+                    again = slow.decide(x, z, RADIUS, proven);
+                    while (again == ReliefScan.PAUSED) {
+                        assertTrue(slow.paused());
+                        pauses++;
+                        again = slow.resume();
+                    }
+                    assertFalse(slow.paused());
+                    assertEquals(answer, again, label);
+                    assertEquals(fresh.dry, slow.dry, label);
+                    assertEquals(fresh.reason, slow.reason, label);
+                }
+            }
+        }
+        for (int count : answers) assertTrue(count > 0, java.util.Arrays.toString(answers));
+        assertTrue(full > 0 && pauses > 0 && exits > 0 && proofs > 0,
+            full + " full, " + pauses + " pauses, " + exits + " exits, " + proofs + " proofs");
+    }
+
+    @Test void aSiteReusesTheTilesOfItsNeighbour() {
+        var terrain = new Terrain(2);
+        var scan = scan(terrain, ReliefScan.tiles(RADIUS), () -> false);
+        scan.decide(100, 100, RADIUS, true);
+        int first = terrain.loads;
+        scan.decide(100, 100, RADIUS, true);
+        assertEquals(first, terrain.loads);
+    }
+}

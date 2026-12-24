@@ -24,7 +24,7 @@ public class ThreadPools {
 		ThreadPools::newWorkerThread
 	);
 	
-	// Tiles of contexts that only predict terrain run here, so they never stand in the queue of the tiles the world waits for.
+	// Tiles of contexts that only predict terrain and tiles for a search run here, so they never stand in the queue of the tiles the world waits for.
 	public static final ThreadPoolExecutor BACKGROUND = createBackgroundPool();
 	
 	public static final Executor INVOKING = r -> {

@@ -1,0 +1,78 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+
+import com.google.gson.JsonObject;
+
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor;
+import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
+import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
+
+/** Export/world identity names shaping settings; each committed landmass retains its own preparation quality. */
+public final class CanonicalSettingsFingerprint {
+    public static final int VERSION = 1;
+
+    private CanonicalSettingsFingerprint() {}
+
+    /** Production's identity (forcing {@link ErosionForcing#PRODUCTION}). */
+    public static ArtifactFingerprint of(FluvialErosionSettings settings) {
+        return of(settings, ErosionForcing.PRODUCTION);
+    }
+
+    /**
+     * Production's forcing is identified by PROD_ALGORITHM_VERSION, so its identity is the one of the build before it; any other
+     * forcing is named, so a control run's landmasses are never recalled for production's.
+     */
+    public static ArtifactFingerprint of(FluvialErosionSettings settings, ErosionForcing forcing) {
+        return of(settings, forcing, ErosionOverrides.PRODUCTION);
+    }
+
+    /** The frozen settings preimage is extended when forcing, overrides or the runoff profile select different inputs. */
+    public static ArtifactFingerprint of(FluvialErosionSettings settings, ErosionForcing forcing, ErosionOverrides overrides) {
+        return of(settings, forcing, overrides, NativeStrata.Model.active());
+    }
+
+    static ArtifactFingerprint of(FluvialErosionSettings settings, ErosionForcing forcing, ErosionOverrides overrides,
+            NativeStrata.Model model) {
+        FluvialSettingDescriptor.validate(settings).ifPresent(error -> { throw new IllegalArgumentException(error); });
+        var bytes = ByteBuffer.allocate(40);
+		bytes.putInt(0x52544653).putInt(VERSION).putInt(FluvialInputFingerprint.publicParametersVersion(forcing));
+        bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount);
+        bytes.putInt(settings.evolutionSeed);
+        String suffix = forcing == ErosionForcing.PRODUCTION ? "" : "erosionForcing=" + forcing.name();
+		if (forcing == ErosionForcing.PRODUCTION) {
+			suffix = "round6=" + settings.landscapeAge + "/" + settings.sedimentTicks + "/" + settings.meanderTicks
+				+ "/" + settings.historyTicks + "/" + settings.densityTicks + "\n";
+		}
+        if (!overrides.values().isEmpty()) {
+            JsonObject changed = new JsonObject();
+            overrides.values().forEach(changed::addProperty);
+            suffix += changed;
+        }
+        if (settings.runoffProfile != FluvialRunoffProfile.LEGACY) {
+            suffix += "\nrunoffProfile=" + settings.runoffProfile.getSerializedName();
+        }
+        if (forcing == ErosionForcing.PRODUCTION) {
+            JsonObject shaping = modelOverrides(model);
+            if (shaping.size() != 0) suffix += "\nstrata=" + shaping;
+        }
+        if (suffix.isEmpty()) return ArtifactFingerprint.hash(bytes.array());
+        byte[] extra = suffix.getBytes(StandardCharsets.UTF_8);
+        return ArtifactFingerprint.hash(ByteBuffer.allocate(bytes.capacity() + extra.length).put(bytes.array()).put(extra).array());
+    }
+
+    /** The implicit model is the original Bk0 producer. Preserve its exact settings preimage. */
+    public static JsonObject modelOverrides(NativeStrata.Model model) {
+        JsonObject changed = new JsonObject();
+        if (model.hardRate() != 0.20) changed.addProperty("hardRate", model.hardRate());
+        if (model.weakRetreat()) changed.addProperty("weakRetreat", true);
+        if (!model.sideCut().equals("LEGACY")) changed.addProperty("sideCut", model.sideCut());
+        if (!model.layered()) changed.addProperty("layeredIncision", false);
+        return changed;
+    }
+}

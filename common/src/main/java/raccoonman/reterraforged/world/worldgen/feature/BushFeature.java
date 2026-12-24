@@ -55,15 +55,16 @@ public class BushFeature extends Feature<BushFeature.Config> {
         BlockPos pos = ctx.origin();
         Config config = ctx.config();
         
-        this.place(level, log.set(pos), leaf, rand, config);
+        boolean placed = this.place(level, log.set(pos), leaf, rand, config);
         for (float chance = rand.nextFloat(); chance < config.sizeChance; chance += rand.nextFloat()) {
             addToMutable(log, LOG_POSITIONS[rand.nextInt(LOG_POSITIONS.length)]);
 
             if (!this.place(level, log, leaf, rand, config)) {
                 break;
             }
+            placed = true;
         }
-        return false;
+        return placed;
 	}
 
     private boolean place(LevelAccessor world, BlockPos.MutableBlockPos center, BlockPos.MutableBlockPos pos, RandomSource random, Config config) {

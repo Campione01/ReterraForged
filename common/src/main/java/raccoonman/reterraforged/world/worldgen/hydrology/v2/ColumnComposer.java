@@ -1,0 +1,834 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.v2;
+
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader.OFFSET_X;
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader.OFFSET_Z;
+
+/**
+ * Composes one block column of a {@link FluvialReader}, whose documentation holds the rules. All scratch lives in the
+ * caller's sample. Each phase is a method of its own: water, lakes, reshaped ground and banks are rare, so they stay out of
+ * the compiled code of the common dry column, and the first lake or gorge of a session discards only its own phase.
+ */
+final class ColumnComposer {
+    /**
+     * Revision 4's rules (sideReach 0): distance from a channel's wetted edge within which every segment gives a bank floor,
+     * taken at its level one block upstream: a cell's projection moves at most one block between 4-neighbours, so a dry cell
+     * beside a wetted one is never below that cell's water, on steep reaches as well. Revision 5a has the ring instead.
+     */
+    private static final double RING_BLOCKS = 1.5;
+
+    /** Marks of a support that lead away from the plain ground, base + B(dz). RAISED nodes do so only beside the sea. */
+    private static final int SHAPED = StoredForm.SUPPORT_BELT | StoredForm.TERRACE_MASK | StoredForm.DEPOSIT;
+    private static final int FLOORS = StoredForm.FLOODPLAIN | StoredForm.FILLED | StoredForm.LAKE;
+
+    // What the ground and channel phases leave in BlockSample.shape for the end of the column.
+    private static final int LAKE_NEAR = 1;
+    private static final int TERRACE = 2;
+    private static final int EXCLUSIVE_FLOOR = 4;
+    private static final int DEPOSITS = 8;
+    private static final int RAISED_COAST = 16;
+    private static final int PALEOCHANNEL = 32;
+    private static final int DRY_WETLAND = 64;
+    private static final int GROOVE = PALEOCHANNEL | DRY_WETLAND;
+
+    private ColumnComposer() {}
+
+    // A placement miss is already resolved. Only ordinary reads still need to check a candidate base.
+    enum ShoreRead { CHECK_BASE, BEFORE, RESOLVED }
+
+    static void sample(FluvialReader r, int x, int z, double base, BlockSample out, boolean bare, FluvialReader.ShoreTrace trace,
+                       boolean withTerraces, boolean withJoins, boolean waterDistance, ShoreRead shoreRead,
+                       LakeShoreRefinement.WetColumn shore) {
+        StoredForm.Header h = r.h;
+        ReadParameters rp = r.rp;
+        // A certified hillslope with no owned raster sample keeps its dry base. Where the stored
+        // raster does own the point, its normal terrain correction and certified water still apply.
+        out.owned = r.unattachedAt(x, z);
+        reset(out, base, rp.waterSearch);
+
+        double u = (x - h.originX) * r.invSpacing;
+        double v0 = (z - h.originZ) * r.invSpacing;
+        int iu = (int) Math.floor(u);
+        int iv = (int) Math.floor(v0);
+        if (iu < 0 || iv < 0 || iu >= h.width || iv >= h.height) return;
+        int tx = iu / StoredForm.TILE;
+        int tz = iv / StoredForm.TILE;
+        StoredForm.Tile t = r.tiles.tile(tx, tz);
+        if (t == null) return;
+        int ox = tx * StoredForm.TILE - StoredForm.APRON_LO;
+        int oz = tz * StoredForm.TILE - StoredForm.APRON_LO;
+        int nearX = (int) Math.floor(u + 0.5);
+        int nearZ = (int) Math.floor(v0 + 0.5);
+        int nearest = (nearZ - oz) * StoredForm.EDGE + (nearX - ox);
+        if ((t.flags[nearest] & StoredForm.OWNED) == 0) return;
+        out.owned = true;
+        if (t.alluvium != null) out.alluvium = (t.alluvium[nearest] & 0xff) * StoredForm.ALLUVIUM_QUANTUM;
+        var refinedShore = r.adaptiveFacts.lakeShore();
+        if (shoreRead == ShoreRead.CHECK_BASE && refinedShore != null && !bare) {
+            shore = refinedShore.at(x, z, base);
+        }
+        if (shore != null) {
+            certifiedLake(r, x, z, base, shore, t, trace, out);
+            return;
+        }
+
+        double support = rp.confinedTerrainWrites ? RasterStencil.writeSupport(t, nearest, u - nearX, v0 - nearZ) : 1.0;
+        double fu = u - iu;
+        double fv = v0 - iv;
+        CubicBSpline.weights(fu, out.wu);
+        long zWeights = Double.doubleToRawLongBits(fv);
+        if (!out.hasZWeights || out.zWeightBits != zWeights) {
+            CubicBSpline.weights(fv, out.wv);
+            out.zWeightBits = zWeights;
+            out.hasZWeights = true;
+        }
+        int firstRow = (iv - 1 - oz) * StoredForm.EDGE + (iu - 1 - ox);
+        if (out.pointDetail && support > 0.0 && t.landLaid != null) {
+            RasterStencil.measureDeposit(t, h.width, firstRow, iu, iv, support, out);
+        }
+        // Revision 5b: one look at the support's OR of flags2; supports without deposits do no 5b work.
+        int marks = t.support2 == null ? 0 : t.support2[firstRow];
+        int flags = RasterStencil.footprintFlags(t.flags, firstRow);
+        // One test for all marks: each branch of its own would discard the compiled code when a session first takes it.
+        int shaped = marks & SHAPED | flags & FLOORS | (marks & StoredForm.RAISED) * (flags & StoredForm.OCEAN);
+        double hgt;
+        if (shaped == 0 && !bare && trace == null) {
+            hgt = base + RasterStencil.interpolate(t.dz, firstRow, out.wu, out.wv) * StoredForm.DZ_QUANTUM * support;
+        } else {
+            if (shapedColumn(r, x, z, base, bare, withTerraces, trace, t, firstRow, fu, fv, marks, flags, support, out)) return;
+            hgt = out.height;
+        }
+        // Without a lake raster the distance stays at the search limit of the reset.
+        if (waterDistance && t.lake != null) out.distanceToWater = LakeColumns.lakeDistance(r, t, u, v0, iu, iv, ox, oz);
+        int cell = channelCell(r.v, x, z);
+        if (cell >= 0) {
+            if (channels(r, x, z, base, hgt, support, t, firstRow, nearest, u - nearX, v0 - nearZ, cell, withJoins, waterDistance,
+                out)) return;
+            hgt = out.height;
+        }
+        finish(r, x, z, base, hgt, t, firstRow, nearest, fu, fv, bare, withJoins, shoreRead, out);
+    }
+
+    /** The answer for a column the overlay does not decide, and the scratch the phases hand on. */
+    private static void reset(BlockSample out, double base, double waterSearch) {
+        out.exactColumn = null;
+        out.height = base;
+        out.absolute = false;
+        out.correction = 0.0;
+        out.landform = BlockSample.NONE;
+        out.water = Double.NaN;
+        out.bed = Double.NaN;
+        out.channelWidth = Double.NaN;
+        out.stream = -1;
+        out.lake = -1;
+        out.relict = -1;
+        out.terraceLevel = 0;
+        out.entrenched = -1;
+        out.cliffBand = false;
+        out.floor = Double.NaN;
+        out.relative = base;
+        out.distanceToWater = waterSearch;
+        out.sideCut = 0.0;
+        out.sideWide = 0.0;
+        out.alluvium = 0.0;
+        out.shape = 0;
+        out.bankFloor = Double.NEGATIVE_INFINITY;
+        if (out.pointDetail) {
+            out.geometrySegment = -1;
+            out.geometryParameter = Double.NaN;
+            out.depositSource = -1;
+            out.laidThickness = 0;
+        }
+    }
+
+    private static void certifiedLake(FluvialReader r, int x, int z, double base, LakeShoreRefinement.WetColumn shore,
+                                      StoredForm.Tile t, FluvialReader.ShoreTrace trace, BlockSample out) {
+        if (trace != null) trace.floorUsed = true;
+        double bed = r.rp.c4Hydraulics && r.rp.sameLakeInletBed
+            ? LakeColumns.sameLakeInletBed(r, x, z, shore.lake(), shore.level(), shore.bed(), t) : shore.bed();
+        wetted(out, base, bed, shore.level(), BlockSample.LAKE);
+        out.lake = shore.lake();
+    }
+
+    /** The ground of a shaped column goes to out.height. True when a lake wets it; {@code out} is then complete. */
+    private static boolean shapedColumn(FluvialReader r, int x, int z, double base, boolean bare, boolean withTerraces,
+                                        FluvialReader.ShoreTrace trace, StoredForm.Tile t, int firstRow, double fu, double fv,
+                                        int marks, int flags, double support, BlockSample out) {
+        double hgt = shapedGround(r, x, z, base, bare, withTerraces, trace, t, firstRow, marks, flags, support, out);
+        if ((out.shape & LAKE_NEAR) != 0 && lakeWater(r, x, z, base, t, firstRow, fu, fv, trace, out)) return true;
+        out.height = hgt;
+        return false;
+    }
+
+    /**
+     * Ground of a column whose support holds floors, lake nodes, belts, terraces or deposits, and of every bare or traced
+     * read: base + B(dz), damped toward B(zFinal) on floors. Leaves shape, plannedHeight and terraceStrength.
+     */
+    private static double shapedGround(FluvialReader r, int x, int z, double base, boolean bare, boolean withTerraces,
+                                       FluvialReader.ShoreTrace trace, StoredForm.Tile t, int firstRow, int marks, int flags,
+                                       double support, BlockSample out) {
+        StoredForm.Header h = r.h;
+        ReadParameters rp = r.rp;
+        double[] wu = out.wu;
+        double[] wv = out.wv;
+        byte[] flags2 = t.flags2;
+        short[] belt = (marks & StoredForm.SUPPORT_BELT) == 0 ? null : t.beltCorrection;
+        boolean terrace = support > 0.0 && withTerraces && (marks & StoredForm.TERRACE_MASK) != 0;
+        double strength = terrace && h.terraceDrainage != null ? h.terraceDrainage.strength(x, z) : 1.0;
+        boolean partialTerrace = strength > 0.0 && strength < 1.0;
+        boolean exclusiveFloor = false;
+        boolean raised = (marks & StoredForm.RAISED) != 0;
+        boolean deposits = support > 0.0 && !bare && (marks & StoredForm.DEPOSIT) != 0;
+        int floorMask = (deposits ? StoredForm.DEPOSIT : 0) | (terrace && strength > 0.0 ? StoredForm.TERRACE_MASK : 0);
+        // Revision 5b: a block whose base is at or above sea level takes no sea node's dz (its shoal): shoals build no beach.
+        boolean dryBase = raised && (bare || base >= h.seaLevel);
+        boolean coastal = (flags & StoredForm.OCEAN) != 0;
+        double dzq = belt == null && !(dryBase && coastal) ? RasterStencil.interpolate(t.dz, firstRow, wu, wv)
+            : RasterStencil.correctedRise(t, belt, dryBase, firstRow, wu, wv);
+        double floorW = 0.0;
+        double plainWeight = 0.0, plainHeight = 0.0;
+        double lakeW = 0.0;
+        if ((flags & FLOORS) != 0 || floorMask != 0) {
+            for (int b = 0; b < 4; b++) {
+                int row = firstRow + b * StoredForm.EDGE;
+                for (int a = 0; a < 4; a++) {
+                    int e = row + a;
+                    int f = t.flags[e];
+                    boolean ordinaryFloor = (f & (StoredForm.FLOODPLAIN | StoredForm.FILLED)) != 0;
+                    if (ordinaryFloor || (floorMask != 0 && (flags2[e] & floorMask) != 0)) {
+                        double weight = wv[b] * wu[a];
+                        floorW += weight;
+                        if ((f & StoredForm.FLOODPLAIN) != 0) {
+                            plainWeight += weight;
+                            plainHeight += weight * t.zFinal[e];
+                        }
+                        if (partialTerrace && !ordinaryFloor && weight > 0.0
+                            && (!deposits || (flags2[e] & StoredForm.DEPOSIT) == 0)) {
+                            exclusiveFloor = true;
+                        }
+                    }
+                    if ((f & StoredForm.LAKE) != 0) lakeW += wv[b] * wu[a];
+                }
+            }
+        }
+        double dz = dzq * StoredForm.DZ_QUANTUM * support;
+        floorW *= support;
+        if (trace != null) {
+            trace.tile = t;
+            trace.firstRow = firstRow;
+            trace.coastal = coastal;
+            trace.raised = raised;
+            trace.oceanExcluded = dryBase;
+            trace.floorUsed = floorW > 0.0;
+            trace.dz = dz;
+        }
+        double hgt = base + dz;
+        // Subtract the same land deposit from both surfaces that the floor rule can blend.
+        double laidHeight = 0.0;
+        if (bare && support > 0.0 && t.landLaid != null) {
+            laidHeight = RasterStencil.interpolate(t.landLaid, firstRow, wu, wv) * support;
+            hgt -= laidHeight;
+        }
+        double zf = Double.NaN;
+        if (floorW > 0.0 || lakeW > 0.0) {
+            zf = RasterStencil.interpolate(t.zFinal, firstRow, wu, wv) * StoredForm.Z_QUANTUM;
+            if (dryBase) zf -= (coastal ? RasterStencil.shoal(t, firstRow, wu, wv) : 0.0) * StoredForm.DZ_QUANTUM + laidHeight;
+        }
+        if (floorW > 0.0) {
+            double w = Math.min(1.0, floorW * 1.5);
+            // In a narrow spillway the full stencil also samples the high
+            // sides. The floodplain's share of the reference cannot exceed
+            // the contribution of its own controls. Apply one reference to
+            // cuts and lifts alike, so a low point and its drainage path see
+            // the same surface. Water keeps the original bed reference.
+            double target = zf;
+            if (rp.c4Hydraulics && plainWeight > 0) {
+                double excess = plainWeight * (zf + laidHeight) - plainHeight * StoredForm.Z_QUANTUM;
+                target -= Math.max(0, excess);
+            }
+            double damped = hgt + w * (1.0 - rp.floorDetailKeep) * (target - hgt);
+            // Below the planed surface a floor keeps at most floorHollowDepth of the base's detail: a floodplain buries hollows,
+            // and the world's base carries its tile filters' cut, which the lattice base the solver planed from does not.
+            if (hgt < target) damped = Math.max(damped, hgt + w * (target - rp.floorHollowDepth - hgt));
+            hgt = damped;
+        }
+        out.shape = (lakeW > 0.0 ? LAKE_NEAR : 0) | (terrace ? TERRACE : 0) | (exclusiveFloor ? EXCLUSIVE_FLOOR : 0)
+            | (deposits ? DEPOSITS : 0) | (raised && coastal && !bare ? RAISED_COAST : 0);
+        out.plannedHeight = zf;
+        out.terraceStrength = strength;
+        return hgt;
+    }
+
+    /** True when a lake wets this column; {@code out} is then complete. */
+    private static boolean lakeWater(FluvialReader r, int x, int z, double base, StoredForm.Tile t, int firstRow, double fu, double fv,
+                                     FluvialReader.ShoreTrace trace, BlockSample out) {
+        ReadParameters rp = r.rp;
+        int wet = LakeColumns.lakeWet(r, t, firstRow + StoredForm.EDGE + 1, fu, fv);
+        if (wet < 0) return false;
+        double level = r.v.lakeLevel[wet];
+        if (rp.lakeStrip > 0.0 && LakeColumns.lowerChannelNear(r, x, z, level, out)) return false;
+        if (trace != null) trace.floorUsed = true;
+        double bed = Math.min(out.plannedHeight, level - rp.edgeDepth);
+        if (rp.sameLakeInletBed) bed = LakeColumns.sameLakeInletBed(r, x, z, wet, level, bed, t);
+        wetted(out, base, bed, level, BlockSample.LAKE);
+        out.lake = wet;
+        return true;
+    }
+
+    /** The cell of the channel index that holds block (x, z), or -1 when no segment can reach the block. */
+    private static int channelCell(ChannelVectors v, int x, int z) {
+        int cx = (int) Math.floor((x - v.indexOriginX) / ChannelVectors.INDEX_CELL);
+        int cz = (int) Math.floor((z - v.indexOriginZ) / ChannelVectors.INDEX_CELL);
+        if (cx < 0 || cz < 0 || cx >= v.cellsX || cz >= v.cellsZ) return -1;
+        int c = cz * v.cellsX + cx;
+        return v.cellStart[c] < v.cellStart[c + 1] ? c : -1;
+    }
+
+    /**
+     * Channels: the nearest segment relative to its wetted half-width decides wetting, level and the relative bank blend.
+     * Bank floors: per stream its nearest segment, plus every segment within RING_BLOCKS of its wetted edge.
+     * Revision 5a (sideReach > 0): per stream the bank floor of its segment nearest by wetted edge, from the smoothed long
+     * profile; the ring floor after the loop from the wetted 4-neighbours' own levels; the valley side from the nearest
+     * segment and, where the width grows within reach, the wider ones within their cap, the largest lowering of all.
+     * Returns true when a channel wets the block; {@code out} is then complete. Otherwise out.height is the ground beside the
+     * channels and out.bankFloor their floor.
+     */
+    private static boolean channels(FluvialReader r, int x, int z, double base, double hgt, double support, StoredForm.Tile t,
+                                    int firstRow, int nearest, double offsetX, double offsetZ, int cell, boolean withJoins,
+                                    boolean waterDistance, BlockSample out) {
+        ChannelVectors v = r.v;
+        ReadParameters rp = r.rp;
+        int[] streamAt = r.streamAt;
+        boolean[] dryAt = r.dryAt;
+        int cz = cell / v.cellsX;
+        int cx = cell - cz * v.cellsX;
+        boolean side = rp.sideReach > 0.0;
+        boolean section = side && r.sections;
+        boolean ordinarySides = !section || !rp.c4Hydraulics;
+        double floorAbs = Double.NEGATIVE_INFINITY;
+        int bestQ = -1;
+        double bestNd = Double.POSITIVE_INFINITY;
+        double bestT = 0.0;
+        double bestD = 0.0;
+        double bestHw = 0.0;
+        int edgeQ = -1;
+        double edgeE = Double.POSITIVE_INFINITY;
+        double edgeT = 0.0;
+        double edgeW = 0.0;
+        boolean manyCandidates = false;
+        double channelDistance = rp.waterSearch;
+        beginChannels(t, firstRow, out);
+        if (ordinarySides) out.softBankSupport = softBank(t, nearest, support, rp.c4Hydraulics, out.shape);
+        if (section) DryBankCut.begin(out, hgt);
+        boolean gorgeCandidates = r.gorgeCells != null && r.gorgeCells[cell];
+        int streamEnd = -1;
+        double nearE = Double.POSITIVE_INFINITY;
+        double nearWl = 0.0;
+        double nearS = 1.0;
+        double ringFloor = Double.NEGATIVE_INFINITY;
+        int nearQ = -1;
+        double wideW = 0.0;
+        double nearT = 0.0;
+        double nearW = 0.0;
+        int streamFrom = v.cellStart[cell];
+        boolean checkWet = r.pending != null && side;
+        boolean skipDry = false;
+        for (int k = v.cellStart[cell], e = v.cellStart[cell + 1]; k < e; k++) {
+            int q = v.cellSegment[k];
+            if (!r.inOrdinaryCell(q, cx, cz)) continue;
+            if (dryAt != null && dryAt[q]) continue;
+            if (checkWet) {
+                StreamBends.Outlet head = r.pending[streamAt[q]];
+                if (head != null && head.confirmed == null) {
+                    skipDry = bestNd < 1.0 || wetAhead(r, x, z, cx, cz, k, e);
+                    checkWet = false;
+                }
+            }
+            if (!skipDry && ordinarySides && q >= streamEnd) {
+                if (!side) floorAbs = Math.max(floorAbs, streamFloor(rp, nearWl, nearS, ringFloor));
+                else if (nearQ >= 0 && ChannelBanks.sideAt(r, nearQ, nearE, nearW, wideW, hgt, gorgeCandidates)) {
+                    floorAbs = Math.max(floorAbs, ChannelBanks.streamSide(r, nearQ, nearT, nearE, nearW, wideW, hgt, x, z,
+                        cx, cz, streamFrom, k, gorgeCandidates, out));
+                }
+                streamEnd = v.start[r.streamOf(q) + 1];
+                nearE = Double.POSITIVE_INFINITY;
+                nearS = 1.0;
+                ringFloor = Double.NEGATIVE_INFINITY;
+                nearQ = -1;
+                wideW = 0.0;
+                streamFrom = k;
+            }
+            double x0 = v.x[q];
+            double z0 = v.z[q];
+            double ex = v.x[q + 1] - x0;
+            double ez = v.z[q + 1] - z0;
+            double len2 = ex * ex + ez * ez;
+            double tt = projectionT(x - x0, z - z0, ex, ez, len2);
+            double px = x0 + tt * ex - x;
+            double pz = z0 + tt * ez - z;
+            double d = Math.sqrt(px * px + pz * pz);
+            double w = v.width[q] + tt * (v.width[q + 1] - v.width[q]);
+            double hw = Math.max(0.5 * w, rp.minHalfWidth);
+            // The normalized winner in side mode is only used to wet the block.
+            // The older bank blend also needs its dry winner.
+            if (!side || !(hw > 0.0) || d < hw) {
+                double nd = d / hw;
+                if (nd < bestNd) {
+                    bestNd = nd;
+                    bestQ = q;
+                    bestT = tt;
+                    bestD = d;
+                    bestHw = hw;
+                }
+            }
+            // Once certainly wet, no dry profile is consumed. Still test
+            // every subsequent segment for a strictly better wet winner.
+            if (skipDry || section && bestNd < 1.0) continue;
+            if (waterDistance && d - hw < channelDistance) channelDistance = Math.max(0.0, d - hw);
+            if (side && d < r.ringBand[q]) {
+                if (out.candidateCount < out.candidates.length) out.candidates[out.candidateCount++] = q;
+                else manyCandidates = true;
+            }
+            if (d >= hw) {
+                double edgeDist = d - hw;
+                if (side) {
+                    // Revision 5a: a segment further than its own cap takes no part, so a stream's nearest segment is the
+                    // same in every index cell (the index lists a segment for all blocks within that cap).
+                    double cap = rp.sideReach + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
+                    if (edgeDist < cap) {
+                        if (section) {
+                            double top = r.sectionLevel(q, tt) + rp.freeboard;
+                            DryBankCut.include(out, rp, q, tt, edgeDist, hgt, top, cap);
+                        }
+                        if (ordinarySides && w > wideW) wideW = w;
+                        if (ordinarySides && edgeDist < nearE) {
+                            nearE = edgeDist;
+                            nearQ = q;
+                            nearT = tt;
+                            nearW = w;
+                        }
+                    }
+                } else {
+                    double s = edgeDist / Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
+                    if (edgeDist < nearE) {
+                        nearE = edgeDist;
+                        nearS = s;
+                        nearWl = v.water[q] + tt * (v.water[q + 1] - v.water[q]);
+                    }
+                    if (edgeDist < RING_BLOCKS && s < 1.0) {
+                        double up = len2 > 0.0 ? Math.max(0.0, tt - 1.01 / Math.sqrt(len2)) : 0.0;
+                        double wl = v.water[q] + up * (v.water[q + 1] - v.water[q]);
+                        ringFloor = Math.max(ringFloor, wl + rp.freeboard * (1.0 - s));
+                    }
+                }
+                if (edgeDist < edgeE) {
+                    edgeE = edgeDist;
+                    edgeQ = q;
+                    edgeT = tt;
+                    edgeW = w;
+                }
+            }
+        }
+        if (bestQ >= 0 && bestNd < 1.0) {
+            wetChannel(r, base, hgt, bestQ, bestT, bestNd, gorgeCandidates, out);
+            if (t.joins != null && withJoins) t.joins.apply(x, z, base, out);
+            return true;
+        }
+        if (waterDistance) out.distanceToWater = Math.min(channelDistance, out.distanceToWater);
+        if (!side) {
+            if (!rp.c4Hydraulics) out.bankFloor = Math.max(floorAbs, streamFloor(rp, nearWl, nearS, ringFloor));
+            if (bestQ >= 0) hgt = bankBlend(r, hgt, support, bestQ, bestT, bestD - bestHw, out);
+        } else if (edgeQ >= 0) {
+            if (nearQ >= 0 && ChannelBanks.sideAt(r, nearQ, nearE, nearW, wideW, hgt, gorgeCandidates)) {
+                floorAbs = Math.max(floorAbs, ChannelBanks.streamSide(r, nearQ, nearT, nearE, nearW, wideW, hgt, x, z,
+                    cx, cz, streamFrom, v.cellStart[cell + 1], gorgeCandidates, out));
+            }
+            hgt = sideBanks(r, x, z, hgt, support, t, nearest, offsetX, offsetZ, edgeQ, edgeT, edgeE, edgeW, floorAbs,
+                manyCandidates, out);
+        }
+        if (dryAt != null) hgt = relictGround(r, x, z, hgt, cell, cx, cz, out);
+        out.height = hgt;
+        return false;
+    }
+
+    private static void beginChannels(StoredForm.Tile t, int firstRow, BlockSample out) {
+        out.candidateCount = 0;
+        out.sideMost = 0.0;
+        out.sideShare = Double.POSITIVE_INFINITY;
+        out.floorTop = Double.NEGATIVE_INFINITY;
+        out.floorE = 0.0;
+        out.floorStream = -1;
+        if (out.rockTile != t) out.supportCenter = -1;
+        out.rockTile = t;
+        out.rockRow = firstRow;
+        out.rockHard = t.rock == null ? 0.0 : -1.0;
+    }
+
+    /** Whether a valley side at this column lies in the soft ground of a floodplain: read by the sides of the segments only. */
+    private static boolean softBank(StoredForm.Tile t, int nearest, double support, boolean c4Hydraulics, int shape) {
+        return support > 0.0 && c4Hydraulics && (shape & LAKE_NEAR) == 0
+            && (t.flags[nearest] & (StoredForm.FLOODPLAIN | StoredForm.FILLED | StoredForm.WALL)) == StoredForm.FLOODPLAIN
+            && (t.flags2 == null || (t.flags2[nearest] & (StoredForm.TERRACE_MASK | StoredForm.ENTRENCHED)) == 0);
+    }
+
+    /** The bed and level of a block that segment q wets, {@code nd} half-widths from its line at parameter {@code t}. */
+    private static void wetChannel(FluvialReader r, double base, double hgt, int q, double t, double nd, boolean gorgeCandidates,
+                                   BlockSample out) {
+        ChannelVectors v = r.v;
+        // Revision 4: within a bend run the level is the run's downstream one; near a vertex a block on the inner side
+        // projects behind its downstream neighbour, and a sloped level there would rise from one block to the next.
+        double wl = r.effectiveLevel(q, t);
+        double depth = v.depth[q] + t * (v.depth[q + 1] - v.depth[q]);
+        double e = Math.min(r.rp.edgeDepth, depth);
+        double r2 = nd * nd;
+        double bed = wl - (e + (depth - e) * (1.0 - r2 * r2));
+        // Revision 4: where the composed ground lies below the water (a mouth over a deeper sea or lake floor), the bed
+        // follows that ground instead of raising it.
+        if (hgt < wl) bed = Math.min(bed, hgt);
+        byte kind = r.kindAt == null ? ChannelVectors.KIND_ACTIVE : r.kindAt[q];
+        wetted(out, base, bed, wl, kind == ChannelVectors.KIND_ACTIVE ? BlockSample.CHANNEL
+            : kind == ChannelVectors.KIND_OXBOW ? BlockSample.OXBOW
+            : kind == ChannelVectors.KIND_WETLAND ? BlockSample.WETLAND : BlockSample.OPEN_BRANCH);
+        out.channelWidth = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+        out.stream = r.streamOf(q);
+        chosenGeometry(out, q, t);
+        if (gorgeCandidates) out.entrenched = ChannelBanks.gorge(v, q) ? out.stream : -1;
+        out.cliffBand = false;
+        if (kind != ChannelVectors.KIND_ACTIVE) out.relict = out.stream;
+    }
+
+    /** Revision 4 (sideReach 0): the ground within the bank zone of segment q blends toward its bank top. */
+    private static double bankBlend(FluvialReader r, double hgt, double support, int q, double t, double edge, BlockSample out) {
+        ChannelVectors v = r.v;
+        ReadParameters rp = r.rp;
+        double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+        double s = edge / Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
+        if (!(support > 0.0 && s < 1.0 && hgt >= r.h.seaLevel)) return hgt;
+        double smooth = s * s * (3.0 - 2.0 * s);
+        double top = v.water[q] + t * (v.water[q + 1] - v.water[q]) + rp.freeboard;
+        double blended = top + (hgt - top) * smooth;
+        if (rp.c4Hydraulics) blended = Math.min(blended, hgt);
+        out.landform = BlockSample.BANK;
+        out.channelWidth = w;
+        out.stream = v.streamOf(q);
+        chosenGeometry(out, q, t);
+        return support == 1.0 ? blended : hgt + support * (blended - hgt);
+    }
+
+    /**
+     * Revision 5a: dry ground hgt beside the channels, the nearest by wetted edge being segment edgeQ at parameter edgeT,
+     * distance edgeE and width edgeW. Returns the ground after the valley side; out.bankFloor takes the floor.
+     */
+    private static double sideBanks(FluvialReader r, int x, int z, double hgt, double support, StoredForm.Tile t, int nearest,
+                                    double offsetX, double offsetZ, int edgeQ, double edgeT, double edgeE, double edgeW,
+                                    double floorAbs, boolean manyCandidates, BlockSample out) {
+        ChannelVectors v = r.v;
+        ReadParameters rp = r.rp;
+        double zone = Math.max(rp.bankBlendWidths * edgeW, rp.minBankBlocks);
+        double ring = out.candidateCount > 0 ? ringWater(r, x, z, t, manyCandidates, out) : Double.NEGATIVE_INFINITY;
+        boolean ringed = ring > Double.NEGATIVE_INFINITY;
+        double ringFloor = Double.NEGATIVE_INFINITY;
+        double ringLimit = Double.POSITIVE_INFINITY;
+        // Beside a step of the water the bank does not step with it: it is at least the smoothed level of that reach.
+        if (ringed) {
+            double reference = r.referenceLevel(out.ringSegment, ChannelBanks.parameterOn(v, out.ringSegment, x, z), 0.0);
+            ringFloor = Math.max(ring, reference) + rp.freeboard * (1.0 - Math.min(1.0, edgeE / zone));
+            double localTop = ring + rp.freeboard;
+            // A low bank already beside its own water needs only freeboard or the bounded valley-side floor.
+            if (rp.localBankFreeboard && ringFloor > localTop && hgt >= ring && hgt <= localTop
+                    && (out.shape & LAKE_NEAR) == 0 && !ChannelBanks.gorge(v, edgeQ)) {
+                ringLimit = localTop;
+            }
+        }
+        boolean activeSide = r.sections ? out.highSegment >= 0 : out.sideShare < 1.0;
+        if ((support > 0.0 || ringed || r.sections) && activeSide && hgt >= r.h.seaLevel) {
+            // The valley side: the lowest of the sides of the streams around (a ring block is then held by its ring
+            // floor). Ground below the profile is left as it is.
+            if (r.sections) {
+                hgt = sectionSide(r, x, z, hgt, support, ring, t, nearest, offsetX, offsetZ, out);
+            } else if (out.sideMost > 0.0) {
+                out.sideCut = DryBankCut.MODE == DryBankCut.OFF && DryBankCut.applies(v)
+                    ? 0.0 : out.sideMost * support;
+                hgt -= out.sideCut;
+            }
+            if (edgeE < zone) {
+                out.landform = BlockSample.BANK;
+                out.channelWidth = edgeW;
+                out.stream = v.streamOf(edgeQ);
+                chosenGeometry(out, edgeQ, edgeT);
+            }
+        }
+        if (floorAbs > (ringed ? ringLimit : hgt)) floorAbs = cappedFloor(r, x, z, floorAbs, edgeQ, edgeT, edgeE < zone, out);
+        if (rp.c4Hydraulics) {
+            // Optional bank crowns require a paid exact row. Keep the seal of the actual cardinal water.
+            floorAbs = ringed ? Math.min(ringFloor, ring + rp.freeboard) : Double.NEGATIVE_INFINITY;
+        } else if (ringed) {
+            floorAbs = ringFloor > ringLimit ? Math.min(ringFloor, Math.max(ringLimit, floorAbs)) : ringFloor;
+        } else if (support < 1.0) {
+            floorAbs = support == 0.0 || floorAbs <= hgt ? Double.NEGATIVE_INFINITY : hgt + support * (floorAbs - hgt);
+        }
+        out.bankFloor = floorAbs;
+        return hgt;
+    }
+
+    /**
+     * The ring: a dry block beside channel water takes that water, at the wetted 4-neighbours' own levels, as its
+     * reference and its floor; the bank floors of other reaches and streams do not reach into it. -infinity without such water.
+     */
+    private static double ringWater(FluvialReader r, int x, int z, StoredForm.Tile t, boolean manyCandidates, BlockSample out) {
+        boolean lakeNear = (out.shape & LAKE_NEAR) != 0;
+        double ring = Double.NEGATIVE_INFINITY;
+        for (int k = 0; k < 4; k++) {
+            int nx = x + OFFSET_X[k];
+            int nz = z + OFFSET_Z[k];
+            double wl = ChannelBanks.channelWater(r, nx, nz, out, manyCandidates);
+            if (wl > ring && !(lakeNear && LakeColumns.lakeAt(r, nx, nz, t) >= 0)) {
+                ring = wl;
+                out.ringSegment = out.waterSegment;
+                out.ringParameter = out.waterParameter;
+            }
+        }
+        return ring;
+    }
+
+    private static double sectionSide(FluvialReader r, int x, int z, double hgt, double support, double ring, StoredForm.Tile t,
+                                      int nearest, double offsetX, double offsetZ, BlockSample out) {
+        StoredForm.Header h = r.h;
+        ReadParameters rp = r.rp;
+        out.sideCut = DryBankCut.section(out, rp, hgt, support, ring, t, nearest, offsetX, offsetZ, h.spacing, h, r.tiles);
+        if (rp.c4Hydraulics && rp.confinedTerrainWrites && out.sideCut < out.sideMost) {
+            out.sideCut = Math.max(out.sideCut, DryBankCut.toe(out, rp, hgt, ring));
+        }
+        out.sideMost = 0;
+        if (out.sideCut > 0) {
+            out.softBankSupport = softBank(t, nearest, support, rp.c4Hydraulics, out.shape);
+            ChannelBanks.sectionMaterial(r, hgt, ring, x, z, out);
+        }
+        return hgt - out.sideCut;
+    }
+
+    private static double cappedFloor(FluvialReader r, int x, int z, double floor, int edgeQ, double edgeT, boolean inZone, BlockSample out) {
+        ChannelVectors v = r.v;
+        out.edgeStream = r.streamAt[edgeQ];
+        out.edgeLevel = inZone ? r.effectiveLevel(edgeQ, edgeT) : Double.NEGATIVE_INFINITY;
+        out.edgeDx = v.x[edgeQ] + edgeT * ((double) v.x[edgeQ + 1] - v.x[edgeQ]) - x;
+        out.edgeDz = v.z[edgeQ] + edgeT * ((double) v.z[edgeQ + 1] - v.z[edgeQ]) - z;
+        return Math.min(floor, ChannelBanks.floorCap(r, x, z, out));
+    }
+
+    /**
+     * Revision 5c: inside the band of a dry relict reach. A paleochannel is a groove in the dry ground, its depth at the
+     * centre falling to nothing at the band's edge, cut before the floors and the land guard (a bank or shore floor
+     * still raises the block, land stays land); a dry wetland keeps the ground and gives the surface class. Such a reach is
+     * no water: it gives no level, floor or side, only its band.
+     */
+    private static double relictGround(FluvialReader r, int x, int z, double hgt, int cell, int cx, int cz, BlockSample out) {
+        ChannelVectors v = r.v;
+        int grooveQ = -1;
+        double grooveNd = Double.POSITIVE_INFINITY;
+        double grooveT = 0.0;
+        for (int k = v.cellStart[cell], e = v.cellStart[cell + 1]; k < e; k++) {
+            int q = v.cellSegment[k];
+            if (!r.dryAt[q] || !r.inOrdinaryCell(q, cx, cz)) continue;
+            double x0 = v.x[q];
+            double z0 = v.z[q];
+            double ex = v.x[q + 1] - x0;
+            double ez = v.z[q + 1] - z0;
+            double t = projectionT(x - x0, z - z0, ex, ez, ex * ex + ez * ez);
+            double px = x0 + t * ex - x;
+            double pz = z0 + t * ez - z;
+            double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+            double nd = Math.sqrt(px * px + pz * pz) / Math.max(0.5 * w, r.rp.minHalfWidth);
+            if (nd < grooveNd) {
+                grooveNd = nd;
+                grooveQ = q;
+                grooveT = t;
+            }
+        }
+        if (grooveQ < 0 || !(grooveNd < 1.0) || !(hgt >= r.h.seaLevel)) return hgt;
+        if (r.kindAt[grooveQ] == ChannelVectors.KIND_PALEOCHANNEL) {
+            double depth = v.depth[grooveQ] + grooveT * (v.depth[grooveQ + 1] - v.depth[grooveQ]);
+            double r2 = 1.0 - grooveNd * grooveNd;
+            hgt -= depth * r2 * r2;
+            out.shape |= PALEOCHANNEL;
+        } else {
+            out.shape |= DRY_WETLAND;
+        }
+        out.relict = v.streamOf(grooveQ);
+        if (out.pointDetail && out.geometrySegment < 0) chosenGeometry(out, grooveQ, grooveT);
+        return hgt;
+    }
+
+    /** Floors, the guards of land and sea, and the surface class of a dry column whose ground is hgt. */
+    private static void finish(FluvialReader r, int x, int z, double base, double hgt, StoredForm.Tile t, int firstRow, int nearest,
+                               double fu, double fv, boolean bare, boolean withJoins, ShoreRead shoreRead, BlockSample out) {
+        StoredForm.Header h = r.h;
+        ReadParameters rp = r.rp;
+        out.relative = hgt;
+        // Land stays land: a dry block whose base is at or above sea level is not lowered below it (the solver never puts land
+        // below sea level; only block-scale detail and the B-spline near ocean nodes can); it is set to sea level + landAboveSea.
+        boolean land = rp.landAboveSea != 0.0 && base >= h.seaLevel;
+        if ((out.shape & LAKE_NEAR) != 0) hgt = lakeShore(r, x, z, hgt, land, t, firstRow, out);
+        double floorAbs = out.bankFloor;
+        if ((hgt >= h.seaLevel || land) && floorAbs > Double.NEGATIVE_INFINITY) {
+            out.floor = floorAbs;
+            if (floorAbs > hgt) {
+                hgt = floorAbs;
+                out.absolute = true;
+                out.landform = BlockSample.BANK;
+            }
+        }
+        if (land && hgt < h.seaLevel) {
+            hgt = h.seaLevel + rp.landAboveSea;
+            out.absolute = true;
+        }
+        if ((out.shape & RAISED_COAST) != 0 && base < h.seaLevel) hgt = seaStaysSea(r, x, z, base, hgt, out);
+        out.height = hgt;
+        out.correction = hgt - base;
+        if (hgt < h.seaLevel) {
+            out.landform = BlockSample.SEA;
+            out.water = h.seaLevel;
+            out.bed = hgt;
+            out.distanceToWater = 0.0;
+            return;
+        }
+        if ((out.shape & (TERRACE | EXCLUSIVE_FLOOR | GROOVE)) != 0) {
+            terraceOrGroove(r, x, z, base, t, firstRow, fu, fv, bare, shoreRead, out);
+        }
+        if (out.landform == BlockSample.NONE) {
+            int nearFlags = t.flags[nearest];
+            if ((out.shape & DEPOSITS) != 0 && (t.flags2[nearest] & StoredForm.DEPOSIT) != 0) out.landform = BlockSample.DEPOSIT;
+            else if ((nearFlags & StoredForm.FLOODPLAIN) != 0) out.landform = BlockSample.FLOODPLAIN;
+            else if ((nearFlags & StoredForm.FILLED) != 0) out.landform = BlockSample.FILLED;
+            else if ((nearFlags & StoredForm.WALL) != 0) out.landform = BlockSample.WALL;
+        }
+        if (t.joins != null && withJoins) t.joins.apply(x, z, base, out);
+    }
+
+    /** The shore of a lake in the support: its cut of higher ground, then its floor, which out.bankFloor takes. */
+    private static double lakeShore(FluvialReader r, int x, int z, double hgt, boolean land, StoredForm.Tile t, int firstRow, BlockSample out) {
+        ReadParameters rp = r.rp;
+        double seaLevel = r.h.seaLevel;
+        double maxLevel = LakeColumns.maxLakeLevel(r, t, firstRow);
+        if (rp.sideReach > 0.0 && r.sections && rp.c4Hydraulics && maxLevel > Double.NEGATIVE_INFINITY
+            && hgt > Math.max(seaLevel, maxLevel + rp.freeboard)) {
+            double cut = LakeColumns.shoreCut(r, x, z, hgt, t);
+            if (cut > 0) {
+                hgt -= cut;
+                out.sideCut += cut;
+                out.relative = hgt;
+            }
+        }
+        if ((hgt >= seaLevel || land) && maxLevel > hgt) {
+            out.bankFloor = Math.max(out.bankFloor, LakeColumns.shoreFloor(r, x, z, hgt, maxLevel, t, out));
+        }
+        return hgt;
+    }
+
+    /**
+     * Revision 5b, sea stays sea: next to sediment (a shoal, a fan at the coast) a block whose base lies below sea level is
+     * not raised above sea level - edgeDepth (nor above its base, where that is higher): deposits build no new land at sea.
+     * Land that the reading without the sediment already has (a floor at a mouth) stays land, and so does every block with
+     * no sea node in its support (a hollow below sea level inland is not the sea).
+     */
+    private static double seaStaysSea(FluvialReader r, int x, int z, double base, double hgt, BlockSample out) {
+        double seaLevel = r.h.seaLevel;
+        double cap = Math.max(Math.min(base, hgt), seaLevel - r.rp.edgeDepth);
+        if (!(hgt > cap) || !(hgt < seaLevel || bareSea(r, x, z, base, out))) return hgt;
+        out.absolute = true;
+        return cap;
+    }
+
+    private static void terraceOrGroove(FluvialReader r, int x, int z, double base, StoredForm.Tile t, int firstRow, double fu, double fv,
+                                        boolean bare, ShoreRead shoreRead, BlockSample out) {
+        int shape = out.shape;
+        boolean groove = (shape & GROOVE) != 0;
+        boolean exclusiveFloor = (shape & EXCLUSIVE_FLOOR) != 0;
+        double strength = out.terraceStrength;
+        if ((shape & TERRACE) != 0 && !groove && out.landform != BlockSample.BANK) {
+            TerraceRiser.apply(t, firstRow + StoredForm.EDGE + 1, fu, fv, r.invSpacing, r.rp.riserWidth, bare, base,
+                exclusiveFloor ? 1.0 : strength, out);
+        }
+        if (exclusiveFloor) limitTerraceFloor(r, x, z, base, bare, strength, out, shoreRead);
+        if (groove && out.landform != BlockSample.BANK) {
+            out.landform = (shape & PALEOCHANNEL) != 0 ? BlockSample.PALEOCHANNEL : BlockSample.WETLAND;
+        }
+    }
+
+    /** The certificate limits the whole added dry lift when a terrace alone supplies part of the floor. */
+    private static void limitTerraceFloor(FluvialReader r, int x, int z, double base, boolean bare, double strength, BlockSample out, ShoreRead shoreRead) {
+        BlockSample reference = out.withoutTerraces;
+        if (reference == null) out.withoutTerraces = reference = new BlockSample();
+        // A hit returned above. Reuse the miss for this same-coordinate reference, except when
+        // pre-filter marking skipped the outer lookup and the reference still needs its original check.
+        sample(r, x, z, base, reference, bare, null, false, false, false,
+            shoreRead == ShoreRead.BEFORE ? ShoreRead.CHECK_BASE : ShoreRead.RESOLVED, null);
+        if (Double.isNaN(reference.water) && out.height > reference.height) {
+            out.height = TerraceDrainage.blend(reference.height, out.height, strength);
+            out.relative = TerraceDrainage.blend(reference.relative, out.relative, strength);
+            out.correction = out.height - base;
+            out.absolute |= reference.absolute;
+        }
+    }
+
+    private static void chosenGeometry(BlockSample out, int segment, double parameter) {
+        if (out.pointDetail) {
+            out.geometrySegment = segment;
+            out.geometryParameter = parameter;
+        }
+    }
+
+    /** The old clamped quotient, with the two finite-length endpoint cases decided before division. */
+    private static double projectionT(double x, double z, double ex, double ez, double length2) {
+        if (!(length2 > 0.0)) return 0.0;
+        double dot = x * ex + z * ez;
+        if (dot > 0.0 && dot < length2) return dot / length2;
+        if (length2 < Double.POSITIVE_INFINITY) {
+            if (dot <= 0.0) return 0.0;
+            if (dot >= length2) return 1.0;
+        }
+        return Math.max(0.0, Math.min(1.0, dot / length2));
+    }
+
+    private static boolean bareSea(FluvialReader r, int x, int z, double base, BlockSample out) {
+        BlockSample s = out.bare;
+        if (s == null) out.bare = s = new BlockSample();
+        r.sampleBare(x, z, base, s);
+        return s.landform == BlockSample.SEA;
+    }
+
+    /** Bank floor of one stream: its nearest segment's when the cell is in that segment's bank zone, and the ring floors. */
+    private static double streamFloor(ReadParameters rp, double nearWl, double nearS, double ringFloor) {
+        return nearS < 1.0 ? Math.max(ringFloor, nearWl + rp.freeboard * (1.0 - nearS)) : ringFloor;
+    }
+
+    private static void wetted(BlockSample out, double base, double bed, double level, byte landform) {
+        out.height = bed;
+        out.absolute = true;
+        out.correction = bed - base;
+        out.water = level;
+        out.bed = bed;
+        out.relative = Double.NaN;
+        out.landform = landform;
+        out.distanceToWater = 0.0;
+    }
+
+    // An earlier dry candidate can project onto a lake's approach even
+    // when a later segment wets this very block. Before the first unresolved
+    // side in a cell, rule out that otherwise entirely unused dependency.
+    private static boolean wetAhead(FluvialReader r, int x, int z, int cx, int cz, int from, int end) {
+        ChannelVectors v = r.v;
+        ReadParameters rp = r.rp;
+        boolean[] dryAt = r.dryAt;
+        for (int k = from; k < end; k++) {
+            int q = v.cellSegment[k];
+            if (!r.inOrdinaryCell(q, cx, cz) || dryAt != null && dryAt[q]) continue;
+            double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
+            double t = projectionT(x - (double) v.x[q], z - (double) v.z[q], ex, ez, ex * ex + ez * ez);
+            double dx = v.x[q] + t * ex - x, dz = v.z[q] + t * ez - z;
+            double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+            double half = Math.max(0.5 * w, rp.minHalfWidth);
+            if (Math.sqrt(dx * dx + dz * dz) / half < 1.0) return true;
+        }
+        return false;
+    }
+}

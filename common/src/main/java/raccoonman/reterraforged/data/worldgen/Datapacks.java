@@ -22,6 +22,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.resources.RegistryDataLoader;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.data.worldgen.preset.OverworldTerrainCensus;
 import raccoonman.reterraforged.data.worldgen.preset.PresetConfiguredFeatures;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.tags.RTFBlockTagsProvider;
@@ -69,6 +70,7 @@ public class Datapacks {
 		packGenerator.addProvider((output) -> {
 			return DataGenUtil.createRegistryProvider(output, lookup);
 		});
+		packGenerator.addProvider((output) -> OverworldTerrainCensus.export(preset, registryAccess, output));
 		packGenerator.addProvider((output) -> {
 			return new RTFDensityFunctionTagsProvider(output, lookup);
 		});

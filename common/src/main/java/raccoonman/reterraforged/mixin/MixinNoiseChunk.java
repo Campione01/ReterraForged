@@ -6,6 +6,7 @@ import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
@@ -24,7 +25,9 @@ import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
+import raccoonman.reterraforged.compat.hooks.OptionalHooks;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ClampToNearestUnit;
@@ -40,16 +43,7 @@ class MixinNoiseChunk {
 	@Nullable
 	private Tile.Chunk chunk;
 	private CellSampler.Cache2d cache2d;
-	private static final boolean C2ME_PRESENT = isC2MEPresent();
-
-	private static boolean isC2MEPresent() {
-		try {
-			Class.forName("com.ishland.c2me.base.common.GlobalExecutors");
-			return true;
-		} catch(ClassNotFoundException e) {
-			return false;
-		}
-	}
+	private static final boolean C2ME_PRESENT = OptionalHooks.c2meScheduler();
 
 	@Shadow
     @Final
@@ -79,7 +73,9 @@ class MixinNoiseChunk {
 		GeneratorContext generatorContext;
 		// Base-height and base-column queries use a one-cell NoiseChunk but still
 		// require the same block-resolution Tile data as full chunk generation.
-		if((Object) randomState instanceof RTFRandomState rtfRandomState && (generatorContext = rtfRandomState.generatorContext()) != null) {
+		// Only a search that reads the land without rivers has no tile: every tile holds the rivers.
+		if((Object) randomState instanceof RTFRandomState rtfRandomState && (generatorContext = rtfRandomState.generatorContext()) != null
+				&& !HydrologySearch.readsLand()) {
 			if(C2ME_PRESENT) {
 				generatorContext.cache.queueAtChunk(this.chunkX, this.chunkZ);
 			}
@@ -102,26 +98,24 @@ class MixinNoiseChunk {
 			@Nullable
 			Preset preset = rtfRandomState.preset();
 			if(preset != null && rtfRandomState.generatorContext() != null) {
-				WorldSettings.Properties props = preset.world().properties;
-				if(noiseGeneratorSettings.seaLevel() != props.seaLevel) {
-					return fluidPicker;
-				}
-				if(noiseSettings.height() != props.worldHeight) {
-					return fluidPicker;
-				}
-				int lavaLevel = props.lavaLevel;
-		        Aquifer.FluidStatus lava = new Aquifer.FluidStatus(lavaLevel, Blocks.LAVA.defaultBlockState());
-		        int seaLevel = noiseGeneratorSettings.seaLevel();
-		        Aquifer.FluidStatus defaultFluid = new Aquifer.FluidStatus(seaLevel, noiseGeneratorSettings.defaultFluid());
-		        return (x, y, z) -> {
-		            if (y < Math.min(lavaLevel, seaLevel)) {
-		                return lava;
-		            }
-		            return defaultFluid;
-		        };
+				return reterraforged$presetFluidPicker(fluidPicker, noiseSettings, noiseGeneratorSettings, preset.world().properties);
 			}
 		}
 		return fluidPicker;
+	}
+
+	@Unique
+	private static Aquifer.FluidPicker reterraforged$presetFluidPicker(Aquifer.FluidPicker original, NoiseSettings shape,
+			NoiseGeneratorSettings settings, WorldSettings.Properties props) {
+		// Built-in presets already use vanilla's lava level. Preserve the supplied picker exactly.
+		if (props.lavaLevel == -54 || settings.seaLevel() != props.seaLevel
+				|| shape.minY() != -props.worldDepth || shape.height() != props.worldDepth + props.worldHeight) {
+			return original;
+		}
+		int cutoff = Math.min(props.lavaLevel, props.seaLevel);
+		var lava = new Aquifer.FluidStatus(props.lavaLevel, Blocks.LAVA.defaultBlockState());
+		var fluid = new Aquifer.FluidStatus(props.seaLevel, settings.defaultFluid());
+		return (x, y, z) -> y < cutoff ? lava : fluid;
 	}
 
 	@Inject(

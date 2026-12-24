@@ -12,12 +12,30 @@ import raccoonman.reterraforged.world.worldgen.biome.RTFClimateSampler;
 @Implements(@Interface(iface = RTFClimateSampler.class, prefix = "reterraforged$RTFClimateSampler$"))
 class MixinClimateSampler {
 	private BlockPos spawnSearchCenter = BlockPos.ZERO;
-	
+	private BlockPos spawnPenaltyOrigin = BlockPos.ZERO;
+	private RTFClimateSampler.SpawnLand spawnLand;
+
 	public void reterraforged$RTFClimateSampler$setSpawnSearchCenter(BlockPos spawnSearchCenter) {
 		this.spawnSearchCenter = spawnSearchCenter;
 	}
-	
+
 	public BlockPos reterraforged$RTFClimateSampler$getSpawnSearchCenter() {
 		return this.spawnSearchCenter;
+	}
+
+	public void reterraforged$RTFClimateSampler$setSpawnPenaltyOrigin(BlockPos spawnPenaltyOrigin) {
+		this.spawnPenaltyOrigin = spawnPenaltyOrigin;
+	}
+
+	public BlockPos reterraforged$RTFClimateSampler$getSpawnPenaltyOrigin() {
+		return this.spawnPenaltyOrigin;
+	}
+
+	public void reterraforged$RTFClimateSampler$setSpawnLand(RTFClimateSampler.SpawnLand spawnLand) {
+		this.spawnLand = spawnLand;
+	}
+
+	public RTFClimateSampler.SpawnLand reterraforged$RTFClimateSampler$getSpawnLand() {
+		return this.spawnLand;
 	}
 }

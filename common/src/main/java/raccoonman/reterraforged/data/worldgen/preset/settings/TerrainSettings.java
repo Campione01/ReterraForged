@@ -52,7 +52,8 @@ public class TerrainSettings {
     		Codec.FLOAT.fieldOf("globalVerticalScale").forGetter((o) -> o.globalVerticalScale),
     		Codec.FLOAT.fieldOf("globalHorizontalScale").forGetter((o) -> o.globalHorizontalScale),
     		Codec.BOOL.fieldOf("fancyMountains").forGetter((o) -> o.fancyMountains),
-    		Codec.BOOL.optionalFieldOf("legacyMountainScaling", true).forGetter((o) -> o.legacyMountainScaling)
+            Codec.BOOL.optionalFieldOf("legacyMountainScaling", true).forGetter((o) -> o.legacyMountainScaling),
+            Codec.BOOL.optionalFieldOf("crossFadeRegionBorders", false).forGetter((o) -> o.crossFadeRegionBorders)
     	).apply(instance, General::new));
     	
         public int terrainSeedOffset;
@@ -61,18 +62,24 @@ public class TerrainSettings {
         public float globalHorizontalScale;
         public boolean fancyMountains;
         public boolean legacyMountainScaling;
+        public boolean crossFadeRegionBorders;
         
         public General(int terrainSeedOffset, int terrainRegionSize, float globalVerticalScale, float globalHorizontalScale, boolean fancyMountains, boolean legacyMountainScaling) {
+            this(terrainSeedOffset, terrainRegionSize, globalVerticalScale, globalHorizontalScale, fancyMountains, legacyMountainScaling, false);
+        }
+
+        public General(int terrainSeedOffset, int terrainRegionSize, float globalVerticalScale, float globalHorizontalScale, boolean fancyMountains, boolean legacyMountainScaling, boolean crossFadeRegionBorders) {
         	this.terrainSeedOffset = terrainSeedOffset;
         	this.terrainRegionSize = terrainRegionSize;
         	this.globalVerticalScale = globalVerticalScale;
         	this.globalHorizontalScale = globalHorizontalScale;
         	this.fancyMountains = fancyMountains;
         	this.legacyMountainScaling = legacyMountainScaling;
+            this.crossFadeRegionBorders = crossFadeRegionBorders;
         }
         
         public General copy() {
-        	return new General(this.terrainSeedOffset, this.terrainRegionSize, this.globalVerticalScale, this.globalHorizontalScale, this.fancyMountains, this.legacyMountainScaling);
+            return new General(this.terrainSeedOffset, this.terrainRegionSize, this.globalVerticalScale, this.globalHorizontalScale, this.fancyMountains, this.legacyMountainScaling, this.crossFadeRegionBorders);
         }
     }
     

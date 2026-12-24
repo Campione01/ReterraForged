@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import java.util.function.Predicate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.concurrent.locks.StampedLock;
 
@@ -12,6 +13,8 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	private int capacity;
 	private StampedLock lock;
 	private Long2ObjectLinkedOpenHashMap<T> map;
+	// Grows only under the write lock. Whoever reads the new count therefore finds the change it stands for.
+	private volatile int changes;
 
 	public StampedBoundLongMap(int size) {
 		this.capacity = size;
@@ -30,9 +33,15 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	}
 
 	@Override
+	public int changes() {
+		return this.changes;
+	}
+
+	@Override
 	public void clear() {
 		long stamp = this.lock.writeLock();
 		try {
+			this.changes++;
 			this.map.clear();
 		} finally {
 			this.lock.unlockWrite(stamp);
@@ -43,6 +52,7 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	public void remove(long key) {
 		long stamp = this.lock.writeLock();
 		try {
+			this.changes++;
 			this.map.remove(key);
 		} finally {
 			this.lock.unlockWrite(stamp);
@@ -54,6 +64,7 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 		long stamp = this.lock.writeLock();
 		T t;
 		try {
+			this.changes++;
 			t = this.map.remove(key);
 		} finally {
 			this.lock.unlockWrite(stamp);
@@ -72,6 +83,7 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 			while (iterator.hasNext()) {
 				Long2ObjectMap.Entry<T> entry = (Long2ObjectMap.Entry<T>) iterator.next();
 				if (predicate.test((T) entry.getValue())) {
+					this.changes++;
 					iterator.remove();
 				}
 			}
@@ -85,6 +97,7 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	public void put(long key, T t) {
 		long stamp = this.lock.writeLock();
 		try {
+			this.changes++;
 			this.map.put(key, t);
 		} finally {
 			this.lock.unlockWrite(stamp);
@@ -94,6 +107,17 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	@Override
 	public T get(long key) {
 		long stamp = this.lock.readLock();
+		try {
+			return this.map.get(key);
+		} finally {
+			this.lock.unlockRead(stamp);
+		}
+	}
+
+	@Override
+	public T getIfAvailable(long key, Supplier<? extends RuntimeException> unavailable) {
+		long stamp = this.lock.tryReadLock();
+		if (stamp == 0L) throw unavailable.get();
 		try {
 			return this.map.get(key);
 		} finally {
@@ -114,6 +138,7 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 		}
 		long writeStamp = this.lock.writeLock();
 		try {
+			this.changes++;
 			if (this.map.size() >= this.capacity) {
 				this.map.removeFirst();
 			}

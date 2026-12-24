@@ -27,12 +27,15 @@ import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.feature.ErodeFeature.Config;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
 public class ErodeFeature extends Feature<Config> {
 
@@ -60,6 +63,8 @@ public class ErodeFeature extends Feature<Config> {
 			Noise desertErosionVariance = makeDesertErosionVariance(levels);
 			BlockPos.MutableBlockPos pos = new MutableBlockPos();
 			Config config = placeContext.config();
+			@Nullable
+			GeneratorContext fluvial = fluvialContext(generatorContext, chunkPos);
 			for(int x = 0; x < 16; x++) {
 				for(int z = 0; z < 16; z++) {
 					int worldX = chunkPos.getBlockX(x);
@@ -67,13 +72,14 @@ public class ErodeFeature extends Feature<Config> {
 					
 					Cell cell = tileChunk.getCell(x, z);
 					int scaledY = levels.scale(cell.height);
+					if (fluvial != null && hasDressedSurface(cell, scaledY, chunk)) continue;
 					int surfaceY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
 					Holder<Biome> biome = level.getBiome(pos.set(worldX, surfaceY, worldZ));
 					
 					pos.set(worldX, surfaceY, worldZ);
 					
 					if(biome.is(Biomes.DESERT)) {
-						erodeDesert(desertErosionVariance, levels, chunk, cell, pos, surfaceY);
+						erodeDesert(fluvial, desertErosionVariance, levels, chunk, cell, pos, surfaceY);
 						continue;
 					}
 					
@@ -93,6 +99,13 @@ public class ErodeFeature extends Feature<Config> {
 		}
 	}
 	
+	static boolean hasDressedSurface(Cell cell, int floorY, ChunkAccess chunk) {
+		var exact = cell.fluvialBlock;
+		return exact != null && exact.solidTopY() == floorY
+			&& (exact.materialDepth() > 0 || exact.bareBedrock() || !exact.layers().isEmpty() || !exact.faces().isEmpty())
+			&& FluvialReader.materialFits(exact, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight());
+	}
+
 	// TODO expose this to config
 	@Deprecated(forRemoval = true)
 	private static Noise makeDesertErosionVariance(Levels levels) {
@@ -100,8 +113,24 @@ public class ErodeFeature extends Feature<Config> {
 		return Noises.mul(noise, levels.scale(16));
 	}
 	
-	// TODO ^
-	private static void erodeDesert(Noise variance, Levels levels, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
+	/**
+	 * The context to ask for the overlay's water in this chunk, or null: REALISTIC off (no overlay, only this null check) or an
+	 * overlay that does not reach the chunk.
+	 */
+	@Nullable
+	public static GeneratorContext fluvialContext(GeneratorContext context, ChunkPos chunkPos) {
+		FluvialOverlay overlay = context.fluvialOverlay();
+		return overlay != null && overlay.intersects(chunkPos.getMinBlockX(), chunkPos.getMinBlockZ(), chunkPos.getMaxBlockX(), chunkPos.getMaxBlockZ()) ? context : null;
+	}
+
+	// The chunk still owns the filtered cell even if its tile has left the cache.
+	static boolean desertWetted(GeneratorContext fluvial, Cell cell) {
+		return WaterSurfaceResolver.surfaceY(cell, fluvial.levels) != WaterSurfaceResolver.NO_WATER;
+	}
+
+	// surfaceY is WORLD_SURFACE_WG, the water top in a wetted column: the crust would cap or plug the overlay's water, so wetted
+	// columns are left alone. Check for water only once the crust would be written.
+	static void erodeDesert(@Nullable GeneratorContext fluvial, Noise variance, Levels levels, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
 		float min = levels.ground(10);
 		float threshold = levels.ground(40);
 
@@ -115,6 +144,9 @@ public class ErodeFeature extends Feature<Config> {
 
         float value = cell.height + variance.compute(pos.getX(), pos.getZ(), 0);
         if (cell.gradient > 0.3F || value > threshold) {
+            if (fluvial != null && desertWetted(fluvial, cell)) {
+                return;
+            }
             BlockState state = Blocks.SMOOTH_SANDSTONE.defaultBlockState();
 
             if (value > threshold) {
@@ -194,13 +226,18 @@ public class ErodeFeature extends Feature<Config> {
         }
 	}
 	
-    private static BlockState getMaterial(Config config, Noise rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
+    static BlockState getMaterial(Config config, Noise rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
     	int x = pos.getX();
     	int z = pos.getZ();
-        float height = cell.height + rand.compute(x, z, 0) * config.heightModifier();
-        float steepness = cell.gradient + rand.compute(x, z, 1) * config.slopeModifier();
+        float heightNoise = rand.compute(x, z, 0) * config.heightModifier();
+        float slopeNoise = rand.compute(x, z, 1) * config.slopeModifier();
+        float height = cell.height + heightNoise;
+        float steepness = cell.gradient + slopeNoise;
+        boolean hasSubstrate = Float.isFinite(cell.fluvialBankBaseHeight);
+        float rockHeight = hasSubstrate ? cell.fluvialBankBaseHeight + heightNoise : height;
+        float rockSlope = hasSubstrate ? cell.fluvialBankBaseGradient + slopeNoise : steepness;
 
-        if (steepness > config.rockSteepness() || height > ColumnDecorator.sampleNoise(x, z, config.rockVar(), config.rockMin())) {
+        if (rockSlope > config.rockSteepness() || rockHeight > ColumnDecorator.sampleNoise(x, z, config.rockVar(), config.rockMin())) {
             return rock(middle);
         }
 

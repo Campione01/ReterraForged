@@ -63,6 +63,11 @@ public class Presets {
 		); 
 	}
 	
+	// The editor's Create button starts from the built-in legacy preset.
+	public static Preset makeNewPreset() {
+		return makeLegacyDefault();
+	}
+	
 	public static Preset makeLegacyDefault() {
 		return new Preset(
 			new WorldSettings(

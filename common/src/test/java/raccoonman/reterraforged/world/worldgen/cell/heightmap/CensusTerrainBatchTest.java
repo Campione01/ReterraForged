@@ -1,0 +1,316 @@
+package raccoonman.reterraforged.world.worldgen.cell.heightmap;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import com.mojang.serialization.Lifecycle;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import raccoonman.reterraforged.data.worldgen.preset.PresetTerrainTypeNoise;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.registries.RTFRegistries;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.continent.Continent;
+import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper2;
+import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper3;
+import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.Blender;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.OceanPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionLerper;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionSelector;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+
+class CensusTerrainBatchTest {
+    private final Field[] cellFields = Arrays.stream(Cell.class.getFields())
+            .filter(field -> !Modifier.isStatic(field.getModifiers())).toArray(Field[]::new);
+
+    @BeforeAll
+    static void bootstrap() {
+        TestContexts.bootstrapMinecraft();
+    }
+
+    @Test
+    void sharedGroundCacheAcrossShiftedSeedsMatchesPointSampling() {
+        var pointMap = inlandHeightmap();
+        var batch = new CensusTerrainBatch(inlandHeightmap(), 256);
+        var cells = new Cell[256];
+        var x = new float[256];
+        var z = new float[256];
+        for (int i = 0; i < cells.length; i++) {
+            cells[i] = new Cell.GeometrySample();
+            x[i] = i % 16;
+            z[i] = i / 16;
+        }
+        batch.lattice(cells, x, z, cells.length);
+        var point = new Cell.GeometrySample();
+        for (int i = 0; i < cells.length; i++) {
+            pointMap.applyLatticeTerrain(point.reset(), x[i], z[i]);
+            assertEquals(Float.floatToRawIntBits(point.height), Float.floatToRawIntBits(cells[i].height),
+                    "ground at " + x[i] + "," + z[i]);
+        }
+    }
+
+    @Test
+    void latticeShapesTheBayWhileFiltersKeepTheOriginalBed() throws Exception {
+        var preset = CoastalProfileContinuityTest.bayPreset();
+        var oracle = context(preset, 42);
+        var world = context(preset.copy(), 42);
+        try {
+            var point = oracle.generator.getHeightmap();
+            var batch = world.generator.getHeightmap().terrainBatch(256);
+            var x = new float[256];
+            var z = new float[256];
+            for (int i = 0; i < x.length; i++) {
+                x[i] = -57008 + i % 16;
+                z[i] = 64145 + i / 16;
+            }
+            var lattice = compare(point, batch, x, z, 256, true);
+            var filters = compare(point, batch, x, z, 256, false);
+            assertTrue(lattice[0].height > filters[0].height + point.levels().scale(5), "active wet-bed profile");
+        } finally {
+            world.close();
+            oracle.close();
+        }
+    }
+
+    @Test
+    void denseAndClippedRowsKeepCallerOrderAcrossStridesAndResets() throws Exception {
+        var preset = TestContexts.preset();
+        preset.world().properties.oceanDepth = 160;
+        preset.island().enableArchipelago = true;
+        preset.island().generationMode = IslandGenerationMode.ENHANCED;
+        preset.island().islandDensity = 0.9F;
+        var oracle = context(preset, 29);
+        var world = context(preset.copy(), 29);
+        try {
+            var point = oracle.generator.getHeightmap();
+            var map = world.generator.getHeightmap();
+            var x = new float[256];
+            var z = new float[256];
+            // Cross continent, terrain-region and gradient-cell boundaries in the same batch.
+            for (int i = 0; i < x.length; i++) {
+                int lane = (73 * i + 19) & 255;
+                x[i] = -32013 + (lane % 16) * 4319;
+                z[i] = -31283 + (lane / 16) * 4001;
+            }
+            // A zoomed, off-grid pair takes this batch beyond the 16-axis cache.
+            x[0] += 0.25F;
+            z[0] -= 0.5F;
+            var nativeBatch = map.terrainBatch(256);
+            var lattice = compare(point, nativeBatch, x, z, 256, true);
+            var filters = compare(point, nativeBatch, x, z, 256, false);
+            assertTrue(Arrays.stream(lattice).anyMatch(c -> c.height < 0 && c.seabedHeight < 0), "exposed deep floor");
+            assertTrue(Arrays.stream(filters).anyMatch(c -> c.height == 0 && c.seabedHeight < 0), "retained deep floor");
+            assertTrue(Arrays.stream(filters).anyMatch(c -> IslandGenerationPolicy.isIslandTerrain(c.terrain)));
+            assertTrue(Arrays.stream(filters).anyMatch(c -> c.continentCellX != filters[0].continentCellX));
+
+            // Both beach octaves fit inside one gradient cell, even at the largest stride.
+            var reference = withBeach(point, 50);
+            var batch = new TerrainBatch(withBeach(map, 50), 256, true);
+            for (int stride : new int[] {12, 16, 64}) {
+                for (int i = 0; i < x.length; i++) {
+                    x[i] = -1920 + (i % 16) * stride;
+                    z[i] = -1920 + (i / 16) * stride;
+                }
+                compare(reference, batch, x, z, 256, true);
+                compare(reference, batch, x, z, 256, false);
+                assertTrue(batch.rowCacheHits() >= 2, "dense stride " + stride);
+                assertEquals(0, batch.duplicateEvaluations());
+
+                // Permute a clipped 13 x 11 window, leave holes and retain the old tail.
+                for (int i = 0; i < 79; i++) {
+                    int lane = (73 * i + 11) % (13 * 11);
+                    x[i] = -1920 + (2 + lane % 13) * stride;
+                    z[i] = -1920 + (3 + lane / 13) * stride;
+                }
+                batch.reset();
+                compare(reference, batch, x, z, 79, false);
+                assertTrue(batch.rowCacheHits() >= 2, "clipped stride " + stride);
+                assertEquals(0, batch.duplicateEvaluations());
+                compare(reference, batch, x, z, 79, true);
+            }
+            x[2] = x[0];
+            z[2] = z[0];
+            compare(reference, batch, x, z, 3, false);
+            assertEquals(1, batch.duplicateEvaluations());
+            compare(reference, batch, x, z, 0, true);
+            assertEquals(0, batch.duplicateEvaluations());
+            batch.reset();
+            compare(reference, batch, x, z, 1, false);
+
+            // Change only the actual beach seed, keeping all other terrain inputs fixed.
+            var mutated = withBeach(map, 51).terrainBatch(256);
+            var mismatch = assertThrows(AssertionError.class, () -> compare(reference, mutated, x, z, 79, false));
+            assertTrue(mismatch.getMessage().contains("beachNoise"), mismatch::getMessage);
+        } finally {
+            world.close();
+            oracle.close();
+        }
+    }
+
+    // Small continents and regions, so that dense batches cross their borders, the coast band and skipped continents.
+    @Test
+    void siteSearchesOverTheLanesMatchThePointSampler() throws Exception {
+        for (int variant = 0; variant < 3; variant++) {
+            var preset = TestContexts.preset();
+            var continent = preset.world().continent;
+            continent.continentScale = 400;
+            continent.continentSkipping = variant == 0 ? 0.0F : 0.4F;
+            continent.continentSizeVariance = variant == 1 ? 0.0F : 0.3F;
+            preset.terrain().general.terrainRegionSize = 300;
+            preset.island().enableArchipelago = variant != 0;
+            preset.island().generationMode = variant == 2 ? IslandGenerationMode.LEGACY : IslandGenerationMode.ENHANCED;
+            preset.rivers().hydrologyMode = variant == 2 ? HydrologyMode.FLAT : HydrologyMode.REALISTIC;
+            var oracle = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 5, TestContexts.TILE_SIZE, 1,
+                TestContexts.BATCH_COUNT, null);
+            var world = GeneratorContext.makeUncached(preset.copy(), TestContexts.noise(preset), 5, TestContexts.TILE_SIZE, 1,
+                TestContexts.BATCH_COUNT, null);
+            try {
+                var point = oracle.generator.getHeightmap();
+                var batch = world.generator.getHeightmap().terrainBatch(256);
+                var random = new Random(variant);
+                var x = new float[256];
+                var z = new float[256];
+                int regionBorders = 0, centreBorders = 0, coasts = 0, skipped = 0;
+                for (int round = 0; round < 240; round++) {
+                    int stride = new int[] {1, 12, 40}[round % 3], left = random.nextInt(20_000) - 10_000, top = random.nextInt(20_000) - 10_000;
+                    int n = round % 5 == 0 ? 1 + random.nextInt(256) : 256;
+                    for (int i = 0; i < x.length; i++) {
+                        x[i] = left + i % 16 * stride;
+                        z[i] = top + i / 16 * stride;
+                    }
+                    var cells = compare(point, batch, x, z, n, round % 2 == 0);
+                    boolean region = false, centre = false;
+                    for (int i = 0; i < n; i++) {
+                        var cell = cells[i];
+                        region |= cell.terrainRegionId != cells[0].terrainRegionId;
+                        centre |= cell.continentX != cells[0].continentX;
+                        if (cell.continentEdge > point.controlPoints().shallowOcean && cell.continentEdge < point.controlPoints().inland) coasts++;
+                        if (cell.continentId == 0.0F && cell.continentDistance > 0.1F) skipped++;
+                    }
+                    if (region) regionBorders++;
+                    if (centre) centreBorders++;
+                }
+                String seen = "variant " + variant + ": " + regionBorders + ", " + centreBorders + ", " + coasts + ", " + skipped;
+                assertTrue(regionBorders > 20 && centreBorders > 20 && coasts > 1_000, seen);
+                assertEquals(variant != 0, skipped > 1_000, seen);
+            } finally {
+                world.close();
+                oracle.close();
+            }
+        }
+    }
+
+    @Test
+    void invalidLengthsAreRejectedBeforeSampling() {
+        var map = inlandHeightmap();
+        var batch = map.terrainBatch(1);
+        var cells = new Cell[] {new Cell(), new Cell()};
+        var x = new float[2];
+        var z = new float[2];
+        assertThrows(IllegalArgumentException.class, () -> batch.filters(cells, x, z, -1));
+        assertThrows(IllegalArgumentException.class, () -> batch.filters(cells, x, z, 2));
+        assertThrows(IllegalArgumentException.class, () -> batch.lattice(cells, x, z, -1));
+        assertThrows(IllegalArgumentException.class, () -> batch.lattice(cells, x, z, 2));
+        assertThrows(IllegalArgumentException.class, () -> batch.filters(cells, new float[0], z, 1));
+        assertThrows(IllegalArgumentException.class, () -> batch.lattice(cells, x, new float[0], 1));
+        assertThrows(IllegalArgumentException.class, () -> batch.filters(new Cell[0], x, z, 1));
+        assertThrows(IllegalStateException.class, () -> map.terrainBatch(256).cost(null, -1));
+    }
+
+    private static GeneratorContext context(Preset preset, int seed) {
+        preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+        return GeneratorContext.makeUncached(preset, TestContexts.noise(preset), seed,
+                TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT, null);
+    }
+
+    private static Heightmap withBeach(Heightmap map, int seed) {
+        return new Heightmap(map.terrain(), map.region(), map.continent(), map.climate(), map.levels(),
+                map.controlPoints(), map.terrainFrequency(), Noises.perlin2(seed, 9000, 2), map.fakeWaterBiomeResolver(),
+                map.skipsIslandRivers(), map.shoreDepth(), map.unclampedSeabed(), map.coastalProfile());
+    }
+
+    private Cell[] compare(Heightmap point, TerrainBatch batch, float[] x, float[] z, int n, boolean lattice)
+            throws IllegalAccessException {
+        var cells = new Cell[x.length];
+        var tail = new Cell();
+        tail.height = -1234.5F;
+        for (int i = 0; i < cells.length; i++) {
+            cells[i] = lattice ? new Cell.GeometrySample() : new Cell();
+            if (i >= n) cells[i].copyFrom(tail);
+        }
+        var owned = cells.clone();
+        var beforeX = x.clone();
+        var beforeZ = z.clone();
+        if (lattice) batch.lattice(cells, x, z, n);
+        else batch.filters(cells, x, z, n);
+        assertArrayEquals(beforeX, x);
+        assertArrayEquals(beforeZ, z);
+        for (int i = 0; i < cells.length; i++) {
+            assertSame(owned[i], cells[i]);
+            Cell expected = tail;
+            if (i < n) {
+                expected = lattice ? new Cell.GeometrySample() : new Cell();
+                if (lattice) point.applyLatticeTerrain(expected, x[i], z[i]);
+                else point.applyTerrainForFilters(expected, x[i], z[i]);
+            }
+            String where = (lattice ? "lattice" : "filters") + " lane " + i + "/" + n + " at " + x[i] + "," + z[i];
+            for (Field field : cellFields) {
+                if (field.getType() == float.class) {
+                    assertEquals(Float.floatToRawIntBits(field.getFloat(expected)),
+                            Float.floatToRawIntBits(field.getFloat(cells[i])), () -> where + " " + field.getName());
+                } else {
+                    assertEquals(field.get(expected), field.get(cells[i]), () -> where + " " + field.getName());
+                }
+            }
+        }
+        return cells;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Heightmap inlandHeightmap() {
+        // At the origin the first read caches zero. The shifted seed alone would give nonzero noise.
+        Noise cached = Noises.cache2d(Noises.white(0, 1));
+        var registry = new MappedRegistry<>(RTFRegistries.NOISE, Lifecycle.stable());
+        var ground = registry.register(PresetTerrainTypeNoise.GROUND,
+                Noises.add(cached, Noises.shiftSeed(cached, 32)), RegistrationInfo.BUILT_IN);
+        registry.freeze();
+
+        var zero = Noises.zero();
+        var recipe = new TerrainPopulator(TerrainType.FLATS, new Noises.HolderHolder(ground), zero, zero, zero, 1.0F);
+        var regional = new RegionLerper(recipe, new RegionSelector(List.of(recipe)));
+        var land = new Blender(zero, regional, recipe, 0.3F, 0.8F, 0.5F);
+        var ocean = new OceanPopulator(TerrainType.DEEP_OCEAN, zero);
+        var points = TestContexts.preset().world().controlPoints;
+        var sea = new ContinentLerper3(ocean, ocean, ocean, points.deepOcean, points.shallowOcean, points.coast);
+        var terrain = new ContinentLerper2(sea, land, points.shallowOcean, points.inland);
+        var continent = new Continent() {
+            @Override public void apply(Cell cell, float x, float z) { cell.continentEdge = 1.0F; }
+            @Override public float getEdgeValue(float x, float z) { return 1.0F; }
+            @Override public long getNearestCenter(float x, float z) { throw new UnsupportedOperationException(); }
+            @Override public Rivermap getRivermap(int x, int z) { throw new UnsupportedOperationException(); }
+        };
+        return new Heightmap(terrain, (cell, x, z) -> cell.terrainRegionEdge = 1.0F, continent, null,
+                new Levels(256, 63), points, 0.5F, zero, null);
+    }
+}

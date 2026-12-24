@@ -1,6 +1,8 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
+import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import raccoonman.reterraforged.world.worldgen.cell.continent.IslandPopulator;
@@ -107,8 +109,10 @@ public class WorldSettings {
     
     public static class Properties {
     	public static final int DEFAULT_OCEAN_DEPTH = 64;
+        private static final SeabedMode DEFAULT_SEABED_MODE = SeabedMode.UNCLAMPED;
+        private static final ShoreProfileMode DEFAULT_SHORE_PROFILE = ShoreProfileMode.COASTAL;
     	
-    	public static final Codec<Properties> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+    	private static final MapCodec<Properties> FIELDS = RecordCodecBuilder.mapCodec(instance -> instance.group(
     		SpawnType.CODEC.fieldOf("spawnType").forGetter((o) -> o.spawnType),
     		Codec.INT.fieldOf("worldHeight").forGetter((o) -> o.worldHeight),
     		Codec.INT.optionalFieldOf("worldDepth", 64).forGetter((o) -> o.worldDepth),
@@ -116,29 +120,78 @@ public class WorldSettings {
     		Codec.INT.optionalFieldOf("oceanDepth", DEFAULT_OCEAN_DEPTH).forGetter((o) -> o.oceanDepth),
     		Codec.INT.optionalFieldOf("lavaLevel", -54).forGetter((o) -> o.lavaLevel)
     	).apply(instance, Properties::new));
-    	
+    	// The spawn coordinates sit outside the group above: the field order of a record codec depends on its arity, and
+    	// presets without a selected spawn must keep their exact JSON.
+    	private static final MapCodec<Pair<Integer, Integer>> SPAWN = Codec.mapPair(
+    		Codec.INT.optionalFieldOf("spawnX", 0),
+    		Codec.INT.optionalFieldOf("spawnZ", 0)
+    	);
+        // Keep the original field order and preserve the depth value even while its profile is inactive.
+        private static final MapCodec<Integer> SHORE = Codec.INT.optionalFieldOf("shoreDepth", 0);
+        private static final MapCodec<Properties> BASE_CODEC = Codec.mapPair(Codec.mapPair(FIELDS, SPAWN), SHORE).xmap((pair) -> {
+            Properties properties = pair.getFirst().getFirst();
+            properties.spawnX = pair.getFirst().getSecond().getFirst();
+            properties.spawnZ = pair.getFirst().getSecond().getSecond();
+            properties.shoreDepth = pair.getSecond();
+            return properties;
+        }, (properties) -> Pair.of(Pair.of(properties, Pair.of(properties.spawnX, properties.spawnZ)), properties.shoreDepth));
+        private static final MapCodec<SeabedMode> SEABED_MODE = MapCodec.of(
+            SeabedMode.CODEC.optionalFieldOf("seabedMode", DEFAULT_SEABED_MODE),
+            PresetCodecs.strictOptionalField(SeabedMode.CODEC, "seabedMode", DEFAULT_SEABED_MODE)
+        );
+        private static final MapCodec<ShoreProfileMode> SHORE_PROFILE = MapCodec.of(
+            ShoreProfileMode.CODEC.optionalFieldOf("shoreProfile", DEFAULT_SHORE_PROFILE),
+            PresetCodecs.strictOptionalField(ShoreProfileMode.CODEC, "shoreProfile", DEFAULT_SHORE_PROFILE)
+        );
+        public static final Codec<Properties> CODEC = Codec.mapPair(BASE_CODEC, Codec.mapPair(SEABED_MODE, SHORE_PROFILE)).xmap((pair) -> {
+            Properties properties = pair.getFirst();
+            properties.seabedMode = pair.getSecond().getFirst();
+            properties.shoreProfile = pair.getSecond().getSecond();
+            return properties;
+        }, (properties) -> Pair.of(properties, Pair.of(properties.seabedMode, properties.shoreProfile))).codec();
+
         public SpawnType spawnType;
         public int worldHeight;
         public int worldDepth;
         public int seaLevel;
         public int oceanDepth;
         public int lavaLevel;
-        
+        public int spawnX;
+        public int spawnZ;
+        public SeabedMode seabedMode = DEFAULT_SEABED_MODE;
+        public ShoreProfileMode shoreProfile = DEFAULT_SHORE_PROFILE;
+        // Blocks of shallow water reshaped by the legacy depth profile. Zero disables that remap.
+        public int shoreDepth;
+
         public Properties(SpawnType spawnType, int worldHeight, int worldDepth, int seaLevel, int lavaLevel) {
         	this(spawnType, worldHeight, worldDepth, seaLevel, DEFAULT_OCEAN_DEPTH, lavaLevel);
         }
-        
+
         public Properties(SpawnType spawnType, int worldHeight, int worldDepth, int seaLevel, int oceanDepth, int lavaLevel) {
+        	this(spawnType, worldHeight, worldDepth, seaLevel, oceanDepth, lavaLevel, 0, 0);
+        }
+
+        public Properties(SpawnType spawnType, int worldHeight, int worldDepth, int seaLevel, int oceanDepth, int lavaLevel, int spawnX, int spawnZ) {
+        	this(spawnType, worldHeight, worldDepth, seaLevel, oceanDepth, lavaLevel, spawnX, spawnZ, 0);
+        }
+
+        public Properties(SpawnType spawnType, int worldHeight, int worldDepth, int seaLevel, int oceanDepth, int lavaLevel, int spawnX, int spawnZ, int shoreDepth) {
         	this.spawnType = spawnType;
         	this.worldHeight = worldHeight;
         	this.worldDepth = worldDepth;
         	this.seaLevel = seaLevel;
         	this.oceanDepth = oceanDepth;
         	this.lavaLevel = lavaLevel;
+        	this.spawnX = spawnX;
+        	this.spawnZ = spawnZ;
+        	this.shoreDepth = shoreDepth;
         }
-        
+
         public Properties copy() {
-        	return new Properties(this.spawnType, this.worldHeight, this.worldDepth, this.seaLevel, this.oceanDepth, this.lavaLevel);
+            Properties copy = new Properties(this.spawnType, this.worldHeight, this.worldDepth, this.seaLevel, this.oceanDepth, this.lavaLevel, this.spawnX, this.spawnZ, this.shoreDepth);
+            copy.seabedMode = this.seabedMode;
+            copy.shoreProfile = this.shoreProfile;
+            return copy;
         }
         
         @Deprecated

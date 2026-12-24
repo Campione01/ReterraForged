@@ -102,12 +102,12 @@ public class MiscellaneousPage extends PresetEditorPage {
 	
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new StructureSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.MISCELLANEOUS);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.empty();
+		return this.next(PresetEditorRoute.MISCELLANEOUS);
 	}
 
 }

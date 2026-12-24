@@ -22,7 +22,12 @@ public record Terrace(Noise input, Noise ramp, Noise cliff, Noise rampHeight, fl
 	
 	@Override
 	public float compute(float x, float z, int seed) {
-        float input = NoiseUtil.clamp(this.input.compute(x, z, seed), 0.0F, 0.999999F);
+		return this.level(this.input.compute(x, z, seed), x, z, seed);
+	}
+
+	/** The terraced value for an input that was already sampled at this position. */
+	float level(float sampled, float x, float z, int seed) {
+        float input = NoiseUtil.clamp(sampled, 0.0F, 0.999999F);
         int index = NoiseUtil.floor(input * this.steps.length);
         Step step = this.steps[index];
         if (index == this.steps.length - 1) {
@@ -85,6 +90,19 @@ public record Terrace(Noise input, Noise ramp, Noise cliff, Noise rampHeight, fl
             array[i] = Step.create(value, spacing, blendRange);
         }
         return array;
+	}
+
+	/** A {@link NoiseRange}. */
+	long heightBounds() {
+		if (this.steps.length < 2 || this.steps.length > 1024) return NoiseRange.UNKNOWN;
+		float previous = 0;
+		for (Step step : this.steps) {
+			if (step == null || !(step.value >= previous && step.upperBound > step.lowerBound)
+					|| !Float.isFinite(step.upperBound - step.lowerBound)) return NoiseRange.UNKNOWN;
+			previous = step.value;
+		}
+		// With ramp, cliff and rampHeight in [0,1], both blends move towards the next step.
+		return NoiseRange.of(0, previous + 8 * Math.ulp(4 * previous));
 	}
 	
 	private record Step(float value, float lowerBound, float upperBound) {

@@ -4,8 +4,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Desc;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -18,12 +18,13 @@ import net.minecraft.world.level.biome.Climate;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings.CompatibilityMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.platform.ModLoaderUtil;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
+import raccoonman.reterraforged.world.worldgen.terrablender.TBCompat;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBTargetPoint;
 import terrablender.api.RegionType;
 import terrablender.api.Regions;
+import terrablender.worldgen.IExtendedParameterList;
 
 @Mixin(
 	value = Climate.ParameterList.class,
@@ -31,15 +32,12 @@ import terrablender.api.Regions;
 )
 class MixinParameterList<T> {
 	private static final float UNDERGROUND_DEPTH_THRESHOLD = 0.2F;
-	private static final int CAVE_BIOME_COMPAT_Y_MAX = 48;
 	private static final int UNDERGROUND_COMPAT_REGION_SCALE = 20;
 	private static final int UNDERGROUND_COMPAT_REGION_WEIGHT = 4;
 	private static final ResourceLocation DARKER_DEPTHS_REGION = ResourceLocation.fromNamespaceAndPath("darkerdepths", "overworld");
 	private static final ResourceLocation DEEPER_DARKER_REGION = ResourceLocation.fromNamespaceAndPath("deeperdarker", "overworld");
 	// The per-lookup counters and their periodic log lines are a debugging aid: -Dreterraforged.terrablenderDiagnostics=true
 	private static final boolean DIAGNOSTIC_COUNTERS = Boolean.getBoolean("reterraforged.terrablenderDiagnostics");
-	// The installed mods never change; resolved on first use because the mod list is not available when this class loads in every environment.
-	private static Boolean undergroundBiomeCompatTarget;
 
 	private int maxIndex;
 	private CompatibilityMode caveCompatibilityMode = CompatibilityMode.AUTO;
@@ -57,13 +55,13 @@ class MixinParameterList<T> {
 
 	@Inject(
 		at = @At("HEAD"),
-		method = "initializeForTerraBlender",
+		target = @Desc(value = "initializeForTerraBlender", args = {RegistryAccess.class, RegionType.class, long.class}),
 		require = 1	
 	)
     public void initializeForTerraBlender(RegistryAccess registryAccess, RegionType regionType, long seed, CallbackInfo callback) {
     	this.maxIndex = Regions.getCount(regionType) - 1;
 		this.caveCompatibilityMode = getCaveCompatibilityMode(registryAccess);
-		if(regionType == RegionType.OVERWORLD && hasUndergroundBiomeCompatTarget()) {
+		if(regionType == RegionType.OVERWORLD && TBCompat.hasUndergroundBiomeCompatTarget()) {
 			if(DIAGNOSTIC_COUNTERS) {
 				this.originalIndexCounts = new AtomicLongArray(this.maxIndex + 1);
 				this.rtfIndexCounts = new AtomicLongArray(this.maxIndex + 1);
@@ -71,14 +69,16 @@ class MixinParameterList<T> {
 			}
 			this.darkerDepthsIndex = getRegionIndex(regionType, DARKER_DEPTHS_REGION);
 			this.deeperDarkerIndex = getRegionIndex(regionType, DEEPER_DARKER_REGION);
-			RTFCommon.LOGGER.info(
-				"TerraBlender diagnostic enabled: maxIndex={}, darkerdepths={}, deeperdarker={}, caveCompatibilityMode={}, directUndergroundCompat={}",
-				this.maxIndex,
-				this.darkerDepthsIndex,
-				this.deeperDarkerIndex,
-				this.caveCompatibilityMode,
-				this.isDirectUndergroundCompatEnabled()
-			);
+			if (DIAGNOSTIC_COUNTERS) {
+				RTFCommon.LOGGER.info(
+					"TerraBlender diagnostic enabled: maxIndex={}, darkerdepths={}, deeperdarker={}, caveCompatibilityMode={}, directUndergroundCompat={}",
+					this.maxIndex,
+					this.darkerDepthsIndex,
+					this.deeperDarkerIndex,
+					this.caveCompatibilityMode,
+					this.isDirectUndergroundCompatEnabled()
+				);
+			}
 		}
 //
 //    	registryAccess.lookup(RTFRegistries.PRESET).flatMap((registry) -> {
@@ -92,7 +92,7 @@ class MixinParameterList<T> {
     }
 
 	@Redirect(
-		method = "findValuePositional",
+		target = @Desc(value = "findValuePositional", args = {Climate.TargetPoint.class, int.class, int.class, int.class}, ret = Object.class),
 		at = @At(
 			value = "INVOKE",
 			target = "Lnet/minecraft/world/level/biome/Climate$ParameterList;getUniqueness(III)I"
@@ -100,17 +100,18 @@ class MixinParameterList<T> {
 		require = 0	
 	)
     public int getUniqueness(Climate.ParameterList<T> parameterList, int x, int y, int z, Climate.TargetPoint targetPoint) {
+		IExtendedParameterList<?> original = (IExtendedParameterList<?>) (Object) parameterList;
 		if((Object) targetPoint instanceof TBTargetPoint tbTargetPoint) {
 			double uniqueness = tbTargetPoint.getUniqueness();
 			if(Double.isNaN(uniqueness)) {
-				int selected = this.getUniqueness(x, y, z);
+				int selected = original.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, false);
 				return selected;
 			}
 			float depth = Climate.unquantizeCoord(targetPoint.depth());
-			boolean underground = depth >= UNDERGROUND_DEPTH_THRESHOLD || (hasUndergroundBiomeCompatTarget() && QuartPos.toBlock(y) < CAVE_BIOME_COMPAT_Y_MAX);
+			boolean underground = depth >= UNDERGROUND_DEPTH_THRESHOLD || (TBCompat.hasUndergroundBiomeCompatTarget() && QuartPos.toBlock(y) < TBCompat.CAVE_BIOME_COMPAT_Y_MAX);
 			if(underground) {
-				int selected = this.getUniqueness(x, y, z);
+				int selected = original.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, true);
 				return selected;
 			}
@@ -118,7 +119,7 @@ class MixinParameterList<T> {
 			this.recordDiagnosticSelection(selected, false, false);
 			return selected;
 		} else {
-			throw new IllegalStateException();
+			return original.getUniqueness(x, y, z);
 		}
     }
 
@@ -137,20 +138,6 @@ class MixinParameterList<T> {
 		if(overridden) {
 			callback.setReturnValue(selected);
 		}
-	}
-
-	@Shadow
-    public int getUniqueness(int x, int y, int z) {
-    	throw new UnsupportedOperationException();
-    }
-
-	private static boolean hasUndergroundBiomeCompatTarget() {
-		Boolean target = undergroundBiomeCompatTarget;
-		if(target == null) {
-			target = ModLoaderUtil.isLoaded("darkerdepths") || ModLoaderUtil.isLoaded("deeperdarker");
-			undergroundBiomeCompatTarget = target;
-		}
-		return target;
 	}
 
 	private static CompatibilityMode getCaveCompatibilityMode(RegistryAccess registryAccess) {
@@ -190,7 +177,7 @@ class MixinParameterList<T> {
 	}
 
 	private boolean isUndergroundCompatY(int y) {
-		return QuartPos.toBlock(y) < CAVE_BIOME_COMPAT_Y_MAX;
+		return QuartPos.toBlock(y) < TBCompat.CAVE_BIOME_COMPAT_Y_MAX;
 	}
 
 	private int selectUndergroundCompatTarget(int x, int y, int z) {
@@ -208,7 +195,7 @@ class MixinParameterList<T> {
 
 	private static int undergroundCompatRoll(int x, int y, int z) {
 		int hash = x >> 4;
-		hash = 31 * hash + (y >> 2);
+		hash = 31 * hash + TBCompat.undergroundCompatLayer(y);
 		hash = 31 * hash + (z >> 4);
 		hash ^= hash >>> 16;
 		hash *= 0x7feb352d;

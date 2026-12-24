@@ -65,6 +65,9 @@ public class TemplateFeature extends Feature<Config<?>> {
 	        if (!placement.canPlaceAt(world, pos, dimensions)) {
 	            return false;
 	        }
+	        if (placement.plantsTrunk() && standsInRiver(world, pos, template.baseColumns(mirror, rotation))) {
+	            return false;
+	        }
 	
 	        Paste paste = pasteType.get(template);
 	        T buffer = placement.createContext();
@@ -81,6 +84,22 @@ public class TemplateFeature extends Feature<Config<?>> {
         	throw new IllegalStateException();
         }
     }
+
+	/**
+	 * Whether a trunk with these base columns (offsets from pos) would stand in a REALISTIC water column. Without a fluvial overlay
+	 * this is a type test and a null check.
+	 */
+	public static boolean standsInRiver(WorldGenLevel world, BlockPos pos, long[] baseColumns) {
+		if ((Object) world.getLevel().getChunkSource().randomState() instanceof raccoonman.reterraforged.world.worldgen.RTFRandomState rtfRandomState) {
+			return standsInRiver(rtfRandomState.generatorContext(), pos, baseColumns);
+		}
+		return false;
+	}
+
+	public static boolean standsInRiver(raccoonman.reterraforged.world.worldgen.GeneratorContext context, BlockPos pos, long[] baseColumns) {
+		return context != null && context.fluvialOverlay() != null
+			&& raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard.refusesTrunk(context, pos.getX(), pos.getZ(), baseColumns);
+	}
 
 	private static ResourceLocation nextTemplate(List<ResourceLocation> templates, RandomSource random) {
         return templates.get(random.nextInt(templates.size()));

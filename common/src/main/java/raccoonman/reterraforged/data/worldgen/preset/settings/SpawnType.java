@@ -52,8 +52,22 @@ public enum SpawnType implements StringRepresentable {
 		public List<ParameterPoint> getParameterPoints() {
 			return ImmutableList.of();
 		}
+	},
+	USER_SELECTED("USER_SELECTED") {
+		private static final Climate.Parameter FULL_RANGE = Climate.Parameter.span(-2.0F, 2.0F);
+
+		@Override
+		public BlockPos getSearchCenter(GeneratorContext ctx) {
+			WorldSettings.Properties properties = ctx.preset.world().properties;
+			return new BlockPos(properties.spawnX, 0, properties.spawnZ);
+		}
+
+		@Override
+		public List<ParameterPoint> getParameterPoints() {
+			return List.of(new Climate.ParameterPoint(FULL_RANGE, FULL_RANGE, FULL_RANGE, FULL_RANGE, FULL_RANGE, FULL_RANGE, 0L));
+		}
 	};
-	
+
 	public static final Codec<SpawnType> CODEC = StringRepresentable.fromEnum(SpawnType::values);
 
 	private String name;
