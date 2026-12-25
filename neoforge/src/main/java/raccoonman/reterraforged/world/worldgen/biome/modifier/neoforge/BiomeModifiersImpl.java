@@ -5,15 +5,17 @@ import java.util.Optional;
 
 import com.mojang.datafixers.util.Pair;
 
+import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
+import net.minecraft.core.Registry;
 import net.minecraft.resources.ResourceKey;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import raccoonman.reterraforged.platform.RegistryUtil;
-import raccoonman.reterraforged.registries.RTFBuiltInRegistries;
 import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier;
 import raccoonman.reterraforged.world.worldgen.biome.modifier.Filter;
 import raccoonman.reterraforged.world.worldgen.biome.modifier.Order;
@@ -33,7 +35,18 @@ public class BiomeModifiersImpl {
 		return new ReplaceModifier(step, biomes, replacements);
 	}
 	
+	@SuppressWarnings({ "unchecked", "rawtypes" })
 	public static void register(String name, MapCodec<? extends BiomeModifier> value) {
-		RegistryUtil.register(RTFBuiltInRegistries.BIOME_MODIFIER_TYPE, name, value);
+		RegistryUtil.register((Registry) NeoForgeRegistries.BIOME_MODIFIER_SERIALIZERS, name, value);
+	}
+
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	public static ResourceKey<Registry<raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier>> registryKey() {
+		return (ResourceKey) NeoForgeRegistries.Keys.BIOME_MODIFIERS;
+	}
+
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	public static Codec<raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier> registryCodec() {
+		return (Codec) net.neoforged.neoforge.common.world.BiomeModifier.DIRECT_CODEC;
 	}
 }

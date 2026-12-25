@@ -10,17 +10,30 @@ import com.mojang.serialization.MapCodec;
 import dev.architectury.injectables.annotations.ExpectPlatform;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
+import net.minecraft.core.Registry;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import raccoonman.reterraforged.platform.RegistryUtil;
 import raccoonman.reterraforged.registries.RTFBuiltInRegistries;
+import raccoonman.reterraforged.registries.RTFRegistries;
 
 public class BiomeModifiers {
-	
 	@ExpectPlatform
 	public static void bootstrap() {
+		throw new UnsupportedOperationException();
+	}
+
+	/** The platform's actual biome-modifier registry, not RTF's legacy compatibility registry. */
+	@ExpectPlatform
+	public static ResourceKey<Registry<BiomeModifier>> registryKey() {
+		throw new UnsupportedOperationException();
+	}
+
+	/** The codec used by the platform registry loader for biome-modifier JSON. */
+	@ExpectPlatform
+	public static Codec<BiomeModifier> registryCodec() {
 		throw new UnsupportedOperationException();
 	}
 

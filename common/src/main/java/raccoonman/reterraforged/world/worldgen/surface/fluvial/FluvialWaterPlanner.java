@@ -1,0 +1,560 @@
+package raccoonman.reterraforged.world.worldgen.surface.fluvial;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+
+/**
+ * Plans the fluvial water of one chunk so that it is a fixed point of the game's fluid rules: what placement writes is exactly what
+ * the game keeps when it ticks, spreads or freezes that water later.
+ *
+ * The planned columns come from the overlay ({@link WaterSurfaceResolver}): a bed and a top water block per wetted column. A
+ * column is STILL unless a 4-neighbour holds lower water; then it is EDGE for a one-block step and WATERFALL for more (the type
+ * only names the step; the blocks come from the settle). The halo of {@link #SETTLE_RADIUS} blocks around the chunk is settled by
+ * {@link FluvialWaterSettler}: still water is source water, the water of a column above a lower neighbour is flowing or falling
+ * water as the game computes it, a step of two or more blocks gets a fall in the lower column up to the lip, the infinite-source
+ * rule converts what it converts, and an exposed source top freezes where the game freezes it (the caller's {@link Freezer}).
+ *
+ * Sealing: every dry column next to water is solid from the lowest neighbouring water block to the highest neighbouring settled
+ * water block (falls included), so the banks stand at least as high as the water they border; a water column is sealed from the
+ * lowest neighbouring water block up to its own bed (which includes plugging its bed). Placement fills only air in these ranges.
+ *
+ * Infinite-source floods: where water spills one level over lower water, the game turns the spill into sources wherever it lies
+ * between two sources, and every new source can make the next one, so a flood runs along a whole step line however far it goes.
+ * Such a flood never leaves the bounding box of the columns that border lower water at its level (a block between two sources has
+ * one inside that box on each side). The step lines near the chunk are traced in full, the flood each box can hold is worked out
+ * on the planned tops, and the settle reaches beyond its halo as far as those floods ({@link #FLOOD_REACH} at most). Every chunk
+ * then plans the whole flood of each step line it touches, and two chunks plan the same blocks where they meet.
+ *
+ * Cascades: a column above a lower neighbour holds only the water its higher neighbours feed it (every fall resets the amount), so
+ * on a steep reach where nearly every column steps down the supply comes from the still water at the reach's head, however far up
+ * it lies. The settle's square would cut such a reach and drain everything below the cut. The supply of every stepping column of
+ * the chunk and its ring is traced up to the still columns it ends at, and the settle reaches as far as that
+ * ({@link #CASCADE_REACH} at most).
+ *
+ * Supply: a drawn channel carries water along its whole length, so the water columns on the edge of the settle's square are fed
+ * water, not dry ground ({@link #supply}): where a cascade's trace is cut at its bound, the reach below the cut still gets its
+ * water, and whether it is wet does not depend on how far the square reaches. Where the game freezes still water one block deep
+ * that feeds a step, that water is planned one block deeper, so a source stays under the ice and the supply passes the frozen
+ * spot; a cold cascade is then wet or dry alike in every chunk.
+ *
+ * The plan depends only on the water columns of the halo, whose beds and tops the overlay sets absolutely, so it is the same
+ * whether a halo cell came from a cached tile or from the uncached path. Floors of dry columns are never read.
+ */
+public final class FluvialWaterPlanner {
+	public static final int CHUNK_SIZE = WaterPlan.CHUNK_SIZE;
+	/** The ring of one column the carver shield reads. */
+	public static final int HALO_SIZE = CHUNK_SIZE + 2;
+	/**
+	 * Blocks of halo the water settle sees on each side of the chunk at least: the reach of flowing water (7 blocks from a source)
+	 * and of falls, checked against a halo of 32 on the fixture and the real island; a radius of 8 failed it. Floods reach further
+	 * (see the class comment).
+	 */
+	public static final int SETTLE_RADIUS = 16;
+	/** The farthest the settle reaches beyond the chunk to take in a flood; a step line whose box reaches further is cut there. */
+	static final int FLOOD_REACH = 64;
+	/** Blocks around a flood's box the settle also sees: what decides the sources on its upper side and the water it feeds. */
+	static final int FLOOD_MARGIN = 8;
+	/** The farthest the settle reaches beyond the chunk to take in a cascade's supply; a supply traced further is cut there. */
+	static final int CASCADE_REACH = 64;
+	/** Blocks around a cascade's traced supply the settle also sees. */
+	static final int CASCADE_MARGIN = 2;
+
+	private FluvialWaterPlanner() {
+	}
+
+
+	/** The cell at a block column; the planner reads it before the next call, so one scratch cell may be reused. */
+	@FunctionalInterface
+	public interface ColumnSampler {
+		Cell sample(int blockX, int blockZ);
+	}
+
+	/** Whether the game freezes an exposed water source at a position (its freeze feature and its freezing ticks). */
+	@FunctionalInterface
+	public interface Freezer {
+		Freezer NEVER = (x, y, z) -> false;
+
+		boolean freezes(int x, int y, int z);
+	}
+
+	public static WaterPlan plan(Levels levels, ColumnSampler sampler, int minBlockX, int minBlockZ) {
+		return plan(levels, sampler, minBlockX, minBlockZ, Freezer.NEVER);
+	}
+
+	public static WaterPlan plan(Levels levels, ColumnSampler sampler, int minBlockX, int minBlockZ, Freezer freezer) {
+		return plan(levels, sampler, minBlockX, minBlockZ, freezer, SETTLE_RADIUS);
+	}
+
+	static WaterPlan plan(Levels levels, ColumnSampler sampler, int minBlockX, int minBlockZ, Freezer freezer, int radius) {
+		return plan(levels, sampler, minBlockX, minBlockZ, freezer, radius, true);
+	}
+
+	static WaterPlan plan(Levels levels, ColumnSampler sampler, int minBlockX, int minBlockZ, Freezer freezer, int radius, boolean floods) {
+		Columns columns = new Columns(levels, sampler, minBlockX - radius - 1, minBlockZ - radius - 1, CHUNK_SIZE + 2 * radius + 2);
+		WaterPlan plan = new WaterPlan(minBlockX, minBlockZ);
+		if (!columns.anyWater) {
+			return plan;
+		}
+		// West, north, east and south: blocks beyond the chunk the settle sees. One more ring than that is read only for its planned
+		// tops (FluvialWaterSettler).
+		int[] reach = floods ? floodReach(columns, minBlockX, minBlockZ, radius) : new int[] { radius, radius, radius, radius };
+		if (floods) {
+			cascadeReach(columns, minBlockX, minBlockZ, reach);
+		}
+		int sizeX = CHUNK_SIZE + reach[0] + reach[2] + 2, sizeZ = CHUNK_SIZE + reach[1] + reach[3] + 2;
+		int originX = minBlockX - reach[0] - 1, originZ = minBlockZ - reach[1] - 1;
+		int[] bed = new int[sizeX * sizeZ];
+		int[] surface = new int[sizeX * sizeZ];
+		byte[] landform = new byte[sizeX * sizeZ];
+		for (int z = 0; z < sizeZ; z++) {
+			for (int x = 0; x < sizeX; x++) {
+				int index = x + z * sizeX;
+				int top = columns.top(originX + x, originZ + z);
+				surface[index] = top;
+				if (top != WaterSurfaceResolver.NO_WATER) {
+					bed[index] = columns.bed(originX + x, originZ + z);
+					landform[index] = columns.landform(originX + x, originZ + z);
+				}
+			}
+		}
+		// A channel column that drains completely beside the ice of a frozen pool is planned one block deeper and the halo settled
+		// again: its bed block becomes water the pool's source under the ice feeds, so a shallow steep reach stays liquid where the
+		// game freezes the pool above it.
+		FluvialWaterSettler settler = new FluvialWaterSettler(sizeX, sizeZ, originX, originZ, bed, surface, supply(columns, bed, sizeX, sizeZ, originX, originZ, freezer));
+		settler.settle(freezer::freezes);
+		for (int round = 0; round < 4; round++) {
+			boolean deepened = false;
+			for (int index = 0; index < sizeX * sizeZ; index++) {
+				if (!settler.wet(index) || settler.waterTop(index) != Integer.MIN_VALUE || surface[index] - bed[index] != 1) {
+					continue;
+				}
+				for (int k = 0; k < 4 && surface[index] - bed[index] == 1; k++) {
+					int neighbour = settler.neighbour(index, k);
+					if (neighbour >= 0 && settler.get(neighbour, surface[index]) == FluvialWaterSettler.ICE) {
+						bed[index]--;
+						deepened = true;
+					}
+				}
+			}
+			if (!deepened) {
+				break;
+			}
+			settler = new FluvialWaterSettler(sizeX, sizeZ, originX, originZ, bed, surface, supply(columns, bed, sizeX, sizeZ, originX, originZ, freezer));
+			settler.settle(freezer::freezes);
+		}
+		for (int z = 0; z < CHUNK_SIZE; z++) {
+			for (int x = 0; x < CHUNK_SIZE; x++) {
+				int index = (x + reach[0] + 1) + (z + reach[1] + 1) * sizeX;
+				int column = WaterPlan.column(x, z);
+				int lowestBottom = Integer.MAX_VALUE, highestTop = Integer.MIN_VALUE, lowestSurface = Integer.MAX_VALUE;
+				for (int k = 0; k < 4; k++) {
+					int neighbour = settler.neighbour(index, k);
+					if (neighbour < 0 || surface[neighbour] == WaterSurfaceResolver.NO_WATER) {
+						continue;
+					}
+					lowestSurface = Math.min(lowestSurface, surface[neighbour]);
+					int top = settler.waterTop(neighbour);
+					if (top != Integer.MIN_VALUE) {
+						lowestBottom = Math.min(lowestBottom, bed[neighbour] + 1);
+						highestTop = Math.max(highestTop, top);
+					}
+				}
+				int top = surface[index] == WaterSurfaceResolver.NO_WATER ? Integer.MIN_VALUE : settler.waterTop(index);
+				if (top != Integer.MIN_VALUE) {
+					byte[] profile = new byte[top - bed[index]];
+					for (int y = bed[index] + 1; y <= top; y++) {
+						profile[y - bed[index] - 1] = settler.get(index, y);
+					}
+					int drop = lowestSurface == Integer.MAX_VALUE ? 0 : Math.max(0, surface[index] - lowestSurface);
+					WaterColumnType type = drop == 0 ? WaterColumnType.STILL : drop == 1 ? WaterColumnType.EDGE : WaterColumnType.WATERFALL;
+					plan.setWater(column, bed[index], surface[index], landform[index], type);
+					plan.setProfile(column, profile);
+					plan.setSeal(column, Math.min(bed[index], lowestBottom), bed[index]);
+				} else if (highestTop != Integer.MIN_VALUE && surface[index] == WaterSurfaceResolver.NO_WATER) {
+					// A channel column whose water the settle drained (a step fed only by water the game freezes) stays an open bed:
+					// nothing beside it can spread into it, or the settle would have kept water there.
+					plan.setSeal(column, lowestBottom, highestTop);
+				}
+			}
+		}
+		return plan;
+	}
+
+	/**
+	 * The settle's reach beyond the chunk (west, north, east, south): at least {@code radius}, and on each side as far as every flood
+	 * a step line's box can hold ({@link #flood}) that comes within {@link #FLOOD_MARGIN} of the chunk, plus that margin, up to
+	 * {@link #FLOOD_REACH}.
+	 * <p>
+	 * At a level y the step line is the set of water columns whose top is at least y beside a water column whose top is below y.
+	 * Only water at y over lower water can become a source there, and it needs two horizontal neighbours with sources at y; the
+	 * columns whose top is at least y hold every source at y the flood starts from, and a block outside the box of the step line has
+	 * at most one neighbour inside it, so the flood stays inside the box. Step lines are traced from every one of their columns in
+	 * the halo, through 8-neighbours at the same level, and lines whose boxes come within two blocks of each other (one block can
+	 * then touch both floods) count as one.
+	 */
+	static int[] floodReach(Columns columns, int minBlockX, int minBlockZ, int radius) {
+		int[] reach = { radius, radius, radius, radius };
+		int maxBlockX = minBlockX + CHUNK_SIZE - 1, maxBlockZ = minBlockZ + CHUNK_SIZE - 1;
+		int limit = FLOOD_REACH + FLOOD_MARGIN;
+		Bounds bounds = new Bounds(minBlockX - limit, minBlockZ - limit, maxBlockX + limit, maxBlockZ + limit);
+		Set<Long> seen = new HashSet<>();
+		Map<Integer, List<int[]>> boxes = new TreeMap<>();
+		int x0 = columns.originX + 1, z0 = columns.originZ + 1, x1 = columns.originX + columns.size - 2, z1 = columns.originZ + columns.size - 2;
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				int top = columns.top(x, z);
+				if (top == WaterSurfaceResolver.NO_WATER) {
+					continue;
+				}
+				int lowest = columns.lowestNeighbourTop(x, z);
+				if (lowest >= top) {
+					continue;
+				}
+				for (int y = lowest + 1; y <= top; y++) {
+					if (seen.add(key(x, y, z, minBlockX, minBlockZ))) {
+						boxes.computeIfAbsent(y, k -> new ArrayList<>()).add(trace(columns, x, y, z, minBlockX, minBlockZ, bounds, seen));
+					}
+				}
+			}
+		}
+		for (Map.Entry<Integer, List<int[]>> level : boxes.entrySet()) {
+			int y = level.getKey();
+			List<int[]> merged = merge(level.getValue());
+			// A line beyond the halo whose box comes within two blocks of a found one joins it: look for its columns around each box.
+			for (boolean grown = true; grown;) {
+				grown = false;
+				for (int[] box : List.copyOf(merged)) {
+					for (int z = Math.max(bounds.minZ, box[1] - 2); z <= Math.min(bounds.maxZ, box[3] + 2); z++) {
+						for (int x = Math.max(bounds.minX, box[0] - 2); x <= Math.min(bounds.maxX, box[2] + 2); x++) {
+							if (onStep(columns, x, y, z) && seen.add(key(x, y, z, minBlockX, minBlockZ))) {
+								merged.add(trace(columns, x, y, z, minBlockX, minBlockZ, bounds, seen));
+								grown = true;
+							}
+						}
+					}
+				}
+				merged = merge(merged);
+			}
+			for (int[] line : merged) {
+				int[] box = flood(columns, y, line);
+				if (box == null || box[0] - FLOOD_MARGIN > maxBlockX || box[2] + FLOOD_MARGIN < minBlockX || box[1] - FLOOD_MARGIN > maxBlockZ
+					|| box[3] + FLOOD_MARGIN < minBlockZ) {
+					continue;
+				}
+				reach[0] = Math.max(reach[0], Math.min(FLOOD_REACH, minBlockX - box[0] + FLOOD_MARGIN));
+				reach[1] = Math.max(reach[1], Math.min(FLOOD_REACH, minBlockZ - box[1] + FLOOD_MARGIN));
+				reach[2] = Math.max(reach[2], Math.min(FLOOD_REACH, box[2] + FLOOD_MARGIN - maxBlockX));
+				reach[3] = Math.max(reach[3], Math.min(FLOOD_REACH, box[3] + FLOOD_MARGIN - maxBlockZ));
+			}
+		}
+		return reach;
+	}
+
+	/**
+	 * Widens the settle's reach (west, north, east, south) to the supply of the chunk's cascades: from every column of the chunk and
+	 * its ring that holds water above a lower neighbour, the water columns that can feed it, through columns that step down
+	 * themselves to neighbours whose top is at least as high; a still column is a source and ends the trace there. Each side reaches
+	 * the traced columns plus {@link #CASCADE_MARGIN}, up to {@link #CASCADE_REACH}; columns beyond that are not traced.
+	 */
+	static void cascadeReach(Columns columns, int minBlockX, int minBlockZ, int[] reach) {
+		int maxBlockX = minBlockX + CHUNK_SIZE - 1, maxBlockZ = minBlockZ + CHUNK_SIZE - 1;
+		int limit = CASCADE_REACH - CASCADE_MARGIN;
+		Bounds bounds = new Bounds(minBlockX - limit, minBlockZ - limit, maxBlockX + limit, maxBlockZ + limit);
+		Set<Long> seen = new HashSet<>();
+		ArrayDeque<int[]> queue = new ArrayDeque<>();
+		for (int z = minBlockZ - 1; z <= maxBlockZ + 1; z++) {
+			for (int x = minBlockX - 1; x <= maxBlockX + 1; x++) {
+				int top = columns.top(x, z);
+				if (top != WaterSurfaceResolver.NO_WATER && columns.lowestNeighbourTop(x, z) < top) {
+					seen.add(key(x, 0, z, minBlockX, minBlockZ));
+					queue.add(new int[] { x, z });
+				}
+			}
+		}
+		int[] box = { minBlockX, minBlockZ, maxBlockX, maxBlockZ };
+		while (!queue.isEmpty()) {
+			int[] at = queue.poll();
+			int top = columns.top(at[0], at[1]);
+			box[0] = Math.min(box[0], at[0]);
+			box[1] = Math.min(box[1], at[1]);
+			box[2] = Math.max(box[2], at[0]);
+			box[3] = Math.max(box[3], at[1]);
+			if (columns.lowestNeighbourTop(at[0], at[1]) >= top) {
+				continue;
+			}
+			for (int k = 0; k < 4; k++) {
+				int nx = at[0] + (k == 0 ? -1 : k == 1 ? 1 : 0), nz = at[1] + (k == 2 ? -1 : k == 3 ? 1 : 0);
+				int neighbour = columns.top(nx, nz);
+				if (neighbour != WaterSurfaceResolver.NO_WATER && neighbour >= top && bounds.contains(nx, nz) && seen.add(key(nx, 0, nz, minBlockX, minBlockZ))) {
+					queue.add(new int[] { nx, nz });
+				}
+			}
+		}
+		reach[0] = Math.max(reach[0], Math.min(CASCADE_REACH, minBlockX - box[0] + CASCADE_MARGIN));
+		reach[1] = Math.max(reach[1], Math.min(CASCADE_REACH, minBlockZ - box[1] + CASCADE_MARGIN));
+		reach[2] = Math.max(reach[2], Math.min(CASCADE_REACH, box[2] + CASCADE_MARGIN - maxBlockX));
+		reach[3] = Math.max(reach[3], Math.min(CASCADE_REACH, box[3] + CASCADE_MARGIN - maxBlockZ));
+	}
+
+	/**
+	 * The water the channel brings into the settle's square: what the outermost ring of the square holds (null where it is solid
+	 * for the settle), and, written into {@code bed}, the still water that must stay liquid for that to hold.
+	 * <p>
+	 * A drawn channel carries water along its whole length, so a water column at the edge of the square is taken as fed, not dry: a
+	 * still column holds sources (its top ice where the game freezes it and nothing runs over it), a column above a lower neighbour
+	 * falling water under a top of amount 7, the way every step of a fed reach settles, with the fall from a higher neighbour or the
+	 * spill of a one-block-deep higher neighbour on top at amount 6. A column with only lower neighbours and no still one beside it
+	 * has nothing feeding it and stays solid. Whether a reach below is wet then no longer depends on how far the square reaches.
+	 * <p>
+	 * For that to be so in the game, no still water a reach is fed from may freeze solid: a still column one block deep whose top
+	 * the game freezes, beside a column of the same top that steps down, is planned one block deeper, so a source stays under its
+	 * ice and feeds the step. Both rules read only the planned columns and the freezer, so every chunk takes the same decisions.
+	 */
+	static byte[][] supply(Columns columns, int[] bed, int sizeX, int sizeZ, int originX, int originZ, Freezer freezer) {
+		for (int index = 0; index < sizeX * sizeZ; index++) {
+			int x = originX + index % sizeX, z = originZ + index / sizeX;
+			if (keepsLiquidUnderIce(columns, x, z, freezer)) {
+				bed[index] = Math.min(bed[index], columns.bed(x, z) - 1);
+			}
+		}
+		byte[][] ring = new byte[sizeX * sizeZ][];
+		for (int index = 0; index < sizeX * sizeZ; index++) {
+			int lx = index % sizeX, lz = index / sizeX;
+			if ((lx == 0 || lz == 0 || lx == sizeX - 1 || lz == sizeZ - 1) && columns.top(originX + lx, originZ + lz) != WaterSurfaceResolver.NO_WATER) {
+				ring[index] = fed(columns, bed, sizeX, sizeZ, originX, originZ, originX + lx, originZ + lz, bed[index], freezer);
+			}
+		}
+		return ring;
+	}
+
+	private static boolean keepsLiquidUnderIce(Columns columns, int x, int z, Freezer freezer) {
+		int top = columns.top(x, z);
+		if (top == WaterSurfaceResolver.NO_WATER || columns.bed(x, z) != top - 1 || columns.lowestNeighbourTop(x, z) < top) {
+			return false;
+		}
+		boolean feedsAStep = false;
+		for (int k = 0; k < 4 && !feedsAStep; k++) {
+			int nx = x + (k == 0 ? -1 : k == 1 ? 1 : 0), nz = z + (k == 2 ? -1 : k == 3 ? 1 : 0);
+			feedsAStep = columns.top(nx, nz) == top && columns.lowestNeighbourTop(nx, nz) < top;
+		}
+		return feedsAStep && freezer.freezes(x, top, z);
+	}
+
+	// The blocks of a fed ring column from the block above its bed b (settler codes), or null when nothing feeds it.
+	private static byte[] fed(Columns columns, int[] bed, int sizeX, int sizeZ, int originX, int originZ, int x, int z, int b, Freezer freezer) {
+		int t = columns.top(x, z);
+		boolean still = true, higher = false, spill = false, stillBeside = false;
+		int fallTop = Integer.MIN_VALUE;
+		int[] tops = new int[4];
+		for (int k = 0; k < 4; k++) {
+			int nx = x + (k == 0 ? -1 : k == 1 ? 1 : 0), nz = z + (k == 2 ? -1 : k == 3 ? 1 : 0);
+			int top = tops[k] = columns.top(nx, nz);
+			if (top == WaterSurfaceResolver.NO_WATER) {
+				continue;
+			}
+			still &= top >= t;
+			higher |= top > t;
+			if (top >= t + 2) {
+				fallTop = Math.max(fallTop, top);
+			}
+			if (top == t + 1) {
+				int lx = nx - originX, lz = nz - originZ;
+				spill |= (lx >= 0 && lz >= 0 && lx < sizeX && lz < sizeZ ? bed[lx + lz * sizeX] : columns.bed(nx, nz)) == t;
+			}
+		}
+		for (int k = 0; k < 4 && !still && !higher && !stillBeside; k++) {
+			stillBeside = tops[k] == t && columns.lowestNeighbourTop(x + (k == 0 ? -1 : k == 1 ? 1 : 0), z + (k == 2 ? -1 : k == 3 ? 1 : 0)) >= t;
+		}
+		if (!still && !higher && !stillBeside) {
+			return null;
+		}
+		int top = fallTop != Integer.MIN_VALUE ? fallTop : spill ? t + 1 : t;
+		byte[] blocks = new byte[top - b];
+		for (int y = b + 1; y <= top; y++) {
+			blocks[y - b - 1] = still && y <= t ? FluvialWaterSettler.SOURCE : y < top ? FluvialWaterSettler.FALLING : top > t ? (byte) 7 : (byte) 8;
+		}
+		if (still && top == t && freezer.freezes(x, t, z)) {
+			blocks[t - b - 1] = FluvialWaterSettler.ICE;
+		}
+		return blocks;
+	}
+
+	/**
+	 * The flood a step line's box can hold at level y, with every column whose top is at least y counted as a source: water columns
+	 * below y that come to lie between two of them or of each other. Returns the box of the flood and the sources beside it, or
+	 * null when nothing floods (a straight line, a convex corner).
+	 */
+	private static int[] flood(Columns columns, int y, int[] line) {
+		int w = line[2] - line[0] + 1, h = line[3] - line[1] + 1;
+		// 1: a source at y, 2: water below y that may flood, 0: anything else
+		byte[] state = new byte[w * h];
+		for (int z = 0; z < h; z++) {
+			for (int x = 0; x < w; x++) {
+				int top = columns.top(line[0] + x, line[1] + z);
+				state[x + z * w] = top == WaterSurfaceResolver.NO_WATER ? 0 : top >= y ? (byte) 1 : (byte) 2;
+			}
+		}
+		int[] box = null;
+		for (boolean grown = true; grown;) {
+			grown = false;
+			for (int z = 0; z < h; z++) {
+				for (int x = 0; x < w; x++) {
+					if (state[x + z * w] != 2) {
+						continue;
+					}
+					int sources = (x > 0 && state[x - 1 + z * w] == 1 ? 1 : 0) + (x < w - 1 && state[x + 1 + z * w] == 1 ? 1 : 0)
+						+ (z > 0 && state[x + (z - 1) * w] == 1 ? 1 : 0) + (z < h - 1 && state[x + (z + 1) * w] == 1 ? 1 : 0);
+					if (sources >= 2) {
+						state[x + z * w] = 1;
+						grown = true;
+						int bx = line[0] + x, bz = line[1] + z;
+						box = box == null ? new int[] { bx, bz, bx, bz } : new int[] { Math.min(box[0], bx), Math.min(box[1], bz), Math.max(box[2], bx), Math.max(box[3], bz) };
+					}
+				}
+			}
+		}
+		return box == null ? null : new int[] { box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1 };
+	}
+
+	private record Bounds(int minX, int minZ, int maxX, int maxZ) {
+		boolean contains(int x, int z) {
+			return x >= this.minX && x <= this.maxX && z >= this.minZ && z <= this.maxZ;
+		}
+	}
+
+	private static boolean onStep(Columns columns, int x, int y, int z) {
+		int top = columns.top(x, z);
+		return top != WaterSurfaceResolver.NO_WATER && top >= y && columns.lowestNeighbourTop(x, z) < y;
+	}
+
+	// The box (minX, minZ, maxX, maxZ) of the step line at level y through (x, z), within the bounds.
+	private static int[] trace(Columns columns, int x, int y, int z, int minBlockX, int minBlockZ, Bounds bounds, Set<Long> seen) {
+		int[] box = { x, z, x, z };
+		ArrayDeque<int[]> queue = new ArrayDeque<>();
+		queue.add(new int[] { x, z });
+		while (!queue.isEmpty()) {
+			int[] at = queue.poll();
+			box[0] = Math.min(box[0], at[0]);
+			box[1] = Math.min(box[1], at[1]);
+			box[2] = Math.max(box[2], at[0]);
+			box[3] = Math.max(box[3], at[1]);
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dx = -1; dx <= 1; dx++) {
+					int nx = at[0] + dx, nz = at[1] + dz;
+					if ((dx != 0 || dz != 0) && bounds.contains(nx, nz) && onStep(columns, nx, y, nz) && seen.add(key(nx, y, nz, minBlockX, minBlockZ))) {
+						queue.add(new int[] { nx, nz });
+					}
+				}
+			}
+		}
+		return box;
+	}
+
+	// Boxes whose gaps along x and z add up to two or less merged, until none are.
+	private static List<int[]> merge(List<int[]> boxes) {
+		List<int[]> out = new ArrayList<>(boxes);
+		for (boolean merged = true; merged;) {
+			merged = false;
+			search: for (int i = 0; i < out.size(); i++) {
+				for (int j = i + 1; j < out.size(); j++) {
+					int[] a = out.get(i), b = out.get(j);
+					int gapX = Math.max(0, Math.max(b[0] - a[2], a[0] - b[2])), gapZ = Math.max(0, Math.max(b[1] - a[3], a[1] - b[3]));
+					if (gapX + gapZ <= 2) {
+						out.set(i, new int[] { Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3]) });
+						out.remove(j);
+						merged = true;
+						break search;
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	private static long key(int x, int y, int z, int minBlockX, int minBlockZ) {
+		return ((long) (x - minBlockX + 1024) << 42) | ((long) (z - minBlockZ + 1024) << 21) | (y + 1024);
+	}
+
+	/** The water columns the planner reads: the square of the halo read up front, any column beyond it when first asked for. */
+	static final class Columns {
+		final Levels levels;
+		final ColumnSampler sampler;
+		final int originX, originZ, size;
+		private final int[] top, bed;
+		private final byte[] landform;
+		private final Map<Long, int[]> beyond = new HashMap<>();
+		final boolean anyWater;
+
+		Columns(Levels levels, ColumnSampler sampler, int originX, int originZ, int size) {
+			this.levels = levels;
+			this.sampler = sampler;
+			this.originX = originX;
+			this.originZ = originZ;
+			this.size = size;
+			this.top = new int[size * size];
+			this.bed = new int[size * size];
+			this.landform = new byte[size * size];
+			boolean anyWater = false;
+			for (int z = 0; z < size; z++) {
+				for (int x = 0; x < size; x++) {
+					int[] read = this.read(originX + x, originZ + z);
+					int index = x + z * size;
+					this.top[index] = read[0];
+					this.bed[index] = read[1];
+					this.landform[index] = (byte) read[2];
+					anyWater |= read[0] != WaterSurfaceResolver.NO_WATER;
+				}
+			}
+			this.anyWater = anyWater;
+		}
+
+		private int[] read(int x, int z) {
+			Cell cell = this.sampler.sample(x, z);
+			int top = WaterSurfaceResolver.surfaceY(cell, this.levels);
+			return top == WaterSurfaceResolver.NO_WATER ? new int[] { top, 0, 0 } : new int[] { top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform };
+		}
+
+		private int[] at(int x, int z) {
+			int lx = x - this.originX, lz = z - this.originZ;
+			if (lx >= 0 && lz >= 0 && lx < this.size && lz < this.size) {
+				int index = lx + lz * this.size;
+				return new int[] { this.top[index], this.bed[index], this.landform[index] };
+			}
+			return this.beyond.computeIfAbsent(((long) x << 32) | (z & 0xffffffffL), k -> this.read(x, z));
+		}
+
+		int top(int x, int z) {
+			int lx = x - this.originX, lz = z - this.originZ;
+			return lx >= 0 && lz >= 0 && lx < this.size && lz < this.size ? this.top[lx + lz * this.size] : this.at(x, z)[0];
+		}
+
+		int bed(int x, int z) {
+			return this.at(x, z)[1];
+		}
+
+		byte landform(int x, int z) {
+			return (byte) this.at(x, z)[2];
+		}
+
+		/** The lowest planned top among the water columns beside (x, z), or Integer.MAX_VALUE without one. */
+		int lowestNeighbourTop(int x, int z) {
+			int lowest = Integer.MAX_VALUE;
+			for (int k = 0; k < 4; k++) {
+				int t = this.top(x + (k == 0 ? -1 : k == 1 ? 1 : 0), z + (k == 2 ? -1 : k == 3 ? 1 : 0));
+				if (t != WaterSurfaceResolver.NO_WATER) {
+					lowest = Math.min(lowest, t);
+				}
+			}
+			return lowest;
+		}
+	}
+}

@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.biome.modifier.neoforge;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -56,7 +57,7 @@ record AddModifier(Order order, GenerationStep.Decoration step, Optional<Filter>
 	}
 
 	private List<Holder<PlacedFeature>> add(@Nullable List<Holder<PlacedFeature>> values) {
-		if (values == null) return this.features.stream().toList();
+		if (values == null) return new ArrayList<>(this.features.stream().toList());
 		return this.order.add(values, this.features.stream().toList());
 	}
 }

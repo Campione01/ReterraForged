@@ -3,14 +3,14 @@ package raccoonman.reterraforged.world.worldgen.cell.climate;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ClimateSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
-import raccoonman.reterraforged.world.worldgen.biome.Humidity;
-import raccoonman.reterraforged.world.worldgen.biome.Temperature;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.continent.Continent;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainCategory;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.biome.Humidity;
+import raccoonman.reterraforged.world.worldgen.biome.Temperature;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil.Vec2f;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
@@ -142,8 +142,8 @@ public class ClimateModule {
 		cell.biome = BiomeType.get(cell.regionTemperature, cell.regionMoisture);
 		cell.regionTemperature = this.modifyTemp(cell.height, cell.regionTemperature, originalX, originalZ);
 
-        cell.temperature = cell.biome.getTemperature(cell.biomeRegionId);
-        cell.moisture = cell.biome.getMoisture(cell.biomeRegionId);
+		cell.temperature = cell.biome.getTemperature(cell.biomeRegionId);
+		cell.moisture = cell.biome.getMoisture(cell.biomeRegionId);
 
 		if (cell.terrain != null && cell.terrain.getCategory() == TerrainCategory.HIGHLAND) {
 			float mtnFreqX = cell.terrainRegionCenterX * this.biomeFreq;
@@ -178,7 +178,7 @@ public class ClimateModule {
 			return Math.max(0.0F, temp - delta * 0.05F);
 		}
 		height = Math.max(this.levels.ground, height);
-		if (height >= this.levels.ground) {
+		if (this.levels.ground < 0.45F) {
 			float delta = 1.0F - (height - this.levels.ground) / (0.45F - this.levels.ground);
 			return Math.min(1.0F, temp + delta * 0.05F);
 		}

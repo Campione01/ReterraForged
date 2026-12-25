@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 public interface RTFRandomState {
@@ -20,7 +21,36 @@ public interface RTFRandomState {
 
 	@Nullable
 	GeneratorContext generatorContext();
+
+	/** The REALISTIC overlay this state's context generates with, for add-ons; null when there is none. */
+	@Nullable
+	default FluvialOverlay fluvialOverlay() {
+		GeneratorContext context = this.generatorContext();
+		return context == null ? null : context.fluvialOverlay();
+	}
+
+	/**
+	 * The biome source of the generator this state was initialized for, to read biomes beyond the chunk being generated (a
+	 * WorldGenRegion holds only its own chunks); null before initialize or for a state that does not keep it.
+	 */
+	@Nullable
+	default net.minecraft.world.level.biome.BiomeSource biomeSource() {
+		return null;
+	}
+
+	/** Withdraws the overlay this state registered for add-ons (its level is closing); nothing when it registered none. */
+	default void unbindFluvialOverlay() {
+	}
 	
+	/** Releases the generator and any world resources owned by this state. */
+	default void closeGeneratorContext() {
+		try {
+			this.unbindFluvialOverlay();
+		} finally {
+			GeneratorContext.closeQuietly(this.generatorContext());
+		}
+	}
+
 	DensityFunction wrap(DensityFunction function);
 
 	Noise seed(Noise noise);

@@ -21,6 +21,7 @@ public class PresetSurfaceRuleData {
     
     public static SurfaceRules.RuleSource overworld(Preset preset, HolderGetter<DensityFunction> densityFunctions, HolderGetter<Noise> noise) {
 		return SurfaceRules.sequence(
+				RTFSurfaceRules.riverBanks(),
 				SurfaceRuleData.overworld(),
 				makeStrataRule(noise)
 		);

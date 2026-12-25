@@ -15,8 +15,13 @@ public class RTFSurfaceRules {
 
 	public static void bootstrap() {
 		register("strata", StrataRule.CODEC);
+		register("river_bank", RiverBankRule.CODEC);
 	}
 	
+	public static RiverBankRule riverBanks() {
+		return RiverBankRule.create();
+	}
+
 	public static StrataRule strata(ResourceLocation name, Holder<Noise> selector, List<Strata> strata, int iterations) {
 		return new StrataRule(name, selector, strata, iterations);
 	}

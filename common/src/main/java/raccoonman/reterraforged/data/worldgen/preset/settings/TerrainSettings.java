@@ -52,8 +52,14 @@ public class TerrainSettings {
     		Codec.FLOAT.fieldOf("globalVerticalScale").forGetter((o) -> o.globalVerticalScale),
     		Codec.FLOAT.fieldOf("globalHorizontalScale").forGetter((o) -> o.globalHorizontalScale),
     		Codec.BOOL.fieldOf("fancyMountains").forGetter((o) -> o.fancyMountains),
-    		Codec.BOOL.optionalFieldOf("legacyMountainScaling", true).forGetter((o) -> o.legacyMountainScaling)
-    	).apply(instance, General::new));
+            Codec.BOOL.optionalFieldOf("legacyMountainScaling", true).forGetter((o) -> o.legacyMountainScaling),
+            Codec.BOOL.optionalFieldOf("crossFadeRegionBorders", false).forGetter((o) -> o.crossFadeRegionBorders),
+            Codec.floatRange(0.0F, 1.0F).optionalFieldOf("regionalMountainVariation", 0.0F).forGetter((o) -> o.regionalMountainVariation),
+            Codec.BOOL.optionalFieldOf("extendedRelief", false).forGetter(o -> o.extendedRelief)
+        ).apply(instance, General::new));
+
+        /** Opt into extra mountain profiles and island shelf/summit shaping, which change drainage. */
+        public boolean extendedRelief;
     	
         public int terrainSeedOffset;
         public int terrainRegionSize;
@@ -61,18 +67,35 @@ public class TerrainSettings {
         public float globalHorizontalScale;
         public boolean fancyMountains;
         public boolean legacyMountainScaling;
+        public boolean crossFadeRegionBorders;
+        public float regionalMountainVariation;
         
         public General(int terrainSeedOffset, int terrainRegionSize, float globalVerticalScale, float globalHorizontalScale, boolean fancyMountains, boolean legacyMountainScaling) {
+            this(terrainSeedOffset, terrainRegionSize, globalVerticalScale, globalHorizontalScale, fancyMountains, legacyMountainScaling, false, 0.0F);
+        }
+
+        public General(int terrainSeedOffset, int terrainRegionSize, float globalVerticalScale, float globalHorizontalScale, boolean fancyMountains, boolean legacyMountainScaling, boolean crossFadeRegionBorders) {
+            this(terrainSeedOffset, terrainRegionSize, globalVerticalScale, globalHorizontalScale, fancyMountains, legacyMountainScaling, crossFadeRegionBorders, 0.0F);
+        }
+
+        public General(int terrainSeedOffset, int terrainRegionSize, float globalVerticalScale, float globalHorizontalScale, boolean fancyMountains, boolean legacyMountainScaling, boolean crossFadeRegionBorders, float regionalMountainVariation) {
         	this.terrainSeedOffset = terrainSeedOffset;
         	this.terrainRegionSize = terrainRegionSize;
         	this.globalVerticalScale = globalVerticalScale;
         	this.globalHorizontalScale = globalHorizontalScale;
         	this.fancyMountains = fancyMountains;
         	this.legacyMountainScaling = legacyMountainScaling;
+            this.crossFadeRegionBorders = crossFadeRegionBorders;
+            this.regionalMountainVariation = regionalMountainVariation;
         }
         
+        public General(int terrainSeedOffset, int terrainRegionSize, float globalVerticalScale, float globalHorizontalScale, boolean fancyMountains, boolean legacyMountainScaling, boolean crossFadeRegionBorders, float regionalMountainVariation, boolean extendedRelief) {
+            this(terrainSeedOffset, terrainRegionSize, globalVerticalScale, globalHorizontalScale, fancyMountains, legacyMountainScaling, crossFadeRegionBorders, regionalMountainVariation);
+            this.extendedRelief = extendedRelief;
+        }
+
         public General copy() {
-        	return new General(this.terrainSeedOffset, this.terrainRegionSize, this.globalVerticalScale, this.globalHorizontalScale, this.fancyMountains, this.legacyMountainScaling);
+            return new General(this.terrainSeedOffset, this.terrainRegionSize, this.globalVerticalScale, this.globalHorizontalScale, this.fancyMountains, this.legacyMountainScaling, this.crossFadeRegionBorders, this.regionalMountainVariation, this.extendedRelief);
         }
     }
     

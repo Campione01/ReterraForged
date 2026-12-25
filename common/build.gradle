@@ -10,6 +10,10 @@ dependencies {
     modImplementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
     modImplementation "com.github.glitchfiend:TerraBlender-neoforge:${rootProject.minecraft_version}-${rootProject.terrablender_version}"
 	compileOnly "com.electronwill.night-config:toml:3.6.7"
+	// MixinExtras (WrapOperation in MixinWaterPlantFeature) ships with both loaders at runtime: Fabric Loader 0.16.3 bundles 0.4.1,
+	// NeoForge 21.1 bundles 0.5.x. Compile against the older; its processor adds the wrap's target to the refmap.
+	compileOnly "io.github.llamalad7:mixinextras-fabric:0.4.1"
+	annotationProcessor "io.github.llamalad7:mixinextras-fabric:0.4.1"
 	testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 	//compileOnly "lithostitched-forge:1.0.0"
@@ -25,4 +29,92 @@ remapJar {
 
 test {
 	useJUnitPlatform()
+	// -Drtf.gate.update=true on the Gradle command line rewrites the REALISTIC-off gate goldens (raccoonman.reterraforged.gate).
+	systemProperty 'rtf.gate.update', System.getProperty('rtf.gate.update', 'false')
+	// Allow room for the Phacelle-filtered REALISTIC terrain halos in addition to Minecraft and earlier tests in the same JVM.
+	maxHeapSize = '1536m'
+	filter {
+		excludeTestsMatching 'raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.FineOnlyStoreTest.fourMillionSparseNodes*'
+	}
 }
+
+tasks.register("fullCapEntryHeapTest", Test) {
+	group = "verification"
+	description = "Runs the full-cap landmass entry round trip with at most 512 MiB of heap"
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform()
+	maxHeapSize = '512m'
+	filter {
+		includeTestsMatching 'raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.FineOnlyStoreTest.fourMillionSparseNodes*'
+	}
+}
+
+check.dependsOn fullCapEntryHeapTest
+
+tasks.register("checkStage15PreviewCoverage", JavaExec) {
+	group = "verification"
+	description = "Checks K15 footprint-aware preview projection for narrow READY channels"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.client.gui.screen.presetconfig.Stage15PreviewCoverageBaseline"
+	dependsOn testClasses
+}
+
+tasks.register("checkStage15DatapackPublication", JavaExec) {
+	group = "verification"
+	description = "Checks K15 READY, stale, export, pack selection, reload failure, and success publication states"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.client.gui.screen.presetconfig.Stage15DatapackPublicationBaseline"
+	dependsOn testClasses
+}
+
+check.dependsOn checkStage15PreviewCoverage, checkStage15DatapackPublication
+
+tasks.register("checkStage3HydrologyArtifacts", JavaExec) {
+	group = "verification"
+	description = "Checks layered Domain and Flow artifacts, DEFLATE interoperability, corruption limits, fallback, and single-flight"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.world.worldgen.hydrology.artifact.Stage3HydrologyArtifactBaseline"
+	dependsOn testClasses
+}
+
+check.dependsOn checkStage3HydrologyArtifacts
+
+tasks.register("checkStage5PreviewHydrologyBackpressure", JavaExec) {
+	group = "verification"
+	description = "Checks rapid hydrology slider changes retain only the latest queued preview request"
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = "raccoonman.reterraforged.client.gui.screen.presetconfig.Stage5PreviewHydrologyBackpressureBaseline"
+	dependsOn testClasses
+}
+
+
+tasks.register("printTestRuntimeClasspath") {
+    doLast { println sourceSets.test.runtimeClasspath.asPath }
+}
+
+// MPL-2.0-covered Phacelle source and full license travel with executable jars.
+tasks.named("processResources") {
+    from("src/main/java/raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/Erosion.java") {
+        into("META-INF/licenses/Phacelle")
+    }
+    from(rootProject.file("LICENSE-MPL-2.0.txt")) {
+        into("META-INF/licenses")
+    }
+}
+
+tasks.register("compileErosionParity", JavaCompile) {
+    source = file("src/test/java/raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/ErosionUpstreamParityTest.java")
+    classpath = files(sourceSets.main.output, sourceSets.test.compileClasspath, configurations.testRuntimeClasspath)
+    destinationDirectory = layout.buildDirectory.dir("tmp/erosion-parity-classes")
+    options.release = 21
+}
+
+tasks.register("testErosionParity", Test) {
+    dependsOn compileErosionParity
+    testClassesDirs = files(layout.buildDirectory.dir("tmp/erosion-parity-classes"))
+    classpath = files(sourceSets.main.output, configurations.testRuntimeClasspath, layout.buildDirectory.dir("tmp/erosion-parity-classes"))
+    useJUnitPlatform()
+    filter { includeTestsMatching "raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.ErosionUpstreamParityTest" }
+}
+

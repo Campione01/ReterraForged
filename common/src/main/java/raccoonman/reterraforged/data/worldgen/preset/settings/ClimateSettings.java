@@ -87,27 +87,64 @@ public class ClimateSettings {
     }
     
     public static class BiomeShape {
-    	public static final Codec<BiomeShape> CODEC = RecordCodecBuilder.create(instance -> instance.group(
-    		Codec.INT.fieldOf("biomeSize").forGetter((o) -> o.biomeSize),
-    		Codec.INT.fieldOf("macroNoiseSize").forGetter((o) -> o.macroNoiseSize),
-    		Codec.INT.fieldOf("biomeWarpScale").forGetter((o) -> o.biomeWarpScale),
-    		Codec.INT.fieldOf("biomeWarpStrength").forGetter((o) -> o.biomeWarpStrength)    		
-    	).apply(instance, BiomeShape::new));
-    	
+        public static final int MIN_SIZE = 50, MAX_SIZE = 2000;
+        public static final int MIN_VERTICAL_SIZE = 16, MAX_VERTICAL_SIZE = 2048;
+        private static final Codec<Float> FRACTION = Codec.floatRange(0.0F, 1.0F);
+
+        public static final Codec<BiomeShape> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+            Codec.INT.fieldOf("biomeSize").forGetter(o -> o.biomeSize),
+            Codec.INT.fieldOf("macroNoiseSize").forGetter(o -> o.macroNoiseSize),
+            Codec.INT.fieldOf("biomeWarpScale").forGetter(o -> o.biomeWarpScale),
+            Codec.INT.fieldOf("biomeWarpStrength").forGetter(o -> o.biomeWarpStrength),
+            // Preserve legacy preset encodings when no underground controls have changed.
+            Codec.intRange(MIN_SIZE, MAX_SIZE).optionalFieldOf("undergroundBiomeSize").forGetter(o ->
+                o.undergroundBiomeSize == defaultSize(o.biomeSize) ? java.util.Optional.empty() : java.util.Optional.of(o.undergroundBiomeSize)),
+            Codec.intRange(MIN_VERTICAL_SIZE, MAX_VERTICAL_SIZE).optionalFieldOf("undergroundBiomeVerticalSize", 64).forGetter(o -> o.undergroundBiomeVerticalSize),
+            FRACTION.optionalFieldOf("undergroundBiomeCoverage", 0.25F).forGetter(o -> o.undergroundBiomeCoverage),
+            FRACTION.optionalFieldOf("undergroundBiomeClimateInfluence", 0.75F).forGetter(o -> o.undergroundBiomeClimateInfluence),
+            Codec.BOOL.optionalFieldOf("undergroundBiomeBanding", true).forGetter(o -> o.undergroundBiomeBanding)
+        ).apply(instance, (size, macro, warp, strength, horizontal, vertical, coverage, influence, banding) ->
+            new BiomeShape(size, macro, warp, strength, horizontal.orElse(defaultSize(size)), vertical, coverage, influence, banding)));
+
         public int biomeSize;
         public int macroNoiseSize;
         public int biomeWarpScale;
         public int biomeWarpStrength;
-        
+        public int undergroundBiomeSize;
+        public int undergroundBiomeVerticalSize;
+        public float undergroundBiomeCoverage;
+        public float undergroundBiomeClimateInfluence;
+        public boolean undergroundBiomeBanding;
+
         public BiomeShape(int biomeSize, int macroNoiseSize, int biomeWarpScale, int biomeWarpStrength) {
-        	this.biomeSize = biomeSize;
-        	this.macroNoiseSize = macroNoiseSize;
-        	this.biomeWarpScale = biomeWarpScale;
-        	this.biomeWarpStrength = biomeWarpStrength;
+            this(biomeSize, macroNoiseSize, biomeWarpScale, biomeWarpStrength, defaultSize(biomeSize), 64, 0.25F, 0.75F, true);
         }
-        
+
+        private BiomeShape(int biomeSize, int macroNoiseSize, int biomeWarpScale, int biomeWarpStrength,
+                int horizontal, int vertical, float coverage, float influence, boolean banding) {
+            this.biomeSize = biomeSize;
+            this.macroNoiseSize = macroNoiseSize;
+            this.biomeWarpScale = biomeWarpScale;
+            this.biomeWarpStrength = biomeWarpStrength;
+            this.undergroundBiomeSize = horizontal;
+            this.undergroundBiomeVerticalSize = vertical;
+            this.undergroundBiomeCoverage = coverage;
+            this.undergroundBiomeClimateInfluence = influence;
+            this.undergroundBiomeBanding = banding;
+        }
+
+        private static int defaultSize(int surfaceSize) {
+            return Math.clamp(surfaceSize, MIN_SIZE, MAX_SIZE);
+        }
+
+        public static int maximumUndergroundVerticalSize(int height, int depth) {
+            return Math.clamp((long) Math.max(0, height) + Math.max(0, depth), MIN_VERTICAL_SIZE, MAX_VERTICAL_SIZE);
+        }
+
         public BiomeShape copy() {
-        	return new BiomeShape(this.biomeSize, this.macroNoiseSize, this.biomeWarpScale, this.biomeWarpStrength);
+            return new BiomeShape(this.biomeSize, this.macroNoiseSize, this.biomeWarpScale, this.biomeWarpStrength,
+                this.undergroundBiomeSize, this.undergroundBiomeVerticalSize, this.undergroundBiomeCoverage,
+                this.undergroundBiomeClimateInfluence, this.undergroundBiomeBanding);
         }
     }
     

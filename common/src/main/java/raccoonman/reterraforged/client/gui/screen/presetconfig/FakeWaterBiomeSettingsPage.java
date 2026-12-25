@@ -60,11 +60,11 @@ public class FakeWaterBiomeSettingsPage extends PresetEditorPage {
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new TerrainSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.FAKE_WATER);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new IslandSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.FAKE_WATER);
 	}
 }

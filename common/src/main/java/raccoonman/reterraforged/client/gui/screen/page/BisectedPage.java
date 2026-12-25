@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.page;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.Screen;
 import raccoonman.reterraforged.client.gui.ColumnAlignment;
@@ -25,7 +26,7 @@ public abstract class BisectedPage<S extends Screen, L extends AbstractWidget, R
 	private <T extends AbstractWidget> WidgetList<T> createAndPositionColumn(int left, int top, int columnWidth, int height, int horizontalPadding, int verticalPadding) {
 		final int padding = 30;
 		final int slotHeight = 25;
-		WidgetList<T> list = new WidgetList<>(this.screen.minecraft, columnWidth, height - 65, padding, slotHeight);
+		WidgetList<T> list = new WidgetList<>(Minecraft.getInstance(), columnWidth, height - 65, padding, slotHeight);
 		list.setX(left);
 		return list;
 	}

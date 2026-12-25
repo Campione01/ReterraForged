@@ -208,6 +208,6 @@ public class PresetBiomeModifierData {
 	}
 	
 	private static ResourceKey<BiomeModifier> createKey(String name) {
-        return ResourceKey.create(RTFRegistries.BIOME_MODIFIER, RTFCommon.location(name));
+        return ResourceKey.create(BiomeModifiers.registryKey(), RTFCommon.location(name));
 	}
 }

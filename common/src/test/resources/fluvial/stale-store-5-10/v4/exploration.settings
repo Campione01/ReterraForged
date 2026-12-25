@@ -1,0 +1,7 @@
+reterraforged-exploration-settings 1
+quality=PRESET
+paused=false
+startAheadBlocks=2048
+busyWorkers=2
+idleWorkers=2
+sha256=8551396c1cd64ee28bb8e771f9374ad6ac59287d942154cbfcb8276ea38c58f7

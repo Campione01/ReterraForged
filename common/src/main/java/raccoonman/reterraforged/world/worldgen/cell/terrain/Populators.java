@@ -30,6 +30,10 @@ public class Populators {
 	}
 	
 	public static CellPopulator makeDeepOcean(@Deprecated int seed, float seaLevel, int oceanDepth) {
+		return makeDeepOcean(seed, seaLevel, oceanDepth, 0.0F);
+	}
+
+	public static OceanPopulator makeDeepOcean(@Deprecated int seed, float seaLevel, int oceanDepth, float seabedLimit) {
 		Noise hills = Noises.perlin(++seed, 150, 3);
 		hills = Noises.mul(hills, seaLevel * 0.7F);
 
@@ -57,7 +61,7 @@ public class Populators {
 		if (depthScale != 1.0F) {
 			height = Noises.add(Noises.mul(height, depthScale), seaLevel * (1.0F - depthScale));
 		}
-		return new OceanPopulator(TerrainType.DEEP_OCEAN, height);
+		return new OceanPopulator(TerrainType.DEEP_OCEAN, height, seabedLimit);
 	}
     
 	public static CellPopulator makeShallowOcean(Levels levels) {
@@ -288,7 +292,7 @@ public class Populators {
     private static final float MOUNTAINS_V = 1.3F;
     private static final int MOUNTAINS3_H = 600;
     private static final float MOUNTAINS3_V = 1.185F;
-	private static TerrainPopulator makeMountains(Terrain terrainType, @Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+	private static TerrainPopulator makeMountains(Terrain terrainType, @Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
 		int scaleH = legacyScaling ? Math.round(410.0F * settings.horizontalScale) : Math.round(MOUNTAINS_H * settings.horizontalScale);
 
 		Noise height = Noises.perlinRidge(seed.next(), scaleH, 4, 2.35F, 1.15F);
@@ -299,21 +303,37 @@ public class Populators {
 		height = Noises.mul(height, scaler);
 		height = Noises.warpPerlin(height, seed.next(), 350, 1, 150.0F);
 		if(makeFancy) {
-			height = makeFancy(seed, height);
+			height = makeFancy(seed, height, erosionStrength);
 		}
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(terrainType, ground, Noises.mul(height, (legacyScaling ? 0.7F : MOUNTAINS_V) * verticalScale), Erosion.LEVEL_1.source(), Noises.min(Noises.mul(height, Noises.constant(-1.0F)), Noises.constant(-0.08F)), settings);
 	}
 	
 	public static TerrainPopulator makeMountains(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) { 
-		return makeMountains(TerrainType.MOUNTAINS_1, seed, ground, settings, horizontalScale, verticalScale, makeFancy, legacyScaling);
+		return makeMountains(TerrainType.MOUNTAINS_1, seed, ground, settings, horizontalScale, verticalScale, makeFancy, legacyScaling, 0.65F);
 	}
-	
-	public static TerrainPopulator makeMountainChain(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) { 
-		return makeMountains(TerrainType.MOUNTAIN_CHAIN, seed, ground, settings, legacyScaling ? horizontalScale : horizontalScale * 2.25F, verticalScale, makeFancy, legacyScaling);
+
+	public static TerrainPopulator[] mountainProfiles(Seed seed, Noise ground, TerrainSettings.Terrain settings, float scale, boolean fancy, boolean legacy, float erosion) {
+		return new TerrainPopulator[] {
+			makeMountains(TerrainType.MOUNTAINS_1, seed, ground, settings, 1.0F, scale, fancy, legacy, erosion),
+			makeMountains2(seed, ground, settings, scale, fancy, legacy, erosion),
+			makeMountains3(seed, ground, settings, scale, fancy, legacy, erosion)
+		};
 	}
-	
+
+	public static TerrainPopulator makeMountainChain(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+		return makeMountainChain(seed, ground, settings, horizontalScale, verticalScale, makeFancy, legacyScaling, 0.65F);
+	}
+
+	public static TerrainPopulator makeMountainChain(Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
+		return makeMountains(TerrainType.MOUNTAIN_CHAIN, seed, ground, settings, legacyScaling ? horizontalScale : horizontalScale * 2.25F, verticalScale, makeFancy, legacyScaling, erosionStrength);
+	}
+
 	public static TerrainPopulator makeMountains2(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+		return makeMountains2(seed, ground, settings, verticalScale, makeFancy, legacyScaling, 0.65F);
+	}
+
+	private static TerrainPopulator makeMountains2(Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
 		Noise cell = Noises.worleyEdge(seed.next(), legacyScaling ? 360 : Math.round(360 * settings.horizontalScale), EdgeFunction.DISTANCE_2, DistanceFunction.EUCLIDEAN);
 		cell = Noises.mul(cell, 1.2F);
 		cell = Noises.clamp(cell, 0.0F, 1.0F);
@@ -330,13 +350,17 @@ public class Populators {
 		height = Noises.mul(height, surface);
 		height = Noises.pow(height, 1.1F);
 		if(makeFancy) { 
-			height = makeFancy(seed, height);
+			height = makeFancy(seed, height, erosionStrength);
 		}
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(TerrainType.MOUNTAINS_2, ground, Noises.mul(height, 0.645F * verticalScale), Erosion.LEVEL_2.source(), Noises.min(Noises.mul(height, Noises.constant(-1.0F)), Noises.constant(-0.08F)), settings);
 	}
 	
     public static TerrainPopulator makeMountains3(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+        return makeMountains3(seed, ground, settings, verticalScale, makeFancy, legacyScaling, 0.65F);
+    }
+
+    private static TerrainPopulator makeMountains3(Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
     	Noise cell = Noises.worleyEdge(seed.next(), legacyScaling ? 400 : Math.round(MOUNTAINS3_H * settings.horizontalScale), EdgeFunction.DISTANCE_2, DistanceFunction.EUCLIDEAN);
     	cell = Noises.mul(cell, 1.2F);
     	cell = Noises.clamp(cell, 0.0F, 1.0F);
@@ -364,18 +388,23 @@ public class Populators {
     	
     	Noise height = Noises.advancedTerrace(mountains, modulation, mask, slope, 0.20000000298023224F, 0.44999998807907104F, 24, 1);
     	if(makeFancy) {
-        	height = makeFancy(seed, height);
+        	height = makeFancy(seed, height, erosionStrength);
     	}
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(TerrainType.MOUNTAINS_3, ground, Noises.mul(height, (legacyScaling ? 0.645F : MOUNTAINS3_V) * verticalScale), Erosion.LEVEL_1.source(), Noises.min(Noises.mul(height, Noises.constant(-1.0F)), Noises.constant(-0.08F)), settings);
     }
     
 	public static Noise makeFancy(@Deprecated Seed seed, Noise input) {
+		return makeFancy(seed, input, 0.65F);
+	}
+
+	private static Noise makeFancy(Seed seed, Noise input, float erosionStrength) {
 		Domain domain = Domains.direction(
 			Noises.perlin(seed.next(), 10, 1),
 			Noises.constant(2.0F)
 		);
-		Noise erosion = Noises.erosion(input, seed.next(), 2, 0.65F, 128.0F, 0.15F, 3.1F, 0.8F, BlendMode.CONSTANT);
+		input = Noises.cacheErosionInput(input);
+		Noise erosion = Noises.erosion(input, seed.next(), 2, erosionStrength, 128.0F, 0.15F, 3.1F, 0.8F, BlendMode.CONSTANT);
 		erosion = Noises.warp(erosion, domain);
 		return erosion;
 	}

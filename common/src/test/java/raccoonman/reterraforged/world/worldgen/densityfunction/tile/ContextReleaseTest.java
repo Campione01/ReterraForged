@@ -101,7 +101,7 @@ class ContextReleaseTest {
 		try (InputStream stream = ContextReleaseTest.class.getResourceAsStream(path)) {
 			assertNotNull(stream, path);
 			String bytes = new String(stream.readAllBytes(), StandardCharsets.ISO_8859_1);
-			assertTrue(bytes.contains("closeQuietly"), "ChunkMap.close releases the context without the guard");
+			assertTrue(bytes.contains("closeGeneratorContext"), "ChunkMap.close releases the context through the guarded lifecycle");
 		}
 	}
 

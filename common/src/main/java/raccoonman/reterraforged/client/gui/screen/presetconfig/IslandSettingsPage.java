@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import java.util.List;
 import java.util.Optional;
 
 import net.minecraft.client.gui.components.CycleButton;
@@ -8,11 +9,14 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.widget.Slider;
+import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 
 public class IslandSettingsPage extends PresetEditorPage {
 	private CycleButton<Boolean> enableArchipelago;
+	private CycleButton<IslandGenerationMode> generationMode;
+	private Slider mushroomIslandChance;
 	private Slider islandDensity;
 	private Slider islandSize;
 	private Slider islandHeight;
@@ -44,6 +48,15 @@ public class IslandSettingsPage extends PresetEditorPage {
 		this.enableArchipelago = PresetWidgets.createToggle(island.enableArchipelago, RTFTranslationKeys.GUI_BUTTON_ENABLE_ARCHIPELAGO, (button, value) -> {
 			island.enableArchipelago = value;
 			this.regenerate();
+		});
+		this.generationMode = PresetWidgets.createEnumCycle(List.of(IslandGenerationMode.ENHANCED, IslandGenerationMode.LEGACY), island.generationMode, RTFTranslationKeys.GUI_BUTTON_ISLAND_GENERATION_MODE, (button, value) -> {
+			island.generationMode = value;
+			this.regenerate();
+		});
+		this.mushroomIslandChance = PresetWidgets.createFloatSlider(island.mushroomIslandChance, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_MUSHROOM_ISLAND_CHANCE, (slider, value) -> {
+			island.mushroomIslandChance = (float) slider.scaleValue(value);
+			this.regenerate();
+			return value;
 		});
 		this.islandDensity = PresetWidgets.createFloatSlider(island.islandDensity, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_DENSITY, (slider, value) -> {
 			island.islandDensity = (float) slider.scaleValue(value);
@@ -90,7 +103,7 @@ public class IslandSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.beachWidth = PresetWidgets.createFloatSlider(island.beachWidth, 0.05F, 0.5F, RTFTranslationKeys.GUI_SLIDER_ISLAND_BEACH_WIDTH, (slider, value) -> {
+		this.beachWidth = PresetWidgets.createFloatSlider(island.beachWidth, 0.05F, 0.45F, RTFTranslationKeys.GUI_SLIDER_ISLAND_BEACH_WIDTH, (slider, value) -> {
 			island.beachWidth = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -103,6 +116,8 @@ public class IslandSettingsPage extends PresetEditorPage {
 
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_ISLAND));
 		this.left.addWidget(this.enableArchipelago);
+		this.left.addWidget(this.generationMode);
+		this.left.addWidget(this.mushroomIslandChance);
 		this.left.addWidget(this.islandDensity);
 		this.left.addWidget(this.islandSize);
 		this.left.addWidget(this.islandHeight);
@@ -118,11 +133,11 @@ public class IslandSettingsPage extends PresetEditorPage {
 
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new FakeWaterBiomeSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.ISLAND);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new RiverSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.ISLAND);
 	}
 }
