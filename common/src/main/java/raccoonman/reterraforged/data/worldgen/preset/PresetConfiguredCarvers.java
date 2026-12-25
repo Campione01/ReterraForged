@@ -22,6 +22,7 @@ import net.minecraft.world.level.levelgen.heightproviders.UniformHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings.CompatibilityMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.Properties;
 import raccoonman.reterraforged.platform.ModLoaderUtil;
 import raccoonman.reterraforged.world.worldgen.floatproviders.LegacyCanyonYScale;
 import raccoonman.reterraforged.world.worldgen.heightproviders.LegacyCarverHeight;
@@ -36,9 +37,9 @@ public class PresetConfiguredCarvers {
 		}
         HolderGetter<Block> blocks = ctx.lookup(Registries.BLOCK);
         
-        ctx.register(Carvers.CAVE, WorldCarver.CAVE.configured(new CaveCarverConfiguration(caveSettings.caveCarverProbability, modifiedCaveY(caveSettings), modifiedCaveYScale(caveSettings), VerticalAnchor.aboveBottom(8), CarverDebugSettings.of(false, Blocks.CRIMSON_BUTTON.defaultBlockState()), blocks.getOrThrow(BlockTags.OVERWORLD_CARVER_REPLACEABLES), modifiedCaveHorizontalRadiusMultiplier(caveSettings), modifiedCaveVerticalRadiusMultiplier(caveSettings), modifiedCaveFloorLevel(caveSettings))));
-        ctx.register(Carvers.CAVE_EXTRA_UNDERGROUND, WorldCarver.CAVE.configured(new CaveCarverConfiguration(modifiedDeepCaveProbability(caveSettings), UniformHeight.of(VerticalAnchor.aboveBottom(8), VerticalAnchor.absolute(47)), UniformFloat.of(0.1F, 0.9F), VerticalAnchor.aboveBottom(8), CarverDebugSettings.of(false, Blocks.OAK_BUTTON.defaultBlockState()), blocks.getOrThrow(BlockTags.OVERWORLD_CARVER_REPLACEABLES), UniformFloat.of(0.7F, 1.4F), UniformFloat.of(0.8F, 1.3F), UniformFloat.of(-1.0F, -0.4F))));
-        ctx.register(Carvers.CANYON, WorldCarver.CANYON.configured(new CanyonCarverConfiguration(caveSettings.ravineCarverProbability, modifiedRavineY(caveSettings), ConstantFloat.of(3.0F), VerticalAnchor.aboveBottom(8), CarverDebugSettings.of(false, Blocks.WARPED_BUTTON.defaultBlockState()), blocks.getOrThrow(BlockTags.OVERWORLD_CARVER_REPLACEABLES), modifiedRavineYScale(caveSettings), new CanyonCarverConfiguration.CanyonShapeConfiguration(UniformFloat.of(0.75F, 1.0F), TrapezoidFloat.of(0.0F, 6.0F, 2.0F), 3, UniformFloat.of(0.75F, 1.0F), 1.0F, 0.0F))));
+        ctx.register(Carvers.CAVE, WorldCarver.CAVE.configured(new CaveCarverConfiguration(caveSettings.caveCarverProbability, modifiedCaveY(caveSettings, preset.world().properties), modifiedCaveYScale(caveSettings), VerticalAnchor.aboveBottom(8), CarverDebugSettings.of(false, Blocks.CRIMSON_BUTTON.defaultBlockState()), blocks.getOrThrow(BlockTags.OVERWORLD_CARVER_REPLACEABLES), modifiedCaveHorizontalRadiusMultiplier(caveSettings), modifiedCaveVerticalRadiusMultiplier(caveSettings), modifiedCaveFloorLevel(caveSettings))));
+        ctx.register(Carvers.CAVE_EXTRA_UNDERGROUND, WorldCarver.CAVE.configured(new CaveCarverConfiguration(modifiedDeepCaveProbability(caveSettings), uniformHeight(deepCaveRange(preset.world().properties)), UniformFloat.of(0.1F, 0.9F), VerticalAnchor.aboveBottom(8), CarverDebugSettings.of(false, Blocks.OAK_BUTTON.defaultBlockState()), blocks.getOrThrow(BlockTags.OVERWORLD_CARVER_REPLACEABLES), UniformFloat.of(0.7F, 1.4F), UniformFloat.of(0.8F, 1.3F), UniformFloat.of(-1.0F, -0.4F))));
+        ctx.register(Carvers.CANYON, WorldCarver.CANYON.configured(new CanyonCarverConfiguration(caveSettings.ravineCarverProbability, modifiedRavineY(caveSettings, preset.world().properties), ConstantFloat.of(3.0F), VerticalAnchor.aboveBottom(8), CarverDebugSettings.of(false, Blocks.WARPED_BUTTON.defaultBlockState()), blocks.getOrThrow(BlockTags.OVERWORLD_CARVER_REPLACEABLES), modifiedRavineYScale(caveSettings), new CanyonCarverConfiguration.CanyonShapeConfiguration(UniformFloat.of(0.75F, 1.0F), TrapezoidFloat.of(0.0F, 6.0F, 2.0F), 3, UniformFloat.of(0.75F, 1.0F), 1.0F, 0.0F))));
 	}
 
 	private static boolean preserveVanillaCarvers(CompatibilityMode mode) {
@@ -53,9 +54,35 @@ public class PresetConfiguredCarvers {
 		return ModLoaderUtil.isLoaded("darkerdepths") || ModLoaderUtil.isLoaded("deeperdarker");
 	}
 
-	private static HeightProvider modifiedCaveY(CaveSettings caveSettings) {
-        return caveSettings.legacyCarverDistribution ? LegacyCarverHeight.of(0, 8, 120) : UniformHeight.of(VerticalAnchor.aboveBottom(8), VerticalAnchor.absolute(180));
+	private static HeightProvider modifiedCaveY(CaveSettings caveSettings, Properties properties) {
+        return caveSettings.legacyCarverDistribution ? LegacyCarverHeight.of(0, 8, 120) : uniformHeight(caveRange(properties));
 	}
+
+	private static HeightProvider uniformHeight(CarverYRange range) {
+		return UniformHeight.of(VerticalAnchor.absolute(range.minInclusive()), VerticalAnchor.absolute(range.maxInclusive()));
+	}
+
+	static CarverYRange caveRange(Properties properties) {
+		return boundedRange(properties, (long) -properties.worldDepth + 8L, 180L);
+	}
+
+	static CarverYRange deepCaveRange(Properties properties) {
+		return boundedRange(properties, (long) -properties.worldDepth + 8L, 47L);
+	}
+
+	static CarverYRange ravineRange(Properties properties) {
+		return boundedRange(properties, 10L, 67L);
+	}
+
+	private static CarverYRange boundedRange(Properties properties, long requestedMin, long requestedMax) {
+		long dimensionMin = -(long) properties.worldDepth;
+		long dimensionMax = (long) properties.worldHeight - 1L;
+		long min = Math.clamp(requestedMin, dimensionMin, dimensionMax);
+		long max = Math.clamp(requestedMax, min, dimensionMax);
+		return new CarverYRange((int) min, (int) max);
+	}
+
+	static record CarverYRange(int minInclusive, int maxInclusive) {}
 	
 	private static FloatProvider modifiedCaveYScale(CaveSettings caveSettings) {
 		return caveSettings.legacyCarverDistribution ? ConstantFloat.of(0.5F) : UniformFloat.of(0.1F, 0.9F);
@@ -77,8 +104,8 @@ public class PresetConfiguredCarvers {
 		return caveSettings.legacyCarverDistribution ? 0.0F : caveSettings.deepCaveCarverProbability;
 	}
 	
-	private static HeightProvider modifiedRavineY(CaveSettings caveSettings) {
-        return caveSettings.legacyCarverDistribution ? LegacyCarverHeight.of(20, 8, 40) : UniformHeight.of(VerticalAnchor.absolute(10), VerticalAnchor.absolute(67));
+	private static HeightProvider modifiedRavineY(CaveSettings caveSettings, Properties properties) {
+        return caveSettings.legacyCarverDistribution ? LegacyCarverHeight.of(20, 8, 40) : uniformHeight(ravineRange(properties));
 	}
 	
 	private static FloatProvider modifiedRavineYScale(CaveSettings caveSettings) {

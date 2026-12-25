@@ -135,11 +135,11 @@ public record StrataRule(ResourceLocation name, Holder<Noise> selector, List<Str
         @Nullable
 		@Override
 		public BlockState tryApply(int x, int y, int z) {
-        	if(this.lastUpdateXZ != this.surfaceContext.lastUpdateXZ) {
-        		this.initBuffer(x, z);
-        		this.lastUpdateXZ = this.surfaceContext.lastUpdateXZ;
+         	if(this.lastUpdateXZ != this.surfaceContext.lastUpdateXZ) {
+         		this.initBuffer(x, z);
+				this.lastUpdateXZ = this.surfaceContext.lastUpdateXZ;
 				if (this.exclusions != null) this.exclusionQuartY = Integer.MIN_VALUE;
-        	}
+         	}
 			if (this.exclusions != null && y <= StrataBiomeExclusions.MAX_YIELD_Y) {
 				int quartY = StrataBiomeExclusions.quart(y);
 				if (this.exclusionQuartY != quartY) {

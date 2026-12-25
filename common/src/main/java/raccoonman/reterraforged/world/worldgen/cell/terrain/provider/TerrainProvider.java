@@ -16,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -48,9 +49,21 @@ public class TerrainProvider {
         
         List<CellPopulator> unmixable = new ArrayList<>();
         unmixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands));
-        unmixable.add(Populators.makeMountains(terrainSeed, ground, settings.mountains, 1.0F, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(Populators.makeMountains2(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(Populators.makeMountains3(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling));
+        TerrainPopulator[] center = Populators.mountainProfiles(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling, 0.65F);
+        float variation = Math.clamp(general.regionalMountainVariation, 0.0F, 1.0F);
+        if (general.extendedRelief && variation > 0.0F) {
+            // Offset only after building all three centers: volcano and shuffle seeds must not move.
+            Seed extra = terrainSeed.offset(713);
+            TerrainPopulator[] low = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, -variation),
+                verticalScale, fancyMountains, legacyMountainScaling, 0.65F + 0.20F * variation);
+            TerrainPopulator[] high = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, variation),
+                verticalScale, fancyMountains, legacyMountainScaling, 0.65F - 0.25F * variation);
+            for (int i = 0; i < center.length; i++) {
+                unmixable.add(new RegionalMountainPopulator.Region(low[i], center[i], high[i]));
+            }
+        } else {
+            Collections.addAll(unmixable, center);
+        }
         unmixable.add(new VolcanoPopulator(terrainSeed, config, levels, settings.volcano.weight));
 
         List<TerrainPopulator> mixed = combine(mixable, (t1, t2) -> {

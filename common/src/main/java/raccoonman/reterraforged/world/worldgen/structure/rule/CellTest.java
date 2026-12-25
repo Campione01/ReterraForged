@@ -15,6 +15,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
@@ -36,20 +37,29 @@ record CellTest(float cutoff, Set<Terrain> terrainTypeBlacklist) implements Stru
 			@Nullable
 			GeneratorContext generatorContext = rtfRandomState.generatorContext();
 			if(generatorContext != null) {
-				WorldLookup worldLookup = generatorContext.lookup;
-				Cell cell = new Cell();
-				worldLookup.applyCell(cell.reset(), pos.getX(), pos.getZ(), false);
-				if(cell.fakeWaterBiome != FakeWaterBiomeTarget.NONE) {
-					return false;
-				}
-				if(cell.riverMask < this.cutoff) {//FIXME this breaks ancient city generation || this.terrainTypeBlacklist.contains(cell.terrain)) {
-					return false;
-				}
+				return this.test(generatorContext, pos.getX(), pos.getZ());
 			}
 			return true;
 		} else {
 			throw new IllegalStateException();
 		}
+	}
+
+	// The legacy checks everywhere; on a node a fluvial overlay owns, also a clearance from its channels and lakes. The cells come
+	// through the lookup without loading tiles, as structure starts are tested before their chunks are generated.
+	boolean test(GeneratorContext generatorContext, int x, int z) {
+		WorldLookup worldLookup = generatorContext.lookup;
+		Cell cell = new Cell();
+		worldLookup.applyCell(cell.reset(), x, z, false);
+		if(cell.fakeWaterBiome != FakeWaterBiomeTarget.NONE) {
+			return false;
+		}
+		if(cell.riverMask < this.cutoff) {//FIXME this breaks ancient city generation || this.terrainTypeBlacklist.contains(cell.terrain)) {
+			return false;
+		}
+		@Nullable
+		FluvialOverlay overlay = generatorContext.fluvialOverlay();
+		return overlay == null || !overlay.owns(x, z) || FluvialStructureClearance.isClear(worldLookup, cell, x, z);
 	}
 
 	@Override

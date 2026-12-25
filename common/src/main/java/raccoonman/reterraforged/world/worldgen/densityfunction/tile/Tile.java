@@ -9,6 +9,10 @@ import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filterable;
 
 public class Tile implements SafeCloseable, Filterable, CellLookup {
+	// A memoized sample can identify the filtered tile without retaining its pooled cells.
+	private final Object sampleIdentity = new Object();
+	public Object sampleIdentity() { return this.sampleIdentity; }
+
 	private int x, z;
 	private int chunkX, chunkZ;
 	private int size;
@@ -61,7 +65,7 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
         int relChunkX = this.chunkSize.border() + this.chunkSize.mask(chunkX);
         int relChunkZ = this.chunkSize.border() + this.chunkSize.mask(chunkZ);
         int index = this.chunkSize.indexOf(relChunkX, relChunkZ);
-        return this.computeChunk(index, chunkX, chunkZ);
+        return this.computeChunk(index, relChunkX, relChunkZ);
 	}
 	
     public void iterate(Cell.Visitor visitor) {

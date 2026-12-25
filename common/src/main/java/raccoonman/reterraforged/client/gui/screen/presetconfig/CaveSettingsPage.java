@@ -111,11 +111,11 @@ public class CaveSettingsPage extends PresetEditorPage {
 	
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new SurfaceSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.CAVE);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new ClimateSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.CAVE);
 	}
 }

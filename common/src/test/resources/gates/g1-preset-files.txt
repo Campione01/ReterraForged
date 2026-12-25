@@ -1,0 +1,9 @@
+# rtf gate g1-preset-files
+# commit 1f03d23768a0+local
+# jdk 21.0.11 Microsoft (OpenJDK 64-Bit Server VM 21.0.11+10-LTS)
+preset/legacy_beautiful sha256=abce7a938807779e2a2e99fe2bc942f7ca72b697df3ca6beb9920bf005247dce bytes=4996
+preset/legacy_default sha256=9cb6665f83092302d2ac799e560afd0a740eb7e3b9c6eeea30595a023cc6b7e3 bytes=4973
+preset/legacy_huge_biomes sha256=f2cd49817152d7d03f2433b1f3f9d74a242a4f123d949ad52dab6888191d4bbf bytes=5035
+preset/legacy_lite sha256=5e0f952cdfef7ae03d0153059c54694286d1f90702a99d68bb254355015a5fe1 bytes=5040
+preset/legacy_vanillaish sha256=5eacaba6481d033c5d0f7b69ced5cc5e0a39acd764f28918fc693e4c4df2e619 bytes=4977
+preset/rtf_default sha256=eca62e5e9a6cf6c55253f2536bc3a9ac3bdf7a1e373e288b6caa861b9ac1e200 bytes=5009

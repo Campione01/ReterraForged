@@ -20,8 +20,11 @@ public class TerrainSettingsPage extends PresetEditorPage {
 	private Slider terrainRegionSize;
 	private Slider globalVerticalScale;
 	private Slider globalHorizontalScale;
+	private Slider regionalMountainVariation;
 	private CycleButton<Boolean> fancyMountains;
 	private CycleButton<Boolean> legacyMountainScaling;
+	private CycleButton<Boolean> crossFadeRegionBorders;
+	private CycleButton<Boolean> extendedIslandShaping;
 	
 	private Slider steppeWeight;
 	private Slider steppeBaseScale;
@@ -111,6 +114,16 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		this.legacyMountainScaling = PresetWidgets.createToggle(general.legacyMountainScaling, RTFTranslationKeys.GUI_BUTTON_LEGACY_MOUNTAIN_SCALING, (button, value) -> {
 			general.legacyMountainScaling = value;
 			this.regenerate();
+		});
+		this.crossFadeRegionBorders = PresetWidgets.createToggle(general.crossFadeRegionBorders, RTFTranslationKeys.GUI_BUTTON_CROSS_FADE_REGION_BORDERS, (button, value) -> {
+			general.crossFadeRegionBorders = value;
+			this.regenerate();
+		});
+		this.extendedIslandShaping = extendedIslandShapingToggle(general, this::regenerate);
+		this.regionalMountainVariation = PresetWidgets.createFloatSlider(general.regionalMountainVariation, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_REGIONAL_MOUNTAIN_VARIATION, (slider, value) -> {
+			general.regionalMountainVariation = (float) slider.scaleValue(value);
+			this.regenerate();
+			return value;
 		});
 
 		Terrain steppe = terrain.steppe;
@@ -318,6 +331,9 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.globalHorizontalScale);
 		this.left.addWidget(this.fancyMountains);
 		this.left.addWidget(this.legacyMountainScaling);
+		this.left.addWidget(this.crossFadeRegionBorders);
+		this.left.addWidget(this.extendedIslandShaping);
+		this.left.addWidget(this.regionalMountainVariation);
 
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_STEPPE));
 		this.left.addWidget(this.steppeWeight);
@@ -374,13 +390,20 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.volcanoHorizontalScale);
 	}
 
+	static CycleButton<Boolean> extendedIslandShapingToggle(General general, Runnable regenerate) {
+		return PresetWidgets.createToggle(general.extendedRelief, RTFTranslationKeys.GUI_BUTTON_EXTENDED_ISLAND_SHAPING, (button, value) -> {
+			general.extendedRelief = value;
+			regenerate.run();
+		});
+	}
+
 	@Override
 	public Optional<Page> previous() {
-		return Optional.of(new ClimateSettingsPage(this.screen, this.preset));
+		return this.previous(PresetEditorRoute.TERRAIN);
 	}
 
 	@Override
 	public Optional<Page> next() {
-		return Optional.of(new FakeWaterBiomeSettingsPage(this.screen, this.preset));
+		return this.next(PresetEditorRoute.TERRAIN);
 	}
 }

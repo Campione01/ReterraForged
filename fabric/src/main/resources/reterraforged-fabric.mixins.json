@@ -10,7 +10,7 @@
   "mixins": [
   	"MixinChunkStatusTasks",
   	"MixinMinecraftServer",
-  	"MixinBiomeModificationImpl"
+    "MixinBiomeModificationImpl"
   ],
   "injectors": {
     "defaultRequire": 1

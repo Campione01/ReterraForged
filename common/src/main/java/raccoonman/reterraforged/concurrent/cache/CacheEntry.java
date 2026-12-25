@@ -1,8 +1,10 @@
 package raccoonman.reterraforged.concurrent.cache;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.Future;
 
@@ -37,11 +39,29 @@ public class CacheEntry<T> implements ExpiringEntry {
 		try {
 			return this.future.join();
 		} catch (CompletionException e) {
-			Throwable c = e.getCause();
-			if (c instanceof RuntimeException r) throw r;
-			if (c instanceof Error err) throw err;
-			throw e;
+			throw unchecked(e.getCause(), e);
 		}
+	}
+
+	/** Detaches an interrupted reader without changing the result being computed. */
+	public T getInterruptibly() {
+		this.timestamp = System.currentTimeMillis();
+		try {
+			T value = this.future.get();
+			if (Thread.currentThread().isInterrupted()) throw new CancellationException("Cache read interrupted");
+			return value;
+		} catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+			throw new CancellationException("Cache read interrupted");
+		} catch (ExecutionException failure) {
+			throw unchecked(failure.getCause(), new CompletionException(failure.getCause()));
+		}
+	}
+
+	private static RuntimeException unchecked(Throwable cause, CompletionException failure) {
+		if (cause instanceof RuntimeException runtime) return runtime;
+		if (cause instanceof Error error) throw error;
+		return failure;
 	}
 
 	public boolean isDone() {

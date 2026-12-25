@@ -13,7 +13,6 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import net.minecraft.core.SectionPos;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
@@ -22,14 +21,15 @@ import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.RandomState;
-import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.PresetAquiferFluidPicker;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ClampToNearestUnit;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ConditionalFlatCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.LinearSplineFunction;
+import raccoonman.reterraforged.world.worldgen.densityfunction.RTFCellFunction;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.structure.StructureProbe;
 
@@ -41,6 +41,15 @@ class MixinNoiseChunk {
 	private Tile.Chunk chunk;
 	private CellSampler.Cache2d cache2d;
 	private static final boolean C2ME_PRESENT = isC2MEPresent();
+
+	// Biome generation uses this sampler instead of RandomState.sampler().
+	@Inject(method = "cachedClimateSampler(Lnet/minecraft/world/level/levelgen/NoiseRouter;Ljava/util/List;)Lnet/minecraft/world/level/biome/Climate$Sampler;",
+		at = @At("RETURN"), require = 1)
+	private void reterraforged$copyUndergroundBiomes(CallbackInfoReturnable<net.minecraft.world.level.biome.Climate.Sampler> cir) {
+		if (this.randomState != null) {
+			raccoonman.reterraforged.world.worldgen.biome.RTFClimateSampler.copyUndergroundBiomes(this.randomState.sampler(), cir.getReturnValue());
+		}
+	}
 
 	private static boolean isC2MEPresent() {
 		try {
@@ -99,51 +108,41 @@ class MixinNoiseChunk {
 	)
 	private static Aquifer.FluidPicker modifyFluidPicker(Aquifer.FluidPicker fluidPicker, int i, RandomState randomState, int j, int k, NoiseSettings noiseSettings, DensityFunctions.BeardifierOrMarker beardifierOrMarker, NoiseGeneratorSettings noiseGeneratorSettings) {
 		if((Object) randomState instanceof RTFRandomState rtfRandomState) {
-			@Nullable
-			Preset preset = rtfRandomState.preset();
-			if(preset != null && rtfRandomState.generatorContext() != null) {
-				WorldSettings.Properties props = preset.world().properties;
-				if(noiseGeneratorSettings.seaLevel() != props.seaLevel) {
-					return fluidPicker;
+			GeneratorContext context = rtfRandomState.generatorContext();
+			if (context != null && context.preset != null) {
+				WorldSettings world = context.preset.world();
+				if (PresetAquiferFluidPicker.matches(world.properties, noiseSettings, noiseGeneratorSettings.seaLevel())) {
+					return PresetAquiferFluidPicker.create(world, noiseGeneratorSettings.defaultFluid(), context.lookup);
 				}
-				if(noiseSettings.height() != props.worldHeight) {
-					return fluidPicker;
-				}
-				int lavaLevel = props.lavaLevel;
-		        Aquifer.FluidStatus lava = new Aquifer.FluidStatus(lavaLevel, Blocks.LAVA.defaultBlockState());
-		        int seaLevel = noiseGeneratorSettings.seaLevel();
-		        Aquifer.FluidStatus defaultFluid = new Aquifer.FluidStatus(seaLevel, noiseGeneratorSettings.defaultFluid());
-		        return (x, y, z) -> {
-		            if (y < Math.min(lavaLevel, seaLevel)) {
-		                return lava;
-		            }
-		            return defaultFluid;
-		        };
 			}
 		}
 		return fluidPicker;
 	}
 
 	@Inject(
-		at = @At("HEAD"),
+		at = @At("RETURN"),
 		method = "wrapNew",
 		cancellable = true
 	)
 	private void wrapNew(DensityFunction function, CallbackInfoReturnable<DensityFunction> callback) {
-		if((Object) this.randomState instanceof RTFRandomState randomState) {
-			if(function instanceof CellSampler mapped) {
-				callback.setReturnValue(this.wrapCellSampler(mapped, randomState));
-				return;
-			}
-			if(C2ME_PRESENT) {
-				DensityFunction repaired = repairC2MEShallowMapping(function, (mapped) -> {
-					return this.wrapCellSampler(mapped, randomState);
-				});
-				if(repaired != function) {
-					callback.setReturnValue(repaired);
-				}
-			}
+		if (!((Object) this.randomState instanceof RTFRandomState randomState)) return;
+
+		CellSampler sampler = findCellSampler(function);
+		if (sampler != null) {
+			callback.setReturnValue(this.wrapCellSampler(sampler, randomState));
+			return;
 		}
+		if (C2ME_PRESENT) {
+			DensityFunction vanillaWrapped = callback.getReturnValue();
+			DensityFunction repaired = repairC2MEShallowMapping(vanillaWrapped, (mapped) -> this.wrapCellSampler(mapped, randomState));
+			if (repaired != vanillaWrapped) callback.setReturnValue(repaired);
+		}
+	}
+
+	@Nullable
+	private static CellSampler findCellSampler(DensityFunction function) {
+		if (function instanceof CellSampler sampler) return sampler;
+		return function instanceof RTFCellFunction rtf ? rtf.rtf$unwrap() : null;
 	}
 
 	private DensityFunction wrapCellSampler(CellSampler sampler, RTFRandomState randomState) {
@@ -160,7 +159,8 @@ class MixinNoiseChunk {
 			return function;
 		}
 		return function.mapAll((child) -> {
-			return child instanceof CellSampler sampler ? mapper.apply(sampler) : child;
+			CellSampler sampler = findCellSampler(child);
+			return sampler != null ? mapper.apply(sampler) : child;
 		});
 	}
 }

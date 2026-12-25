@@ -12,12 +12,23 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseData;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /** Real generator contexts on the default preset for offline tests. */
 public final class TestContexts {
+	/** Bind a historical fixture to the terrain that was used to seal it. */
+	public static Preset legacyTerrain(Preset preset, int shoreDepth) {
+		var world = preset.world().properties;
+		world.seabedMode = SeabedMode.LEGACY_ZERO;
+		world.shoreProfile = shoreDepth > 0 ? ShoreProfileMode.LEGACY_DEPTH : ShoreProfileMode.OFF;
+		world.shoreDepth = shoreDepth;
+		return preset;
+	}
+
 	public static final int TILE_SIZE = 3;
 	public static final int BATCH_COUNT = 2;
 

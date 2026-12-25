@@ -15,10 +15,10 @@ import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.Encoder;
 import com.mojang.serialization.JsonOps;
 
-import net.fabricmc.fabric.api.event.registry.DynamicRegistries;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.data.CachedOutput;
 import net.minecraft.data.DataProvider;
 import net.minecraft.data.PackOutput;
@@ -27,6 +27,7 @@ import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import raccoonman.reterraforged.mixin.MixinRegistrySetBuilder$EmptyTagLookup;
+import raccoonman.reterraforged.platform.RegistryUtil;
 
 public class DataGenUtilImpl {
 
@@ -71,7 +72,7 @@ public class DataGenUtilImpl {
 					}
 				}
 	            RegistryOps<JsonElement> ops = RegistryOps.create(JsonOps.INSTANCE, new HolderLookupAdapterButWithCursedPatchForOwnerJuggling(provider));
-	            return CompletableFuture.allOf(DynamicRegistries.getDynamicRegistries().stream().flatMap(arg3 -> this.dumpRegistryCap(arg, provider, ops, arg3).stream()).toArray(CompletableFuture[]::new));
+	            return CompletableFuture.allOf(RegistryUtil.getDynamicRegistriesWithDimensions().stream().flatMap(arg3 -> this.dumpRegistryCap(arg, provider, ops, arg3).stream()).toArray(CompletableFuture[]::new));
 	        });
 	    }
 
@@ -82,7 +83,11 @@ public class DataGenUtilImpl {
 	            PackOutput.PathProvider path = this.output.createPathProvider(PackOutput.Target.DATA_PACK, prefixNamespace(resourcekey.location()));
 	            Stream<Holder.Reference<T>> holders = lookup.listElements();
 	            return CompletableFuture.allOf(holders.map((ref) -> {
-	            	return dumpValue(path.json(ref.key().location()), output, ops, registryData.elementCodec(), ref.value());
+	                Path json = path.json(ref.key().location());
+	                if (resourcekey.equals(Registries.LEVEL_STEM)) {
+	                    return DataProvider.saveStable(output, provider, registryData.elementCodec(), ref.value(), json);
+	                }
+	                return dumpValue(json, output, ops, registryData.elementCodec(), ref.value());
 	            }).toArray(CompletableFuture[]::new));
 	        });
 	    }

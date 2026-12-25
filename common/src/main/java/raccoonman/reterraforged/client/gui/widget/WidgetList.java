@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.widget;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -16,6 +17,10 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 	
     public WidgetList(Minecraft minecraft, int i, int j, int k, int l) {
         super(minecraft, i, j, k, l);
+    }
+
+    public void setEntries(Collection<Entry<T>> entries) {
+        super.replaceEntries(entries);
     }
 
     public void select(T widget) {
@@ -93,6 +98,22 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
     @Override
     protected int getScrollbarPosition() {
         return this.getRowRight();
+    }
+
+    public void setColumnWidth(int width) {
+    	this.setWidth(width);
+    }
+
+    public int getColumnLeft() {
+    	return this.getRowLeft();
+    }
+
+    public int getColumnWidth() {
+    	return this.width;
+    }
+
+    public int getColumnTop() {
+    	return this.getY();
     }
 
     public static class Entry<T extends AbstractWidget> extends ContainerObjectSelectionList.Entry<Entry<T>> {

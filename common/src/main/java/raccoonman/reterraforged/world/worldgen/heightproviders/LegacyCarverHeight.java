@@ -29,7 +29,15 @@ public class LegacyCarverHeight extends HeightProvider {
 	
 	@Override
 	public int sample(RandomSource random, WorldGenerationContext ctx) {
-		return this.min + random.nextInt(this.variationMin + random.nextInt(this.variationRange));
+		return sample(random, ctx.getMinGenY(), ctx.getMinGenY() + ctx.getGenDepth());
+	}
+
+	int sample(RandomSource random, int minY, int maxYExclusive) {
+		if (minY >= maxYExclusive) {
+			throw new IllegalArgumentException("Carver height range must not be empty");
+		}
+		int sampled = this.min + random.nextInt(this.variationMin + random.nextInt(this.variationRange));
+		return Math.clamp(sampled, minY, maxYExclusive - 1);
 	}
 
 	@Override

@@ -55,12 +55,17 @@ public class Presets {
 				new Wetland(0.8F, 175, 225)
 			), 
 			new FilterSettings(
-				new Erosion(135, 12, 0.7F, 0.7F, 0.5F, 0.5F),
+				new Erosion(),
 				new Smoothing(1, 1.8F, 0.9F)
 			), 
 			new StructureSettings(),
 			new MiscellaneousSettings(true, 600, true, true, true, false, true, true, false, true, false, 0.4F, 0.4F)
 		); 
+	}
+	
+	// The editor's Create button starts from the built-in legacy preset.
+	public static Preset makeNewPreset() {
+		return makeLegacyDefault();
 	}
 	
 	public static Preset makeLegacyDefault() {
@@ -100,7 +105,7 @@ public class Presets {
 				new Wetland(0.8F, 175, 225)
 			), 
 			new FilterSettings(
-				new Erosion(135, 12, 0.7F, 0.7F, 0.5F, 0.5F),
+				new Erosion(),
 				new Smoothing(1, 1.8F, 0.9F)
 			), 
 			new StructureSettings(),
@@ -145,7 +150,7 @@ public class Presets {
 				new Wetland(0.796F, 196, 255)
 			), 
 			new FilterSettings(
-				new Erosion(100, 12, 0.699F, 0.699F, 0.5F, 0.5F),
+				new Erosion(),
 				new Smoothing(2, 1.8F, 0.75F)
 			), 
 			new StructureSettings(),
@@ -191,7 +196,7 @@ public class Presets {
 				new Wetland(0.865F, 134, 201)
 			), 
 			new FilterSettings(
-				new Erosion(175, 12, 0.648F, 0.657F, 0.5F, 0.5F),
+				new Erosion(),
 				new Smoothing(1, 1.855F, 0.916F)
 			), 
 			new StructureSettings(),
@@ -236,7 +241,7 @@ public class Presets {
 				new Wetland(0.796F, 196, 255)
 			), 
 			new FilterSettings(
-				new Erosion(100, 12, 0.699F, 0.699F, 0.5F, 0.5F),
+				new Erosion(),
 				new Smoothing(2, 1.799F, 0.75F)
 			), 
 			new StructureSettings(),
@@ -281,7 +286,7 @@ public class Presets {
 				new Wetland(0.86F, 175, 225)
 			), 
 			new FilterSettings(
-				new Erosion(165, 15, 0.612F, 0.652F, 0.5F, 0.5F),
+				new Erosion(),
 				new Smoothing(1, 1.799F, 0.898F)
 			), 
 			new StructureSettings(),

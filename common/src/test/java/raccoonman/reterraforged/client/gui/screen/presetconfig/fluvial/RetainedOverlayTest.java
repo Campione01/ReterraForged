@@ -1,0 +1,160 @@
+package raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.IntPredicate;
+
+import org.junit.jupiter.api.Test;
+
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
+
+/**
+ * Preview contexts get a result's overlay through a wrapper that only swallows release. A method of the overlay interface that
+ * the wrapper leaves at its default would make the preview draw other terrain than the world generates.
+ */
+public class RetainedOverlayTest {
+
+	@Test
+	public void theWrapperOverridesEveryOverlayMethod() throws Exception {
+		List<String> missing = new ArrayList<>();
+		for (Method method : FluvialOverlay.class.getMethods()) {
+			if (Modifier.isStatic(method.getModifiers())) {
+				continue;
+			}
+			Method own = FluvialPreviewCoordinator.RetainedOverlay.class.getMethod(method.getName(), method.getParameterTypes());
+			if (own.getDeclaringClass() != FluvialPreviewCoordinator.RetainedOverlay.class) {
+				missing.add(method.toString());
+			}
+		}
+		assertTrue(missing.isEmpty(), "RetainedOverlay must delegate these overlay methods: " + missing);
+	}
+
+	@Test
+	public void everythingButReleaseReachesTheDelegate() {
+		Recording delegate = new Recording();
+		FluvialOverlay wrapper = new FluvialPreviewCoordinator.RetainedOverlay(delegate);
+		Cell cell = new Cell();
+		Object scratch = wrapper.newScratch();
+		assertSame(delegate.scratch, scratch);
+		assertSame(delegate.lease, wrapper.retain(0.0F, 0.0F, 1.0F, 1.0F), "a preview read holds the delegate's own lease");
+		wrapper.intersects(0.0F, 0.0F, 1.0F, 1.0F);
+		wrapper.owns(1.0F, 2.0F);
+		wrapper.suppressesLegacyRivers(cell, 1.0F, 2.0F);
+		wrapper.mark(cell, 1.0F, 2.0F);
+		wrapper.compose(cell, 1.0F, 2.0F);
+		wrapper.mark(cell, 1.0F, 2.0F, scratch);
+		wrapper.compose(cell, 1.0F, 2.0F, scratch);
+		assertSame(delegate.layers, wrapper.hardFaceLayers(1, 2, true));
+		wrapper.keepsSurface(1, 2, scratch);
+		LandTemperature land = target -> 0.5F;
+		wrapper.bindLandTemperature(land);
+		assertSame(land, wrapper.landTemperature(), "the lake climate rule reads the delegate's land");
+		wrapper.release();
+		assertEquals(List.of("newScratch", "retain", "intersects", "owns", "suppressesLegacyRivers", "mark", "compose", "markScratch",
+			"composeScratch", "hardFaceLayers", "keepsSurface", "bindLandTemperature",
+			"landTemperature"), delegate.calls);
+	}
+
+	private static final class Recording implements FluvialOverlay {
+		final List<String> calls = new ArrayList<>();
+		final Object scratch = new Object();
+		final IntPredicate layers = y -> y == 42;
+		final ReadLease lease = () -> { };
+		LandTemperature land;
+
+		@Override
+		public ReadLease retain(float minX, float minZ, float maxX, float maxZ) {
+			this.calls.add("retain");
+			return this.lease;
+		}
+
+		@Override
+		public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
+			this.calls.add("intersects");
+			return true;
+		}
+
+		@Override
+		public boolean owns(float x, float z) {
+			this.calls.add("owns");
+			return true;
+		}
+
+		@Override
+		public boolean suppressesLegacyRivers(Cell cell, float x, float z) {
+			this.calls.add("suppressesLegacyRivers");
+			return true;
+		}
+
+		@Override
+		public void mark(Cell cell, float x, float z) {
+			this.calls.add("mark");
+		}
+
+		@Override
+		public boolean compose(Cell cell, float x, float z) {
+			this.calls.add("compose");
+			return true;
+		}
+
+		@Override
+		public Object newScratch() {
+			this.calls.add("newScratch");
+			return this.scratch;
+		}
+
+		@Override
+		public void mark(Cell cell, float x, float z, Object scratch) {
+			assertSame(this.scratch, scratch);
+			this.calls.add("markScratch");
+		}
+
+		@Override
+		public boolean compose(Cell cell, float x, float z, Object scratch) {
+			assertSame(this.scratch, scratch);
+			this.calls.add("composeScratch");
+			return true;
+		}
+
+		@Override
+		public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
+			assertEquals(1, x);
+			assertEquals(2, z);
+			assertTrue(gorge);
+			this.calls.add("hardFaceLayers");
+			return this.layers;
+		}
+
+		@Override
+		public boolean keepsSurface(int x, int z, Object scratch) {
+			assertSame(this.scratch, scratch);
+			this.calls.add("keepsSurface");
+			return true;
+		}
+
+		@Override
+		public void bindLandTemperature(LandTemperature land) {
+			this.calls.add("bindLandTemperature");
+			this.land = land;
+		}
+
+		@Override
+		public LandTemperature landTemperature() {
+			this.calls.add("landTemperature");
+			return this.land;
+		}
+
+		@Override
+		public void release() {
+			this.calls.add("release");
+		}
+	}
+}

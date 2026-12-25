@@ -1,0 +1,109 @@
+package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
+
+import java.util.Collection;
+import java.util.Objects;
+
+/**
+ * Asks a lazy overlay for landmasses before anyone has to wait for them. The game tells it where the players are and where
+ * they are about to be; it names the land near those places on the coarse land bitmap and the overlay starts what is not there
+ * yet, in the background. Nothing here waits, and nothing here changes an answer: it only moves computations earlier.
+ * <ul>
+ * <li>Around every player: the landmasses with coarse land within the ring, {@link #RING_BLOCKS} unless the player's settings
+ * name another distance or none.</li>
+ * <li>Ahead of a moving player: those within {@link #ARRIVAL_BLOCKS} of the way from the player to twice the ring's distance
+ * ({@link #LOOK_AHEAD_BLOCKS}) along the velocity.</li>
+ * <li>At a target the player is about to jump to: only the immediate landing area starts at
+ * {@link LandmassPriority#ARRIVAL}. The actual portal lease covers the possible vanilla exits.</li>
+ * </ul>
+ * Positions are blocks of the dimension the overlay generates; whoever calls converts (a Nether portal's far side is eight
+ * times the Nether's coordinates).
+ */
+public final class StartAhead {
+	public static final int RING_BLOCKS = 2048;
+	public static final int LOOK_AHEAD_BLOCKS = 2 * RING_BLOCKS;
+	/** The width of the walking and flying look-ahead, including the landmass trigger distance. */
+	public static final int ARRIVAL_BLOCKS = 1280;
+	private static final int LANDING_HINT_BLOCKS = 48;
+	// Slower than this, in blocks per second, a player is not going anywhere.
+	static final double MOVING = 1.0;
+	// Positions are rounded to this many blocks, so that a player standing or walking a few blocks asks the same thing again.
+	static final int STEP = 64;
+
+	/** A player's position in blocks and velocity in blocks per second. */
+	public record Player(double x, double z, double velocityX, double velocityZ) {
+	}
+
+	/** Why a player is about to be somewhere else. */
+	public enum Reason { PORTAL, TELEPORT, RESPAWN, OTHER }
+
+	private final LazyFluvialOverlay overlay;
+
+	public StartAhead(LazyFluvialOverlay overlay) {
+		this.overlay = Objects.requireNonNull(overlay, "overlay");
+	}
+
+	/**
+	 * The ring's radius now, the player's setting ({@link #RING_BLOCKS} in a new world): 0 means no start ahead of players, as the
+	 * store's settings define it. Targets ({@link #target}) are asked for either way.
+	 */
+	public int ringBlocks() {
+		return Math.max(0, this.overlay.exploration().settings().get().startAheadBlocks());
+	}
+
+	/**
+	 * Where the players are now. Call it regularly, once a second is plenty: asking again for what is already asked for costs a
+	 * scan of a few hundred coarse nodes on the overlay's own thread.
+	 */
+	public void players(Collection<Player> players) {
+		this.players(players, LandmassPriority.START_AHEAD);
+	}
+
+	/** In a playing world the optional producer uses the measured idle allowance. */
+	public void idlePlayers(Collection<Player> players) {
+		this.players(players, LandmassPriority.IDLE);
+	}
+
+	private void players(Collection<Player> players, LandmassPriority priority) {
+		int ring = this.ringBlocks();
+		if (ring == 0) {
+			return;
+		}
+		for (Player player : players) {
+			int x = round(player.x()), z = round(player.z());
+			this.overlay.enqueue(around(x, z, x, z, ring, priority, "RING"));
+			if (priority == LandmassPriority.IDLE && this.overlay.exploration().settings().get().idleNeighbourCount() > 0) {
+				this.overlay.enqueue(around(x, z, x, z, ring, priority, "NEIGHBOURS"));
+			}
+			double speed = Math.hypot(player.velocityX(), player.velocityZ());
+			if (speed >= MOVING) {
+				double reach = 2.0 * ring;
+				int toX = round(player.x() + player.velocityX() / speed * reach), toZ = round(player.z() + player.velocityZ() / speed * reach);
+				this.overlay.enqueue(around(x, z, toX, toZ, ARRIVAL_BLOCKS, priority, "LOOK_AHEAD"));
+			}
+		}
+	}
+
+	/** A player is about to be at block (x, z): call it when a portal is entered or a teleport is decided, before the move. */
+	public void target(double x, double z, Reason reason) {
+		boolean exact = this.overlay.hasCellDiscovery();
+		int blockX = exact ? block(x) : round(x), blockZ = exact ? block(z) : round(z);
+		int radius = exact ? LANDING_HINT_BLOCKS : ARRIVAL_BLOCKS;
+		if (exact && this.overlay.ready(blockX - radius, blockZ - radius, blockX + radius, blockZ + radius)) return;
+		this.overlay.enqueue(around(blockX, blockZ, blockX, blockZ, radius, LandmassPriority.ARRIVAL, reason.name()));
+	}
+
+	private static int block(double coordinate) {
+		return (int) Math.clamp(Math.floor(coordinate), -30_000_000.0, 30_000_000.0);
+	}
+
+	private static int round(double coordinate) {
+		return (int) Math.clamp(Math.floor(coordinate / STEP) * STEP, -30_000_000.0, 30_000_000.0);
+	}
+
+	// The coarse nodes within the radius of the segment lie in the segment's box of nodes, widened by the radius.
+	private static LazyFluvialOverlay.Wanted around(int fromX, int fromZ, int toX, int toZ, int radius, LandmassPriority priority, String reason) {
+		return new LazyFluvialOverlay.Wanted(Math.floorDiv(Math.min(fromX, toX) - radius, CoarseLandBitmap.SPACING),
+			Math.floorDiv(Math.min(fromZ, toZ) - radius, CoarseLandBitmap.SPACING), Math.ceilDiv(Math.max(fromX, toX) + radius, CoarseLandBitmap.SPACING),
+			Math.ceilDiv(Math.max(fromZ, toZ) + radius, CoarseLandBitmap.SPACING), fromX, fromZ, toX, toZ, radius, priority, reason);
+	}
+}

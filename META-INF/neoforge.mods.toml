@@ -1,0 +1,33 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+issueTrackerURL="https://github.com/FrizzzIe/Frizzzle-s-Dream-support/issues"
+[[mods]]
+modId="frizzzles_dream"
+version="0.1.0-beta.1"
+displayName="Frizzzle's Dream"
+logoFile="frizzzles_dream_icon.png"
+authors="Frizzzle"
+description="Natural mountain massifs with vanilla biome diversity and high snow slopes."
+[[mixins]]
+config="frizzzles_dream.mixins.json"
+[[mixins]]
+config="frizzzles_dream.neoforge.mixins.json"
+[[dependencies.frizzzles_dream]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.frizzzles_dream]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.21.2)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.frizzzles_dream]]
+modId="create"
+type="optional"
+versionRange="[6.0,)"
+ordering="AFTER"
+side="BOTH"
