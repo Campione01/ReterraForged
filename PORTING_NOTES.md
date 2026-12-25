@@ -7,6 +7,17 @@
 - This is a source snapshot for review, not a proposed wholesale replacement of 0.11. The current file changes are intentionally broad; they have not been reconciled against 0.11 APIs or semantics.
 - `更新一览.txt` lists the requested feature scope (1–48 and 79). `更新一览全面测试手册.md` contains the manual test procedure and the user's reported local acceptance.
 
+## Intentional behavior boundaries (not missing work)
+
+The following differences are deliberate in the local snapshot. Please do not automatically re-add the later upstream behavior just because it is absent or behaves differently; evaluate these as explicit product decisions while selectively porting:
+
+- The general terrain seed stream and terrain offsets deliberately retain signed 32-bit wraparound. Phacelle erosion uses a separate full-width `long` mixing path, and the REALISTIC hydrology solver continues to receive the full seed.
+- Climate temperature and humidity are derived from discrete biome-region values. The historical river-valley erosion/weirdness branch is retained, including the moisture input used by REALISTIC rainfall sampling. Do not treat the difference from a continuous/upstream climate-axis rewrite as an omission.
+- New Stage 6 seabed-ridge, peak-perturbation, extra-beach-width, post-generation island-shore classification, and mountain-height-compression behavior is disabled by default. Stage 5 island enhancement, macro coverage, and mountain variation remain enabled/available as before.
+- `terrain.general.extendedRelief` is an optional preset field whose default is `false`; its behavior is opt-in and its value participates in preset encoding and cache identity. **The submitted source currently does include a GUI toggle** in `TerrainSettingsPage` (`extendedIslandShapingToggle`). This conflicts with the supplied description that no UI switch was added. The code was not changed here; please confirm whether that toggle is intended to remain or should be removed before using this snapshot as the source of truth.
+- Hydrology input and island-domain cache fingerprint versions were raised so results prepared from older terrain/climate inputs are rejected and must be prepared again. This invalidation is intentional, not a cache regression.
+- Regression tests were added for seed mapping, land climate and its hydrology sampling, final island-beach biome selection, preset field encoding, and cache fingerprint changes. Historical test evidence is listed separately below and is not a claim that the current snapshot or target branch passed a full suite.
+
 ## Review navigation
 
 - World generation and hydrology: `common/src/main/java/raccoonman/reterraforged/world/worldgen/` and `common/src/main/java/raccoonman/reterraforged/data/worldgen/`.
