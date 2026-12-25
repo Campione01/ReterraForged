@@ -47,6 +47,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
@@ -154,6 +155,7 @@ class LazyStoredLandmassesTest {
 			assertEquals(0, previous.get().resident(), "old cache still owns the decoded tile during collection");
 			free.set(1L << 30);
 		});
+		world.account = new HeapReservations(collector);
 		var keeper = new StoredLandmassKeeper(store, 4, collector, free::get);
 		var overlay = this.session(world, Exploration.inMemory(1).withKeeper(keeper));
 		assertTrue(owns(overlay, first));

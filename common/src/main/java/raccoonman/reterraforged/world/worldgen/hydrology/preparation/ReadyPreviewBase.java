@@ -99,7 +99,18 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 			if (Double.isFinite(out.water)) out.height = Math.min(out.height, out.water - StoredForm.Z_QUANTUM);
 			out.solidTopY = this.quantizer.solidTopY(out.height);
 		}
+		if (island >= 0) this.applyDelta(island, x, z, out);
 		return island >= 0;
+	}
+
+	private void applyDelta(int island, int x, int z, CoarsePoint out) {
+		if (!this.islands.get(island).applyDelta(x, z, out.height, out.water, out.stored)) return;
+		out.height = out.stored.height;
+		out.water = out.stored.water;
+		out.channelWidth = out.stored.channelWidth;
+		out.wet = out.stored.wet;
+		out.solidTopY = this.quantizer.solidTopY(out.height);
+		out.waterTopY = Double.isFinite(out.water) ? this.quantizer.waterTopY(out.water) : Round6Contracts.NO_Y;
 	}
 
 	/**
@@ -114,6 +125,7 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		if (out.solidTopY == Round6Contracts.NO_Y && Double.isFinite(out.height)) {
 			out.solidTopY = this.quantizer.solidTopY(out.height);
 		}
+		this.applyDelta(island, x, z, out);
 		var flow = flowByIsland.apply(island);
 		if (flow != null) out.runoffArea = flow.at(x, z);
 		return true;

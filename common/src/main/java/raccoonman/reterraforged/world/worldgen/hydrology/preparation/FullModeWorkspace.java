@@ -304,7 +304,8 @@ final class FullModeWorkspace {
 	static long quick(Input input, PreparationLattice lattice) {
 		var plan = input.plan();
 		int nodes = lattice.nodes(), land = LandCounts.reach(plan.descriptor(), lattice);
-		long solve = FastPreparation.peakBytes(nodes, land, land / QUICK_LAKES_SHARE, input.settings().valleyWidth(), input.regions());
+		long solve = FastPreparation.peakBytes(nodes, land, land / QUICK_LAKES_SHARE, input.settings().valleyWidth(), lattice.spacing(),
+			input.regions());
 		return plan.heapBytes(nodes) - plan.coarseBytes(nodes) + solve
 			+ (input.settings().runoffProfile() == RunoffProfile.LEGACY ? 0L : NativeAdaptivePreparation.climateWorkspace(lattice));
 	}

@@ -39,8 +39,23 @@ final class EarlyJob {
 
 	static EarlyJob start(HydrologyParallelism workers, Body body) {
 		var job = new EarlyJob(body);
-		workers.tryStart(() -> job.runEarly(workers::mayGoOn));
+		job.offer(workers);
 		return job;
+	}
+
+	/** A step that nobody has been asked to run yet. */
+	static EarlyJob waiting(Body body) {
+		return new EarlyJob(body);
+	}
+
+	/** Hands the step to a worker, once. False means that none is free and the owner can ask again. */
+	boolean offer(HydrologyParallelism workers) {
+		return workers.tryStart(() -> this.runEarly(workers::mayGoOn));
+	}
+
+	/** Whether take() returns without waiting and without running the step. */
+	boolean done() {
+		return this.finished.getCount() == 0 && this.undone == null;
 	}
 
 	private void runEarly(BooleanSupplier goesOn) {

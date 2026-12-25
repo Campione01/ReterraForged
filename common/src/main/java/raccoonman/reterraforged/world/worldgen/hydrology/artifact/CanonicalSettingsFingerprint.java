@@ -16,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
 
 /** Export/world identity names shaping settings; each committed landmass retains its own preparation quality. */
 public final class CanonicalSettingsFingerprint {
@@ -49,6 +50,7 @@ public final class CanonicalSettingsFingerprint {
     public static @Nullable ArtifactFingerprint ofWorld(FluvialErosionSettings settings, int producer) {
         return switch (producer) {
             case StoredFormFiles.PROD_ALGORITHM_VERSION -> of(settings);
+            case StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofNaturalRivers(settings);
             case StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.of(settings);
             default -> null;
         };
@@ -85,7 +87,7 @@ public final class CanonicalSettingsFingerprint {
 
     /**
      * Rock constants are named where they differ from those of the original Bk0 producer. The river rules are always named, also once
-     * their switches are gone: without the two entries the identity would again be the one of the release 0.0.9.
+     * their switches are gone: without them the identity would again be the one of an earlier release.
      */
     public static JsonObject modelOverrides(NativeStrata.Model model) {
         JsonObject changed = new JsonObject();
@@ -95,6 +97,7 @@ public final class CanonicalSettingsFingerprint {
         if (!model.layered()) changed.addProperty("layeredIncision", false);
         changed.addProperty("naturalCourses", CourseRules.enabled());
         changed.addProperty("naturalReceivers", EpochDrainage.naturalReceivers());
+        changed.addProperty("riverDeltas", RiverDeltas.enabled());
         return changed;
     }
 }

@@ -1,8 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.SequencedSet;
 import java.util.Set;
 import java.util.function.LongConsumer;
 
@@ -43,10 +45,33 @@ public interface Q4PlacementGate {
         /** False when the complete padded tile cannot be certified for this reader. */
         boolean sample(int x, int z, BlockSample out);
 
+        /**
+         * The lake of a column that {@link #sample} reports as LAKE, or -1. A view that knows it from its reader alone may
+         * answer without the height, and then also where sample would be false.
+         */
+        default int lakeAt(int x, int z, BlockSample scratch) {
+            return this.sample(x, z, scratch) && scratch.landform == BlockSample.LAKE ? scratch.lake : -1;
+        }
+
+        /** False only if sample is false for some column of the inclusive box of blocks. True decides nothing. */
+        default boolean covers(int minX, int minZ, int maxX, int maxZ) { return true; }
+
+        /**
+         * The next reads go through this inclusive box of blocks in rows of z, until the next call. This changes no answer: a
+         * view may compute its base ahead, and reads elsewhere or in another order stay allowed.
+         */
+        default void scan(int minX, int minZ, int maxX, int maxZ) {}
+
+        /** As above, for the given columns alone, each with the blocks up to {@code reach} around it. */
+        default void scan(Set<Column> columns, int reach) {}
+
         @Override void close();
     }
 
     record Column(int x, int z) {}
+
+    /** The order in which a scan of blocks meets the columns, and in which their terrain costs least. */
+    Comparator<Column> ROW_ORDER = Comparator.comparingInt(Column::z).thenComparingInt(Column::x);
 
     /** Compose from the supplied raw post-filter height. Borrow the output for this call only. */
     @FunctionalInterface
@@ -54,29 +79,27 @@ public interface Q4PlacementGate {
         void sample(int x, int z, double rawGround, BlockSample out);
     }
 
-    /** Reproduce the original scan insertion and Set.copyOf traversal in the verification
-     * workspace. This keeps the first refusal and cancellation point even on a hash collision. */
-    static Set<Column> verificationOrder(Set<Column> columns) {
-        if (!(columns instanceof Q4LakePlacement.Page)) return columns;
-        var scan = new java.util.HashSet<Column>();
-        for (Column point : columns) scan.add(point);
-        return Set.copyOf(scan);
-    }
-
-    /** The wet anchor is within the retained placed lake. Include the external outlet in protected columns. */
+    /**
+     * The wet anchor is within the retained placed lake. Include the external outlet in protected columns. Sets with an order
+     * of their own are borrowed, not copied: the caller leaves them alone while the trial is in use.
+     */
     record Trial(double lakeWater, Projection before, Projection after, Set<Column> paidColumns,
                  Set<Column> retainedWet, Column wetAnchor, Set<Column> protectedColumns) {
         public Trial {
             Objects.requireNonNull(before, "before");
             Objects.requireNonNull(after, "after");
-            paidColumns = Set.copyOf(verificationOrder(paidColumns));
-            retainedWet = Set.copyOf(verificationOrder(retainedWet));
-            protectedColumns = Set.copyOf(protectedColumns);
+            paidColumns = ordered(paidColumns);
+            retainedWet = ordered(retainedWet);
+            protectedColumns = ordered(protectedColumns);
             if (!Double.isFinite(lakeWater) || paidColumns.isEmpty() || protectedColumns.isEmpty()
                 || !retainedWet.contains(wetAnchor) || !Collections.disjoint(paidColumns, retainedWet)
                 || !Collections.disjoint(paidColumns, protectedColumns)) {
                 throw new IllegalArgumentException("Invalid paid lake-head placement scope");
             }
+        }
+
+        private static Set<Column> ordered(Set<Column> columns) {
+            return columns instanceof Q4LakePlacement.Page || columns instanceof SequencedSet<Column> ? columns : Set.copyOf(columns);
         }
     }
 
@@ -181,6 +204,13 @@ public interface Q4PlacementGate {
             }
         }
 
+        /** An index that also holds what is left of the lakes, for changes that could let their water out. The grant as above. */
+        static RillIndex withLakes(java.util.List<Admission> admissions, LongConsumer grant) {
+            var index = new RillIndex(admissions, grant);
+            for (var admission : admissions) index.add(admission.retainedWet(), grant);
+            return index;
+        }
+
         private void add(Set<Column> columns, LongConsumer grant) {
             var mask = columns instanceof Q4LakePlacement.LocalMask local ? local : null;
             for (var point : columns) add(point, mask, grant);
@@ -243,6 +273,18 @@ public interface Q4PlacementGate {
             return (extra[at] & bit(x, z)) != 0 || masks[at] != null && masks[at].contains(x, z);
         }
         public boolean isEmpty() { return pages == 0; }
+
+        /** Whether the index holds a column or one of the eight around it: lower water beside a lake would let the lake run out. */
+        public boolean touches(int x, int z) {
+            if (isEmpty()) return false;
+            // Symmetric, including wraparound at the two int limits.
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (contains(x + dx, z + dz)) return true;
+                }
+            }
+            return false;
+        }
     }
 
     record Frame(int minX, int minZ, int width, int height, float[] raw, float[] beforeGround,

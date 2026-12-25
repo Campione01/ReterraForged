@@ -28,6 +28,7 @@ public class WorldLookup {
 	@Nullable
 	private final MirrorFluvialOverlay mirror;
 	private final boolean farView;
+	private final boolean marksShores;
 	private final boolean filteredSamplers;
 	private final CellSamples samples;
 	
@@ -37,6 +38,7 @@ public class WorldLookup {
 		this.overlay = context.generator.getFluvialOverlay();
 		this.mirror = this.overlay instanceof MirrorFluvialOverlay mirror ? mirror : null;
 		this.farView = context.generator.isFarView();
+		this.marksShores = context.generator.marksShores();
 		this.filteredSamplers = this.cache != null && !this.farView
 			&& Boolean.parseBoolean(System.getProperty("rtf.fluvial.filteredSamplers", "true"));
 		this.waterLevel = context.levels.water;
@@ -191,7 +193,8 @@ public class WorldLookup {
 		this.heightmap.applyClimate(cell, x, z, applyClimate);
 		if (owned) {
 			FluvialMarks.afterClimate(cell, this.heightmap, overlay.landTemperature());
-			overlay.compose(cell, x, z, scratch);
+			if (this.marksShores) overlay.composeWithShores(cell, x, z, scratch);
+			else overlay.compose(cell, x, z, scratch);
 		}
 	}
 }

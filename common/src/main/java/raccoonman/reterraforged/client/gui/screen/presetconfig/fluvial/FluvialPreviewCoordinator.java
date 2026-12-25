@@ -744,6 +744,11 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 
 		@Override
+		public boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
+			return this.delegate.composeWithShores(cell, x, z, scratch);
+		}
+
+		@Override
 		@Nullable
 		public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
 			return this.delegate.hardFaceLayers(x, z, gorge);

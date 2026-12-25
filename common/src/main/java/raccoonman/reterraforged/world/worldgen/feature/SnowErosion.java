@@ -1,0 +1,65 @@
+package raccoonman.reterraforged.world.worldgen.feature;
+
+import org.jetbrains.annotations.Nullable;
+
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+
+/**
+ * Natural snow: steep ground where {@link SurfaceErosion} shows rock or scree carries none. Generation takes the snow away, and
+ * whoever shows a column without its chunk asks {@link #bares} for the same answer. It keeps the preset's values of the moment it was
+ * made, never changes, and any thread may use it.
+ */
+public final class SnowErosion {
+	/** Above {@link #HIGH} snow leaves from this slope on, whatever the preset says of rock and dirt. */
+	private static final float STEEP = 0.45F;
+	private static final float HIGH = 95.0F / 255.0F;
+	private static final float VOLCANO = 0.15F;
+
+	private final SurfaceErosion ground;
+
+	private SnowErosion(SurfaceErosion ground) {
+		this.ground = ground;
+	}
+
+	/** The natural snow of a world, or null where there is none: no RTF terrain, or {@link #isOn} answers no for its preset. */
+	@Nullable
+	public static SnowErosion of(@Nullable GeneratorContext context) {
+		return context != null && isOn(context.preset) ? new SnowErosion(new SurfaceErosion(context)) : null;
+	}
+
+	/** Whether a world with this preset, never null, has natural snow: one that is eroded, with the setting switched on. */
+	public static boolean isOn(Preset preset) {
+		return SurfaceErosion.isOn(preset) && preset.miscellaneous().naturalSnowDecorator;
+	}
+
+	/**
+	 * Whether snow that falls on a column does not stay. It does not know whether snow falls there, nor what the ground is made of:
+	 * {@link SurfaceErosion#ground} says that.
+	 *
+	 * @param cell the column's finished cell, as a tile gives it
+	 */
+	public boolean bares(int blockX, int blockZ, Cell cell) {
+		if (!slides(this.ground.config, this.ground.random, cell, blockX, blockZ)) return false;
+		return switch (this.ground.at(blockX, blockZ, cell)) {
+			case ROCK, SCREE -> true;
+			// Where snow falls there is no coarse dirt, see SurfaceErosion.snowy.
+			case KEEP, DIRT -> false;
+		};
+	}
+
+	/** Whether a slope is too steep for snow at its height, whatever its ground is. */
+	static boolean slides(ErodeFeature.Config config, Noise random, Cell cell, int x, int z) {
+		float volcano = cell.terrain == TerrainType.VOLCANO ? VOLCANO : 0.0F;
+		// The noise adds no more than this, so most of the snow needs none.
+		if (cell.gradient + volcano + config.slopeModifier() <= Math.min(STEEP, Math.min(config.rockSteepness(), config.dirtSteepness()))) return false;
+		float variance = -ColumnDecorator.sampleNoise(x, z, 16, 0);
+		float height = cell.height + variance + random.compute(x, z, 4) * config.heightModifier() + volcano;
+		float steepness = cell.gradient + variance + random.compute(x, z, 5) * config.slopeModifier() + volcano;
+		return steepness > config.rockSteepness() || steepness > STEEP && height > HIGH
+			|| steepness > config.dirtSteepness() && height > ColumnDecorator.sampleNoise(x, z, config.dirtVar(), config.dirtMin());
+	}
+}

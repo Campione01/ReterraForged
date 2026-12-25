@@ -37,6 +37,7 @@ public record IslandDomainFingerprint(String value) {
 		if (!legacy && IslandGenerationPolicy.isEnhanced(preset.island())) {
 			relevant.addProperty("enhancedCoastRevision", 1);
 		}
+		PresetFingerprinting.copyRules(encoded, relevant);
 		return new IslandDomainFingerprint(PresetFingerprinting.sha256(relevant));
 	}
 }

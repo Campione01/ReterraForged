@@ -1,11 +1,11 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction.tile;
 
 import java.lang.ref.SoftReference;
+import java.util.BitSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -19,6 +19,13 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.T
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 public class TileCache implements TileFactory {
+	// How far beyond itself a chunk's terrain reads tiles. Minecraft's Aquifer.NoiseBasedAquifer sets it: its centres lie up to one chunk away,
+	// and each asks for the surface 3 chunks west to 1 east and 1 north and south of it (SURFACE_SAMPLING_OFFSETS_IN_CHUNKS).
+	// Carvers ask for biomes up to 8 chunks away, and with Realistic Hydrology that reads a tile too. They are left out on purpose: tiles would
+	// stay for 576 chunks instead of 168. A reader that comes after its tile has left makes the same tile again.
+	static final int READS_WEST_CHUNKS = 4;
+	static final int READS_EAST_CHUNKS = 2;
+	static final int READS_NORTH_SOUTH_CHUNKS = 2;
 	private int tileSize;
 	private boolean queue;
 	private Cache<CacheEntry<Entry>> cache;
@@ -107,11 +114,23 @@ public class TileCache implements TileFactory {
 
 	@Override
 	public void drop(int tileX, int tileZ) {
-		long packedTilePos = PosUtil.pack(tileX, tileZ);
-		CacheEntry<Entry> entry = this.cache.get(packedTilePos);
-		if(entry != null && !failed(entry) && this.read(entry).drop()) {
-			// The same coordinates may have been regenerated while this drop waited for the old tile.
+		CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
+		if(entry != null && !failed(entry)) {
 			this.cache.removeEntry(entry);
+		}
+	}
+
+	@Override
+	public void dropAtChunk(int chunkX, int chunkZ) {
+		for(int tileZ = this.chunkToTile(chunkZ - READS_NORTH_SOUTH_CHUNKS); tileZ <= this.chunkToTile(chunkZ + READS_NORTH_SOUTH_CHUNKS); tileZ++) {
+			for(int tileX = this.chunkToTile(chunkX - READS_WEST_CHUNKS); tileX <= this.chunkToTile(chunkX + READS_EAST_CHUNKS); tileX++) {
+				// Not through read(): a chunk that is done does not wait for a tile that is still being made.
+				if(this.cache.get(PosUtil.pack(tileX, tileZ)) instanceof Pending entry && !failed(entry)
+						&& entry.lastReader(chunkX - (tileX << this.tileSize), chunkZ - (tileZ << this.tileSize), 1 << this.tileSize)) {
+					// Only this entry: the same coordinates may have been regenerated since it was looked up.
+					this.cache.removeEntry(entry);
+				}
+			}
 		}
 	}
 
@@ -243,6 +262,7 @@ public class TileCache implements TileFactory {
 		private final CompletableFuture<Entry> result;
 		private volatile long settled;
 		private volatile long retryAt;
+		private final BitSet readersDone = new BitSet();
 
 		private Pending() {
 			this(new CompletableFuture<>());
@@ -258,23 +278,24 @@ public class TileCache implements TileFactory {
 		public long getTimestamp() {
 			return this.isDone() ? Math.max(super.getTimestamp(), this.settled) : Long.MAX_VALUE;
 		}
+
+		/**
+		 * Notes that a chunk, given from the tile's first chunk, is done with this tile, and tells whether all its readers are.
+		 * A chunk whose features run again is still one reader.
+		 */
+		private synchronized boolean lastReader(int chunkX, int chunkZ, int tileChunks) {
+			int readersX = tileChunks + READS_WEST_CHUNKS + READS_EAST_CHUNKS;
+			int readersZ = tileChunks + 2 * READS_NORTH_SOUTH_CHUNKS;
+			this.readersDone.set((chunkZ + READS_NORTH_SOUTH_CHUNKS) * readersX + chunkX + READS_EAST_CHUNKS);
+			return this.readersDone.cardinality() == readersX * readersZ;
+		}
 	}
 
 	private class Entry {
-		private AtomicInteger refCount;
-		private int chunkCount;
 		private Tile tile;
 
 		public Entry(Tile tile) {
-			int tileSize = tile.getChunksSize().size();
-			this.refCount = new AtomicInteger();
-			this.chunkCount = tileSize * tileSize;
 			this.tile = tile;
-		}
-
-		// The tile is only forgotten here: readers may still hold it.
-		public boolean drop() {
-			return this.refCount.incrementAndGet() >= this.chunkCount;
 		}
 	}
 }

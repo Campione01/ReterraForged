@@ -27,8 +27,8 @@ public final class AdaptiveFacts {
     private static final int LANDFORM_VERSION = 3;
     private static final int HEADER_BYTES = 4 * Integer.BYTES;
     private static final int WET_COLUMN_BYTES = 3 * Integer.BYTES + 3 * Double.BYTES;
-    private static final int SPAN_HEADER_BYTES = 3 * Long.BYTES + 2 * Integer.BYTES;
-    private static final int MIN_SPAN_BYTES = SPAN_HEADER_BYTES + (2 * FineCorridor.Span.STRIDE + 1) * Double.BYTES;
+    static final int SPAN_HEADER_BYTES = 3 * Long.BYTES + 2 * Integer.BYTES;
+    static final int MIN_SPAN_BYTES = SPAN_HEADER_BYTES + (2 * FineCorridor.Span.STRIDE + 1) * Double.BYTES;
 
     private final LakeShoreRefinement lakeShore;
     private final List<FineCorridor.Span> fineCorridors;
@@ -334,6 +334,15 @@ public final class AdaptiveFacts {
         return bytes;
     }
 
+    /** Bytes that an AdaptiveFactsAssembly of these facts holds beside them: the sections in front of the blocks, whole pages, and the runs. */
+    public long assemblyBytes() {
+        if (blockFacts.isEmpty()) return 0;
+        long sections = encodedBytes() - Head.CURRENT_BYTES - blockFacts.encodedBytes()
+            - (coverage == null ? 0 : AdaptiveCoverage.encodedBytes(coverage.size()));
+        long pages = Math.addExact(sections, 2L * BlockFacts.PAGE_BYTES);
+        return Math.addExact(pages, (long) BlockFacts.RUN_BYTES * blockFacts.unattachedRunCount());
+    }
+
     /** Canonical vectors extension payload. An empty product omits the extension. */
     public byte[] encode() {
         var output = new ByteArrayOutputStream(Math.toIntExact(encodedBytes())) {
@@ -510,71 +519,115 @@ public final class AdaptiveFacts {
     /** Reads exactly one declared payload. The caller owns the stream and any following bytes. */
     public static AdaptiveFacts readFrom(InputStream source, long length) throws IOException {
         var input = FactsInput.open(source, length);
-        if (input.remaining() < Integer.BYTES) throw new IllegalArgumentException("missing adaptive facts version");
-        int version = input.getInt();
-        if (version < LEGACY_VERSION || version > VERSION) {
-            throw new UnsupportedVersionException(version);
+        var head = Head.read(input, 0);
+        AdaptiveCoverage coverage = head.leaves == 0 ? null : AdaptiveCoverage.read(input, head.leaves);
+        var shore = readShore(input, head);
+        var spans = readCorridors(input, head, 0);
+        var history = readHistory(input, head);
+        var facts = readLandforms(input, head, history);
+        var blocks = head.version == VERSION ? BlockFacts.read(input) : BlockFacts.EMPTY;
+        if (input.hasRemaining()) throw new IllegalArgumentException("trailing adaptive facts data");
+        return of(shore, spans, coverage, history, facts, blocks);
+    }
+
+    static AdaptiveFacts of(LakeShoreRefinement shore, List<FineCorridor.Span> spans, AdaptiveCoverage coverage,
+                            EpochHistoryFacts history, LandformFacts landforms, BlockFacts blocks) {
+        return new AdaptiveFacts(shore, spans, coverage, history, landforms, blocks);
+    }
+
+    /** The version and the counts in front of the sections. The byte counts are zero where the version does not state them. */
+    record Head(int version, int wetColumns, int spans, int leaves, int historyBytes, int landformBytes) {
+        static final int CURRENT_BYTES = HEADER_BYTES + 2 * Integer.BYTES;
+
+        /** So many bytes of the payload lie behind the end of the input. */
+        static Head read(FactsInput input, long behind) throws IOException {
+            if (input.remaining() < Integer.BYTES) throw new IllegalArgumentException("missing adaptive facts version");
+            int version = input.getInt();
+            if (version < LEGACY_VERSION || version > VERSION) {
+                throw new UnsupportedVersionException(version);
+            }
+            int extraHeader = Math.max(0, version - EPOCH_HISTORY_VERSION) * Integer.BYTES;
+            if (input.remaining() < HEADER_BYTES - Integer.BYTES + extraHeader) {
+                throw new IllegalArgumentException("truncated adaptive facts counts");
+            }
+            var head = new Head(version, input.getInt(), input.getInt(), input.getInt(),
+                version >= LANDFORM_VERSION ? input.getInt() : 0, version == VERSION ? input.getInt() : 0);
+            head.requireFit(input.remaining() + behind);
+            return head;
         }
-        int extraHeader = Math.max(0, version - EPOCH_HISTORY_VERSION) * Integer.BYTES;
-        if (input.remaining() < HEADER_BYTES - Integer.BYTES + extraHeader) {
-            throw new IllegalArgumentException("truncated adaptive facts counts");
+
+        private void requireFit(long remaining) {
+            if (wetColumns < 0 || spans < 0 || leaves < 0
+                    || (historyBytes != 0 && historyBytes < EpochHistoryFacts.MIN_BYTES)
+                    || (landformBytes != 0 && landformBytes < LandformFacts.MIN_BYTES)
+                    || (version == LEGACY_VERSION && wetColumns == 0 && spans == 0 && leaves == 0)
+                    || shoreBytes() + (long) spans * MIN_SPAN_BYTES
+                        + AdaptiveCoverage.encodedBytes(leaves) + behindCorridors() > remaining) {
+                throw new IllegalArgumentException("invalid adaptive facts count");
+            }
         }
-        int wetCount = input.getInt();
-        int spanCount = input.getInt();
-        int leafCount = input.getInt();
-        int historyBytes = version >= LANDFORM_VERSION ? input.getInt() : 0;
-        int landformBytes = version == VERSION ? input.getInt() : 0;
-        long trailingBytes = switch (version) {
-            case EPOCH_HISTORY_VERSION -> EpochHistoryFacts.MIN_BYTES;
-            case LANDFORM_VERSION -> (long) historyBytes + LandformFacts.MIN_BYTES;
-            case VERSION -> (long) historyBytes + landformBytes + BlockFacts.MIN_BYTES;
-            default -> 0;
-        };
-        if (wetCount < 0 || spanCount < 0 || leafCount < 0
-                || (historyBytes != 0 && historyBytes < EpochHistoryFacts.MIN_BYTES)
-                || (landformBytes != 0 && landformBytes < LandformFacts.MIN_BYTES)
-                || (version == LEGACY_VERSION && wetCount == 0 && spanCount == 0 && leafCount == 0)
-                || (long) wetCount * WET_COLUMN_BYTES + (long) spanCount * MIN_SPAN_BYTES
-                    + AdaptiveCoverage.encodedBytes(leafCount) + trailingBytes > input.remaining()) {
-            throw new IllegalArgumentException("invalid adaptive facts count");
+
+        long shoreBytes() { return (long) wetColumns * WET_COLUMN_BYTES; }
+
+        /** The least number of bytes behind the corridors. */
+        long behindCorridors() {
+            return switch (version) {
+                case EPOCH_HISTORY_VERSION -> EpochHistoryFacts.MIN_BYTES;
+                case LANDFORM_VERSION -> (long) historyBytes + LandformFacts.MIN_BYTES;
+                case VERSION -> (long) historyBytes + landformBytes + BlockFacts.MIN_BYTES;
+                default -> 0;
+            };
         }
-        AdaptiveCoverage coverage = leafCount == 0 ? null : AdaptiveCoverage.read(input, leafCount);
-        var columns = new ArrayList<LakeShoreRefinement.WetColumn>(FactsInput.initialSize(wetCount));
-        for (int i = 0; i < wetCount; i++) {
+
+        /** The bytes of this corridor behind its header. They and the least behind them have to fit into what remains there. */
+        long corridorBytes(int corridor, int stations, long remaining) {
+            long least = (long) (spans - corridor - 1) * MIN_SPAN_BYTES + behindCorridors();
+            if (stations < 2 || spanBytes(stations) + least > remaining) {
+                throw new IllegalArgumentException("invalid fine corridor station count");
+            }
+            return spanBytes(stations);
+        }
+    }
+
+    static LakeShoreRefinement readShore(FactsInput input, Head head) throws IOException {
+        var columns = new ArrayList<LakeShoreRefinement.WetColumn>(FactsInput.initialSize(head.wetColumns));
+        for (int i = 0; i < head.wetColumns; i++) {
             columns.add(new LakeShoreRefinement.WetColumn(input.getInt(), input.getInt(), input.getDouble(),
                 input.getDouble(), input.getDouble(), input.getInt()));
         }
-        var spans = new ArrayList<FineCorridor.Span>(FactsInput.initialSize(spanCount));
-        for (int i = 0; i < spanCount; i++) {
+        return columns.isEmpty() ? null : new LakeShoreRefinement(columns);
+    }
+
+    /** So many bytes of the payload lie behind the end of the input. */
+    static List<FineCorridor.Span> readCorridors(FactsInput input, Head head, long behind) throws IOException {
+        var spans = new ArrayList<FineCorridor.Span>(FactsInput.initialSize(head.spans));
+        for (int i = 0; i < head.spans; i++) {
             long reach = input.getLong(), from = input.getLong(), to = input.getLong();
             int spacing = input.getInt(), size = input.getInt();
-            long remainingHeaders = (long) (spanCount - i - 1) * MIN_SPAN_BYTES + trailingBytes;
-            if (size < 2 || spanBytes(size) + remainingHeaders > input.remaining()) {
-                throw new IllegalArgumentException("invalid fine corridor station count");
-            }
+            head.corridorBytes(i, size, input.remaining() + behind);
             double[] stations = input.doubles(Math.multiplyExact(size, FineCorridor.Span.STRIDE));
             double[] area = input.doubles(size - 1);
             spans.add(FineCorridor.Span.restore(reach, from, to, spacing, stations, area));
         }
-        var history = EpochHistoryFacts.EMPTY;
-        if (version == EPOCH_HISTORY_VERSION) {
-            history = EpochHistoryFacts.read(input);
-        } else if (historyBytes > 0) {
-            var section = input.section(historyBytes);
-            history = EpochHistoryFacts.read(section);
-            if (section.hasRemaining()) throw new IllegalArgumentException("trailing epoch history data");
-        }
-        var facts = LandformFacts.EMPTY;
-        if (version == LANDFORM_VERSION) {
-            facts = LandformFacts.read(input, history);
-        } else if (landformBytes > 0) {
-            var section = input.section(landformBytes);
-            facts = LandformFacts.read(section, history);
-            if (section.hasRemaining()) throw new IllegalArgumentException("trailing landform facts data");
-        }
-        var blocks = version == VERSION ? BlockFacts.read(input) : BlockFacts.EMPTY;
-        if (input.hasRemaining()) throw new IllegalArgumentException("trailing adaptive facts data");
-        return new AdaptiveFacts(columns.isEmpty() ? null : new LakeShoreRefinement(columns), spans, coverage, history, facts, blocks);
+        return spans;
+    }
+
+    static EpochHistoryFacts readHistory(FactsInput input, Head head) throws IOException {
+        if (head.version == EPOCH_HISTORY_VERSION) return EpochHistoryFacts.read(input);
+        if (head.historyBytes == 0) return EpochHistoryFacts.EMPTY;
+        var section = input.section(head.historyBytes);
+        var history = EpochHistoryFacts.read(section);
+        if (section.hasRemaining()) throw new IllegalArgumentException("trailing epoch history data");
+        return history;
+    }
+
+    static LandformFacts readLandforms(FactsInput input, Head head, EpochHistoryFacts history) throws IOException {
+        if (head.version == LANDFORM_VERSION) return LandformFacts.read(input, history);
+        if (head.landformBytes == 0) return LandformFacts.EMPTY;
+        var section = input.section(head.landformBytes);
+        var facts = LandformFacts.read(section, history);
+        if (section.hasRemaining()) throw new IllegalArgumentException("trailing landform facts data");
+        return facts;
     }
 
     private static long spanBytes(int size) {

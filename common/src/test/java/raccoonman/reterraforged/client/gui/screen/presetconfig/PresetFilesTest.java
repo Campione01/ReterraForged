@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -16,6 +17,9 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings.Terrain;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /** A preset save writes a temporary file next to the preset and replaces the old file in one step; a failure keeps the old file. */
@@ -93,6 +97,59 @@ class PresetFilesTest {
 		assertEquals(OLD, storage.text(TARGET), "the old file is kept");
 		assertEquals(List.of(TARGET), List.copyOf(storage.files.keySet()), "the partial temporary file is removed");
 		assertFalse(storage.operations.stream().anyMatch((operation) -> operation.startsWith("replace")), "nothing replaced the old file");
+	}
+
+	@Test
+	void everyPresetInTheEditorIsForANewWorld() {
+		for (PresetEntry builtin : PresetEntry.builtins(null)) {
+			assertEquals(WorldRules.CURRENT, builtin.getPreset().rulesVersion(), builtin.getName().getString());
+			assertFalse(builtin.isDirty());
+		}
+		Preset file = TestContexts.preset();
+		PresetEntry entry = new PresetEntry(Component.literal("Mine"), file, false, (button) -> {});
+		assertEquals(WorldRules.ORIGINAL, file.rulesVersion(), "a file saved before the number");
+		assertEquals(WorldRules.CURRENT, entry.getPreset().rulesVersion());
+		assertFalse(entry.isDirty(), "a player who changes nothing is not asked to save");
+	}
+
+	@Test
+	void aFileFromBeforeTheTerrainScalesShowsTheLandItsPlayerKnows() throws IOException {
+		Preset preset = TestContexts.preset();
+		TerrainSettings terrain = preset.terrain();
+		for (Terrain landform : List.of(terrain.plains, terrain.hills, terrain.dales, terrain.plateau, terrain.badlands, terrain.torridonian,
+			terrain.mountains, terrain.volcano)) {
+			landform.baseScale = 1.25F;
+			landform.verticalScale = 3.0F;
+			landform.horizontalScale = 4.5F;
+		}
+		String chosen = PresetFiles.text(PresetEntry.encode(preset.forNewWorld()));
+		assertEquals(chosen, PresetFiles.text(PresetEntry.encode(read(chosen))), "a file with the number keeps what its player chose");
+
+		String old = PresetFiles.text(PresetEntry.encode(preset));
+		for (Terrain landform : List.of(terrain.hills, terrain.dales, terrain.plateau, terrain.badlands, terrain.torridonian, terrain.volcano)) {
+			landform.horizontalScale = 1.0F;
+		}
+		terrain.volcano.baseScale = 1.0F;
+		terrain.volcano.verticalScale = 1.0F;
+		assertEquals(PresetFiles.text(PresetEntry.encode(preset)), PresetFiles.text(PresetEntry.encode(read(old))), "only the eight scales go to 1.0");
+	}
+
+	@Test
+	void aFileFromBeforeTheSnowDecoratorsStartsWithBothOff() throws IOException {
+		Preset preset = TestContexts.preset();
+		preset.miscellaneous().naturalSnowDecorator = preset.miscellaneous().smoothLayerDecorator = true;
+		var old = read(PresetFiles.text(PresetEntry.encode(preset))).miscellaneous();
+		assertFalse(old.naturalSnowDecorator || old.smoothLayerDecorator, "they did nothing when this file was saved");
+		var chosen = read(PresetFiles.text(PresetEntry.encode(preset.forNewWorld()))).miscellaneous();
+		assertTrue(chosen.naturalSnowDecorator && chosen.smoothLayerDecorator, "a file with the number keeps what its player chose");
+		for (PresetEntry builtin : PresetEntry.builtins(null)) {
+			var miscellaneous = builtin.getPreset().miscellaneous();
+			assertFalse(miscellaneous.naturalSnowDecorator || miscellaneous.smoothLayerDecorator, builtin.getName().getString());
+		}
+	}
+
+	private static Preset read(String file) {
+		return PresetListPage.readFile(new StringReader(file)).getOrThrow();
 	}
 
 	@Test

@@ -66,6 +66,26 @@ public final class FluvialMarks {
 		}
 	}
 
+	/** New land of a river delta: RTF's wetland, so its climate gives the swamp or the mangrove. */
+	public static void delta(Cell cell) {
+		cell.fluvialLandform = FluvialLandform.DELTA;
+		cell.erosionMask = true;
+		wetland(cell);
+	}
+
+	/** An arm of a delta. One too narrow for the river biome takes that of the land beside it, not that of the sea it was. */
+	public static void deltaArm(Cell cell, float width) {
+		channel(cell, width);
+		if (width < RIVER_BIOME_MIN_WIDTH) {
+			wetland(cell);
+		}
+	}
+
+	private static void wetland(Cell cell) {
+		cell.terrain = TerrainType.WETLAND;
+		cell.fluvialWetland = true;
+	}
+
 	/** A narrow wetted column. Its authored bed leaves the input to climate, erosion and noise interpolation alone. */
 	public static void rill(Cell cell, RillPlan.Column column, float waterLevel) {
 		cell.fluvialLandform = FluvialLandform.RILL;
@@ -144,8 +164,13 @@ public final class FluvialMarks {
 	 * policy, including at the shore where biome zoom can select river climate from a neighboring quart. A lake cell's climate
 	 * fields do not depend on its height (lake terrain is never fake
 	 * water or beach), so both cell paths ask with the same point. With land null every interior takes the river climate.
+	 * The wetland of a delta gets its terrain back: climate still sees the bed of the sea there, and in a region that lies at the
+	 * coast it makes ocean of it. Erosion and weirdness are those of the wetland already.
 	 */
 	public static void afterClimate(Cell cell, Heightmap heightmap, LandTemperature land) {
+		if (cell.fluvialWetland) {
+			cell.terrain = TerrainType.WETLAND;
+		}
 		if (cell.fluvialLandform == FluvialLandform.LAKE && land != null) {
 			Climate.TargetPoint target = landClimate(cell, heightmap);
 			cell.fluvialLakeLandBiome = land.biome(target);

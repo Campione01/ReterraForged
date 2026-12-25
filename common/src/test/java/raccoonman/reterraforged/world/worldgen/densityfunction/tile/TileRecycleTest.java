@@ -17,7 +17,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 
 /**
- * A tile whose 64 chunks have all finished features leaves the cache, but a reader that took it earlier may still
+ * A tile whose readers have all finished features leaves the cache, but a reader that took it earlier may still
  * use it. Its arrays must therefore never be reset or handed to another tile.
  */
 class TileRecycleTest {
@@ -42,11 +42,7 @@ class TileRecycleTest {
 		float[] before = heights(held, chunks);
 		float cellBefore = held.getChunkReader(CHUNK_X, CHUNK_Z).getCell(blockX, blockZ).height;
 
-		for (int dz = 0; dz < chunks; dz++) {
-			for (int dx = 0; dx < chunks; dx++) {
-				cache.dropAtChunk(CHUNK_X + dx, CHUNK_Z + dz);
-			}
-		}
+		TestTiles.finishReaders(cache, cache.chunkToTile(CHUNK_X), cache.chunkToTile(CHUNK_Z));
 		assertNull(cache.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z), "the finished tile left the cache");
 
 		// The reader that took the tile before the last drop keeps reading it.

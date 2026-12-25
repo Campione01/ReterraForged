@@ -1,12 +1,14 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleConsumer;
+import java.util.function.IntUnaryOperator;
 import java.util.function.LongPredicate;
 
 import org.jetbrains.annotations.Nullable;
@@ -21,6 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainD
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput.BoundaryMode;
@@ -40,7 +43,11 @@ final class LatticeSampler {
 	 * queue together and interpret the lane loops that wait at its end, which costs more than the sampling itself.
 	 */
 	static final int TILES_AHEAD = 24;
-	private static final int[] NONE = {};
+	/**
+	 * After them a quarter of the workers goes on for this long. The compiler still has a full queue, and all workers together would take
+	 * processors from it and sample many times as much in slow code meanwhile.
+	 */
+	private static final long FEW_WORKERS_NANOS = 1_500_000_000L;
 	/** Whether this JVM has sampled a large lattice with its ownership paths. It decides the order of the tiles, never a value. */
 	static volatile boolean warm;
 
@@ -402,13 +409,17 @@ final class LatticeSampler {
 		boolean large = paths && down >= TILES_AHEAD && across * down >= 20 * TILES_AHEAD;
 		var available = new ConcurrentLinkedQueue<GroundSlot>();
 		var invalid = new AtomicInteger(Integer.MAX_VALUE);
-		TileRange sampling = (from, to, done) -> {
+		int tiles = across * down;
+		// Changed only by this thread, and never while workers sample.
+		var taken = new BitSet(tiles);
+		TileRange sampling = (from, to, order) -> {
 			GroundSlot slot = available.poll();
 			if (slot == null) slot = new GroundSlot(map, geometry, cancelled);
 			int count = 0;
 			try {
-				for (int tile = from; tile < to; tile++) {
-					if (Arrays.binarySearch(done, tile) >= 0) continue;
+				for (int place = from; place < to; place++) {
+					int tile = order.applyAsInt(place);
+					if (taken.get(tile)) continue;
 					checkCancelled(cancelled);
 					int left = tile % across * SIDE, top = tile / across * SIDE;
 					count += slot.sample(ground, old, left, top, kept, invalid);
@@ -419,10 +430,15 @@ final class LatticeSampler {
 			}
 			if (count != 0) reports.sampled(count);
 		};
-		int[] ahead = large && !warm ? tilesAhead(across, down) : NONE;
-		// One dispatch per tile, as the first ones take tens of milliseconds and a pause waits for them.
-		for (int tile : ahead) bands.forRows(1, (from, to) -> sampling.sample(tile, tile + 1, NONE));
-		bands.forRows(across * down, (from, to) -> sampling.sample(from, to, ahead));
+		if (large && !warm) {
+			// One dispatch per tile, as the first ones take tens of milliseconds and a pause waits for them.
+			for (int tile : tilesAhead(across, down)) {
+				bands.forRows(1, (from, to) -> sampling.sample(from, to, place -> tile));
+				taken.set(tile);
+			}
+			sampleWithFew(bands, sampling, tiles, taken);
+		}
+		bands.forRows(tiles, (from, to) -> sampling.sample(from, to, place -> place));
 		if (large) warm = true;
 		int first = invalid.get();
 		if (first != Integer.MAX_VALUE) {
@@ -434,8 +450,26 @@ final class LatticeSampler {
 		}
 	}
 
+	/** Samples the tiles at some places of an order, but for those already taken. */
 	@FunctionalInterface
-	private interface TileRange { void sample(int from, int to, int[] done); }
+	private interface TileRange { void sample(int from, int to, IntUnaryOperator order); }
+
+	/** Rounds that hold work for a quarter of the workers, each over the whole island, so that land and sea are compiled together. */
+	private static void sampleWithFew(Bands bands, TileRange sampling, int tiles, BitSet taken) {
+		int round = BAND_ROWS * Math.ceilDiv(HydrologyWorkers.capacity(), 4);
+		// Without a common divisor each place has a tile of its own.
+		int stride = (int) (0.6180339887498949 * tiles);
+		while (greatestCommonDivisor(stride, tiles) != 1) stride++;
+		long step = stride, start = System.nanoTime();
+		for (int first = 0; first + round <= tiles && System.nanoTime() - start < FEW_WORKERS_NANOS; first += round) {
+			int begin = first;
+			IntUnaryOperator order = place -> (int) ((begin + place) * step % tiles);
+			bands.forRows(round, (from, to) -> sampling.sample(from, to, order));
+			for (int place = 0; place < round; place++) taken.set(order.applyAsInt(place));
+		}
+	}
+
+	private static int greatestCommonDivisor(int a, int b) { return b == 0 ? a : greatestCommonDivisor(b, a % b); }
 
 	/** Ascending, one in each of as many row bands, at columns spread over the whole width. */
 	private static int[] tilesAhead(int across, int down) {

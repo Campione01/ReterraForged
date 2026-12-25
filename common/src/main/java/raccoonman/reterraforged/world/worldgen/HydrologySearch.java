@@ -8,6 +8,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -42,6 +43,11 @@ public final class HydrologySearch {
 	/** How soon a search that waits for another thread notices that nobody needs its answer any more. */
 	private static final long CANCEL_POLL_MILLIS = 20L;
 	private static final ThreadLocal<Frame> CURRENT = new ThreadLocal<>();
+	/**
+	 * How many searches are open on all threads. Generation asks for its search in every block, and as good as always there is none
+	 * anywhere: one read of this then answers instead of the thread's own frame.
+	 */
+	private static final AtomicInteger OPEN = new AtomicInteger();
 	private static final Scope NO_SCOPE = () -> { };
 	private static final Unavailable UNAVAILABLE = new Unavailable();
 	private static final Limit LIMIT = new Limit();
@@ -356,8 +362,22 @@ public final class HydrologySearch {
 
 	private static Scope enter(Query query) {
 		Frame previous = CURRENT.get();
-		CURRENT.set(new Frame(query.owner, query));
-		return () -> restore(previous);
+		Frame frame = new Frame(query.owner, query);
+		// Counted for the whole time that the frame can be found, so a thread never misses its own search.
+		OPEN.incrementAndGet();
+		CURRENT.set(frame);
+		return new Scope() {
+			private boolean closed;
+
+			@Override
+			public void close() {
+				// A second close must not take a search of another thread out of the count.
+				if (this.closed) return;
+				this.closed = true;
+				restore(previous);
+				OPEN.decrementAndGet();
+			}
+		};
 	}
 
 	/** Managed work can run on the search thread, but must not borrow this search's token. */
@@ -374,6 +394,7 @@ public final class HydrologySearch {
 	}
 
 	private static Query current() {
+		if (OPEN.get() == 0) return null;
 		Frame frame = CURRENT.get();
 		return frame != null && frame.owner == frame.query.owner && frame.query.thread == Thread.currentThread() ? frame.query : null;
 	}

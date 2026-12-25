@@ -292,6 +292,44 @@ public final class AffineForm {
         return lo() >= low && hi() <= high ? this : intersect(-up(-low), up(high));
     }
 
+    /** 1 over this form. Unknown unless all of it is positive. */
+    public AffineForm reciprocal() {
+        float low = lo();
+        if (!finite() || !(low > 0)) return unknown();
+        // 1/(c+e) = 1/c - e/c^2 + e^2/(c^2*(c+e)). The last term is in [0, a^2/(c^2*low)] for |e| <= a.
+        double k = 1.0 / c, k2 = k * k, a = rad(), half = 0.5 * a * a * k2 / low;
+        return fit(k + half, -k2 * u, -k2 * v, k2 * r + half + fp(1.0 / low));
+    }
+
+    /**
+     * The average of the first n values, each with its share. The shares enclose numbers that are not negative and add up
+     * to one, so any constant can be taken out of the values first: here the middle of them, which leaves a share's own
+     * uncertainty only the differences between the values.
+     */
+    public AffineForm average(AffineForm[] values, AffineForm[] shares, int n) {
+        double weight = 0, middle = 0, mag = 0;
+        for (int i = 0; i < n; i++) {
+            if (!values[i].finite() || !shares[i].finite()) return unknown();
+            weight += shares[i].c;
+            middle += (double) shares[i].c * values[i].c;
+            mag = Math.max(mag, values[i].mag());
+        }
+        if (!(weight > 0)) return unknown();
+        middle /= weight;
+        double x = 0, y = 0, z = 0, e = 0, norm = 0;
+        for (int i = 0; i < n; i++) {
+            var h = values[i];
+            var s = shares[i];
+            double d = h.c - middle, w = Math.abs((double) s.c);
+            x += s.c * d;
+            y += (double) s.c * h.u + d * s.u;
+            z += (double) s.c * h.v + d * s.v;
+            e += w * h.r + Math.abs(d) * s.r + s.rad() * h.rad();
+            norm += w * h.mag() + Math.abs(d) * s.mag();
+        }
+        return fit(middle + x, y, z, e + fp(mag) + 0x1p-45 * norm);
+    }
+
     /** t*t*(3-2*t). */
     public AffineForm hermite(AffineWork work) {
         if (!finite()) return unknown();

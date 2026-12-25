@@ -85,7 +85,7 @@ class MixinMinecraftServer implements LocateTickAccounting.Host, LocateSearches.
 	}
 
 	// The only wait in stopServer is that of the loop which runs until the levels have no chunk work left. Should another mod have replaced
-	// the loop, a stopping server only waits longer for memory (LazyFluvialOverlay.serverStopPass).
+	// the loop, a stopping server only waits longer for landmasses (LazyFluvialOverlay.serverStopPass).
 	@Inject(method = "stopServer", require = 0,
 		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;waitUntilNextTick()V"))
 	private void reterraforged$passStopLoop(CallbackInfo callback) {

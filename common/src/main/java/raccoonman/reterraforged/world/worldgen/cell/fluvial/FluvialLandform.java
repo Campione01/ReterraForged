@@ -17,6 +17,10 @@ public final class FluvialLandform {
 	public static final byte SEA = 7;
 	/** A narrow channel from the prepared block-column plan. */
 	public static final byte RILL = 8;
+	/** Dry new land of a river delta where RTF's own terrain is sea. */
+	public static final byte DELTA = 9;
+	/** Other dry ground beside a stream or a lake, as far as the reader shapes a shore. Only from {@link FluvialOverlay#composeWithShores}. */
+	public static final byte SHORE = 10;
 
 	private FluvialLandform() {
 	}

@@ -3,6 +3,7 @@ package raccoonman.reterraforged.mixin;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -28,6 +29,9 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
+import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -35,19 +39,33 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import raccoonman.reterraforged.world.worldgen.RTFChunkGenerator;
 import raccoonman.reterraforged.world.worldgen.feature.SnowLayers;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LevelStructureLocateService;
 import raccoonman.reterraforged.world.worldgen.structure.locate.WantedStructures;
 
 @Mixin(ChunkGenerator.class)
-abstract class MixinChunkGenerator {
+abstract class MixinChunkGenerator implements RTFChunkGenerator {
 
 	@Unique
 	private static final ThreadLocal<Pair<HydrologySearch.Token, Map<Pair<BlockPos, Holder<Structure>>, StructureStart>>> reterraforged$structureCandidates = new ThreadLocal<>();
 
+	@Unique
+	private BiomeSource reterraforged$builtBiomeSource;
+
 	@Shadow
 	private static boolean tryAddReference(StructureManager structures, StructureStart start) {
 		throw new AssertionError();
+	}
+
+	@Inject(method = "<init>(Lnet/minecraft/world/level/biome/BiomeSource;Ljava/util/function/Function;)V", at = @At("TAIL"))
+	private void reterraforged$keepBuiltBiomeSource(BiomeSource source, Function<Holder<Biome>, BiomeGenerationSettings> settings, CallbackInfo callback) {
+		this.reterraforged$builtBiomeSource = source;
+	}
+
+	@Override
+	public BiomeSource reterraforged$builtBiomeSource() {
+		return this.reterraforged$builtBiomeSource;
 	}
 
 	@WrapMethod(method = "findNearestMapStructure")

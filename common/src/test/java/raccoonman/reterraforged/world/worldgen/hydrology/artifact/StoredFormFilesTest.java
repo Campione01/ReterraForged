@@ -42,6 +42,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseL
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
@@ -259,7 +260,8 @@ class StoredFormFilesTest {
 		var store = codecStore(directory);
 		var keys = writeFixture(store, original);
 		Path vectorsPath = store.directory().resolve(keys.vectors().fileName());
-		byte[] published = StoredFormFiles.vectorsFile(keys, "1".repeat(32), original, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW);
+		byte[] published = StoredFormFiles.vectorsFile(keys, "1".repeat(32), original, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW,
+			HydrologyParallelism.direct());
 		assertArrayEquals(Files.readAllBytes(vectorsPath), published, "world publisher and preview writer encode the same captures");
 		var decoded = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, keys.raster(), keys.vectors());
 		assertNotNull(decoded.captures);
@@ -637,6 +639,9 @@ class StoredFormFilesTest {
 			"ExactProfileAssembly.java:DX", "ExactProfileAssembly.java:DZ",
 			// Foundation wave: the backed-up columns of an epoch, an enum decoding table and the four sides of a column.
 			"EpochTransaction.java:BACKED", "MergeLanes.java:KINDS", "SurfaceMaterial.java:SIDE_X", "SurfaceMaterial.java:SIDE_Z",
+			// River deltas: fixed steps, shares and weights that are only read.
+			"DeltaMouths.java:STEPS", "DeltaMouths.java:STEP_NODES", "DeltaToday.java:ROUGH_WAVES", "DeltaToday.java:ROUGH_WEIGHTS",
+			"RiverDeltas.java:ARM_SHARES",
 			// The empty list of a mask without regained shore: it has no element to change.
 			"EpochWriteMask.java:NO_SHORE");
 		Set<String> orderings = Set.of("ActiveChannelSelection.java:ORDER", "AdaptiveLeafContacts.java:ORDER",
@@ -644,7 +649,7 @@ class StoredFormFilesTest {
 			"JointBlockComposition.java:GROUP_ORDER", "JointBlockComposition.java:LIFT_ORDER", "LakeShoreRefinement.java:COLUMN_ORDER",
 			"LandformFacts.java:CAPTURE_ORDER", "LandformFacts.java:VALLEY_ORDER", "LandformFacts.java:ENTRY_ORDER",
 			"LandformFacts.java:ACTIVE_ORDER", "LandformFacts.java:RELICT_ORDER", "LandformFacts.java:TREAD_ORDER",
-			"PointMembershipIndex.java:ORDER");
+			"PointMembershipIndex.java:ORDER", "Q4PlacementGate.java:ROW_ORDER");
 		// The shared sentinels below are records consisting only of primitives.
 		Set<String> valueRecords = Set.of("StitchedRaiseCaps.java:Point", "SedimentTransport.java:RefundIntake",
 			"AdaptiveDrainage.java:IndexCost");

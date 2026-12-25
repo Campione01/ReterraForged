@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.test.TestDeadlines;
@@ -53,6 +54,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.State;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.Step;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -446,8 +448,18 @@ class LandmassStoreTest {
 		assertEquals(StoredLandmassException.Reason.CORRUPT, fresh.failure().reason());
 	}
 
-	@Test
-	void aDamagedFileOfAnInterruptedWriteIsWrittenAgainByTheSameComputation() throws Exception {
+	@ParameterizedTest
+	@ValueSource(ints = {1, 4})
+	void aDamagedFileOfAnInterruptedWriteIsWrittenAgainByTheSameComputation(int workers) throws Exception {
+		var scheduler = new HydrologyScheduler(new HydrologyScheduler.Config("store test", 1, workers, 4, Thread.NORM_PRIORITY));
+		try {
+			writtenAgain(scheduler);
+		} finally {
+			scheduler.closeAndAwait();
+		}
+	}
+
+	private static void writtenAgain(HydrologyParallelism workers) throws Exception {
 		Path reference = newStore();
 		LandmassEntry committed = open(reference).commit(first).entry();
 		for (String damagedName : List.of(committed.storedForm().raster().fileName(), committed.storedForm().vectors().fileName())) {
@@ -465,7 +477,7 @@ class LandmassStoreTest {
 			StoredLandmassException unusable = assertThrows(StoredLandmassException.class, () -> store.adopt(first.details()));
 			assertEquals(StoredLandmassException.Reason.CORRUPT, unusable.reason());
 			assertFalse(Files.exists(directory.resolve(committed.fileName())), "a damaged orphan got an entry");
-			LandmassStore.Committed again = store.commit(first);
+			LandmassStore.Committed again = store.commit(first, workers, () -> false);
 			// The failed read-back does not say which of the two files was the damaged one: both are written again.
 			assertTrue(again.rasterWritten() && again.vectorsWritten() && again.entryWritten());
 			assertEquals(1, warnings.size(), warnings.toString());

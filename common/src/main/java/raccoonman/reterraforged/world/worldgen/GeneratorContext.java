@@ -16,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.PackedErosion;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
+import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.util.Seed;
 
@@ -49,6 +50,7 @@ public class GeneratorContext {
         this.levels = new Levels(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel);
         this.generator = new TileGenerator(Heightmap.make(this), new WorldFilters(this, PackedErosion.factory(this, null)),
             tileSize, tileBorder, batchCount, overlay, farView);
+        if (overlay != null && SurfaceErosion.isOn(preset)) this.generator.markShores();
         this.cache = cache;
         this.lookup = new WorldLookup(this);
     }

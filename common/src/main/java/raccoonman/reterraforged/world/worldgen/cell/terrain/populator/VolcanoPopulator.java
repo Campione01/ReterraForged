@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.cell.terrain.populator;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
 import raccoonman.reterraforged.world.worldgen.biome.Erosion;
 import raccoonman.reterraforged.world.worldgen.biome.Weirdness;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -29,8 +30,10 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
     private Terrain outer;
     
     private float weight;
-    
-    public VolcanoPopulator(Seed seed, RegionConfig region, Levels levels, float weight) {
+    private float frequency;
+    private float verticalScale;
+
+    public VolcanoPopulator(Seed seed, RegionConfig region, Levels levels, TerrainSettings.Terrain settings) {
         float midpoint = 0.3F;
         float range = 0.3F;
         Noise heightLookup = Noises.perlin(seed.next(), 2, 1);
@@ -63,9 +66,11 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
         this.blendRange = this.blendUpper - this.blendLower;
         this.outer = TerrainType.VOLCANO;
         this.inner = TerrainType.VOLCANO_PIPE;
-        this.bias = levels.ground;
-        
-        this.weight = weight;
+        this.bias = levels.ground * settings.baseScale;
+
+        this.weight = settings.weight;
+        this.frequency = 1.0F / settings.horizontalScale;
+        this.verticalScale = settings.verticalScale;
     }
     
     public float weight() {
@@ -74,6 +79,9 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
     
     @Override
     public void apply(Cell cell, float x, float z) {
+        // The region's warp noises belong to the shape too, and only the position can stretch them.
+        x *= this.frequency;
+        z *= this.frequency;
         float value = this.cone.compute(x, z, 0);
         float limit = this.height.compute(x, z, 0);
         float maxHeight = limit * this.inversionPoint;
@@ -96,7 +104,7 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
             value += this.lowlands.compute(x, z, 0) * alpha2;
             cell.terrain = this.outer;
         }
-        cell.height = this.bias + value;
+        cell.height = this.bias + value * this.verticalScale;
     }
     
     public static void modifyVolcanoType(Cell cell, Levels levels) {

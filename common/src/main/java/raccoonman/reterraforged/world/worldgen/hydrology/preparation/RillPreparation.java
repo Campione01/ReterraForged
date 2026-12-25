@@ -109,14 +109,5 @@ final class RillPreparation {
 		}
 	}
 
-	static boolean excluded(Q4PlacementGate.RillIndex index, int x, int z) {
-		if (index.isEmpty()) return false;
-		// The old dilation was symmetric, including wraparound at the two int limits.
-		for (int dz = -1; dz <= 1; dz++) {
-			for (int dx = -1; dx <= 1; dx++) {
-				if (index.contains(x + dx, z + dz)) return true;
-			}
-		}
-		return false;
-	}
+	static boolean excluded(Q4PlacementGate.RillIndex index, int x, int z) { return index.touches(x, z); }
 }

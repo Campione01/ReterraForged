@@ -8,6 +8,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
@@ -230,7 +231,7 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
         WorldSettings world = ctx.preset.world();
         ControlPoints controlPoints = world.controlPoints;
 
-        TerrainSettings terrainSettings = preset.terrain();
+        TerrainSettings terrainSettings = preset.landforms();
         TerrainSettings.General general = terrainSettings.general;
         float globalVerticalScale = general.globalVerticalScale;
         
@@ -259,14 +260,15 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
 
         Noise ground = PresetNoiseData.getNoise(noiseLookup, PresetTerrainTypeNoise.GROUND);
         
-        var landRecipes = TerrainProvider.generateTerrain(ctx.seed, terrainSettings, regionConfig, levels, noiseLookup);
+        var landRecipes = TerrainProvider.generateTerrain(ctx.seed, terrainSettings, regionConfig, levels, noiseLookup,
+            preset.rulesVersion() >= WorldRules.MIXTURE_SCALES);
         RegionSelector terrainRegions = new RegionSelector(landRecipes);
         CellPopulator terrainRegionBorders = Populators.makeBorder(ctx.seed, ground, terrainSettings.plains, terrainSettings.steppe, globalVerticalScale);
         CellPopulator terrainBlend = new RegionLerper(terrainRegionBorders, terrainRegions);
         RegionCrossFade regionCrossFade = null;
         if (general.crossFadeRegionBorders) {
             regionCrossFade = new RegionCrossFade(regionModule, terrainRegions, terrainBlend);
-            region = regionCrossFade::locate;
+            region = regionCrossFade.locator();
             terrainBlend = regionCrossFade;
         }
         CellPopulator mountains = Populators.makeMountainChain(mountainSeed, ground, terrainSettings.mountains, terrainSettings.general.legacyMountainScaling ? 1.0F : terrainSettings.mountains.horizontalScale * 2.25F, terrainSettings.general.legacyMountainScaling ? globalVerticalScale : globalVerticalScale * terrainSettings.mountains.verticalScale, general.fancyMountains, general.legacyMountainScaling);
@@ -325,7 +327,7 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
             };
             oceanCoverage = new InlandTerrainBounds(oceanCoverage, terrain, region, advanced, levels, controlPoints,
                 terrainFrequency, beachNoise, regionModule, terrainRegions, terrainRegionBorders, mountains, land,
-                landRecipes, archipelago, coastalProfile, legacyShoreDepth, regionCrossFade == null, upper);
+                landRecipes, archipelago, coastalProfile, legacyShoreDepth, regionCrossFade, upper);
         }
         return new Heightmap(terrain, region, continent, climate, levels, controlPoints, terrainFrequency, beachNoise,
             fakeWaterBiomeResolver, HydrologyPolicy.skipsIslandRivers(islands), legacyShoreDepth, unclampedSeabed, coastalProfile, oceanCoverage);

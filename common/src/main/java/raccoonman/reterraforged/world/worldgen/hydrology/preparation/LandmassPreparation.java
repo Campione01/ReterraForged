@@ -1094,7 +1094,7 @@ public final class LandmassPreparation {
 					thread.setDaemon(true);
 					thread.setPriority(work.threadPriority());
 					return thread;
-				}, frames, adaptive, attempt.completed.climate(), this.strata)) {
+				}, frames, adaptive, attempt.completed.climate(), this.strata).withSeaOwner(geometry::sea)) {
 				if (adaptive != null) allowance.prepared(prepared.input());
 				Consumer<HydrologyInput> observer = this.solveInputForTest;
 				if (observer != null) observer.accept(prepared.input());
@@ -2029,6 +2029,20 @@ public final class LandmassPreparation {
 				return false;
 			} finally {
 				this.parts.window("join-ahead", 0L);
+				this.optionalPart = false;
+			}
+		}
+
+		/** One strict check like {@link #spillWorkspaceIfFree}. */
+		@Override public boolean reserveIfFree(String part, long bytes) {
+			this.optionalPart = true;
+			try {
+				this.parts.reserveRequired(part, bytes);
+				return true;
+			} catch (HeapReservations.Shortage noRoom) {
+				// The caller asks again for less.
+				return false;
+			} finally {
 				this.optionalPart = false;
 			}
 		}

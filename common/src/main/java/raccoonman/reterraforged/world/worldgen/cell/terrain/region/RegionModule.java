@@ -52,13 +52,13 @@ public class RegionModule implements CellPopulator {
         float py = z + oz;
         px *= this.frequency;
         py *= this.frequency;
-        int xi = NoiseUtil.floor(px);
-        int yi = NoiseUtil.floor(py);
         if (sample != null) {
-            this.locateForBlend(cell, px, py, xi, yi, sample);
+            this.locateForBlend(cell, px, py, sample);
             return;
         }
 
+        int xi = NoiseUtil.floor(px);
+        int yi = NoiseUtil.floor(py);
         int cellX = 0;
         int cellY = 0;
         float edgeDistance = Float.MAX_VALUE;
@@ -124,7 +124,21 @@ public class RegionModule implements CellPopulator {
         return true;
     }
 
-    private void locateForBlend(Cell cell, float px, float pz, int xi, int zi, RegionCrossFade.Sample sample) {
+    private void locateForBlend(Cell cell, float px, float pz, RegionCrossFade.Sample sample) {
+        this.measure(px, pz, sample);
+        if (sample.nearestIndex < 0) {
+            this.applySite(cell, 0, 0);
+        } else {
+            sample.applySite(cell, sample.nearestIndex);
+        }
+        cell.terrainRegionEdge = this.edgeValue(sample.distance, sample.secondDistance);
+        sample.cell = cell;
+    }
+
+    /** Fills the central 3x3 of the sample for a position that is already warped and scaled. */
+    void measure(float px, float pz, RegionCrossFade.Sample sample) {
+        int xi = NoiseUtil.floor(px);
+        int zi = NoiseUtil.floor(pz);
         if (!sample.innerSitesReady || sample.xi != xi || sample.zi != zi) {
             sample.xi = xi;
             sample.zi = zi;
@@ -155,13 +169,7 @@ public class RegionModule implements CellPopulator {
             }
         }
 
-        if (nearest < 0) {
-            this.applySite(cell, 0, 0);
-        } else {
-            sample.applySite(cell, nearest);
-        }
-        cell.terrainRegionEdge = this.edgeValue(closest, second);
-        sample.set(cell, px, pz, nearest, closest, second);
+        sample.set(px, pz, nearest, closest, second);
     }
 
     void prepareOuterSites(RegionCrossFade.Sample sample) {
@@ -203,6 +211,11 @@ public class RegionModule implements CellPopulator {
 
         public long selected() { return this.selected; }
         public long edge() { return this.edge; }
+
+        void set(long selected, long edge) {
+            this.selected = selected;
+            this.edge = edge;
+        }
     }
 
     /**

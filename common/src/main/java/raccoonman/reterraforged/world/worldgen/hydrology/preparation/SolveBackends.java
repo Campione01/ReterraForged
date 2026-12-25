@@ -253,6 +253,9 @@ final class SolveBackends {
 	}
 
 	record PreparedInput(HydrologyInput input, TerrainBlockSource source) implements AutoCloseable {
+		/** The same preparation for a landmass that knows whose the sea around it is. Close only the returned one. */
+		PreparedInput withSeaOwner(HydrologyInput.SeaOwner owner) { return new PreparedInput(this.input.withSeaOwner(owner), this.source); }
+
 		/**
 		 * Opt-in WP19/20 side stream. Called by the owner after successful publication
 		 * (including Q4 and rills), before closing the prepared input. ChunkedVectors

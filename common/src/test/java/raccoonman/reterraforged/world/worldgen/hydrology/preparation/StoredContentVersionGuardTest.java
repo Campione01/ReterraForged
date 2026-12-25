@@ -53,7 +53,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION;
+	private static final int PINNED_VERSION = StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
 	/** How producers 24 and 25 are read. Worlds of the release 0.0.9 keep such landmasses, which name none of the later read parameters. */
 	private static final String RELEASED_READ = "9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc";
 	private record VersionPins(Map<String, String> stored, String read) {}
@@ -69,6 +69,21 @@ class StoredContentVersionGuardTest {
 		"separated", "7ce8869271a1a8acc7b533c4443796575fc6cda46f0fadcdff5808a7523e6b07",
 		"unowned", "8c848bcab7b6219976d0df17581155a842171ab0708029f4d5711ed47160282f"),
 		"56255f32ee8a05efc09b15d4782f3796a43d23a5b0efab355e3333627b0ef1c6");
+
+	// The river rules are parameters in every stored header, so also the landmasses without a river have new hashes. Filled shore is
+	// lake again (LakeFillReturn), which only the two landmasses with lakes show. The ground beside a falling river falls
+	// with its banks, and a floor beside the sea has no mark (StoredForm.keepsFloor), which only islandLakes shows.
+	// River deltas are named and stored only where one grows. None of these landmasses has one, so 26 and 27 store them alike.
+	private static final VersionPins NATURAL_RIVERS_PINS = new VersionPins(Map.of(
+		"foreign", "6303f668e97dc40996e6e595f5cd556b46c7a69be5ffb9bb940ebc653d928710",
+		"foreignAndUnowned", "f258c732d19645a17760db6b22027f59aed8994e10cd6c8f9a6888058c95bfe6",
+		"islandLakes", "b74eb06665ec9491718d7783be4288c931c58119398286f59b1cd95b2c30fde8",
+		"lake", "4a35bbe5f63d7b1764fea96aa4f311be796cfe8c95e4289d97177e1d08bfc143",
+		"mouth", "1a40bb40223c93e7e6ec619df175028f70d6ca40a3971936365ae00a4d7593a3",
+		"river", "27367c74a054ae7d963d04f4ba716c65360971b38668cc7844125be958d70f9c",
+		"separated", "65f0a927324b3ed016dc092bc565f46bc7aa4556739a46b7ced6deda9af0c9c7",
+		"unowned", "7f9e425d6a5a330b9774c70991863610f104a343c33dd8f9ef9a2917a5402365"),
+		RELEASED_READ);
 
 	private static final Map<Integer, VersionPins> PINS = Map.ofEntries(
 		Map.entry(9, new VersionPins(Map.of(
@@ -154,19 +169,8 @@ class StoredContentVersionGuardTest {
 			"separated", "28369401b8b6344c0804cfb8db54b67826bbf191e684675d161b616ed8fa98e4",
 			"unowned", "fa63f5e02278a9808607d4c97a9cc523bec0d712640660e3f57845ad9fc1ad49"),
 			RELEASED_READ)),
-		// The river rules are parameters in every stored header, so also the landmasses without a river have new hashes. Filled shore is
-		// lake again (LakeFillReturn), which only the two landmasses with lakes show. The ground beside a falling river falls
-		// with its banks, and a floor beside the sea has no mark (StoredForm.keepsFloor), which only islandLakes shows.
-		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
-			"foreign", "6303f668e97dc40996e6e595f5cd556b46c7a69be5ffb9bb940ebc653d928710",
-			"foreignAndUnowned", "f258c732d19645a17760db6b22027f59aed8994e10cd6c8f9a6888058c95bfe6",
-			"islandLakes", "b74eb06665ec9491718d7783be4288c931c58119398286f59b1cd95b2c30fde8",
-			"lake", "4a35bbe5f63d7b1764fea96aa4f311be796cfe8c95e4289d97177e1d08bfc143",
-			"mouth", "1a40bb40223c93e7e6ec619df175028f70d6ca40a3971936365ae00a4d7593a3",
-			"river", "27367c74a054ae7d963d04f4ba716c65360971b38668cc7844125be958d70f9c",
-			"separated", "65f0a927324b3ed016dc092bc565f46bc7aa4556739a46b7ced6deda9af0c9c7",
-			"unowned", "7f9e425d6a5a330b9774c70991863610f104a343c33dd8f9ef9a2917a5402365"),
-			RELEASED_READ)));
+		Map.entry(StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
+		Map.entry(PINNED_VERSION, NATURAL_RIVERS_PINS));
 	private static final String RULE = "a change of stored content is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
 

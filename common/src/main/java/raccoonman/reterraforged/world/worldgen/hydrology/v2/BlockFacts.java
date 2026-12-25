@@ -29,9 +29,9 @@ public final class BlockFacts {
     static final int SECTION_BYTES = 2 * Integer.BYTES + 2 * Double.BYTES;
     private static final int FACE_BYTES = 2 * Byte.BYTES + 2 * Integer.BYTES + Long.BYTES;
     static final int LAYER_BYTES = FACE_BYTES - Byte.BYTES;
-    private static final int RUN_INTS = 3, RUN_BYTES = RUN_INTS * Integer.BYTES;
-    private static final int MAX_RUNS = 1 << 24; // The native coverage run limit.
-    private static final int MIN_RUN_SECTION_BYTES = Integer.BYTES + RUN_BYTES;
+    static final int RUN_INTS = 3, RUN_BYTES = RUN_INTS * Integer.BYTES;
+    static final int MAX_RUNS = 1 << 24; // The native coverage run limit.
+    static final int MIN_RUN_SECTION_BYTES = Integer.BYTES + RUN_BYTES;
     static final int MIN_BYTES = Integer.BYTES + Math.min(COLUMN_BYTES, MIN_RUN_SECTION_BYTES);
 
     private static final int BYTE_SHIFT = 18;
@@ -198,6 +198,9 @@ public final class BlockFacts {
         }
     }
 
+    /** The smallest box around the rows of a table, all corners inclusive. */
+    record Extent(int minX, int minZ, int maxX, int maxZ) {}
+
     // Canonical bytes may straddle a page at any byte, including in a key or a signed zero.
     static int octet(ByteBuffer[] pages, long at) {
         return Byte.toUnsignedInt(pages[(int) (at >>> BYTE_SHIFT)].get((int) at & BYTE_MASK));
@@ -349,6 +352,8 @@ public final class BlockFacts {
         private final long[] bases, last;
         final long length, bytes;
         private final int count;
+        /** Where all rows lie, or null when nobody has looked. */
+        final Extent extent;
         private final long coordinator = Thread.currentThread().threadId();
         private Column recent;
 
@@ -357,9 +362,11 @@ public final class BlockFacts {
             offsets = new Object[0];
             bases = last = new long[0];
             length = bytes = count = 0;
+            extent = null;
         }
 
         Packed(int count, long length, long charge) {
+            this.extent = null;
             this.count = count;
             this.length = length;
             this.bytes = charge;
@@ -375,6 +382,7 @@ public final class BlockFacts {
             last = builder.last;
             length = builder.position;
             count = builder.size;
+            extent = builder.extent;
             bytes = builder.bytes;
         }
 
@@ -605,6 +613,7 @@ public final class BlockFacts {
         private ByteBuffer current;
         private int cursor, size;
         private boolean wideInput;
+        private Extent extent;
         private long bytes, previous;
         long position;
         private boolean closed;
@@ -672,19 +681,25 @@ public final class BlockFacts {
             lease.retire(part, charge);
         }
 
+        private void extendDirectory() {
+            int capacity = Math.toIntExact(Math.min(MAX_ARRAY, Math.multiplyExact(2L, data.length)));
+            long charge = references(capacity), old = references(data.length);
+            lease.reserveRequired(part, charge);
+            data = Arrays.copyOf(data, capacity);
+            allocated(charge);
+            retire(old);
+        }
+
+        private int firstPageBytes() {
+            return (int) Math.min(PAGE_BYTES, Math.multiplyExact(128L, count));
+        }
+
         private void extend() {
             int page = Math.toIntExact(position >>> BYTE_SHIFT);
-            if (page == data.length) {
-                int capacity = Math.toIntExact(Math.min(MAX_ARRAY, Math.multiplyExact(2L, data.length)));
-                long charge = references(capacity), old = references(data.length);
-                lease.reserveRequired(part, charge);
-                data = Arrays.copyOf(data, capacity);
-                allocated(charge);
-                retire(old);
-            }
+            if (page == data.length) extendDirectory();
             boolean grow = data[page] != null;
             int length = PAGE_BYTES;
-            if (page == 0 && !grow) length = offsets == null ? 8192 : (int) Math.min(PAGE_BYTES, Math.multiplyExact(128L, count));
+            if (page == 0 && !grow) length = offsets == null ? 8192 : firstPageBytes();
             long charge = Math.addExact(PAGE_VIEW, Lease.array(length));
             long old = grow ? Math.addExact(PAGE_VIEW, Lease.array(current.capacity())) : 0;
             lease.reserveRequired(part, charge);
@@ -778,6 +793,32 @@ public final class BlockFacts {
                 index(key, end);
                 if (length > MAX_INPUT) wideInput = true;
             }
+        }
+
+        /** Adds a row whose canonical bytes lie at this position of the pages that finish(pages) hands over. */
+        void inPlace(long key, long length) {
+            start(key, length);
+            position += length;
+        }
+
+        /** Where an added row begins. The offsets of a group stay as they are after its last row. */
+        long address(int row) {
+            return bases[row >>> ROW_SHIFT] + Packed.relative(offsets[row >>> ROW_SHIFT], row & ROW_MASK);
+        }
+
+        /** The table of the rows added by inPlace(), charged and laid out as if every row had been written here. */
+        BlockFacts finish(ByteBuffer[] pages, Extent extent) {
+            int used = Math.toIntExact(Math.ceilDiv(position, PAGE_BYTES));
+            while (data.length < used) extendDirectory();
+            for (int page = 0; page < used; page++) {
+                boolean small = page == 0 && position <= firstPageBytes();
+                int length = small ? firstPageBytes() : PAGE_BYTES;
+                data[page] = pages[page].capacity() == length ? pages[page]
+                    : ByteBuffer.wrap(Arrays.copyOf(pages[page].array(), length));
+                allocated(Math.addExact(PAGE_VIEW, Lease.array(length)));
+            }
+            this.extent = extent;
+            return finish();
         }
 
         /** Adds rows of a described page without their bytes, which place() brings in later. The page has so many rows in all. */
@@ -1323,9 +1364,15 @@ public final class BlockFacts {
     }
 
     void requireCompatible(StoredForm.Header header) {
-        for (int i = 0; i < columns.size(); i++) {
-            long key = columns.key(i);
-            requireInLattice(header, BlockWindow.x(key), BlockWindow.z(key));
+        if (columns.extent instanceof Extent all) {
+            // The lattice is a rectangle, so it holds every column when it holds these two corners.
+            requireInLattice(header, all.minX(), all.minZ());
+            requireInLattice(header, all.maxX(), all.maxZ());
+        } else {
+            for (int i = 0; i < columns.size(); i++) {
+                long key = columns.key(i);
+                requireInLattice(header, BlockWindow.x(key), BlockWindow.z(key));
+            }
         }
         if (runBounds != null) {
             requireInLattice(header, runBounds.x0(), runBounds.z0());
@@ -1370,66 +1417,47 @@ public final class BlockFacts {
     }
 
     static BlockFacts read(FactsInput input) throws IOException {
-        if (input.remaining() < Integer.BYTES) throw new IllegalArgumentException("truncated exact block facts");
-        int tag = input.getInt(), count = tag < 0 ? ~tag : tag;
-        int minimumTail = tag < 0 ? MIN_RUN_SECTION_BYTES : 0;
-        if (tag == 0 || Math.addExact(Math.multiplyExact((long) count, COLUMN_BYTES), minimumTail) > input.remaining()) {
-            throw new IllegalArgumentException("invalid exact block column count");
-        }
-        BlockFacts checked;
-        try (var output = new Packer(count, Lease.none(), "block-columns")) {
-            for (int i = 0; i < count; i++) {
-                long tail = Math.addExact(Math.multiplyExact((long) count - i - 1, COLUMN_BYTES), minimumTail);
-                readColumn(input, output, tail);
-            }
-            checked = output.finish();
-        }
-        if (tag > 0) return checked;
-        int runCount = input.getInt();
-        if (runCount < 1 || runCount > MAX_RUNS || Math.multiplyExact((long) runCount, RUN_BYTES) != input.remaining()) {
-            throw new IllegalArgumentException("invalid unattached run section length");
-        }
-        var entries = new Runs(runCount);
-        for (int i = 0; i < entries.length; i++) entries.put(i, input.getInt());
-        return new BlockFacts(checked.columns, entries, boundsOfRuns(entries));
+        return BlockSection.read(input);
     }
 
-    private static void readColumn(FactsInput input, Packer output, long tail) throws IOException {
-        long key = input.getLong();
-        int solid = input.getInt(), water = input.getInt();
-        var wet = code(Byte.toUnsignedInt(input.get()), WET_KINDS, w -> w.code);
-        var material = code(Byte.toUnsignedInt(input.get()), MATERIALS, m -> m.code);
-        int depth = input.getInt();
-        long materialSource = input.getLong(), geometrySource = input.getLong();
-        int flags = input.get();
-        int faceCount = input.getInt(), layerCount = input.getInt();
-        int sectionBytes = (flags & SECTION) != 0 ? SECTION_BYTES : 0;
-        if (faceCount < 0 || layerCount < 0 || (flags & ~(BARE_BED | SECTION | SECTION_ONLY | MATERIAL_ONLY)) != 0
-            || Math.addExact(tail, rowBytes(sectionBytes, faceCount, layerCount) - COLUMN_BYTES) > input.remaining()) {
-            throw new IllegalArgumentException("invalid exact block material counts or flags");
+    /** These rows with the runs that lie behind them in a stored section, from their count to the end. */
+    BlockFacts withStoredRuns(ByteBuffer[] data, long at, long end) {
+        int count = integer(data, at);
+        at += Integer.BYTES;
+        if (count < 1 || count > MAX_RUNS || Math.multiplyExact((long) count, RUN_BYTES) != end - at) {
+            throw new IllegalArgumentException("invalid unattached run section length");
         }
-        Section section = sectionBytes == 0 ? null : new Section(input.getInt(), input.getInt(), input.getDouble(), input.getDouble());
-        var header = new Column(BlockWindow.x(key), BlockWindow.z(key), solid, water, wet, material, depth, materialSource,
-            (flags & BARE_BED) != 0, geometrySource, section, List.of(), List.of(), (flags & SECTION_ONLY) != 0,
-            (flags & MATERIAL_ONLY) != 0);
-        output.begin(header, faceCount, layerCount);
+        var entries = new Runs(count);
+        for (int i = 0; i < entries.length; i++) entries.put(i, integer(data, at + (long) Integer.BYTES * i));
+        return new BlockFacts(columns, entries, boundsOfRuns(entries));
+    }
+
+    /** Bytes of the row at this address, from its header alone, which has to be there. */
+    static long storedRowBytes(ByteBuffer[] data, long at) {
+        int flags = octet(data, at + FLAGS_OFFSET), faces = integer(data, at + 39), layers = integer(data, at + 43);
+        if (faces < 0 || layers < 0 || (flags & ~(BARE_BED | SECTION | SECTION_ONLY | MATERIAL_ONLY)) != 0) {
+            throw invalidCounts();
+        }
+        return rowBytes((flags & SECTION) != 0 ? SECTION_BYTES : 0, faces, layers);
+    }
+
+    static IllegalArgumentException invalidCounts() {
+        return new IllegalArgumentException("invalid exact block material counts or flags");
+    }
+
+    /** Throws unless the bytes at this address are what a writer makes of a valid column. */
+    static void checkStoredRow(ByteBuffer[] data, long at) {
+        Column row = Packed.expand(data, at, false);
         Face previous = null;
-        for (int j = 0; j < faceCount; j++) {
-            int side = input.get();
-            var type = code(Byte.toUnsignedInt(input.get()), MATERIALS, m -> m.code);
-            long source = input.getLong();
-            var face = new Face(side, input.getInt(), input.getInt(), type, source);
-            checkFace(previous, face, solid);
-            output.putByte(side);
-            output.span(type, source, face.bottomY(), face.topY());
+        for (int i = 0, n = row.faces().size(); i < n; i++) {
+            Face face = row.faces().get(i);
+            checkFace(previous, face, row.solidTopY());
             previous = face;
         }
         int lastTop = NO_Y;
-        for (int j = 0; j < layerCount; j++) {
-            var type = code(Byte.toUnsignedInt(input.get()), MATERIALS, m -> m.code);
-            var layer = new Layer(type, input.getLong(), input.getInt(), input.getInt());
-            checkLayer(lastTop, layer, solid);
-            output.span(type, layer.source(), layer.bottomY(), layer.topY());
+        for (int i = 0, n = row.layers().size(); i < n; i++) {
+            Layer layer = row.layers().get(i);
+            checkLayer(lastTop, layer, row.solidTopY());
             lastTop = layer.topY();
         }
     }

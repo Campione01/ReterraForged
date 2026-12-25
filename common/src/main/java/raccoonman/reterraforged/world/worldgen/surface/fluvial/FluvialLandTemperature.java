@@ -14,6 +14,16 @@ public final class FluvialLandTemperature {
 	}
 
 	/**
+	 * The land temperature of a world whose generator was built with one biome source and may have another by now: a source that a
+	 * mod puts around the first has no climate table of its own, so that of the first is read. Null when neither has one.
+	 */
+	@Nullable
+	public static LandTemperature of(@Nullable BiomeSource source, @Nullable BiomeSource built) {
+		LandTemperature land = of(source);
+		return land != null ? land : of(built);
+	}
+
+	/**
 	 * The biome source's table at a climate point; null for a biome source without a climate table, whose lakes then all take the
 	 * river climate.
 	 */

@@ -104,11 +104,15 @@ class SealedLandmassStoreTest {
 
 	@Test
 	void anOlderWorldOpensOnlyWithTheSettingsOfItsBuild() throws Exception {
-		int producer = StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION;
+		opensOnlyWithItsSettings(StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION);
+		opensOnlyWithItsSettings(StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION);
+	}
+
+	private void opensOnlyWithItsSettings(int producer) throws Exception {
 		var settings = ArtifactFingerprint.hashUtf8("the settings as that build hashed them");
 		var today = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
 		LandmassStore.OlderWorldSettings older = number -> number == producer ? settings : null;
-		Path root = this.root.resolve("older");
+		Path root = this.root.resolve("older" + producer);
 		byte[] newer = LandmassStore.createSealed(root, REPOSITORY.withSettings(settings), StoreLandmasses.NODE_BUDGET,
 			new WorldRecord.Seal(today.withShaping(settings), BINDING)).finish().serialize();
 		// This build never writes the older settings.
@@ -123,7 +127,7 @@ class SealedLandmassStoreTest {
 		assertOtherSettings(root, today, number -> ArtifactFingerprint.hashUtf8("other settings"));
 
 		// A development build with this build's rules, but still with the older number.
-		Path interim = this.root.resolve("interim");
+		Path interim = this.root.resolve("interim" + producer);
 		byte[] current = LandmassStore.createSealed(interim, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(today, BINDING)).finish().serialize();
 		Files.write(LandmassStore.directory(interim).resolve(WorldRecord.FILE_NAME), begunBy(producer, current));
 		assertOtherSettings(interim, today, older);

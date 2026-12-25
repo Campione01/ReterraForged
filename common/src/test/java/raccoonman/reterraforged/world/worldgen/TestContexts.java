@@ -47,6 +47,12 @@ public final class TestContexts {
 		return preset;
 	}
 
+	/** This preset in a world of these rules, also of rules above WorldRules.CURRENT that no world has yet. Shares its groups of settings with the preset. */
+	public static Preset withRules(Preset preset, int rulesVersion) {
+		return new Preset(preset.world(), preset.surface(), preset.caves(), preset.climate(), preset.terrain(), preset.island(), preset.fakeWaterBiomes(), preset.rivers(),
+			preset.filters(), preset.structures(), preset.miscellaneous(), preset.fluvialErosion(), preset.overworldTerrainOverrides(), rulesVersion, preset.biomes());
+	}
+
 	public static GeneratorContext cached(int seed) {
 		Preset preset = preset();
 		return GeneratorContext.makeCached(preset, noise(preset), seed, TILE_SIZE, BATCH_COUNT, true);

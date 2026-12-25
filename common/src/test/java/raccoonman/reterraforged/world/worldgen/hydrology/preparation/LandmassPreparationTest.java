@@ -15,10 +15,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
@@ -58,6 +61,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPre
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMaterialAdmissionTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
@@ -1740,7 +1744,19 @@ class LandmassPreparationTest {
 		assertEquals(81L * grown.nodes(), admissions.getLast()[1]);
 	}
 
+	private static long withoutDeltas(LongSupplier forecast) {
+		String deltas = "rtf.fluvial.deltas", given = System.getProperty(deltas);
+		try {
+			System.setProperty(deltas, "false");
+			return forecast.getAsLong();
+		} finally {
+			if (given == null) System.clearProperty(deltas);
+			else System.setProperty(deltas, given);
+		}
+	}
+
 	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
 	void aQuickSolveAsksForWhatItsForecastFindsInTheMask() {
 		int half = 1200;
 		var preset = realistic();
@@ -1772,11 +1788,14 @@ class LandmassPreparationTest {
 			int lakes = computed.coreResult().stored.vectors.lakeCount, nodes = computed.lattice().nodes();
 			assertTrue(lakes > 0);
 			var input = preparation.memoryInput(plan, work(() -> false).checkpoint(true), placement, regions);
-			long asked = most.get(), forecast = FullModeWorkspace.quick(input, computed.lattice());
+			long asked = most.get(), reserved = FullModeWorkspace.quick(input, computed.lattice());
+			long forecast = withoutDeltas(() -> FullModeWorkspace.quick(input, computed.lattice()));
 			assertTrue(asked <= forecast, () -> asked + " bytes asked for, " + forecast + " foreseen");
 			// The mask promises a little more land and lakes than there are. The traversals alone ask for three times this bound.
 			assertTrue(forecast - asked < 1L << 20, () -> "only " + asked + " bytes asked for, " + forecast + " foreseen");
-			assertTrue(forecast <= FullModeMemoryForecast.MODEL.estimate(input).bytes());
+			// No river comes to this coast, but the mask does not show that: the forecast has room for one delta.
+			assertTrue(reserved >= forecast && reserved <= forecast + RiverDeltas.mostBytes(computed.lattice().spacing()));
+			assertTrue(reserved <= FullModeMemoryForecast.MODEL.estimate(input).bytes());
 			// The input and the state have nine columns with four bytes a node during a traversal, and the routing has three.
 			assertTrue(asked - before >= 12 * regions.end(4L * nodes), () -> "no more than " + asked + " bytes asked for");
 			// A column with four bytes a node is more than half of such a region.

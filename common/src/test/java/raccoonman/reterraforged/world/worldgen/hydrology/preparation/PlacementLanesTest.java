@@ -4,6 +4,7 @@ import static java.lang.Double.doubleToRawLongBits;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
@@ -11,6 +12,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,6 +32,7 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.T
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.*;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
@@ -189,11 +193,14 @@ class PlacementLanesTest {
 	}
 
 	/** Channels and lakes lock their cells against the filters, as the fluvial overlay does; the last strip is not owned. */
-	private static FluvialOverlay placement() {
+	private static FluvialOverlay placement() { return placement((x, z) -> false); }
+
+	private static FluvialOverlay placement(BiPredicate<Float, Float> broken) {
 		return new FluvialOverlay() {
 			@Override public boolean owns(float x, float z) { return Math.floorMod((int) x, 97) < 80; }
 			@Override public boolean suppressesLegacyRivers(Cell cell, float x, float z) { return Math.floorMod((int) z, 53) < 9; }
 			@Override public void mark(Cell cell, float x, float z) {
+				if (broken.test(x, z)) throw new IllegalStateException("broken at " + x + ", " + z);
 				int band = Math.floorMod((int) x + 2 * (int) z, 61);
 				if (band < 3) FluvialMarks.channel(cell, band * 5.0F);
 				else if (band < 6) FluvialMarks.lake(cell, band == 4, 0.3F);
@@ -230,6 +237,84 @@ class PlacementLanesTest {
 								workers + " workers, tile " + tile[0] + "," + tile[1] + " at " + x + "," + z);
 						}
 					}
+				}
+			}
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
+	void aScanReadsTheHeightsOfSingleTilesForOneAndSixteenWorkers() {
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 1, 1, 1, null);
+		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
+		var overlay = placement();
+		int side = layout.blocks().size(), border = layout.blocks().border();
+		// 7 by 4 tiles, more than a view keeps. Tile (1, 3) has no certificate.
+		int minX = -3 * side + 5, minZ = 2 * side + 9, maxX = 4 * side - 7, maxZ = 5 * side + 3;
+		Predicate<Bounds> certified = box -> box.x0() != side - border || box.z0() != 3 * side - border;
+		// One column in each tile of a diagonal, also more tiles than a view keeps.
+		var diagonal = new LinkedHashSet<Q4PlacementGate.Column>();
+		for (int i = 0; i < 20; i++) diagonal.add(new Q4PlacementGate.Column(i * side + 10, i * side + 12));
+		try {
+			var expected = new ArrayList<Long>();
+			for (int workers : new int[]{0, 1, 16}) {
+				var live = allow(Math.max(1, workers));
+				try (var rows = Pool.SHARED.open(Math.max(1, workers), live);
+				     var base = new NativeAdaptivePlacementBase(context, overlay, layout, live, certified)) {
+					assertFalse(base.covers(minX, minZ, maxX, maxZ));
+					assertTrue(base.covers(minX, minZ, maxX, 3 * side - 1));
+					var heights = new ArrayList<Long>();
+					if (workers > 0) base.scan(minX, minZ, maxX, maxZ, rows);
+					for (int z = minZ; z <= maxZ; z++) for (int x = minX; x <= maxX; x++) heights.add(doubleToRawLongBits(base.height(x, z)));
+					long box = base.tileGenerations();
+					if (workers > 0) base.scan(diagonal, 3, rows);
+					for (var column : diagonal) heights.add(doubleToRawLongBits(base.height(column.x(), column.z())));
+					if (workers == 0) {
+						expected = heights;
+						assertTrue(heights.contains(doubleToRawLongBits(Double.NaN)));
+					} else {
+						assertEquals(expected, heights, workers + " workers");
+						assertEquals(27, box, "each certified tile once");
+						assertEquals(27 + diagonal.size(), base.tileGenerations(), "only the tiles of the columns");
+					}
+				}
+			}
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
+	void aTileThatFailsAheadThrowsOnlyWhereTheScanReadsIt() {
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 1, 1, 1, null);
+		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
+		int side = layout.blocks().size();
+		int minX = -3 * side + 5, minZ = 2 * side + 9, maxX = 4 * side - 7, maxZ = 5 * side + 3;
+		// The core of tile (0, 3) and the borders of (1, 3), (0, 4) and (1, 4).
+		var overlay = placement((x, z) -> x == side / 2 && z == 3 * side + side / 2);
+		int before = (3 * side - minZ) * (maxX - minX + 1) - minX;
+		try {
+			var expected = new ArrayList<Long>();
+			for (int workers : new int[]{0, 1, 16}) {
+				var live = allow(Math.max(1, workers));
+				try (var rows = Pool.SHARED.open(Math.max(1, workers), live);
+				     var base = new NativeAdaptivePlacementBase(context, overlay, layout, live, box -> true)) {
+					var heights = new ArrayList<Long>();
+					if (workers > 0) base.scan(minX, minZ, maxX, maxZ, rows);
+					var failure = assertThrows(IllegalStateException.class, () -> {
+						for (int z = minZ; z <= maxZ; z++) for (int x = minX; x <= maxX; x++) heights.add(doubleToRawLongBits(base.height(x, z)));
+					});
+					assertEquals("broken at 16.0, 112.0", failure.getMessage());
+					assertEquals(before, heights.size(), workers + " workers, reads before the failure");
+					if (workers > 0) assertEquals(14, base.tileGenerations(), "both rows were rendered ahead");
+					// The other tiles of the row stay readable, the failed one fails again.
+					heights.add(doubleToRawLongBits(base.height(2 * side, 3 * side)));
+					assertThrows(IllegalStateException.class, () -> base.height(0, 3 * side));
+					if (workers == 0) expected = heights;
+					else assertEquals(expected, heights, workers + " workers");
 				}
 			}
 		} finally {

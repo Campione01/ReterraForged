@@ -14,6 +14,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArt
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
@@ -32,6 +33,7 @@ public final class StoredFormReaders {
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION),
 		// Keep 22 readable and skip both unpublished producers, 23 and 24.
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION)
 	);
 
@@ -115,15 +117,25 @@ public final class StoredFormReaders {
 		}
 
 		@Override
+		public Content verifyWritten(HydrologyArtifactStore artifacts, Path raster, StoredFormFiles.Written files, StoredForm form,
+			HydrologyParallelism workers) throws IOException {
+			try (RasterContainer container = RasterContainer.open(raster, files.raster(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS)) {
+				requireRecordedProducer(container.header());
+				StoredForm read = StoredFormFiles.verificationView(artifacts, container, files, form, () -> false, StoredFormFiles.GrantObserver.NONE, workers);
+				return content(container.index(), read);
+			}
+		}
+
+		@Override
 		public RealisticFluvialOverlay.Island open(HydrologyArtifactStore artifacts, Path raster, RasterContainer.VerifiedIndex index, LandmassEntry entry,
-			int cacheTiles) throws StoredLandmassException {
+			int cacheTiles, HydrologyParallelism workers) throws StoredLandmassException {
 			LandmassEntry.StoredFormRef stored = entry.storedForm();
 			var header = readPart(entry, StoredLandmassException.Part.RASTER, () -> {
 				requireRecordedProducer(index.header());
 				return StoredFormFiles.readHeader(index.header());
 			});
 			var reader = readPart(entry, StoredLandmassException.Part.VECTORS,
-				() -> StoredFormFiles.readReaderData(artifacts, stored.raster(), stored.vectors(), index.header(), header));
+				() -> StoredFormFiles.readReaderData(artifacts, stored.raster(), stored.vectors(), index.header(), header, workers));
 			RasterTileCache tiles = new RasterTileCache(raster, index, cacheTiles);
 			LandmassEntry.OwnedBox box = entry.ownedBox();
 			return new RealisticFluvialOverlay.Island(reader.reader(tiles), box.minX(), box.minZ(), box.maxX(), box.maxZ(),

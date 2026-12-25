@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 
@@ -276,34 +275,19 @@ final class PagesAhead implements AutoCloseable {
 
 		private void inflate() throws IOException {
 			int wanted = Math.min(PIECE_BYTES, this.left);
-			this.position = this.filled = 0;
-			while (this.filled < wanted) {
-				int n = this.inflate(wanted - this.filled);
-				if (n == 0) throw AdaptiveSegments.wrongSize();
-				this.filled += n;
-			}
+			AdaptiveSegments.fill(this.slot.inflater, this.slot.piece, wanted);
+			this.position = 0;
+			this.filled = wanted;
 			this.left -= wanted;
 			if (this.first) this.slot.version = ByteBuffer.wrap(this.slot.piece).getInt();
 			this.first = false;
-		}
-
-		private int inflate(int length) throws IOException {
-			try {
-				return this.slot.inflater.inflate(this.slot.piece, this.filled, length);
-			} catch (DataFormatException broken) {
-				throw AdaptiveSegments.corrupt(broken);
-			}
 		}
 
 		void finish() throws IOException {
 			// Stored bytes that nothing was compared with.
 			if (this.left > 0 || this.position < this.filled) this.equal = false;
 			while (this.left > 0) this.inflate();
-			this.filled = 0;
-			// One more byte distinguishes excess output from an exact page with a pending trailer.
-			if (this.inflate(1) != 0 || !this.slot.inflater.finished() || this.slot.inflater.getRemaining() != 0) {
-				throw AdaptiveSegments.wrongSize();
-			}
+			AdaptiveSegments.requireEnd(this.slot.inflater, this.slot.piece);
 		}
 	}
 }

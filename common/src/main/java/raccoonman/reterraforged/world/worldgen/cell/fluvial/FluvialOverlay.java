@@ -102,6 +102,14 @@ public interface FluvialOverlay {
 		return this.compose(cell, x, z);
 	}
 
+	/**
+	 * {@link #compose(Cell, float, float, Object)} for a world whose surface settings change the ground: dry ground beside water that has
+	 * no landform of its own, or that of a wall, becomes {@link FluvialLandform#SHORE}. Runs in its place, never beside it.
+	 */
+	default boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
+		return this.compose(cell, x, z, scratch);
+	}
+
 	/** Hard layers of a composed gorge or terrace face at world block heights, or null without banding. */
 	@Nullable
 	default IntPredicate hardFaceLayers(int x, int z, boolean gorge) {

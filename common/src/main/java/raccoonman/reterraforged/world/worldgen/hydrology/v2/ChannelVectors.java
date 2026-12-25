@@ -64,6 +64,9 @@ public final class ChannelVectors {
     public final int[] cellStart;
     public final int[] cellSegment;
 
+    /** The finished columns of the river deltas, null without one. Only the reader of the finished landmass lays them over its columns. */
+    public final DeltaColumns deltas;
+
     // Only build() owns all its arrays from construction through publication. Constructors
     // accepting caller-owned arrays cannot assume that they stay frozen between readers.
     final ReaderCache readerCache;
@@ -91,14 +94,15 @@ public final class ChannelVectors {
                    byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes, double originX,
                    double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder) {
         this(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel, lakeNodes,
-            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null);
+            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null, null);
     }
 
     private ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
                    int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes,
                    double originX, double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder,
-                   ReaderCache readerCache) {
+                   ReaderCache readerCache, DeltaColumns deltas) {
         this.readerCache = readerCache;
+        this.deltas = deltas;
         if (shoulder != null && shoulder.length != x.length) throw new IllegalArgumentException("gorge shoulder shape");
         this.shoulder = shoulder;
         this.kind = kind;
@@ -197,6 +201,12 @@ public final class ChannelVectors {
         return v;
     }
 
+    /** The same vectors with these river deltas, null for none. What readers derive from the streams stays shared. */
+    public ChannelVectors withDeltas(DeltaColumns columns) {
+        return columns == deltas ? this : new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
+            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, readerCache, columns);
+    }
+
     private static boolean endsOnParent(int[] start, float[] x, float[] z, float[] water, int s, int parent) {
         if (start[s + 1] - start[s] < 2 || start[parent + 1] - start[parent] < 2) return false;
         int last = start[s + 1] - 1;
@@ -223,7 +233,7 @@ public final class ChannelVectors {
     public long bytes() {
         return 4L * (start.length + x.length * 5L + order.length * 2L + lakeLevel.length + lakeNodes.length + cellStart.length
             + cellSegment.length) + end.length + (kind == null ? 0L : kind.length * 9L)
-            + (shoulder == null ? 0L : 4L * shoulder.length);
+            + (shoulder == null ? 0L : 4L * shoulder.length) + (deltas == null ? 0L : deltas.bytes());
     }
 
     // At admission neither an area ratio nor THIN_MAX_LENGTH bounds the resampled
@@ -279,9 +289,10 @@ public final class ChannelVectors {
     /** One frozen vector set including the index and optional cache slot. The cached
      * reader derivative, if any, is charged once by FluvialReader. */
     public static long actualVectorBytes(ChannelVectors vectors) {
-        return retainedBytes(vectors.x.length, vectors.streamCount, vectors.lakeCount, vectors.shoulder != null,
+        long streams = retainedBytes(vectors.x.length, vectors.streamCount, vectors.lakeCount, vectors.shoulder != null,
             vectors.kind != null, vectors.readerCache != null,
             actualVectorIndexBytes(vectors.cellStart.length - 1, vectors.cellSegment.length));
+        return vectors.deltas == null ? streams : Math.addExact(streams, vectors.deltas.bytes());
     }
 
     private static long retainedBytes(int vertices, int streams, int lakes, boolean shoulders, boolean relicts,
@@ -507,7 +518,7 @@ public final class ChannelVectors {
                 System.arraycopy(count, 1, count, 0, count.length - 1);
                 count[count.length - 1] = seg.length;
                 return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel,
-                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache());
+                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache(), null);
             }
         }
         throw new IllegalStateException();

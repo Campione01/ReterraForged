@@ -46,6 +46,7 @@ import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -60,9 +61,9 @@ import raccoonman.reterraforged.data.worldgen.preset.PresetPlacedFeatures;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.tags.RTFBlockTagsProvider;
 import raccoonman.reterraforged.data.worldgen.tags.RTFDensityFunctionTagsProvider;
+import raccoonman.reterraforged.registries.RTFBuiltInRegistries;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
-import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier;
 import raccoonman.reterraforged.world.worldgen.feature.placement.RTFPlacementModifiers;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
@@ -81,22 +82,8 @@ public final class GateDatapackMain {
 		bootstrapRtfContent();
 		Map<String, String> entries = new TreeMap<>();
 		Path export = args.length > 1 ? Path.of(args[1]) : null;
-		PackRepository packs = ServerPacksSource.createVanillaTrustedRepository();
-		packs.reload();
-		packs.setSelected(List.of("vanilla"));
-		try (CloseableResourceManager resources = new MultiPackResourceManager(PackType.SERVER_DATA, packs.openAllSelected())) {
-			LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
-			RegistryAccess.Frozen loaded = RegistryDataLoader.load(resources, layers.getAccessForLoading(RegistryLayer.WORLDGEN), RegistryDataLoader.WORLDGEN_REGISTRIES);
-			// The mod loader adds RTF's data registries to the worldgen layer, empty in the vanilla pack. Vanilla code would
-			// read them from the vanilla folders (no namespace prefix without NeoForge), so they are added empty here.
-			List<Registry<?>> all = new ArrayList<>();
-			loaded.registries().forEach(entry -> all.add(entry.value()));
-			for (ResourceKey<? extends Registry<?>> key : List.of(RTFRegistries.NOISE, RTFRegistries.PRESET, RTFRegistries.STRUCTURE_RULE, RTFRegistries.BIOME_MODIFIER)) {
-				all.add(emptyFrozen(key));
-			}
-			RegistryAccess.Frozen worldgen = new RegistryAccess.ImmutableRegistryAccess(all).freeze();
-			// The view CreateWorldScreen hands to the preset editor: static and worldgen layers.
-			RegistryAccess.Frozen registries = layers.replaceFrom(RegistryLayer.WORLDGEN, worldgen).getAccessForLoading(RegistryLayer.DIMENSIONS);
+		try (CloseableResourceManager resources = vanillaData()) {
+			RegistryAccess.Frozen registries = registries(resources);
 			for (CellTileGateTest.Fixture fixture : CellTileGateTest.PRESETS) {
 				datapack(fixture.name(), fixture.preset().get(), registries, entries,
 						fixture.name().equals("rtf_default") ? export : null);
@@ -108,13 +95,37 @@ public final class GateDatapackMain {
 		System.exit(0);
 	}
 
+	/** The data of the game alone. The caller closes it. */
+	public static CloseableResourceManager vanillaData() {
+		PackRepository packs = ServerPacksSource.createVanillaTrustedRepository();
+		packs.reload();
+		packs.setSelected(List.of("vanilla"));
+		return new MultiPackResourceManager(PackType.SERVER_DATA, packs.openAllSelected());
+	}
+
+	/** The view CreateWorldScreen hands to the preset editor: static and worldgen layers. */
+	public static RegistryAccess.Frozen registries(ResourceManager resources) {
+		LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
+		RegistryAccess.Frozen loaded = RegistryDataLoader.load(resources, layers.getAccessForLoading(RegistryLayer.WORLDGEN), RegistryDataLoader.WORLDGEN_REGISTRIES);
+		// The mod loader adds RTF's data registries to the worldgen layer, empty in the vanilla pack. Vanilla code would
+		// read them from the vanilla folders (no namespace prefix without NeoForge), so they are added empty here.
+		List<Registry<?>> all = new ArrayList<>();
+		loaded.registries().forEach(entry -> all.add(entry.value()));
+		for (ResourceKey<? extends Registry<?>> key : List.of(RTFRegistries.NOISE, RTFRegistries.PRESET, RTFRegistries.STRUCTURE_RULE)) {
+			all.add(emptyFrozen(key));
+		}
+		RegistryAccess.Frozen worldgen = new RegistryAccess.ImmutableRegistryAccess(all).freeze();
+		return layers.replaceFrom(RegistryLayer.WORLDGEN, worldgen).getAccessForLoading(RegistryLayer.DIMENSIONS);
+	}
+
 	@SuppressWarnings({ "unchecked", "rawtypes" })
 	private static Registry<?> emptyFrozen(ResourceKey<? extends Registry<?>> key) {
 		MappedRegistry registry = new MappedRegistry((ResourceKey) key, Lifecycle.stable());
 		return registry.freeze();
 	}
 
-	static void bootstrapRtfContent() throws ReflectiveOperationException {
+	/** After the game's own bootstrap, once in a JVM. */
+	public static void bootstrapRtfContent() throws ReflectiveOperationException {
 		Field frozen = MappedRegistry.class.getDeclaredField("frozen");
 		frozen.setAccessible(true);
 		List<MappedRegistry<?>> reopened = new ArrayList<>();
@@ -126,6 +137,11 @@ public final class GateDatapackMain {
 		}
 		RTFCommon.bootstrap();
 		for (MappedRegistry<?> registry : reopened) {
+			registry.freeze();
+		}
+		for (Registry<?> registry : List.of(RTFBuiltInRegistries.NOISE_TYPE, RTFBuiltInRegistries.DOMAIN_TYPE, RTFBuiltInRegistries.CURVE_FUNCTION_TYPE,
+				RTFBuiltInRegistries.CHANCE_MODIFIER_TYPE, RTFBuiltInRegistries.TEMPLATE_PLACEMENT_TYPE, RTFBuiltInRegistries.TEMPLATE_DECORATOR_TYPE,
+				RTFBuiltInRegistries.STRUCTURE_RULE_TYPE)) {
 			registry.freeze();
 		}
 	}
@@ -150,7 +166,6 @@ public final class GateDatapackMain {
 		RegistryDataLoader.WORLDGEN_REGISTRIES.forEach(data -> codecs.put(data.key(), data.elementCodec()));
 		RegistryDataLoader.DIMENSION_REGISTRIES.forEach(data -> codecs.put(data.key(), data.elementCodec()));
 		codecs.put(RTFRegistries.NOISE, Noise.DIRECT_CODEC);
-		codecs.put(RTFRegistries.BIOME_MODIFIER, BiomeModifier.CODEC);
 		codecs.put(RTFRegistries.STRUCTURE_RULE, StructureRule.DIRECT_CODEC);
 		codecs.put(RTFRegistries.PRESET, Preset.DIRECT_CODEC);
 
@@ -195,8 +210,9 @@ public final class GateDatapackMain {
 		System.out.println("Swamp placement " + name + ": four modifiers verified");
 	}
 
+	/** Writes what the preset has in this registry as files of a data pack. */
 	@SuppressWarnings("unchecked")
-	private static <T> CompletableFuture<?> writeRegistry(CachedOutput capture, PackOutput output, HolderLookup.Provider patch, ResourceKey<? extends Registry<?>> key, Codec<?> codec) {
+	public static <T> CompletableFuture<?> writeRegistry(CachedOutput capture, PackOutput output, HolderLookup.Provider patch, ResourceKey<? extends Registry<?>> key, Codec<?> codec) {
 		ResourceKey<? extends Registry<T>> typed = (ResourceKey<? extends Registry<T>>) key;
 		List<HolderLookup.RegistryLookup<T>> lookups = patch.lookup(typed).stream().toList();
 		if (lookups.isEmpty() || lookups.get(0).listElements().findAny().isEmpty()) {

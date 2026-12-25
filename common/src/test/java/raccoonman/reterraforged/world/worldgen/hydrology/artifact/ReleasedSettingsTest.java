@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -13,21 +14,31 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialEro
 class ReleasedSettingsTest {
 	/** Kept with the world's policy or with each landmass, as in 0.0.9. */
 	private static final Set<String> KEPT_ELSEWHERE = Set.of("worldPolicy", "quality", "maximumComputedIslands", "fastMode");
+	/** Per producer of a release its identity of {@link #everySettingOffItsDefault}, taken from the classes of 0.0.9 and 0.0.10. */
+	private static final Map<Integer, String> IDENTITIES = Map.of(
+		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "d97d83d6220e8f04c453167d707f0a8eff9d3b655c08b6a9039441a56ec85f5e",
+		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "dd4902571f5305f42db4dc61511a97c2268ad932ab81bc57f6b178f30dd89e14");
 
-	/** A setting added later is named in the identity of 0.0.9 too, but only where it is not at the value that release had. */
+	/** A setting added later is named in the identity of a release too, but only where it is not at the value that release had. */
 	@Test
-	void aWorldOfTheReleaseNoticesEveryChangedSetting() throws Exception {
-		for (Field field : FluvialErosionSettings.class.getDeclaredFields()) {
-			if (Modifier.isStatic(field.getModifiers())) continue;
-			var changed = FluvialErosionSettings.makeDefault();
-			field.set(changed, other(field, field.get(changed)));
-			assertEquals(!KEPT_ELSEWHERE.contains(field.getName()), !released(changed).equals(released(FluvialErosionSettings.makeDefault())), field.getName());
+	void aWorldOfAReleaseNoticesEveryChangedSetting() throws Exception {
+		for (int release : IDENTITIES.keySet()) {
+			for (Field field : FluvialErosionSettings.class.getDeclaredFields()) {
+				if (Modifier.isStatic(field.getModifiers())) continue;
+				var changed = FluvialErosionSettings.makeDefault();
+				field.set(changed, other(field, field.get(changed)));
+				assertEquals(!KEPT_ELSEWHERE.contains(field.getName()), !released(release, changed).equals(released(release, FluvialErosionSettings.makeDefault())),
+					field.getName() + " in worlds of producer " + release);
+			}
 		}
 	}
 
-	/** Taken from the classes of 0.0.9, with every setting off its default. */
 	@Test
-	void theIdentityOfTheReleaseHoldsEverySettingInItsPlace() {
+	void theIdentityOfAReleaseHoldsEverySettingInItsPlace() {
+		IDENTITIES.forEach((release, identity) -> assertEquals(identity, released(release, everySettingOffItsDefault()).value(), "producer " + release));
+	}
+
+	private static FluvialErosionSettings everySettingOffItsDefault() {
 		var settings = FluvialErosionSettings.makeDefault();
 		settings.erosionStrength = 0.75;
 		settings.valleyWidth = 1.25;
@@ -38,11 +49,11 @@ class ReleasedSettingsTest {
 		settings.meanderTicks = 120;
 		settings.historyTicks = 150;
 		settings.densityTicks = 130;
-		assertEquals("d97d83d6220e8f04c453167d707f0a8eff9d3b655c08b6a9039441a56ec85f5e", released(settings).value());
+		return settings;
 	}
 
-	private static ArtifactFingerprint released(FluvialErosionSettings settings) {
-		return CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION);
+	private static ArtifactFingerprint released(int producer, FluvialErosionSettings settings) {
+		return CanonicalSettingsFingerprint.ofWorld(settings, producer);
 	}
 
 	private static Object other(Field field, Object value) {

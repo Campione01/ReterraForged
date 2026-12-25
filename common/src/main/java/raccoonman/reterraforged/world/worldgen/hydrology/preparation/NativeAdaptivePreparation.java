@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
@@ -676,7 +677,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		var placement = new NativeAdaptivePlacementBase(this.context, baseline, this.placementLayout, control,
 			tile -> (!epochWindow || epochReaderCovers(reader, tile)) && this.placementOwned(domain, reader, tile, control),
 			this.prices == null ? null : this.prices.view(epochWindow ? "Q4_TRIAL" : "Q4_FINAL"));
-		var view = NativeQ4Placement.view(this.context.generator.getHeightmap(), placement, reader, baseline);
+		var view = NativeQ4Placement.view(this.context.generator.getHeightmap(), placement, reader, baseline, epochWindow, this.terrain.parallel());
 		if (timing == null) return view;
 		var trace = PublicationMode.selected() == PublicationMode.HYBRID
 			? new ExactDemand(BlockCompositionAssembly.Lease.of(this.publicationMemory), "Q4", this.placementLayout.blocks(), timing)
@@ -685,6 +686,9 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		return new Q4PlacementGate.FilteredBase() {
 			@Override public double height(int x, int z) { return view.height(x, z); }
 			@Override public boolean sample(int x, int z, BlockSample out) { return view.sample(x, z, out); }
+			@Override public boolean covers(int minX, int minZ, int maxX, int maxZ) { return view.covers(minX, minZ, maxX, maxZ); }
+			@Override public void scan(int minX, int minZ, int maxX, int maxZ) { view.scan(minX, minZ, maxX, maxZ); }
+			@Override public void scan(Set<Q4PlacementGate.Column> columns, int reach) { view.scan(columns, reach); }
 			@Override public void close() {
 				view.close();
 				if (trace != null) trace.close();

@@ -7,8 +7,14 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import com.sun.management.ThreadMXBean;
 import java.lang.management.ManagementFactory;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -236,10 +242,81 @@ class InlandTerrainBoundsTest {
         }
     }
 
-    @Test
-    void aWarmQueryMakesNoObjects() {
+    private enum Land { SHARP_BORDERS, CROSS_FADE, CROSS_FADE_OF_SCALED_MIXTURES }
+
+    @ParameterizedTest
+    @EnumSource(Land.class)
+    void everyExactColumnLiesWithinTheProvedBounds(Land kind) {
+        TestContexts.bootstrapMinecraft();
+        boolean scaled = kind == Land.CROSS_FADE_OF_SCALED_MIXTURES;
+        var preset = scaled ? TestContexts.withRules(TestContexts.preset(), WorldRules.MIXTURE_SCALES) : TestContexts.preset();
+        preset.world().continent.continentSkipping = 0;
+        preset.terrain().general.crossFadeRegionBorders = kind != Land.SHARP_BORDERS;
+        if (scaled) {
+            // This rule gives the mixtures of two landforms the scales of both.
+            var terrain = preset.terrain();
+            float scale = 0.9F;
+            for (var landform : List.of(terrain.steppe, terrain.plains, terrain.hills, terrain.dales, terrain.torridonian, terrain.plateau, terrain.badlands)) {
+                landform.baseScale = scale;
+                landform.verticalScale = 2 * scale;
+                scale += 0.1F;
+            }
+            terrain.steppe.horizontalScale = terrain.dales.horizontalScale = 0.12F;
+        }
+        var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 1, 2, null);
+        try {
+            var map = context.generator.getHeightmap();
+            var query = InlandTerrainBounds.newQuery(map);
+            float water = map.levels().water;
+            var cell = new Cell.GeometrySample();
+            var filterInput = new Cell();
+            int[] answers = new int[InlandTerrainBounds.Decision.values().length];
+            int betweenRegions = 0, mixtures = 0, dry = 0, enveloped = 0;
+            for (int k = 0; k < 6000; k++) {
+                int side = 4 << k % 4, x = k * 7919 % 32768 - 16384 & -32, z = k * 104729 % 32768 - 16384 & -32;
+                var decision = query.waterline(x, z, side);
+                answers[decision.ordinal()]++;
+                boolean certified = InlandTerrainBounds.provesDryLand(map, x, z, x + side, z + side);
+                boolean envelope = InlandTerrainBounds.provesFilterInputEnvelope(map, x, z, x + side, z + side);
+                if (certified) dry++;
+                if (envelope) enveloped++;
+                if (!decision.proved() && !certified && !envelope) continue;
+                boolean land = decision == InlandTerrainBounds.Decision.LAND;
+                for (int j = 0; j < 16; j++) {
+                    int bx = x + j % 4 * (side - 1) / 3, bz = z + j / 4 * (side - 1) / 3;
+                    String column = side + " blocks, column " + bx + "," + bz;
+                    map.applyLatticeTerrain(cell.reset(), bx, bz);
+                    float height = cell.height;
+                    if (decision.proved()) assertEquals(land, height > water && cell.continentEdge > map.controlPoints().shallowOcean, column);
+                    // A limit just past the column is refused exactly when the bound reaches the column.
+                    if (land) assertFalse(query.provedWithin(Math.nextUp(height), Float.POSITIVE_INFINITY)
+                        || query.provedWithin(Float.NEGATIVE_INFINITY, Math.nextDown(height)), column);
+                    if (land && j == 0 && cell.terrainRegionEdge < 0.5F) {
+                        betweenRegions++;
+                        if (cell.terrain.getName().contains("-")) mixtures++;
+                    }
+                    if (certified) assertTrue(height > water, column);
+                    if (envelope) {
+                        map.applyTerrainForFilters(filterInput.reset(), bx, bz);
+                        assertTrue(filterInput.height >= 0 && filterInput.height <= 32 && Float.isFinite(filterInput.terrainRegionEdge), column);
+                    }
+                }
+            }
+            String counts = Arrays.toString(answers) + " answers, " + betweenRegions + " between regions, " + mixtures + " of them mixtures, " + dry + " dry, "
+                + enveloped + " enveloped";
+            int proved = answers[InlandTerrainBounds.Decision.WATER.ordinal()] + answers[InlandTerrainBounds.Decision.LAND.ordinal()];
+            assertTrue(proved > 4500 && betweenRegions > 100 && mixtures > 50 && dry > 1000 && enveloped > 1000, counts);
+        } finally {
+            context.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWarmQueryMakesNoObjects(boolean crossFade) {
         TestContexts.bootstrapMinecraft();
         var preset = TestContexts.preset();
+        preset.terrain().general.crossFadeRegionBorders = crossFade;
         var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 1, 2, null);
         try {
             var query = InlandTerrainBounds.newQuery(context.generator.getHeightmap());

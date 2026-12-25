@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.world;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -29,12 +30,18 @@ import net.minecraft.core.RegistryAccess;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.test.TestJvm;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreSteps;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup;
 
 /** A world of the release 0.0.9 stays the player's world in this build. {@link ReleaseWorldFixture} says where it comes from. */
 @ExtendWith(TestDeadlines.class)
@@ -65,6 +72,44 @@ class ReleaseWorldTest {
 			assertRead(session, preset, noises);
 		}
 		assertEquals(before, WorldFluvialRepositoryLoaderTest.tree(world), "a world that is only read must not change");
+	}
+
+	@Test
+	void theRingsOfTheReleaseArePlacedFromTheTerrainWithoutReadingALandmass() throws Exception {
+		Path world = unpacked(this.temp);
+		Preset preset = preset();
+		var noises = ReleaseWorldFixture.noises(preset);
+		int x = ReleaseWorldFixture.EXPLORED.getX(), z = ReleaseWorldFixture.EXPLORED.getZ();
+		try (var session = ReleaseWorldFixture.open(world, preset, noises, ignored -> {})) {
+			var played = context(preset, noises, session.overlay());
+			var terrain = context(preset, noises, null);
+			try {
+				var lookup = new StrongholdRingLookup(played);
+				assertEquals(heights(terrain.lookup, x, z), StrongholdRingLookup.forRings(lookup, () -> heights(lookup, x, z)).get());
+				assertTrue(session.overlay().landmasses().isEmpty(), "the ring search touched a landmass");
+				assertNotEquals(heights(terrain.lookup, x, z), heights(lookup, x, z), "no river of the release lies here: nothing tested");
+			} finally {
+				terrain.close();
+				played.close();
+			}
+		}
+	}
+
+	private static GeneratorContext context(Preset preset, HolderGetter<Noise> noises, FluvialOverlay overlay) {
+		return GeneratorContext.makeCached(preset, noises, (int) ReleaseWorldFixture.SEED, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, true, overlay);
+	}
+
+	/** The ground around a block, as a biome search reads it: single columns, no tile. */
+	private static List<Float> heights(WorldLookup lookup, int centreX, int centreZ) {
+		var heights = new ArrayList<Float>();
+		var cell = new Cell();
+		for (int z = centreZ - 256; z <= centreZ + 256; z += 16) {
+			for (int x = centreX - 256; x <= centreX + 256; x += 16) {
+				lookup.applyCell(cell.reset(), x, z, false, true);
+				heights.add(cell.height);
+			}
+		}
+		return heights;
 	}
 
 	@Test

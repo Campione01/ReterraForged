@@ -923,7 +923,7 @@ public final class LandmassStore {
 		var index = this.requireArtifacts(entry, true);
 		protectArtifactVersion(id, vectors, stored.vectors(), StoredLandmassException.Part.VECTORS);
 		if (reader != null) {
-			reader.open(this.artifacts, raster, index, entry, 1);
+			reader.open(this.artifacts, raster, index, entry, 1, HydrologyParallelism.direct());
 		} else {
 			// The normal producer reader can reject older channel arrays. Verify their shared container and binding.
 			VectorsArtifactSerializer.Header payload;
@@ -1241,7 +1241,7 @@ public final class LandmassStore {
 				StoredFormReader reader = this.reader(entry);
 				RasterContainer.VerifiedIndex index = this.requireArtifacts(entry, true);
 				// Decodes and checks the vectors; the read layer itself is not kept.
-				reader.open(this.artifacts, this.rasterPath(entry), index, entry, 1);
+				reader.open(this.artifacts, this.rasterPath(entry), index, entry, 1, HydrologyParallelism.direct());
 				verified.add(entry);
 				slots.put(id, new Slot(entry, null, 0));
 			} catch (StoredLandmassException failure) {
@@ -1702,11 +1702,16 @@ public final class LandmassStore {
 	 * @throws StoredLandmassException the landmass cannot be used; no other landmass is affected
 	 */
 	public Opened open(LandmassEntry entry, int cacheTiles) throws StoredLandmassException {
+		return this.open(entry, cacheTiles, HydrologyParallelism.direct());
+	}
+
+	/** The same with workers, which only shorten the wait. */
+	public Opened open(LandmassEntry entry, int cacheTiles, HydrologyParallelism workers) throws StoredLandmassException {
 		this.requireEntryIdentity(entry);
 		StoredFormReader reader = this.reader(entry);
 		RasterContainer.VerifiedIndex index = this.requireArtifacts(entry, false);
 		RillPlan rills = this.readRills(entry);
-		return new Opened(entry, reader.open(this.artifacts, this.rasterPath(entry), index, entry, cacheTiles).withRills(rills));
+		return new Opened(entry, reader.open(this.artifacts, this.rasterPath(entry), index, entry, cacheTiles, workers).withRills(rills));
 	}
 
 	/** Reads the committed companion. Entries without a reference have no authored rills. */
@@ -1741,7 +1746,7 @@ public final class LandmassStore {
 	 * Stores an explored landmass durably, in the order the class comment gives, and returns its entry once the entry is committed and
 	 * in the store's index. Committing the same landmass again returns the entry it has.
 	 *
-	 * @param parallelism compresses the raster's tiles; the files do not depend on it
+	 * @param parallelism packs the raster's tiles and the vectors' pages and checks both; the files do not depend on it
 	 * @throws IOException the files could not be written or did not read back; nothing was committed, and what was written is
 	 * found again by the next attempt
 	 * @throws StoredLandmassException the store holds this landmass in another form: a damaged entry, an entry of another stored
@@ -1826,13 +1831,13 @@ public final class LandmassStore {
 				rasterWritten = true;
 			}
 			if (!Files.exists(vectors)) {
-				this.writeVectors(prepared, keys, vectors, probe);
+				this.writeVectors(prepared, keys, vectors, parallelism, probe);
 				vectorsWritten = true;
 			}
 			StoredFormReader.Content content;
 			try {
 				this.probe.beforeRead(ReadStep.COMMIT);
-				content = reader.verifyContent(this.artifacts, raster, keys.raster(), keys.vectors());
+				content = reader.verifyWritten(this.artifacts, raster, keys, form, parallelism);
 			} catch (IOException | RuntimeException unreadable) {
 				rethrowReadAbort(unreadable);
 				if (rasterWritten && vectorsWritten) {
@@ -1846,12 +1851,12 @@ public final class LandmassStore {
 					rasterWritten = true;
 				}
 				if (!vectorsWritten) {
-					this.writeVectors(prepared, keys, vectors, probe);
+					this.writeVectors(prepared, keys, vectors, parallelism, probe);
 					vectorsWritten = true;
 				}
 				try {
 					this.probe.beforeRead(ReadStep.COMMIT);
-					content = reader.verifyContent(this.artifacts, raster, keys.raster(), keys.vectors());
+					content = reader.verifyWritten(this.artifacts, raster, keys, form, parallelism);
 				} catch (IOException | RuntimeException failure) {
 					rethrowReadAbort(failure);
 					if (failure instanceof IOException io) throw io;
@@ -2418,9 +2423,10 @@ public final class LandmassStore {
 		probe.at(Step.RASTER_MOVED, id);
 	}
 
-	private void writeVectors(PreparedLandmass prepared, StoredFormFiles.Written keys, Path target, Probe probe) throws IOException {
+	private void writeVectors(PreparedLandmass prepared, StoredFormFiles.Written keys, Path target, HydrologyParallelism parallelism, Probe probe)
+		throws IOException {
 		String id = prepared.details().domainId();
-		byte[] file = StoredFormFiles.vectorsFile(keys, id, prepared.stored(), HydrologyArtifactCodecs.production(), LIMITS);
+		byte[] file = StoredFormFiles.vectorsFile(keys, id, prepared.stored(), HydrologyArtifactCodecs.production(), LIMITS, parallelism);
 		Path temporary = StoreFiles.stage(this.directory, keys.vectors().fileName(), file, null);
 		try {
 			probe.at(Step.VECTORS_STAGED, id);

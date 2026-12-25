@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
+import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -16,6 +17,18 @@ final class PresetCodecs {
 
 	static <A> MapCodec<A> strictOptionalField(Codec<A> codec, String name, A defaultValue) {
 		return strictOptionalFieldFrom(codec, name, () -> defaultValue);
+	}
+
+	/** Reads like {@link #strictOptionalField}, and writes only a value that differs from the default. */
+	static <A> MapCodec<A> omittedAtDefault(Codec<A> codec, String name, A defaultValue) {
+		return MapCodec.of(
+			codec.optionalFieldOf(name).comap(value -> value.equals(defaultValue) ? Optional.empty() : Optional.of(value)),
+			strictOptionalField(codec, name, defaultValue)
+		);
+	}
+
+	static MapCodec<Integer> omittedAtDefault(SnowLayerSettings.Bounds bounds) {
+		return omittedAtDefault(Codec.intRange(bounds.min(), bounds.max()), bounds.key(), bounds.initial());
 	}
 
 	static <A> MapCodec<A> strictOptionalFieldFrom(Codec<A> codec, String name, Supplier<A> defaultValue) {

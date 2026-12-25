@@ -34,6 +34,52 @@ public class AdaptiveFactsStreamTest {
         }));
     }
 
+    /** Every section of the payload: so many wet columns, two corridors, a coast, two events, so many block rows and as many runs. */
+    public static AdaptiveFacts everySection(int wet, int rows) {
+        var profile = new Profile(128, 32, 4);
+        var flow = new AdaptiveDrainage(new Domain(new Bounds(0, 0, 256, 128), profile, new Coast(), 2), SolveControl.NONE)
+            .solveBase(new Round6Contracts.EpochKey("coast", 15, 0));
+        var shore = new java.util.ArrayList<LakeShoreRefinement.WetColumn>(wet);
+        for (int i = 0; i < wet; i++) shore.add(new LakeShoreRefinement.WetColumn(i, i % 7, 1, -0.0, 2, i % 5));
+        var key = new Round6Contracts.EpochKey("河", 15, 1);
+        var capture = new Round6Contracts.EventReceipt(key, 0, Round6Contracts.EventKind.CAPTURE, 1, 1, 2, 3, 4, 19, 7);
+        var cutoff = new Round6Contracts.EventReceipt(key, 1, Round6Contracts.EventKind.CUTOFF, 2, 1, 1, 1, 1, 7, 19);
+        BlockFacts columns;
+        try (var table = new BlockFacts.Packer(rows, BlockCompositionAssembly.Lease.none(), "block-material")) {
+            for (int i = 0; i < rows; i++) table.add(row(4 * i, i % 3 != 0));
+            columns = table.finish();
+        }
+        return AdaptiveFacts.of(new LakeShoreRefinement(shore), List.of(corridor(1), corridor(2)), flow)
+            .withEpochHistory(new EpochHistoryFacts(List.of(new EpochHistoryFacts.Event(capture, corridor(1), corridor(2)),
+                new EpochHistoryFacts.Event(cutoff, corridor(2), corridor(1)))))
+            .withLandformFacts(captureTerrain(capture))
+            .withBlockFacts(columns.withUnattachedRuns(rows, sink -> {
+                for (int z = 0; z < rows; z++) sink.add(z, -z, z + 1);
+            }));
+    }
+
+    /** Land in the west of x = 128, sea in the east. */
+    private static final class Coast implements Source {
+        private GraphSize graph;
+
+        @Override public void graphReady(GraphSize size) { graph = size; }
+
+        @Override public Coverage coverage(Bounds box) {
+            long sea = (long) Math.max(0, box.x1() - Math.max(128, box.x0())) * (box.z1() - box.z0());
+            return new Coverage(box.area() - sea, sea, 0, 0);
+        }
+
+        @Override public Site exactSample(int x, int z) {
+            if (x >= 128) return new Site(x, z, new Sample(0, 0), Kind.SEA, Round6Contracts.Terminal.SEA, 7);
+            return new Site(x, z, new Sample(1, 1), Kind.OWNED, Round6Contracts.Terminal.NONE, Round6Contracts.NO_KEY);
+        }
+
+        @Override public Crossing crossing(Leaf from, Leaf to) {
+            if (from.site().x() > to.site().x()) return null;
+            return new Crossing(127, 63, 128, 63, 1, true);
+        }
+    }
+
     /** Every later pass over the facts fails when it reaches this run. Nothing else of a finished form can fail. */
     public static void breakAt(AdaptiveFacts facts, int run) {
         try {
@@ -51,22 +97,7 @@ public class AdaptiveFactsStreamTest {
 
     @Test
     void nativeRetainedBoundsSeparateSharedCoverageFromFinalBlocks() {
-        var coast = new Source() {
-            GraphSize graph;
-            @Override public void graphReady(GraphSize size) { graph = size; }
-            @Override public Coverage coverage(Bounds box) {
-                long sea = (long) Math.max(0, box.x1() - Math.max(128, box.x0())) * (box.z1() - box.z0());
-                return new Coverage(box.area() - sea, sea, 0, 0);
-            }
-            @Override public Site exactSample(int x, int z) {
-                if (x >= 128) return new Site(x, z, new Sample(0, 0), Kind.SEA, Round6Contracts.Terminal.SEA, 7);
-                return new Site(x, z, new Sample(1, 1), Kind.OWNED, Round6Contracts.Terminal.NONE, Round6Contracts.NO_KEY);
-            }
-            @Override public Crossing crossing(Leaf from, Leaf to) {
-                if (from.site().x() > to.site().x()) return null;
-                return new Crossing(127, 63, 128, 63, 1, true);
-            }
-        };
+        var coast = new Coast();
         var profile = new Profile(128, 32, 4);
         var domain = new Domain(new Bounds(0, 0, 256, 128), profile, coast, 2);
         var drainage = new AdaptiveDrainage(domain, SolveControl.NONE);

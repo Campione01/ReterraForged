@@ -15,10 +15,12 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.mojang.serialization.JsonOps;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
@@ -33,6 +35,13 @@ final class PresetFingerprinting {
 			.getAsJsonObject();
 		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.
 		encoded.getAsJsonObject("miscellaneous").remove(SnowLayerSettings.KEY);
+		// The biome management changes the climate a landscape is computed from, by its size and nothing else.
+		encoded.remove(BiomeSettings.KEY);
+		if (preset.managesBiomes()) {
+			var climate = new JsonObject();
+			climate.addProperty(BiomeSettings.SIZE_PERCENT.key(), preset.biomes().sizePercent);
+			encoded.add(BiomeSettings.KEY, climate);
+		}
 		// Keep the previous identity field convention independently of the preset's new omitted default.
 		var profile = preset.fluvialErosion().runoffProfile;
 		var settings = encoded.getAsJsonObject("fluvialErosion");
@@ -93,6 +102,11 @@ final class PresetFingerprinting {
 			island.addProperty("generationMode", mode.getSerializedName());
 		}
 		target.add("island", island);
+	}
+
+	/** The rules decide what the terrain settings do. A world with the original rules has no such field, here as in its preset. */
+	static void copyRules(JsonObject source, JsonObject target) {
+		if (source.has(WorldRules.KEY)) copy(source, target, WorldRules.KEY);
 	}
 
 	static void copy(JsonObject source, JsonObject target, String name) {

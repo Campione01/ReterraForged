@@ -26,6 +26,10 @@ public final class BlockSample {
     public static final byte PALEOCHANNEL = 12;
     /** Revision 5d: a dry terrace tread. */
     public static final byte TERRACE = 13;
+    /** New land that a river has built in the sea before its mouth, see {@link RiverDeltas}. Absolute height, dry. */
+    public static final byte DELTA = 14;
+    /** Wetted cell of an arm between that land: absolute bed, water at sea level, {@link #channelWidth} set, no {@link #stream}. */
+    public static final byte DELTA_ARM = 15;
 
     /** False: the overlay does not decide this block (the rest of this sample is base height and no water). */
     public boolean owned;
@@ -86,6 +90,10 @@ public final class BlockSample {
     int joinZ;
     int joinFrom;
     int joinTo;
+
+    /** The cell of the deltas that was asked for last, and its number there, -1 without one. */
+    Object deltaSource;
+    int deltaCellX, deltaCellZ, deltaCell;
 
     final double[] wu = new double[4];
     final double[] wv = new double[4];

@@ -7,7 +7,7 @@ public final class LandmassUnavailableException extends RuntimeException {
 	private static final long serialVersionUID = 1L;
 	private final long requiredHeapBytes;
 	private final transient MemoryNeed need;
-	private enum Kind { OTHER, ARC_STORAGE, MEMORY }
+	private enum Kind { OTHER, ARC_STORAGE, MEMORY, SERVER_STOPS }
 	private final Kind kind;
 
 	public LandmassUnavailableException(String message) {
@@ -31,6 +31,15 @@ public final class LandmassUnavailableException extends RuntimeException {
 
 	boolean arcStorageFailure() {
 		return this.kind == Kind.ARC_STORAGE;
+	}
+
+	/** The computation or lookup was ended because the server stops ({@link ServerStop}). Nothing is known about the landmass. */
+	static LandmassUnavailableException serverStops() {
+		return new LandmassUnavailableException("The server stops", null, -1L, MemoryNeed.UNKNOWN, Kind.SERVER_STOPS);
+	}
+
+	boolean endedByServerStop() {
+		return this.kind == Kind.SERVER_STOPS;
 	}
 
 	/** A memory preflight refused: the request may be tried once more when free heap, read again, covers requiredHeapBytes. */

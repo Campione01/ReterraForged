@@ -88,6 +88,14 @@ final class ReaderFootprint {
                 }
             }
         }
+        if (!out.channel && v.deltas != null) {
+            double width = v.deltas.armWidth(minX, minZ, maxX, maxZ);
+            if (width > 0) {
+                out.channel = true;
+                out.width = width;
+                out.level = h.seaLevel;
+            }
+        }
         if (out.lake) {
             out.water = BlockSample.LAKE;
             out.level = v.lakeLevel[out.lakeIndex];

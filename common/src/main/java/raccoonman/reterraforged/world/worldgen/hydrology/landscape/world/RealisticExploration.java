@@ -12,9 +12,15 @@ import java.util.function.Consumer;
 
 import org.jetbrains.annotations.Nullable;
 
+import com.mojang.serialization.Dynamic;
+
 import io.netty.channel.local.LocalAddress;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -26,6 +32,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.storage.WorldData;
 import net.minecraft.world.phys.Vec3;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
@@ -198,6 +205,22 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 		Session previous = INSTANCE.sessions.put(server, next);
 		if (previous != null) previous.close();
 		ExplorationHooks.install(INSTANCE);
+	}
+
+	/** The Overworld is bound and its server goes on starting: the landmass a player will stand on is opened meanwhile. */
+	static void entry(MinecraftServer server, ExploredLandscape landscape) {
+		WorldData world = server.getWorldData();
+		// A world that is being created has no place yet, and nobody has been in it.
+		if (!world.overworldData().isInitialized()) return;
+		CompoundTag player = server.isDedicatedServer() ? null : world.getLoadedPlayerTag();
+		if (player == null) {
+			BlockPos spawn = world.overworldData().getSpawnPos();
+			landscape.startAhead().entry(spawn.getX(), spawn.getZ());
+			return;
+		}
+		ResourceKey<Level> dimension = DimensionType.parseLegacy(new Dynamic<>(NbtOps.INSTANCE, player.get("Dimension"))).result().orElse(Level.OVERWORLD);
+		ListTag place = player.getList("Pos", Tag.TAG_DOUBLE);
+		if (dimension == Level.OVERWORLD && place.size() == 3) landscape.startAhead().entry(place.getDouble(0), place.getDouble(2));
 	}
 
 	static void detach(ExploredLandscape landscape) {

@@ -282,13 +282,13 @@ class ExplorationHintsTest {
 		return chunk;
 	}
 
-	private static <T> T allocate(Class<T> type) throws Exception {
+	static <T> T allocate(Class<T> type) throws Exception {
 		var access = Unsafe.class.getDeclaredField("theUnsafe");
 		access.setAccessible(true);
 		return type.cast(((Unsafe) access.get(null)).allocateInstance(type));
 	}
 
-	private static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
+	static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
 		var field = owner.getDeclaredField(name);
 		field.setAccessible(true);
 		field.set(target, value);

@@ -9,6 +9,7 @@ import static raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileC
 
 import java.util.concurrent.TimeUnit;
 
+import net.minecraft.world.level.ChunkPos;
 import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.concurrent.cache.Cache;
 import raccoonman.reterraforged.concurrent.cache.CacheEntry;
@@ -48,19 +49,19 @@ class TileDropIdentityTest {
 			Tile.Chunk held = first.getChunkReader(CHUNK_X, CHUNK_Z);
 			Cell cell = held.getCell(5, 9);
 
-			dropFirst63(tiles);
+			ChunkPos last = dropAllButTheLastReader(tiles);
 			assertSame(first, tiles.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z));
 			cache.replaceOnRead = true;
-			tiles.dropAtChunk(CHUNK_X + 7, CHUNK_Z + 7);
+			tiles.dropAtChunk(last.x, last.z);
 			assertNotNull(cache.replacement);
 			assertSame(cache.replacement, tiles.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z),
 					"the old tile's last drop must leave its replacement cached");
 
 			Tile.Chunk next = cache.replacement.getChunkReader(CHUNK_X, CHUNK_Z);
 			int nextHeight = Float.floatToRawIntBits(next.getCell(5, 9).height);
-			dropFirst63(tiles);
+			dropAllButTheLastReader(tiles);
 			assertSame(cache.replacement, tiles.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z));
-			tiles.dropAtChunk(CHUNK_X + 7, CHUNK_Z + 7);
+			tiles.dropAtChunk(last.x, last.z);
 			assertNull(tiles.provideAtChunkIfPresent(CHUNK_X, CHUNK_Z));
 			assertSame(next, cache.replacement.getChunkReader(CHUNK_X, CHUNK_Z));
 			assertEquals(nextHeight, Float.floatToRawIntBits(next.getCell(5, 9).height));
@@ -71,9 +72,9 @@ class TileDropIdentityTest {
 		}
 	}
 
-	private static void dropFirst63(TileCache tiles) {
-		for (int i = 0; i < 63; i++) {
-			tiles.dropAtChunk(CHUNK_X + i % 8, CHUNK_Z + i / 8);
-		}
+	private static ChunkPos dropAllButTheLastReader(TileCache tiles) {
+		var readers = TestTiles.readers(tiles.chunkToTile(CHUNK_X), tiles.chunkToTile(CHUNK_Z));
+		for (ChunkPos chunk : readers.subList(0, readers.size() - 1)) tiles.dropAtChunk(chunk.x, chunk.z);
+		return readers.getLast();
 	}
 }

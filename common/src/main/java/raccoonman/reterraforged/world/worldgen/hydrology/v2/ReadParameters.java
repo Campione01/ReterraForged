@@ -87,6 +87,8 @@ public final class ReadParameters {
     /** Keep the ground beside rivers and between them at least at the mean height of the banks around it. Absent in previously written
      * forms, which are read as they were: up to 0.0.9 the valley side of the lowest water alone decided. */
     public boolean heldBetweenRivers;
+    /** The vectors hold the columns of river deltas, see {@link DeltaColumns}. Absent without one, also in previously written forms. */
+    public boolean riverDeltas;
     /** A river bed without exact material facts takes the bed material of its biome. Absent in previously written forms, whose beds
      * are gravel. */
     public boolean biomeRiverBeds;
@@ -145,6 +147,7 @@ public final class ReadParameters {
         if (localBankFreeboard) m.put("localBankFreeboard", 1.0);
         if (c4Hydraulics) m.put("c4Hydraulics", 1.0);
         if (heldBetweenRivers) m.put("heldBetweenRivers", 1.0);
+        if (riverDeltas) m.put("riverDeltas", 1.0);
         if (biomeRiverBeds) m.put("biomeRiverBeds", 1.0);
         if (confinedTerrainWrites) m.put("confinedTerrainWrites", 1.0);
         if (riserWidth != DEFAULT_RISER_WIDTH) m.put("riserWidth", riserWidth);
@@ -205,6 +208,10 @@ public final class ReadParameters {
             case "heldBetweenRivers" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("heldBetweenRivers must be 0 or 1");
                 heldBetweenRivers = v == 1.0;
+            }
+            case "riverDeltas" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverDeltas must be 0 or 1");
+                riverDeltas = v == 1.0;
             }
             case "biomeRiverBeds" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("biomeRiverBeds must be 0 or 1");

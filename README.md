@@ -2,7 +2,17 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also holds a Fabric module, but 0.0.10 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.11 is neither built nor tested for Fabric.
+
+## 0.0.11
+
+- Realistic Hydrology: some rivers build deltas into the sea (up to four mouths, with swamp or mangrove swamp on the new land), in both full mode and Quick Hydrology.
+- New worlds only: the "Surface Settings" page is back. The settings on it and on the "Miscellaneous Settings" page work: bare rock, coarse dirt and scree on steep ground, stone layers, and RTF's own trees, bushes and forest grass. Snowy mountains keep all their snow. Two options, both off by default, change that: "Natural Snow Decorator" exposes bare rock and scree on their steep slopes, and "Smooth Layer Decorator" shapes snow to the ground. "Variable Snow Depth" is on the "Surface Settings" page.
+- New worlds only: horizontal scale works for hills, dales, plateaus, badlands and torridonian terrain, along with all three volcano scales. In presets from older versions, these eight sliders start at 1.0.
+- Existing worlds keep their land. Landmasses that are already computed keep their rivers and coasts; landmasses computed in 0.0.11 can have deltas. Structures from other mods that are placed in rings can move by up to 13 chunks.
+- Back up your world first, since there is no way back to 0.0.10. Do not put a preset exported from 0.0.11 into an existing world.
+- Saved landmasses open much faster, and leaving a world stops a running computation. Leaving can still take minutes while a new world is being created.
+- Full mode needs no more CPU time or memory than in 0.0.10, and Quick Hydrology needs less CPU time.
 
 ## 0.0.10
 

@@ -4,18 +4,24 @@ import static java.lang.invoke.MethodType.methodType;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SparseColumn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -44,19 +50,33 @@ public final class FastPreparation {
 	}
 
 	/** Packs a FAST solve for an admitted, enclosed owned-divide lattice. */
-	public static HydrologyResult solve(HydrologyInput input) {
-		requireOwnedDivide(input);
-		return pack(input, FastRealistic.solveForPreparation(input, false));
-	}
+	public static HydrologyResult solve(HydrologyInput input) { return solve(input, false).result(); }
 
 	/** The packed result and the final routing and network used to place its rill companion. */
 	public record Detailed(HydrologyResult result, ErosionState terrain, FlowRouting routing, ChannelNetwork network) {}
 
-	public static Detailed solveDetailed(HydrologyInput input) {
+	public static Detailed solveDetailed(HydrologyInput input) { return solve(input, true); }
+
+	private static Detailed solve(HydrologyInput input, boolean retainRouting) {
 		requireOwnedDivide(input);
-		var routed = FastRealistic.solveForPreparation(input, true);
+		var routed = FastRealistic.solveForPreparation(input, retainRouting);
 		var fast = routed.result();
-		return new Detailed(pack(input, routed), fast.terrain(), routed.routing(), fast.network());
+		var terrain = fast.terrain();
+		var network = fast.network();
+		var routing = routed.routing();
+		var rivers = routed.rivers();
+		var statistics = new LinkedHashMap<String, Object>();
+		if (routed.runoffReceipt() != null) statistics.put("climateRunoff", routed.runoffReceipt());
+		input.control.progress("stored form", 0.0);
+		var stored = pack(input, fast);
+		// The deltas find room where the packed columns were.
+		routed = null;
+		fast = null;
+		if (rivers != null) stored = withDeltas(input, stored, rivers, statistics);
+		var result = FrozenCorePacking.result(stored, statistics);
+		input.control.check();
+		input.control.progress("stored form", 1.0);
+		return new Detailed(result, terrain, routing, network);
 	}
 
 	/** Heap bytes that these regions leave empty behind the columns of a solve, those of the climate and of the stored lake numbers included. */
@@ -70,9 +90,33 @@ public final class FastPreparation {
 	 * @param land nodes of the lattice that its traversals reach
 	 * @param lakeNodes those of them that lie in lakes
 	 * @param valleyWidth the player's setting, 1 for the usual width
+	 * @param spacing blocks between two nodes
 	 */
-	public static long peakBytes(int nodes, int land, int lakeNodes, double valleyWidth, HeapRegions regions) {
-		return Math.max((long) BYTES_PER_NODE * nodes + endBytes(nodes, regions), StackWorkspace.most(nodes, land, lakeNodes, valleyWidth, regions));
+	public static long peakBytes(int nodes, int land, int lakeNodes, double valleyWidth, int spacing, HeapRegions regions) {
+		long solve = Math.max((long) BYTES_PER_NODE * nodes + endBytes(nodes, regions), StackWorkspace.most(nodes, land, lakeNodes, valleyWidth, regions));
+		return RiverDeltas.enabled() ? Math.max(solve, keptBytes(nodes, regions) + RiverDeltas.mostBytes(spacing)) : solve;
+	}
+
+	/** Heap bytes once the stored form is complete. */
+	private static long keptBytes(int nodes, HeapRegions regions) { return (long) KEPT_BYTES_PER_NODE * nodes + endBytes(nodes, regions); }
+
+	/** The deltas follow when everything of the solve but the kept columns has gone. */
+	private static StoredForm withDeltas(HydrologyInput input, StoredForm stored, RiverDeltas.Rivers rivers, Map<String, Object> statistics) {
+		int nodes = input.width * input.height;
+		long kept = keptBytes(nodes, ErosionSolver.regions(input.control)) + FluvialReader.publicationReaderBytes(stored);
+		long room = (long) BYTES_PER_NODE * nodes + endBytes(nodes, ErosionSolver.regions(input.control)) - kept;
+		var owner = input.control instanceof FastRealistic.StackOwner account ? account : null;
+		return RiverDeltas.grow(input, stored, rivers, List.of(), new RiverDeltas.Account() {
+			@Override public boolean takeIfFree(long bytes) {
+				if (bytes > room) return false;
+				this.take(bytes);
+				return true;
+			}
+
+			@Override public void take(long bytes) {
+				if (owner != null) owner.fastStackBytes(bytes == 0 ? 0L : Math.addExact(kept, bytes));
+			}
+		}, BlockCompositionAssembly.Lease.none(), statistics);
 	}
 
 	private static void requireOwnedDivide(HydrologyInput input) {
@@ -81,9 +125,7 @@ public final class FastPreparation {
 		}
 	}
 
-	private static HydrologyResult pack(HydrologyInput input, FastRealistic.Routed routed) {
-		var fast = routed.result();
-		input.control.progress("stored form", 0.0);
+	private static StoredForm pack(HydrologyInput input, FastRealistic.Result fast) {
 		var read = new ReadParameters();
 		input.read.asMap().forEach((name, value) -> read.set(name, String.valueOf(value)));
 		read.riserWidth = ReadParameters.DEFAULT_RISER_WIDTH;
@@ -91,12 +133,9 @@ public final class FastPreparation {
 		read.biomeRiverBeds = fast.network().params.naturalCourses;
 		var header = new StoredForm.Header(input.originX, input.originZ, input.spacing,
 			input.width, input.height, input.seaLevel, read);
-		Map<String, Object> statistics = routed.runoffReceipt() == null ? Map.of() : Map.of("climateRunoff", routed.runoffReceipt());
 		var shore = fast.network().params.naturalCourses ? ShoreDeposits.of(input, fast) : ShoreDeposits.NONE;
-		var result = PACKER.pack(header, fast.terrain(), fast.network(), fast.correction(), fast.surface(),
-			fast.flags(), fast.lakes(), fast.rock(), shore, statistics, input.control);
-		input.control.progress("stored form", 1.0);
-		return result;
+		return PACKER.pack(header, fast.terrain(), fast.network(), fast.correction(), fast.surface(),
+			fast.flags(), fast.lakes(), fast.rock(), shore, input.control);
 	}
 
 	/**
@@ -151,9 +190,9 @@ public final class FastPreparation {
 
 	@FunctionalInterface
 	private interface PreparedPacker {
-		HydrologyResult pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
+		StoredForm pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
 			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock, ShoreDeposits shore,
-			Map<String, Object> statistics, SolveControl control);
+			SolveControl control);
 	}
 
 	/** Temporary access to frozen v2 packers until HydrologyResult.packPrepared is available. */
@@ -178,23 +217,30 @@ public final class FastPreparation {
 			}
 		}
 
-		private static HydrologyResult pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
+		private static StoredForm pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
 			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock, ShoreDeposits shore,
-			Map<String, Object> statistics, SolveControl control) {
+			SolveControl control) {
 			try {
 				control.check();
 				var tiles = (StoredForm.Tile[]) BUILD_TILES.invokeExact(header, correction, elevation, flags, lake, rock,
 					(byte[]) null, shore.details(), shore.laid());
 				control.check();
 				var vectors = (ChannelVectors) BUILD_VECTORS.invokeExact(network, state, header.read, header.originX, header.originZ);
-				var stored = new StoredForm(header, tiles, vectors);
-				var result = (HydrologyResult) RESULT.invokeExact(false, (String) null, stored, statistics, 0);
-				control.check();
-				return result;
+				return new StoredForm(header, tiles, vectors);
 			} catch (RuntimeException | Error failure) {
 				throw failure;
 			} catch (Throwable failure) {
 				throw new IllegalStateException("Cannot pack FAST preparation with the frozen v2 stored form", failure);
+			}
+		}
+
+		private static HydrologyResult result(StoredForm stored, Map<String, Object> statistics) {
+			try {
+				return (HydrologyResult) RESULT.invokeExact(false, (String) null, stored, statistics, 0);
+			} catch (RuntimeException | Error failure) {
+				throw failure;
+			} catch (Throwable failure) {
+				throw new IllegalStateException("Cannot make the FAST result with the frozen v2 constructor", failure);
 			}
 		}
 	}

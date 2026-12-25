@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -36,6 +37,19 @@ class HydrologySearchTest {
 			assertSame(outerToken, HydrologySearch.token());
 			assertTrue(HydrologySearch.isCommand());
 			assertFalse(HydrologySearch.incomplete());
+		}
+		assertNoSearch();
+	}
+
+	@Test
+	void closingASearchAgainLeavesTheOneAroundItOpenAndNoOtherThreadHasIt() {
+		try (var outer = HydrologySearch.open(true, () -> 0L)) {
+			var token = HydrologySearch.token();
+			var inner = HydrologySearch.open(false, () -> 0L);
+			inner.close();
+			inner.close();
+			assertTrue(HydrologySearch.owns(token));
+			assertFalse(CompletableFuture.supplyAsync(HydrologySearch::active).join());
 		}
 		assertNoSearch();
 	}

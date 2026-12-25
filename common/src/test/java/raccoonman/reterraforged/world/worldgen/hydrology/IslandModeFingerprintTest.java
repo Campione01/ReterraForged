@@ -92,7 +92,7 @@ class IslandModeFingerprintTest {
 	}
 
 	private static void assertFingerprints(Preset preset, boolean archipelago, String... expected) {
-		preset.fluvialErosion().runoffProfile = FluvialRunoffProfile.LEGACY;
+		withPinnedSurface(preset).fluvialErosion().runoffProfile = FluvialRunoffProfile.LEGACY;
 		preset.island().enableArchipelago = archipelago;
 		Preset explicit = preset.copy();
 		explicit.island().generationMode = IslandGenerationMode.LEGACY;
@@ -115,5 +115,15 @@ class IslandModeFingerprintTest {
 			assertEquals(FluvialInputFingerprint.from(explicit), FluvialInputFingerprint.from(preset));
 			assertEquals(IslandDomainFingerprint.from(explicit), IslandDomainFingerprint.from(preset));
 		}
+	}
+
+	/** Gives a built-in preset, never Vanilla-ish, the surface values it had when the hashes of whole presets were printed. */
+	static Preset withPinnedSurface(Preset preset) {
+		preset.miscellaneous().naturalSnowDecorator = preset.miscellaneous().smoothLayerDecorator = true;
+		var erosion = preset.surface().erosion();
+		erosion.rockSteepness = 0.65F;
+		erosion.dirtSteepness = 0.475F;
+		erosion.screeSteepness = 0.4F;
+		return preset;
 	}
 }

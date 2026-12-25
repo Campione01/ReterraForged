@@ -33,9 +33,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SpawnIsland;
 
 /**
- * The lookup a REALISTIC world's stronghold rings are placed from: inside a ring search it gives the cells of REALISTIC off (no
- * overlay, no tile), outside it gives the world's own cells with the overlay; the boundary holds per thread and through the cell
- * the density functions keep per thread; and only the strongholds' searches in a REALISTIC world are wrapped.
+ * The lookup a REALISTIC world's rings are placed from: inside a ring search it gives the cells of REALISTIC off (no overlay, no
+ * tile), outside it gives the world's own cells with the overlay; the boundary holds per thread and through the cell the density
+ * functions keep per thread; and only ring searches in a REALISTIC world are wrapped.
  */
 @ExtendWith(TestDeadlines.class)
 @Timeout(value = TestDeadlines.WATCHDOG_MULTIPLIER * 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -74,7 +74,7 @@ class StrongholdRingLookupTest {
 	}
 
 	static <T> T inRingSearch(StrongholdRingLookup lookup, Supplier<T> search) {
-		return StrongholdRingLookup.forRings(lookup, true, search).get();
+		return StrongholdRingLookup.forRings(lookup, search).get();
 	}
 
 	@Test
@@ -136,18 +136,16 @@ class StrongholdRingLookupTest {
 	}
 
 	@Test
-	void onlyTheStrongholdsSearchesOfARealisticWorldAreWrappedAndTheScopeEndsWithTheSearch() {
+	void onlyTheRingSearchesOfARealisticWorldAreWrappedAndTheScopeEndsWithTheSearch() {
 		Supplier<String> search = () -> "found";
 		StrongholdRingLookup lookup = new StrongholdRingLookup(withOverlay);
-		assertSame(search, StrongholdRingLookup.forRings(off.lookup, true, search), "REALISTIC off");
-		assertSame(search, StrongholdRingLookup.forRings(null, true, search), "a level without RTF's context");
-		assertSame(search, StrongholdRingLookup.forRings(lookup, false, search), "another ring structure");
-		Supplier<String> wrapped = StrongholdRingLookup.forRings(lookup, true, search);
-		assertNotSame(search, wrapped);
+		assertSame(search, StrongholdRingLookup.forRings(off.lookup, search), "REALISTIC off");
+		assertSame(search, StrongholdRingLookup.forRings(null, search), "a level without RTF's context");
+		assertNotSame(search, StrongholdRingLookup.forRings(lookup, search));
 		assertFalse(StrongholdRingLookup.placing());
-		assertEquals("found", StrongholdRingLookup.forRings(lookup, true, () -> StrongholdRingLookup.placing() ? "found" : "outside").get());
+		assertEquals("found", StrongholdRingLookup.forRings(lookup, () -> StrongholdRingLookup.placing() ? "found" : "outside").get());
 		assertFalse(StrongholdRingLookup.placing(), "the scope outlived the search");
-		assertThrows(IllegalStateException.class, () -> StrongholdRingLookup.forRings(lookup, true, () -> {
+		assertThrows(IllegalStateException.class, () -> StrongholdRingLookup.forRings(lookup, () -> {
 			throw new IllegalStateException("a failed search");
 		}).get());
 		assertFalse(StrongholdRingLookup.placing(), "the scope outlived a failed search");

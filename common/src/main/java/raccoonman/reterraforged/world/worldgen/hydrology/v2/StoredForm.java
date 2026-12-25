@@ -166,6 +166,12 @@ public final class StoredForm {
                 : new Header(version, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, joins);
         }
 
+        private Header withRiverDeltas() {
+            var marked = read.copy();
+            marked.riverDeltas = true;
+            return new Header(version, originX, originZ, spacing, width, height, seaLevel, marked, terraceDrainage, drainageJoins);
+        }
+
         private Header withCurrentVersion() {
             return version == VERSION ? this
                 : new Header(VERSION, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, drainageJoins);
@@ -346,6 +352,7 @@ public final class StoredForm {
         this.captures = captures;
         this.adaptiveFacts = Objects.requireNonNull(adaptiveFacts, "adaptive facts");
         adaptiveFacts.requireCompatible(header, vectors);
+        if (header.read.riverDeltas != (vectors.deltas != null)) throw new IllegalArgumentException("river deltas without their columns or their mark");
     }
 
     public AdaptiveFacts adaptiveFacts() {
@@ -415,6 +422,11 @@ public final class StoredForm {
         if (facts == adaptiveFacts) return this;
         var versioned = blocks.isEmpty() ? header : header.withCurrentVersion();
         return new StoredForm(versioned, tiles, vectors, captures, facts);
+    }
+
+    /** The finished form with its river deltas. {@code tiles} are its own, with the sea below the deltas owned. */
+    StoredForm withDeltas(DeltaColumns deltas, Tile[] tiles) {
+        return new StoredForm(header.withRiverDeltas(), tiles, vectors.withDeltas(deltas), captures, adaptiveFacts);
     }
 
     /**

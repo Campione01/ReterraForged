@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 import java.util.function.LongConsumer;
@@ -112,23 +114,21 @@ public final class Q4LakePlacement {
     }
 
     /** The trial has at most twelve approved cells and one protected point per coarse
-     * node. The two protection maps coexist with the immutable copy during packing.
-     * This workspace is additional to the receipt, the sets and the verification order. */
+     * node. The two protection maps coexist during packing.
+     * This workspace is additional to the receipt, the sets and the order of the points. */
     public static long aprioriProposalMapsBytes(long nodes) {
         return actualProposalMapsBytes(Math.min(12, count(nodes)), nodes);
     }
 
     /** Use distinct proposed nodes and protection keys, including the receiver chain.
      * The JDK 21 tables can grow early on collisions. Include old and new tables and
-     * tree nodes, boxed values, and Map.copyOf's entry, key/value and MapN arrays. */
+     * tree nodes, and boxed values. */
     public static long actualProposalMapsBytes(long proposed, long protectedPoints) {
         if (count(proposed) > 12) throw new IllegalArgumentException("Invalid Q4 proposed cell count");
         Math.toIntExact(count(protectedPoints));
         long maps = addExact(mapStorage(proposed), multiplyExact(2, mapStorage(protectedPoints)));
         long values = addExact(multiplyExact(64, proposed), multiplyExact(32 + 32 + 48, protectedPoints));
-        long copies = addExact(array(8, protectedPoints), addExact(array(16, protectedPoints),
-            array(32, protectedPoints)));
-        return addExact(2048, addExact(maps, addExact(values, copies)));
+        return addExact(2048, addExact(maps, values));
     }
 
     private static long mapStorage(long rows) {
@@ -170,24 +170,11 @@ public final class Q4LakePlacement {
         return tail == 0 ? queue : addExact(queue, array(8, tail));
     }
 
-    /** Upper for any one order. Trial holds paid, wet and protected collections together. */
-    public static long aprioriVerificationOrderBytes(long width, long height, long spacing, long filterApron) {
-        return actualVerificationOrderBytes(scanColumns(width, height, spacing, filterApron));
-    }
-
-    /** JDK 21 scan and Set.copyOf, including both HashSets, old and new tables, tree
-     * nodes during replacement, the temporary array, SetN storage and Column keys. */
-    public static long actualVerificationOrderBytes(long columns) {
-        Math.toIntExact(count(columns));
-        long slots = Math.min(1L << 30, Math.max(64, multiplyExact(4, columns)));
-        long tables = addExact(1024, multiplyExact(4, array(8, slots)));
-        long copies = addExact(array(8, columns), array(16, columns));
-        return addExact(tables, addExact(copies, multiplyExact(4 * 128 + 32, columns)));
-    }
-
-    /** Only receipt pages reconstruct a Set.copyOf order in the packed verification pass. */
-    public static long verificationOrderBytes(Set<Column> columns) {
-        return columns instanceof Page ? actualVerificationOrderBytes(columns.size()) : 0;
+    /** The tree that puts the protected columns in order, without the columns, which belong to the protection map.
+     * The paid and the wet columns are verified in the order of their pages, without a copy. */
+    public static long actualProtectedOrderBytes(long points) {
+        Math.toIntExact(count(points));
+        return addExact(128, multiplyExact(64, points));
     }
 
     /** The original paid scan inserts at most four distinct halo origins per point. */
@@ -312,12 +299,9 @@ public final class Q4LakePlacement {
         return actualRillIndexBytes(Math.min(Math.ceilDiv(1L << 31, 3L), pages));
     }
 
-    private static long finalWorkspace(long paid, long wet, long dry, long mask, long answerBytes) {
-        long plans = addExact(answerBytes,
-            Math.max(actualVerificationOrderBytes(paid), actualVerificationOrderBytes(wet)));
+    private static long finalWorkspace(long dry, long mask, long answerBytes) {
         // verifyFinalNative returns before verifyFinal starts the dry connection.
-        long join = addExact(mask, Math.max(actualVerificationOrderBytes(dry), actualFloodQueueBytes(dry)));
-        return Math.max(plans, join);
+        return Math.max(answerBytes, addExact(mask, actualFloodQueueBytes(dry)));
     }
 
     /** Native settlement observes the datum at epoch entry, before that epoch's rescale.
@@ -334,7 +318,7 @@ public final class Q4LakePlacement {
     }
 
     /** Native production sub-total at graph admission. Includes receipt and list storage,
-     * both trial readers, order reconstruction, dry and wet queues, answer pages, and
+     * both trial readers, the protected order, dry and wet queues, answer pages, and
      * the later rill directory. The grid and configured filter apron bound a scan even
      * outside owned land. The number of paid epochs is supplied by the actual schedule.
      *
@@ -361,21 +345,19 @@ public final class Q4LakePlacement {
         long runs = runBound(w, h);
         while (capacity < runs) capacity = multiplyExact(2, capacity);
         long trial = addExact(aprioriTrialReadersBytes(width, height, steps), addExact(row, array(12, capacity)));
-        long order = addExact(actualVerificationOrderBytes(local),
-            addExact(actualVerificationOrderBytes(wet), actualVerificationOrderBytes(n)));
+        long order = actualProtectedOrderBytes(n);
         long plans = aprioriPlansBytes(width, height, spacing, filterApron, false);
         long dry = addExact(maskBytes(local), actualFloodQueueBytes(local));
         long verification = addExact(plans, Math.max(originBytes(local), actualFloodQueueBytes(wet)));
         trial = addExact(trial, Math.max(dry, addExact(order, verification)));
-        long placed = finalWorkspace(local, wet, local, maskBytes(local),
-            aprioriPlansBytes(width, height, spacing, filterApron, true));
+        long placed = finalWorkspace(local, maskBytes(local), aprioriPlansBytes(width, height, spacing, filterApron, true));
         long index = aprioriRillIndexBytes(width, height, spacing);
         return addExact(receipts, Math.max(trial, Math.max(placed, index)));
     }
 
     /** Remaining sub-total after the last settlement, from solved.q4Admissions or its
-     * statistics list. Read existing masks and cardinalities, without constructing an
-     * order, plan or index. Each point can add at most one page to a future directory.
+     * statistics list. Read existing masks and cardinalities, without constructing a
+     * plan or index. Each point can add at most one page to a future directory.
      * This does not reconstruct earlier, possibly rejected, trials from successful rows. */
     public static long actualQ4Bytes(List<?> admissions) {
         long receipts = addExact(committedDirectoryBytes(admissions.size()), actualCertificatesBytes(admissions));
@@ -386,7 +368,7 @@ public final class Q4LakePlacement {
             long paid = site.paidBlocks().size(), dry = mask.size();
             long wet = site.retainedWet().size(), protectedPoints = site.protectedBlocks().size();
             long plans = actualPlansBytes(paid, wet, protectedPoints, true);
-            placed = Math.max(placed, finalWorkspace(paid, wet, dry, mask.bytes(), plans));
+            placed = Math.max(placed, finalWorkspace(dry, mask.bytes(), plans));
         }
         return addExact(receipts, Math.max(placed, actualRillIndexBytes(admissions)));
     }
@@ -477,10 +459,10 @@ public final class Q4LakePlacement {
 
 
 
-    /** The transient maps, evidence and immutable verification sets coexist with the
+    /** The transient maps, evidence and protected order coexist with the
      * two readers, answer pages and flood queues. Grow on new runs or protection keys,
      * without a second scan of the lake, the receiver chain or the filtered views. */
-    private static final class TrialStorage {
+    static final class TrialStorage {
         final WorkspaceGrant grant;
         final int changes, limit;
         int capacity;
@@ -514,11 +496,10 @@ public final class Q4LakePlacement {
             protection.putIfAbsent(point, node);
         }
 
-        void verification(int paid, int retained, int points) {
+        void verification(int points) {
             if (grant == null) return;
             maps = actualProposalMapsBytes(changes, points);
-            order = addExact(actualVerificationOrderBytes(paid),
-                addExact(actualVerificationOrderBytes(retained), actualVerificationOrderBytes(points)));
+            order = actualProtectedOrderBytes(points);
             reserve(0);
         }
     }
@@ -596,7 +577,7 @@ public final class Q4LakePlacement {
             var after = reader(st, scope, approved, proposal.solveControl(), grant, before.bytes());
             try (var prior = open(input, before.reader(), true, proposal.solveControl(), "BEFORE");
                  var next = open(input, after.reader(), true, proposal.solveControl(), "AFTER")) {
-                return check(st, proposal, load, head, patch, previouslyPaid, footprint,
+                return check(st, proposal, load, head, patch, previouslyPaid, changeBounds, footprint,
                     before.reader(), after.reader(), prior, next, storage);
             } catch (AdaptiveDrainage.Refusal refused) {
                 if (!nativePlacement || refused.reason() != AdaptiveDrainage.Reason.MISSING_SURFACE) throw refused;
@@ -609,61 +590,23 @@ public final class Q4LakePlacement {
 
     private static Q4PlacementGate.Admission check(ErosionState st, EpochTransaction proposal,
             SedimentTransport.LakeInletLoad load, SedimentTransport.LakeHead head,
-            SedimentTransport.DryLakePatch patch, int previouslyPaid, Bounds footprint, FluvialReader before, FluvialReader after,
+            SedimentTransport.DryLakePatch patch, int previouslyPaid, Bounds changes, Bounds footprint,
+            FluvialReader before, FluvialReader after,
             Q4PlacementGate.FilteredBase previous, Q4PlacementGate.FilteredBase proposed, TrialStorage storage) {
         var input = st.q4Placement;
         var flow = proposal.entryFlow();
         boolean nativePlacement = input.filteredBase() != null;
-        var quantizer = input.gate().quantizer();
         var inlet = point(flow, load.inlet());
-        var paid = new LocalMask(inlet, st.lattice.spacing);
-        var wet = new WetRuns();
-        var dryConnection = new LocalMask(inlet, st.lattice.spacing);
-        var paidBounds = new Bounds();
-        double radiusSquared = 4 * st.lattice.cellArea();
-        long basin = flow.basinKey(load.inlet());
-        var prior = new BlockSample();
-        var next = new BlockSample();
-        double representedVolume = 0, retainedDepth = 0;
-        int waterTop = quantizer.waterTopY(head.level());
-        int dryTop = waterTop + 1;
-        for (int z = footprint.minZ; z <= footprint.maxZ; z++) {
-            proposal.checkCancelled();
-            for (int x = footprint.minX; x <= footprint.maxX; x++) {
-                if (!previous.sample(x, z, prior) || !proposed.sample(x, z, next)) return null;
-                boolean oldWet = prior.landform == BlockSample.LAKE && prior.lake == head.lake();
-                boolean newWet = next.landform == BlockSample.LAKE && next.lake == head.lake();
-                if (newWet && !oldWet) return null;
-                double dx = (double) x - inlet.x(), dz = (double) z - inlet.z();
-                boolean near = dx * dx + dz * dz <= radiusSquared;
-                if (oldWet && newWet) {
-                    wet.put(x, z, storage);
-                    retainedDepth += Math.max(0, waterTop - quantizer.solidTopY(next.height));
-                } else if (oldWet) {
-                    if (!Double.isNaN(next.water) || quantizer.solidTopY(next.height) != dryTop
-                        || (next.landform != BlockSample.FLOODPLAIN && next.landform != BlockSample.DEPOSIT)
-                        || !near || nativePlacement && !sameBasin(st, flow, basin, x, z)) return null;
-                    double rise = next.height - prior.height;
-                    if (!(rise > 0) || !Double.isFinite(rise)) return null;
-                    representedVolume += rise;
-                    var point = new Column(x, z);
-                    paid.put(x, z);
-                    paidBounds.add(point);
-                    if (nativePlacement) dryConnection.put(x, z);
-                } else if (nativePlacement && near && Double.isNaN(prior.water) && Double.isNaN(next.water)
-                    && quantizer.solidTopY(prior.height) > waterTop && quantizer.solidTopY(next.height) > waterTop
-                    && sameBasin(st, flow, basin, x, z)) {
-                    dryConnection.put(x, z);
-                }
-                if (nativePlacement && !(oldWet && !newWet) && !samePlacement(prior, next, quantizer)) return null;
-            }
-        }
+        var scan = new Q4LakeScan(st, proposal, load, head, previous, proposed, storage);
+        if (nativePlacement && !scan.patch(changes, footprint) || !scan.whole(footprint)) return null;
+        var paid = scan.paid;
+        var wet = scan.wet;
         int dryColumns = paid.size() + (nativePlacement ? previouslyPaid : 0);
         int originalWet = dryColumns + wet.size();
         if (paid.isEmpty() || 20L * dryColumns > originalWet
-            || representedVolume > patch.cubicBlocks() + Math.ulp(patch.cubicBlocks()) * 8
-            || nativePlacement && (retainedDepth < head.retainedDepth() * wet.size()
-                || !joinsTrialInlet(dryConnection, inlet, paid, storage.grant))) return null;
+            || scan.representedVolume > patch.cubicBlocks() + Math.ulp(patch.cubicBlocks()) * 8
+            || nativePlacement && (scan.retainedDepth < head.retainedDepth() * wet.size()
+                || !joinsTrialInlet(scan.dryConnection, inlet, paid, storage.grant))) return null;
         var anchor = point(flow, head.wetAnchor());
         var outlet = point(flow, head.outlet());
         if (!wet.contains(anchor)) return null;
@@ -684,52 +627,35 @@ public final class Q4LakePlacement {
         }
         if (!Collections.disjoint(paid, protection.keySet())) return null;
 
-        storage.verification(paid.size(), wet.size(), protection.size());
-        var trial = new Q4PlacementGate.Trial(head.level(), before::sample, after::sample, paid, wet, anchor, protection.keySet());
+        storage.verification(protection.size());
+        var points = new TreeSet<>(Q4PlacementGate.ROW_ORDER);
+        points.addAll(protection.keySet());
+        var trial = new Q4PlacementGate.Trial(head.level(), before::sample, after::sample, paid, wet, anchor, points);
         var gate = nativePlacement ? input.gate().verifyNative(previous, proposed, trial, proposal.solveControl())
             : input.gate().verify(input.exactBase(), trial, proposal.solveControl());
         if (!gate.accepted()) return null;
-        var protectedBlocks = new HashMap<Column, Q4PlacementGate.ProtectedColumn>();
+        var protectedBlocks = new TreeMap<Column, Q4PlacementGate.ProtectedColumn>(Q4PlacementGate.ROW_ORDER);
         if (nativePlacement) {
-            for (var point : protection.keySet()) {
-                if (!proposed.sample(point.x(), point.z(), next)) return null;
-                protectedBlocks.put(point, new Q4PlacementGate.ProtectedColumn(next.height, next.water, next.landform));
+            var sample = new BlockSample();
+            proposed.scan(points, 0);
+            for (var point : points) {
+                if (!proposed.sample(point.x(), point.z(), sample)) return null;
+                protectedBlocks.put(point, new Q4PlacementGate.ProtectedColumn(sample.height, sample.water, sample.landform));
             }
         }
-        paidBounds.add(anchor);
-        paidBounds.add(outlet);
-        paidBounds.add(inlet);
-        var frame = frame(previous, proposed, paidBounds.expand(6), proposal.solveControl(), input.gate().retainFrame());
+        scan.paidBounds.add(anchor);
+        scan.paidBounds.add(outlet);
+        scan.paidBounds.add(inlet);
+        var frame = frame(previous, proposed, scan.paidBounds.expand(6), proposal.solveControl(), input.gate().retainFrame());
         if (frame == null) return null;
         wet.seal(storage);
         storage.reserve(protectedBytes(protectedBlocks.size()));
-        var points = new ProtectedPoints(st.epochOriginX, st.epochOriginZ, st.lattice, protection, Map.copyOf(protectedBlocks));
         return new Q4PlacementGate.Admission(proposal.key().epoch(), head.lakeKey(), inlet,
             point(flow, load.wetReceiver()), anchor, outlet, st.lattice.spacing, patch.area(), paid.size(),
             originalWet, patch.cubicBlocks(), load.cubicBlocks() - patch.cubicBlocks(), head.level(), paid, frame,
-            nativePlacement ? wet : Set.of(), points, dryConnection,
+            nativePlacement ? wet : Set.of(),
+            new ProtectedPoints(st.epochOriginX, st.epochOriginZ, st.lattice, protection, protectedBlocks), scan.dryConnection,
             head.retainedDepth());
-    }
-
-    private static boolean sameBasin(ErosionState st, Round6Contracts.Topology flow, long basin, int x, int z) {
-        int col = (int) Math.floor((x - st.epochOriginX) / st.lattice.spacing + 0.5);
-        int row = (int) Math.floor((z - st.epochOriginZ) / st.lattice.spacing + 0.5);
-        if (col < 0 || row < 0 || col >= st.lattice.width || row >= st.lattice.height) return false;
-        int node = row * st.lattice.width + col;
-        return flow.owned(node) && flow.basinKey(node) == basin;
-    }
-
-    private static boolean samePlacement(BlockSample before, BlockSample after, Round6Contracts.Quantizer quantizer) {
-        return before.owned == after.owned && before.landform == after.landform
-            && quantizer.solidTopY(before.height) == quantizer.solidTopY(after.height)
-            && placedWater(before, quantizer) == placedWater(after, quantizer)
-            && (Double.isNaN(before.water) || before.lake == after.lake);
-    }
-
-    private static int placedWater(BlockSample sample, Round6Contracts.Quantizer quantizer) {
-        if (Double.isNaN(sample.water)) return Round6Contracts.NO_Y;
-        int top = sample.exactColumn == null ? quantizer.waterTopY(sample.water) : sample.exactColumn.waterTopY();
-        return top > quantizer.solidTopY(sample.height) ? top : Round6Contracts.NO_Y;
     }
 
     private static boolean joinsTrialInlet(LocalMask witness, Column inlet, Set<Column> paid, WorkspaceGrant grant) {
@@ -778,11 +704,10 @@ public final class Q4LakePlacement {
                     input.gate().verifyFinalNative(placed, site, control);
                     WorkspaceGrant grant = input.gate() instanceof WorkspaceGrant observer ? observer : null;
                     try {
-                        if (grant != null) grant.resize(addExact(localMaskBytes(site.latticeSpacing()),
-                            verificationOrderBytes(site.drySupport())));
+                        if (grant != null) grant.resize(localMaskBytes(site.latticeSpacing()));
                         var dry = new LocalMask(site.inlet(), site.latticeSpacing());
                         int level = quantizer.waterTopY(site.lakeWater());
-                        for (var point : Q4PlacementGate.verificationOrder(site.drySupport())) {
+                        for (var point : site.drySupport()) {
                             if (placed.sample(point.x(), point.z(), sample) && Double.isNaN(sample.water)
                                 && quantizer.solidTopY(sample.height) > level) dry.put(point.x(), point.z());
                         }
@@ -795,7 +720,7 @@ public final class Q4LakePlacement {
                     continue;
                 }
                 int target = quantizer.waterTopY(site.lakeWater()) + 1;
-                for (var point : Q4PlacementGate.verificationOrder(site.paidBlocks())) {
+                for (var point : site.paidBlocks()) {
                     if (!placed.sample(point.x(), point.z(), sample) || !sample.owned || !Double.isNaN(sample.water)
                         || quantizer.solidTopY(sample.height) != target) {
                         throw new IllegalStateException("packed form changed admitted lake-head column at " + point);
@@ -935,6 +860,8 @@ public final class Q4LakePlacement {
         float[] raw = retain ? new float[n] : null;
         float[] beforeGround = retain ? new float[n] : null, beforeWater = retain ? new float[n] : null;
         float[] afterGround = retain ? new float[n] : null, afterWater = retain ? new float[n] : null;
+        before.scan(box.minX, box.minZ, box.maxX, box.maxZ);
+        after.scan(box.minX, box.minZ, box.maxX, box.maxZ);
         var sample = new BlockSample();
         for (int z = 0, i = 0; z < h; z++) {
             control.check();
@@ -961,11 +888,11 @@ public final class Q4LakePlacement {
         return new Column(node % st.lattice.width, node / st.lattice.width);
     }
 
-    private static Column point(Round6Contracts.Topology flow, int node) {
+    static Column point(Round6Contracts.Topology flow, int node) {
         return new Column((int) Math.round(flow.x(node)), (int) Math.round(flow.z(node)));
     }
 
-    private static Bounds blockBounds(ErosionState st, Bounds grid) {
+    static Bounds blockBounds(ErosionState st, Bounds grid) {
         var b = new Bounds();
         b.add(new Column((int) Math.floor(st.epochOriginX + grid.minX * st.lattice.spacing),
             (int) Math.floor(st.epochOriginZ + grid.minZ * st.lattice.spacing)));
@@ -1012,7 +939,7 @@ public final class Q4LakePlacement {
             return dx < 0 || dz < 0 || dx >= side || dz >= side ? -1 : dz * side + dx;
         }
 
-        private void put(int x, int z) {
+        void put(int x, int z) {
             long i = index(x, z);
             int word = (int) (i >>> 6);
             long bit = 1L << i;
@@ -1057,7 +984,7 @@ public final class Q4LakePlacement {
         private int[] runs = new int[12];
         private int used, count;
 
-        private void put(int x, int z, TrialStorage storage) {
+        void put(int x, int z, TrialStorage storage) {
             if (used > 0 && runs[used - 3] == z && runs[used - 1] + 1L == x) {
                 runs[used - 1] = x;
             } else {
@@ -1110,7 +1037,7 @@ public final class Q4LakePlacement {
         }
     }
 
-    /** Preserve the original immutable map's verification order. Recreate the two rounded
+    /** Keeps the order of the given map. Recreate the two rounded
      * coordinates exactly as EpochDrainage.x/z, without keeping its state or flow. */
     static final class ProtectedPoints extends AbstractMap<Column, Q4PlacementGate.ProtectedColumn> implements Page {
         private final double originX, originZ, spacing;

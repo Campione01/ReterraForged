@@ -8,6 +8,7 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.surface.StrataBiomeExclusions;
@@ -30,7 +31,8 @@ final class CacheBlockStages {
 	CacheBlockStages(GeneratorContext context, StrataTerrainFixture terrain, StrataInputs inputs) {
 		this.context = context;
 		this.terrain = terrain;
-		FixtureRule strata = sc -> strata(inputs, sc);
+		// StrataRule.apply asks the same before it makes its source.
+		FixtureRule strata = sc -> StrataRule.isOn(context.preset) ? strata(inputs, sc) : (x, y, z) -> null;
 		var sequence = SurfaceRules.sequence(SurfaceRuleData.overworld(), strata);
 		rules = sc -> FluvialSurfaceRule.wrap(sequence.apply(sc), context, sc.chunk, terrain.settings.defaultBlock(), sc.biomeGetter);
 	}
@@ -66,6 +68,7 @@ final class CacheBlockStages {
 			slot.reterraforged$setWaterPlan(null);
 		}
 		if (seals != null) FluvialWaterPlacement.closeSeals(chunk, seals, stone);
+		SurfaceErosion.apply(context, chunk, terrain.biomeManager(chunk), stone);
 		chunk.setPersistedStatus(ChunkStatus.SURFACE);
 	}
 

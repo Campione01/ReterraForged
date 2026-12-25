@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Array;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -20,6 +21,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 	public static final int MAXIMUM_HEADER_BYTES = 2 * Integer.BYTES + 2 + RasterContainer.DOMAIN_ID_LENGTH + ArtifactFingerprint.BYTE_LENGTH;
 	private static final int MAGIC = 0x52544656;
 	private static final int MAX_ARRAYS = 256;
+	private static final int PIECE_BYTES = 64 << 10;
 	private static final int MIN_ARRAY_HEADER_BYTES = Short.BYTES + 1 + Byte.BYTES + Integer.BYTES;
 
 	public record Header(String domainId, ArtifactFingerprint rasterFingerprint) {
@@ -219,22 +221,27 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 			return switch (this) {
 				case INT -> {
 					int[] values = new int[length];
-					for (int i = 0; i < length; i++) values[i] = input.readInt();
+					this.read(input, length, (piece, from, count) -> piece.asIntBuffer().get(values, from, count));
 					yield values;
 				}
 				case FLOAT -> {
+					// Bit by bit, so that a NaN keeps its payload.
 					float[] values = new float[length];
-					for (int i = 0; i < length; i++) values[i] = Float.intBitsToFloat(input.readInt());
+					this.read(input, length, (piece, from, count) -> {
+						for (int i = 0; i < count; i++) values[from + i] = Float.intBitsToFloat(piece.getInt(i * Float.BYTES));
+					});
 					yield values;
 				}
 				case DOUBLE -> {
 					double[] values = new double[length];
-					for (int i = 0; i < length; i++) values[i] = Double.longBitsToDouble(input.readLong());
+					this.read(input, length, (piece, from, count) -> {
+						for (int i = 0; i < count; i++) values[from + i] = Double.longBitsToDouble(piece.getLong(i * Double.BYTES));
+					});
 					yield values;
 				}
 				case SHORT -> {
 					short[] values = new short[length];
-					for (int i = 0; i < length; i++) values[i] = input.readShort();
+					this.read(input, length, (piece, from, count) -> piece.asShortBuffer().get(values, from, count));
 					yield values;
 				}
 				case BYTE -> {
@@ -244,10 +251,25 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 				}
 				case LONG -> {
 					long[] values = new long[length];
-					for (int i = 0; i < length; i++) values[i] = input.readLong();
+					this.read(input, length, (piece, from, count) -> piece.asLongBuffer().get(values, from, count));
 					yield values;
 				}
 			};
+		}
+
+		@FunctionalInterface
+		private interface PieceReader {
+			void read(ByteBuffer piece, int from, int count);
+		}
+
+		private void read(DataInputStream input, int length, PieceReader reader) throws IOException {
+			int capacity = Math.min(length, PIECE_BYTES / this.elementBytes);
+			ByteBuffer piece = ByteBuffer.allocate(capacity * this.elementBytes);
+			for (int from = 0, count; from < length; from += count) {
+				count = Math.min(capacity, length - from);
+				input.readFully(piece.array(), 0, count * this.elementBytes);
+				reader.read(piece, from, count);
+			}
 		}
 	}
 }

@@ -26,6 +26,17 @@ public final class BlockCompositionAssembly {
         /** Signed capacity delta. A negative delta returns unallocated bytes only.
          * IslandParts checks that the remaining capacity still covers all live data. */
         default void reserveRequired(String part, long bytes) {}
+
+        /**
+         * Like {@link #reserveRequired} for capacity that the caller can do without. The owner neither waits for others nor collects.
+         *
+         * @return false when it does not fit now. Nothing has changed then.
+         */
+        default boolean reserveIfFree(String part, long bytes) {
+            reserveRequired(part, bytes);
+            return true;
+        }
+
         default void releaseReserved(String part, long bytes) { reserveRequired(part, Math.negateExact(bytes)); }
         default void allocated(String part, long bytes) {}
         default void retire(String part, long bytes) {}

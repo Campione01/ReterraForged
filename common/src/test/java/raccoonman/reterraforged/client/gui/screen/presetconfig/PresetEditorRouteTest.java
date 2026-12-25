@@ -16,6 +16,7 @@ import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 class PresetEditorRouteTest {
 	private static final List<Class<?>> CHAIN = List.of(
 		WorldSettingsPage.class,
+		SurfaceSettingsPage.class,
 		CaveSettingsPage.class,
 		ClimateSettingsPage.class,
 		TerrainSettingsPage.class,

@@ -12,14 +12,16 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSamples;
 
 /**
- * The cell lookup of a world with REALISTIC on. On a thread that is placing the stronghold rings, and only while it is (see
+ * The cell lookup of a world with REALISTIC on. On a thread that is placing the rings of a structure set, and only while it is (see
  * {@link #forRings}), it answers from RTF's own terrain without the overlay, exactly as the lookup of REALISTIC off answers before any
- * tile exists; everywhere else it is the world's lookup unchanged.
+ * tile exists; everywhere else it is the world's lookup unchanged. That holds for the structure sets of every mod that are placed in
+ * concentric rings, not for strongholds alone.
  * <p>
- * The rings are placed at world creation by a biome search around 128 points out to about 24,000 blocks. Through the overlay that
- * search had to compute every landmass near a ring point before the world could start (17 on the default preset at seed 0); from
- * RTF's own biomes the rings lie where they lie with REALISTIC off. The chunk biome stage, structures and every other search keep
- * reading through the overlay, and /locate biome wherever it is decided.
+ * The rings are placed at every start of a world by a biome search around each of their points, for strongholds 128 points out to about
+ * 24,000 blocks. Through the overlay that search has to compute every landmass near a point before the first chunk of a new world is
+ * there; from RTF's own biomes the rings lie where they lie with REALISTIC off. The chunk biome stage, structures and every other search
+ * keep reading through the overlay, and /locate biome wherever it is decided. So no biome of a chunk depends on the rings, and a structure
+ * whose place turns out to have a biome the structure does not allow on the finished land is not generated, by the game's own check.
  */
 public final class StrongholdRingLookup extends WorldLookup {
 	private static final ThreadLocal<StrongholdRingLookup> PLACING = new ThreadLocal<>();
@@ -56,18 +58,18 @@ public final class StrongholdRingLookup extends WorldLookup {
 		return PLACING.get() == this ? this.terrainSamples : super.samples();
 	}
 
-	/** Whether the calling thread is placing stronghold rings now. */
+	/** Whether the calling thread is placing rings now. */
 	public static boolean placing() {
 		return PLACING.get() != null;
 	}
 
 	/**
 	 * The search for one ring position, as the game hands it to its background executor: unchanged unless the world's lookup is this
-	 * one and the rings are the strongholds'; then it answers from RTF's own terrain on whichever thread runs it, for as long as it
-	 * runs. Its samples are kept apart ({@link #samples}), so no answer crosses the boundary.
+	 * one; then it answers from RTF's own terrain on whichever thread runs it, for as long as it runs. Its samples are kept apart
+	 * ({@link #samples}), so no answer crosses the boundary.
 	 */
-	public static <T> Supplier<T> forRings(@Nullable WorldLookup lookup, boolean strongholds, Supplier<T> search) {
-		if (!strongholds || !(lookup instanceof StrongholdRingLookup)) {
+	public static <T> Supplier<T> forRings(@Nullable WorldLookup lookup, Supplier<T> search) {
+		if (!(lookup instanceof StrongholdRingLookup)) {
 			return search;
 		}
 		return () -> fromTerrain(lookup, search);

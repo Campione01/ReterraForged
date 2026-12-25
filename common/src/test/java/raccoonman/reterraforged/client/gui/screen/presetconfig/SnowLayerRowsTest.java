@@ -15,7 +15,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings.Bounds;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
-/** The snow sliders of the miscellaneous page: each shows and writes every whole value of its own setting, from end to end, and no other's. */
+/** The snow sliders of the surface page: each shows and writes every whole value of its own setting, from end to end, and no other's. */
 class SnowLayerRowsTest {
 	private record Row(Bounds bounds, String text, Function<SnowLayerSettings, Integer> value) {
 	}
@@ -37,7 +37,7 @@ class SnowLayerRowsTest {
 			Row tested = ROWS.get(row);
 			for (int value = tested.bounds().min(); value <= tested.bounds().max(); value++) {
 				var snow = new SnowLayerSettings();
-				var sliders = MiscellaneousPage.snowSliders(snow);
+				var sliders = SurfaceSettingsPage.snowSliders(snow);
 				assertEquals(ROWS.size(), sliders.size());
 				var slider = sliders.get(row);
 				slider.setValue(slider.getSliderValue(value));

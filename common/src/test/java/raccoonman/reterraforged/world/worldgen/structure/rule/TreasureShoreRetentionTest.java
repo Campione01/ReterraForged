@@ -38,7 +38,7 @@ class TreasureShoreRetentionTest {
 			var tile = context.cache.provideAtChunkIfPresent(p.x, p.z);
 			assertNotNull(tile, "the tile must be acquired before the center height query");
 			assertTrue(first.test(null));
-			for (int i = 0; i < 64; i++) context.cache.dropAtChunk(p.x, p.z);
+			TestTiles.finishReaders(context.cache, context.cache.chunkToTile(p.x), context.cache.chunkToTile(p.z));
 			assertNull(context.cache.provideAtChunkIfPresent(p.x, p.z));
 			var replacement = context.cache.provideAtChunk(p.x, p.z);
 			assertNotSame(tile, replacement);

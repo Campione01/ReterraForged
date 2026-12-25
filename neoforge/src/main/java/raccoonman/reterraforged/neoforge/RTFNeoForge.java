@@ -21,12 +21,14 @@ import net.neoforged.neoforge.event.entity.EntityTeleportEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.handling.IPayloadHandler;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFLanguageProvider;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
@@ -44,6 +46,7 @@ import raccoonman.reterraforged.platform.neoforge.RegistryUtilImpl;
 import raccoonman.reterraforged.server.ExplorationHooks;
 import raccoonman.reterraforged.server.hydrology.DedicatedHydrologyWarning;
 import raccoonman.reterraforged.server.hydrology.HydrologyCommands;
+import raccoonman.reterraforged.world.worldgen.biome.CustomBiomeFeatures;
 
 @Mod("reterraforged")
 public class RTFNeoForge {
@@ -61,7 +64,10 @@ public class RTFNeoForge {
     	}
     	modEventBus.addListener(RTFNeoForge::gatherData);
         modEventBus.addListener(RTFNeoForge::registerHydrologyPayloads);
+        RegistryUtilImpl.register(NeoForgeRegistries.BIOME_MODIFIER_SERIALIZERS, "custom_biome_features", CustomBiomeFeaturesModifier.CODEC);
     	RegistryUtilImpl.register(modEventBus);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, CustomBiomeFeaturesModifier::levelLoaded);
+        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> CustomBiomeFeatures.forgetFormer());
         NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent event) -> HydrologyCommands.register(event.getDispatcher()));
         NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) -> DedicatedHydrologyWarning.serverStarted(event.getServer()));
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> ExplorationHooks.serverStopping(event.getServer()));

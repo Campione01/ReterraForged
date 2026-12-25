@@ -73,7 +73,8 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 		FluvialLandform.BANK, FluvialLandform.CHANNEL, FluvialLandform.LAKE, FluvialLandform.SEA,
 		FluvialLandform.FLOODPLAIN, // DEPOSIT
 		FluvialLandform.CHANNEL, FluvialLandform.LAKE, FluvialLandform.FLOODPLAIN, // OPEN_BRANCH, OXBOW, WETLAND
-		FluvialLandform.FLOODPLAIN, FluvialLandform.FLOODPLAIN // PALEOCHANNEL, TERRACE
+		FluvialLandform.FLOODPLAIN, FluvialLandform.FLOODPLAIN, // PALEOCHANNEL, TERRACE
+		FluvialLandform.DELTA, FluvialLandform.CHANNEL // DELTA, DELTA_ARM
 	};
 
 	private final List<Island> islands;
@@ -295,7 +296,11 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 		RillPlan.Column rill = rillAt(island, bx, bz, sample, mark);
 		boolean absolute = sample.absolute;
 		switch (mark) {
-			case FluvialLandform.CHANNEL -> FluvialMarks.channel(cell, (float) sample.channelWidth);
+			case FluvialLandform.CHANNEL -> {
+				if (sample.landform == BlockSample.DELTA_ARM) FluvialMarks.deltaArm(cell, (float) sample.channelWidth);
+				else FluvialMarks.channel(cell, (float) sample.channelWidth);
+			}
+			case FluvialLandform.DELTA -> FluvialMarks.delta(cell);
 			case FluvialLandform.LAKE -> {
 				float level = this.waterLevel(sample);
 				byte kind = sample.landform;
@@ -325,7 +330,7 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 		BlockSample sample = (BlockSample) scratch;
 		island.reader.sampleBeforeShore(bx, bz, cell.height * this.unitsPerNormalized, sample);
 		byte mark = landform(sample);
-		// Marks change the terrain of channels and lakes only, and those are locked.
+		// Marks change the terrain of channels, lakes and deltas only, and those are locked: a delta's columns are absolute.
 		if (sample.absolute || mark == FluvialLandform.CHANNEL || mark == FluvialLandform.LAKE) cell.erosionMask = true;
 	}
 
@@ -399,6 +404,15 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 
 	@Override
 	public boolean compose(Cell cell, float x, float z, Object scratch) {
+		return this.compose(cell, x, z, scratch, false);
+	}
+
+	@Override
+	public boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
+		return this.compose(cell, x, z, scratch, true);
+	}
+
+	private boolean compose(Cell cell, float x, float z, Object scratch, boolean shores) {
 		cell.fluvialBankBaseHeight = Float.NaN;
 		int bx = block(x), bz = block(z);
 		cell.fluvialBlock = null;
@@ -443,6 +457,11 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 			? shoreHeight(island.reader, bx, bz, sample, cell.beachNoise * this.unitsPerNormalized) : sampledHeight;
 		if (shoreHeight != sampledHeight) {
 			landform = shoreHeight < seaLevel ? FluvialLandform.SEA : FluvialLandform.NONE;
+		}
+		// The walls of a gorge reach down to its water and are no shore.
+		if (shores && dry && (landform == FluvialLandform.NONE || landform == FluvialLandform.WALL) && sample.entrenched < 0
+				&& sample.distanceToWater < KEEP_DISTANCE) {
+			landform = FluvialLandform.SHORE;
 		}
 		if (!override) height = (float) (shoreHeight / this.unitsPerNormalized);
 		boolean changed = Float.floatToRawIntBits(height) != Float.floatToRawIntBits(cell.height);

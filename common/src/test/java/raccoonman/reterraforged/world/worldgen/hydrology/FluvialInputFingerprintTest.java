@@ -36,7 +36,7 @@ class FluvialInputFingerprintTest {
 		withoutShore.world().properties.shoreDepth = 0;
 		assertEquals("46445064d8bc63561aeaebf5ab6b39b4b46ac522bb50dd9ddc66723d15d8cf59", FluvialInputFingerprint.from(withoutShore).value());
 		// The production model adds the non-legacy strata and bank settings and the river rules to the identity.
-		assertEquals("4a5864c3a60f97c3233e6e6c343541e71aa620642b9bcb08ee652c6d185b8157", FluvialInputFingerprint.settings(preset.fluvialErosion()).value());
+		assertEquals("fc285273c03a98b3f7297f27d7febdb5f1129d5ace3fb3c5167632fc6648ac26",FluvialInputFingerprint.settings(preset.fluvialErosion()).value());
 		var climate = preset.copy();
 		climate.climate().moisture.seedOffset += 1;
 		assertEquals("83478fba1858b13c7ac00a69a42faafdd54bf1e89c58e3109e8b2cbd381bed64", FluvialInputFingerprint.from(climate).value());

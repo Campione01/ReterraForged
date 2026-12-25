@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 import com.google.common.base.Suppliers;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
@@ -13,6 +14,8 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.Blender;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.ArchipelagoPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionCrossFade;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionFadeBounds;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionModule;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionSelector;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -45,7 +48,8 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     private final Noise beachNoise;
     private final CoastalProfile profile;
     private final float shoreDepth;
-    private final boolean independentRegions;
+    /** Null where the legacy border lies between the regions. */
+    private final RegionCrossFade fade;
     private final RegionModule locator;
     private final RegionSelector selector;
     private final CellPopulator border;
@@ -60,16 +64,16 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             AdvancedContinentGenerator continent, Levels levels, ControlPoints points, float terrainFrequency,
             Noise beachNoise, RegionModule locator, RegionSelector selector, CellPopulator border, CellPopulator mountains,
             Blender land, List<CellPopulator> recipes, ArchipelagoPopulator archipelago,
-            CoastalProfile profile, float shoreDepth, boolean independentRegions) {
+            CoastalProfile profile, float shoreDepth, RegionCrossFade fade) {
         this(ocean, terrain, region, continent, levels, points, terrainFrequency, beachNoise, locator, selector,
-            border, mountains, land, recipes, archipelago, profile, shoreDepth, independentRegions, Float.NaN);
+            border, mountains, land, recipes, archipelago, profile, shoreDepth, fade, Float.NaN);
     }
 
     InlandTerrainBounds(Heightmap.OceanCoverage ocean, CellPopulator terrain, CellPopulator region,
             AdvancedContinentGenerator continent, Levels levels, ControlPoints points, float terrainFrequency,
             Noise beachNoise, RegionModule locator, RegionSelector selector, CellPopulator border, CellPopulator mountains,
             Blender land, List<CellPopulator> recipes, ArchipelagoPopulator archipelago,
-            CoastalProfile profile, float shoreDepth, boolean independentRegions, float deepOceanUpper) {
+            CoastalProfile profile, float shoreDepth, RegionCrossFade fade, float deepOceanUpper) {
         this.ocean = ocean;
         this.terrain = terrain;
         this.region = region;
@@ -89,7 +93,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
         this.beachNoise = beachNoise;
         this.profile = profile;
         this.shoreDepth = shoreDepth;
-        this.independentRegions = independentRegions;
+        this.fade = fade;
         this.locator = locator;
         this.selector = selector;
         this.border = border;
@@ -141,7 +145,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     }
 
     private boolean certifies(Heightmap map, int x0, int z0, int x1, int z1, boolean filterInput) {
-        if (!this.independentRegions || !matches(map)) return false;
+        if (!matches(map)) return false;
         // ShoreProfile.deepen only changes depths d in (0, shoreDepth). Even twice that
         // depth leaves room above zero after rounding, and the result stays below water.
         if (filterInput && (!supportsQuery() || !(this.shoreDepth >= 0 && this.shoreDepth < this.coastHeight * 0.25F))) return false;
@@ -166,7 +170,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
         }
         long mountains = this.height(this.mountains, boxX, boxZ, false);
         var regions = new RegionModule.Heights();
-        boolean located = this.locator.heightBounds(blocksX, blocksZ, this.selector, pop -> this.height(pop, boxX, boxZ, false), regions);
+        boolean located = this.located(blocksX, blocksZ, pop -> this.height(pop, boxX, boxZ, false), regions);
         // Modifier reads the region edge even when the mountain branch supplies the entire height.
         if (filterInput && (!located || !NoiseRange.finite(regions.edge()))) return false;
         long select = reusable(boxX, boxZ) ? this.reusable.get().selection() : this.land.selection(boxX, boxZ, false);
@@ -179,12 +183,17 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             regional = this.regionalHeight(regions, boxX, boxZ, true);
             if (accepts(this.land.heightBounds(regional, mountains, select), minLandWeight, coastal, coast, filterInput)) return true;
             if (NoiseRange.lo(regions.selected()) <= this.levels.water || coastal) {
-                located = this.locator.heightBounds(blocksX, blocksZ, this.selector, pop -> this.height(pop, boxX, boxZ, true), regions);
+                located = this.located(blocksX, blocksZ, pop -> this.height(pop, boxX, boxZ, true), regions);
                 regional = located ? this.regionalHeight(regions, boxX, boxZ, true) : NoiseRange.UNKNOWN;
                 return accepts(this.land.heightBounds(regional, mountains, select), minLandWeight, coastal, coast, filterInput);
             }
         }
         return false;
+    }
+
+    private boolean located(long blocksX, long blocksZ, ToLongFunction<CellPopulator> heights, RegionModule.Heights out) {
+        return this.fade == null ? this.locator.heightBounds(blocksX, blocksZ, this.selector, heights, out)
+            : new RegionFadeBounds(this.fade, false).heightBounds(blocksX, blocksZ, heights, out);
     }
 
     private static boolean reusable(long boxX, long boxZ) {
@@ -256,7 +265,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     }
 
     private boolean supportsQuery() {
-        return this.independentRegions && this.continent.getClass() == AdvancedContinentGenerator.class
+        return this.continent.getClass() == AdvancedContinentGenerator.class
             && this.locator.getClass() == RegionModule.class && this.selector.getClass() == RegionSelector.class
             && this.land.getClass() == Blender.class && this.land.censusUpper() == this.mountains
             && this.land.censusRange() > 0 && Float.isFinite(this.land.censusRange())
@@ -328,8 +337,8 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
      */
     public final class Query {
         // Seven squares with four forms each, five short arrays, the spectrum and three
-        // boxes: 2.1 KiB counted like AffineWork. The shared sampler and its memoized recipe
-        // bounds belong to the map.
+        // boxes: 2.1 KiB counted like AffineWork. A cross-fade adds its sites with three forms
+        // for each: 1.4 KiB. The shared sampler and its memoized recipe bounds belong to the map.
         public static final int RETAINED_BYTES = AffineWork.RETAINED_BYTES + 4 * 1024;
 
         private final AffineWork work = new AffineWork();
@@ -347,7 +356,9 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
 
         private Square current;
         private final AffineBox blocks = new AffineBox(work), terrainBox = new AffineBox(work), regionBox = new AffineBox(work);
-        private boolean regionKnown;
+        private final RegionFadeBounds faded = fade == null ? null : new RegionFadeBounds(fade, true);
+        private final AffineForm[] fadedRelief = fade == null ? null : RegionFadeBounds.forms();
+        private boolean regionKnown, fadeKnown;
         // Bounds of the height proved by the last LAND decision. NaN after every other one.
         private float landLow, landHigh;
 
@@ -527,7 +538,25 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             return selected.set(edge.hi() >= 1 ? result.hull(selected) : result);
         }
 
+        /** The height that the cross-fade mixes. The winner is the only recipe in reach, of a parent's square as well. */
+        private AffineForm fadedHeight(boolean broad, AffineForm out) {
+            if (current.winner == null && current.parent != null) current.winner = current.parent.winner;
+            if (current.winner == null && !regionKnown) {
+                regionBox.set(AffineDomain.warp(locator.censusWarp(), blocks, 0)).scale(locator.censusFrequency());
+                fadeKnown = faded.weigh(regionBox);
+                regionKnown = true;
+                if (fadeKnown && faded.recipes() == 1) current.winner = faded.recipe(0);
+            }
+            if (current.winner != null) return relief(current.winner, broad, out);
+            if (!fadeKnown) return out.unknown();
+            for (int i = 0; i < faded.recipes(); i++) {
+                if (!relief(faded.recipe(i), broad, fadedRelief[i]).finite()) return out.unknown();
+            }
+            return faded.blend(fadedRelief, out);
+        }
+
         private AffineForm regionHeight(boolean broad, AffineForm out) {
+            if (faded != null) return fadedHeight(broad, out);
             var parent = current.parent;
             if (current.winner == null && parent != null && parent.winner != null && parent.regionEdge.lo() == 1) {
                 current.winner = parent.winner;

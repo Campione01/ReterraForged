@@ -42,6 +42,8 @@ public final class HydrologySolver {
         StoredForm joinReference;
         /** Wall time of the finishing stages, reported as statistic 17_finishing. */
         private final StageTimer finishing = new StageTimer();
+        /** What the rivers have brought to the sea, or null in a solve without deltas. Read by the last finishing stage. */
+        private RiverDeltas.Rivers rivers;
         /** Perimeter plates handed from one finishing stage to the next. */
         private StitchedJoinInputs.Carry carry;
         private Map<String, Object> statistics;
@@ -412,12 +414,20 @@ public final class HydrologySolver {
                 }
             }
             stored = CaptureTraceAssembly.finish(out.solve.epochEvents, stored, in.blockBase, in.control);
-            out.result = new HydrologyResult(false, null, stored, result.statistics, result.excludedNodes);
             if (!out.solve.q4Admissions.isEmpty()) {
-                try (var reader = FluvialReader.open(out.result.stored, BlockCompositionAssembly.Lease.none())) {
+                try (var reader = FluvialReader.open(stored, BlockCompositionAssembly.Lease.none())) {
                     Q4LakePlacement.verifyFinal(in.q4Placement, out.solve.q4Admissions, reader, in.control);
                 }
             }
+            if (out.rivers != null) {
+                out.finishing.start("riverDeltas");
+                var lease = output == Output.PUBLICATION && in.control instanceof ReaderOwner owner
+                    ? owner.readerLease(stored) : BlockCompositionAssembly.Lease.none();
+                // The deltas leave the lake heads and their lakes alone, so what has been verified above stays true.
+                stored = RiverDeltas.grow(in, stored, out.rivers, out.solve.q4Admissions, RiverDeltas.account(lease), lease, out.statistics);
+                out.rivers = null;
+            }
+            out.result = new HydrologyResult(false, null, stored, result.statistics, result.excludedNodes);
             out.finishing.stop();
         }
         if (out.state != null) {
@@ -873,6 +883,10 @@ public final class HydrologySolver {
         control.progress("stored form", 0.0);
         out.finishing.start("storedForm");
         var packed = pack(in, header, st, solved, net, kind, frozen, rock, in.read, planeBelt, p.terraces, restoration, statistics);
+        if (in.network.naturalCourses && st.packColumns != null && RiverDeltas.enabled()) {
+            // The columns of the pack still hold the change of every node. Its heights have been stored.
+            out.rivers = RiverDeltas.rivers(in, st, net, solved.routing, st.packColumns.changes(), st.packColumns.heights());
+        }
         st.packColumns = null;
         packed = new Packed(packed.stored.sharing(packedBefore), packed.delta);
         if (restoration != null) out.restoredSurface = restoration.surface;

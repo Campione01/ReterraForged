@@ -64,7 +64,8 @@ raccoonman/reterraforged/mixin/MixinConfiguredFeature			class
 raccoonman/reterraforged/mixin/MixinNoiseChunk			class
 raccoonman/reterraforged/mixin/MixinRandomState	biomeSource	Lnet/minecraft/world/level/biome/BiomeSource;	field
 raccoonman/reterraforged/mixin/MixinRandomState	generatorContext	Lraccoonman/reterraforged/world/worldgen/GeneratorContext;	field
-raccoonman/reterraforged/mixin/MixinRandomState	ownsRouter	Z	field
+raccoonman/reterraforged/mixin/MixinRandomState	hasContext	Z	field
+raccoonman/reterraforged/mixin/MixinRandomState	preset	Lraccoonman/reterraforged/data/worldgen/preset/settings/Preset;	field
 raccoonman/reterraforged/mixin/MixinRandomState	reterraforged$RTFRandomState$initialize	(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;)V	method
 raccoonman/reterraforged/mixin/MixinRandomState	reterraforged$RTFRandomState$preset	()Lraccoonman/reterraforged/data/worldgen/preset/settings/Preset;	method
 raccoonman/reterraforged/mixin/MixinRandomState	seed	J	field
@@ -313,6 +314,21 @@ raccoonman/reterraforged/world/worldgen/feature/ErodeFeature			class
 raccoonman/reterraforged/world/worldgen/feature/ErodeFeature	getMaterial	(Lraccoonman/reterraforged/world/worldgen/feature/ErodeFeature$Config;Lraccoonman/reterraforged/world/worldgen/noise/module/Noise;Lraccoonman/reterraforged/world/worldgen/cell/Cell;Lnet/minecraft/core/BlockPos$MutableBlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;	method
 raccoonman/reterraforged/world/worldgen/feature/ErodeFeature	place	(Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;)Z	method
 raccoonman/reterraforged/world/worldgen/feature/ErodeFeature$Config			class
+raccoonman/reterraforged/world/worldgen/feature/SnowErosion	bares	(IILraccoonman/reterraforged/world/worldgen/cell/Cell;)Z	method
+raccoonman/reterraforged/world/worldgen/feature/SnowErosion	of	(Lraccoonman/reterraforged/world/worldgen/GeneratorContext;)Lraccoonman/reterraforged/world/worldgen/feature/SnowErosion;	method
+raccoonman/reterraforged/world/worldgen/feature/SnowLayers	GRADIENT_OF_ONE	F	field
+raccoonman/reterraforged/world/worldgen/feature/SnowLayers	depth	(Lraccoonman/reterraforged/world/worldgen/GeneratorContext;)Lraccoonman/reterraforged/world/worldgen/feature/SnowLayers$Depth;	method
+raccoonman/reterraforged/world/worldgen/feature/SnowLayers$Depth	layers	(IIFF)I	method
+raccoonman/reterraforged/world/worldgen/feature/SnowLayers$Depth	mostLayers	(I)I	method
+raccoonman/reterraforged/world/worldgen/feature/SnowLayers$Depth	reach	()I	method
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	at	(IILraccoonman/reterraforged/world/worldgen/cell/Cell;)Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	method
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	dirtOn	(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;	method
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	of	(Lraccoonman/reterraforged/world/worldgen/GeneratorContext;)Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion;	method
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	spares	(Lnet/minecraft/core/Holder;)Z	method
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	DIRT	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	KEEP	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	ROCK	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	SCREE	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field
 raccoonman/reterraforged/world/worldgen/feature/chance/BiomeEdgeChanceModifier			class
 raccoonman/reterraforged/world/worldgen/feature/chance/BiomeEdgeChanceModifier	getValue	(Lraccoonman/reterraforged/world/worldgen/feature/chance/ChanceContext;Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;)F	method
 raccoonman/reterraforged/world/worldgen/feature/chance/ChanceContext	make	(I)Lraccoonman/reterraforged/world/worldgen/feature/chance/ChanceContext;	method
@@ -455,6 +471,7 @@ raccoonman/reterraforged/world/worldgen/noise/NoiseUtil	round	(F)I	method
 raccoonman/reterraforged/world/worldgen/noise/module/ErosionInputCache			class
 raccoonman/reterraforged/world/worldgen/noise/module/Noise	compute	(FFI)F	method
 raccoonman/reterraforged/world/worldgen/noise/module/Noises	white	(II)Lraccoonman/reterraforged/world/worldgen/noise/module/Noise;	method
+raccoonman/reterraforged/world/worldgen/structure/StrongholdRingLookup	fromTerrain	(Lraccoonman/reterraforged/world/worldgen/cell/heightmap/WorldLookup;Ljava/util/function/Supplier;)Ljava/lang/Object;	method
 raccoonman/reterraforged/world/worldgen/structure/StructureProbe	bypass	(Ljava/lang/Object;III)Z	method
 raccoonman/reterraforged/world/worldgen/structure/StructureProbe	enter	()V	method
 raccoonman/reterraforged/world/worldgen/structure/StructureProbe	exit	()V	method

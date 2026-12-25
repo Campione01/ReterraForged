@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4LakePlacement;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
@@ -29,6 +30,8 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 	private static final int CHUNK = FluvialWaterPlanner.CHUNK_SIZE;
 	private static final int NO_WATER = WaterSurfaceResolver.NO_WATER;
 	private static final int SAME = 0, WET = 4, TRANSITION = 8;
+	/** The plan of a column's chunk reads the settled halo of the chunk and one block more. A step to lower water can read further. */
+	private static final int PLAN_REACH_BLOCKS = CHUNK + FluvialWaterPlanner.SETTLE_RADIUS;
 	private final Levels levels;
 	private final boolean retainFrame;
 	private final LongConsumer grant;
@@ -94,14 +97,26 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 
 	private float normalized(double blocks) { return (float) (blocks / this.levels.worldHeight); }
 
+	/** @param trial whether the reader holds the bare lattice of a trial, whose lakes need no height
+	 * @param rows the workers that a scan may use between two reads of the coordinator */
 	static FilteredBase view(Heightmap terrain, NativeAdaptivePlacementBase base, FluvialReader reader,
-	                         RealisticFluvialOverlay overlay) {
+	                         RealisticFluvialOverlay overlay, boolean trial, RowParallel rows) {
 		return new FilteredBase() {
 			private final Cell cell = new Cell();
 			private final Object scratch = overlay.newScratch();
 			private final int units = terrain.levels().worldHeight;
 
 			@Override public double height(int x, int z) { return base.height(x, z); }
+
+			@Override public int lakeAt(int x, int z, BlockSample out) {
+				return trial ? reader.latticeLakeAt(x, z) : FilteredBase.super.lakeAt(x, z, out);
+			}
+
+			@Override public boolean covers(int minX, int minZ, int maxX, int maxZ) { return base.covers(minX, minZ, maxX, maxZ); }
+
+			@Override public void scan(int minX, int minZ, int maxX, int maxZ) { base.scan(minX, minZ, maxX, maxZ, rows); }
+
+			@Override public void scan(Set<Column> columns, int reach) { base.scan(columns, reach, rows); }
 
 			@Override public boolean sample(int x, int z, BlockSample out) {
 				double raw = height(x, z);
@@ -175,12 +190,16 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 				}
 			}
 			plans.adjust(-origins);
+			previous.scan(trial.protectedColumns(), PLAN_REACH_BLOCKS);
+			proposed.scan(trial.protectedColumns(), PLAN_REACH_BLOCKS);
 			for (var point : trial.protectedColumns()) {
 				control.check();
 				require(this.at(before, point).equals(this.at(after, point))
 					&& plans.matches(point, SAME),
 					"protected sill or escape changed", point);
 			}
+			previous.scan(trial.retainedWet(), PLAN_REACH_BLOCKS);
+			proposed.scan(trial.retainedWet(), PLAN_REACH_BLOCKS);
 			for (var point : trial.retainedWet()) {
 				require(plans.matches(point, WET), "lost lake level", point);
 			}
@@ -201,22 +220,18 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 		var plans = new Plans(sampler, null, lakeTop, control);
 		var sample = new BlockSample();
 		try {
-			long paidOrder = Q4LakePlacement.verificationOrderBytes(admission.paidBlocks());
-			plans.adjust(paidOrder);
-			for (var point : Q4PlacementGate.verificationOrder(admission.paidBlocks())) {
+			for (var point : admission.paidBlocks()) {
 				control.check();
 				var column = this.at(sampler, point);
 				require(column.solid == dryTop && column.water == NO_WATER && column.mark == FluvialLandform.FLOODPLAIN
 					&& plans.placed(point).dry(point, dryTop), "packed form changed the paid surface", point);
 			}
-			plans.adjust(-paidOrder);
 			var anchor = admission.wetAnchor();
 			require(placed.sample(anchor.x(), anchor.z(), sample) && sample.lake >= 0, "packed form lost the lake anchor", anchor);
 			int lake = sample.lake;
 			long retainedDepth = 0;
-			long wetOrder = Q4LakePlacement.verificationOrderBytes(admission.retainedWet());
-			plans.adjust(wetOrder);
-			for (var point : Q4PlacementGate.verificationOrder(admission.retainedWet())) {
+			placed.scan(admission.retainedWet(), PLAN_REACH_BLOCKS);
+			for (var point : admission.retainedWet()) {
 				control.check();
 				var plan = plans.placed(point);
 				int local = index(point.x(), point.z());
@@ -224,9 +239,9 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 					&& plan.has(4, local), "packed form changed the retained lake", point);
 				retainedDepth += (long) lakeTop - plan.heights[local];
 			}
-			plans.adjust(-wetOrder);
 			require(retainedDepth >= admission.minimumMeanDepth() * admission.retainedWet().size(),
 				"packed form lost the retained lake depth", anchor);
+			placed.scan(admission.protectedBlocks().keySet(), PLAN_REACH_BLOCKS);
 			for (var entry : admission.protectedBlocks().entrySet()) {
 				control.check();
 				var point = entry.getKey();

@@ -50,7 +50,8 @@ public class TileGenerator {
 	@Nullable
 	private final FluvialOverlay overlay;
 	private final boolean farView;
-	
+	private boolean marksShores;
+
 	public TileGenerator(Heightmap heightmap, WorldFilters filters, int tileChunks, int tileBorder, int batchCount) {
 		this(heightmap, filters, tileChunks, tileBorder, batchCount, null);
 	}
@@ -114,6 +115,15 @@ public class TileGenerator {
 		this.executor = executor;
 	}
 
+	public boolean marksShores() {
+		return this.marksShores;
+	}
+
+	/** Lets the overlay mark the shores in every cell ({@link FluvialOverlay#composeWithShores}). Like the executor set before it is shared. */
+	public void markShores() {
+		this.marksShores = true;
+	}
+
 	/**
 	 * A generator of the same tiles that runs their batches on this executor. It has array pools of its own, but the heightmap, the filters and
 	 * the overlay are those of this generator. Never close it: {@link #close} would release them for this one too.
@@ -121,6 +131,7 @@ public class TileGenerator {
 	public TileGenerator sharing(Executor executor) {
 		var generator = new TileGenerator(this.heightmap, this.filters, this.tileChunks, this.tileBorder, this.batchCount, this.overlay, this.farView);
 		generator.setExecutor(executor);
+		generator.marksShores = this.marksShores;
 		return generator;
 	}
 	
@@ -432,7 +443,8 @@ public class TileGenerator {
 				float worldX = zoomed ? blockX * zoom + translateX : blockX;
 				float worldZ = zoomed ? blockZ * zoom + translateZ : blockZ;
 				if (overlay.owns(worldX, worldZ)) {
-					changed |= overlay.compose(cells[size.indexOf(x, z)], worldX, worldZ, scratch);
+					Cell cell = cells[size.indexOf(x, z)];
+					changed |= this.marksShores ? overlay.composeWithShores(cell, worldX, worldZ, scratch) : overlay.compose(cell, worldX, worldZ, scratch);
 				}
 			}
 		}

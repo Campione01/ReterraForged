@@ -16,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyPara
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.DeltaColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochHistoryFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LandformFacts;
@@ -34,8 +35,10 @@ public final class StoredFormFiles {
 	public static final int LAYERED_BANKS_PROD_ALGORITHM_VERSION = 24;
 	/** The producer of the release 0.0.9, whose worlds this build opens. */
 	public static final int BANK_AND_LAKE_PROD_ALGORITHM_VERSION = 25;
+	/** The producer of the release 0.0.10, whose worlds this build opens. */
 	public static final int NATURAL_RIVERS_PROD_ALGORITHM_VERSION = 26;
-	public static final int PROD_ALGORITHM_VERSION = NATURAL_RIVERS_PROD_ALGORITHM_VERSION;
+	public static final int RIVER_DELTAS_PROD_ALGORITHM_VERSION = 27;
+	public static final int PROD_ALGORITHM_VERSION = RIVER_DELTAS_PROD_ALGORITHM_VERSION;
 	public static final int COVERAGE_PROD_ALGORITHM_VERSION = 19;
 	public static final int PORTABLE_PROD_ALGORITHM_VERSION = 18;
 	public static final int BLOCK_PROD_ALGORITHM_VERSION = 17;
@@ -54,9 +57,10 @@ public final class StoredFormFiles {
 	);
 	private static final List<String> RELICT_ORDER = List.of("kind", "parent", "age");
 	private static final List<String> SHOULDER_ORDER = List.of("shoulder");
+	private static final List<String> DELTA_ORDER = List.of("deltaCells", "deltaColumns", "deltaWidths");
 	private static final List<String> TERRACE_ORDER = List.of("terraceColumns", "terraceStrengths");
 	private static final String ADAPTIVE_FACTS = "adaptiveFacts";
-	private static final List<List<String>> OPTIONAL_GROUPS = List.of(RELICT_ORDER, SHOULDER_ORDER, TERRACE_ORDER, CAPTURE_ORDER,
+	private static final List<List<String>> OPTIONAL_GROUPS = List.of(RELICT_ORDER, SHOULDER_ORDER, DELTA_ORDER, TERRACE_ORDER, CAPTURE_ORDER,
 		List.of(ADAPTIVE_FACTS));
 
 	/** Absolute capacity of the current synchronous operation, excluding caller-owned inputs. */
@@ -123,6 +127,9 @@ public final class StoredFormFiles {
 			+ 2 * stream + flags + (v.kind == null ? 0 : 2 * stream + flags)
 			+ 2 * arrayBytes(4L * v.lakeCount) + 2 * arrayBytes(8) + 2 * arrayBytes(4)
 			+ ChannelVectors.actualVectorIndexBytes(v.cellStart.length - 1, v.cellSegment.length);
+		if (v.deltas != null) {
+			columns += arrayBytes(4L * v.deltas.cells().length) + arrayBytes(2L * v.deltas.columns().length) + arrayBytes(v.deltas.cellCount());
+		}
 		if (form.header.terraceDrainage != null) {
 			long[] keys = StoredFormCoreAccess.terraceKeys(form.header.terraceDrainage);
 			int count = keys == null ? 0 : keys.length;
@@ -153,6 +160,7 @@ public final class StoredFormFiles {
 		// Its input buffer and decoded facts remain live through the last page.
 		long pages = AdaptiveSegments.actualPageBytes(logical, true);
 		if (logical != 0) pages = Math.addExact(pages, arrayBytes(8192)); // FactsInput's buffered stream
+		if (logical > AdaptiveSegments.PAGE) pages = Math.max(pages, FactsAhead.bytes(facts, logical));
 		long read = Math.addExact(actualEnvelopeBytes(encoded, plain), pages);
 		long restored = Math.addExact(named, decodedFactsBytes(facts));
 		long table = captures == 0 ? 0 : Math.addExact(captures, 80L);
@@ -258,6 +266,7 @@ public final class StoredFormFiles {
 		largest = Math.max(largest, Math.max(v.cellStart.length, v.cellSegment.length));
 		largest = Math.max(largest, Math.max(v.lakeCount, form.captures == null ? 0 : form.captures.size()));
 		long hashPayload = 4L * largest;
+		if (v.deltas != null) hashPayload = Math.max(hashPayload, 2L * v.deltas.columns().length);
 		if (form.header.terraceDrainage != null) {
 			long[] keys = StoredFormCoreAccess.terraceKeys(form.header.terraceDrainage);
 			if (keys != null) hashPayload = Math.max(hashPayload, 8L * keys.length);
@@ -405,11 +414,11 @@ public final class StoredFormFiles {
 		};
 	}
 
-	/** The complete vectors file of a stored form: the DEFLATE envelope, byte for byte what {@link #write} stores. */
+	/** The complete vectors file of a stored form: the DEFLATE envelope, byte for byte what {@link #write} stores, for any number of workers. */
 	public static byte[] vectorsFile(Written keys, String domainId, StoredForm form, ArtifactCompressionRegistry codecs,
-		ArtifactLimits limits) throws IOException {
+		ArtifactLimits limits, HydrologyParallelism workers) throws IOException {
 		return ArtifactStreams.encode(keys.vectors(), encodeVectors(domainId, keys.raster().fingerprint(), form),
-			AdaptiveSegments.CURRENT, codecs.require(CompressionCodec.DEFLATE), limits);
+			AdaptiveSegments.checking(form.adaptiveFacts(), GrantObserver.NONE, workers), codecs.require(CompressionCodec.DEFLATE), limits);
 	}
 
 	public static StoredForm read(HydrologyArtifactStore store, ArtifactLimits limits,
@@ -418,7 +427,7 @@ public final class StoredFormFiles {
 			HydrologyArtifactCodecs.production(), limits)) {
 			var header = readHeader(raster.header());
 			return readForm(raster.header(), raster::readTile, header,
-				readStoredVectors(store, rasterKey, vectorsKey, raster.header(), header), () -> false);
+				readStoredVectors(store, rasterKey, vectorsKey, raster.header(), header, HydrologyParallelism.direct()), () -> false);
 		}
 	}
 
@@ -533,11 +542,12 @@ public final class StoredFormFiles {
 	}
 
 	public static void requireReadableProducer(String format, int storedVersion, int algorithm) throws UnsupportedArtifactVersionException {
-		// Keep producers 22 and 25. Versions 23 and 24 were unpublished and have no compatible reader.
+		// Keep producers 22, 25 and 26. Versions 23 and 24 were unpublished and have no compatible reader.
 		if (storedVersion == STORED_FORM_VERSION
 				&& (algorithm == BLOCK_PROD_ALGORITHM_VERSION || algorithm == PORTABLE_PROD_ALGORITHM_VERSION
 					|| algorithm == COVERAGE_PROD_ALGORITHM_VERSION || algorithm == SEGMENTED_PROD_ALGORITHM_VERSION
-						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION || algorithm == BANK_AND_LAKE_PROD_ALGORITHM_VERSION)) return;
+						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION || algorithm == BANK_AND_LAKE_PROD_ALGORITHM_VERSION
+						|| algorithm == NATURAL_RIVERS_PROD_ALGORITHM_VERSION)) return;
 		int expectedAlgorithm = switch (storedVersion) {
 			case StoredForm.LEGACY_VERSION -> LEGACY_PROD_ALGORITHM_VERSION;
 			case StoredForm.ADAPTIVE_VERSION -> ADAPTIVE_PROD_ALGORITHM_VERSION;
@@ -580,7 +590,7 @@ public final class StoredFormFiles {
 
 	public static ChannelVectors readVectors(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
 		RasterContainer.Header header) throws IOException {
-		return readStoredVectors(store, rasterKey, vectorsKey, header, readHeader(header)).channels();
+		return readStoredVectors(store, rasterKey, vectorsKey, header, readHeader(header), HydrologyParallelism.direct()).channels();
 	}
 
 	/** Reader state apart from the tiles, which may be loaded lazily. */
@@ -596,20 +606,30 @@ public final class StoredFormFiles {
 
 	public static ReaderData readReaderData(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
 		RasterContainer.Header raster, StoredForm.Header header) throws IOException {
-		var decoded = readStoredVectors(store, rasterKey, vectorsKey, raster, header);
+		return readReaderData(store, rasterKey, vectorsKey, raster, header, HydrologyParallelism.direct());
+	}
+
+	/** The workers only shorten the wait: the data and every refusal of a damaged file are the same without them. */
+	public static ReaderData readReaderData(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
+		RasterContainer.Header raster, StoredForm.Header header, HydrologyParallelism workers) throws IOException {
+		var decoded = readStoredVectors(store, rasterKey, vectorsKey, raster, header, workers);
 		return new ReaderData(StoredFormCoreAccess.withTerrace(header, decoded.terrace()), decoded.channels(), decoded.adaptiveFacts());
 	}
 
 	private static StoredVectors readStoredVectors(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
-		RasterContainer.Header header, StoredForm.Header coreHeader) throws IOException {
+		RasterContainer.Header header, StoredForm.Header coreHeader, HydrologyParallelism workers) throws IOException {
 		requireVectorsKey(rasterKey, vectorsKey, header);
-		return validateVectors(store.readRequired(vectorsKey, vectorsCodec(header)), rasterKey, header, coreHeader);
+		return validateVectors(store.readRequired(vectorsKey, vectorsCodec(header, workers)), rasterKey, header, coreHeader);
 	}
 
 	private static AdaptiveSegments vectorsCodec(RasterContainer.Header header) {
+		return vectorsCodec(header, HydrologyParallelism.direct());
+	}
+
+	private static AdaptiveSegments vectorsCodec(RasterContainer.Header header, HydrologyParallelism workers) {
 		return switch (header.prodAlgorithmVersion()) {
 			case SEGMENTED_PROD_ALGORITHM_VERSION, CONFLUENCE_PROD_ALGORITHM_VERSION, BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
-				PROD_ALGORITHM_VERSION -> AdaptiveSegments.CURRENT;
+				NATURAL_RIVERS_PROD_ALGORITHM_VERSION, PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers);
 			default -> AdaptiveSegments.HISTORICAL;
 		};
 	}
@@ -636,7 +656,11 @@ public final class StoredFormFiles {
 			|| !names.equals(expected)) {
 			throw new RequiredArtifactException("Fluvial vectors identity or array order does not match the raster");
 		}
-		ChannelVectors decoded = decodeVectors(vectors.arrays(), names.indexOf("kind"), names.indexOf("shoulder"));
+		int deltas = names.indexOf(DELTA_ORDER.getFirst());
+		if (deltas >= 0 != coreHeader.read.riverDeltas) {
+			throw new RequiredArtifactException("Fluvial vectors and raster disagree about river deltas");
+		}
+		ChannelVectors decoded = decodeVectors(vectors.arrays(), names.indexOf("kind"), names.indexOf("shoulder"), deltas);
 		double cellsX = Math.ceil((header.width() - 1) * header.spacing() / ChannelVectors.INDEX_CELL) + 1;
 		double cellsZ = Math.ceil((header.height() - 1) * header.spacing() / ChannelVectors.INDEX_CELL) + 1;
 		if (decoded.indexOriginX != header.originX() || decoded.indexOriginZ != header.originZ()
@@ -712,6 +736,7 @@ public final class StoredFormFiles {
 			new int[] {vectors.cellsX}, new int[] {vectors.cellsZ}, vectors.cellStart, vectors.cellSegment);
 		if (vectors.kind != null) appendArrays(arrays, RELICT_ORDER, vectors.kind, vectors.parent, vectors.age);
 		if (vectors.shoulder != null) appendArrays(arrays, SHOULDER_ORDER, vectors.shoulder);
+		if (vectors.deltas != null) appendArrays(arrays, DELTA_ORDER, vectors.deltas.cells(), vectors.deltas.columns(), vectors.deltas.widths());
 		if (form.header.terraceDrainage != null) {
 			long[] keys = StoredFormCoreAccess.terraceKeys(form.header.terraceDrainage);
 			byte[] strengths = StoredFormCoreAccess.terraceStrengths(form.header.terraceDrainage);
@@ -777,7 +802,7 @@ public final class StoredFormFiles {
 		}
 	}
 
-	private static ChannelVectors decodeVectors(List<NamedArray> a, int relicts, int shoulder) throws IOException {
+	private static ChannelVectors decodeVectors(List<NamedArray> a, int relicts, int shoulder, int deltas) throws IOException {
 		try {
 			double[] originX = array(a, 11, double[].class);
 			double[] originZ = array(a, 12, double[].class);
@@ -801,7 +826,9 @@ public final class StoredFormFiles {
 				relicts < 0 ? null : array(a, relicts, byte[].class), relicts < 0 ? null : array(a, relicts + 1, int[].class),
 				relicts < 0 ? null : array(a, relicts + 2, float[].class), array(a, 9, float[].class), array(a, 10, int[].class),
 				originX[0], originZ[0], cellsX[0], cellsZ[0], cellStart, cellSegment);
-			return StoredFormCoreAccess.withShoulder(vectors, shoulder < 0 ? null : array(a, shoulder, float[].class));
+			vectors = StoredFormCoreAccess.withShoulder(vectors, shoulder < 0 ? null : array(a, shoulder, float[].class));
+			return deltas < 0 ? vectors : vectors.withDeltas(
+				DeltaColumns.of(array(a, deltas, int[].class), array(a, deltas + 1, short[].class), array(a, deltas + 2, byte[].class)));
 		} catch (IllegalArgumentException | IndexOutOfBoundsException failure) {
 			throw new RequiredArtifactException("Invalid fluvial vector arrays", failure);
 		}

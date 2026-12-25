@@ -5,17 +5,24 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.mojang.serialization.JsonOps;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.FluvialTransportIdentity;
@@ -79,6 +86,62 @@ class FluvialTransportIdentitiesTest {
 			assertEquals(FluvialInputFingerprint.climateRunoff(preset), FluvialInputFingerprint.climateRunoff(snow), profile + " runoff");
 			for (var fingerprint : IslandModeFingerprintTest.FINGERPRINTS) {
 				assertEquals(fingerprint.apply(preset), fingerprint.apply(snow), profile + " preset");
+			}
+		}
+	}
+
+	/** The same settings make other land by other rules. What a preset without the number hashes to is pinned in IslandModeFingerprintTest. */
+	@Test
+	void newRulesMakeAnotherLandscape() throws IOException {
+		for (var profile : FluvialRunoffProfile.values()) {
+			var preset = Presets.makeRTFDefault();
+			preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+			preset.fluvialErosion().runoffProfile = profile;
+			var made = preset.forNewWorld();
+			assertNotEquals(active(preset).preset(), active(made).preset(), profile + " settings");
+			assertNotEquals(active(preset).terrain(), active(made).terrain(), profile + " terrain");
+			assertNotEquals(IslandDomainFingerprint.from(preset), IslandDomainFingerprint.from(made), profile + " islands");
+		}
+	}
+
+	/**
+	 * What the worlds of 0.0.11 with Realistic Hydrology were made from: one that hashes to something else is refused. When this turns red, never
+	 * renew the hashes. A new rule or field gets a number of its own in {@link WorldRules}, and a preset with a lower one is encoded without it.
+	 * Where only a default of the built-in preset has changed, set the value of 0.0.11 here, as {@link IslandModeFingerprintTest} does.
+	 */
+	@ParameterizedTest
+	@CsvSource({
+		"LEGACY, 27e0c13ace53495142c05c65889e6f5145f3259482181f244fe6d1ec6a09b3e0, b58a2e8901bf2abfc539bec0f882d2a175a417bc48590668894a8cc4e5f1b720,"
+			+ "1fa1eb2d6e199bf0c4c8c2b81a96637baecb410e474acbd6f247a8ae08fc59d6, acd041480e32f07533d26c1d61b9fb331232e6234cd3ed3f75235e7cafdc0b4b",
+		"CLIMATE_REDISTRIBUTED_V1, f4c2b4fa805fa926aaa7b86e0b8393d3fef52bf049685c74aaecd36d262e6886, 16cf3456351d0d033cafd08b3ff43c82904f0e181afaa5bf5a72cb326e01438b,"
+			+ "1fa1eb2d6e199bf0c4c8c2b81a96637baecb410e474acbd6f247a8ae08fc59d6, acd041480e32f07533d26c1d61b9fb331232e6234cd3ed3f75235e7cafdc0b4b"})
+	void aWorldWithRulesNumberOneKeepsItsIdentity(FluvialRunoffProfile profile, String preset, String terrain, String islands, String noises) throws IOException {
+		var settings = IslandModeFingerprintTest.withPinnedSurface(Presets.makeRTFDefault());
+		settings.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		settings.fluvialErosion().runoffProfile = profile;
+		var file = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, settings).getOrThrow().getAsJsonObject();
+		file.addProperty("rulesVersion", 1);
+		var world = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, file).getOrThrow();
+		var identity = active(world);
+		assertEquals(List.of(preset, terrain, islands, noises), List.of(identity.preset().value(), identity.terrain().value(),
+			IslandDomainFingerprint.from(world).value(), identity.noiseRegistry().value()));
+	}
+
+	/** Its rule is above {@link WorldRules#CURRENT}. A landscape that carried its settings would be refused by the version that brings the rule. */
+	@Test
+	void theBiomeManagementBelongsToNoIdentity() throws IOException {
+		var changedMod = Map.of("minecraft", new BiomeSettings.ModSettings(false, 300, Set.of()));
+		for (var profile : FluvialRunoffProfile.values()) {
+			var old = Presets.makeRTFDefault();
+			old.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+			old.fluvialErosion().runoffProfile = profile;
+			for (var world : List.of(old, old.forNewWorld())) {
+				String rules = profile + " rules " + world.rulesVersion();
+				var off = world.withBiomes(new BiomeSettings(false, 100, Map.of()));
+				var ignored = world.withBiomes(new BiomeSettings(true, 200, changedMod));
+				assertEquals(active(world), active(off), rules);
+				assertEquals(active(world), active(ignored), rules);
+				assertEquals(PresetFingerprints.forAdmission(world), PresetFingerprints.forAdmission(ignored), rules);
 			}
 		}
 	}

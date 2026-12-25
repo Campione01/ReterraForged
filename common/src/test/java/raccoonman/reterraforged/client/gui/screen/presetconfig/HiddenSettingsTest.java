@@ -43,29 +43,61 @@ class HiddenSettingsTest {
 	}
 
 	@Test
-	void eachLandformKeepsTheSlidersItsTerrainFollows() {
+	void everyLandformHasItsFourSliders() {
 		new TerrainSettingsPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(TestContexts.preset());
 		Map<String, List<String>> sections = this.sections();
 		List<String> sliders = List.of(RTFTranslationKeys.GUI_SLIDER_TERRAIN_WEIGHT, RTFTranslationKeys.GUI_SLIDER_TERRAIN_BASE_SCALE,
 			RTFTranslationKeys.GUI_SLIDER_TERRAIN_VERTICAL_SCALE, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
-		for (String landform : List.of(RTFTranslationKeys.GUI_LABEL_STEPPE, RTFTranslationKeys.GUI_LABEL_PLAINS, RTFTranslationKeys.GUI_LABEL_MOUNTAINS)) {
+		for (String landform : List.of(RTFTranslationKeys.GUI_LABEL_STEPPE, RTFTranslationKeys.GUI_LABEL_PLAINS, RTFTranslationKeys.GUI_LABEL_HILLS,
+			RTFTranslationKeys.GUI_LABEL_DALES, RTFTranslationKeys.GUI_LABEL_PLATEAU, RTFTranslationKeys.GUI_LABEL_BADLANDS,
+			RTFTranslationKeys.GUI_LABEL_TORRIDONIAN, RTFTranslationKeys.GUI_LABEL_MOUNTAINS, RTFTranslationKeys.GUI_LABEL_VOLCANO)) {
 			assertEquals(sliders, sections.get(landform), landform);
 		}
-		for (String landform : List.of(RTFTranslationKeys.GUI_LABEL_HILLS, RTFTranslationKeys.GUI_LABEL_DALES, RTFTranslationKeys.GUI_LABEL_PLATEAU,
-			RTFTranslationKeys.GUI_LABEL_BADLANDS, RTFTranslationKeys.GUI_LABEL_TORRIDONIAN)) {
-			assertEquals(sliders.subList(0, 3), sections.get(landform), landform);
-		}
-		assertEquals(sliders.subList(0, 1), sections.get(RTFTranslationKeys.GUI_LABEL_VOLCANO));
 	}
 
 	@Test
-	void theMiscellaneousPageEndsWithTheSnowSection() {
+	void theMiscellaneousPageHasEveryRowButTheTwoBiomeUsages() {
+		new MiscellaneousPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(TestContexts.preset());
+		assertEquals(Map.of(NO_LABEL, List.of(RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR, RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE,
+			RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR, RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY, RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR,
+			RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION, RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES,
+			RTFTranslationKeys.GUI_BUTTON_VANILLA_SPRINGS, RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_LAKES, RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_SPRINGS)),
+			this.sections());
+	}
+
+	@Test
+	void theSmoothLayerRowCanBeUsedOnlyWhileTheSnowLayersAreOff() {
 		Preset preset = TestContexts.preset();
+		for (boolean snowLayers : new boolean[] { false, true }) {
+			preset.miscellaneous().snowLayers.enabled = snowLayers;
+			this.rows.replaceEntries(List.of());
+			new MiscellaneousPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
+			assertEquals(!snowLayers, this.rows.children().getFirst().getWidget().active);
+		}
+	}
+
+	@Test
+	void plainStoneAndNaturalSnowCanBeUsedOnlyWhileTheErosionIsOn() {
+		Preset preset = TestContexts.preset();
+		preset.miscellaneous().erosionDecorator = false;
 		new MiscellaneousPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
+		var erosion = (CycleButton<?>) this.row(RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR);
+		for (boolean on : new boolean[] { false, true, false }) {
+			assertEquals(on, preset.miscellaneous().erosionDecorator);
+			assertEquals(on, this.row(RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION).active);
+			assertEquals(on, this.row(RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR).active);
+			erosion.mouseScrolled(0.0D, 0.0D, 0.0D, -1.0D);
+		}
+	}
+
+	@Test
+	void theSurfacePageHasTheTransitionsAndThenTheSnowSection() {
+		Preset preset = TestContexts.preset();
+		new SurfaceSettingsPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
 		Map<String, List<String>> closed = new LinkedHashMap<>();
-		closed.put(NO_LABEL, List.of(RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR,
-			RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES, RTFTranslationKeys.GUI_BUTTON_VANILLA_SPRINGS, RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_LAKES,
-			RTFTranslationKeys.GUI_BUTTON_VANILLA_LAVA_SPRINGS));
+		closed.put(RTFTranslationKeys.GUI_LABEL_TRANSITIONS, List.of(RTFTranslationKeys.GUI_SLIDER_ROCK_VARIANCE, RTFTranslationKeys.GUI_SLIDER_ROCK_MIN,
+			RTFTranslationKeys.GUI_SLIDER_DIRT_VARIANCE, RTFTranslationKeys.GUI_SLIDER_DIRT_MIN, RTFTranslationKeys.GUI_SLIDER_ROCK_STEEPNESS,
+			RTFTranslationKeys.GUI_SLIDER_DIRT_STEEPNESS, RTFTranslationKeys.GUI_SLIDER_SCREE_STEEPNESS));
 		closed.put(RTFTranslationKeys.GUI_LABEL_SNOW, List.of(RTFTranslationKeys.GUI_BUTTON_SNOW_LAYERS));
 		assertEquals(closed, this.sections());
 
@@ -85,6 +117,7 @@ class HiddenSettingsTest {
 		Preset preset = TestContexts.preset();
 		String saved = PresetFiles.text(PresetEntry.encode(preset));
 		new WorldSettingsPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
+		new SurfaceSettingsPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
 		new TerrainSettingsPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
 		new MiscellaneousPage(null, null) {{ this.left = HiddenSettingsTest.this.rows; }}.addSettings(preset);
 		assertEquals(saved, PresetFiles.text(PresetEntry.encode(preset)));
@@ -100,12 +133,20 @@ class HiddenSettingsTest {
 				section = key(widget.getMessage());
 				sections.put(section, new ArrayList<>());
 			} else {
-				// A setting's row reads "name: value".
-				Component name = (Component) ((TranslatableContents) widget.getMessage().getContents()).getArgs()[0];
-				sections.computeIfAbsent(section, (label) -> new ArrayList<>()).add(key(name));
+				sections.computeIfAbsent(section, (label) -> new ArrayList<>()).add(setting(widget));
 			}
 		}
 		return sections;
+	}
+
+	private AbstractWidget row(String setting) {
+		return this.rows.children().stream().map((row) -> (AbstractWidget) row.getWidget())
+			.filter((widget) -> !(widget instanceof Label) && setting(widget).equals(setting)).findFirst().orElseThrow();
+	}
+
+	// A setting's row reads "name: value".
+	private static String setting(AbstractWidget row) {
+		return key((Component) ((TranslatableContents) row.getMessage().getContents()).getArgs()[0]);
 	}
 
 	private static String key(Component text) {

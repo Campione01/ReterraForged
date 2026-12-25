@@ -85,11 +85,20 @@ public final class StartAhead {
 
 	/** A player is about to be at block (x, z): call it when a portal is entered or a teleport is decided, before the move. */
 	public void target(double x, double z, Reason reason) {
+		this.landing(x, z, reason.name());
+	}
+
+	/** A world is entered again at block (x, z): opens what is kept there. What is not kept starts when the player is there. */
+	public void entry(double x, double z) {
+		this.landing(x, z, LazyFluvialOverlay.KEPT_REQUEST);
+	}
+
+	private void landing(double x, double z, String reason) {
 		boolean exact = this.overlay.hasCellDiscovery();
 		int blockX = exact ? block(x) : round(x), blockZ = exact ? block(z) : round(z);
 		int radius = exact ? LANDING_HINT_BLOCKS : ARRIVAL_BLOCKS;
 		if (exact && this.overlay.ready(blockX - radius, blockZ - radius, blockX + radius, blockZ + radius)) return;
-		this.overlay.enqueue(around(blockX, blockZ, blockX, blockZ, radius, LandmassPriority.ARRIVAL, reason.name()));
+		this.overlay.enqueue(around(blockX, blockZ, blockX, blockZ, radius, LandmassPriority.ARRIVAL, reason));
 	}
 
 	private static int block(double coordinate) {

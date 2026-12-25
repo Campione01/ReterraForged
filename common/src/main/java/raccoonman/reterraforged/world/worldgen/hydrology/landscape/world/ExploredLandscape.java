@@ -379,6 +379,11 @@ public final class ExploredLandscape implements FluvialWorldSession {
 			return this.stored.canRecallEvicted();
 		}
 
+		@Override
+		public boolean keeps(LandmassSource.Plan plan) throws IOException {
+			return this.stored.keeps(plan);
+		}
+
 		KeeperLog(LandmassStore store, StoredLandmassKeeper stored, Consumer<String> info) {
 			this.seededIds = store.seededIds();
 			this.stored = stored;

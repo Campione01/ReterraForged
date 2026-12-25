@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
+import java.util.List;
+
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
@@ -43,6 +45,25 @@ public class TerrainSettings {
     
     public TerrainSettings copy() {
     	return new TerrainSettings(this.general.copy(), this.steppe.copy(), this.plains.copy(), this.hills.copy(), this.dales.copy(), this.plateau.copy(), this.badlands.copy(), this.torridonian.copy(), this.mountains.copy(), this.volcano.copy());
+    }
+
+    /**
+     * Puts the eight scales that only {@link WorldRules#TERRAIN_SCALES} gives an effect to 1.0, the landforms of every world before
+     * it: horizontal of hills, dales, plateau, badlands and torridonian; base, vertical and horizontal of the volcano.
+     */
+    public void resetAddedScales() {
+		for (Terrain landform : List.of(this.hills, this.dales, this.plateau, this.badlands, this.torridonian, this.volcano)) {
+			landform.horizontalScale = 1.0F;
+		}
+		this.volcano.baseScale = 1.0F;
+		this.volcano.verticalScale = 1.0F;
+    }
+
+    /** Raises every landform's horizontal scale to at least {@link Terrain#MIN_HORIZONTAL_SCALE}. */
+    public void limitHorizontalScales() {
+		for (Terrain landform : List.of(this.steppe, this.plains, this.hills, this.dales, this.plateau, this.badlands, this.torridonian, this.mountains, this.volcano)) {
+			landform.horizontalScale = Math.max(Terrain.MIN_HORIZONTAL_SCALE, landform.horizontalScale);
+		}
     }
     
     public static class General {
@@ -90,7 +111,10 @@ public class TerrainSettings {
     		Codec.FLOAT.fieldOf("verticalScale").forGetter((o) -> o.verticalScale),
     		Codec.FLOAT.fieldOf("horizontalScale").forGetter((o) -> o.horizontalScale)
     	).apply(instance, Terrain::new));
-    	
+
+		/** The least horizontal scale of a landform: its noises divide by their lengths, so 0 has no meaning, and lengths of 15 to 20 blocks are down to about two here. */
+		public static final float MIN_HORIZONTAL_SCALE = 0.1F;
+
         public float weight;
         public float baseScale;
         public float verticalScale;

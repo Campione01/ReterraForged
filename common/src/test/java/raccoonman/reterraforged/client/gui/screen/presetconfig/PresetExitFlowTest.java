@@ -75,15 +75,15 @@ class PresetExitFlowTest {
 	void pagingKeepsEditsInMemoryAndWritesNothing() {
 		this.edit();
 		Page world = this.screen.page();
-		Page cave = ((PresetEditorPage) world).next().orElseThrow();
-		this.screen.setPage(cave);
-		assertSame(cave, this.screen.page(), ">> turns the page");
+		Page surface = ((PresetEditorPage) world).next().orElseThrow();
+		this.screen.setPage(surface);
+		assertSame(surface, this.screen.page(), ">> turns the page");
 		assertNull(this.screen.dialog, "paging asks nothing");
 		assertTrue(this.storage.operations.isEmpty(), "paging writes nothing: " + this.storage.operations);
 		assertEquals(this.onDisk, this.storage.text(FILE));
 		assertTrue(this.entry.isDirty(), "the edit is still held");
 
-		Page back = ((PresetEditorPage) cave).previous().orElseThrow();
+		Page back = ((PresetEditorPage) surface).previous().orElseThrow();
 		this.screen.setPage(back);
 		assertInstanceOf(WorldSettingsPage.class, this.screen.page(), "<< to the world page");
 		assertNull(this.screen.dialog);
@@ -207,8 +207,8 @@ class PresetExitFlowTest {
 		var queued = this.queuedNotice(failure);
 		assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 0));
 
-		Page cave = ((PresetEditorPage) this.screen.page()).next().orElseThrow();
-		this.screen.setPage(cave);
+		Page surface = ((PresetEditorPage) this.screen.page()).next().orElseThrow();
+		this.screen.setPage(surface);
 		assertEquals(Toast.Visibility.SHOW, queued.render(null, null, 1), "paging inside the editor leaves the draft it describes on screen");
 
 		this.screen.setPage(new ListPage());

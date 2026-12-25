@@ -80,7 +80,7 @@ class DimensionContextTest {
 	private static final Method MAP = method("RandomState", NoiseRouter.class, DensityFunction.Visitor.class,
 			NoiseGeneratorSettings.class, HolderGetter.class, long.class);
 	private static final Method INITIALIZE = method("initializeContext", ResourceKey.class, RegistryAccess.class,
-			BiomeSource.class, BiFunction.class);
+			BiomeSource.class, BiomeSource.class, BiFunction.class);
 	private static BiomeSource cold;
 	private static BiomeSource hot;
 	private static Holder<NoiseGeneratorSettings> overworldSettings;
@@ -414,7 +414,7 @@ class DimensionContextTest {
 
 	private static FluvialWorldBinding.Result open(State state, ResourceKey<net.minecraft.world.level.Level> key, RegistryAccess registries, BiomeSource biomes,
 			BiFunction<Preset, HolderGetter<Noise>, FluvialWorldBinding.Result> binding) {
-		return (FluvialWorldBinding.Result) invoke(INITIALIZE, state.mixin, key, registries, biomes, binding);
+		return (FluvialWorldBinding.Result) invoke(INITIALIZE, state.mixin, key, registries, biomes, biomes, binding);
 	}
 
 	private static FluvialWorldBinding.Result openRealistic(State state, ResourceKey<net.minecraft.world.level.Level> dimension,

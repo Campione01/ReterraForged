@@ -121,6 +121,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	static final int MAX_PENDING_REQUESTS = 4096;
 	private static final String SEARCH_REQUEST = "SEARCH";
 	private static final String DISCOVERY_REQUEST = "DISCOVERY";
+	/** A request that opens what is kept and starts no computation. */
+	static final String KEPT_REQUEST = "KEPT";
 	private static final int MAX_PENDING_SEARCH_REQUESTS = 16;
 	private static final int RESIDENT_PAGES = 64;
 	private static final int RESIDENT_LANDMASSES = 256;
@@ -395,6 +397,12 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			long current = this.remaining - this.suffix;
 			long left = age <= current / 2 ? current - age : Math.round(0.25 * current * current / age);
 			return Math.max(1_000L, this.suffix + left);
+		}
+
+		/** By the estimate; without one, whether nine tenths of the work are done. */
+		boolean finishesWithin(long millis, long now) {
+			long left = remainingAt(now);
+			return left < 0 ? this.fraction >= 0.9 : left <= millis;
 		}
 
 		AttemptProgress committing(long now) {
@@ -1714,6 +1722,12 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	@Override
+	public boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
+		Ready owner = this.ownerAt(x, z);
+		return owner != null && owner.single.composeWithShores(cell, x, z, scratch);
+	}
+
+	@Override
 	@Nullable
 	public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
 		Ready owner = this.ownerAt(x, z);
@@ -1767,25 +1781,43 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	/**
-	 * The server stops. From now on nobody but its last chunk steps waits for memory, and those not for long. Any thread; only the first call
-	 * counts.
+	 * The server stops. Every computation ends but those that are being stored or will be finished within about ten seconds, and so does every
+	 * lookup and every wait for memory: the last chunk steps go on without the landmasses, which stay undecided and are computed anew next
+	 * time. Any thread; only the first call counts.
 	 */
 	public void serverStopping() {
-		if (this.stop.begin()) this.stopBackgroundPublication();
+		if (!this.stop.begin()) return;
+		this.stopBackgroundPublication();
+		var work = this.scheduler.endWork(this.jobsDoneWithin(TimeUnit.NANOSECONDS.toMillis(ServerStop.LANDMASS_WAIT_NANOS))::contains);
+		if (work.ended() > 0 || work.goingOn() > 0) {
+			LOGGER.info("The server stops. It ends the work on {} REALISTIC landmasses, which are computed from the start when they are needed "
+				+ "again, and finishes {} that are nearly done or being stored. Chunks that need the others are not stored but generated again "
+				+ "next time", work.ended(), work.goingOn());
+		}
+	}
+
+	private Set<LandmassScheduler.Job> jobsDoneWithin(long millis) {
+		var jobs = new HashSet<LandmassScheduler.Job>();
+		for (Landmass landmass : this.landmasses) {
+			if (!(landmass.state.get() instanceof Flight flight)) continue;
+			var job = flight.job();
+			var attempt = flight.attempt;
+			if (job != null && attempt != null && attempt.end == null && attempt.progress.finishesWithin(millis, job.activeNanos())) jobs.add(job);
+		}
+		return jobs;
 	}
 
 	/**
-	 * After each pass of the loop in which a stopping server waits for its last chunk steps, on the server thread. It ends their waits for
-	 * memory after about ten seconds: they go on without the landmasses, which stay undecided.
+	 * After each pass of the loop in which a stopping server waits for its last chunk steps, on the server thread. After about ten seconds it
+	 * also ends the computations that were nearly done, unless their landmass is being stored.
 	 */
 	public void serverStopPass() {
 		this.serverStopping();
 		if (!this.stop.pass()) return;
-		int ended = this.scheduler.endRoomWaits();
-		if (ended > 0) {
-			LOGGER.warn("The stopping server has waited {} s and no longer waits for the memory of {} REALISTIC landmasses. They stay undecided, "
-				+ "and the chunks that need them are not stored but generated again next time",
-				TimeUnit.NANOSECONDS.toSeconds(ServerStop.MEMORY_WAIT_NANOS), ended);
+		var work = this.scheduler.endWork(job -> false);
+		if (work.ended() > 0 || work.goingOn() > 0) {
+			LOGGER.warn("The stopping server has waited {} s for its last chunks. It ends the work on {} more REALISTIC landmasses and finishes "
+				+ "the {} it is storing", TimeUnit.NANOSECONDS.toSeconds(ServerStop.LANDMASS_WAIT_NANOS), work.ended(), work.goingOn());
 		}
 	}
 
@@ -2212,6 +2244,10 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		} catch (LandmassUnavailableException refused) {
 			if (!foreground || FluvialQueryOrigin.isArrival() || !this.goesWithout(refused)) throw refused;
 			return DiscoveredCell.LEFT_OUT;
+		} catch (CancellationException ended) {
+			// The lookup asks the stop itself (discoverAtSource).
+			if (!foreground || FluvialQueryOrigin.isArrival() || !this.stop.goWithout()) throw ended;
+			return DiscoveredCell.LEFT_OUT;
 		} finally {
 			if (foreground) this.scheduler.foregroundLocation(false);
 		}
@@ -2255,7 +2291,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private DiscoveredCell discoverWhenRoom(int cellX, int cellZ, LandmassUnavailableException refused) {
 		long begun = this.reservations.nanoTime();
 		boolean arrival = FluvialQueryOrigin.isArrival();
-		Supplier<MemoryWaiter> waiter = () -> this.memoryWaiter(!arrival, arrival);
+		Supplier<MemoryWaiter> waiter = () -> this.stop.begun() ? MemoryWaiter.STOPPED : this.memoryWaiter(!arrival, arrival);
 		for (;;) {
 			var denied = refused;
 			long left = DISCOVERY_WAIT_NANOS - (this.reservations.nanoTime() - begun);
@@ -2404,7 +2440,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			this.checkArrival();
 			return found;
 		}
-		return this.source.discoverCell(cellX, cellZ, this.rules.trigger());
+		return this.source.discoverCell(cellX, cellZ, this.rules.trigger(), this.stop::begun);
 	}
 
 	// A speculative lookup may discard at any cancellation check. It waits for CPU duty only at the raw terrain seam.
@@ -2750,7 +2786,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 				this.waited(landmass, ended - found, point, failure);
 			}
 			boolean again = failure instanceof LandmassScheduler.SpeculationEvicted || !this.closed && flight.retryFor(demand);
-			if (failure != null && demand == Demand.BLOCKING && (!again || this.stop.memoryWaitsOver()) && this.goesWithout(failure)) {
+			if (failure != null && demand == Demand.BLOCKING && (!again || this.stop.begun()) && this.goesWithout(failure)) {
 				landmass.leftOut = true;
 				return null;
 			}
@@ -2763,9 +2799,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		}
 	}
 
-	/** Whether a chunk step goes on without what has just been refused: only for want of memory, and only while the server stops. */
+	/**
+	 * Whether a chunk step goes on without what has just been refused: only while the server stops, and only for want of memory or because the
+	 * stop has ended the computation.
+	 */
 	private boolean goesWithout(Throwable refused) {
-		return failureReason(refused) == HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY && this.stop.goWithout();
+		boolean ended = refused instanceof LandmassUnavailableException unavailable && unavailable.endedByServerStop();
+		return (ended || failureReason(refused) == HydrologySnapshot.Reason.NOT_ENOUGH_MEMORY) && this.stop.goWithout();
 	}
 
 	private void queueArrivalLookup(Landmass landmass, Flight flight) {
@@ -3261,6 +3301,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	private boolean engage(Landmass landmass, LandmassPriority priority, @Nullable String reason) {
+		try {
+			if (KEPT_REQUEST.equals(reason) && !this.keeper.keeps(landmass.plan)) return false;
+		} catch (IOException unreadable) {
+			throw new UncheckedIOException("cannot look for the kept landmass " + landmass.id(), unreadable);
+		}
 		return this.engage(landmass, priority, reason, Demand.PREFETCH) != null;
 	}
 
@@ -3301,7 +3346,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 	/** Who waits for memory now, when a chunk ({@code blocking}), or a travel or an arrival, waits for its answer. */
 	private MemoryWaiter memoryWaiter(boolean blocking, boolean arrival) {
-		if (this.closed || this.stop.memoryWaitsOver()) return MemoryWaiter.STOPPED;
+		if (this.closed || this.stop.waitsOver()) return MemoryWaiter.STOPPED;
 		if (this.stop.begun()) return blocking ? MemoryWaiter.STOPPING : MemoryWaiter.NOBODY;
 		if (!blocking && !arrival) return MemoryWaiter.NOBODY;
 		return this.reservations.serverStands() ? MemoryWaiter.SERVER : arrival ? MemoryWaiter.ARRIVAL : MemoryWaiter.CHUNK;

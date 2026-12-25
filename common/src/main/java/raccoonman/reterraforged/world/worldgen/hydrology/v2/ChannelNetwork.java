@@ -76,8 +76,12 @@ public final class ChannelNetwork {
         public boolean naturalCourses;
 
         double baseWidth(double weightedArea) {
-            if (c4Hydraulics) return Math.clamp(6.0 * Math.sqrt(weightedArea / 400_000.0), 3.0, 96.0);
-            return legacyWidth(weightedArea);
+            return c4Hydraulics ? hydraulicWidth(weightedArea) : legacyWidth(weightedArea);
+        }
+
+        /** Width in blocks of a river with the native hydraulic dimensions, from its catchment in blocks^2. */
+        static double hydraulicWidth(double weightedArea) {
+            return Math.clamp(6.0 * Math.sqrt(weightedArea / 400_000.0), 3.0, 96.0);
         }
 
         double baseDepth(double weightedArea, double width) {

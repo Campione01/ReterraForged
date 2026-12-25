@@ -17,6 +17,34 @@ class CacheChunkTest {
 	private static final int CHUNK_Z = -7;
 
 	@Test
+	void everyColumnBesideTheChunkIsReadAsBySamplersThatRememberNothing() {
+		TestContexts.bootstrapMinecraft();
+		var context = TestContexts.cached(42);
+		try {
+			int chunkX = 3, minX = chunkX << 4, minZ = CHUNK_Z << 4;
+			var chunk = context.cache.provideAtChunk(chunkX, CHUNK_Z).getChunkReader(chunkX, CHUNK_Z);
+			var shared = new CellSampler.Cache2d();
+			var fields = Arrays.stream(CellSampler.Field.values()).map(field -> new CellSampler(() -> context.lookup, field)).toList();
+			var samplers = fields.stream().map(field -> field.new CacheChunk(chunk, shared, chunkX, CHUNK_Z)).toList();
+			var heights = new HashSet<Double>();
+			for (int i = 0; i < 34; i++) {
+				var column = i < 17 ? new DensityFunction.SinglePointContext(minX + 16, 64, minZ + i) : new DensityFunction.SinglePointContext(minX - 1, 64, minZ + i - 17);
+				// Twice in a row, as noise reads one column at several heights.
+				for (int time = 1; time <= 2; time++) {
+					for (int field = 0; field < fields.size(); field++) {
+						assertEquals(fields.get(field).new CacheChunk(chunk, null, chunkX, CHUNK_Z).compute(column), samplers.get(field).compute(column),
+							fields.get(field).field() + " at " + column + ", time " + time);
+					}
+				}
+				heights.add(samplers.get(CellSampler.Field.HEIGHT.ordinal()).compute(column));
+			}
+			assertTrue(heights.size() > 25, "columns that are alike would hide a mix-up: " + heights.size());
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
 	void everyFieldOfEveryColumnIsThatOfTheTile() {
 		TestContexts.bootstrapMinecraft();
 		var preset = TestContexts.preset();

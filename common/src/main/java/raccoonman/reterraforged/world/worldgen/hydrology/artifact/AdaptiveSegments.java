@@ -53,6 +53,11 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 		this.expected = expected;
 	}
 
+	/** The same reader as CURRENT with workers for the pages. */
+	static AdaptiveSegments reading(HydrologyParallelism workers) {
+		return workers.workers() == 1 ? CURRENT : new AdaptiveSegments(true, null, StoredFormFiles.GrantObserver.NONE, workers);
+	}
+
 	static AdaptiveSegments checking(AdaptiveFacts expected, StoredFormFiles.GrantObserver grant) {
 		return checking(expected, grant, HydrologyParallelism.direct());
 	}
@@ -166,7 +171,13 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 			if (following != pages(size)) throw new ArtifactRejectedException("Invalid adaptive segment count");
 			if (expected != null) grant.resize(bytes() + pageBytes(size, true));
 			boolean ahead = expected != null && PagesAhead.worthwhile(expected, size, workers);
-			try (var chunks = ahead ? null : new PageReader(input, size)) {
+			byte[] first = null;
+			if (expected == null && FactsAhead.worthwhile(size, workers)) {
+				first = new byte[readFrame(input, 0, PAGE)];
+				input.readFully(first);
+				if (readAhead(input, size, first)) return true;
+			}
+			try (var chunks = ahead ? null : new PageReader(input, size, first)) {
 				if (ahead) {
 					different = !PagesAhead.matches(expected, size, input, workers);
 					this.facts = expected;
@@ -189,13 +200,35 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 				}
 				if (chunks.read() != -1) throw new ArtifactRejectedException("Trailing adaptive bytes");
 			} catch (AdaptiveFacts.UnsupportedVersionException version) {
-				throw new UnsupportedArtifactVersionException("Fluvial vectors", "adaptive facts", version.version(), AdaptiveFacts.VERSION);
+				throw unsupported(version);
 			} catch (ArithmeticException invalid) {
-				throw new ArtifactRejectedException("Invalid adaptive section length", invalid);
+				throw invalidLength(invalid);
 			} finally {
 				if (expected != null) grant.resize(bytes());
 			}
 			return true;
+		}
+
+		/** False when the facts have a version that only the single pass reads. */
+		private boolean readAhead(DataInputStream input, long size, byte[] first) throws IOException {
+			try {
+				var read = FactsAhead.read(input, size, first, workers);
+				if (read == null) return false;
+				this.facts = read;
+				return true;
+			} catch (AdaptiveFacts.UnsupportedVersionException version) {
+				throw unsupported(version);
+			} catch (ArithmeticException invalid) {
+				throw invalidLength(invalid);
+			}
+		}
+
+		private static UnsupportedArtifactVersionException unsupported(AdaptiveFacts.UnsupportedVersionException version) {
+			return new UnsupportedArtifactVersionException("Fluvial vectors", "adaptive facts", version.version(), AdaptiveFacts.VERSION);
+		}
+
+		private static ArtifactRejectedException invalidLength(ArithmeticException invalid) {
+			return new ArtifactRejectedException("Invalid adaptive section length", invalid);
 		}
 	}
 
@@ -231,8 +264,25 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 		return new ArtifactRejectedException("Adaptive segment does not match declared size");
 	}
 
-	static ArtifactRejectedException corrupt(DataFormatException broken) {
-		return new ArtifactRejectedException("Corrupt adaptive segment", broken);
+	/** Unpacks exactly so many bytes to the start of the target. */
+	static void fill(Inflater codec, byte[] target, int length) throws IOException {
+		try {
+			for (int filled = 0, n; filled < length; filled += n) {
+				n = codec.inflate(target, filled, length - filled);
+				if (n == 0) throw wrongSize();
+			}
+		} catch (DataFormatException broken) {
+			throw new ArtifactRejectedException("Corrupt adaptive segment", broken);
+		}
+	}
+
+	/** One more byte distinguishes excess output from an exact page with a pending trailer. */
+	static void requireEnd(Inflater codec, byte[] probe) throws IOException {
+		try {
+			if (codec.inflate(probe, 0, 1) != 0 || !codec.finished() || codec.getRemaining() != 0) throw wrongSize();
+		} catch (DataFormatException broken) {
+			throw new ArtifactRejectedException("Corrupt adaptive segment", broken);
+		}
 	}
 
 	/** Compare the logical bytes, never the deflate representation. Finish every segment
@@ -335,9 +385,16 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 		private final Inflater codec;
 		private int position, limit, index;
 		private long remaining;
+		private byte[] first;
 
 		PageReader(DataInputStream in, long total) {
+			this(in, total, null);
+		}
+
+		/** Begins with the first page as the caller has read it. Null leaves it in the stream. */
+		PageReader(DataInputStream in, long total, byte[] first) {
 			this.in = in;
+			this.first = first;
 			this.remaining = total;
 			int span = (int) Math.min(PAGE, total);
 			this.plain = new byte[span + 1];
@@ -349,17 +406,18 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 			if (this.position < this.limit) return true;
 			if (this.remaining == 0) return false;
 			int expected = (int) Math.min(this.remaining, PAGE);
-			int length = readFrame(this.in, this.index++, expected);
-			this.in.readFully(this.encoded, 0, length);
 			this.codec.reset();
-			this.codec.setInput(this.encoded, 0, length);
-			try {
-				// One extra byte distinguishes excess output from an exact page with a pending trailer.
-				int actual = this.codec.inflate(this.plain, 0, expected + 1);
-				if (actual != expected || !this.codec.finished() || this.codec.getRemaining() != 0) throw wrongSize();
-			} catch (DataFormatException broken) {
-				throw corrupt(broken);
+			if (this.first == null) {
+				int length = readFrame(this.in, this.index, expected);
+				this.in.readFully(this.encoded, 0, length);
+				this.codec.setInput(this.encoded, 0, length);
+			} else {
+				this.codec.setInput(this.first);
+				this.first = null;
 			}
+			this.index++;
+			fill(this.codec, this.plain, expected);
+			requireEnd(this.codec, this.plain);
 			this.limit = expected;
 			this.position = 0;
 			this.remaining -= expected;

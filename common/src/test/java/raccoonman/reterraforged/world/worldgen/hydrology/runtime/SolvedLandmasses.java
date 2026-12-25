@@ -14,6 +14,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
@@ -90,6 +91,8 @@ final class SolvedLandmasses implements LandmassSource {
 	volatile CountDownLatch gate;
 	/** Counted down once by every computation as it begins. */
 	volatile CountDownLatch begun;
+	/** Where the memory is counted. The shared account reads this JVM's real heap; a test that sets its own free memory needs its own. */
+	HeapReservations account = HeapReservations.shared();
 
 	Land add(int terrain) {
 		Land land = new Land(terrain);
@@ -106,6 +109,11 @@ final class SolvedLandmasses implements LandmassSource {
 
 	int computes() {
 		return this.lands.stream().mapToInt(land -> land.computes.get()).sum();
+	}
+
+	@Override
+	public HeapReservations reservations() {
+		return this.account;
 	}
 
 	@Override

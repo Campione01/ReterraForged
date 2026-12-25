@@ -15,6 +15,8 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.Archipelag
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.OceanPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionCrossFade;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionFadeLanes;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionLerper;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionModule;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionSelector;
@@ -40,6 +42,8 @@ public final class CensusTerrainBatch {
     private final Domain continentWarp;
     /** Null when the map locates its regions with anything but the native module. */
     private final RegionModule region;
+    /** Null without the cross-fade of region borders. */
+    private final RegionFadeLanes fade;
     private final Heightmap.CoastalRegion coastalRegion;
     private final CensusNoiseBatch noise;
     private final NearestSites sites;
@@ -56,10 +60,15 @@ public final class CensusTerrainBatch {
     CensusTerrainBatch(Heightmap map, int capacity, CensusNoiseBatch.Counts counts) {
         if (capacity < 1 || capacity > 256) throw new IllegalArgumentException("capacity " + capacity);
         this.map = map;
-        this.plan = Plan.bind(map.terrain());
         this.coastalRegion = map.region() instanceof Heightmap.CoastalRegion coastal ? coastal : null;
         CellPopulator located = coastalRegion == null ? map.region() : coastalRegion.located();
+        RegionCrossFade locating = located instanceof RegionCrossFade.Locator locator ? locator.fade() : null;
+        if (locating != null) located = locating.regions();
         this.region = located.getClass() == RegionModule.class ? (RegionModule) located : null;
+        // A fade shapes only the columns that its own locator has found.
+        Plan bound = Plan.bind(map.terrain());
+        this.plan = bound != null && bound.fade == locating && (locating == null || region != null) ? bound : null;
+        this.fade = plan == null || locating == null ? null : new RegionFadeLanes(locating, capacity);
         this.noise = new CensusNoiseBatch(capacity, counts);
         tx = new float[capacity];
         tz = new float[capacity];
@@ -102,7 +111,7 @@ public final class CensusTerrainBatch {
         noise.begin(x, z, n, plan == null);
         if (n == 0) return;
         if (plan == null) {
-            // In particular RegionCrossFade.locate and its finishWith closure share a
+            // In particular the locator and the terrain of a RegionCrossFade share a
             // single per-thread sample. Never separate those calls across multiple lanes.
             for (int i = 0; i < n; i++) {
                 if (lattice) map.applyLatticeTerrain(cells[i], x[i], z[i]);
@@ -183,7 +192,12 @@ public final class CensusTerrainBatch {
             }
             if (count == 0) return;
             noise.warp(region.censusWarp(), blockX, blockZ, 0, count, a, b);
-            if (region.applyWarped(cells, regions, a, b, count, sites)) return;
+            boolean located = region.applyWarped(cells, regions, a, b, count, sites);
+            if (fade != null) fade.place(regions, a, b, count);
+            if (!located) {
+                for (int j = 0; j < count; j++) region.apply(cells[regions[j]], blockX[j], blockZ[j]);
+            }
+            return;
         }
         for (int i = 0; i < n; i++) map.region().apply(cells[i], x[i], z[i]);
     }
@@ -219,11 +233,12 @@ public final class CensusTerrainBatch {
             oceanHeight[i] = cell.height;
             if (select[j] > plan.high) continue;
             float edge = cell.terrainRegionEdge;
-            if (edge != 1.0F) work.add(i);
-            if (edge != 0.0F) regions[nr++] = i;
+            if (fade == null && edge != 1.0F) work.add(i);
+            if (fade != null || edge != 0.0F) regions[nr++] = i;
         }
         if (work.n != 0) terrain(cells, work, plan.border, false);
-        if (nr != 0) regionalRecipes(cells, nr);
+        if (fade != null) fadedRecipes(cells, nr);
+        else if (nr != 0) regionalRecipes(cells, nr);
 
         // Lower and upper overlap at both endpoints of Blender. Compact its control
         // values in place only after all lower recipes have consumed their inputs.
@@ -288,6 +303,23 @@ public final class CensusTerrainBatch {
         }
     }
 
+    private void fadedRecipes(Cell[] cells, int n) {
+        for (int from = 0; from < n; ) {
+            from = fade.open(cells, regions, from, n, tx, tz);
+            for (TerrainPopulator recipe = fade.next(); recipe != null; recipe = fade.next()) {
+                work.n = 0;
+                for (int j = 0; j < fade.lanes(); j++) work.add(fade.lane(j));
+                heights(work, recipe);
+                for (int j = 0; j < work.n; j++) fade.height(j, a[j]);
+                if (shapes(cells, work, recipe) == 0) continue;
+                for (int j = 0, k = 0; j < work.n; j++) {
+                    if (!(cells[work.index[j]] instanceof Cell.GeometrySample)) fade.shape(j, c[k], d[k++]);
+                }
+            }
+            fade.close(cells);
+        }
+    }
+
     private void saveLower(Cell cell, int i) {
         lowH[i] = cell.height;
         lowE[i] = cell.erosion;
@@ -301,6 +333,28 @@ public final class CensusTerrainBatch {
     }
 
     private void terrain(Cell[] cells, Points p, TerrainPopulator recipe, boolean mountain) {
+        heights(p, recipe);
+        for (int j = 0; j < p.n; j++) {
+            Cell cell = cells[p.index[j]];
+            // In a two-sided mountain blend, Blender restores the lower tag below
+            // midpoint. No other TerrainPopulator output reads that tag.
+            if (!mountain || select[j] > plan.high || !(select[j] < plan.midpoint)) {
+                cell.terrain = recipe.type();
+            }
+            cell.height = a[j];
+        }
+        if (shapes(cells, p, recipe) == 0) return;
+        for (int j = 0, k = 0; j < p.n; j++) {
+            Cell cell = cells[p.index[j]];
+            if (!(cell instanceof Cell.GeometrySample)) {
+                cell.erosion = c[k];
+                cell.weirdness = d[k++];
+            }
+        }
+    }
+
+    /** The height of the recipe at every point, in a. */
+    private void heights(Points p, TerrainPopulator recipe) {
         noise.recipe(recipe.height(), recipe.erosion(), recipe.weirdness());
         Noise ground = recipe.base();
         if (Float.isFinite(TerrainNoiseBounds.constantGround(ground))) {
@@ -311,35 +365,28 @@ public final class CensusTerrainBatch {
             for (int j = 0; j < p.n; j++) a[j] = ground.compute(p.x[j], p.z[j], 0);
         }
         noise.eval(recipe.height(), p.x, p.z, 0, p.n, b);
+        float baseScale = recipe.baseScale(), heightScale = recipe.heightScale();
+        for (int j = 0; j < p.n; j++) a[j] = Math.max(a[j] * baseScale + b[j] * heightScale, 0.0F);
+    }
+
+    /**
+     * Erosion and weirdness of the recipe that heights has just evaluated, in c and d, for the points whose cells are no
+     * geometry samples, one after the other. The heights in a are overwritten.
+     * @return the number of those points
+     */
+    private int shapes(Cell[] cells, Points p, TerrainPopulator recipe) {
         int ordinary = 0;
         for (int j = 0; j < p.n; j++) {
-            Cell cell = cells[p.index[j]];
-            float base = a[j] * recipe.baseScale();
-            float height = b[j] * recipe.heightScale();
-            // In a two-sided mountain blend, Blender restores the lower tag below
-            // midpoint. No other TerrainPopulator output reads that tag.
-            if (!mountain || select[j] > plan.high || !(select[j] < plan.midpoint)) {
-                cell.terrain = recipe.type();
-            }
-            cell.height = Math.max(base + height, 0.0F);
-            if (!(cell instanceof Cell.GeometrySample)) {
-                // The compacted prefix never reaches an unread base/height.
-                noise.compact(j, ordinary);
-                a[ordinary] = p.x[j];
-                b[ordinary] = p.z[j];
-                ordinary++;
-            }
+            if (cells[p.index[j]] instanceof Cell.GeometrySample) continue;
+            noise.compact(j, ordinary);
+            a[ordinary] = p.x[j];
+            b[ordinary] = p.z[j];
+            ordinary++;
         }
-        if (ordinary == 0) return;
+        if (ordinary == 0) return 0;
         noise.eval(recipe.erosion(), a, b, 0, ordinary, c);
         noise.eval(recipe.weirdness(), a, b, 0, ordinary, d);
-        for (int j = 0, k = 0; j < p.n; j++) {
-            Cell cell = cells[p.index[j]];
-            if (!(cell instanceof Cell.GeometrySample)) {
-                cell.erosion = c[k];
-                cell.weirdness = d[k++];
-            }
-        }
+        return ordinary;
     }
 
     private void islands(Cell[] cells, int n) {
@@ -407,11 +454,17 @@ public final class CensusTerrainBatch {
 
     private record Plan(Islands islands, Ocean ocean, float shallow, float inland, float width,
                         Interpolation curve, Noise control, float low, float high, float range,
-                        float midpoint, TerrainPopulator border, RegionSelector selector,
+                        float midpoint, TerrainPopulator border, RegionCrossFade fade, RegionSelector selector,
                         TerrainPopulator mountains) {
         // A subclass can override apply. Only bind the concrete native graph, retaining
-        // the point sampler for cross-fades, custom blends and reversed thresholds.
+        // the point sampler for custom blends and reversed thresholds. With a cross-fade
+        // there is no border recipe.
         static Plan bind(CellPopulator node) {
+            RegionCrossFade fade = null;
+            if (node instanceof RegionCrossFade.Finished finished) {
+                fade = finished.fade();
+                node = finished.terrain();
+            }
             Islands islands = null;
             if (node instanceof IslandBlender wrapper && wrapper.getClass() == IslandBlender.class) {
                 ArchipelagoPopulator p = wrapper.censusArchipelago();
@@ -423,18 +476,27 @@ public final class CensusTerrainBatch {
             if (!(node instanceof ContinentLerper2 outer) || outer.getClass() != ContinentLerper2.class
                     || !(outer.censusLower() instanceof ContinentLerper3 sea) || sea.getClass() != ContinentLerper3.class
                     || !(outer.censusUpper() instanceof Blender land) || land.getClass() != Blender.class
-                    || !(land.censusLower() instanceof RegionLerper regional) || regional.getClass() != RegionLerper.class
                     || !(land.censusUpper() instanceof TerrainPopulator mountains)
-                    || !(regional.censusLower() instanceof TerrainPopulator border)
-                    || !(regional.censusUpper() instanceof RegionSelector selector) || selector.getClass() != RegionSelector.class
                     || !(sea.censusLower() instanceof OceanPopulator deep)) return null;
+            TerrainPopulator border = null;
+            CellPopulator recipes;
+            if (fade != null) {
+                if (land.censusLower() != fade) return null;
+                recipes = fade.selector();
+            } else {
+                if (!(land.censusLower() instanceof RegionLerper regional) || regional.getClass() != RegionLerper.class
+                        || !(regional.censusLower() instanceof TerrainPopulator single)) return null;
+                border = single;
+                recipes = regional.censusUpper();
+            }
+            if (!(recipes instanceof RegionSelector selector) || selector.getClass() != RegionSelector.class) return null;
             if (!(outer.censusLow() <= outer.censusHigh()) || !(land.censusLow() <= land.censusHigh())
                     || !(sea.censusLow() <= sea.censusMidpoint()) || !(sea.censusMidpoint() <= sea.censusHigh())) return null;
             var ocean = new Ocean(sea, deep, sea.censusMiddle(), sea.censusLow(), sea.censusMidpoint(),
                     sea.censusHigh(), sea.censusLowerRange(), sea.censusInterpolation());
             return new Plan(islands, ocean, outer.censusLow(), outer.censusHigh(), outer.censusRange(),
                     outer.censusInterpolation(), land.censusControl(), land.censusLow(), land.censusHigh(),
-                    land.censusRange(), land.censusMidpoint(), border, selector, mountains);
+                    land.censusRange(), land.censusMidpoint(), border, fade, selector, mountains);
         }
     }
 }

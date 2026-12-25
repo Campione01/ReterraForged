@@ -11,7 +11,11 @@ import raccoonman.reterraforged.world.worldgen.noise.module.CensusNoiseBatch;
  * or publication of a partial batch takes place here.
  */
 public final class TerrainBatch {
-    /** The most heap one batch of 256 keeps, with its plan and its list of repeated nodes. Every lease counts this much. */
+    /**
+     * The most heap one batch of 256 keeps, with its plan and its list of repeated nodes. Every lease counts this much, and
+     * 320 bytes for each of the 256 cells. A cell with its reference takes at most 208 of them. The 28 KB left over hold
+     * the scratch of a map that cross-fades its regions.
+     */
     public static final int MAX_BYTES = 84 * 1024;
 
     private final CensusTerrainBatch kernel;

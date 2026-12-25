@@ -23,6 +23,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SurfaceSettings;
 import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
@@ -101,10 +102,14 @@ public class ErodeFeature extends Feature<Config> {
 	}
 	
 	static boolean hasDressedSurface(Cell cell, int floorY, ChunkAccess chunk) {
+		return hasDressedSurface(cell, floorY, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight());
+	}
+
+	static boolean hasDressedSurface(Cell cell, int floorY, int minY, int maxYExclusive) {
 		var exact = cell.fluvialBlock;
 		return exact != null && exact.solidTopY() == floorY
 			&& (exact.materialDepth() > 0 || exact.bareBedrock() || !exact.layers().isEmpty() || !exact.faces().isEmpty())
-			&& FluvialReader.materialFits(exact, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight());
+			&& FluvialReader.materialFits(exact, minY, maxYExclusive);
 	}
 
 	// TODO expose this to config
@@ -182,71 +187,22 @@ public class ErodeFeature extends Feature<Config> {
             BlockState material = getMaterial(config, rand, cell, pos, top, generator instanceof NoiseBasedChunkGenerator noiseChunkGenerator ? noiseChunkGenerator.generatorSettings().value().defaultBlock() : Blocks.STONE.defaultBlockState());
             if (material != top) {
                 if (material.is(RTFBlockTags.ROCK)) {
-                	erodeRock(chunk, cell, pos, surfaceY);
+                    SurfaceErosion.exposeRock(chunk, pos, surfaceY, null);
                     return;
-                } else {
-                    ColumnDecorator.fillDownSolid(chunk, pos, surfaceY, surfaceY - 4, material);
                 }
+                SurfaceErosion.layDirt(chunk, pos, surfaceY, top);
             }
-            placeScree(config, rand, chunk, cell, pos, surfaceY);
+            if (SurfaceErosion.scree(config, rand, cell, pos.getX(), pos.getZ())) {
+                SurfaceErosion.layScree(chunk, pos, surfaceY);
+            }
         }
 	}
 
-    private static void erodeRock(ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int y) {
-        int depth = 32;
-        BlockState material = Blocks.GRAVEL.defaultBlockState();
-        // find the uppermost layer of rock & record it's depth
-        for (int dy = 3; dy < 32; dy++) {
-            pos.setY(y - dy);
-            BlockState state = chunk.getBlockState(pos);
-            if (state.is(RTFBlockTags.ROCK)) {
-                material = state;
-                depth = dy + 1;
-                break;
-            }
-        }
-
-        // fill downwards to the first rock layer
-        for (int dy = 0; dy < depth; dy++) {
-            ColumnDecorator.replaceSolid(chunk, pos.setY(y - dy), material);
-        }
-    }
-	
-	private static void placeScree(Config config, Noise rand, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
-    	int x = pos.getX();
-    	int z = pos.getZ();
-    	float steepness = cell.gradient + rand.compute(x, z, 1) * config.slopeModifier();
-        if (steepness < config.screeSteepness()) {
-            return;
-        }
-
-        float sediment = cell.sediment * config.sedimentNoise();
-        float noise = rand.compute(x, z, 2) * config.sedimentNoise();
-        if (sediment + noise > config.screeValue()) {
-            ColumnDecorator.fillDownSolid(chunk, pos, surfaceY, surfaceY - 2, Blocks.GRAVEL.defaultBlockState());
-        }
-	}
-	
     static BlockState getMaterial(Config config, Noise rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
-    	int x = pos.getX();
-    	int z = pos.getZ();
-        float heightNoise = rand.compute(x, z, 0) * config.heightModifier();
-        float slopeNoise = rand.compute(x, z, 1) * config.slopeModifier();
-        float height = cell.height + heightNoise;
-        float steepness = cell.gradient + slopeNoise;
-        boolean hasSubstrate = Float.isFinite(cell.fluvialBankBaseHeight);
-        float rockHeight = hasSubstrate ? cell.fluvialBankBaseHeight + heightNoise : height;
-        float rockSlope = hasSubstrate ? cell.fluvialBankBaseGradient + slopeNoise : steepness;
-
-        if (rockSlope > config.rockSteepness() || rockHeight > ColumnDecorator.sampleNoise(x, z, config.rockVar(), config.rockMin())) {
+        if (SurfaceErosion.rock(config, rand, cell, pos.getX(), pos.getZ())) {
             return rock(middle);
         }
-
-        if (steepness > config.dirtSteepness() && height > ColumnDecorator.sampleNoise(x, z, config.dirtVar(), config.dirtMin())) {
-            return ground(top);
-        }
-
-        return top;
+        return SurfaceErosion.dirt(config, rand, cell, pos.getX(), pos.getZ()) ? ground(top) : top;
     }
     
     private static BlockState rock(BlockState state) {
@@ -256,7 +212,7 @@ public class ErodeFeature extends Feature<Config> {
         return Blocks.STONE.defaultBlockState();
     }
 
-    private static BlockState ground(BlockState state) {
+    static BlockState ground(BlockState state) {
         if (state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.MYCELIUM)) {
         	return Blocks.COARSE_DIRT.defaultBlockState();
         }
@@ -290,5 +246,10 @@ public class ErodeFeature extends Feature<Config> {
 			Codec.FLOAT.fieldOf("sediment_noise").forGetter(Config::sedimentNoise),
 			Codec.FLOAT.fieldOf("screeValue").forGetter(Config::screeValue)
 		).apply(instance, Config::new));
+
+		/** The values of a preset with the noise and the amount of sediment that TerraForged's erosion had. */
+		public static Config of(SurfaceSettings.Erosion erosion) {
+			return new Config(erosion.rockVariance, erosion.rockMin, erosion.dirtVariance, erosion.dirtMin, erosion.rockSteepness, erosion.dirtSteepness, erosion.screeSteepness, 6F / 255F, 3F / 255F, 256, 3F / 255F, 0.55F);
+		}
 	}
 }

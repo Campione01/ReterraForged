@@ -39,6 +39,7 @@ import raccoonman.reterraforged.client.gui.widget.WidgetList;
 import raccoonman.reterraforged.client.gui.widget.WidgetList.Entry;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.platform.ConfigUtil;
 
 class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, AbstractWidget> {
@@ -215,7 +216,7 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 			) {
 				try(Reader reader = Files.newBufferedReader(presetPath)) {
 					String base = FileNameUtils.getBaseName(presetPath.toString());
-					DataResult<Preset> result = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, JsonParser.parseReader(reader));
+					DataResult<Preset> result = readFile(reader);
 					Optional<Error<Preset>> error = result.error();
 					if(error.isPresent()) {
 						RTFCommon.LOGGER.error(error.get().message());
@@ -228,7 +229,24 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		}
 		return presets;
 	}
-	
+
+	/**
+	 * A player's preset file as the editor shows it. The Terrain scales in a file older than their effect were never seen, so the land the player knows
+	 * comes from 1.0. The same goes for the two snow decorators: the snow the player knows has them off, whatever the file says.
+	 */
+	static DataResult<Preset> readFile(Reader reader) {
+		return Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, JsonParser.parseReader(reader)).map((preset) -> {
+			if (preset.rulesVersion() < WorldRules.TERRAIN_SCALES) {
+				preset.terrain().resetAddedScales();
+			}
+			if (preset.rulesVersion() < WorldRules.SURFACE_SETTINGS) {
+				preset.miscellaneous().naturalSnowDecorator = false;
+				preset.miscellaneous().smoothLayerDecorator = false;
+			}
+			return preset;
+		});
+	}
+
 	/**
 	 * The kinds of preset the list shows: the presets RTF ships in light grey (#AAAAAA, chosen over Love's darker
 	 * built-in grey, which read too dim), the player's own in Love's User gold. Love's Modern and Community kinds have no preset here.
@@ -268,9 +286,10 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 			super(-1, -1, -1, -1, onPress, PresetCategory.of(builtin).style(name));
 			
 			this.name = PresetCategory.of(builtin).style(name);
-			this.preset = preset;
+			// Whatever the editor shows, previews, applies or exports is for a world that does not exist yet.
+			this.preset = preset.forNewWorld();
 			this.builtin = builtin;
-			this.saved = encodeOrNull(preset);
+			this.saved = encodeOrNull(this.preset);
 		}
 		
 		public PresetEntry(Component name, Preset preset, boolean builtin, @Nullable PresetListPage page) {

@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -8,6 +9,8 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.core.registries.BuiltInRegistries;
 import raccoonman.reterraforged.tags.RTFBlockTags;
+import raccoonman.reterraforged.tags.StrataRocks;
+import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -48,7 +51,20 @@ public final class FluvialInputFingerprint {
 		var groups = List.of(RTFBlockTags.SOIL, RTFBlockTags.SEDIMENT, RTFBlockTags.CLAY, RTFBlockTags.ROCK);
 		var tags = groups.stream().map(tag -> registry.getTag(tag).stream().flatMap(set -> set.stream())
 			.map(holder -> holder.unwrapKey().orElseThrow().location().toString()).toList()).toList();
-		return NativeStrata.Input.snapshot(seed, preset.miscellaneous().strataRegionSize, tags, warning);
+		return NativeStrata.Input.snapshot(seed, preset.miscellaneous().strataRegionSize, withRocksOf(preset, tags), warning);
+	}
+
+	/**
+	 * The editor computes landmasses before the data pack of their world is loaded. The rock tag is empty then, or still holds the rocks of
+	 * another preset. What a preset wrote there gives way to this one's rocks, what another data pack wrote stays.
+	 */
+	private static List<List<String>> withRocksOf(Preset preset, List<List<String>> tags) {
+		var filled = tags.stream().allMatch(List::isEmpty) ? NativeStrata.Input.defaults(0L, NativeStrata.DEFAULT_SCALE).tags() : tags;
+		var rocks = StrataRocks.namesOf(preset);
+		if (filled.getLast().equals(rocks) || !StrataRocks.areOfAPreset(filled.getLast())) return tags;
+		var groups = new ArrayList<>(filled);
+		groups.set(groups.size() - 1, rocks);
+		return groups;
 	}
 
 	/** Identity of the terrain and climate inputs sampled by the native runoff producer. */
@@ -125,6 +141,8 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("enhancedCoastRevision", 1);
 		}
 		PresetFingerprinting.copy(encoded, relevant, "climate");
+		PresetFingerprinting.copyRules(encoded, relevant);
+		if (encoded.has(BiomeSettings.KEY)) PresetFingerprinting.copy(encoded, relevant, BiomeSettings.KEY);
 		return relevant;
 	}
 

@@ -22,6 +22,9 @@ import raccoonman.reterraforged.data.worldgen.preset.PresetTerrainTypeNoise;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -168,6 +171,34 @@ class CensusTerrainBatchTest {
         }
     }
 
+    @Test
+    void mixturesWithTheScalesOfTheirLandformsMatchThePointSampler() throws Exception {
+        var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.MIXTURE_SCALES);
+        scaleLandforms(preset.terrain());
+        preset.terrain().general.terrainRegionSize = 300;
+        var oracle = context(preset, 5);
+        var world = context(preset.copy(), 5);
+        try {
+            var point = oracle.generator.getHeightmap();
+            var batch = world.generator.getHeightmap().terrainBatch(256);
+            var x = new float[256];
+            var z = new float[256];
+            int mixtures = 0;
+            for (int stride : new int[] {12, 40, 150}) {
+                for (int i = 0; i < x.length; i++) {
+                    x[i] = (i % 16 - 8) * stride;
+                    z[i] = (i / 16 - 8) * stride;
+                }
+                compare(point, batch, x, z, 256, true);
+                for (var cell : compare(point, batch, x, z, 256, false)) if (cell.terrain.getName().contains("-")) mixtures++;
+            }
+            assertTrue(mixtures > 50, "columns of a mixture: " + mixtures);
+        } finally {
+            world.close();
+            oracle.close();
+        }
+    }
+
     // Small continents and regions, so that dense batches cross their borders, the coast band and skipped continents.
     @Test
     void siteSearchesOverTheLanesMatchThePointSampler() throws Exception {
@@ -221,6 +252,59 @@ class CensusTerrainBatchTest {
         }
     }
 
+    // Small regions, so that a batch crosses several borders and junctions. The widest stride is too wide to group the lanes.
+    // The coastal round is a world whose mixtures have the scales of their landforms.
+    @Test
+    void crossFadedRegionsMatchThePointSampler() throws Exception {
+        for (var shore : new ShoreProfileMode[] {ShoreProfileMode.COASTAL, ShoreProfileMode.LEGACY_DEPTH}) {
+            var preset = TestContexts.preset();
+            if (shore == ShoreProfileMode.COASTAL) {
+                preset = TestContexts.withRules(preset, WorldRules.MIXTURE_SCALES);
+                scaleLandforms(preset.terrain());
+            }
+            preset.terrain().general.crossFadeRegionBorders = true;
+            preset.terrain().general.terrainRegionSize = 300;
+            preset.terrain().volcano.weight = 8.0F;
+            preset.world().properties.shoreProfile = shore;
+            var oracle = context(preset, 7);
+            var world = context(preset.copy(), 7);
+            try {
+                var point = oracle.generator.getHeightmap();
+                var batch = new TerrainBatch(world.generator.getHeightmap(), 256, true);
+                var random = new Random(shore.ordinal());
+                var x = new float[256];
+                var z = new float[256];
+                int faded = 0, fadedMixtures = 0, whole = 0, volcanoes = 0;
+                for (int round = 0; round < 240; round++) {
+                    int stride = new int[] {1, 12, 40, 400}[round % 4], left = random.nextInt(20_000) - 10_000, top = random.nextInt(20_000) - 10_000;
+                    int n = round % 5 == 0 ? 1 + random.nextInt(256) : 256;
+                    for (int i = 0; i < x.length; i++) {
+                        x[i] = left + i % 16 * stride;
+                        z[i] = top + i / 16 * stride;
+                    }
+                    var cells = compare(point, batch, x, z, n, round / 4 % 2 == 0);
+                    // The point sampler has no octaves to share.
+                    if (stride == 1 && n == 256) assertTrue(batch.rowCacheHits() > 0, "round " + round + " left the kernel");
+                    for (int i = 0; i < n; i++) {
+                        var cell = cells[i];
+                        if (cell.continentEdge < point.controlPoints().inland) continue;
+                        if (cell.terrainRegionEdge == 1.0F) whole++;
+                        else {
+                            faded++;
+                            if (cell.terrain.getName().contains("-")) fadedMixtures++;
+                        }
+                        if (cell.terrain == TerrainType.VOLCANO || cell.terrain == TerrainType.VOLCANO_PIPE) volcanoes++;
+                    }
+                }
+                assertTrue(faded > 10_000 && fadedMixtures > 1_000 && whole > 1_000 && volcanoes > 100,
+                        shore + ": " + faded + ", " + fadedMixtures + ", " + whole + ", " + volcanoes);
+            } finally {
+                world.close();
+                oracle.close();
+            }
+        }
+    }
+
     @Test
     void invalidLengthsAreRejectedBeforeSampling() {
         var map = inlandHeightmap();
@@ -236,6 +320,16 @@ class CensusTerrainBatchTest {
         assertThrows(IllegalArgumentException.class, () -> batch.lattice(cells, x, new float[0], 1));
         assertThrows(IllegalArgumentException.class, () -> batch.filters(new Cell[0], x, z, 1));
         assertThrows(IllegalStateException.class, () -> map.terrainBatch(256).cost(null, -1));
+    }
+
+    // Each landform with another height and lift. They act in its mixtures from WorldRules.MIXTURE_SCALES on.
+    private static void scaleLandforms(TerrainSettings terrain) {
+        float scale = 0.6F;
+        for (var landform : List.of(terrain.steppe, terrain.plains, terrain.hills, terrain.dales, terrain.torridonian, terrain.plateau, terrain.badlands)) {
+            landform.baseScale = scale;
+            landform.verticalScale = 3 * scale;
+            scale += 0.2F;
+        }
     }
 
     private static GeneratorContext context(Preset preset, int seed) {

@@ -35,6 +35,11 @@ class CanonicalSettingsFingerprintTest {
         isNamedInTheIdentity("naturalReceivers", "rtf.fluvial.receivers");
     }
 
+    @Test
+    void theDeltaRuleIsNamedInTheIdentity() {
+        isNamedInTheIdentity("riverDeltas", "rtf.fluvial.deltas");
+    }
+
     private static void isNamedInTheIdentity(String entry, String property) {
         var settings = TestContexts.preset().fluvialErosion();
         String given = System.getProperty(property);

@@ -96,14 +96,16 @@ public final class StoredWorldExpressionTest {
 		StoredFormFiles.RETREAT_PROD_ALGORITHM_VERSION, "a53be151129704c4b42046ae1f4cde31359d9090bcc0f1c33de14a303b2ce4c8",
 		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "055d32e948cfcf26f03cfa6ab625f1f31e42e62737beeb6890bcd6ec6f78c7c6",
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "64a5bcb14755f185dff4f38dfd2b0e48cb5bb69a7a688ce3bef9447236a2ffaf",
-		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "f661eed600e6273e8f4d267a02765dc0c1c33c5e7edaab50c0137a5adca63ff4");
+		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "f661eed600e6273e8f4d267a02765dc0c1c33c5e7edaab50c0137a5adca63ff4",
+		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "ef5f17674ff019602c66e0850d89e14db9b4e0132cb7309414ab02f62e5db75c");
 	// Keep the historical LEGACY expression immutable. The same verified payload
 	// rekeyed for the current reader uses the SECTION expression.
 	private static final Map<Integer, String> OVERLAY_SHA256 = Map.of(
 		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, "7dd60a11a2e90d787d2bfb274b245f2bcd9a6447e3a65833983378d3609923ba",
 		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
-		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
+		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
 	private static final String BUMP = "bump PROD_ALGORITHM_VERSION first, then regenerate: ";
 	private static final int STORE_VERSION_OFFSET = 2 * Integer.BYTES;

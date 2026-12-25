@@ -938,12 +938,8 @@ public final class LazyOverlayExperiment {
 					cells.set(z * size.total() + x, backing[size.indexOf(x, z)], lastIndex);
 				}
 			}
-			// As the chunk generator does when the last chunk of a tile is done: the cache forgets the tile.
-			for (int dz = 0; dz < 1 << this.tileSize; dz++) {
-				for (int dx = 0; dx < 1 << this.tileSize; dx++) {
-					context.cache.dropAtChunk(chunkX + dx, chunkZ + dz);
-				}
-			}
+			// As in a world when the last reader of a tile is done: the cache forgets the tile.
+			context.cache.drop(position[0], position[1]);
 			return cells;
 		}
 

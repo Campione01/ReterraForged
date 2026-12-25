@@ -91,6 +91,11 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
+	public boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
+		return this.owner().composeWithShores(cell, x, z, scratch);
+	}
+
+	@Override
 	@Nullable
 	public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
 		return this.owner().hardFaceLayers(x, z, gorge);

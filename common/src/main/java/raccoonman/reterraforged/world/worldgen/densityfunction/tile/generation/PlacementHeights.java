@@ -29,6 +29,15 @@ public final class PlacementHeights {
 	private final int[] late;
 
 	/**
+	 * Upper bound of the heap bytes of one instance without the shared chunks: its planes and those of {@link HeightErosion},
+	 * with room for the brushes, the cells of the sampler and its terrain batch.
+	 * @param side columns along one side of the padded tile
+	 */
+	public static long laneBytes(int side) {
+		return 15L * side * side + (256L << 10);
+	}
+
+	/**
 	 * @param tileChunks power of two of the chunks along a tile
 	 * @param tileBorder chunks of border on each side
 	 */

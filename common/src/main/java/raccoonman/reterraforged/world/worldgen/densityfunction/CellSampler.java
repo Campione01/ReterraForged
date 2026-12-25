@@ -119,12 +119,12 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			return this.cell;
 		}
 
-		private float readChunk(Field field, Tile.Chunk chunk, int blockX, int blockZ, Heightmap heightmap) {
+		private ChunkValues chunkValues(Tile.Chunk chunk) {
 			ChunkValues values = this.chunkValues;
 			if (values == null || values.chunk != chunk) {
 				this.chunkValues = values = new ChunkValues(chunk);
 			}
-			return values.read(field, blockX, blockZ, heightmap);
+			return values;
 		}
 
 		/** Explicit tile-backed climate reads stay accurate even with filteredSamplers disabled. */
@@ -148,13 +148,22 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			this.chunk = chunk;
 		}
 
-		private float read(Field field, int blockX, int blockZ, Heightmap heightmap) {
+		private static int column(int blockX, int blockZ) {
+			return (blockZ & 15) << 4 | blockX & 15;
+		}
+
+		private float[] columns(Field field) {
 			float[] columns = this.read[field.ordinal()];
 			if (columns == null) {
 				this.read[field.ordinal()] = columns = new float[16 * 16];
 				Arrays.fill(columns, Float.NaN);
 			}
-			int column = (blockZ & 15) << 4 | blockX & 15;
+			return columns;
+		}
+
+		private float read(Field field, int blockX, int blockZ, Heightmap heightmap) {
+			float[] columns = this.columns(field);
+			int column = column(blockX, blockZ);
 			float value = columns[column];
 			if (Float.isNaN(value)) {
 				columns[column] = value = field.read(this.chunk.sample(field, blockX, blockZ, this.cell), heightmap);
@@ -168,7 +177,16 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		private Tile.Chunk chunk;
 		private Cache2d cache2d;
 		private int chunkX, chunkZ;
-		
+		/** This field's columns of {@link ChunkValues}, null before the first read in the own chunk. */
+		@Nullable
+		private float[] columns;
+		/** The value of the last column beside the own chunk that a tile gave: noise and aquifers read one from bottom to top. */
+		private double kept;
+		private int keptX, keptZ;
+		/** {@link WorldLookup#cacheIdentity} of the lookup that gave the kept value, null before the first one. */
+		@Nullable
+		private Object keptLookupIdentity;
+
 		public CacheChunk(@Nullable Tile.Chunk chunk, @Nullable Cache2d cache2d, int chunkX, int chunkZ) {
 			this.chunk = chunk;
 			this.cache2d = cache2d != null ? cache2d : new Cache2d();
@@ -180,27 +198,53 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		public double compute(FunctionContext ctx) {
 			int blockX = ctx.blockX();
 			int blockZ = ctx.blockZ();
-			int chunkX = SectionPos.blockToSectionCoord(blockX);
-			int chunkZ = SectionPos.blockToSectionCoord(blockZ);
 			WorldLookup worldLookup = CellSampler.this.deferredLookup.get();
 			if(worldLookup == null) {
 				return 0.0D;
 			}
+			// Also for a value that was read before: this refuses a dimension whose landscape is gone.
+			Heightmap heightmap = worldLookup.getHeightmap();
+			// Asked at every read: a search can begin and end between two reads of one column.
 			boolean searching = worldLookup.inBoundedSearch();
+			boolean chunkBound = this.chunk != null && !searching;
+			if (chunkBound) {
+				if (this.chunkX == SectionPos.blockToSectionCoord(blockX) && this.chunkZ == SectionPos.blockToSectionCoord(blockZ)) {
+					return this.readOwn(blockX, blockZ, heightmap);
+				}
+				if (this.keptX == blockX && this.keptZ == blockZ && this.keptLookupIdentity == worldLookup.cacheIdentity()) {
+					return this.kept;
+				}
+			}
 			CellSamples land = searching ? HydrologySearch.landSamples() : null;
 			if (land != null) {
 				return land.read(CellSampler.this.field, worldLookup, blockX, blockZ);
 			}
-			boolean chunkBound = this.chunk != null && !searching;
-			if (chunkBound && this.chunkX == chunkX && this.chunkZ == chunkZ) {
-				return this.cache2d.readChunk(CellSampler.this.field, this.chunk, blockX, blockZ, worldLookup.getHeightmap());
-			}
 			boolean load = this.cache2d.loadsTiles() || worldLookup.requiresSamplerTile(this.chunk != null);
+			boolean fromTile = chunkBound && load;
 			// Aquifer centres can be off the quart grid. Both chunks must read the same block.
-			Cell cell = chunkBound && load
+			Cell cell = fromTile
 				? this.cache2d.sampleBlock(worldLookup, blockX, blockZ, false, true)
 				: this.cache2d.sampleQuart(worldLookup, blockX, blockZ, false, load);
-			return CellSampler.this.field.read(cell, worldLookup.getHeightmap());
+			double value = CellSampler.this.field.read(cell, heightmap);
+			// A value read without its tile is not kept: it changes when the tile is there.
+			return fromTile ? this.keep(worldLookup, blockX, blockZ, value) : value;
+		}
+
+		private float readOwn(int blockX, int blockZ, Heightmap heightmap) {
+			if (this.columns != null) {
+				float value = this.columns[ChunkValues.column(blockX, blockZ)];
+				if (!Float.isNaN(value)) return value;
+			}
+			ChunkValues values = this.cache2d.chunkValues(this.chunk);
+			this.columns = values.columns(CellSampler.this.field);
+			return values.read(CellSampler.this.field, blockX, blockZ, heightmap);
+		}
+
+		private double keep(WorldLookup lookup, int blockX, int blockZ, double value) {
+			this.keptLookupIdentity = lookup.cacheIdentity();
+			this.keptX = blockX;
+			this.keptZ = blockZ;
+			return this.kept = value;
 		}
 
 		@Override

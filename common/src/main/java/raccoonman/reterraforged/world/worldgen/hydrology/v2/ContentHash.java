@@ -175,6 +175,12 @@ public final class ContentHash {
             md.update((byte) 'G');
             floats(md, v.shoulder);
         }
+        if (v.deltas != null) {
+            md.update((byte) 'D');
+            ints(md, v.deltas.cells());
+            shorts(md, v.deltas.columns());
+            md.update(v.deltas.widths());
+        }
         floats(md, v.lakeLevel);
         ints(md, v.lakeNodes);
         ints(md, v.cellStart);

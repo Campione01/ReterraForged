@@ -166,6 +166,7 @@ class TileSingleFlightTest {
 				assertInstanceOf(IllegalStateException.class, failure.getCause());
 				assertEquals("generation fails", failure.getCause().getMessage());
 			}
+			TestTiles.finishReaders(tiles, 1, 1);
 			for (int i = 0; i < 100; i++) {
 				assertThrows(IllegalStateException.class, () -> tiles.provide(1, 1));
 			}

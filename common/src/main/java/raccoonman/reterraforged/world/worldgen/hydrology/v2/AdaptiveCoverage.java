@@ -443,11 +443,25 @@ public final class AdaptiveCoverage {
     }
 
     static AdaptiveCoverage read(FactsInput input, int count) throws IOException {
-        var bounds = new Bounds(input.getInt(), input.getInt(), input.getInt(), input.getInt());
-        var profile = new Profile(input.getInt(), input.getInt(), input.getInt());
-        int sampledNodes = input.getInt();
-        if (count > sampledNodes || count > bounds.area()) throw new IllegalArgumentException("invalid adaptive coverage node count");
-        var leaves = new FactsInput.Ints(input, Math.multiplyExact(count, STRIDE));
-        return new AdaptiveCoverage(bounds, profile, sampledNodes, leaves);
+        var frame = Frame.read(input, count);
+        return frame.coverage(new FactsInput.Ints(input, frame.leafInts()));
+    }
+
+    /** What the payload says in front of the leaves. */
+    record Frame(Bounds bounds, Profile profile, int sampledNodes, int leaves) {
+        static final int BYTES = HEADER_INTS * Integer.BYTES;
+
+        static Frame read(FactsInput input, int count) throws IOException {
+            var bounds = new Bounds(input.getInt(), input.getInt(), input.getInt(), input.getInt());
+            var profile = new Profile(input.getInt(), input.getInt(), input.getInt());
+            int sampledNodes = input.getInt();
+            if (count > sampledNodes || count > bounds.area()) throw new IllegalArgumentException("invalid adaptive coverage node count");
+            return new Frame(bounds, profile, sampledNodes, count);
+        }
+
+        int leafInts() { return Math.multiplyExact(leaves, STRIDE); }
+
+        /** Checks the leaves, which are all in place. */
+        AdaptiveCoverage coverage(FactsInput.Ints values) { return new AdaptiveCoverage(bounds, profile, sampledNodes, values); }
     }
 }

@@ -36,6 +36,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSamples;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.feature.ErodeFeatureDesertTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
@@ -276,10 +277,10 @@ class A8CacheMatrixTest {
 		for (State state : State.values()) {
 			if (state == State.OWNER_ONLY) RealIslandCacheMatrixTest.dropAll(context.cache, neighbors);
 			if (state == State.EMPTY) {
-				int side = local.getChunksSize().size();
-				for (int i = 0; i < side * side; i++) {
-					if (i == side * side - 1) assertSame(local, context.cache.provideIfPresent(owner.x, owner.z));
-					context.cache.dropAtChunk(owner.x * side + i % side, owner.z * side + i / side);
+				var readers = TestTiles.readers(owner.x, owner.z);
+				for (ChunkPos reader : readers) {
+					if (reader == readers.getLast()) assertSame(local, context.cache.provideIfPresent(owner.x, owner.z));
+					context.cache.dropAtChunk(reader.x, reader.z);
 				}
 				assertNull(context.cache.provideIfPresent(owner.x, owner.z));
 			}

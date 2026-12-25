@@ -115,6 +115,9 @@ final class ColumnComposer {
         return (marks & SHAPED | flags & FLOORS | (marks & StoredForm.RAISED) * (flags & StoredForm.OCEAN)) == 0;
     }
 
+    /** Whether floors, lakes, belts, terraces or deposits have a part in the ground of a column. The arguments as for {@link #plain}. */
+    static boolean shaped(int marks, int flags) { return (marks & SHAPED | flags & FLOORS) != 0; }
+
     /** The answer for a column the overlay does not decide, and the scratch the phases hand on. */
     private static void reset(BlockSample out, double base, double waterSearch) {
         out.exactColumn = null;
@@ -332,6 +335,11 @@ final class ColumnComposer {
                 wetChannel(r, base, hgt, out.waterSegment, out.waterParameter, nd, gorgeCandidates, out);
                 if (t.joins != null && withJoins) t.joins.apply(x, z, base, out);
                 return true;
+            }
+            // Channels shape no ground below the sea, and nobody has asked how far their water is.
+            if (!waterDistance && hgt < r.h.seaLevel && base < r.h.seaLevel) {
+                out.height = hgt;
+                return false;
             }
         }
         beginChannels(t, firstRow, out);

@@ -35,6 +35,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler.Field;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup;
 
@@ -291,7 +292,8 @@ class DirectCellSampleTest {
 	}
 
 	private static void forgetTile(GeneratorContext context) {
-		for (int chunk = 0; chunk < 1 << 2 * TestContexts.TILE_SIZE; chunk++) context.cache.dropAtChunk(CENTER_CHUNK, CENTER_CHUNK);
+		int tile = context.cache.chunkToTile(CENTER_CHUNK);
+		TestTiles.finishReaders(context.cache, tile, tile);
 		assertNull(context.cache.provideAtChunkIfPresent(CENTER_CHUNK, CENTER_CHUNK));
 	}
 

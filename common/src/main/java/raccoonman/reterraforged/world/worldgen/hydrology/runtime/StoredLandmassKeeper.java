@@ -29,6 +29,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPre
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryNeed;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 
 /**
  * Keeps landmasses in the world's {@link LandmassStore}.
@@ -112,6 +113,11 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 		return this.recall(plan, this.lookup(plan.id()), plan.identity() != null);
 	}
 
+	@Override
+	public boolean keeps(LandmassSource.Plan plan) throws IOException {
+		return this.lookup(plan.id()).state() == LandmassStore.State.COMMITTED;
+	}
+
 	/** Review B m7: retry a heap-refused entry read after the shared collection, outside the store's locks. */
 	private LandmassStore.Lookup lookup(String domainId) throws IOException {
 		try {
@@ -191,7 +197,7 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 				0L), false);
 		}
 		try {
-			Kept kept = this.open(entry, true);
+			Kept kept = this.open(entry, true, HydrologyWorkers.capacity());
 			this.opened.increment();
 			return new Recall(kept, false);
 		} catch (StoredLandmassException unusable) {
@@ -247,7 +253,9 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 		if (!computed.geometry().isEmpty()) write = Math.max(write, StoredFormFiles.aprioriEnvelopeBytes(LandmassStore.LIMITS));
 
 		// verifyContent decodes the vectors first, then all tiles, then hashes the
-		// complete form. Only its index survives into the companion write.
+		// complete form. Only its index survives into the companion write. It runs when
+		// the store already has this landmass of another profile. The check of files just
+		// written keeps no second copy and stays below it.
 		long tiles = Math.max(raster.read(), Math.addExact(raster.columns(), vectors.hash()));
 		long verify = Math.addExact(raster.index(), Math.addExact(vectors.retained(), tiles));
 		long peak = Math.max(write, Math.max(raster.opening(), verify));
@@ -295,7 +303,7 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 				compression.closeAndAwait();
 			}
 			boolean recalled = !result.entryWritten();
-			Kept kept = this.open(result.entry(), recalled);
+			Kept kept = this.open(result.entry(), recalled, workers);
 			if (recalled) this.opened.increment();
 			else this.committed.increment();
 			if (result.entryWritten() && !result.rasterWritten()) {
@@ -337,13 +345,18 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 		}
 	}
 
-	private Kept open(LandmassEntry entry, boolean recalled) throws StoredLandmassException {
+	private Kept open(LandmassEntry entry, boolean recalled, int workers) throws StoredLandmassException {
 		LandmassStore.Opened opened;
+		// The workers are as urgent as the caller, but never above the chunk workers.
+		int priority = Math.min(Thread.NORM_PRIORITY, Thread.currentThread().getPriority());
+		var reading = new HydrologyScheduler(new HydrologyScheduler.Config("RTF-Fluvial-Landmass-Open", 1, workers, 4, priority));
 		try {
-			opened = this.store.open(entry, this.cacheTiles);
+			opened = this.store.open(entry, this.cacheTiles, reading);
 		} catch (RuntimeException failure) {
 			checkMemoryFailure(failure);
 			throw failure;
+		} finally {
+			reading.closeAndAwait();
 		}
 		LandmassEntry.StoredFormRef stored = entry.storedForm();
 		return new Kept(opened.island(), null, false, recalled, entry.nodeBudget(), stored.storedFormHash().value(),

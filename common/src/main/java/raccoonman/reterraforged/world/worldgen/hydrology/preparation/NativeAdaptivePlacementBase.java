@@ -2,9 +2,11 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.Predicate;
 
@@ -24,6 +26,8 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.T
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Refusal;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
 /**
@@ -91,6 +95,7 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		this.ahead = pages;
 	}
 	private @Nullable Tiles tiles;
+	private @Nullable PlacementRows rows;
 
 	/** Renders the heights of whole tiles for this one owner. */
 	private interface Tiles extends AutoCloseable {
@@ -156,12 +161,22 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 			this.layout = layout;
 		}
 
+		// The next tile of a walk mostly borders on one of the last two.
+		private int chunks() {
+			return 2 * Size.chunks(this.layout.tileSize(), this.layout.borderChunks()).arraySize();
+		}
+
+		/** What {@link #tileWorkspaceBytes} grants beyond the cached tiles and this renderer. The cells it counts are never allocated. */
+		private long spareBytes() {
+			long cache = (long) this.layout.cacheTiles() * this.layout.blocks().size() * this.layout.blocks().size() * Float.BYTES;
+			return tileWorkspaceBytes(this.terrain, this.layout) - cache - PlacementHeights.laneBytes(this.layout.blocks().total())
+				- (long) this.chunks() * PlacementChunks.CHUNK_BYTES;
+		}
+
 		@Override public void render(int tileX, int tileZ, float[] core, Runnable checkCancelled) {
 			if (this.heights == null) {
-				// The next tile of a walk mostly borders on one of the last two.
-				int chunks = 2 * Size.chunks(this.layout.tileSize(), this.layout.borderChunks()).arraySize();
 				this.heights = new PlacementHeights(this.terrain, new PlacementChunks(this.terrain.generator.getHeightmap(),
-					NativeAdaptivePlacementBase.this.placement, chunks), this.layout.tileSize(), this.layout.borderChunks());
+					NativeAdaptivePlacementBase.this.placement, this.chunks()), this.layout.tileSize(), this.layout.borderChunks());
 			}
 			this.heights.render(tileX, tileZ, core, NativeAdaptivePlacementBase.this.shorePages == null ? checkCancelled : () -> {
 				if (Thread.currentThread().isInterrupted()) throw new CancellationException("Shore erosion interrupted");
@@ -281,6 +296,56 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		return value;
 	}
 
+	/** Whether every tile that the inclusive box of blocks meets is certified. Renders nothing. */
+	boolean covers(int minX, int minZ, int maxX, int maxZ) {
+		int lastX = Math.floorDiv(maxX, this.tileSide), lastZ = Math.floorDiv(maxZ, this.tileSide);
+		for (int tileZ = Math.floorDiv(minZ, this.tileSide); tileZ <= lastZ; tileZ++) {
+			this.control.check();
+			for (int tileX = Math.floorDiv(minX, this.tileSide); tileX <= lastX; tileX++) if (!this.admitted(tileX, tileZ)) return false;
+		}
+		return true;
+	}
+
+	/** The next reads go through the inclusive box of blocks in rows of z, until the next call. The heights are the same without it. */
+	void scan(int minX, int minZ, int maxX, int maxZ, RowParallel workers) {
+		this.rows = this.rows(Math.floorDiv(minX, this.tileSide), Math.floorDiv(minZ, this.tileSide),
+			Math.floorDiv(maxX, this.tileSide), Math.floorDiv(maxZ, this.tileSide), null, workers);
+	}
+
+	/** As above for the columns in rows of z, each with the blocks up to {@code reach} around it. */
+	void scan(Set<Q4PlacementGate.Column> columns, int reach, RowParallel workers) {
+		int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+		for (var column : columns) {
+			minX = Math.min(minX, column.x() - reach);
+			minZ = Math.min(minZ, column.z() - reach);
+			maxX = Math.max(maxX, column.x() + reach);
+			maxZ = Math.max(maxZ, column.z() + reach);
+		}
+		this.rows = null;
+		if (columns.isEmpty()) return;
+		int firstX = Math.floorDiv(minX, this.tileSide), firstZ = Math.floorDiv(minZ, this.tileSide);
+		int lastX = Math.floorDiv(maxX, this.tileSide), lastZ = Math.floorDiv(maxZ, this.tileSide), width = lastX - firstX + 1;
+		var wanted = new BitSet();
+		for (var column : columns) {
+			int left = Math.floorDiv(column.x() - reach, this.tileSide) - firstX, right = Math.floorDiv(column.x() + reach, this.tileSide) - firstX;
+			int bottom = Math.floorDiv(column.z() + reach, this.tileSide) - firstZ;
+			for (int row = Math.floorDiv(column.z() - reach, this.tileSide) - firstZ; row <= bottom; row++) {
+				wanted.set(row * width + left, row * width + right + 1);
+			}
+		}
+		this.rows = this.rows(firstX, firstZ, lastX, lastZ, wanted, workers);
+	}
+
+	/** Null if the cache already holds what a scan of these tiles needs, or if the price trace has to attribute every tile to its read. */
+	private @Nullable PlacementRows rows(int firstX, int firstZ, int lastX, int lastZ, @Nullable BitSet wanted, RowParallel workers) {
+		int width = lastX - firstX + 1;
+		long tiles = wanted == null ? (long) width * (lastZ - firstZ + 1) : wanted.cardinality();
+		if (tiles <= this.cacheTiles || !(this.tiles instanceof HeightTiles own)) return null;
+		return PlacementRows.over(firstX, firstZ, lastX, lastZ, own.terrain, this.placement, own.layout, own.spareBytes(), this.control,
+			(x, z) -> (wanted == null || wanted.get((z - firstZ) * width + x - firstX)) && !this.heights.containsKey(key(x, z)) && this.admitted(x, z),
+			workers, count -> this.tileGenerations += count);
+	}
+
 	int tileSide() {
 		return this.tileSide;
 	}
@@ -312,6 +377,10 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 	}
 
 	private float[] tile(Tiles tiles, int tileX, int tileZ, Runnable checkCancelled, boolean certified) {
+		if (this.rows != null) {
+			float[] core = this.rows.tile(tileX, tileZ);
+			if (core != null) return core;
+		}
 		long key = key(tileX, tileZ);
 		float[] reuse;
 		synchronized (this.heights) {
@@ -376,6 +445,7 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 			this.heights.clear();
 		}
 		this.ahead = Long2ObjectMaps.emptyMap();
+		this.rows = null;
 		Tiles tiles = this.tiles;
 		this.tiles = null;
 		if (tiles != null) tiles.close();

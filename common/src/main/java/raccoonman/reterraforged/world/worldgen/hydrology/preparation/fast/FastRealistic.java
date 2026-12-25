@@ -2,6 +2,8 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast;
 
 import java.util.function.IntPredicate;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
@@ -15,6 +17,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeEvolution;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeFillReturn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StreamPowerIncision;
@@ -52,7 +55,8 @@ public final class FastRealistic {
 		long conditioningNanos, long routingNanos, long incisionNanos, long networkNanos) {
 	}
 
-	record Routed(Result result, FlowRouting routing, ClimateRunoffControls.Receipt runoffReceipt) {}
+	/** @param rivers what the rivers have brought to the sea, or null in a solve without deltas */
+	record Routed(Result result, FlowRouting routing, ClimateRunoffControls.Receipt runoffReceipt, @Nullable RiverDeltas.Rivers rivers) {}
 
 	public static Result solve(HydrologyInput input) {
 		return solve(input, DEFAULT);
@@ -230,7 +234,10 @@ public final class FastRealistic {
 			initialReshaped, initialDrained, deltas.nodes, deltas.volume, 0,
 			deltas.inletVolume,
 			conditioned - start, routed - conditioned, incised - routed, networkBuilt - incised);
-		return new Routed(result, routing, runoff == null ? null : runoff.receipt());
+		// The columns of the river network have gone. The one that this takes fits in their place.
+		var rivers = channels.naturalCourses && RiverDeltas.enabled()
+			? RiverDeltas.rivers(input, terrain, network, flow, correction, new float[lattice.size]) : null;
+		return new Routed(result, routing, runoff == null ? null : runoff.receipt(), rivers);
 	}
 
 	private record Boundary(byte[] kind, boolean[] cut, byte[] divide) {

@@ -81,6 +81,8 @@ public class Cell {
     public float fluvialBankBaseGradient;
     // A lake cell far enough inside its lake to take the river climate (FluvialMarks.afterClimate).
     public boolean fluvialRiverClimate;
+    // New land of a delta, or an arm of it too narrow for the river biome: wetland whatever climate makes of it (FluvialMarks.afterClimate).
+    public boolean fluvialWetland;
     // The exact bed and water top of a narrow overlay channel, sampled at its block coordinates.
     // Height retains the baseline terrain used by the coarse density and climate samplers.
     public @Nullable RillPlan.Column fluvialRill;
@@ -140,6 +142,7 @@ public class Cell {
         this.fluvialBankBaseHeight = other.fluvialBankBaseHeight;
         this.fluvialBankBaseGradient = other.fluvialBankBaseGradient;
         this.fluvialRiverClimate = other.fluvialRiverClimate;
+        this.fluvialWetland = other.fluvialWetland;
         this.fluvialRill = other.fluvialRill;
         this.fluvialBlock = other.fluvialBlock;
         this.fluvialLakeLandBiome = other.fluvialLakeLandBiome;

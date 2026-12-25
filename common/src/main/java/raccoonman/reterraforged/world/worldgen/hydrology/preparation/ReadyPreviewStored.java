@@ -13,6 +13,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /** Provisional geometry directly from the already published rasters, vectors and block facts. */
 final class ReadyPreviewStored {
+	/** Below every ground, blocks. */
+	private static final double UNKNOWN_FLOOR = -1.0e6;
 	private final Island island;
 	private final StoredForm.Header header;
 	private final ChannelVectors vectors;
@@ -114,6 +116,33 @@ final class ReadyPreviewStored {
 			out.water = column.waterTopY() == Round6Contracts.NO_Y ? Double.NaN : column.waterTopY();
 			out.wet = column.wet();
 		}
+		return true;
+	}
+
+	/**
+	 * Lays the river deltas over a sampled column by the rule of the reader.
+	 *
+	 * @param height ground in blocks, NaN when unknown; below unknown ground only water is known to be sea
+	 * @param water  water surface in blocks, NaN when dry
+	 * @return whether a delta changed the column; only then height, water, width and wet kind of {@code out} are set
+	 */
+	boolean applyDelta(int x, int z, double height, double water, Sample out) {
+		if (this.vectors.deltas == null) return false;
+		if (!Double.isFinite(height)) {
+			if (!Double.isFinite(water)) return false;
+			height = UNKNOWN_FLOOR;
+		}
+		var point = out.classification;
+		point.owned = true;
+		point.landform = BlockSample.NONE;
+		point.height = height;
+		point.water = water;
+		this.vectors.deltas.apply(x, z, height, this.header.seaLevel, point);
+		if (point.landform == BlockSample.NONE && point.height == height) return false;
+		out.height = point.height;
+		out.water = point.water;
+		out.channelWidth = point.landform == BlockSample.DELTA_ARM ? point.channelWidth : Double.NaN;
+		out.wet = point.landform == BlockSample.DELTA_ARM ? WetKind.RIVER : Double.isFinite(point.water) ? WetKind.SEA : WetKind.DRY;
 		return true;
 	}
 

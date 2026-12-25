@@ -119,6 +119,44 @@ class HydrologySearchWorldgenTest {
 	}
 
 	@Test
+	void aSearchBetweenTwoReadsOfOneColumnReadsItsOwnTerrainAndLeavesThatOfGeneration() {
+		var overlay = new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return false; }
+			@Override public void mark(Cell cell, float x, float z) { throw new AssertionError(); }
+			@Override public boolean compose(Cell cell, float x, float z) { throw new AssertionError(); }
+		};
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), SEED,
+			TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		try {
+			int chunkX = 3, chunkZ = -7, minX = chunkX << 4, minZ = chunkZ << 4;
+			var reader = context.cache.provideAtChunk(chunkX, chunkZ).getChunkReader(chunkX, chunkZ);
+			var local = new CellSampler(() -> context.lookup, CellSampler.Field.HEIGHT).new CacheChunk(reader, null, chunkX, chunkZ);
+			int ownDifferent = 0, besideDifferent = 0;
+			// The corners of the chunk's noise cells; those at 16 lie in the next chunks.
+			for (int x = minX; x <= minX + 16; x += 4) {
+				for (int z = minZ; z <= minZ + 16; z += 4) {
+					var at = new DensityFunction.SinglePointContext(x, 64, z);
+					double generated = context.cache.provideAtChunk(x >> 4, z >> 4).lookup(x, z).height;
+					assertEquals(generated, local.compute(at));
+					double searched;
+					try (var search = HydrologySearch.open(overlay, false, () -> 0L)) {
+						searched = local.compute(at);
+						assertEquals((double) new CellSampler.Cache2d().getAndUpdate(context.lookup, x, z, true).height, searched);
+					}
+					assertEquals(generated, local.compute(at));
+					if (searched == generated) continue;
+					if (x == minX + 16 || z == minZ + 16) besideDifferent++;
+					else ownDifferent++;
+				}
+			}
+			assertTrue(ownDifferent > 0 && besideDifferent > 0, "terrain that the tile filters leave alone would hide which one was read");
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
 	void aStructureSearchReadsTheTerrainOfGenerationOrTheLandAndLeavesNoTileBehind() {
 		class Decisions implements FluvialOverlay, FluvialOverlay.Lazy {
 			boolean available;

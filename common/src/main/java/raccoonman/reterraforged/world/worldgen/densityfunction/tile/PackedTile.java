@@ -34,7 +34,7 @@ final class PackedTile extends Tile {
 		BEACH_NOISE = 31, FLUVIAL_WATER_LEVEL = 32, FLUVIAL_BANK_BASE_HEIGHT = 33, FLUVIAL_BANK_BASE_GRADIENT = 34, FLUVIAL_FLAGS = 35,
 		FLUVIAL_RILL = 36, FLUVIAL_BLOCK = 37, FLUVIAL_LAKE_LAND_BIOME = 38, VALUES = 39;
 	// The parts of FLUVIAL_FLAGS, which also holds the erosion mask.
-	private static final int EROSION_MASK = 1, GORGE_WALL = 2, RIVER_CLIMATE = 4, LANDFORM_SHIFT = 3, TERRACE_SHIFT = 11;
+	private static final int EROSION_MASK = 1, GORGE_WALL = 2, RIVER_CLIMATE = 4, LANDFORM_SHIFT = 3, TERRACE_SHIFT = 11, WETLAND = 1 << 19;
 	// In front of a row there is a long for each chunk with the bit where its columns begin and, in the high half, the bits of one column,
 	// and one for each value of the chunk with the lowest value and, in the high half, its first bit in the column and its width.
 	private static final int HEAD_BYTES = Long.BYTES * (1 + VALUES), WIDTH_BITS = 6, WIDTH_MASK = (1 << WIDTH_BITS) - 1;
@@ -135,6 +135,7 @@ final class PackedTile extends Tile {
 		into.erosionMask = (flags & EROSION_MASK) != 0;
 		into.fluvialGorgeWall = (flags & GORGE_WALL) != 0;
 		into.fluvialRiverClimate = (flags & RIVER_CLIMATE) != 0;
+		into.fluvialWetland = (flags & WETLAND) != 0;
 		into.fluvialLandform = (byte) (flags >> LANDFORM_SHIFT);
 		into.fluvialTerraceLevel = (byte) (flags >> TERRACE_SHIFT);
 		into.fluvialRill = (RillPlan.Column) this.facts[value(row, head, column, FLUVIAL_RILL)];
@@ -336,7 +337,7 @@ final class PackedTile extends Tile {
 			to[FLUVIAL_BANK_BASE_GRADIENT * COLUMNS + column] = Float.floatToRawIntBits(cell.fluvialBankBaseGradient);
 			to[FLUVIAL_FLAGS * COLUMNS + column] = (cell.erosionMask ? EROSION_MASK : 0) | (cell.fluvialGorgeWall ? GORGE_WALL : 0)
 				| (cell.fluvialRiverClimate ? RIVER_CLIMATE : 0) | (cell.fluvialLandform & 0xFF) << LANDFORM_SHIFT
-				| (cell.fluvialTerraceLevel & 0xFF) << TERRACE_SHIFT;
+				| (cell.fluvialTerraceLevel & 0xFF) << TERRACE_SHIFT | (cell.fluvialWetland ? WETLAND : 0);
 			to[FLUVIAL_RILL * COLUMNS + column] = cell.fluvialRill == null ? 0 : this.fact(cell.fluvialRill);
 			to[FLUVIAL_BLOCK * COLUMNS + column] = cell.fluvialBlock == null ? 0 : this.fact(cell.fluvialBlock);
 			to[FLUVIAL_LAKE_LAND_BIOME * COLUMNS + column] = cell.fluvialLakeLandBiome == null ? 0 : this.lakeLandBiome(cell.fluvialLakeLandBiome);

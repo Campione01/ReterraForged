@@ -58,6 +58,11 @@ final class FactsInput {
         return stream.readLong();
     }
 
+    void getBytes(byte[] target, int offset, int length) throws IOException {
+        take(length);
+        stream.readFully(target, offset, length);
+    }
+
     double getDouble() throws IOException {
         take(Double.BYTES);
         return stream.readDouble();
@@ -108,6 +113,30 @@ final class FactsInput {
                 input.stream.readFully(buffer.array(), 0, bytes);
                 buffer.asIntBuffer().get(page);
                 pages[p] = page;
+            }
+        }
+
+        /** Values that put() brings in. A page exists as soon as one of its values has arrived. */
+        Ints(int length) {
+            this.length = length;
+            pages = new int[Math.ceilDiv(length, PAGE)][];
+        }
+
+        /** Big-endian values from the index on. Several threads can bring in different values at once. */
+        void put(int index, byte[] bytes, int offset, int count) {
+            var source = ByteBuffer.wrap(bytes, offset, count * Integer.BYTES).asIntBuffer();
+            while (count > 0) {
+                int at = index & (PAGE - 1), n = Math.min(count, PAGE - at);
+                source.get(page(index >>> SHIFT), at, n);
+                index += n;
+                count -= n;
+            }
+        }
+
+        private int[] page(int number) {
+            synchronized (pages) {
+                if (pages[number] == null) pages[number] = new int[Math.min(PAGE, length - (number << SHIFT))];
+                return pages[number];
             }
         }
 

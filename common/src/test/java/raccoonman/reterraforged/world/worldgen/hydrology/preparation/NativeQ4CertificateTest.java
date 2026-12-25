@@ -227,23 +227,21 @@ class NativeQ4CertificateTest {
         assertFalse(gate.retainFrame());
         assertTrue(new NativeQ4Placement(new Levels(256, 8), true).retainFrame());
         var a = Q4CertificateTest.receipt();
-        var wet = new java.util.HashSet<Column>();
+        var wet = new java.util.LinkedHashSet<Column>();
         for (int z = -4; z <= 8; z++) for (int x = 1; x <= 21; x++) {
             if (x != 1 || z != 0) wet.add(new Column(x, z));
         }
-        assertEquals(java.util.List.copyOf(Set.copyOf(wet)),
-            java.util.List.copyOf(Q4PlacementGate.verificationOrder(a.retainedWet())));
+        assertEquals(List.copyOf(wet), List.copyOf(a.retainedWet()));
         var old = new Admission(a.epoch(), a.lakeKey(), a.inlet(), a.wetReceiver(), a.wetAnchor(), a.outlet(),
             a.latticeSpacing(), a.paidArea(), a.paidColumns(), a.wetBefore(), a.paidVolume(), a.refundedVolume(),
-            a.lakeWater(), Set.of(new Column(1, 0)), null, Set.copyOf(wet),
-            Map.copyOf(a.protectedBlocks()), Set.copyOf(a.drySupport()), a.minimumMeanDepth());
+            a.lakeWater(), Set.of(new Column(1, 0)), null, wet,
+            new java.util.LinkedHashMap<>(a.protectedBlocks()), Set.copyOf(a.drySupport()), a.minimumMeanDepth());
         var left = new Trace();
         var right = new Trace();
         legacyPacked(old, left);
         gate.verifyFinalNative(right.traced(true), a, right);
         assertEquals(left.calls, right.calls);
-        long order = Q4LakePlacement.actualVerificationOrderBytes(wet.size());
-        assertEquals(order + Q4LakePlacement.actualPlansBytes(4, true), java.util.Collections.max(grants));
+        assertEquals(Q4LakePlacement.actualPlansBytes(4, true), java.util.Collections.max(grants));
         assertEquals(0L, grants.getLast());
 
         // Same Column.hashCode: the first dense scan reaches the negative z coordinate first.

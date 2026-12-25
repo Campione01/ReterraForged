@@ -20,6 +20,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainD
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -68,7 +69,7 @@ public final class OlderBuildFiles {
 			HydrologyArtifactStore.Mode.PREVIEW);
 		artifacts.writeRaster(keys.raster(), header, StoredFormFiles.rasterTiles(form));
 		Files.write(storeDirectory.resolve(keys.vectors().fileName()), StoredFormFiles.vectorsFile(keys, domainId, form, HydrologyArtifactCodecs.production(),
-			LandmassStore.LIMITS));
+			LandmassStore.LIMITS, HydrologyParallelism.direct()));
 		var index = RasterContainer.openIndex(storeDirectory.resolve(keys.raster().fileName()), keys.raster(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS);
 		return new Written(keys, form, algorithm, index);
 	}

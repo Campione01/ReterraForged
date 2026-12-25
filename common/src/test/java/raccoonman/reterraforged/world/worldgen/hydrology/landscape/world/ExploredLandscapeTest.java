@@ -15,8 +15,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,9 +26,21 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.world.level.storage.PrimaryLevelData;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.server.ExplorationHooks;
 import raccoonman.reterraforged.test.TestDeadlines;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegistry;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
@@ -34,6 +48,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RepositoryFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.CanonicalRepositoryFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseLandBitmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseMask;
@@ -220,14 +235,90 @@ class ExploredLandscapeTest {
 		return lookups;
 	}
 
+	/** A server that starts: its world was entered before, with a player who left at this place, or without one. */
+	private static MinecraftServer server(Class<? extends MinecraftServer> type, boolean entered, BlockPos spawn, @Nullable CompoundTag player) throws Exception {
+		var server = ExplorationHintsTest.allocate(type);
+		var world = ExplorationHintsTest.allocate(PrimaryLevelData.class);
+		ExplorationHintsTest.set(PrimaryLevelData.class, world, "initialized", entered);
+		ExplorationHintsTest.set(PrimaryLevelData.class, world, "spawnPos", spawn);
+		ExplorationHintsTest.set(PrimaryLevelData.class, world, "loadedPlayerTag", player);
+		ExplorationHintsTest.set(MinecraftServer.class, server, "worldData", world);
+		return server;
+	}
+
+	private static CompoundTag player(String dimension, BlockPos place) {
+		var tag = new CompoundTag();
+		tag.putString("Dimension", dimension);
+		var position = new ListTag();
+		for (int part : new int[] {place.getX(), place.getY(), place.getZ()}) position.add(DoubleTag.valueOf(part + 0.5));
+		tag.put("Pos", position);
+		return tag;
+	}
+
+	/** Binds the Overworld of this server as a level does, and gives the landmasses that have been opened when nothing is asked for any more. */
+	private List<ExplorationStatus.Entry> bound(MinecraftServer server, LandmassStore store, SeededSource source) throws Exception {
+		var landscape = new ExploredLandscape(store, source, source.bitmap(), store.identity().unitsPerNormalized(), fixture.preset.fluvialErosion().quality,
+			8, this.info::add, this.warn::add);
+		var levels = new FluvialOverlayRegistry(this.warn::add);
+		FluvialOverlaySource opens = new FluvialOverlaySource() {
+			@Override public FluvialOverlay load(FluvialOverlayRequest request) { return landscape.overlay(); }
+
+			@Override public Loaded open(FluvialOverlayRequest request) { return new Loaded(landscape.overlay(), landscape); }
+		};
+		var bound = new FluvialWorldBinding(opens, levels, this.warn::add, this.info::add).bind(true, true, true, server, request(temp, false));
+		try {
+			var overlay = landscape.overlay();
+			TestDeadlines.await(() -> overlay.pendingRequests() == 0, 60, TimeUnit.SECONDS, "the early opening");
+			var opened = overlay.status().landmasses().stream().filter(entry -> entry.state() != ExplorationStatus.State.TO_COME).toList();
+			if (!opened.isEmpty()) {
+				assertEquals(fixture.overlay.owns(fixture.box[0], fixture.box[1]), overlay.owns(fixture.box[0], fixture.box[1]));
+				assertEquals(0L, overlay.stats().waitCount(), "the first reader still waited");
+			}
+			assertEquals(0, source.computes.get());
+			return opened;
+		} finally {
+			levels.unregister(bound.registration());
+			bound.session().close();
+			ExplorationHooks.install(null);
+		}
+	}
+
 	@Test
-	void theSeededLandmassOpensFromTheStoreOnItsFirstTouchAndIsNeverComputed() throws Exception {
-		Path world = world();
-		// The first start imports the bundle: one seeded entry.
+	void enteringAWorldAgainOpensTheStoredLandmassUnderThePlayerBeforeAnyoneAsks() throws Exception {
+		TestContexts.bootstrapMinecraft();
+		LandmassStore store = this.seeded(world());
+		var land = new BlockPos((int) files.descriptor().canonicalAnchorX(), 70, (int) files.descriptor().canonicalAnchorZ());
+		var far = land.offset(1 << 20, 0, 0);
+		var here = this.bound(server(IntegratedServer.class, true, far, player("minecraft:overworld", land)), store, new SeededSource());
+		assertEquals(1, here.size());
+		assertSame(ExplorationStatus.State.READY, here.getFirst().state());
+		assertTrue(here.getFirst().recalled());
+		assertEquals(1, this.bound(server(DedicatedServer.class, true, land, player("minecraft:overworld", far)), store, new SeededSource()).size(),
+			"on a dedicated server the spawn counts, also when the world came from a single player");
+		assertTrue(this.bound(server(IntegratedServer.class, true, land, player("minecraft:the_nether", land)), store, new SeededSource()).isEmpty(),
+			"nobody enters this level");
+		assertTrue(this.bound(server(IntegratedServer.class, false, land, null), store, new SeededSource()).isEmpty(), "the world is being created");
+		// The same land in a world that has not stored it: found, and left alone.
+		Path other = world();
+		StoreLandmasses.createEmptyStore(other);
+		var source = new SeededSource();
+		assertTrue(this.bound(server(IntegratedServer.class, true, far, player("minecraft:overworld", land)),
+			LandmassStore.open(other, StoreLandmasses.identity(), this.warn::add), source).isEmpty());
+		assertTrue(source.locates.get() > 0, "the land was never looked at");
+		assertTrue(this.warn.isEmpty(), this.warn.toString());
+	}
+
+	/** The first start imports the bundle: one seeded entry. */
+	private LandmassStore seeded(Path world) throws Exception {
 		var request = request(world, false);
 		this.loader().verify(request);
-		LandmassStore store = LandmassStore.openSealed(WorldFluvialRepositoryLoader.storeRoot(world, WorldFluvialBinding.DIMENSION_ID),
+		return LandmassStore.openSealed(WorldFluvialRepositoryLoader.storeRoot(world, WorldFluvialBinding.DIMENSION_ID),
 			files.identity(), files.descriptor().presetFingerprint(), FluvialTransportIdentities.active(request), this.warn::add);
+	}
+
+	@Test
+	void theSeededLandmassOpensFromTheStoreOnItsFirstTouchAndIsNeverComputed() throws Exception {
+		LandmassStore store = this.seeded(world());
 		SeededSource source = new SeededSource();
 		ExploredLandscape landscape = new ExploredLandscape(store, source, source.bitmap(), store.identity().unitsPerNormalized(), fixture.preset.fluvialErosion().quality,
 			8, this.info::add, this.warn::add);

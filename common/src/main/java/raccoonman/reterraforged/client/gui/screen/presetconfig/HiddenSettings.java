@@ -11,8 +11,6 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
  */
 final class HiddenSettings {
 	private static final Set<PresetEditorRoute> PAGES = Set.of(
-		// Rock, dirt and scree of ErodeFeature. Only RTF's biome modifiers place it, and those never reach the data pack.
-		PresetEditorRoute.SURFACE,
 		// Nothing reads the values of the structure sets, and the data pack holds no structure set.
 		PresetEditorRoute.STRUCTURE
 	);
@@ -21,23 +19,7 @@ final class HiddenSettings {
 	private static final Set<List<String>> ROWS = Set.of(
 		// Read only by Heightmap.makeIslandPopulator, which nothing calls.
 		List.of(RTFTranslationKeys.GUI_SLIDER_ISLAND_INLAND),
-		// Populators builds these landforms without it.
-		List.of(RTFTranslationKeys.GUI_LABEL_HILLS, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE),
-		List.of(RTFTranslationKeys.GUI_LABEL_DALES, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE),
-		List.of(RTFTranslationKeys.GUI_LABEL_PLATEAU, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE),
-		List.of(RTFTranslationKeys.GUI_LABEL_BADLANDS, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE),
-		List.of(RTFTranslationKeys.GUI_LABEL_TORRIDONIAN, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE),
-		// TerrainProvider gives VolcanoPopulator only the weight.
-		List.of(RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_BASE_SCALE),
-		List.of(RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_VERTICAL_SCALE),
-		List.of(RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE),
-		// Features that only RTF's biome modifiers place, like ErodeFeature above.
-		List.of(RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR),
-		List.of(RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR),
-		List.of(RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR),
 		// Read by nothing.
-		List.of(RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY),
-		List.of(RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION),
 		List.of(RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE),
 		List.of(RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE)
 	);

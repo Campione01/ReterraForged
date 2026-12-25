@@ -346,6 +346,70 @@ class PagesAheadTest {
 		assertTrue(other.different());
 	}
 
+	private static AdaptiveFacts read(byte[] payload, HydrologyParallelism workers) throws IOException {
+		try {
+			return AdaptiveSegments.reading(workers).deserialize(payload).facts();
+		} finally {
+			requireLeft(FactsAhead.class);
+		}
+	}
+
+	/** The facts as they are read, or null when they are refused. */
+	private static AdaptiveFacts readUnlessRefused(byte[] payload, HydrologyParallelism workers) {
+		try {
+			return read(payload, workers);
+		} catch (IOException | IllegalArgumentException | ArithmeticException refused) {
+			assertNotNull(refused.getMessage());
+			return null;
+		}
+	}
+
+	@Test
+	void factsReadOnWorkersAreThoseOfTheSinglePass() throws IOException {
+		// The blocks begin in the first page, or behind it so that nobody can place the pages before the corridors are read.
+		for (var facts : List.of(AdaptiveFactsStreamTest.everySection(3, 600_000), AdaptiveFactsStreamTest.everySection(600_000, 200_000),
+				AdaptiveFactsStreamTest.runs(ROWS * 5 / 2, ROWS))) {
+			byte[] payload = AdaptiveSegments.CURRENT.serialize(new AdaptiveSegments.Value(VECTORS, facts));
+			var single = read(payload, HydrologyParallelism.direct());
+			assertTrue(facts.encodedBytes() > 2L * AdaptiveSegments.PAGE);
+			var helped = new Workers(false);
+			for (var workers : List.of(helped, new Workers(true), new Eager(), new LiveWorkers(scheduler, new Unsteady()))) {
+				var ahead = read(payload, workers);
+				assertArrayEquals(facts.encode(), ahead.encode());
+				assertEquals(single.bytes(), ahead.bytes());
+				assertEquals(facts.blockFacts().columns().size(), ahead.blockFacts().columns().size());
+			}
+			assertTrue(helped.accepted.get() > 0);
+		}
+	}
+
+	@Test
+	void damagedFactsAreRefusedOnWorkersToo() throws IOException {
+		var facts = AdaptiveFactsStreamTest.everySection(3, 250_000);
+		byte[] payload = AdaptiveSegments.CURRENT.serialize(new AdaptiveSegments.Value(VECTORS, facts));
+		var arrays = WIRE.deserialize(payload).arrays();
+		assertEquals(4, arrays.size(), "one named array, the size and two pages");
+		var workers = new Workers(false);
+		assertArrayEquals(facts.encode(), read(payload, workers).encode());
+		for (byte[] damaged : List.of(with(arrays, 3, broken(page(arrays, 3, 0))), with(arrays, 2, page(arrays, 2, 1)),
+				with(arrays, 2, repacked(arrays, 2, 0, 99)), with(arrays, 1, new long[] {facts.encodedBytes() + 1}),
+				with(arrays, 1, new long[] {facts.encodedBytes() - 1}), Arrays.copyOf(payload, payload.length - 10))) {
+			assertNull(readUnlessRefused(damaged, HydrologyParallelism.direct()));
+			assertNull(readUnlessRefused(damaged, workers));
+		}
+		// One int after the other of the head, the leaves, the sections and two block rows. Some hold a value that may be another one.
+		int refused = 0;
+		for (int at = 0; at < 1200; at += 20) {
+			byte[] changed = with(arrays, 2, repacked(arrays, 2, at, -1));
+			var single = readUnlessRefused(changed, HydrologyParallelism.direct());
+			var ahead = readUnlessRefused(changed, workers);
+			assertEquals(single == null, ahead == null, "changed at " + at);
+			if (single == null) refused++;
+			else assertArrayEquals(single.encode(), ahead.encode());
+		}
+		assertTrue(refused > 10, "refused " + refused);
+	}
+
 	private static String refused(AdaptiveFacts facts, byte[] payload, String name) {
 		var outcome = both(facts, payload, name);
 		assertNotNull(outcome.failure(), name);

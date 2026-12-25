@@ -61,8 +61,17 @@ public final class HydrologyInput {
     public final ClimateRunoffControls climateRunoff;
     /** Exact native preparation data for the optional adaptive epoch representation. */
     public final AdaptiveEpochInput adaptiveEpoch;
+    /** Whose the sea is beyond the nodes that are owned, or null: then a delta keeps to those. */
+    public final SeaOwner seaOwner;
     /** True while a solve works in the lent drivers. Null when the caller does not lend them. */
     final java.util.concurrent.atomic.AtomicBoolean driverLending;
+
+    /** Tells whose a block of sea is, from the raw terrain alone. Only the thread that solves may ask. */
+    @FunctionalInterface
+    public interface SeaOwner {
+        /** Whether the sea at this block belongs to the landmass that is being solved. */
+        boolean owns(int blockX, int blockZ);
+    }
 
     /** {@link #run()} releases rejected material while keeping the adaptive graph and its arc pages readable.
      * {@link #close()} retires the backing when the whole solve ends, including cancellation and failure. */
@@ -114,7 +123,7 @@ public final class HydrologyInput {
                           ErosionParameters erosion, ChannelNetwork.Parameters network, ReadParameters read, SolveControl control,
                           java.util.concurrent.ThreadFactory threadFactory, BoundaryMode boundaryMode) {
         this(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
-            erosion, network, read, control, threadFactory, boundaryMode, null, null, null, null, null, null, false);
+            erosion, network, read, control, threadFactory, boundaryMode, null, null, null, null, null, null, null, false);
     }
 
     private HydrologyInput(double originX, double originZ, double spacing, int width, int height, double seaLevel,
@@ -123,7 +132,7 @@ public final class HydrologyInput {
                            java.util.concurrent.ThreadFactory threadFactory, BoundaryMode boundaryMode,
                            TerraceDrainage.BlockBase blockBase, DriverControlSource driverControls, Q4Placement q4Placement,
                            ClimateRunoffControls climateRunoff, AdaptiveEpochInput adaptiveEpoch,
-                           java.util.concurrent.atomic.AtomicBoolean driverLending, boolean checkedGrid) {
+                           java.util.concurrent.atomic.AtomicBoolean driverLending, SeaOwner seaOwner, boolean checkedGrid) {
         java.util.Objects.requireNonNull(boundaryMode, "boundaryMode");
         if (!checkedGrid) checkGrid(width, height, spacing, baseElevation, nodeKind, owned, erodibility, rain, boundaryMode);
         this.originX = originX;
@@ -149,6 +158,7 @@ public final class HydrologyInput {
         this.climateRunoff = climateRunoff;
         this.adaptiveEpoch = adaptiveEpoch;
         this.driverLending = driverLending;
+        this.seaOwner = seaOwner;
         if (adaptiveEpoch != null && !erosion.epochFlow) {
             throw new IllegalArgumentException("Adaptive epochs require the validated epoch-flow profile");
         }
@@ -189,7 +199,14 @@ public final class HydrologyInput {
                                 java.util.concurrent.atomic.AtomicBoolean driverLending) {
         return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
             erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
-            adaptiveEpoch, driverLending, true);
+            adaptiveEpoch, driverLending, seaOwner, true);
+    }
+
+    /** With the owner of the sea around the landmass, for {@link RiverDeltas}. */
+    public HydrologyInput withSeaOwner(SeaOwner owner) {
+        return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
+            erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
+            adaptiveEpoch, driverLending, owner, true);
     }
 
     /**

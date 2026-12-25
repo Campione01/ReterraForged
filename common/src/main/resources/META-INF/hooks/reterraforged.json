@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "addon": "reterraforged",
-  "addonVersion": "0.0.10",
+  "addonVersion": "0.0.11",
   "hosts": [
     {
       "modId": "minecraft",
@@ -179,7 +179,7 @@
           "members": []
         },
         {
-          "branch": "mixin-MixinChunkGeneratorStructureState-reterraforged$placeStrongholdsFromOwnTerrain",
+          "branch": "mixin-MixinChunkGeneratorStructureState-reterraforged$placeRingsFromOwnTerrain",
           "kind": "mixin",
           "class": "net/minecraft/world/level/chunk/ChunkGeneratorStructureState",
           "method": "generateRingPositions",
@@ -1185,19 +1185,31 @@
           ]
         },
         {
-          "branch": "neoforge-mixin-MixinBiomeGenerationSettingsPlainsBuilder-members",
+          "branch": "neoforge-mixin-ChunkGeneratorAccessor-members",
           "kind": "mixin",
-          "class": "net/minecraft/world/level/biome/BiomeGenerationSettings$PlainBuilder",
+          "class": "net/minecraft/world/level/chunk/ChunkGenerator",
           "anchors": [],
           "members": [
             {
               "kind": "field",
-              "owner": "net/minecraft/world/level/biome/BiomeGenerationSettings$PlainBuilder",
-              "name": "features",
-              "desc": "Ljava/util/List;",
+              "owner": "net/minecraft/world/level/chunk/ChunkGenerator",
+              "name": "generationSettingsGetter",
+              "desc": "Ljava/util/function/Function;",
               "access": [
-                "protected",
-                "!static"
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/chunk/ChunkGenerator",
+              "name": "featuresPerStep",
+              "desc": "Ljava/util/function/Supplier;",
+              "access": [
+                "private",
+                "!static",
+                "final"
               ]
             }
           ]

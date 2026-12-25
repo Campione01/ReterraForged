@@ -169,8 +169,7 @@ public class ErodeFeatureDesertTest {
 		BlockState[] hot = erode(context, lake, held);
 		assertSame(Blocks.SMOOTH_SANDSTONE, hot[TOP - BED].getBlock());
 
-		int side = tile.getChunksSize().size();
-		for (int i = 0; i < side * side; i++) context.cache.drop(tile.getX(), tile.getZ());
+		context.cache.drop(tile.getX(), tile.getZ());
 		assertNull(context.cache.provideIfPresent(tile.getX(), tile.getZ()));
 		assertArrayEquals(hot, erode(context, lake, held));
 		assertEquals(0, lookups.calls, "neither crust pass should sample the column again");

@@ -1377,6 +1377,18 @@ public final class FluvialReader implements AutoCloseable {
         return tile * StoredForm.EDGE + (int) Math.floor(node + 0.5) - (tile * StoredForm.TILE - StoredForm.APRON_LO);
     }
 
+    /**
+     * The lake that the lattice alone gives block (x, z), or -1. In a form without channels, certified shores and block facts,
+     * as that of a trial, sample() reports this lake whatever the base height.
+     */
+    public int latticeLakeAt(int x, int z) {
+        int iu = (int) Math.floor((x - h.originX) * invSpacing);
+        int iv = (int) Math.floor((z - h.originZ) * invSpacing);
+        if (iu < 0 || iv < 0 || iu >= h.width || iv >= h.height) return -1;
+        var tile = tiles.tile(iu / StoredForm.TILE, iv / StoredForm.TILE);
+        return tile == null ? -1 : LakeColumns.lakeAt(this, x, z, tile);
+    }
+
     boolean hasRefinedShore() {
         return adaptiveFacts.lakeShore() != null;
     }
@@ -1404,7 +1416,8 @@ public final class FluvialReader implements AutoCloseable {
 
     public BlockFacts.Column exactColumn(int x, int z) {
         var column = adaptiveFacts.blockFacts().column(x, z);
-        return column != null && owned(x, z) ? column : null;
+        if (column == null || v.deltas != null && v.deltas.covers(x, z, column, h.seaLevel)) return null;
+        return owned(x, z) ? column : null;
     }
 
     public PointMaterialV2.Detail materialAt(int x, int z, int minY, int maxYExclusive, int solidTopY, int waterTopY,
@@ -1476,6 +1489,56 @@ public final class FluvialReader implements AutoCloseable {
     public void sample(int x, int z, double base, BlockSample out) {
         sampleWithoutBlockOverrides(x, z, base, out);
         applyBlockOverrides(x, z, base, out);
+        if (v.deltas != null) v.deltas.apply(x, z, base, h.seaLevel, out);
+    }
+
+    /** As {@link #sample}, but the distance to the water and the river of a column below the sea are not looked for. */
+    void sampleGround(int x, int z, double base, BlockSample out) {
+        sample(x, z, base, out, false, null, true, true, false);
+        applyBlockOverrides(x, z, base, out);
+        if (v.deltas != null) v.deltas.apply(x, z, base, h.seaLevel, out);
+    }
+
+    /**
+     * Whether the landmass only raises or lowers the ground in a rectangle of blocks, both ends included: no river comes near it, nor any
+     * lake, plain, terrace, deposit or certified column. Ground whose base lies below the sea may be raised by less than its nodes say.
+     *
+     * @param change gets the least and the greatest change that a column can have there, blocks, not above and not below 0
+     */
+    boolean changesOnly(int minX, int minZ, int maxX, int maxZ, double[] change) {
+        if (v.deltas != null || adaptiveFacts.coverage() != null || adaptiveFacts.lakeShore() != null || !adaptiveFacts.blockFacts().isEmpty()) {
+            return false;
+        }
+        int cell = ChannelVectors.INDEX_CELL;
+        int lastX = Math.min(v.cellsX - 1, (int) Math.floor((maxX - v.indexOriginX) / cell));
+        int lastZ = Math.min(v.cellsZ - 1, (int) Math.floor((maxZ - v.indexOriginZ) / cell));
+        for (int cz = Math.max(0, (int) Math.floor((minZ - v.indexOriginZ) / cell)); cz <= lastZ; cz++) {
+            for (int cx = Math.max(0, (int) Math.floor((minX - v.indexOriginX) / cell)); cx <= lastX; cx++) {
+                int c = cz * v.cellsX + cx;
+                if (v.cellStart[c] < v.cellStart[c + 1]) return false;
+            }
+        }
+        int least = 0, most = 0;
+        int lastU = Math.min(h.width - 1, (int) Math.floor((maxX - h.originX) * invSpacing));
+        int lastV = Math.min(h.height - 1, (int) Math.floor((maxZ - h.originZ) * invSpacing));
+        for (int iv = Math.max(0, (int) Math.floor((minZ - h.originZ) * invSpacing)); iv <= lastV; iv++) {
+            for (int iu = Math.max(0, (int) Math.floor((minX - h.originX) * invSpacing)); iu <= lastU; iu++) {
+                int tx = iu / StoredForm.TILE, tz = iv / StoredForm.TILE;
+                var tile = tiles.tile(tx, tz);
+                if (tile == null) continue;
+                int first = (iv - 1 - tz * StoredForm.TILE + StoredForm.APRON_LO) * StoredForm.EDGE + iu - 1 - tx * StoredForm.TILE + StoredForm.APRON_LO;
+                if (ColumnComposer.shaped(tile.support2 == null ? 0 : tile.support2[first], RasterStencil.footprintFlags(tile.flags, first))) return false;
+                for (int b = 0; b < 4; b++) {
+                    for (int at = first + b * StoredForm.EDGE, end = at + 4; at < end; at++) {
+                        least = Math.min(least, tile.dz[at]);
+                        most = Math.max(most, tile.dz[at]);
+                    }
+                }
+            }
+        }
+        change[0] = RasterStencil.change(least, 1.0);
+        change[1] = RasterStencil.change(most, 1.0);
+        return true;
     }
 
     /**
@@ -1488,6 +1551,7 @@ public final class FluvialReader implements AutoCloseable {
         double base = shore == null ? placementBase(x, z, terrainBase) : shore.base();
         ColumnComposer.sample(this, x, z, base, out, false, null, true, true, true, ShoreRead.RESOLVED, shore);
         applyBlockOverrides(x, z, base, out);
+        if (v.deltas != null) v.deltas.apply(x, z, base, h.seaLevel, out);
         return base;
     }
 
@@ -1593,6 +1657,7 @@ public final class FluvialReader implements AutoCloseable {
     /** The baseline filter marks are made before the certified post-filter shore is available. */
     public void sampleBeforeShore(int x, int z, double base, BlockSample out) {
         ColumnComposer.sample(this, x, z, base, out, false, null, true, true, true, ShoreRead.BEFORE, null);
+        if (v.deltas != null) v.deltas.apply(x, z, base, h.seaLevel, out);
     }
 
     /** A classification probe with an approximate base. Certified wet columns supply their own base. */

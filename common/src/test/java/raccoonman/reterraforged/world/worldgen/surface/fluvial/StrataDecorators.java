@@ -23,10 +23,9 @@ import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
-import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
-import raccoonman.reterraforged.world.worldgen.feature.ColumnDecorator;
 import raccoonman.reterraforged.world.worldgen.feature.DecorateSnowFeature;
+import raccoonman.reterraforged.world.worldgen.feature.DecorateSnowTestAccess;
 import raccoonman.reterraforged.world.worldgen.feature.ErodeFeature;
 import raccoonman.reterraforged.world.worldgen.feature.SwampSurfaceFeature;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -45,15 +44,6 @@ final class StrataDecorators {
 		void accept(int x, int y, int z, String feature, BlockState after);
 	}
 
-	private static final Method DRESSED = method(ErodeFeature.class, "hasDressedSurface", Cell.class, int.class, ChunkAccess.class);
-	private static final Method VARIANCE = method(ErodeFeature.class, "makeDesertErosionVariance", Levels.class);
-	private static final Method DESERT = method(ErodeFeature.class, "erodeDesert", GeneratorContext.class, Noise.class,
-		Levels.class, ChunkAccess.class, Cell.class, MutableBlockPos.class, int.class);
-	private static final Method COLUMN = method(ErodeFeature.class, "erodeColumn", ErodeFeature.Config.class, Noise.class,
-		ChunkGenerator.class, ChunkAccess.class, Cell.class, MutableBlockPos.class, int.class);
-	private static final Method SNOW_TEST = method(DecorateSnowFeature.class, "snowErosion", ErodeFeature.Config.class,
-		float.class, float.class, float.class, float.class);
-	private static final Method SNOW_ERODE = method(DecorateSnowFeature.class, "erodeSnow", ChunkAccess.class, MutableBlockPos.class);
 	private static final Method SNOW_SMOOTH = method(DecorateSnowFeature.class, "smoothSnow", ChunkAccess.class,
 		MutableBlockPos.class, Cell.class, Levels.class, float.class);
 
@@ -76,7 +66,7 @@ final class StrataDecorators {
 	private final Noise rand;
 	private final ErodeFeature.Config config;
 	private final MutableBlockPos pos = new MutableBlockPos();
-	private final BlockState[] before = new BlockState[32];
+	private final BlockState[] before = new BlockState[4];
 
 	private StrataDecorators(GeneratorContext context, ProtoChunk chunk, BiomeManager biomes, ChunkGenerator generator, Changed changed) {
 		this.chunk = chunk;
@@ -88,10 +78,7 @@ final class StrataDecorators {
 		var heightmap = context.generator.getHeightmap();
 		this.levels = heightmap.levels();
 		this.rand = Noises.white(heightmap.climate().randomSeed(), 1);
-		// PresetConfiguredFeatures.bootstrap would register features through the loader.
-		var erosion = context.preset.surface().erosion();
-		this.config = new ErodeFeature.Config(erosion.rockVariance, erosion.rockMin, erosion.dirtVariance, erosion.dirtMin,
-			erosion.rockSteepness, erosion.dirtSteepness, erosion.screeSteepness, 6F / 255F, 3F / 255F, 256, 3F / 255F, 0.55F);
+		this.config = ErodeFeature.Config.of(context.preset.surface().erosion());
 	}
 
 	static void apply(GeneratorContext context, ProtoChunk chunk, BiomeManager biomes, ChunkGenerator generator, Changed changed) {
@@ -101,10 +88,9 @@ final class StrataDecorators {
 		Heightmap.primeHeightmaps(chunk, ChunkStatus.FINAL_HEIGHTMAPS);
 		var pass = new StrataDecorators(context, chunk, biomes, generator, changed);
 		var misc = context.preset.miscellaneous();
-		// PresetBiomeModifierData prepends erosion then swamp at RAW_GENERATION, and appends snow at TOP_LAYER_MODIFICATION.
+		// The swamp belongs to RAW_GENERATION, the snow to TOP_LAYER_MODIFICATION.
 		pass.swamp();
 		try {
-			if (misc.erosionDecorator) pass.erode(ErodeFeature.fluvialContext(context, chunk.getPos()));
 			if (misc.naturalSnowDecorator || misc.smoothLayerDecorator) pass.snow(misc.naturalSnowDecorator, misc.smoothLayerDecorator);
 		} catch (ReflectiveOperationException e) {
 			throw new IllegalStateException("RTF surface decoration at " + chunk.getPos() + " near " + pass.pos, e);
@@ -141,33 +127,6 @@ final class StrataDecorators {
 		old.forEach((p, previous) -> report(p, previous, "swamp_surface"));
 	}
 
-	private void erode(GeneratorContext fluvial) throws ReflectiveOperationException {
-		Noise variance = (Noise) VARIANCE.invoke(null, levels);
-		var cp = chunk.getPos();
-		for (int x = 0; x < 16; x++) {
-			for (int z = 0; z < 16; z++) {
-				Cell cell = cells.getCell(x, z);
-				int scaledY = levels.scale(cell.height);
-				if (fluvial != null && (boolean) DRESSED.invoke(null, cell, scaledY, chunk)) continue;
-				int y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
-				pos.set(cp.getBlockX(x), y, cp.getBlockZ(z));
-				var biome = biomes.getBiome(pos);
-				if (biome.is(Biomes.DESERT)) {
-					save(y, 4);
-					DESERT.invoke(null, fluvial, variance, levels, chunk, cell, pos, y);
-					report(y, 4, "erode_desert");
-				} else if (y <= scaledY && y >= generator.getSeaLevel() - 1 && !biome.is(Biomes.WOODED_BADLANDS) && !biome.is(Biomes.BADLANDS)) {
-					// erodeRock can fill all 32 blocks if no rock lies at depth 3..31.
-					save(y, 32);
-					COLUMN.invoke(null, config, rand, generator, chunk, cell, pos, y);
-					report(y, 32, "erode");
-					// The production foliage survival loop must have nothing to remove at this stage.
-					if (!chunk.getBlockState(pos.setY(y + 1)).isAir()) throw new AssertionError("Unexpected foliage at " + pos);
-				}
-			}
-		}
-	}
-
 	private void snow(boolean erode, boolean smooth) throws ReflectiveOperationException {
 		var cp = chunk.getPos();
 		for (int x = 0; x < 16; x++) {
@@ -180,17 +139,12 @@ final class StrataDecorators {
 				// Both snow helpers can also change the base block immediately below their target.
 				save(y + 2, 4);
 				pos.setY(y);
-				if (erode && biomes.getBiome(pos).value().getTemperature(pos) <= 0.25) {
-					float variance = -ColumnDecorator.sampleNoise(wx, wz, 16, 0);
-					float volcano = cell.terrain == TerrainType.VOLCANO ? 0.15F : 0F;
-					float height = cell.height + variance + rand.compute(wx, wz, 4) * config.heightModifier() + volcano;
-					float slope = cell.gradient + variance + rand.compute(wx, wz, 5) * config.slopeModifier() + volcano;
-					if ((boolean) SNOW_TEST.invoke(null, config, (float) wx, (float) wz, slope, height)) {
-						for (int dy = 2; dy > 0; dy--) {
-							BlockState state = chunk.getBlockState(pos.setY(y + dy));
-							if (!Heightmap.Types.MOTION_BLOCKING.isOpaque().test(state) || state.is(Blocks.SNOW)) {
-								SNOW_ERODE.invoke(null, chunk, pos);
-							}
+				if (erode && biomes.getBiome(pos).value().getTemperature(pos) <= 0.25
+						&& DecorateSnowTestAccess.slides(config, rand, cell, wx, wz)) {
+					for (int dy = 2; dy > 0; dy--) {
+						BlockState state = chunk.getBlockState(pos.setY(y + dy));
+						if (!Heightmap.Types.MOTION_BLOCKING.isOpaque().test(state) || state.is(Blocks.SNOW)) {
+							DecorateSnowTestAccess.erodeSnow(chunk, pos);
 						}
 					}
 				}

@@ -53,6 +53,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Landmas
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PregenerationRequests;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CanonicalWorldFixture;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryNeed;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryVerdict;
@@ -436,27 +437,62 @@ class LandmassMemoryWaitTest {
 		}
 	}
 
-	private enum AtTheStop { GARBAGE, SLIGHTLY_SHORT, FAR_TOO_SHORT }
+	/** What a running solve has reported when the server stops, and what becomes of it. */
+	private enum AtTheStop {
+		SOON(0.5, 9_000L, true, true), SOON_BY_A_WRONG_ESTIMATE(0.5, 9_000L, true, false), LATER(0.95, 60_000L, false, false),
+		NEARLY_DONE(0.95, FluvialPreparationProgress.ETA_ESTIMATING, true, true), HALF_DONE(0.5, FluvialPreparationProgress.ETA_ESTIMATING, false, false);
+
+		final FluvialPreparationProgress progress;
+		final boolean goesOn, finished;
+
+		AtTheStop(double fraction, long remainingMillis, boolean goesOn, boolean finished) {
+			this.progress = new FluvialPreparationProgress(1, 1, FluvialPreparationProgress.Stage.EVOLUTION, 0.5, fraction, 1_000L, remainingMillis);
+			this.goesOn = goesOn;
+			this.finished = finished;
+		}
+	}
 
 	@ParameterizedTest
 	@EnumSource
-	void aStoppingServerWaitsForMemoryAtMostTenSecondsAndDecidesNothing(AtTheStop shortage) throws Exception {
-		boolean garbage = shortage == AtTheStop.GARBAGE;
-		try (var players = Executors.newSingleThreadExecutor(); var world = new CanonicalIsland(FastMode.STANDARD)) {
-			world.heap.freeBytes.set(shortage == AtTheStop.FAR_TOO_SHORT ? FAR_TOO_SHORT : SLIGHTLY_SHORT);
-			if (garbage) world.heap.collection = () -> world.heap.freeBytes.set(MAX_HEAP);
-			var chunk = world.waiting(players, world::chunk);
-			world.overlay.serverStopping();
-			await(() -> world.heap.collector.collections() == 1L, "a stopping server collects at once");
-			if (garbage) {
-				assertEquals(world.landmass.start(), TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue());
-				assertFalse(world.overlay.leftLandmassesOut());
-				return;
+	void aStoppingServerWaitsOnlyForASolveThatIsNearlyDoneAndAtMostTenSeconds(AtTheStop solve) throws Exception {
+		var heap = new PlayHeap(MAX_HEAP);
+		var reported = new CountDownLatch(1);
+		var finish = new CountDownLatch(1);
+		try (var players = Executors.newSingleThreadExecutor(); var overlay = overlay(heap.account, (land, work) -> {
+			work.progress(solve.progress);
+			reported.countDown();
+			while (finish.getCount() > 0L && !work.cancelled()) LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+			return land.computed();
+		})) {
+			var chunk = players.submit(() -> overlay.ownerStart(0, 0));
+			assertTrue(TestDeadlines.await(reported, 20, TimeUnit.SECONDS), "the landmass is being solved");
+			var landmass = overlay.landmasses().getFirst();
+			for (int pass = 0; pass < ServerStop.LAST_STEPS_PASS; pass++) overlay.serverStopPass();
+			if (solve.goesOn) {
+				heap.passSeconds(9L);
+				overlay.serverStopPass();
+				assertTrue(landmass.computing());
+				assertFalse(chunk.isDone());
+				if (solve.finished) {
+					finish.countDown();
+				} else {
+					heap.passSeconds(1L);
+					overlay.serverStopPass();
+				}
 			}
-			for (int pass = 0; pass < 50; pass++) world.overlay.serverStopPass();
-			assertTrue(world.waits(), "the ten seconds are not over");
-			world.heap.passSeconds(10L);
-			world.overlay.serverStopPass();
+			assertEquals(solve.finished ? landmass.start() : LazyFluvialOverlay.NO_OWNER, TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue());
+			assertEquals(solve.finished, landmass.kept() != null);
+			assertEquals(!solve.finished, overlay.leftLandmassesOut());
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void aStoppingServerWaitsForNoMemoryAndDecidesNothing(boolean farTooShort) throws Exception {
+		try (var players = Executors.newSingleThreadExecutor(); var world = new CanonicalIsland(FastMode.STANDARD)) {
+			world.heap.freeBytes.set(farTooShort ? FAR_TOO_SHORT : SLIGHTLY_SHORT);
+			var chunk = world.waiting(players, world::chunk);
+			for (int pass = 0; pass < ServerStop.LAST_STEPS_PASS; pass++) world.overlay.serverStopPass();
 			assertEquals(LazyFluvialOverlay.NO_OWNER, TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue(), "a failed step would keep the server from saving");
 			assertTrue(world.overlay.leftLandmassesOut());
 			assertNull(world.landmass.kept(), "a player who quits decides nothing");
@@ -479,6 +515,7 @@ class LandmassMemoryWaitTest {
 				var round = new MemoryVerdict.Round(300L << 20, heap.account.nanoTime(), true);
 				throw LandmassUnavailableException.memory("Too little after a collection", bytes, new MemoryNeed(bytes, true, true, round, false, 0L), null);
 			}
+			work.progress("STORED_FORM", 0.95);
 			quick.countDown();
 			while (finish.getCount() > 0L && !work.cancelled()) LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
 			return land.computed();
@@ -492,8 +529,6 @@ class LandmassMemoryWaitTest {
 			if (maximumHeap) {
 				assertEquals(landmass.start(), TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue());
 			} else {
-				await(() -> overlay.screenStatus(landmass).queueState() == HydrologySnapshot.QueueState.WAITING_FOR_MEMORY, "the landmass waits for the full mode again");
-				heap.passSeconds(10L);
 				for (int pass = 0; pass < ServerStop.LAST_STEPS_PASS; pass++) overlay.serverStopPass();
 				assertEquals(LazyFluvialOverlay.NO_OWNER, TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue());
 				assertNull(landmass.kept(), "the player may come back with more memory");

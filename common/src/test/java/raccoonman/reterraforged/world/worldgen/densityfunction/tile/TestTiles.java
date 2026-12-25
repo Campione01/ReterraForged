@@ -5,11 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
+import net.minecraft.world.level.ChunkPos;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
@@ -37,6 +39,25 @@ public final class TestTiles {
 			}
 		});
 		context.lookup = new WorldLookup(context);
+	}
+
+	/** The chunks that may read a tile, the one in its middle last: that chunk reads no other tile. */
+	public static List<ChunkPos> readers(int tileX, int tileZ) {
+		int side = 1 << TestContexts.TILE_SIZE, firstX = tileX * side, firstZ = tileZ * side;
+		var middle = new ChunkPos(firstX + TileCache.READS_WEST_CHUNKS, firstZ + TileCache.READS_NORTH_SOUTH_CHUNKS);
+		List<ChunkPos> readers = new ArrayList<>();
+		for (int z = firstZ - TileCache.READS_NORTH_SOUTH_CHUNKS; z < firstZ + side + TileCache.READS_NORTH_SOUTH_CHUNKS; z++) {
+			for (int x = firstX - TileCache.READS_EAST_CHUNKS; x < firstX + side + TileCache.READS_WEST_CHUNKS; x++) {
+				if (x != middle.x || z != middle.z) readers.add(new ChunkPos(x, z));
+			}
+		}
+		readers.add(middle);
+		return readers;
+	}
+
+	/** Reports all chunks that may read a tile as done, so that the tile leaves the cache as it does in a world. */
+	public static void finishReaders(TileCache cache, int tileX, int tileZ) {
+		for (ChunkPos chunk : readers(tileX, tileZ)) cache.dropAtChunk(chunk.x, chunk.z);
 	}
 
 	/** The same numbers bit for bit and the same objects in every field. */

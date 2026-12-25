@@ -26,8 +26,8 @@ import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 
 /**
  * The shape of the feature hook in MixinConfiguredFeature, read from its class file: one cancellable HEAD inject into
- * ConfiguredFeature.place with its parameters and a CallbackInfoReturnable; every feature is first tested against the four covered
- * classes before anything else is read; FluvialFeatureGuard is reached only past a null check of the context's fluvial overlay; the
+ * ConfiguredFeature.place with its parameters and a CallbackInfoReturnable; every feature is first tested against the five covered
+ * classes, then the level against the game's own, before anything else is read; FluvialFeatureGuard is reached only past a null check of the context's fluvial overlay; the
  * shadows name the record's real fields.
  */
 class FluvialFeatureHookShapeTest {
@@ -86,12 +86,13 @@ class FluvialFeatureHookShapeTest {
 			}
 		}
 		assertTrue(firstTypeTest >= 0 && firstTypeTest < firstCall, "the feature's type is tested before any call");
-		// The five covered feature classes, each tested before any call (the guard never runs in the game for a class left out).
+		// The five covered feature classes, each tested before any call (the guard never runs in the game for a class left out), then the game's own levels.
 		assertEquals(List.of(Type.getInternalName(net.minecraft.world.level.levelgen.feature.TreeFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.BlockBlobFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.UnderwaterMagmaFeature.class),
-			Type.getInternalName(net.minecraft.world.level.levelgen.feature.IcebergFeature.class)), typesBeforeAnyCall);
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.IcebergFeature.class),
+			Type.getInternalName(net.minecraft.server.level.WorldGenRegion.class), Type.getInternalName(net.minecraft.server.level.ServerLevel.class)), typesBeforeAnyCall);
 		assertTrue(overlay >= 0 && guard > overlay && refuse > guard, "FluvialFeatureGuard is reached only past the overlay null check");
 		for (String field : List.of("feature", "config")) {
 			assertNotNull(ConfiguredFeature.class.getDeclaredField(field), "the record has the shadowed field " + field);
@@ -100,6 +101,40 @@ class FluvialFeatureHookShapeTest {
 		try (InputStream input = FluvialFeatureHookShapeTest.class.getResourceAsStream("/reterraforged-common.mixins.json")) {
 			assertTrue(new String(input.readAllBytes(), StandardCharsets.UTF_8).contains("\"MixinConfiguredFeature\""));
 		}
+	}
+
+	@Test
+	void aTreeInALevelThatIsNotTheGamesOwnIsPlacedWithoutAskingTheLevel() throws Exception {
+		raccoonman.reterraforged.world.worldgen.TestContexts.bootstrapMinecraft();
+		var type = net.minecraft.world.level.WorldGenLevel.class;
+		var farView = java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) -> {
+			throw new UnsupportedOperationException(method.getName());
+		});
+		var mixin = new MixinConfiguredFeature();
+		var feature = MixinConfiguredFeature.class.getDeclaredField("feature");
+		feature.setAccessible(true);
+		feature.set(mixin, net.minecraft.world.level.levelgen.feature.Feature.TREE);
+		Method hook = Arrays.stream(MixinConfiguredFeature.class.getDeclaredMethods()).filter(m -> m.getName().equals("reterraforged$keepTrunksAndRocksOutOfRivers"))
+			.findFirst().orElseThrow();
+		hook.setAccessible(true);
+		var callback = new org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean>("place", true);
+		hook.invoke(mixin, farView, null, null, net.minecraft.core.BlockPos.ZERO, callback);
+		assertTrue(!callback.isCancelled(), "the tree is placed");
+	}
+
+	@Test
+	void waterPlantsTakeTheWaterOfALevelThatIsNotTheGamesOwnAsItIs() throws Exception {
+		raccoonman.reterraforged.world.worldgen.TestContexts.bootstrapMinecraft();
+		var type = net.minecraft.world.level.WorldGenLevel.class;
+		var farView = java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) -> {
+			throw new UnsupportedOperationException(method.getName());
+		});
+		var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
+		com.llamalad7.mixinextras.injector.wrapoperation.Operation<net.minecraft.world.level.block.state.BlockState> original = arguments -> water;
+		Method hook = Arrays.stream(MixinWaterPlantFeature.class.getDeclaredMethods()).filter(m -> m.getName().equals("reterraforged$stillWaterOnly"))
+			.findFirst().orElseThrow();
+		hook.setAccessible(true);
+		assertEquals(water, hook.invoke(new MixinWaterPlantFeature(), farView, net.minecraft.core.BlockPos.ZERO, original));
 	}
 
 	// The water plants' hook: one wrap (MixinExtras WrapOperation, which chains with other mods' wraps where a redirect would conflict)

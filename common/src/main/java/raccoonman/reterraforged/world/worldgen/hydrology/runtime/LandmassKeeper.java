@@ -71,6 +71,11 @@ public interface LandmassKeeper extends AutoCloseable {
 	@Nullable
 	Kept recall(LandmassSource.Plan plan) throws IOException;
 
+	/** Whether a recall would find the landmass finished, from what the keeper knows without opening it. */
+	default boolean keeps(LandmassSource.Plan plan) throws IOException {
+		return false;
+	}
+
 	/** A recall that can report that a previously committed STANDARD domain was cleared for recomputation. */
 	record Recall(@Nullable Kept kept, boolean standardRepair) {
 	}
