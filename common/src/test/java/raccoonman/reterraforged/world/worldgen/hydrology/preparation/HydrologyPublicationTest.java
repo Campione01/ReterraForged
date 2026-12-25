@@ -10,20 +10,15 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
-import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
@@ -34,18 +29,15 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtif
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
@@ -84,15 +76,11 @@ class HydrologyPublicationTest {
 			assertTrue(Files.notExists(undeclared.store().directory().getParent()));
 			assertSnapshot(live.directory(), original);
 
-			var declared = stage(live, solved, scheduler, READY_DOMAIN, RillPlan.EMPTY);
+			var declared = stage(live, solved, scheduler, READY_DOMAIN);
 			declared.store().write(identity, bytes, codec, CompressionCodec.NONE);
-			ArtifactKey rills = RillPlanArtifact.key(READY_DOMAIN, declared.files().storedFormHash(), RillPlan.EMPTY);
-			live.publishVerified(declared.store(), List.of(declared.files().raster(), declared.files().vectors(), rills), declared.manifestKey(), List.of(identity));
+			live.publishVerified(declared.store(), declared.artifacts(), declared.manifestKey(), List.of(identity));
 			assertArrayEquals(bytes, live.readRequired(identity, codec));
-			assertEquals(rills, live.readRequired(declared.manifestKey(), manifestSerializer(declared.manifestKey())).island(0).rills());
-			assertEquals(RillPlan.EMPTY, RillPlanArtifact.read(live, rills, READY_DOMAIN, declared.files().storedFormHash()));
 			assertFalse(live.remove(identity));
-			assertFalse(live.remove(rills));
 			assertReady(live, declared, solved);
 		}
 	}
@@ -156,28 +144,11 @@ class HydrologyPublicationTest {
 		var staging = live.createStaging();
 		var solved = solve();
 		try (var scheduler = HydrologyScheduler.production(4)) {
-			var form = solved.stored;
-			long peak = StoredFormFiles.actualVerificationBytes(form, ArtifactLimits.PREVIEW);
-			long envelope = StoredFormFiles.aprioriEnvelopeBytes(ArtifactLimits.PREVIEW);
-			long readers = 2 * FluvialReader.actualReaderBytes(form.vectors, form.header.read, true);
-			assertTrue(peak >= envelope + RasterContainer.actualIndexBytes(form));
-			assertTrue(peak >= envelope + RasterContainer.actualRetainedIndexBytes(form)
-				+ StoredFormFiles.actualVectorReadbackBytes(form) + readers);
-			var grants = new ArrayList<Long>();
-			var missing = StoredFormFiles.keys(SEED, INPUT, SETTINGS, READY_DOMAIN, form.header, ArtifactFingerprint.parse(solved.contentHash));
-			assertThrows(CancellationException.class, () -> StoredFormWriter.verify(staging, missing, solved,
-				HydrologyPublicationTest::height, RUN, READY_DOMAIN, UNITS, SAMPLED, ComputationProfile.STANDARD, bytes -> {
-					grants.add(bytes);
-					if (bytes > 0) throw new CancellationException();
-				}), "the grant must precede opening the missing raster");
-			assertEquals(List.of(peak, 0L), grants);
-			grants.clear();
 			var files = write(staging, solved, scheduler, READY_DOMAIN);
 			var original = solved.reader();
 			var sample = new BlockSample();
 			int[] coverage = new int[6];
 			StoredFormWriter.verify(staging, files, solved, (x, z) -> {
-				assertEquals(peak, grants.getLast().longValue());
 				double base = height(x, z);
 				original.sample((int) x, (int) z, base, sample);
 				coverage[0]++;
@@ -187,8 +158,7 @@ class HydrologyPublicationTest {
 				if (sample.owned && z == -1) coverage[4]++;
 				if (sample.owned && z == 0) coverage[5]++;
 				return base;
-			}, RUN, READY_DOMAIN, UNITS, SAMPLED, ComputationProfile.STANDARD, grants::add);
-			assertEquals(List.of(peak, 0L), grants);
+			}, RUN, READY_DOMAIN, UNITS, SAMPLED);
 			assertEquals(4096, coverage[0]);
 			for (int i = 1; i < coverage.length; i++) assertTrue(coverage[i] > 0, Arrays.toString(coverage));
 			assertThrows(RequiredArtifactException.class, () -> StoredFormWriter.verify(staging, files, solved,
@@ -198,12 +168,10 @@ class HydrologyPublicationTest {
 			assertThrows(RequiredArtifactException.class, () -> StoredFormWriter.verify(staging, files, solved,
 				HydrologyPublicationTest::height, RUN, READY_DOMAIN, UNITS, INPUT));
 			int[] sampled = {0};
-			grants.clear();
 			assertThrows(CancellationException.class, () -> StoredFormWriter.verify(staging, files, solved, (x, z) -> {
 				sampled[0]++;
 				return height(x, z);
-			}, () -> sampled[0] == 13, READY_DOMAIN, UNITS, SAMPLED, ComputationProfile.STANDARD, grants::add));
-			assertEquals(List.of(peak, 0L), grants);
+			}, () -> sampled[0] == 13, READY_DOMAIN, UNITS, SAMPLED));
 			assertEquals(13, sampled[0], "verification checks cancellation between samples");
 		} finally {
 			staging.discardStaging();
@@ -286,9 +254,8 @@ class HydrologyPublicationTest {
 			(float) SEA_LEVEL, RUN, key -> false);
 		var sampled = new LatticeSampler.Sampled(base, classified.nodeKind(), classified.owned(), drivers, drivers,
 			classified.riverContinents(), classified.landNodes(), (float) SEA_LEVEL, UNITS);
-		var settings = FluvialErosionSettings.makeDefault();
-		settings.runoffProfile = FluvialRunoffProfile.LEGACY;
-		var solved = HydrologySolver.solve(SolveBackends.input(lattice, sampled, settings, 7, 1, null, null)).withCurrentStoredFormVersion();
+		var settings = raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings.makeDefault();
+		var solved = HydrologySolver.solve(SolveBackends.input(lattice, sampled, settings, 7, 1, null, null));
 		assertFalse(solved.empty, solved.emptyReason);
 		assertTrue(solved.excludedNodes > 0);
 		assertTrue(solved.excludedNodes < classified.landNodes());
@@ -306,18 +273,12 @@ class HydrologyPublicationTest {
 	}
 
 	private static Staged stage(HydrologyArtifactStore live, HydrologyResult solved, HydrologyScheduler scheduler, String domain) throws IOException {
-		return stage(live, solved, scheduler, domain, null);
-	}
-
-	private static Staged stage(HydrologyArtifactStore live, HydrologyResult solved, HydrologyScheduler scheduler, String domain,
-		@Nullable RillPlan rills) throws IOException {
 		var staging = live.createStaging();
 		var written = write(staging, solved, scheduler, domain);
 		StoredFormWriter.verify(staging, written, solved, HydrologyPublicationTest::height, RUN, domain, UNITS, SAMPLED);
 		int max = ORIGIN + (SIZE - 1) * SPACING;
-		ArtifactKey rillKey = rills == null ? null : RillPlanArtifact.write(staging, domain, written.storedFormHash(), rills);
 		var entry = new IslandEntryV3(0, domain, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
-			ORIGIN, ORIGIN, SIZE, SIZE, SPACING, ORIGIN, ORIGIN, max, max, true, new long[] {0L}, rillKey);
+			ORIGIN, ORIGIN, SIZE, SIZE, SPACING, ORIGIN, ORIGIN, max, max, true, new long[] {0L});
 		var manifest = WorldFluvialManifest.V3.create(SEED, INPUT, SETTINGS, new IslandEntryV3[] {entry});
 		var serializer = manifestSerializer(manifest.key());
 		staging.write(manifest.key(), manifest, serializer, CompressionCodec.DEFLATE);
@@ -373,7 +334,7 @@ class HydrologyPublicationTest {
 		var erosion = ErosionParameters.builder().set("seaLevel", "62").set("steps", "2").build();
 		var network = new ChannelNetwork.Parameters().set("areaChannel", "1024");
 		var solved = HydrologySolver.solve(new HydrologyInput(ORIGIN, ORIGIN, SPACING, SIZE, SIZE, SEA_LEVEL, base,
-			kinds, owned, driver, driver, erosion, network, new ReadParameters(), null)).withCurrentStoredFormVersion();
+			kinds, owned, driver, driver, erosion, network, new ReadParameters(), null));
 		assertFalse(solved.empty);
 		return solved;
 	}

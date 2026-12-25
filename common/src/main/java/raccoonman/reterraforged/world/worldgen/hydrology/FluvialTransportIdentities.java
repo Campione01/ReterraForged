@@ -121,10 +121,7 @@ public final class FluvialTransportIdentities {
 
 	private static FluvialTransportIdentity identity(Preset preset, long seed, String dimension, ArtifactFingerprint noises) {
 		var base = FluvialRepository.Identity.of(preset, seed);
-		ArtifactFingerprint canonicalPreset = FluvialInputFingerprint.usesClimateRunoff(preset)
-			? FluvialInputFingerprint.climateRunoff(preset)
-			: ArtifactFingerprint.parse(PresetFingerprints.forAdmission(preset));
-		return new FluvialTransportIdentity(seed, dimension, canonicalPreset, base.inputFingerprint(), base.settingsFingerprint(), noises,
+		return new FluvialTransportIdentity(seed, dimension, ArtifactFingerprint.parse(PresetFingerprints.whole(preset)), base.inputFingerprint(), base.settingsFingerprint(), noises,
 			base.unitsPerNormalized(), base.seaLevel(), preset.fluvialErosion().worldPolicy);
 	}
 

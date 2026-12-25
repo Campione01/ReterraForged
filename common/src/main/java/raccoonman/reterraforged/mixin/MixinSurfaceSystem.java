@@ -36,7 +36,6 @@ import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
-import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.surface.RTFSurfaceSystem;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
@@ -90,16 +89,14 @@ class MixinSurfaceSystem {
 			GeneratorContext context = state.generatorContext();
 			if (context != null && context.fluvialOverlay() != null) {
 				SurfaceRules.Context surfaceContext = (SurfaceRules.Context) input;
-				return FluvialSurfaceRule.wrap((SurfaceRules.SurfaceRule) base, context, surfaceContext.chunk,
-					this.defaultBlock, surfaceContext.biomeGetter);
+				return FluvialSurfaceRule.wrap((SurfaceRules.SurfaceRule) base, context, surfaceContext.chunk.getPos(), this.defaultBlock);
 			}
 		}
 		return base;
 	}
 
 	// REALISTIC: the surface rules may have dressed seals with blocks water passes (powder snow); close them again. Placement leaves
-	// its plan on the chunk only when it has seals; without a fluvial overlay this is a type test and a null check. Last comes the erosion,
-	// which works on the finished surface; without RTF terrain, in an older world or with the erosion switched off that is a type test and one check.
+	// its plan on the chunk only when it has seals; without a fluvial overlay this is a type test and a null check.
 	@Inject(
 		method = "buildSurface",
 		at = @At("TAIL")
@@ -109,9 +106,6 @@ class MixinSurfaceSystem {
 			Object plan = slot.reterraforged$waterPlan();
 			slot.reterraforged$setWaterPlan(null);
 			FluvialWaterPlacement.closeSeals(chunk, (WaterPlan) plan, this.defaultBlock);
-		}
-		if((Object) randomState instanceof RTFRandomState rtfRandomState) {
-			SurfaceErosion.apply(rtfRandomState.generatorContext(), chunk, biomeManager, this.defaultBlock);
 		}
 	}
 

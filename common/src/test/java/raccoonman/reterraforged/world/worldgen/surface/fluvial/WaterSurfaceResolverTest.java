@@ -9,7 +9,6 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /**
  * Water graded to the sea meets the sea's top block (the preset's sea level minus one) at every terrain height, also where the
@@ -28,20 +27,6 @@ class WaterSurfaceResolverTest {
 		cell.height = (float) ((waterBlocks - 3.0) / levels.worldHeight);
 		cell.fluvialWaterLevel = (float) (waterBlocks / levels.worldHeight);
 		return cell;
-	}
-
-	@Test
-	void preparedRillUsesExactSignedBedsAndWaterWithoutFloatConversion() {
-		for (int height : TERRAIN_HEIGHTS) {
-			Levels levels = new Levels(height, 63);
-			for (int top : new int[] {-31, 0, 97}) {
-				Cell cell = new Cell();
-				cell.height = levels.scale(top + 2);
-				FluvialMarks.rill(cell, new RillPlan.Column(-1, -17, top - 1, top), levels.scale(top));
-				assertEquals(top - 1, WaterSurfaceResolver.floorY(cell, levels), "terrain height " + height + ", water top " + top);
-				assertEquals(top, WaterSurfaceResolver.surfaceY(cell, levels), "terrain height " + height + ", water top " + top);
-			}
-		}
 	}
 
 	@Test

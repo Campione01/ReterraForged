@@ -2,14 +2,12 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -32,7 +30,6 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
-import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 
 /**
@@ -71,10 +68,6 @@ class FluvialBiomeTableTest {
 	static List<Cell> sweep(GeneratorContext context, int x, int z, byte landform) {
 		Cell cell = new CellSampler.Cache2d().getAndUpdate(context.lookup, x, z, true);
 		assertEquals(landform, cell.fluvialLandform, "the fixture's cell at " + x + "," + z);
-		return sweep(cell);
-	}
-
-	private static List<Cell> sweep(Cell cell) {
 		List<Cell> cells = new ArrayList<>();
 		for (Temperature temperature : Temperature.values()) {
 			for (Humidity humidity : Humidity.values()) {
@@ -133,57 +126,6 @@ class FluvialBiomeTableTest {
 			+ " river, " + kept + " keep a freezing land biome)");
 		assertTrue(channelBiomes.containsKey("river") && channelBiomes.containsKey("frozen_river"), "the sweep reaches both river biomes: " + channelBiomes);
 		assertTrue(river > 0 && kept > 0, "the sweep reaches both sides of the rule");
-	}
-
-	/** A column below the sea near a coast whose climate region lies at the coast too, so that the climate makes ocean of new land there. */
-	private static int[] seaOfACoastalRegion(Heightmap heightmap) {
-		for (int i = 0; i < 400_000; i++) {
-			int x = (int) (i * 7919L % 60_013) - 30_000, z = (int) (i * 104_729L % 60_017) - 30_000;
-			Cell cell = new Cell();
-			heightmap.applyTerrainForFilters(cell, x, z);
-			if (cell.height >= heightmap.levels().water || cell.continentEdge <= heightmap.controlPoints().shallowOcean) {
-				continue;
-			}
-			FluvialMarks.delta(cell);
-			heightmap.applyClimate(cell, x, z, true);
-			if (cell.terrain.isShallowOcean()) {
-				return new int[] { x, z };
-			}
-		}
-		throw new AssertionError("no sea in a coastal climate region");
-	}
-
-	private static Cell afterClimate(Heightmap heightmap, int[] place, Consumer<Cell> mark) {
-		Cell cell = new Cell();
-		heightmap.applyTerrainForFilters(cell, place[0], place[1]);
-		mark.accept(cell);
-		heightmap.applyClimate(cell, place[0], place[1], true);
-		FluvialMarks.afterClimate(cell, heightmap, null);
-		return cell;
-	}
-
-	// New land of a delta and an arm too narrow for the river biome keep their wetland in the sea of a coastal climate region. Vanilla has
-	// no swamp in its coldest climates, so those are left out. A river's own narrow mouth keeps the biome of the sea.
-	@Test
-	void aDeltaInACoastalClimateRegionIsSwampOrMangrove() throws Exception {
-		Climate.ParameterList<ResourceKey<Biome>> table = RealIslandFreezerCacheTest.overworld();
-		Heightmap heightmap = FluvialWaterPlacementTest.heightmap;
-		int[] place = seaOfACoastalRegion(heightmap);
-		float narrow = Math.nextDown(FluvialMarks.RIVER_BIOME_MIN_WIDTH);
-		Map<String, Consumer<Cell>> marks = Map.of("new land", FluvialMarks::delta, "a narrow arm", cell -> FluvialMarks.deltaArm(cell, narrow));
-		marks.forEach((name, mark) -> {
-			String where = name + " at " + place[0] + "," + place[1];
-			Cell cell = afterClimate(heightmap, place, mark);
-			assertSame(TerrainType.WETLAND, cell.terrain, where);
-			List<Cell> cells = sweep(cell);
-			int humidities = Humidity.values().length;
-			for (int i = humidities; i < cells.size(); i++) {
-				boolean warm = i / humidities >= Temperature.LEVEL_3.ordinal();
-				assertEquals(warm ? Biomes.MANGROVE_SWAMP : Biomes.SWAMP, table.findValue(target(cells.get(i), heightmap)),
-					where + ", temperature " + Temperature.values()[i / humidities]);
-			}
-		});
-		assertTrue(afterClimate(heightmap, place, cell -> FluvialMarks.channel(cell, narrow)).terrain.isShallowOcean(), "a river's narrow mouth");
 	}
 
 	// The rule on single cells: an interior cell under warm land takes the river's erosion and weirdness, under freezing land and on the

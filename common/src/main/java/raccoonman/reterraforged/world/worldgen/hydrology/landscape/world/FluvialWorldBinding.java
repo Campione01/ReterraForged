@@ -8,7 +8,6 @@ import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.Holder;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.OverworldTerrainOverride;
@@ -125,15 +124,10 @@ public final class FluvialWorldBinding {
 		try {
 			if (loaded.session() instanceof ExploredLandscape landscape) {
 				landscape.attach(server);
-			} else if (loaded.session() instanceof FluvialWorldSession fixed) {
-				RealisticExploration.attachFixed(server, fixed);
 			}
 			var registration = settings == null
 				? this.registry.register(overlay, request.seed(), request.dimension(), request.preset(), server)
 				: this.registry.register(overlay, request.seed(), request.dimension(), request.preset(), server, settings);
-			if (loaded.session() instanceof ExploredLandscape landscape && server instanceof MinecraftServer minecraft) {
-				RealisticExploration.entry(minecraft, landscape);
-			}
 			return new Result(overlay, registration, loaded.session());
 		} catch (RuntimeException | Error failure) {
 			closeQuietly(loaded.session());

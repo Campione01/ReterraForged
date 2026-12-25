@@ -16,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -24,12 +25,7 @@ import raccoonman.reterraforged.world.worldgen.util.Seed;
 
 public class TerrainProvider {
 
-	/**
-	 * The recipes of the terrain regions: the landforms, the mixtures of two of them, and those that mix with nothing.
-	 *
-	 * @param scaledMixtures whether base and vertical scale of the landforms act in their mixtures too, {@code WorldRules.MIXTURE_SCALES}
-	 */
-    public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels, HolderGetter<Noise> noiseLookup, boolean scaledMixtures) {
+    public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels, HolderGetter<Noise> noiseLookup) {
     	TerrainSettings.General general = settings.general;
     	float verticalScale = general.globalVerticalScale;
     	boolean fancyMountains = general.fancyMountains;
@@ -53,13 +49,25 @@ public class TerrainProvider {
         
         List<CellPopulator> unmixable = new ArrayList<>();
         unmixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands));
-        unmixable.add(Populators.makeMountains(terrainSeed, ground, settings.mountains, 1.0F, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(Populators.makeMountains2(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(Populators.makeMountains3(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(new VolcanoPopulator(terrainSeed, config, levels, settings.volcano));
+        TerrainPopulator[] center = Populators.mountainProfiles(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling, 0.65F);
+        float variation = Math.clamp(general.regionalMountainVariation, 0.0F, 1.0F);
+        if (general.extendedRelief && variation > 0.0F) {
+            // Offset only after building all three centers: volcano and shuffle seeds must not move.
+            Seed extra = terrainSeed.offset(713);
+            TerrainPopulator[] low = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, -variation),
+                verticalScale, fancyMountains, legacyMountainScaling, 0.65F + 0.20F * variation);
+            TerrainPopulator[] high = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, variation),
+                verticalScale, fancyMountains, legacyMountainScaling, 0.65F - 0.25F * variation);
+            for (int i = 0; i < center.length; i++) {
+                unmixable.add(new RegionalMountainPopulator.Region(low[i], center[i], high[i]));
+            }
+        } else {
+            Collections.addAll(unmixable, center);
+        }
+        unmixable.add(new VolcanoPopulator(terrainSeed, config, levels, settings.volcano.weight));
 
         List<TerrainPopulator> mixed = combine(mixable, (t1, t2) -> {
-			return combine(t1, t2, terrainSeed, levels, config.scale() / 2, scaledMixtures);
+        	return combine(t1, t2, terrainSeed, levels, config.scale() / 2);
         });
 
         List<CellPopulator> result = new ArrayList<>();
@@ -69,20 +77,14 @@ public class TerrainProvider {
         return result;
     }
     
-    private static TerrainPopulator combine(TerrainPopulator tp1, TerrainPopulator tp2, Seed seed, Levels levels, int scale, boolean scaled) {
+    private static TerrainPopulator combine(TerrainPopulator tp1, TerrainPopulator tp2, Seed seed, Levels levels, int scale) {
         Terrain type = TerrainType.registerComposite(tp1.type(), tp2.type());
         Noise selector = Noises.perlin(seed.next(), scale, 1);
         selector = Noises.warpPerlin(selector, seed.next(), scale / 2, 2, scale / 2.0F);
 
-		// The base of a mixture stays a constant and both landforms bring theirs into the one blend: a blend of the bases would read
-		// the selector once more per column, and the bounds of the census know only a constant ground.
-		float lift1 = scaled ? levels.ground * (tp1.baseScale() - 1.0F) : 0.0F;
-		float lift2 = scaled ? levels.ground * (tp2.baseScale() - 1.0F) : 0.0F;
-		Noise height1 = scaled ? shaped(tp1.height(), tp1.heightScale(), lift1) : tp1.height();
-		Noise height2 = scaled ? shaped(tp2.height(), tp2.heightScale(), lift2) : tp2.height();
-        Noise height = Noises.blend(selector, height1, height2, 0.5F, 0.25F);
-        height = Noises.max(height, Math.min(lift1, lift2));
-
+        Noise height = Noises.blend(selector, tp1.height(), tp2.height(), 0.5F, 0.25F);
+        height = Noises.max(height, Noises.zero());
+        
         Noise erosion = Noises.blend(selector, tp1.erosion(), tp2.erosion(), 0.5F, 0.25F);
         Noise weirdness = Noises.threshold(selector, tp1.weirdness(), tp2.weirdness(), 0.5F);
 
@@ -90,12 +92,6 @@ public class TerrainProvider {
         return new TerrainPopulator(type, Noises.constant(levels.ground), height, erosion, weirdness, weight);
     }
     
-	/** At a scale of 1.0 and no lift the very same noise. */
-	private static Noise shaped(Noise height, float scale, float lift) {
-		Noise shaped = scale == 1.0F ? height : Noises.mul(height, scale);
-		return lift == 0.0F ? shaped : Noises.add(shaped, lift);
-	}
-
     private static <T> List<T> combine(List<T> input, BiFunction<T, T, T> operator) {
         int length = input.size();
         for (int i = 1; i < input.size(); ++i) {

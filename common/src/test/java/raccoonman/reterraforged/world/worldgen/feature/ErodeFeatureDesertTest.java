@@ -1,8 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.feature;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -40,10 +38,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
-import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialSurfaceRule;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
@@ -52,7 +47,7 @@ import raccoonman.reterraforged.world.worldgen.util.PosUtil;
  * fixture, with a cell steep enough (gradient 0.35) and high enough for the crust. The water is left as it is; a dry column of the
  * same overlay and the same column without an overlay get the crust, the latter without any cell lookup.
  */
-public class ErodeFeatureDesertTest {
+class ErodeFeatureDesertTest {
 	static final int SEED = 0, MIN_Y = 0, HEIGHT = 256, BED = 100, TOP = 118;
 	static Preset preset;
 	static Levels levels;
@@ -60,11 +55,6 @@ public class ErodeFeatureDesertTest {
 	static MappedRegistry<Biome> biomes;
 	static int[] lake, dry;
 	static final List<GeneratorContext> CONTEXTS = new ArrayList<>();
-
-	/** A8 probes the same predicate reached after the desert crust eligibility checks. */
-	public static boolean desertWetted(GeneratorContext context, Cell cell) {
-		return ErodeFeature.desertWetted(context, cell);
-	}
 
 	@BeforeAll
 	static void setUp() {
@@ -91,11 +81,12 @@ public class ErodeFeatureDesertTest {
 		for (int d = 1; d < 200 && dry == null; d++) {
 			int x = lake[0], z = lake[1] + d;
 			context.lookup.applyCell(cell.reset(), x, z, false, false);
-			if (fixture.owns(x, z) && WaterSurfaceResolver.surfaceY(cell, levels) == WaterSurfaceResolver.NO_WATER && cell.fluvialLandform != FluvialLandform.BANK) {
+			if (fixture.owns(x, z) && WaterSurfaceResolver.surfaceY(cell, levels) == WaterSurfaceResolver.NO_WATER
+					&& cell.fluvialLandform != FluvialLandform.BANK && !ErodeFeature.protectedNearRealisticWater(context, x, z)) {
 				dry = new int[] { x, z };
 			}
 		}
-		assertNotNull(dry, "a dry owned column south of the lake");
+		assertNotNull(dry, "a dry owned column south of the lake beyond the erosion clearance");
 		CONTEXTS.forEach(GeneratorContext::close);
 		CONTEXTS.clear();
 	}
@@ -126,17 +117,8 @@ public class ErodeFeatureDesertTest {
 		}
 	}
 
-	static BlockState[] erode(GeneratorContext context, int[] column) {
-		Cell cell = new Cell();
-		context.lookup.applyCell(cell, column[0], column[1], false, false);
-		cell.gradient = 0.35F;
-		cell.height = levels.scale(BED);
-		if (cell.fluvialLandform == FluvialLandform.LAKE) cell.fluvialWaterLevel = levels.scale(TOP);
-		return erode(context, column, cell);
-	}
-
 	/** Runs the desert crust on a column of sand at BED under water BED+1..TOP and returns the column from BED to TOP. */
-	static BlockState[] erode(GeneratorContext context, int[] column, Cell cell) {
+	static BlockState[] erode(GeneratorContext context, int[] column) {
 		ChunkPos chunkPos = new ChunkPos(column[0] >> 4, column[1] >> 4);
 		ProtoChunk chunk = new ProtoChunk(chunkPos, UpgradeData.EMPTY, LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -144,88 +126,16 @@ public class ErodeFeatureDesertTest {
 		for (int y = BED + 1; y <= TOP; y++) {
 			chunk.setBlockState(pos.set(column[0], y, column[1]), Blocks.WATER.defaultBlockState(), false);
 		}
-		ErodeFeature.erodeDesert(ErodeFeature.fluvialContext(context, chunkPos), Noises.zero(), levels, chunk, cell, pos.set(column[0], TOP, column[1]), TOP);
+		Cell cell = new Cell();
+		context.lookup.applyCell(cell, column[0], column[1], false, false);
+		cell.gradient = 0.35F;
+		cell.height = levels.ground(20);
+		ErodeFeature.erodeDesert(ErodeFeature.fluvialContext(context, chunkPos), new Cell(), Noises.zero(), levels, chunk, cell, pos.set(column[0], TOP, column[1]), TOP);
 		BlockState[] states = new BlockState[TOP - BED + 1];
 		for (int y = BED; y <= TOP; y++) {
 			states[y - BED] = chunk.getBlockState(pos.set(column[0], y, column[1]));
 		}
 		return states;
-	}
-
-	@Test
-	void desertCrustUsesTheHeldFloorAfterTileEviction() {
-		GeneratorContext context = context(fixture);
-		int x = lake[0], z = lake[1];
-		var tile = context.cache.provideAtChunk(x >> 4, z >> 4);
-		Cell held = tile.getChunkReader(x >> 4, z >> 4).getCell(x & 15, z & 15);
-		assertEquals(FluvialLandform.LAKE, held.fluvialLandform);
-		// Model a filtered floor above the water. The raw sample at these coordinates remains wet.
-		held.gradient = 0.35F;
-		float floor = Math.max(levels.ground(20), held.fluvialWaterLevel + levels.unit);
-		held.height = floor;
-		assertFalse(desertWetted(context, held));
-		CountingLookup lookups = new CountingLookup(context);
-		context.lookup = lookups;
-		BlockState[] hot = erode(context, lake, held);
-		assertSame(Blocks.SMOOTH_SANDSTONE, hot[TOP - BED].getBlock());
-
-		context.cache.drop(tile.getX(), tile.getZ());
-		assertNull(context.cache.provideIfPresent(tile.getX(), tile.getZ()));
-		assertArrayEquals(hot, erode(context, lake, held));
-		assertEquals(0, lookups.calls, "neither crust pass should sample the column again");
-		assertEquals(floor, held.height);
-		assertEquals(FluvialLandform.LAKE, held.fluvialLandform);
-
-		Cell raw = new Cell();
-		assertFalse(context.lookup.applyCell(raw, x, z, false, false));
-		assertTrue(desertWetted(context, raw), "a cache miss would have suppressed the crust");
-	}
-
-	@Test
-	void mismatchedDryMaterialKeepsTheNativeDesertSurfaceAndCrust() {
-		assertDryDesertMaterial(BED, 2, false);
-	}
-
-	@Test
-	void dryMaterialMustFitDownToTheInclusiveDimensionFloor() {
-		assertDryDesertMaterial(108, 110, false);
-		assertDryDesertMaterial(108, 109, true);
-	}
-
-	private static void assertDryDesertMaterial(int recorded, int depth, boolean dressed) {
-		var context = context(fixture);
-		int x = dry[0], z = dry[1], actual = 108;
-		var exact = new BlockFacts.Column(x, z, recorded, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY,
-			Round6Contracts.Material.TALUS, depth, 1, false, Round6Contracts.NO_KEY, null, List.of(), List.of(), false, true);
-		context.lookup = new WorldLookup(context) {
-			@Override public boolean applyCell(Cell cell, int bx, int bz, boolean load, boolean climate) {
-				cell.height = context.levels.scale(actual);
-				cell.gradient = 0.35F;
-				cell.fluvialBlock = exact;
-				return true;
-			}
-		};
-		var cell = new Cell();
-		context.lookup.applyCell(cell, x, z, true, false);
-		var chunk = new ProtoChunk(new ChunkPos(x >> 4, z >> 4), UpgradeData.EMPTY,
-			LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
-		var sand = Blocks.SAND.defaultBlockState();
-		var rule = FluvialSurfaceRule.wrap((bx, y, bz) -> sand, context, chunk, Blocks.STONE.defaultBlockState(),
-			pos -> biomes.getHolderOrThrow(Biomes.DESERT));
-		var projected = rule.tryApply(x, actual, z);
-		assertSame(dressed ? Blocks.SANDSTONE.defaultBlockState() : sand, projected);
-		if (recorded != actual) {
-			assertSame(sand, rule.tryApply(x, recorded, z), "the stale span must not replace native sand");
-			assertTrue(ErodeFeature.hasDressedSurface(cell, recorded, chunk));
-		} else {
-			assertSame(projected, rule.tryApply(x, MIN_Y, z), "projection at the dimension floor");
-		}
-		boolean skip = ErodeFeature.hasDressedSurface(cell, levels.scale(cell.height), chunk);
-		assertEquals(dressed, skip, "erosion must agree with projection at depth " + depth);
-		var pos = new BlockPos.MutableBlockPos(x, actual, z);
-		chunk.setBlockState(pos, projected, false);
-		if (!skip) ErodeFeature.erodeDesert(context, Noises.zero(), levels, chunk, cell, pos, actual);
-		assertTrue(chunk.getBlockState(pos.setY(actual)).is(dressed ? Blocks.SANDSTONE : Blocks.SMOOTH_SANDSTONE));
 	}
 
 	@Test

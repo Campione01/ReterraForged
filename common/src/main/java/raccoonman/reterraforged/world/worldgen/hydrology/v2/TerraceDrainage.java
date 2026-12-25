@@ -24,9 +24,6 @@ public final class TerraceDrainage {
     public interface HeightSource {
         float height(int x, int z);
 
-        /** Optionally prepare exact frames before this coordinator's first reads. */
-        default void prefillFrames(int x0, int z0, int stride, int tilesX, int tilesZ) {}
-
         /**
          * Fills the caller-owned array with the exact {@link #height(int, int)} samples for this square.
          * Samples are written in row-major order at {@code destination[z * edge + x]}, with x and z
@@ -39,12 +36,6 @@ public final class TerraceDrainage {
                 }
             }
         }
-    }
-
-    /** A worker owns its point sampler and never enters the coordinator's frame cache. */
-    public interface ParallelHeightSource extends HeightSource {
-        HeightSource pointSampler();
-        default void traceSeams(SeamDemand trace) {}
     }
 
     /** The same pre-overlay block elevations the reader will compose. NaN means the base has no sample. */
@@ -111,7 +102,7 @@ public final class TerraceDrainage {
 
     private static StoredForm with(StoredForm form, TerraceDrainage drainage) {
         StoredForm.Header h = form.header;
-        var header = h.withTerraceDrainage(drainage);
+        var header = new StoredForm.Header(h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, h.read, drainage);
         return new StoredForm(header, form.tiles, form.vectors, form.captures);
     }
 

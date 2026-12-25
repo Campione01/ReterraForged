@@ -10,16 +10,16 @@ import net.minecraft.core.HolderSet;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
-import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeGenerationSettingsAccess;
+import raccoonman.reterraforged.mixin.MixinBiomeGenerationSettings;
 import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier;
 
 public interface FabricBiomeModifier extends BiomeModifier {
 	void apply(BiomeSelectionContext selectionContext, BiomeModificationContext modificationContext);
 	
 	default void rebuildFlowerFeatures(BiomeGenerationSettings generationSettings) {
-		if(generationSettings instanceof BiomeGenerationSettingsAccess biomeGenerationSettings) {
-			biomeGenerationSettings.reterraforged$setFlowerFeatures(Suppliers.memoize(() -> {
-				return biomeGenerationSettings.reterraforged$getFeatures().stream().flatMap(HolderSet::stream).map(Holder::value).flatMap(PlacedFeature::getFeatures).filter((configuredFeature) -> {
+		if(generationSettings instanceof MixinBiomeGenerationSettings biomeGenerationSettings) {
+			biomeGenerationSettings.setFlowerFeatures(Suppliers.memoize(() -> {
+				return biomeGenerationSettings.getFeatures().stream().flatMap(HolderSet::stream).map(Holder::value).flatMap(PlacedFeature::getFeatures).filter((configuredFeature) -> {
 					return configuredFeature.feature() == Feature.FLOWER;
 				}).collect(ImmutableList.toImmutableList());
 			}));

@@ -37,7 +37,7 @@ public final class TileThroughputHarness {
 		TestContexts.bootstrapMinecraft();
 		Preset preset = TestContexts.preset();
 		GeneratorContext context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), seed, TestContexts.TILE_SIZE,
-			Math.min(2, Math.max(1, preset.filters().erosion.dropletLifetime / 16)), batchCount);
+			(raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion.requiredRadius(preset.filters()) + 15) / 16, batchCount);
 		long center = context.generator.getHeightmap().continent().getNearestCenter(0, 0);
 		int tileX0 = (PosUtil.unpackLeft(center) >> 4 >> TestContexts.TILE_SIZE) - side / 2;
 		int tileZ0 = (PosUtil.unpackRight(center) >> 4 >> TestContexts.TILE_SIZE) - side / 2;

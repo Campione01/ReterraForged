@@ -32,15 +32,6 @@ public class ContinentLerper3 implements CellPopulator {
         this.upperRange = this.blendUpper - this.midpoint;
     }
     
-    // The census binds the exact nodes and settings used by apply.
-    public CellPopulator censusLower() { return this.lower; }
-    public CellPopulator censusMiddle() { return this.middle; }
-    public Interpolation censusInterpolation() { return this.interpolation; }
-    public float censusLow() { return this.blendLower; }
-    public float censusMidpoint() { return this.midpoint; }
-    public float censusHigh() { return this.blendUpper; }
-    public float censusLowerRange() { return this.lowerRange; }
-
     @Override
     public void apply(Cell cell, float x, float y) {
         float select = cell.continentEdge;

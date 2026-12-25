@@ -20,8 +20,8 @@ import com.google.gson.JsonParser;
 class PreviewStripTest {
 	// About the game font: a Chinese character and full-width punctuation nine pixels, anything else six.
 	private static final ToIntFunction<String> WIDTH = text -> text.codePoints().map(c -> c >= 0x2E80 ? 9 : 6).sum();
-	// A preview on a 640x400 screen: 176 wide, the strip's text less its accent bar, icon and margin.
-	private static final int TEXT_WIDTH = PreviewStrip.textWidth(176);
+	// A preview on a 640x400 screen: 176 wide, the strip's text 8 narrower.
+	private static final int TEXT_WIDTH = 168;
 
 	@Test
 	void theChineseNoticeFitsOnTwoWholeLines() throws IOException {
@@ -33,14 +33,13 @@ class PreviewStripTest {
 		for (String line : lines) assertTrue(WIDTH.applyAsInt(line) <= TEXT_WIDTH, line);
 	}
 
-	// Frame 1141: at 1920x1080 and GUI scale 3 (a 640x360 layout, the same 176-wide preview) the English notice ran past its lines,
-	// so its end scrolled. Since the strip carries its state's icon the notice may take a third line. At scale 2 (960x540) the
-	// preview is 284 wide. Six pixels is no narrower than any glyph of this text in the default or the Unicode font, so a fit here
-	// is a fit on screen.
+	// Frame 1141: at 1920x1080 and GUI scale 3 (a 640x360 layout, the same 176-wide preview) the English notice took three lines,
+	// so its end scrolled. At scale 2 (960x540) the preview is 284 wide. Six pixels is no narrower than any glyph of this text in
+	// the default or the Unicode font, so a fit here is a fit on screen.
 	@Test
-	void theEnglishNoticeFitsOnWholeLinesAtGuiScaleThreeAndTwo() throws IOException {
+	void theEnglishNoticeFitsOnTwoWholeLinesAtGuiScaleThreeAndTwo() throws IOException {
 		String text = lang("en_us").get("reterraforged.gui.fluvial.deferred.spawnFirst").getAsString().replace("%s", "2");
-		for (int textWidth : new int[] {TEXT_WIDTH, PreviewStrip.textWidth(284)}) {
+		for (int textWidth : new int[] {TEXT_WIDTH, 284 - 8}) {
 			List<String> lines = PreviewStrip.lines(text, WIDTH, textWidth, Locale.US);
 			assertTrue(lines.size() <= PreviewStrip.MAX_LINES, lines::toString);
 			assertEquals(text, String.join(" ", lines), "nothing is cut off");
@@ -53,18 +52,16 @@ class PreviewStripTest {
 		String text = lang("en_us").get("reterraforged.gui.fluvial.deferred.timeBudget").getAsString().replaceFirst("%s", "12").replace("%s", "21")
 			+ " " + lang("en_us").get("reterraforged.gui.fluvial.deferred.spawnFirst").getAsString().replace("%s", "2");
 		List<String> lines = PreviewStrip.lines(text, WIDTH, TEXT_WIDTH, Locale.US);
-		assertEquals(PreviewStrip.MAX_LINES, lines.size(), "at most three lines");
-		assertTrue(WIDTH.applyAsInt(lines.get(0)) <= TEXT_WIDTH && WIDTH.applyAsInt(lines.get(1)) <= TEXT_WIDTH);
-		assertEquals(text, String.join(" ", lines), "the last line scrolls the rest, so nothing is lost");
+		assertEquals(2, lines.size(), "at most two lines");
+		assertTrue(WIDTH.applyAsInt(lines.getFirst()) <= TEXT_WIDTH);
+		assertEquals(text, lines.get(0) + " " + lines.get(1), "the second line scrolls the rest, so nothing is lost");
 	}
 
 	@Test
 	void aShortNoticeStaysOneLineAsTallAsBefore() {
 		assertEquals(List.of("1 island was too large."), PreviewStrip.lines("1 island was too large.", WIDTH, TEXT_WIDTH, Locale.US));
-		assertEquals(15, PreviewStrip.height(1), "a 15 px strip for one line");
-		assertEquals(26, PreviewStrip.height(2));
-		assertEquals(37, PreviewStrip.height(3));
-		assertEquals(157, TEXT_WIDTH, "16 px for the accent bar and icon, 3 px on the right");
+		assertEquals(14, PreviewStrip.height(1), "the one-line strip keeps its height");
+		assertEquals(24, PreviewStrip.height(2));
 	}
 
 	private static JsonObject lang(String code) throws IOException {

@@ -20,9 +20,11 @@ public class TerrainSettingsPage extends PresetEditorPage {
 	private Slider terrainRegionSize;
 	private Slider globalVerticalScale;
 	private Slider globalHorizontalScale;
+	private Slider regionalMountainVariation;
 	private CycleButton<Boolean> fancyMountains;
 	private CycleButton<Boolean> legacyMountainScaling;
 	private CycleButton<Boolean> crossFadeRegionBorders;
+	private CycleButton<Boolean> extendedIslandShaping;
 	
 	private Slider steppeWeight;
 	private Slider steppeBaseScale;
@@ -81,11 +83,8 @@ public class TerrainSettingsPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
-		this.addSettings(this.preset.getPreset());
-	}
 
-	// The rows alone, without the previews and the screen of init.
-	void addSettings(Preset preset) {
+		Preset preset = this.preset.getPreset();
 		TerrainSettings terrain = preset.terrain();
 		General general = terrain.general;
 		
@@ -120,6 +119,12 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			general.crossFadeRegionBorders = value;
 			this.regenerate();
 		});
+		this.extendedIslandShaping = extendedIslandShapingToggle(general, this::regenerate);
+		this.regionalMountainVariation = PresetWidgets.createFloatSlider(general.regionalMountainVariation, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_REGIONAL_MOUNTAIN_VARIATION, (slider, value) -> {
+			general.regionalMountainVariation = (float) slider.scaleValue(value);
+			this.regenerate();
+			return value;
+		});
 
 		Terrain steppe = terrain.steppe;
 		this.steppeWeight = PresetWidgets.createFloatSlider(steppe.weight, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_WEIGHT, (slider, value) -> {
@@ -137,7 +142,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.steppeHorizontalScale = PresetWidgets.createFloatSlider(steppe.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.steppeHorizontalScale = PresetWidgets.createFloatSlider(steppe.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			steppe.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -159,7 +164,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.plainsHorizontalScale = PresetWidgets.createFloatSlider(plains.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.plainsHorizontalScale = PresetWidgets.createFloatSlider(plains.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			plains.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -181,7 +186,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.hillsHorizontalScale = PresetWidgets.createFloatSlider(hills.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.hillsHorizontalScale = PresetWidgets.createFloatSlider(hills.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			hills.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -203,7 +208,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.dalesHorizontalScale = PresetWidgets.createFloatSlider(dales.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.dalesHorizontalScale = PresetWidgets.createFloatSlider(dales.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			dales.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -225,7 +230,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.plateauHorizontalScale = PresetWidgets.createFloatSlider(plateau.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.plateauHorizontalScale = PresetWidgets.createFloatSlider(plateau.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			plateau.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -247,7 +252,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.badlandsHorizontalScale = PresetWidgets.createFloatSlider(badlands.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.badlandsHorizontalScale = PresetWidgets.createFloatSlider(badlands.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			badlands.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -269,7 +274,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.torridonianHorizontalScale = PresetWidgets.createFloatSlider(torridonian.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.torridonianHorizontalScale = PresetWidgets.createFloatSlider(torridonian.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			torridonian.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -291,7 +296,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.mountainsHorizontalScale = PresetWidgets.createFloatSlider(mountains.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.mountainsHorizontalScale = PresetWidgets.createFloatSlider(mountains.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			mountains.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -313,7 +318,7 @@ public class TerrainSettingsPage extends PresetEditorPage {
 			this.regenerate();
 			return value;
 		});
-		this.volcanoHorizontalScale = PresetWidgets.createFloatSlider(volcano.horizontalScale, Terrain.MIN_HORIZONTAL_SCALE, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
+		this.volcanoHorizontalScale = PresetWidgets.createFloatSlider(volcano.horizontalScale, 0.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE, (slider, value) -> {
 			volcano.horizontalScale = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -327,6 +332,8 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.fancyMountains);
 		this.left.addWidget(this.legacyMountainScaling);
 		this.left.addWidget(this.crossFadeRegionBorders);
+		this.left.addWidget(this.extendedIslandShaping);
+		this.left.addWidget(this.regionalMountainVariation);
 
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_STEPPE));
 		this.left.addWidget(this.steppeWeight);
@@ -344,31 +351,31 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.hillsWeight);
 		this.left.addWidget(this.hillsBaseScale);
 		this.left.addWidget(this.hillsVerticalScale);
-		this.addRow(this.hillsHorizontalScale, RTFTranslationKeys.GUI_LABEL_HILLS, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
+		this.left.addWidget(this.hillsHorizontalScale);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_DALES));
 		this.left.addWidget(this.dalesWeight);
 		this.left.addWidget(this.dalesBaseScale);
 		this.left.addWidget(this.dalesVerticalScale);
-		this.addRow(this.dalesHorizontalScale, RTFTranslationKeys.GUI_LABEL_DALES, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
+		this.left.addWidget(this.dalesHorizontalScale);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_PLATEAU));
 		this.left.addWidget(this.plateauWeight);
 		this.left.addWidget(this.plateauBaseScale);
 		this.left.addWidget(this.plateauVerticalScale);
-		this.addRow(this.plateauHorizontalScale, RTFTranslationKeys.GUI_LABEL_PLATEAU, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
+		this.left.addWidget(this.plateauHorizontalScale);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_BADLANDS));
 		this.left.addWidget(this.badlandsWeight);
 		this.left.addWidget(this.badlandsBaseScale);
 		this.left.addWidget(this.badlandsVerticalScale);
-		this.addRow(this.badlandsHorizontalScale, RTFTranslationKeys.GUI_LABEL_BADLANDS, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
+		this.left.addWidget(this.badlandsHorizontalScale);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_TORRIDONIAN));
 		this.left.addWidget(this.torridonianWeight);
 		this.left.addWidget(this.torridonianBaseScale);
 		this.left.addWidget(this.torridonianVerticalScale);
-		this.addRow(this.torridonianHorizontalScale, RTFTranslationKeys.GUI_LABEL_TORRIDONIAN, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
+		this.left.addWidget(this.torridonianHorizontalScale);
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_MOUNTAINS));
 		this.left.addWidget(this.mountainsWeight);
@@ -378,9 +385,16 @@ public class TerrainSettingsPage extends PresetEditorPage {
 		
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_VOLCANO));
 		this.left.addWidget(this.volcanoWeight);
-		this.addRow(this.volcanoBaseScale, RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_BASE_SCALE);
-		this.addRow(this.volcanoVerticalScale, RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_VERTICAL_SCALE);
-		this.addRow(this.volcanoHorizontalScale, RTFTranslationKeys.GUI_LABEL_VOLCANO, RTFTranslationKeys.GUI_SLIDER_TERRAIN_HORIZONTAL_SCALE);
+		this.left.addWidget(this.volcanoBaseScale);
+		this.left.addWidget(this.volcanoVerticalScale);
+		this.left.addWidget(this.volcanoHorizontalScale);
+	}
+
+	static CycleButton<Boolean> extendedIslandShapingToggle(General general, Runnable regenerate) {
+		return PresetWidgets.createToggle(general.extendedRelief, RTFTranslationKeys.GUI_BUTTON_EXTENDED_ISLAND_SHAPING, (button, value) -> {
+			general.extendedRelief = value;
+			regenerate.run();
+		});
 	}
 
 	@Override

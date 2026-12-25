@@ -7,7 +7,5 @@ public enum ExportFailure {
 	TERRAIN_UNPORTABLE,
 	IN_PROGRESS,
 	WORLD_CLOSED,
-	IO,
-	/** The world was begun by an older producer. A datapack carries landmasses of this build's producer only. */
-	OLDER_WORLD
+	IO
 }

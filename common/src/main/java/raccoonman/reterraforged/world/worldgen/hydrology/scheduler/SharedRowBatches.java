@@ -76,18 +76,7 @@ public final class SharedRowBatches implements RowParallel.BatchExecutor {
 		this.runTasks(Math.max(0, count), Objects.requireNonNull(task));
 	}
 
-	@Override
-	public void forLanes(int lanes, int count, RowParallel.LaneTask task) {
-		if (lanes < 1) throw new IllegalArgumentException("Lane count must be positive");
-		if (count < 0 && this.control != null) throw new IllegalArgumentException("Task count must not be negative");
-		this.runTasks(Math.max(0, count), lanes, Objects.requireNonNull(task));
-	}
-
 	private void runTasks(int count, IntConsumer task) {
-		this.runTasks(count, Integer.MAX_VALUE, (lane, index) -> task.accept(index));
-	}
-
-	private void runTasks(int count, int lanes, RowParallel.LaneTask task) {
 		if (this.closed) throw new IllegalStateException("Row parallelism is closed");
 		if (HydrologyWorkers.isWorker()) {
 			// The enclosing body already owns a leaf slot. It must finish even if its allowance shrinks or pauses.
@@ -95,7 +84,7 @@ public final class SharedRowBatches implements RowParallel.BatchExecutor {
 			for (int index = 0; index < count; index++) {
 				this.checkInterrupted();
 				if (this.live != null) this.checkpoint(false);
-				task.run(0, index);
+				task.accept(index);
 				HydrologyWorkers.chargeCpu();
 			}
 			return;
@@ -105,7 +94,7 @@ public final class SharedRowBatches implements RowParallel.BatchExecutor {
 			for (int outstanding = this.workers.outstanding(); batch.hasUnclaimed() || outstanding > 0;
 				 outstanding = this.workers.outstanding()) {
 				this.checkFailure();
-				int allowance = Math.min(Math.min(count, lanes), this.checkpoint(false));
+				int allowance = Math.min(count, this.checkpoint(false));
 				if (allowance == 0) {
 					this.workers.discardQueued();
 					outstanding = this.workers.outstanding();
@@ -162,12 +151,11 @@ public final class SharedRowBatches implements RowParallel.BatchExecutor {
 
 	private final class Batch {
 		private final int count;
-		private final RowParallel.LaneTask task;
-		private final RowParallel.LaneNumbers numbers = new RowParallel.LaneNumbers();
+		private final IntConsumer task;
 		private final AtomicInteger next = new AtomicInteger();
 		private final AtomicInteger active = new AtomicInteger();
 
-		private Batch(int count, RowParallel.LaneTask task) {
+		private Batch(int count, IntConsumer task) {
 			this.count = count;
 			this.task = task;
 		}
@@ -187,7 +175,6 @@ public final class SharedRowBatches implements RowParallel.BatchExecutor {
 
 		private void runLane() {
 			if (!this.admit()) return;
-			int lane = this.numbers.take();
 			try {
 				do {
 					int index = this.next.getAndUpdate(i -> i < this.count ? i + 1 : i);
@@ -198,12 +185,11 @@ public final class SharedRowBatches implements RowParallel.BatchExecutor {
 						int priority = workerPriority();
 						if (thread.getPriority() != priority) thread.setPriority(priority);
 					}
-					this.task.run(lane, index);
+					this.task.accept(index);
 					HydrologyWorkers.chargeCpu();
 				} while (this.hasUnclaimed() && workers.failure() == null
 					&& (live == null || checkpoint(false) >= this.active.get()));
 			} finally {
-				this.numbers.give(lane);
 				if (live != null) this.active.decrementAndGet();
 			}
 		}

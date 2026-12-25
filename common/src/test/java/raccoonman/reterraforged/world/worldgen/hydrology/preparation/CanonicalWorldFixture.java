@@ -20,10 +20,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtif
 
 /** Exact synthetic LAND with real preparation, drivers and solver. The caller bootstraps Minecraft and owns every context. */
 public final class CanonicalWorldFixture {
-	public static HeapReservations reservations(AdmissionCollector collector, long maxHeap, LongSupplier measuredFreeHeap) {
-		return new HeapReservations(collector, System::nanoTime, maxHeap, measuredFreeHeap);
-	}
-
 	private CanonicalWorldFixture() {}
 
 	@FunctionalInterface
@@ -72,11 +68,7 @@ public final class CanonicalWorldFixture {
 	}
 
 	public static GeneratorContext context(Preset preset, long seed, Land land, AtomicInteger closed) {
-		return context(preset, seed, flat(land), closed);
-	}
-
-	public static GeneratorContext context(Preset preset, long seed, Surface surface, AtomicInteger closed) {
-		return new FixtureContext(preset, TestContexts.noise(preset), seed, surface, closed);
+		return new FixtureContext(preset, TestContexts.noise(preset), seed, flat(land), closed);
 	}
 
 	/** As above; {@code closing} runs when the context is being closed, before anything of it is released. */
@@ -88,12 +80,8 @@ public final class CanonicalWorldFixture {
 
 	/** The real default editor service, with only its call-owned terrain contexts replaced by this fixture. */
 	public static FluvialPreparationService service(HydrologyArtifactStore store, int workers, LongSupplier availableHeap, Land land, AtomicInteger closed) {
-		return service(store, workers, availableHeap, flat(land), closed);
-	}
-
-	public static FluvialPreparationService service(HydrologyArtifactStore store, int workers, LongSupplier availableHeap, Surface surface, AtomicInteger closed) {
 		return new FluvialPreparationService(store, workers, availableHeap,
-			(preset, noises, seed) -> new FixtureContext(preset, noises, seed, surface, closed));
+			(preset, noises, seed) -> new FixtureContext(preset, noises, seed, flat(land), closed));
 	}
 
 	private static final class FixtureContext extends GeneratorContext {

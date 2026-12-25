@@ -119,11 +119,13 @@ public final class RealisticCreatePreflight {
 		WorldCreationUiState ui = screen.getUiState();
 		WorldCreationContext settings = ui.getSettings();
 		RegistryAccess registries = settings.worldgenLoadContext();
-		Preset preset = registries.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY)).map(holder -> holder.value()).orElse(null);
-		if (preset == null || preset.rivers().hydrologyMode != HydrologyMode.REALISTIC
+		Preset selected = registries.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY)).map(holder -> holder.value()).orElse(null);
+		if (selected == null || selected.rivers().hydrologyMode != HydrologyMode.REALISTIC
 			|| !settings.selectedDimensions().dimensions().containsKey(LevelStem.OVERWORLD)) {
 			return true;
 		}
+		// Header and background payload checks must see the same settings, even if the UI changes meanwhile.
+		Preset preset = selected.copy();
 		HolderGetter<Noise> noises = registries.lookup(RTFRegistries.NOISE).<HolderGetter<Noise>>map(lookup -> lookup).orElse(null);
 		Path worldRoot = minecraft.getLevelSource().getBaseDir().resolve(ui.getTargetFolder());
 		Path folder = bridge.reterraforged$tempDataPackDir();
@@ -159,7 +161,7 @@ public final class RealisticCreatePreflight {
 			var key = new RealisticCreateCheck.Key(packs.packs(), files, header[0].binding(), checked);
 			handedOver = true;
 			return RealisticCreateCheck.proceed(state, key, (progress) -> loader.verifyBundle(request(worldRoot, packs, checked, preset, noises), progress),
-				packs, new ScreenHost(minecraft, screen, state), pressed);
+				packs, new ScreenHost(minecraft, screen, state, ui.getSettings()), pressed);
 		} catch (IOException | RuntimeException unreadable) {
 			LOGGER.warn("Could not read the datapacks of the world being created; the REALISTIC check runs when it loads", unreadable);
 			return true;
@@ -195,8 +197,13 @@ public final class RealisticCreatePreflight {
 		return List.copyOf(listed);
 	}
 
+	// Vanilla replaces this context on seed edits, dimension selection and datapack reloads.
+	static boolean stillCurrent(WorldCreationContext checked, WorldCreationUiState ui) {
+		return checked == ui.getSettings();
+	}
+
 	/** The Create World screen as the full check's host: the check runs on a thread of its own and reports on the client thread. */
-	private record ScreenHost(Minecraft minecraft, CreateWorldScreen screen, RealisticCreateCheck.State state) implements RealisticCreateCheck.Host {
+	private record ScreenHost(Minecraft minecraft, CreateWorldScreen screen, RealisticCreateCheck.State state, WorldCreationContext checked) implements RealisticCreateCheck.Host {
 		@Override
 		public void later(long delayMillis, Runnable task) {
 			CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS, this.minecraft).execute(task);
@@ -238,7 +245,10 @@ public final class RealisticCreatePreflight {
 
 		@Override
 		public void create() {
-			((DatapackApplicationBridge) this.screen).reterraforged$create();
+			// A delayed pass must never press Create on a different (possibly non-REALISTIC) preset.
+			if (stillCurrent(this.checked, this.screen.getUiState())) {
+				((DatapackApplicationBridge) this.screen).reterraforged$create();
+			}
 		}
 	}
 
@@ -253,7 +263,7 @@ public final class RealisticCreatePreflight {
 	 * from a fresh repository, a pack the configuration neither enables nor disables can be enabled automatically, and one whose
 	 * features are not enabled is dropped. The configuration is copied, since the load adds the mod packs to the one it is given.
 	 */
-	public static CloseableResourceManager loadedPacks(PackRepository fresh, WorldDataConfiguration configuration) {
+	static CloseableResourceManager loadedPacks(PackRepository fresh, WorldDataConfiguration configuration) {
 		DataPackConfig packs = configuration.dataPacks();
 		WorldDataConfiguration copy = new WorldDataConfiguration(new DataPackConfig(packs.getEnabled(), packs.getDisabled()), configuration.enabledFeatures());
 		return new WorldLoader.PackConfig(fresh, copy, false, false).createResourceManager().getSecond();

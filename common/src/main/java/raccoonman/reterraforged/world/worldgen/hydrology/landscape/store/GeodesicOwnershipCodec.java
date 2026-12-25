@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -141,11 +140,10 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 				owners.add(readDescriptor(input, length));
 			}
 			int[] sourceOwners = new int[sources];
-			NodeTable table = new NodeTable(input, nodes);
 			GeodesicLandRegion region = GeodesicLandRegion.restore(nodes, sources,
-				i -> { if ((i & 1023) == 0) check(); return table.readLong(); },
+				i -> { if ((i & 1023) == 0) check(); return readLong(input); },
 				i -> { long source = readLong(input); sourceOwners[i] = readInt(input); return source; },
-				i -> table.readInt(), i -> table.readInt(), ignored -> { });
+				i -> readInt(input), i -> readInt(input), ignored -> { });
 			if (!bounds.equals(region.bounds())) throw new IOException("Geodesic bounds or trailing data is invalid");
 			if (frame.remaining() != 0) {
 				if (input.read() == -1) throw new EOFException();
@@ -222,51 +220,7 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 	}
 
 	private static long regionTableBytes(int sources, int nodes) {
-		return 12L * sources + (long) NodeTable.ROW_BYTES * nodes;
-	}
-
-	/**
-	 * Reads the node rows, which are nearly all of the payload, in blocks. A block only takes what the stream has at hand, so a
-	 * bad row in front of a damaged part of the stream is still the first failure.
-	 */
-	private static final class NodeTable {
-		private static final int ROW_BYTES = Long.BYTES + 2 * Integer.BYTES;
-		private static final int BLOCK_BYTES = 8 << 10;
-		private final DataInputStream input;
-		private final ByteBuffer block;
-		private long unread;
-
-		NodeTable(DataInputStream input, int rows) {
-			this.input = input;
-			this.unread = (long) ROW_BYTES * rows;
-			this.block = ByteBuffer.allocate((int) Math.min(BLOCK_BYTES, this.unread)).limit(0);
-		}
-
-		long readLong() {
-			this.require(Long.BYTES);
-			return this.block.getLong();
-		}
-
-		int readInt() {
-			this.require(Integer.BYTES);
-			return this.block.getInt();
-		}
-
-		private void require(int bytes) {
-			if (this.block.remaining() >= bytes) return;
-			this.block.compact();
-			try {
-				while (this.block.position() < bytes) {
-					int count = this.input.read(this.block.array(), this.block.position(), (int) Math.min(this.block.remaining(), this.unread));
-					if (count < 0) throw new EOFException();
-					this.block.position(this.block.position() + count);
-					this.unread -= count;
-				}
-			} catch (IOException failure) {
-				throw new UncheckedIOException(failure);
-			}
-			this.block.flip();
-		}
+		return 12L * sources + 16L * nodes;
 	}
 
 	/** A foreign binding or unknown payload must never be treated as an interrupted current-world write. */

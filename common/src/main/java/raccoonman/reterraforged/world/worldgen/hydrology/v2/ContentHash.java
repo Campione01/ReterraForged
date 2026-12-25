@@ -1,18 +1,13 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.security.DigestOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Map;
-import java.util.List;
 
 /** SHA-256 of a stored form: header, read parameters, every tile (present flag, then its arrays; the optional revision-5b
- * rasters tagged, only where present), the vectors and any final adaptive facts. */
+ * rasters tagged, only where present) and the vectors. */
 public final class ContentHash {
     // Domain and format marker for forms with effective optional read settings.
     private static final int READ_OPTIONS_V1 = 0x52505301;
@@ -21,89 +16,6 @@ public final class ContentHash {
     }
 
     public static String of(StoredForm s) {
-        return of(s, AdaptiveFacts::digestPayload);
-    }
-
-    /** The same hash. The payload of the adaptive facts, by far the largest part, reaches the digest through the caller. */
-    public static String of(StoredForm s, AdaptiveFacts.PayloadDigest payload) {
-        return java.util.HexFormat.of().formatHex(logical(s, payload).digest());
-    }
-
-    /**
-     * The legacy digest certifies support counts, not the locations within a mixed leaf.
-     * Bind that digest to maximal world runs from the census on write and the decoded
-     * pages on read. Transport cuts, traversal batches and page padding are immaterial.
-     */
-    public static byte[] coverage(byte[] canonical, AdaptiveDrainage.Bounds frame, BlockFacts facts,
-                                  AdaptiveCoverage.RunSource source) {
-        MessageDigest md;
-        try {
-            md = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-        md.update("exact-coverage".getBytes(StandardCharsets.US_ASCII));
-        md.update(canonical);
-        var word = ByteBuffer.allocate(16);
-        md.update(word.putInt(frame.x0()).putInt(frame.z0()).putInt(frame.x1()).putInt(frame.z1()).array());
-        class Runs implements AdaptiveCoverage.RunConsumer {
-            int row = frame.z0(), from = frame.x0(), next = frame.x0(), unattachedRuns;
-            int code;
-
-            void emit() {
-                if (code == 0) return;
-                if (code == 5 && !facts.matchesUnattachedRun(unattachedRuns++, row, from, next))
-                    throw new IllegalArgumentException("Unattached coverage differs at " + from + "," + row);
-                word.clear();
-                md.update(word.putInt(row).putInt(from).putInt(next).putInt(code).array());
-                from = next;
-                code = 0;
-            }
-
-            @Override public void accept(int z, int left, int right, AdaptiveDrainage.Kind kind, boolean unattached) {
-                if (z != row || row >= frame.z1() || left != next || left >= right || right > frame.x1()
-                        || unattached && kind != AdaptiveDrainage.Kind.OWNED)
-                    throw new IllegalArgumentException("Invalid coverage run at " + left + "," + z);
-                int value = switch (kind) {
-                    case OWNED -> unattached ? 5 : 1;
-                    case SEA -> 2;
-                    case FOREIGN -> 3;
-                    case GUARD -> 4;
-                };
-                if (value != code) emit();
-                code = value;
-                next = right;
-                if (right == frame.x1()) {
-                    emit();
-                    row++;
-                    from = next = frame.x0();
-                }
-            }
-        }
-        var runs = new Runs();
-        source.visit(frame, runs);
-        if (runs.row != frame.z1() || runs.unattachedRuns != facts.unattachedRunCount())
-            throw new IllegalArgumentException("Incomplete coverage or unattached runs");
-        return md.digest();
-    }
-
-    /** Same core, coverage, exact rows and X/Z shores as the legacy hash. Bind only
-     * semantic versions and the actual applied world coordinates with their raw base bits.
-     * Neither working generation nor dictionary, page or transfer identity participates. */
-    public static byte[] canonical(StoredForm form, ChangeSet.Identity identity, List<BaseOverridePage> bases) {
-        MessageDigest md = logical(form, AdaptiveFacts::digestPayload);
-        try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), md))) {
-            out.writeInt(0x434F4C53); // COLS, separate from the existing terminal adaptive stream
-            out.writeInt(identity.algorithm());
-            out.writeInt(identity.canonicalVersion());
-            BaseOverridePage.canonical(bases, out);
-        } catch (IOException impossible) {
-            throw new AssertionError(impossible);
-        }
-        return md.digest();
-    }
-
-    private static MessageDigest logical(StoredForm s, AdaptiveFacts.PayloadDigest payload) {
         MessageDigest md;
         try {
             md = MessageDigest.getInstance("SHA-256");
@@ -175,12 +87,6 @@ public final class ContentHash {
             md.update((byte) 'G');
             floats(md, v.shoulder);
         }
-        if (v.deltas != null) {
-            md.update((byte) 'D');
-            ints(md, v.deltas.cells());
-            shorts(md, v.deltas.columns());
-            md.update(v.deltas.widths());
-        }
         floats(md, v.lakeLevel);
         ints(md, v.lakeNodes);
         ints(md, v.cellStart);
@@ -197,8 +103,9 @@ public final class ContentHash {
             ints(md, c.oldOutlet);
             ints(md, c.newOutlet);
         }
-        s.adaptiveFacts().hash(md, payload);
-        return md;
+        StringBuilder sb = new StringBuilder();
+        for (byte x : md.digest()) sb.append(Character.forDigit((x >> 4) & 15, 16)).append(Character.forDigit(x & 15, 16));
+        return sb.toString();
     }
 
     private static boolean hasIndexedGorge(ChannelVectors vectors) {

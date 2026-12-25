@@ -6,7 +6,6 @@ import java.util.regex.Pattern;
 public final class HydrologyLimits {
 	public static final int WORLD_LIMIT = 30_000_000;
 	public static final int MAX_STATUS_ROWS = 64;
-	public static final int MAX_PREPARATION_NEIGHBORS = 68;
 	public static final int MAX_PENDING_ROWS = 16;
 	public static final int MAX_TILES = 4;
 	public static final int TILE_SIDE = 64;

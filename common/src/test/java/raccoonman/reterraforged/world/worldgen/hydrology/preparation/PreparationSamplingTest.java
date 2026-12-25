@@ -295,6 +295,25 @@ class PreparationSamplingTest {
 		}
 	}
 
+	@Test
+	void samplingProgressAdvancesBetweenRowsDuringSlowTerrainSampling() throws Exception {
+		PreparationLattice lattice = new PreparationLattice(-256, -256, 16, 33, 33, false);
+		var context = context(384, 63);
+		try {
+			int anchor = lattice.width() * (lattice.height() / 2) + lattice.width() / 2;
+			var progress = new java.util.concurrent.CopyOnWriteArrayList<Double>();
+			try (var scheduler = HydrologyScheduler.production(1)) {
+				LatticeSampler.sample(context, lattice, new long[0], 16, lattice.blockX(anchor % lattice.width()),
+					lattice.blockZ(anchor / lattice.width()), scheduler, () -> false, progress::add, key -> false);
+			}
+			assertTrue(progress.size() >= lattice.height(), "slow runs need regular row-level progress events");
+			assertTrue(progress.get(1) > progress.get(0));
+			assertEquals(1.0D, progress.getLast());
+		} finally {
+			context.close();
+		}
+	}
+
 	private static int landAnchor(GeneratorContext context, PreparationLattice lattice) {
 		Heightmap heightmap = context.generator.getHeightmap();
 		Cell cell = new Cell();

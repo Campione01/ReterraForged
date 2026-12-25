@@ -40,17 +40,6 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
-	public ReadLease retainRange(int minX, int minZ, int maxX, int maxZ) {
-		return this.owner().retainRange(minX, minZ, maxX, maxZ);
-	}
-
-	@Override
-	public RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
-		FluvialOverlay owner = this.borrow.overlay();
-		return owner == null ? RangeStatus.NEEDS_PREPARATION : owner.classifyRange(minX, minZ, maxX, maxZ);
-	}
-
-	@Override
 	public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 		return this.owner().intersects(minX, minZ, maxX, maxZ);
 	}
@@ -91,19 +80,9 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
-	public boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
-		return this.owner().composeWithShores(cell, x, z, scratch);
-	}
-
-	@Override
 	@Nullable
 	public IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
 		return this.owner().hardFaceLayers(x, z, gorge);
-	}
-
-	@Override
-	public boolean biomeRiverBeds(int x, int z) {
-		return this.owner().biomeRiverBeds(x, z);
 	}
 
 	@Override
@@ -123,22 +102,7 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
-	public Outlook outlook(int minX, int minZ, int maxX, int maxZ) {
-		return FluvialOverlay.outlook(this.owner(), minX, minZ, maxX, maxZ);
-	}
-
-	@Override
 	public void request(int minX, int minZ, int maxX, int maxZ, Priority priority) {
 		FluvialOverlay.request(this.owner(), minX, minZ, maxX, maxZ, priority);
-	}
-
-	@Override
-	public FluvialOverlay searchOwner() {
-		return this.owner().searchOwner();
-	}
-
-	@Override
-	public void requireSearchReady(int x, int z) {
-		if (this.owner() instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
 	}
 }

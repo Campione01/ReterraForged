@@ -59,7 +59,7 @@ public final class FixtureHydrologyScreenHook implements HydrologyScreenHook {
 		new Pending(new RequestKey(10240, 2048, 1024), RequestState.ACTIVE, Reason.NONE, 3, 1),
 		new Pending(new RequestKey(14336, 2048, 2048), RequestState.RETRY_PENDING, Reason.NOT_ENOUGH_MEMORY, 2, 0)
 	);
-	private static final Activity ACTIVITY = new Activity(false, false, 2, 4, 1, 1, 1, PENDING.size(), LANDMASSES.size(), 2, 2, 1, 0, 1);
+	private static final Activity ACTIVITY = new Activity(false, false, 2, 4, 1, 1, 1, PENDING.size(), LANDMASSES.size(), 2, 2, 1);
 	private static final Settings SETTINGS = new Settings(2048, 4, 8, 4, 6, 4, 2, Quality.PRESET, Quality.BALANCED, NODE_BUDGET);
 	private static final HydrologyMapTile MAP_TILE = createMapTile();
 	private static final HydrologyMapTile.States MAP_STATES = new HydrologyMapTile.States(MAP_TILE_KEY, GEOMETRY_REVISION,
@@ -197,10 +197,10 @@ public final class FixtureHydrologyScreenHook implements HydrologyScreenHook {
 			case HydrologyControlRequest.PregenerateLandmass pregenerate -> {
 				result = LANDMASSES.stream().filter(row -> row.id().equals(pregenerate.id())).findFirst()
 					.map(row -> switch (row.state()) {
-						case READY, QUICK_HYDROLOGY -> Result.ALREADY_COMMITTED;
+						case READY -> Result.ALREADY_COMMITTED;
 						case COMPUTING, QUEUED -> Result.ALREADY_QUEUED;
 						case UNCOMPUTED -> Result.QUEUED;
-						case DAMAGED, REFUSED, TEMPORARILY_UNAVAILABLE, RTF_RIVERS -> Result.UNAVAILABLE;
+						case DAMAGED, REFUSED, TEMPORARILY_UNAVAILABLE -> Result.UNAVAILABLE;
 					})
 					.orElse(Result.NOT_FOUND);
 				affected = result == Result.QUEUED ? 1 : 0;
@@ -209,7 +209,6 @@ public final class FixtureHydrologyScreenHook implements HydrologyScreenHook {
 			case HydrologyControlRequest.SetStartAhead ignored -> { }
 			case HydrologyControlRequest.SetWorkers ignored -> { }
 			case HydrologyControlRequest.SetQuality ignored -> { }
-			case HydrologyControlRequest.SetFastMode ignored -> { }
 		}
 		return new ControlResult(request.requestId(), result, key, affected);
 	}

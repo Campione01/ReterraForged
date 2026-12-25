@@ -86,9 +86,8 @@ final class PresetWidgets {
 		return builder.withTooltip(tooltip(text)).create(-1, -1, -1, -1, text.map(Component::translatable).orElse(null), callback);
 	}
 	
-	// The game's own On and Off, in every language, as vanilla options show them.
 	public static CycleButton<Boolean> createToggle(boolean initial, String text, CycleButton.OnValueChange<Boolean> callback) {
-		return CycleButton.booleanBuilder(CommonComponents.OPTION_ON, CommonComponents.OPTION_OFF).withInitialValue(initial).withTooltip(tooltip(Optional.of(text))).create(-1, -1, -1, -1, Component.translatable(text), callback);
+		return CycleButton.booleanBuilder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_TRUE), Component.translatable(RTFTranslationKeys.GUI_BUTTON_FALSE)).withInitialValue(initial).withTooltip(tooltip(Optional.of(text))).create(-1, -1, -1, -1, Component.translatable(text), callback);
 	}
 	
 	// A cycle button replaces its tooltip with the supplier's on every click, so a tooltip set after create would vanish.

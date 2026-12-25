@@ -23,7 +23,6 @@ import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
-import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainId;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
@@ -43,19 +42,19 @@ class CanonicalWorldRuleTest {
 		assertEquals(5, LandmassStore.LAYOUT_VERSION);
 		assertEquals(2, LandmassEntry.VERSION);
 		assertEquals(3, CanonicalLandmassFile.VERSION);
-		assertEquals(GeodesicOwnership.RULE_VERSION, GeodesicOwnershipCodec.SEMANTIC_VERSION);
-		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, empty.canonicalWorldRuleVersion());
+		assertEquals(6, GeodesicOwnershipCodec.SEMANTIC_VERSION);
+		assertEquals(7, empty.canonicalWorldRuleVersion());
 		assertEquals(empty.identityKey(), seeded.identityKey());
 		assertNotEquals(ArtifactFingerprint.hash(empty.serialize()), ArtifactFingerprint.hash(seeded.serialize()));
 		byte[] encoded = empty.serialize();
 		int marker = markerOffset(encoded);
 		int identityEnd = unsealedIdentityEnd(marker);
-		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, ByteBuffer.wrap(encoded).getInt(marker));
+		assertEquals(7, ByteBuffer.wrap(encoded).getInt(marker));
 		assertEquals(empty.initialNodeBudget(), ByteBuffer.wrap(encoded).getInt(identityEnd));
 		assertEquals(empty.identityKey(), ArtifactFingerprint.hash(Arrays.copyOf(encoded, identityEnd)));
-		ByteBuffer.wrap(encoded).putInt(marker, 7);
+		ByteBuffer.wrap(encoded).putInt(marker, 6);
 		assertNotEquals(empty.identityKey(), ArtifactFingerprint.hash(Arrays.copyOf(encoded, identityEnd)));
-		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, WorldRecord.parse(empty.serialize(), "current").canonicalWorldRuleVersion());
+		assertEquals(7, WorldRecord.parse(empty.serialize(), "current").canonicalWorldRuleVersion());
 	}
 
 	@Test
@@ -112,7 +111,7 @@ class CanonicalWorldRuleTest {
 			var failure = assertThrows(FluvialOverlayUnavailableException.class,
 				() -> LandmassStore.open(world, StoreLandmasses.identity(), ignored -> { }));
 			assertOlder(failure);
-			assertTrue(failure.getMessage().contains("canonical world rule version 6 (this build reads " + WorldRecord.CANONICAL_WORLD_RULE_VERSION + ")"), failure::getMessage);
+			assertTrue(failure.getMessage().contains("canonical world rule version 6 (this build reads 7)"), failure::getMessage);
 			assertOlder(assertThrows(FluvialOverlayUnavailableException.class, () -> LandmassStore.openCanonical(world, StoreLandmasses.identity(),
 				descriptor.presetFingerprint(), ignored -> { })));
 			assertArrayEquals(encoded, Files.readAllBytes(record));
@@ -123,8 +122,7 @@ class CanonicalWorldRuleTest {
 	@Test
 	void oldAndFutureMarkersStopBeforeAnEntryIsRead() throws Exception {
 		WorldRecord world = current(1_000_000, List.of(new WorldRecord.Seeded("0".repeat(32), ArtifactFingerprint.hashUtf8("missing seeded entry"))));
-		int currentVersion = WorldRecord.CANONICAL_WORLD_RULE_VERSION;
-		for (int version = 3; version <= currentVersion + 1; version++) {
+		for (int version : new int[] { 3, 4, 5, 6, 7, 8 }) {
 			Path directory = Files.createDirectories(LandmassStore.directory(this.root.resolve("marker-" + version)));
 			byte[] encoded = world.serialize();
 			ByteBuffer.wrap(encoded).putInt(markerOffset(encoded), version);
@@ -132,11 +130,11 @@ class CanonicalWorldRuleTest {
 			Files.write(directory.resolve(WorldRecord.FILE_NAME), encoded);
 			FluvialOverlayUnavailableException failure = assertThrows(FluvialOverlayUnavailableException.class,
 				() -> LandmassStore.open(directory.getParent(), StoreLandmasses.identity(), ignored -> { }));
-			if (version == currentVersion) {
+			if (version == 7) {
 				assertEquals(Reason.CORRUPT, failure.reason(), "only the current marker may reach the deliberately missing entry");
 			} else {
 				assertEquals(Reason.UNSUPPORTED_VERSION, failure.reason());
-				assertEquals(version < currentVersion ? VersionDirection.OLDER : VersionDirection.NEWER, failure.versionDirection());
+				assertEquals(version < 7 ? VersionDirection.OLDER : VersionDirection.NEWER, failure.versionDirection());
 				assertTrue(failure.getMessage().contains("canonical world rule"));
 			}
 			assertArrayEquals(encoded, Files.readAllBytes(directory.resolve(WorldRecord.FILE_NAME)));
@@ -149,7 +147,7 @@ class CanonicalWorldRuleTest {
 		Path corruptEntry = LandmassStore.directory(this.root).resolve(LandmassEntry.fileName("0".repeat(32)));
 		Files.write(corruptEntry, new byte[] { 1, 2, 3 });
 		LandmassStore store = LandmassStore.open(this.root, StoreLandmasses.identity(), ignored -> { });
-		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, store.world().canonicalWorldRuleVersion());
+		assertEquals(7, store.world().canonicalWorldRuleVersion());
 		assertEquals(LandmassStore.State.DAMAGED, store.lookup("0".repeat(32)).state());
 		assertArrayEquals(new byte[] { 1, 2, 3 }, Files.readAllBytes(corruptEntry));
 	}
@@ -159,16 +157,16 @@ class CanonicalWorldRuleTest {
 		var coarse = FineOnlyStoreTest.descriptor(LandmassKind.COARSE, new long[] { 0L });
 		var fine = FineOnlyStoreTest.descriptor(LandmassKind.FINE_ONLY, new long[] { 0L });
 		assertEquals(6, coarse.algorithmVersion());
-		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), fine.algorithmVersion());
+		assertEquals(4, fine.algorithmVersion());
 		assertEquals(1, ByteBuffer.wrap(new DomainArtifactSerializer().serialize(coarse)).getInt(Integer.BYTES));
 		for (var descriptor : List.of(coarse, fine)) {
 			LandmassEntry read = LandmassEntry.parse(entryWire(descriptor), descriptor.id().value());
 			FineOnlyStoreTest.assertDescriptor(descriptor, read.descriptor());
 		}
-		for (int[] pair : new int[][] { { 3, 256 }, { 4, 16 }, { 4, 256 }, { 5, 256 }, { 8, 256 }, { 7, 256 }, { 6, 16 } }) {
+		for (int[] pair : new int[][] { { 3, 256 }, { 5, 256 }, { 7, 256 }, { 4, 256 }, { 6, 16 } }) {
 			var descriptor = FineOnlyStoreTest.reidentify(coarse, pair[0], pair[1]);
 			StoredLandmassException failure = assertThrows(StoredLandmassException.class, () -> LandmassEntry.parse(entryWire(descriptor), descriptor.id().value()));
-			if (pair[0] < 6 || pair[0] > 7) {
+			if (pair[0] == 3 || pair[0] == 5 || pair[0] == 7) {
 				assertEquals(StoredLandmassException.Reason.UNSUPPORTED_VERSION, failure.reason());
 				assertEquals(pair[0] < 6 ? VersionDirection.OLDER : VersionDirection.NEWER, failure.versionDirection());
 			} else {

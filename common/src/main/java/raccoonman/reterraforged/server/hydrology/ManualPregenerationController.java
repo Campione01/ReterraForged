@@ -30,8 +30,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavail
 /** A world's durable manual requests. One writer owns controls and ticks; the published pending rows are immutable. */
 public final class ManualPregenerationController {
 
-	// The control worker gets one slice per server tick. A maximum-radius scan can visit 513 * 513 fine cells.
-	private static final long DISCOVERY_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(40);
+	private static final int DISCOVERY_CELLS_PER_TICK = 16;
 	private static final int AUTOMATIC_RETRIES = 3;
 	private static final long FLIGHT_RETRY_NANOS = TimeUnit.SECONDS.toNanos(30);
 	private static final long SAVE_RETRY_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -54,10 +53,7 @@ public final class ManualPregenerationController {
 	}
 
 	/** The status is passive. An offer joins or starts the same flight used by exploration. */
-	public record Target(Supplier<Landmass> status, Runnable offer, Runnable cancel) {
-		public Target(Supplier<Landmass> status, Runnable offer) {
-			this(status, offer, () -> {});
-		}
+	public record Target(Supplier<Landmass> status, Runnable offer) {
 	}
 
 	public record Outcome(Result code, @Nullable RequestKey key, int affected) {
@@ -128,7 +124,6 @@ public final class ManualPregenerationController {
 		if (this.active == entry) {
 			Target target = entry.nextTarget();
 			if (hasFlight(target)) {
-				target.cancel().run();
 				this.draining = target;
 				admitted = 1;
 			}
@@ -210,10 +205,7 @@ public final class ManualPregenerationController {
 				if (entry.scan == null) {
 					entry.scan = this.planner.scan(entry.key);
 				}
-				// Let cheap cells share the slice. A waiting control still takes precedence at every cell boundary.
-				long started = this.nanoTime.getAsLong();
-				if (!entry.scan.advance(Integer.MAX_VALUE, () -> mayContinue.getAsBoolean()
-					&& this.nanoTime.getAsLong() - started < DISCOVERY_SLICE_NANOS)) {
+				if (!entry.scan.advance(DISCOVERY_CELLS_PER_TICK, mayContinue)) {
 					return null;
 				}
 				entry.targets = List.copyOf(entry.scan.targets());
@@ -223,20 +215,15 @@ public final class ManualPregenerationController {
 			if (!mayContinue.getAsBoolean()) {
 				return null;
 			}
+			if (!entry.finished()) {
+				Outcome stalled = this.observe(entry, paused, mayContinue);
+				if (!entry.finished()) {
+					return stalled;
+				}
+			}
 		} catch (RuntimeException failure) {
 			this.active = null;
 			return this.defer(entry, failureReason(failure), Result.RETRY_PENDING, FLIGHT_RETRY_NANOS);
-		}
-		if (!entry.finished()) {
-			Outcome stalled;
-			try {
-				stalled = this.observe(entry, paused, mayContinue);
-			} catch (RuntimeException failure) {
-				stalled = this.retryTarget(entry, failureReason(failure));
-			}
-			if (!entry.finished()) {
-				return stalled;
-			}
 		}
 		if (!this.save(this.saved.without(stored(entry.key)))) {
 			return this.defer(entry, Reason.IO_ERROR, Result.PERSISTENCE_FAILED, SAVE_RETRY_NANOS);
@@ -251,24 +238,19 @@ public final class ManualPregenerationController {
 		State state = row.state();
 		switch (state) {
 			case READY, REFUSED -> {
-				entry.settle(state == State.REFUSED);
+				entry.settled++;
+				if (state == State.REFUSED) {
+					entry.refused++;
+				}
+				entry.resetRetry();
 				this.active = null;
 			}
-			case QUEUED, COMPUTING -> {
-				if (this.active != entry) {
-					if (paused || !mayContinue.getAsBoolean()) {
-						return null;
-					}
-					// Register manual demand once even when automatic work started the flight.
-					target.offer().run();
-				}
-				this.follow(entry);
-			}
+			case QUEUED, COMPUTING -> this.follow(entry);
 			case UNCOMPUTED, DAMAGED, TEMPORARILY_UNAVAILABLE -> {
-				// A temporary failure can predate manual demand. Charge it only after we joined or started the flight.
-				if (this.active == entry || state == State.DAMAGED && entry.retryReason == Reason.NONE) {
+				if (this.active == entry || state != State.UNCOMPUTED && entry.retryReason == Reason.NONE) {
+					this.active = null;
 					Reason reason = row.reason() == Reason.NONE ? Reason.NOT_AVAILABLE : row.reason();
-					return this.retryTarget(entry, reason);
+					return this.defer(entry, reason, Result.RETRY_PENDING, FLIGHT_RETRY_NANOS);
 				}
 				if (!paused && mayContinue.getAsBoolean()) {
 					target.offer().run();
@@ -290,16 +272,6 @@ public final class ManualPregenerationController {
 		this.active = entry;
 		entry.followedFlight = true;
 		entry.retryReason = Reason.NONE;
-	}
-
-	private @Nullable Outcome retryTarget(Entry entry, Reason reason) {
-		this.active = null;
-		if (entry.failures >= AUTOMATIC_RETRIES) {
-			// Exhaustion fails only this target in this request. Exploration may still recover it.
-			entry.settle(true);
-			return null;
-		}
-		return this.defer(entry, reason, Result.RETRY_PENDING, FLIGHT_RETRY_NANOS);
 	}
 
 	private @Nullable Outcome defer(Entry entry, Reason reason, Result result, long initialDelay) {
@@ -381,14 +353,6 @@ public final class ManualPregenerationController {
 
 		Target nextTarget() {
 			return this.targets.get(this.settled);
-		}
-
-		void settle(boolean unavailable) {
-			this.settled++;
-			if (unavailable) {
-				this.refused++;
-			}
-			this.resetRetry();
 		}
 
 		void resetRetry() {

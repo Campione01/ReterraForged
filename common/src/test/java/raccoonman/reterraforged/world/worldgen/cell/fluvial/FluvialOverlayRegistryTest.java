@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import com.google.gson.JsonElement;
 import com.mojang.serialization.JsonOps;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -96,18 +95,7 @@ class FluvialOverlayRegistryTest {
 	}
 
 	@Test
-	void theFutureFastPreferenceDoesNotChangeLookup() {
-		FluvialOverlayRegistry registry = this.registry();
-		TestOverlay overlay = new TestOverlay();
-		Preset fast = decodedCopy(realistic);
-		fast.fluvialErosion().fastMode = true;
-		registry.register(overlay, SEED, FluvialOverlayRegistry.OVERWORLD, fast, null);
-		assertSame(overlay, registry.lookup(realistic, LOW));
-		assertSame(overlay, registry.lookup(decodedCopy(fast), LOW));
-	}
-
-	@Test
-	void otherPresetDifferencesAreMismatches() {
+	void anyPresetDifferenceIsAMismatch() {
 		FluvialOverlayRegistry registry = this.registry();
 		registry.register(new TestOverlay(), SEED, FluvialOverlayRegistry.OVERWORLD, realistic, null);
 		List<Consumer<Preset>> changes = List.of(
@@ -131,6 +119,24 @@ class FluvialOverlayRegistryTest {
 		assertSame(overlay, registry.lookup(realistic, LOW));
 		assertNull(registry.lookup(realistic, LOW + 1));
 		assertNull(registry.lookup(realistic, (int) (SEED >>> 32)));
+	}
+
+	@Test
+	void exactWorldSeedLookupDoesNotAliasDifferentHighBits() {
+		FluvialOverlayRegistry registry = this.registry();
+		TestOverlay first = new TestOverlay();
+		long secondSeed = SEED ^ 0x0000_0001_0000_0000L;
+		registry.register(first, SEED, FluvialOverlayRegistry.OVERWORLD, realistic, null);
+
+		assertSame(first, registry.lookup(realistic, SEED));
+		assertNull(registry.lookup(realistic, secondSeed), "the full world seed must match");
+		assertSame(first, registry.lookup(realistic, LOW), "legacy int lookup retains low-bit behavior");
+
+		TestOverlay second = new TestOverlay();
+		registry.register(second, secondSeed, FluvialOverlayRegistry.OVERWORLD, realistic, new Object());
+		assertSame(first, registry.lookup(realistic, SEED));
+		assertSame(second, registry.lookup(realistic, secondSeed));
+		assertNull(registry.lookup(realistic, LOW), "legacy int lookups fail closed when full-seed registrations conflict");
 	}
 
 	@Test
@@ -199,9 +205,9 @@ class FluvialOverlayRegistryTest {
 		FluvialOverlayRegistry registry = this.registry();
 		Object server = new Object();
 		registry.register(new TestOverlay(), SEED, FluvialOverlayRegistry.OVERWORLD, realistic, server);
-		long deadline = System.nanoTime() + TestDeadlines.nanos(30, TimeUnit.SECONDS);
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
 		while (registry.liveRegistrations() > 0) {
-			assertTrue(System.nanoTime() < deadline, "the registry pins an overlay nobody holds; " + TestDeadlines.load());
+			assertTrue(System.nanoTime() < deadline, "the registry pins an overlay nobody holds");
 			System.gc();
 			Thread.sleep(50);
 		}
@@ -238,7 +244,7 @@ class FluvialOverlayRegistryTest {
 			}
 			start.countDown();
 			for (Future<?> future : futures) {
-				TestDeadlines.get(future, 60, TimeUnit.SECONDS);
+				future.get(60, TimeUnit.SECONDS);
 			}
 		} finally {
 			pool.shutdownNow();

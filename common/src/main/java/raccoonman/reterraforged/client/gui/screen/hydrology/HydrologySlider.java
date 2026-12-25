@@ -56,18 +56,6 @@ final class HydrologySlider extends AbstractSliderButton {
 		this.updateMessage();
 	}
 
-	/**
-	 * Gives up a drag that can no longer finish because the slider left the view: the release does not reach a hidden control, and a
-	 * change made while it was out of sight must neither be sent nor keep the server's value away. The last confirmed value is shown.
-	 */
-	void cancelDrag() {
-		if (this.held) {
-			this.held = false;
-			this.value = this.share(this.committed);
-			this.updateMessage();
-		}
-	}
-
 	/** Shows the label again, for a label that depends on more than the value. */
 	void relabel() {
 		this.updateMessage();
@@ -89,23 +77,13 @@ final class HydrologySlider extends AbstractSliderButton {
 	}
 
 	@Override
-	protected void onDrag(double mouseX, double mouseY, double dragX, double dragY) {
-		if (this.held) {
-			super.onDrag(mouseX, mouseY, dragX, dragY);
-		}
-	}
-
-	@Override
 	public void onRelease(double mouseX, double mouseY) {
 		super.onRelease(mouseX, mouseY);
 		this.released();
 	}
 
-	/** The handle is let go: the value snaps to its step and is sent once if it changed. A release of a cancelled drag does nothing. */
+	/** The handle is let go: the value snaps to its step and is sent once if it changed. */
 	void released() {
-		if (!this.held) {
-			return;
-		}
 		this.held = false;
 		this.value = this.share(this.intValue());
 		this.updateMessage();
@@ -114,8 +92,7 @@ final class HydrologySlider extends AbstractSliderButton {
 
 	@Override
 	public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-		// The screen hands keys to the focused widget even when it is not shown, and a slider that is out of sight must not change.
-		if (!this.active || !this.visible) {
+		if (!this.active) {
 			return false;
 		}
 		if (keyCode == GLFW.GLFW_KEY_LEFT || keyCode == GLFW.GLFW_KEY_RIGHT) {

@@ -5,14 +5,11 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
-import org.jetbrains.annotations.Nullable;
-
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
 
 public final class WorldFluvialManifest {
@@ -145,12 +142,10 @@ public final class WorldFluvialManifest {
 			Set<String> domains = new HashSet<>();
 			Set<ArtifactFingerprint> rasters = new HashSet<>();
 			Set<ArtifactFingerprint> vectors = new HashSet<>();
-			Set<ArtifactKey> rills = new HashSet<>();
 			for (int ordinal = 0; ordinal < this.islands.length; ordinal++) {
 				IslandEntryV3 island = this.islands[ordinal];
 				if (island == null || island.selectionOrdinal() != ordinal || !domains.add(island.domainId())
-					|| !rasters.add(island.rasterFingerprint()) || !vectors.add(island.vectorsFingerprint())
-					|| island.rills() != null && !rills.add(island.rills())) {
+					|| !rasters.add(island.rasterFingerprint()) || !vectors.add(island.vectorsFingerprint())) {
 					throw new IllegalArgumentException("World fluvial manifest v3 entries must be ordered and unique");
 				}
 			}
@@ -203,7 +198,6 @@ public final class WorldFluvialManifest {
 				hash = mix(hash, island.enclosed() ? 1 : 0);
 				hash = mix(hash, island.riverContinents.length);
 				for (long continent : island.riverContinents) hash = mix(hash, continent);
-				if (island.rills() != null) hash = mixFingerprint(mix(hash, ArtifactKind.RILLS.id()), island.rills().fingerprint());
 			}
 			return hash;
 		}
@@ -230,17 +224,9 @@ public final class WorldFluvialManifest {
 		int ownedMaxX,
 		int ownedMaxZ,
 		boolean enclosed,
-		long[] riverContinents,
-		@Nullable ArtifactKey rills
+		long[] riverContinents
 	) {
 		public static final int MAXIMUM_RIVER_CONTINENTS = 512;
-
-		public IslandEntryV3(int selectionOrdinal, String domainId, ArtifactFingerprint rasterFingerprint, ArtifactFingerprint vectorsFingerprint,
-			ArtifactFingerprint storedFormHash, int originX, int originZ, int width, int height, int spacing, int ownedMinX, int ownedMinZ,
-			int ownedMaxX, int ownedMaxZ, boolean enclosed, long[] riverContinents) {
-			this(selectionOrdinal, domainId, rasterFingerprint, vectorsFingerprint, storedFormHash, originX, originZ, width, height, spacing,
-				ownedMinX, ownedMinZ, ownedMaxX, ownedMaxZ, enclosed, riverContinents, null);
-		}
 
 		public IslandEntryV3 {
 			if (selectionOrdinal < 0 || selectionOrdinal >= V3.MAXIMUM_ISLANDS || !V3.isDomainId(domainId)
@@ -249,7 +235,7 @@ public final class WorldFluvialManifest {
 				|| originX + (long) (width - 1) * spacing > Integer.MAX_VALUE
 				|| originZ + (long) (height - 1) * spacing > Integer.MAX_VALUE
 				|| ownedMinX > ownedMaxX || ownedMinZ > ownedMaxZ
-				|| riverContinents == null || riverContinents.length > MAXIMUM_RIVER_CONTINENTS || rills != null && !RillPlanArtifact.isKey(rills)) {
+				|| riverContinents == null || riverContinents.length > MAXIMUM_RIVER_CONTINENTS) {
 				throw new IllegalArgumentException("World fluvial manifest v3 island entry is invalid");
 			}
 			riverContinents = riverContinents.clone();
@@ -266,12 +252,6 @@ public final class WorldFluvialManifest {
 		public ArtifactKey rasterKey() { return new ArtifactKey(ArtifactKind.RASTER, RasterContainer.SEMANTIC_VERSION, this.rasterFingerprint); }
 		public ArtifactKey vectorsKey() { return new ArtifactKey(ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION, this.vectorsFingerprint); }
 
-		public IslandEntryV3 withRills(ArtifactKey rills) {
-			return new IslandEntryV3(this.selectionOrdinal, this.domainId, this.rasterFingerprint, this.vectorsFingerprint, this.storedFormHash,
-				this.originX, this.originZ, this.width, this.height, this.spacing, this.ownedMinX, this.ownedMinZ, this.ownedMaxX, this.ownedMaxZ,
-				this.enclosed, this.riverContinents, rills);
-		}
-
 		@Override
 		public boolean equals(Object other) {
 			return other == this || other instanceof IslandEntryV3 entry
@@ -281,14 +261,14 @@ public final class WorldFluvialManifest {
 				&& this.width == entry.width && this.height == entry.height && this.spacing == entry.spacing
 				&& this.ownedMinX == entry.ownedMinX && this.ownedMinZ == entry.ownedMinZ
 				&& this.ownedMaxX == entry.ownedMaxX && this.ownedMaxZ == entry.ownedMaxZ
-				&& this.enclosed == entry.enclosed && Arrays.equals(this.riverContinents, entry.riverContinents) && Objects.equals(this.rills, entry.rills);
+				&& this.enclosed == entry.enclosed && Arrays.equals(this.riverContinents, entry.riverContinents);
 		}
 
 		@Override
 		public int hashCode() {
 			return Objects.hash(this.selectionOrdinal, this.domainId, this.rasterFingerprint, this.vectorsFingerprint, this.storedFormHash,
 				this.originX, this.originZ, this.width, this.height, this.spacing, this.ownedMinX, this.ownedMinZ, this.ownedMaxX,
-				this.ownedMaxZ, this.enclosed, Arrays.hashCode(this.riverContinents), this.rills);
+				this.ownedMaxZ, this.enclosed, Arrays.hashCode(this.riverContinents));
 		}
 	}
 }

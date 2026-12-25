@@ -7,11 +7,9 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
-import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
-import raccoonman.reterraforged.world.worldgen.densityfunction.CellSamples;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 
@@ -28,9 +26,6 @@ public class WorldLookup {
 	@Nullable
 	private final MirrorFluvialOverlay mirror;
 	private final boolean farView;
-	private final boolean marksShores;
-	private final boolean filteredSamplers;
-	private final CellSamples samples;
 	
 	public WorldLookup(GeneratorContext context) {
 		this.cache = context.cache;
@@ -38,14 +33,9 @@ public class WorldLookup {
 		this.overlay = context.generator.getFluvialOverlay();
 		this.mirror = this.overlay instanceof MirrorFluvialOverlay mirror ? mirror : null;
 		this.farView = context.generator.isFarView();
-		this.marksShores = context.generator.marksShores();
-		this.filteredSamplers = this.cache != null && !this.farView
-			&& Boolean.parseBoolean(System.getProperty("rtf.fluvial.filteredSamplers", "true"));
 		this.waterLevel = context.levels.water;
 		this.beachLevel = context.levels.water(5);
 		this.levels = context.levels;
-		boolean loadsTiles = this.requiresTile(false);
-		this.samples = new CellSamples(loadsTiles, loadsTiles ? null : this.cache);
 	}
 	
 	public Heightmap getHeightmap() {
@@ -58,29 +48,15 @@ public class WorldLookup {
 		return this.cacheIdentity;
 	}
 
-	public final boolean inBoundedSearch() {
-		return this.overlay != null && HydrologySearch.active(this.overlay);
-	}
-
-	/**
-	 * A NoiseChunk uses its owner tile and must use the same filtered surface beyond it.
-	 * REALISTIC also samples the state router directly for structure biomes. Keep standalone
-	 * non-fluvial probes and bounded searches on their existing non-loading paths.
-	 */
-	public final boolean requiresSamplerTile(boolean chunkBound) {
-		return this.requiresTile(chunkBound) && !this.inBoundedSearch();
-	}
-
-	private boolean requiresTile(boolean chunkBound) {
-		return this.filteredSamplers && (chunkBound || this.overlay != null);
-	}
-
-	/**
-	 * What direct samples of this lookup share on this thread now. A bounded search shares nothing with generation: it has its own
-	 * ({@link HydrologySearch#landSamples}), or null and a column ({@link HydrologySearch#columnCell}).
-	 */
-	public @Nullable CellSamples samples() {
-		return this.inBoundedSearch() ? HydrologySearch.landSamples() : this.samples;
+	/** A published tile is filtered; the same coordinate sampled directly is not. Never mix the two paths. */
+	@Nullable
+	public final Object sampleIdentity(int x, int z) {
+		this.requireLiveOwner();
+		if (this.cache == null || this.farView || this.mirror != null) return null;
+		if (raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup.placing()) return null;
+		Tile tile = this.cache.provideAtChunkIfPresent(x >> 4, z >> 4);
+		if (tile != null) return tile.sampleIdentity();
+		return this.overlay == null ? this.cacheIdentity : null;
 	}
 
 	public boolean applyCell(Cell cell, int x, int z, boolean applyClimate) {
@@ -101,20 +77,6 @@ public class WorldLookup {
 
 	private boolean sample(Cell cell, int x, int z, boolean load, boolean applyClimate) {
 		this.requireLiveOwner();
-		if (this.inBoundedSearch()) {
-			HydrologySearch.checkTime();
-			// Bounded probes use the same unfiltered terrain even if a tile has finished
-			// since the last probe. Only an explicit tile read may use a resident result.
-			if (load && this.computeCached(cell, x, z)) return true;
-			if (!load && HydrologySearch.readsLand()) {
-				this.heightmap.applyLand(cell, x, z, applyClimate);
-				this.classifyBeach(cell);
-				return false;
-			}
-			if (this.overlay instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
-			if (load) throw HydrologySearch.unavailable();
-			return this.compute(cell, x, z, applyClimate);
-		}
 		if (load && this.computeAccurate(cell, x, z)) {
 			return true;
 		}
@@ -133,7 +95,11 @@ public class WorldLookup {
 	private boolean computeAccurate(Cell cell, int x, int z) {
 		int rx = this.cache.chunkToTile(x >> 4);
 		int rz = this.cache.chunkToTile(z >> 4);
-		this.cache.provide(rx, rz).read(x, z, cell);
+		Tile tile = this.cache.provide(rx, rz);
+		Cell c = tile.lookup(x, z);
+		if (c != null) {
+			cell.copyFrom(c);
+		}
 		this.classifyIslandBeach(cell);
 		return cell.terrain != null;
 	}
@@ -143,7 +109,10 @@ public class WorldLookup {
 		int rz = this.cache.chunkToTile(z >> 4);
 		Tile tile = this.cache.provideIfPresent(rx, rz);
 		if (tile != null) {
-			tile.read(x, z, cell);
+			Cell c = tile.lookup(x, z);
+			if (c != null) {
+				cell.copyFrom(c);
+			}
 			this.classifyIslandBeach(cell);
 			return cell.terrain != null;
 		}
@@ -157,15 +126,11 @@ public class WorldLookup {
 		} else {
 			this.applyWithOverlay(overlay, cell, x, z, applyClimate);
 		}
-		this.classifyBeach(cell);
-		return false;
-	}
-
-	private void classifyBeach(Cell cell) {
 		if (cell.terrain == TerrainType.COAST && cell.height > this.waterLevel && cell.height <= this.beachLevel) {
 			cell.terrain = TerrainType.BEACH;
 		}
 		this.classifyIslandBeach(cell);
+		return false;
 	}
 
 	private void classifyIslandBeach(Cell cell) {
@@ -193,8 +158,7 @@ public class WorldLookup {
 		this.heightmap.applyClimate(cell, x, z, applyClimate);
 		if (owned) {
 			FluvialMarks.afterClimate(cell, this.heightmap, overlay.landTemperature());
-			if (this.marksShores) overlay.composeWithShores(cell, x, z, scratch);
-			else overlay.compose(cell, x, z, scratch);
+			overlay.compose(cell, x, z, scratch);
 		}
 	}
 }

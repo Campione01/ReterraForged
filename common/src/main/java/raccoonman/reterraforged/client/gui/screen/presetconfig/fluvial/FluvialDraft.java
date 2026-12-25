@@ -2,7 +2,6 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial;
 
 import java.util.Objects;
 
-import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 
 /**
@@ -14,20 +13,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWor
  * the other's.
  */
 public record FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ,
-	SpawnType spawnType, int islands, FluvialWorldPolicy policy, boolean fastMode, boolean rillsEnabled, int timeBudgetSeconds) {
-	public FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ,
-		boolean selectedSpawn, int islands, FluvialWorldPolicy policy, boolean fastMode, boolean rillsEnabled, int timeBudgetSeconds) {
-		this(seed, inputFingerprint, settingsFingerprint, anchorX, anchorZ, selectedSpawn ? SpawnType.USER_SELECTED : SpawnType.WORLD_ORIGIN,
-			islands, policy, fastMode, rillsEnabled, timeBudgetSeconds);
-	}
-
-	public boolean selectedSpawn() { return this.spawnType == SpawnType.USER_SELECTED; }
-
-	public FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ,
-		boolean selectedSpawn, int islands, FluvialWorldPolicy policy) {
-		this(seed, inputFingerprint, settingsFingerprint, anchorX, anchorZ, selectedSpawn, islands, policy, false, false, 0);
-	}
-
+	boolean selectedSpawn, int islands, FluvialWorldPolicy policy) {
 	public FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ) {
 		this(seed, inputFingerprint, settingsFingerprint, anchorX, anchorZ, false);
 	}
@@ -41,7 +27,6 @@ public record FluvialDraft(long seed, String inputFingerprint, String settingsFi
 	}
 
 	public FluvialDraft {
-		Objects.requireNonNull(spawnType, "spawnType");
 		Objects.requireNonNull(policy, "policy");
 		if (inputFingerprint == null || inputFingerprint.isBlank() || settingsFingerprint == null || settingsFingerprint.isBlank()) {
 			throw new IllegalArgumentException("A fluvial draft needs both fingerprints");
@@ -49,19 +34,10 @@ public record FluvialDraft(long seed, String inputFingerprint, String settingsFi
 		if (islands < 1) {
 			throw new IllegalArgumentException("A fluvial draft computes at least one island");
 		}
-		if (timeBudgetSeconds < 0) throw new IllegalArgumentException("Negative preparation budget");
-	}
-
-	public FluvialDraft withTimeBudgetSeconds(int seconds) {
-		if (seconds == this.timeBudgetSeconds) return this;
-		return new FluvialDraft(this.seed, this.inputFingerprint, this.settingsFingerprint, this.anchorX, this.anchorZ,
-			this.spawnType, this.islands, this.policy, this.fastMode, this.rillsEnabled, seconds);
 	}
 
 	public boolean sameIdentity(FluvialResultIdentity identity) {
 		return identity.seed() == this.seed && identity.inputFingerprint().equals(this.inputFingerprint) && identity.settingsFingerprint().equals(this.settingsFingerprint)
-			&& identity.islands() == this.islands && identity.policy() == this.policy
-			&& identity.fastMode() == this.fastMode && identity.rillsEnabled() == this.rillsEnabled
-			&& identity.timeBudgetSeconds() == this.timeBudgetSeconds;
+			&& identity.islands() == this.islands && identity.policy() == this.policy;
 	}
 }

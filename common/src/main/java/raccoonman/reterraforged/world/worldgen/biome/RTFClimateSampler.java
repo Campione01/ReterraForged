@@ -5,6 +5,24 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.BlockPos;
 
 public interface RTFClimateSampler {
+	/** Only a bound server sampler has a stable world identity. */
+	default void bindSampleLookup(@Nullable raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup lookup) {}
+
+	@Nullable
+	default raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup sampleLookup() { return null; }
+
+	default void bindUndergroundBiomes(@Nullable UndergroundBiomeBanding banding) {}
+
+	@Nullable
+	default UndergroundBiomeBanding undergroundBiomes() { return null; }
+
+	/** Derived samplers share biome rules, not the global sampler's point-cache identity. */
+	static void copyUndergroundBiomes(Object source, Object target) {
+		if (source instanceof RTFClimateSampler from && target instanceof RTFClimateSampler to) {
+			to.bindUndergroundBiomes(from.undergroundBiomes());
+		}
+	}
+
 	void setSpawnSearchCenter(BlockPos center);
 
 	BlockPos getSpawnSearchCenter();

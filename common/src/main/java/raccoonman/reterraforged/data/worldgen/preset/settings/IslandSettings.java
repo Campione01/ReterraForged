@@ -37,14 +37,20 @@ public class IslandSettings {
 	public static final Codec<IslandSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 		BASE_CODEC.forGetter(settings -> settings),
 		MUSHROOM_ISLAND_CHANCE.forGetter((o) -> o.mushroomIslandChance),
-		GENERATION_MODE.forGetter((o) -> o.generationMode)
-	).apply(instance, (settings, mushroomIslandChance, generationMode) -> {
+		GENERATION_MODE.forGetter((o) -> o.generationMode),
+		MapCodec.of(Codec.floatRange(0.0F, 1.0F).optionalFieldOf("macroDensityPercentage", 1.0F),
+			PresetCodecs.strictOptionalField(Codec.floatRange(0.0F, 1.0F), "macroDensityPercentage", 1.0F))
+			.forGetter((IslandSettings o) -> o.macroDensityPercentage)
+	).apply(instance, (settings, mushroomIslandChance, generationMode, macroDensityPercentage) -> {
+		settings.macroDensityPercentage = macroDensityPercentage;
 		settings.mushroomIslandChance = mushroomIslandChance;
 		settings.generationMode = generationMode;
 		return settings;
 	}));
 
 	public boolean enableArchipelago;
+	/** ENHANCED only. Full coverage preserves the existing distribution when the key is absent. */
+	public float macroDensityPercentage = 1.0F;
 	public float islandDensity;
 	public float islandSize;
 	public float islandHeight;
@@ -86,7 +92,9 @@ public class IslandSettings {
 	}
 
 	public IslandSettings copy() {
-		return new IslandSettings(this.enableArchipelago, this.islandDensity, this.islandSize, this.islandHeight, this.islandBaseScale, this.islandVerticalScale, this.islandHorizontalScale, this.mountainChance, this.volcanoChance, this.offshoreDepth, this.beachWidth, this.beachCoverage, this.mushroomIslandChance, this.generationMode);
+		IslandSettings copy = new IslandSettings(this.enableArchipelago, this.islandDensity, this.islandSize, this.islandHeight, this.islandBaseScale, this.islandVerticalScale, this.islandHorizontalScale, this.mountainChance, this.volcanoChance, this.offshoreDepth, this.beachWidth, this.beachCoverage, this.mushroomIslandChance, this.generationMode);
+		copy.macroDensityPercentage = this.macroDensityPercentage;
+		return copy;
 	}
 	
 	public static IslandSettings makeDefault() {

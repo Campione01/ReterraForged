@@ -29,8 +29,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint
  */
 class CrossFadeRegionBordersCodecTest {
 	private static final String FLAG = "crossFadeRegionBorders";
-	/** a7f24b2's REALISTIC input fingerprint of the RTF default (FluvialInputFingerprintTest). */
-	private static final String DEFAULT_INPUT = "3dd43cd5e64942d822a2e797725fc8b42491428840d7acb45fb65251f8ecf874";
 
 	@BeforeAll
 	static void bootstrapMinecraft() {
@@ -89,7 +87,7 @@ class CrossFadeRegionBordersCodecTest {
 	void onlyTrueChangesTheRealisticIdentities() {
 		Preset absent = Presets.makeRTFDefault();
 		Preset historical = TestContexts.legacyTerrain(absent.copy(), 16);
-		assertEquals(DEFAULT_INPUT, FluvialInputFingerprint.from(historical).value());
+		assertNotEquals(FluvialInputFingerprint.legacyFrom(historical), FluvialInputFingerprint.from(historical));
 		JsonObject explicitFalse = encode(absent);
 		general(explicitFalse).addProperty(FLAG, false);
 		Preset off = decode(explicitFalse);

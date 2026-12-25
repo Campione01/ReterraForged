@@ -71,17 +71,8 @@ public final class StoreLandmasses {
 		LandmassStore.create(root, identity(), NODE_BUDGET).finish();
 	}
 
-	/** Solves a synthetic island for the current store writer under landmass {@code index}; about a second. */
+	/** Solves terrain {@code terrain} (a seed of the synthetic island) for landmass {@code index}; about a second. */
 	public static PreparedLandmass solve(int terrain, int index) {
-		return prepared(index, solve(terrain).withCurrentStoredFormVersion());
-	}
-
-	/** Solves the same terrain for tests that publish through the current store writer. */
-	static PreparedLandmass solveCurrent(int terrain, int index) {
-		return solve(terrain, index);
-	}
-
-	private static HydrologyResult solve(int terrain) {
 		int originX = terrain * 4096 - 8192, originZ = 1024 - terrain * 2048;
 		SyntheticIsland island = new SyntheticIsland(100 + terrain, SEA, NODES * SPACING * SCALE / 2, NODES * SPACING * SCALE / 2, 0.36 * NODES * SPACING * SCALE);
 		int n = NODES * NODES;
@@ -137,16 +128,12 @@ public final class StoreLandmasses {
 		if (result.empty) {
 			throw new IllegalStateException("test terrain " + terrain + " solved empty: " + result.emptyReason);
 		}
-		return result;
+		return prepared(index, result.stored, ArtifactFingerprint.parse(result.contentHash));
 	}
 
 	/** The same stored form as another landmass: under that landmass's id (the store does not look at where a landmass lies). */
 	public static PreparedLandmass at(PreparedLandmass solved, int index) {
 		return prepared(index, solved.stored(), solved.storedFormHash());
-	}
-
-	private static PreparedLandmass prepared(int index, HydrologyResult result) {
-		return prepared(index, result.stored, ArtifactFingerprint.parse(result.contentHash));
 	}
 
 	private static PreparedLandmass prepared(int index, StoredForm stored, ArtifactFingerprint hash) {

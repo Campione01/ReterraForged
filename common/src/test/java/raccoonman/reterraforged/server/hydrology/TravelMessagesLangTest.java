@@ -31,8 +31,8 @@ class TravelMessagesLangTest {
 			"水文传送：无法准备目的地。"),
 		new Row("complete", "Hydrology travel complete.",
 			"水文传送完成。"),
-		new Row("rejected", "Hydrology travel: refused by the server.",
-			"水文传送：服务器拒绝了此次传送。"));
+		new Row("rejected", "Hydrology travel: the server rejected the prepared transfer.",
+			"水文传送：服务器拒绝了已准备好的传送。"));
 
 	@Test
 	void eachTravelLineIsInBothLanguageFiles() throws IOException {
@@ -45,12 +45,6 @@ class TravelMessagesLangTest {
 			assertEquals(row.english(), english.get(key).getAsString(), key);
 			assertEquals(row.chinese(), chinese.get(key).getAsString(), key);
 		}
-	}
-
-	@Test
-	void theLineAboutRiversKeptForMemoryIsInBothLanguageFiles() throws IOException {
-		assertEquals(MemoryRefusalNotice.ENGLISH, lang("en_us").get(MemoryRefusalNotice.KEY).getAsString());
-		assertEquals("分配的内存不足，无法计算这个陆块，此处将保留 RTF 河流。", lang("zh_cn").get(MemoryRefusalNotice.KEY).getAsString());
 	}
 
 	private static JsonObject lang(String code) throws IOException {

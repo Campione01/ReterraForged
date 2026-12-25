@@ -7,27 +7,23 @@ import java.util.function.BooleanSupplier;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
-/** Compact ownership carried into the next island, including exact land beyond lattice attachment. */
+/** Only the final owned bits and present tiles are carried into the next island. */
 public final class PreparedOwnership {
 	private final PreparationLattice lattice;
 	private final BitSet owned;
 	private final BitSet present;
 	private final int tilesX;
 	private final HydrologyBounds bounds;
-	private final BlockFacts unattached;
 
-	private PreparedOwnership(PreparationLattice lattice, BitSet owned, BitSet present, int tilesX, HydrologyBounds bounds,
-		BlockFacts unattached) {
+	private PreparedOwnership(PreparationLattice lattice, BitSet owned, BitSet present, int tilesX, HydrologyBounds bounds) {
 		this.lattice = lattice;
 		this.owned = owned;
 		this.present = present;
 		this.tilesX = tilesX;
 		this.bounds = bounds;
-		this.unattached = unattached;
 	}
 
 	static PreparedOwnership of(PreparationLattice lattice, StoredForm stored, BooleanSupplier cancelled) throws IOException {
@@ -61,13 +57,7 @@ public final class PreparedOwnership {
 		var box = new HydrologyBounds((int) Math.floor(lattice.blockX(minX) - half) - 1,
 			(int) Math.floor(lattice.blockZ(minZ) - half) - 1, (int) Math.ceil(lattice.blockX(maxX) + half) + 1,
 			(int) Math.ceil(lattice.blockZ(maxZ) + half) + 1);
-		var unattached = stored.blockFacts().ownershipOnly();
-		var extra = unattached.unattachedBounds();
-		if (extra != null) {
-			box = new HydrologyBounds(Math.min(box.minX(), extra.x0()), Math.min(box.minZ(), extra.z0()),
-				Math.max(box.maxX(), extra.x1() - 1), Math.max(box.maxZ(), extra.z1() - 1));
-		}
-		return new PreparedOwnership(lattice, owned, present, stored.header.tilesX, box, unattached);
+		return new PreparedOwnership(lattice, owned, present, stored.header.tilesX, box);
 	}
 
 	public HydrologyBounds bounds() { return this.bounds; }
@@ -78,7 +68,7 @@ public final class PreparedOwnership {
 		var bounds = new HydrologyBounds(Math.max(result.bounds.minX(), lattice.originX()),
 			Math.max(result.bounds.minZ(), lattice.originZ()), Math.min(result.bounds.maxX(), lattice.maxX()),
 			Math.min(result.bounds.maxZ(), lattice.maxZ()));
-		return new PreparedOwnership(lattice, result.owned, result.present, result.tilesX, bounds, result.unattached);
+		return new PreparedOwnership(lattice, result.owned, result.present, result.tilesX, bounds);
 	}
 
 	/** A leftover sea ring is not a reason to publish a second island with no land to own. */
@@ -95,7 +85,6 @@ public final class PreparedOwnership {
 
 	public boolean owns(int x, int z) {
 		if (!this.bounds.contains(x, z)) return false;
-		if (this.unattached.unattachedAt(x, z)) return true;
 		double inverse = 1.0 / this.lattice.spacing();
 		double u = ((double) x - this.lattice.originX()) * inverse;
 		double v = ((double) z - this.lattice.originZ()) * inverse;

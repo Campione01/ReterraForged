@@ -39,30 +39,16 @@ final class StitchedJoinInputs {
 
     /** Panels of the frames, keyed like DrainageFootprint relative to the block base origin. */
     static boolean[] panels(RegionalSpill.Grid grid, TerraceDrainage.BlockBase base, Iterable<Long> frames) {
+        int tx0 = Math.floorDiv(Math.subtractExact(grid.x0(), base.originX()), STRIDE);
+        int tz0 = Math.floorDiv(Math.subtractExact(grid.z0(), base.originZ()), STRIDE);
         var changed = new boolean[grid.panels()];
         for (long frame : frames) {
-            int p = panel(grid, base, frame);
-            if (p >= 0) changed[p] = true;
+            int tx = (int) frame - tx0, tz = (int) (frame >> 32) - tz0;
+            // A frame outside the grid holds no owned column of either form.
+            if (tx < 0 || tz < 0 || tx >= grid.tilesX() || tz >= grid.tilesZ()) continue;
+            changed[tz * grid.tilesX() + tx] = true;
         }
         return changed;
-    }
-
-    /** The frame of each panel, or null where the two forms read the same in the whole panel. */
-    static DrainageFootprint.Frame[] footprint(RegionalSpill.Grid grid, TerraceDrainage.BlockBase base,
-                                               Iterable<DrainageFootprint.Frame> frames) {
-        var out = new DrainageFootprint.Frame[grid.panels()];
-        for (var frame : frames) {
-            int p = panel(grid, base, frame.key());
-            if (p >= 0) out[p] = frame;
-        }
-        return out;
-    }
-
-    /** Negative for a frame outside the grid, which holds no owned column of either form. */
-    private static int panel(RegionalSpill.Grid grid, TerraceDrainage.BlockBase base, long frame) {
-        int tx = (int) frame - Math.floorDiv(Math.subtractExact(grid.x0(), base.originX()), STRIDE);
-        int tz = (int) (frame >> 32) - Math.floorDiv(Math.subtractExact(grid.z0(), base.originZ()), STRIDE);
-        return tx < 0 || tz < 0 || tx >= grid.tilesX() || tz >= grid.tilesZ() ? -1 : tz * grid.tilesX() + tx;
     }
 
     /**

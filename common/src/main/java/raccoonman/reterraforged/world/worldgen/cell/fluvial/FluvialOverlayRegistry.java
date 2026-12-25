@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 import org.apache.logging.log4j.LogManager;
 import org.jetbrains.annotations.Nullable;
@@ -85,12 +86,22 @@ public class FluvialOverlayRegistry {
 	}
 
 	/**
-	 * The overlay of a registered level whose preset is this instance or encodes to the same canonical JSON, and whose seed has these
-	 * low 32 bits (contexts take an int seed). Null when the preset is not REALISTIC (checked first, without touching the registry),
-	 * when nothing matches, or when the matches hold different overlays.
+	 * Legacy lookup by low 32-bit terrain seed. Kept for callers that only have the historic int seed; new world paths must use the
+	 * exact-long overload so worlds sharing low bits cannot borrow one another's REALISTIC overlay.
 	 */
 	@Nullable
 	public FluvialOverlay lookup(Preset preset, int seed) {
+		return this.lookup(preset, registeredSeed -> (int) registeredSeed == seed, "low 32 bits " + seed);
+	}
+
+	/** The REALISTIC overlay registered for exactly this full world seed and preset. */
+	@Nullable
+	public FluvialOverlay lookup(Preset preset, long worldSeed) {
+		return this.lookup(preset, registeredSeed -> registeredSeed == worldSeed, Long.toString(worldSeed));
+	}
+
+	@Nullable
+	private FluvialOverlay lookup(Preset preset, LongPredicate seedMatches, String seedDescription) {
 		if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
 			return null;
 		}
@@ -98,7 +109,7 @@ public class FluvialOverlayRegistry {
 		boolean ambiguous = false;
 		String fingerprint = null;
 		for (Registration registration : this.entries) {
-			if ((int) registration.seed != seed) {
+			if (!seedMatches.test(registration.seed)) {
 				continue;
 			}
 			FluvialOverlay overlay = registration.overlay();
@@ -120,7 +131,7 @@ public class FluvialOverlayRegistry {
 			}
 		}
 		if (ambiguous) {
-			this.warn.accept("Several REALISTIC landscapes are registered for seed " + seed + " and this preset; a context built without an overlay gets none");
+			this.warn.accept("Several REALISTIC landscapes are registered for seed " + seedDescription + " and this preset; a context built without an overlay gets none");
 			return null;
 		}
 		return found;
@@ -134,7 +145,7 @@ public class FluvialOverlayRegistry {
 					return known.fingerprint;
 				}
 			}
-			String fingerprint = PresetFingerprints.forAdmission(preset);
+			String fingerprint = PresetFingerprints.whole(preset);
 			this.lookupFingerprints.add(new KnownPreset(new WeakReference<>(preset), fingerprint));
 			return fingerprint;
 		}
@@ -214,7 +225,7 @@ public class FluvialOverlayRegistry {
 
 		synchronized String fingerprint() {
 			if (this.fingerprint == null) {
-				this.fingerprint = PresetFingerprints.forAdmission(this.preset);
+				this.fingerprint = PresetFingerprints.whole(this.preset);
 			}
 			return this.fingerprint;
 		}

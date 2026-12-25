@@ -215,45 +215,12 @@ class ManualPregenerationControllerTest {
 		fixture.tick();
 		last.set(State.COMPUTING, Reason.NONE);
 		fixture.tick();
-		fixture.tick();
 		assertEquals(List.of(radius, later), fixture.planner.scans);
-		assertEquals(List.of(1, 2, 3), fixture.offers, "join an existing flight once as a manual request");
+		assertEquals(List.of(1, 2), fixture.offers);
 		last.set(State.READY, Reason.NONE);
 		fixture.tick();
 		assertEquals(List.of(new Outcome(Result.APPLIED, radius, 2), new Outcome(Result.APPLIED, later, 2)), replies);
 		assertTrue(fixture.store.disk.requests().isEmpty());
-	}
-
-	@Test
-	void maximumRadiusDiscoveryUsesWorkerTimeAndYieldsToCancellationBetweenCells() {
-		Fixture fixture = new Fixture();
-		RequestKey key = new RequestKey(-256, 32256, 4096);
-		int side = 2 * key.radius() / 16 + 1;
-		fixture.planner.plan(key, side * side, fixture.flight(1));
-		Peer operator = new Peer(new Object(), () -> true, () -> true,
-			() -> new Border(-100000, -100000, 100000, 100000), ignored -> {});
-		List<Outcome> replies = new ArrayList<>();
-		try (var service = fixture.service(Runnable::run)) {
-			service.control(operator, new Pregenerate(key), replies::add);
-			fixture.planner.visit = () -> {
-				if (fixture.planner.visited == 1023) service.control(operator, new Cancel(key), replies::add);
-			};
-			service.tick();
-			assertEquals(1024, fixture.planner.visited, "finish only the cell in progress when cancellation arrives");
-			assertEquals(Result.CANCELLED, replies.getLast().code());
-			assertTrue(fixture.store.disk.requests().isEmpty());
-			assertTrue(fixture.offers.isEmpty());
-
-			// A fresh request with a simulated microsecond per cell needs several bounded worker slices.
-			service.control(operator, new Pregenerate(key), replies::add);
-			fixture.planner.visit = () -> fixture.now += TimeUnit.MICROSECONDS.toNanos(1);
-			service.tick();
-			assertEquals(RequestState.DISCOVERING, fixture.controller.pending().rows().getFirst().state());
-			assertTrue(fixture.offers.isEmpty());
-			for (int i = 0; i < 9 && fixture.offers.isEmpty(); i++) service.tick();
-			assertEquals(1024 + side * side, fixture.planner.visited);
-			assertEquals(List.of(1), fixture.offers);
-		}
 	}
 
 	@Test
@@ -268,9 +235,6 @@ class ManualPregenerationControllerTest {
 		assertEquals(1, fixture.store.loads);
 		assertEquals(RequestState.QUEUED, fixture.controller.pending().rows().getFirst().state());
 		assertTrue(fixture.planner.scans.isEmpty());
-		fixture.planner.visit = () -> {
-			if (fixture.planner.visited == 15) fixture.now += TimeUnit.MILLISECONDS.toNanos(50);
-		};
 		fixture.tick();
 		assertEquals(16, fixture.planner.visited);
 		assertEquals(RequestState.DISCOVERING, fixture.controller.pending().rows().getFirst().state());
@@ -445,18 +409,17 @@ class ManualPregenerationControllerTest {
 	}
 
 	@Test
-	void exhaustsTransientRetriesThenContinuesWithTheNextTargetAndReportsPartialFailure() {
+	void retriesTransientFailuresWithABoundAndAllowsAnExplicitRetry() {
 		Fixture fixture = new Fixture();
-		RequestKey key = new RequestKey(-6, 6, 64);
-		Flight failing = fixture.flight(1);
-		Flight flight = fixture.flight(2);
-		fixture.planner.plan(key, 1, failing, flight);
+		RequestKey key = new RequestKey(-6, 6, 0);
+		Flight flight = fixture.flight(1);
+		fixture.planner.plan(key, 1, flight);
 		List<Outcome> initial = new ArrayList<>();
 		fixture.controller.enqueue(key, initial::add);
 		fixture.tick();
 		for (int delay : List.of(30, 60, 120)) {
 			int offers = fixture.offers.size();
-			failing.set(State.TEMPORARILY_UNAVAILABLE, Reason.NOT_ENOUGH_MEMORY);
+			flight.set(State.TEMPORARILY_UNAVAILABLE, Reason.NOT_ENOUGH_MEMORY);
 			fixture.tick();
 			assertEquals(Reason.NOT_ENOUGH_MEMORY, fixture.controller.pending().rows().getFirst().reason());
 			fixture.now += TimeUnit.SECONDS.toNanos(delay - 1);
@@ -466,21 +429,14 @@ class ManualPregenerationControllerTest {
 			fixture.tick();
 			assertEquals(offers + 1, fixture.offers.size());
 		}
-		failing.set(State.TEMPORARILY_UNAVAILABLE, Reason.NOT_ENOUGH_MEMORY);
-		fixture.tick();
-		assertEquals(List.of(new Outcome(Result.RETRY_PENDING, key, 0)), initial);
-		assertEquals(List.of(1, 1, 1, 1), fixture.offers);
-		assertEquals(List.of(new HydrologySnapshot.Pending(key, RequestState.ACTIVE, Reason.NONE, 2, 1)),
-			fixture.controller.pending().rows());
-		assertEquals(List.of(stored(key)), fixture.store.disk.requests());
-		assertEquals(1, fixture.store.saves);
-
-		fixture.tick();
-		assertEquals(List.of(1, 1, 1, 1, 2), fixture.offers);
 		flight.set(State.TEMPORARILY_UNAVAILABLE, Reason.NOT_ENOUGH_MEMORY);
 		fixture.tick();
-		assertEquals(RequestState.RETRY_PENDING, fixture.controller.pending().rows().getFirst().state(),
-			"the second target has its own retry budget");
+		fixture.now += TimeUnit.HOURS.toNanos(1);
+		fixture.tick();
+		assertEquals(List.of(new Outcome(Result.RETRY_PENDING, key, 0)), initial);
+		assertEquals(4, fixture.offers.size());
+		assertEquals(List.of(stored(key)), fixture.store.disk.requests());
+		assertEquals(1, fixture.store.saves);
 
 		RequestKey sea = new RequestKey(100, 100, 0);
 		List<Outcome> retries = new ArrayList<>();
@@ -491,33 +447,10 @@ class ManualPregenerationControllerTest {
 		assertEquals(List.of(stored(key)), fixture.store.disk.requests());
 		assertEquals(Result.QUEUED, fixture.controller.enqueue(key, retries::add).code());
 		fixture.tick();
-		assertEquals(List.of(1, 1, 1, 1, 2, 2), fixture.offers);
+		assertEquals(5, fixture.offers.size());
 		flight.set(State.READY, Reason.NONE);
 		fixture.tick();
-		assertEquals(new Outcome(Result.UNAVAILABLE, key, 1), retries.getLast());
-		assertEquals(0, fixture.controller.pending().count());
-		assertTrue(fixture.store.disk.requests().isEmpty());
-	}
-
-	@Test
-	void finalTargetThrowingOnEveryOfferFinishesAsUnavailable() {
-		Fixture fixture = new Fixture();
-		RequestKey key = new RequestKey(-6, 6, 0);
-		Target failing = new Target(fixture.flight(1).target().status(), () -> {
-			fixture.offers.add(1);
-			throw LandmassUnavailableException.memory("simulated admission refusal", 512, null);
-		});
-		fixture.planner.plans.put(key, new Plan(1, List.of(failing)));
-		List<Outcome> replies = new ArrayList<>();
-		fixture.controller.enqueue(key, replies::add);
-		fixture.tick();
-		for (int delay : List.of(30, 60, 120)) {
-			fixture.now += TimeUnit.SECONDS.toNanos(delay);
-			fixture.tick();
-		}
-		assertEquals(List.of(1, 1, 1, 1), fixture.offers);
-		assertEquals(List.of(new Outcome(Result.RETRY_PENDING, key, 0), new Outcome(Result.UNAVAILABLE, key, 0)), replies);
-		assertEquals(0, fixture.controller.pending().count());
+		assertEquals(new Outcome(Result.APPLIED, key, 1), retries.getLast());
 		assertTrue(fixture.store.disk.requests().isEmpty());
 	}
 
@@ -718,9 +651,7 @@ class ManualPregenerationControllerTest {
 			return new Target(() -> new Landmass(String.format("%032x", this.id), null, null, this.state, QueueState.NONE,
 				null, null, -1, 0, null, 0, -1, -1, -1, this.reason, Origin.LIVE), () -> {
 				this.offers.add(this.id);
-				if (this.state != State.COMPUTING) {
-					this.set(State.QUEUED, Reason.NONE);
-				}
+				this.set(State.QUEUED, Reason.NONE);
 			});
 		}
 	}

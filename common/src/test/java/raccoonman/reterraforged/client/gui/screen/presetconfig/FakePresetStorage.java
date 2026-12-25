@@ -2,7 +2,6 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -17,7 +16,6 @@ final class FakePresetStorage implements PresetFiles.Storage {
 	final List<String> operations = new ArrayList<>();
 	boolean failWrite;
 	boolean failReplace;
-	boolean readOnly;
 
 	@Override
 	public void write(Path path, byte[] bytes) throws IOException {
@@ -38,10 +36,6 @@ final class FakePresetStorage implements PresetFiles.Storage {
 		this.operations.add("replace " + source.getFileName() + " -> " + target.getFileName());
 		if (this.failReplace) {
 			throw new IOException("The process cannot access the file because it is being used by another process");
-		}
-		if (this.readOnly) {
-			// What Windows reports for a read-only preset file: only its path.
-			throw new AccessDeniedException(target.toString());
 		}
 		byte[] bytes = this.files.remove(source);
 		if (bytes == null) {

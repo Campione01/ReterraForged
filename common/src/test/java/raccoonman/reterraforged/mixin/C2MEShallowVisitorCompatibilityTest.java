@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.mixin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,6 +27,9 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ClampToNearestUnit;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ConditionalFlatCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.LinearSplineFunction;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 class C2MEShallowVisitorCompatibilityTest {
 	private static final Method REPAIR_C2ME_SHALLOW_MAPPING = findRepairMethod();
@@ -119,6 +123,48 @@ class C2MEShallowVisitorCompatibilityTest {
 		assertEquals(0, countCellSamplers(cachedRepair));
 		assertTrue(((ClampToNearestUnit) cachedRepair).function() instanceof CellSampler.CacheChunk);
 	}
+
+	@Test
+	void cellSamplerIdentityMatchesC2MEFieldSemantics() {
+		CellSampler temperatureA = new CellSampler(() -> null, CellSampler.Field.TEMPERATURE);
+		CellSampler temperatureB = new CellSampler(() -> null, CellSampler.Field.TEMPERATURE);
+		CellSampler moisture = new CellSampler(() -> null, CellSampler.Field.MOISTURE);
+
+		assertEquals(temperatureA, temperatureB);
+		assertEquals(temperatureA.hashCode(), temperatureB.hashCode());
+		assertNotEquals(temperatureA, moisture);
+	}
+
+	@Test
+	void cacheChunkFallbackMatchesFullClimateSamplingAcrossChunkBorders() {
+		Preset preset = TestContexts.preset();
+		GeneratorContext generator = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42L,
+			TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false);
+		try {
+			CellSampler.Field[] fields = {
+				CellSampler.Field.TEMPERATURE,
+				CellSampler.Field.MOISTURE,
+				CellSampler.Field.CONTINENT,
+				CellSampler.Field.EROSION,
+				CellSampler.Field.WEIRDNESS
+			};
+			int[][] points = {{16, 16}, {64, 128}, {-16, 48}, {256, -192}};
+			for (CellSampler.Field field : fields) {
+				CellSampler sampler = new CellSampler(() -> generator.lookup, field);
+				CellSampler.CacheChunk cacheChunk = sampler.new CacheChunk(null, new CellSampler.Cache2d(), 0, 0);
+				for (int[] point : points) {
+					DensityFunction.FunctionContext context = new TestPoint(point[0], 64, point[1]);
+					assertEquals(sampler.compute(context), cacheChunk.compute(context), 1.0E-6,
+						field + " differs at cross-chunk fallback " + point[0] + "," + point[1]);
+				}
+			}
+		} finally {
+			generator.close();
+			CellSampler.clearThreadLocalCache();
+		}
+	}
+
+	private record TestPoint(int blockX, int blockY, int blockZ) implements DensityFunction.FunctionContext {}
 
 	private static Method findRepairMethod() {
 		try {

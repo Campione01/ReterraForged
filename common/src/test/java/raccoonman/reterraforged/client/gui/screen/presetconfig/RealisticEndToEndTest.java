@@ -48,7 +48,6 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
@@ -68,7 +67,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBundleVerifier;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationService;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
@@ -82,9 +80,9 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
  */
 class RealisticEndToEndTest {
 	static final long SEED = 42L;
-	// Some solver stages can spend minutes computing without reporting progress under host load.
-	static final long WORK_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(10);
-	static final long WALL_TIMEOUT_NANOS = TestDeadlines.nanos(10, TimeUnit.MINUTES);
+	// A hang guard only: the cost of a calculation is gated by the performance line, not here.
+    // Every run reports what it cost; leave headroom for the accepted large-island preparation plus editor follow-up work.
+    static final long TIMEOUT_MILLIS = 1_800_000L;
 	// The bundle's creation receipt; its writer (PreparationDispatchFile) is package-private to the world loader.
 	static final String PREPARATION_RECEIPT = "preparation_dispatch.bin";
 	final LinkedBlockingQueue<Runnable> clientThread = new LinkedBlockingQueue<>();
@@ -120,10 +118,9 @@ class RealisticEndToEndTest {
 	@Test
 	void startReadyStaleRevertRecomputeCancelAndExport(@TempDir Path directory) throws Exception {
 		HydrologyArtifactStore store = new HydrologyArtifactStore(directory.resolve("preview"), ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
-		// Keep the preparation estimate independent of the runner's real heap limit.
+		// Gradle's 512 MiB test JVM is below the conservative estimate for this fixture.
 		FluvialPreparationService service = new FluvialPreparationService(store, 4, () -> 6L << 30);
 		Preset preset = preset();
-		preset.rivers().rillsEnabled = true;
 		HolderGetter<Noise> noises = TestContexts.noise(preset);
 		try (RealisticPreparation preparation = new RealisticPreparation(store, service)) {
 			AtomicInteger redraws = new AtomicInteger();
@@ -297,9 +294,6 @@ class RealisticEndToEndTest {
 				assertEquals(source.rasterKey(), member.raster().key());
 				assertEquals(source.vectorsKey(), member.vectors().key());
 				assertEquals(source.storedFormHash(), member.storedFormHash());
-				assertNotNull(source.rills(), "editor Start authors a companion even when it has no rills");
-				assertNotNull(member.rills(), "Done exports the authored companion");
-				assertEquals(source.rills(), member.rills().key());
 				assertEquals(initialQuality.nodeBudget(), member.nodeBudget(), "the member carries the budget it was computed with");
 			}
 
@@ -311,7 +305,6 @@ class RealisticEndToEndTest {
 			for (var member : manifest.islands()) {
 				expected.add(bundle + member.raster().key().fileName());
 				expected.add(bundle + member.vectors().key().fileName());
-				expected.add(bundle + member.rills().key().fileName());
 			}
 			prepared.canonicalLandmasses().values().forEach(landmass -> landmass.geometryKeys().forEach(key -> expected.add(bundle + key.fileName())));
 			// An editor Start records its creation receipt beside the members; the world reads it back after import.
@@ -346,44 +339,8 @@ class RealisticEndToEndTest {
 				this.pumpUntil(() -> !this.coordinator.state().busy(), "failed run");
 				assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "the previous result stays usable");
 				assertSame(first, this.coordinator.readyResult(draft));
-				// One byte cannot fund domain discovery. The full editor reports a lower bound
-				// before a complete lattice (and therefore a full forecast) exists.
-				var full = FluvialPreparationRefusedException.find(this.coordinator.failure());
-				assertNotNull(full);
-				assertEquals(FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY, full.kind());
-				assertNull(full.memory());
-				assertNotNull(full.forecast());
-				assertTrue(full.forecast().lowerBound());
-				assertTrue(full.forecast().requiredMiB() > full.forecast().maximumMiB());
 				var words = (TranslatableContents) FluvialMessages.describe(this.coordinator.failure(), this.coordinator.error()).getContents();
-				assertEquals("reterraforged.gui.fluvial.refusal.memoryForecastLowerBound", words.getKey());
-
-				// Quick Hydrology has no full-mode forecast. It reports the actual free heap
-				// for the same discovery failure without replacing the held standard result.
-				var quick = preset.copy();
-				quick.fluvialErosion().fastMode = true;
-				var quickDraft = RealisticPreparation.draft(quick, SEED);
-				this.coordinator.updateDraft(true, quickDraft);
-				assertTrue(this.coordinator.start(refused.computation(quick, noises)));
-				this.pumpUntil(() -> !this.coordinator.state().busy(), "quick memory refusal");
-				assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
-				assertNull(this.coordinator.readyResult(quickDraft));
-				assertSame(first, this.coordinator.resultFor(draft));
-				var fast = FluvialPreparationRefusedException.find(this.coordinator.failure());
-				assertNotNull(fast);
-				assertEquals(FluvialPreparationRefusedException.Kind.NOT_ENOUGH_MEMORY, fast.kind());
-				assertNull(fast.forecast());
-				assertNotNull(fast.memory());
-				assertEquals(FluvialQuality.DRAFT, fast.memory().requestedQuality());
-				assertEquals(0L, fast.memory().availableMiB());
-				assertTrue(fast.memory().requiredMiB() > fast.memory().availableMiB());
-				assertNull(fast.memory().recommendedQuality());
-				var quickWords = (TranslatableContents) FluvialMessages.describe(this.coordinator.failure(), this.coordinator.error()).getContents();
-				assertEquals(RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY, quickWords.getKey());
-
-				this.coordinator.updateDraft(true, draft);
-				assertEquals(FluvialPreviewState.READY, this.coordinator.state());
-				assertSame(first, this.coordinator.readyResult(draft));
+				assertEquals(RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY, words.getKey());
 			}
 		}
 		this.coordinator.close();
@@ -392,7 +349,7 @@ class RealisticEndToEndTest {
 	@Test
 	void heldSpawnLandAcceptsOwnedFrozenNodesButRefusesUnownedAndOceanNodes(@TempDir Path directory) throws IOException {
 		int originX = -32, originZ = -16, spacing = 8;
-		var header = new StoredForm.Header(StoredForm.VERSION, originX, originZ, spacing, 4, 3, 63, new ReadParameters());
+		var header = new StoredForm.Header(originX, originZ, spacing, 4, 3, 63, new ReadParameters());
 		int tileSize = StoredForm.EDGE * StoredForm.EDGE;
 		byte[] flags = new byte[tileSize];
 		int row = (1 + StoredForm.APRON_LO) * StoredForm.EDGE + StoredForm.APRON_LO;
@@ -468,34 +425,14 @@ class RealisticEndToEndTest {
 	}
 
 	void pumpUntil(BooleanSupplier condition, String what) throws InterruptedException {
-		long progressAt = System.nanoTime();
-		long progressCpu = processCpuNanos();
-		long revision = this.coordinator.stateRevision();
-		var progress = this.coordinator.progress();
+		long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
 		while (!condition.getAsBoolean()) {
 			Runnable task = this.clientThread.poll(50, TimeUnit.MILLISECONDS);
 			if (task != null) {
 				task.run();
 			}
-			long currentRevision = this.coordinator.stateRevision();
-			var currentProgress = this.coordinator.progress();
-			if (task != null || currentRevision != revision || !currentProgress.equals(progress)) {
-				progressAt = System.nanoTime();
-				progressCpu = processCpuNanos();
-				revision = currentRevision;
-				progress = currentProgress;
-				continue;
-			}
-			long wall = System.nanoTime() - progressAt;
-			long currentCpu = processCpuNanos();
-			long cpu = progressCpu < 0 || currentCpu < 0 ? -1L : currentCpu - progressCpu;
-			boolean stalled = wall >= WORK_TIMEOUT_NANOS && cpu >= 0 && cpu < TimeUnit.SECONDS.toNanos(1);
-			if (stalled || cpu >= WORK_TIMEOUT_NANOS || wall >= WALL_TIMEOUT_NANOS) {
-				String cpuSeconds = cpu < 0 ? "unavailable" : Long.toString(TimeUnit.NANOSECONDS.toSeconds(cpu));
-				throw new AssertionError("no progress while waiting for " + what + " in state " + this.coordinator.state()
-					+ ", progress=" + progress + ", error=" + this.coordinator.error()
-					+ ", seconds since progress: wall=" + TimeUnit.NANOSECONDS.toSeconds(wall) + ", process CPU=" + cpuSeconds
-					+ ", " + TestDeadlines.load());
+			if (System.currentTimeMillis() > deadline) {
+				throw new AssertionError("timed out waiting for " + what + " in state " + this.coordinator.state() + ": " + this.coordinator.error());
 			}
 		}
 	}

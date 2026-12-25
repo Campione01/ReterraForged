@@ -2,13 +2,11 @@ package raccoonman.reterraforged.data.worldgen.preset.settings.fluvial;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Key;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 
 /** Immutable common settings snapshot. A stored request can name options the current producer has yet to consume. */
 public record EffectiveFluvialSettings(Round6Values requested, Tuple effective) {
@@ -25,9 +23,9 @@ public record EffectiveFluvialSettings(Round6Values requested, Tuple effective) 
 		return resolve(settings, settings.quality == null ? 0 : settings.quality.nodeBudget());
 	}
 
-	/** Both canonical preparation entry points consume the same Round 6 settings. */
+	/** The d-13 producer does not yet have the Round 6 shaping consumers. */
 	public static EffectiveFluvialSettings resolve(FluvialErosionSettings settings, int nodeBudget) {
-		return resolve(settings, nodeBudget, FluvialSettingCatalog.ROUND6_FIELDS);
+		return resolve(settings, nodeBudget, Set.of());
 	}
 
 	/** An integrating producer declares the fields that its actual stages consume. */
@@ -38,12 +36,8 @@ public record EffectiveFluvialSettings(Round6Values requested, Tuple effective) 
 		});
 		var requested = new Round6Values(settings.landscapeAge, settings.sedimentTicks, settings.meanderTicks,
 			settings.historyTicks, settings.densityTicks);
-		RunoffProfile runoffProfile = switch (settings.runoffProfile) {
-			case LEGACY -> RunoffProfile.LEGACY;
-			case CLIMATE_REDISTRIBUTED_V1 -> RunoffProfile.CLIMATE_REDISTRIBUTED_V1;
-		};
 		return new EffectiveFluvialSettings(requested, new Tuple(nodeBudget, settings.erosionStrength,
-			settings.valleyWidth, settings.lakeAmount, settings.evolutionSeed, requested, activeRound6Fields, runoffProfile));
+			settings.valleyWidth, settings.lakeAmount, settings.evolutionSeed, requested, activeRound6Fields));
 	}
 
 	/** For the layout selected by this flight, including a saved entry's exact budget. */
@@ -53,8 +47,7 @@ public record EffectiveFluvialSettings(Round6Values requested, Tuple effective) 
 			return this;
 		}
 		return new EffectiveFluvialSettings(this.requested, new Tuple(nodeBudget, current.erosionStrength(),
-			current.valleyWidth(), current.lakeAmount(), current.evolutionSeed(), current.round6(), current.activeRound6Fields(),
-			current.runoffProfile()));
+			current.valleyWidth(), current.lakeAmount(), current.evolutionSeed(), current.round6(), current.activeRound6Fields()));
 	}
 
 	public FluvialSettingCatalog.FieldStatus status(Key key) {
@@ -69,19 +62,12 @@ public record EffectiveFluvialSettings(Round6Values requested, Tuple effective) 
 	/** The M1 binding supplies its own wire encoding and per-entry quality/budget. */
 	public WorldShaping worldShaping() {
 		return new WorldShaping(MAPPING_VERSION, this.effective.erosionStrength(), this.effective.valleyWidth(),
-			this.effective.lakeAmount(), this.effective.evolutionSeed(), this.effective.round6(), this.effective.activeRound6Fields(),
-			this.effective.runoffProfile());
+			this.effective.lakeAmount(), this.effective.evolutionSeed(), this.effective.round6(), this.effective.activeRound6Fields());
 	}
 
 	public record WorldShaping(int mappingVersion, double erosionStrength, double valleyWidth, double lakeAmount,
-		int evolutionSeed, Round6Values round6, Set<Key> activeRound6Fields, RunoffProfile runoffProfile) {
-		public WorldShaping(int mappingVersion, double erosionStrength, double valleyWidth, double lakeAmount,
-			int evolutionSeed, Round6Values round6, Set<Key> activeRound6Fields) {
-			this(mappingVersion, erosionStrength, valleyWidth, lakeAmount, evolutionSeed, round6, activeRound6Fields, RunoffProfile.LEGACY);
-		}
-
+		int evolutionSeed, Round6Values round6, Set<Key> activeRound6Fields) {
 		public WorldShaping {
-			Objects.requireNonNull(runoffProfile, "runoffProfile");
 			if (mappingVersion != MAPPING_VERSION) {
 				throw new IllegalArgumentException("Unsupported common shaping mapping version");
 			}
@@ -90,29 +76,19 @@ public record EffectiveFluvialSettings(Round6Values requested, Tuple effective) 
 
 		/** M1's r28-mapping3-v4 shaping hash input. Producer versions and budgets are bound by M1 separately. */
 		public byte[] canonicalPreimage() {
-			byte[] profile = this.runoffProfile == RunoffProfile.LEGACY ? null
-				: this.runoffProfile.getSerializedName().getBytes(StandardCharsets.UTF_8);
-			int extensionBytes = profile == null ? 0 : Integer.BYTES + profile.length;
-			var bytes = ByteBuffer.allocate(7 * Integer.BYTES + 3 * Double.BYTES + extensionBytes).order(ByteOrder.BIG_ENDIAN)
+			return ByteBuffer.allocate(7 * Integer.BYTES + 3 * Double.BYTES).order(ByteOrder.BIG_ENDIAN)
 				.putInt(this.mappingVersion)
 				.putInt(this.round6.landscapeAge()).putInt(this.round6.sedimentTicks()).putInt(this.round6.meanderTicks())
 				.putInt(this.round6.historyTicks()).putInt(this.round6.densityTicks())
 				.putDouble(this.erosionStrength).putDouble(this.valleyWidth).putDouble(this.lakeAmount)
-				.putInt(this.evolutionSeed);
-			if (profile != null) bytes.putInt(profile.length).put(profile);
-			return bytes.array();
+				.putInt(this.evolutionSeed)
+				.array();
 		}
 	}
 
 	public record Tuple(int nodeBudget, double erosionStrength, double valleyWidth, double lakeAmount, int evolutionSeed,
-		Round6Values round6, Set<Key> activeRound6Fields, RunoffProfile runoffProfile) {
-		public Tuple(int nodeBudget, double erosionStrength, double valleyWidth, double lakeAmount,
-			int evolutionSeed, Round6Values round6, Set<Key> activeRound6Fields) {
-			this(nodeBudget, erosionStrength, valleyWidth, lakeAmount, evolutionSeed, round6, activeRound6Fields, RunoffProfile.LEGACY);
-		}
-
+		Round6Values round6, Set<Key> activeRound6Fields) {
 		public Tuple {
-			Objects.requireNonNull(runoffProfile, "runoffProfile");
 			activeRound6Fields = Set.copyOf(activeRound6Fields);
 			if (nodeBudget <= 0 || !FluvialSettingCatalog.ROUND6_FIELDS.containsAll(activeRound6Fields)) {
 				throw new IllegalArgumentException("Invalid effective fluvial budget or active field");

@@ -22,7 +22,6 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
@@ -125,8 +124,8 @@ class LandmassCommitReceiptTest {
 			var one = workers.submit(() -> publishAfter(start, left));
 			var two = workers.submit(() -> publishAfter(start, right));
 			start.countDown();
-			boolean leftWon = TestDeadlines.get(one, 5, TimeUnit.SECONDS);
-			boolean rightWon = TestDeadlines.get(two, 5, TimeUnit.SECONDS);
+			boolean leftWon = one.get(5, TimeUnit.SECONDS);
+			boolean rightWon = two.get(5, TimeUnit.SECONDS);
 			assertNotEquals(leftWon, rightWon);
 			assertEquals(leftWon ? left : right, LandmassCommitReceipt.read(this.directory, ID, WORLD));
 		}

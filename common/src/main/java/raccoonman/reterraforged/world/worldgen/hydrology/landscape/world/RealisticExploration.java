@@ -5,23 +5,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.jetbrains.annotations.Nullable;
 
-import com.mojang.serialization.Dynamic;
-
 import io.netty.channel.local.LocalAddress;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.NbtOps;
-import net.minecraft.nbt.Tag;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -29,32 +20,22 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.PortalProcessor;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
-import net.minecraft.world.level.storage.WorldData;
 import net.minecraft.world.phys.Vec3;
-import raccoonman.reterraforged.RTFCommon;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyStatusRequest;
-import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.FrameTimingV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.IdleSettingsV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.RuntimeStatusV2;
 import raccoonman.reterraforged.server.ExplorationHooks;
 import raccoonman.reterraforged.server.hydrology.WorldHydrology;
-import raccoonman.reterraforged.server.hydrology.HydrologyService;
-import raccoonman.reterraforged.server.hydrology.HydrologyPermissions;
-import raccoonman.reterraforged.server.hydrology.MemoryRefusalNotice;
 import raccoonman.reterraforged.server.hydrology.WorldArrivals;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegistry;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.ClientFrameTelemetry;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.StartAhead;
@@ -78,11 +59,9 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 		final @Nullable WorldArrivals arrivals;
 		final ClientFrameTelemetry frames = new ClientFrameTelemetry();
 		private final PlayerMotion motion = new PlayerMotion();
-		private final MemoryRefusalNotice memoryNotice = new MemoryRefusalNotice();
 		final Map<Object, Long> portalAsked = new HashMap<>();
 		long ticks;
 		boolean paused;
-		private boolean chunksLeftOut;
 
 		Session(ExploredLandscape landscape) {
 			this(landscape, null);
@@ -145,45 +124,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	}
 
 	private final Map<Object, Session> sessions = new ConcurrentHashMap<>();
-	private final Map<MinecraftServer, FixedStatus> fixed = new ConcurrentHashMap<>();
-
-	private static final class FixedStatus {
-		private final FluvialWorldSession world;
-		private final long id = HydrologyService.nextStatusSessionId();
-		private final HydrologySnapshot snapshot;
-		private final HydrologySnapshot detailedSnapshot;
-		private long sequence;
-
-		FixedStatus(FluvialWorldSession world) {
-			this.world = world;
-			int ready = world.store().seeded().size();
-			var activity = new HydrologySnapshot.Activity(false, false, 0, 0, 0, 0, 0, 0, ready, ready, 0, 0);
-			boolean fixedSet = world.policy() == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY;
-			this.snapshot = new HydrologySnapshot(activity, null, List.of(), null, true, List.of(), List.of(),
-				world.neighborDiscoveryComplete(), List.of(), fixedSet);
-			this.detailedSnapshot = new HydrologySnapshot(activity, null, List.of(), null, true, List.of(), List.of(),
-				world.neighborDiscoveryComplete(), WorldHydrology.preparationNeighbors(world.preparationDispatch(), ignored -> false), fixedSet);
-		}
-
-		void status(HydrologyStatusRequest request, boolean detailed, Consumer<HydrologyUpdate> send) {
-			if (request.action() != HydrologyStatusRequest.Action.CLOSE) {
-				send.accept(new HydrologyUpdate(this.id, request.viewId(), ++this.sequence, detailed ? this.detailedSnapshot : this.snapshot));
-			}
-		}
-	}
-
-	static void attachFixed(@Nullable Object server, FluvialWorldSession world) {
-		if (server instanceof MinecraftServer minecraft) {
-			INSTANCE.fixed.put(minecraft, new FixedStatus(world));
-			ExplorationHooks.install(INSTANCE);
-		}
-	}
-
-	static void detachFixed(FluvialWorldSession world) {
-		INSTANCE.fixed.forEach((server, status) -> {
-			if (status.world == world) INSTANCE.fixed.remove(server, status);
-		});
-	}
 
 	private RealisticExploration() {
 	}
@@ -205,22 +145,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 		Session previous = INSTANCE.sessions.put(server, next);
 		if (previous != null) previous.close();
 		ExplorationHooks.install(INSTANCE);
-	}
-
-	/** The Overworld is bound and its server goes on starting: the landmass a player will stand on is opened meanwhile. */
-	static void entry(MinecraftServer server, ExploredLandscape landscape) {
-		WorldData world = server.getWorldData();
-		// A world that is being created has no place yet, and nobody has been in it.
-		if (!world.overworldData().isInitialized()) return;
-		CompoundTag player = server.isDedicatedServer() ? null : world.getLoadedPlayerTag();
-		if (player == null) {
-			BlockPos spawn = world.overworldData().getSpawnPos();
-			landscape.startAhead().entry(spawn.getX(), spawn.getZ());
-			return;
-		}
-		ResourceKey<Level> dimension = DimensionType.parseLegacy(new Dynamic<>(NbtOps.INSTANCE, player.get("Dimension"))).result().orElse(Level.OVERWORLD);
-		ListTag place = player.getList("Pos", Tag.TAG_DOUBLE);
-		if (dimension == Level.OVERWORLD && place.size() == 3) landscape.startAhead().entry(place.getDouble(0), place.getDouble(2));
 	}
 
 	static void detach(ExploredLandscape landscape) {
@@ -250,34 +174,7 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	@Override
 	public void serverStopping(MinecraftServer server) {
 		Session session = this.sessions.get(server);
-		if (session != null) session.landscape.overlay().serverStopping();
-	}
-
-	@Override
-	public void serverStopPass(MinecraftServer server) {
-		Session session = this.sessions.get(server);
-		if (session != null) session.landscape.overlay().serverStopPass();
-	}
-
-	@Override
-	public boolean mayStore(ServerLevel level, ChunkAccess chunk) {
-		Session session = this.sessions.get(level.getServer());
-		if (session == null || !madeAgain(session.landscape.overlay(), chunk.getPersistedStatus()) || this.sessionOf(level) != session) return true;
-		if (!session.chunksLeftOut) {
-			session.chunksLeftOut = true;
-			RTFCommon.LOGGER.info("The first chunk that is not stored because a REALISTIC landmass was left out while the server stopped: {} in {}",
-				chunk.getPos(), level.dimension().location());
-		}
-		return false;
-	}
-
-	/**
-	 * Whether a chunk that has reached this status is generated again instead of being stored, because landmasses were left out while the
-	 * server stopped. Before CARVERS it holds nothing but what follows from the seed. From then on its neighbours can have written their
-	 * features into it, so it is always stored: its own landmasses were decided when its terrain was made.
-	 */
-	static boolean madeAgain(LazyFluvialOverlay overlay, ChunkStatus reached) {
-		return overlay.leftLandmassesOut() && reached.isBefore(ChunkStatus.CARVERS);
+		if (session != null) session.landscape.overlay().stopBackgroundPublication();
 	}
 
 	@Override
@@ -286,7 +183,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 		if (session == null) {
 			return;
 		}
-		AdmissionCollector.shared().serverTicked();
 		boolean dedicated = server.isDedicatedServer();
 		var players = server.getPlayerList().getPlayers();
 		boolean noPlayers = players.isEmpty();
@@ -317,7 +213,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 			if (level.getServer() == server && this.sessionOf(level) == session) {
 				// A mirror shares the owner's block coordinates. A level change still resets motion.
 				samples.add(new PlayerMotion.Sample(player.getUUID(), level, player.getX(), player.getZ()));
-				session.memoryNotice.tell(player, session.landscape.overlay());
 			} else if (warmNetherReturn && level.dimension() == Level.NETHER) {
 				BlockPos projected = WorldArrivals.projectedNetherExit(level, overworld, player.position());
 				samples.add(new PlayerMotion.Sample(player.getUUID(), level, projected.getX(), projected.getZ()));
@@ -345,7 +240,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	public void paused(MinecraftServer server, boolean paused) {
 		Session session = this.sessions.get(server);
 		if (session != null) {
-			AdmissionCollector.shared().serverTicked();
 			session.idle(paused);
 			session.landscape.overlay().idleGamePaused(paused);
 			if (paused && session.hydrology != null) {
@@ -356,13 +250,9 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 
 	@Override
 	public boolean hydrologyStatus(ServerPlayer player, HydrologyStatusRequest request, Consumer<HydrologyUpdate> send) {
-		MinecraftServer server = player.serverLevel().getServer();
-		WorldHydrology hydrology = this.hydrology(server);
+		WorldHydrology hydrology = this.hydrology(player.serverLevel().getServer());
 		if (hydrology == null) {
-			var status = this.fixed.get(server);
-			if (status == null) return false;
-			status.status(request, HydrologyPermissions.canControl(player.createCommandSourceStack()), send);
-			return true;
+			return false;
 		}
 		hydrology.status(player, request, send);
 		return true;
@@ -395,58 +285,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	}
 
 	@Override
-	public int hydrologyCommandExport(CommandSourceStack source, boolean allReady, Set<String> ids) {
-		MinecraftServer server = source.getServer();
-		var live = this.sessions.get(server);
-		var fixedStatus = this.fixed.get(server);
-		FluvialWorldSession world = live != null ? live.landscape : fixedStatus == null ? null : fixedStatus.world;
-		if (world == null) return -1;
-		ExportSelection selection;
-		try {
-			selection = allReady ? ExportSelection.all() : ExportSelection.explored(ids);
-		} catch (IllegalArgumentException invalid) {
-			source.sendFailure(Component.translatableWithFallback("reterraforged.server.hydrology.export.invalidSelection",
-				"Invalid selection of explored hydrology islands."));
-			return 0;
-		}
-		world.exportService().export(selection, server.registryAccess()).whenCompleteAsync((result, failure) -> {
-			if (failure != null) {
-				RTFCommon.LOGGER.warn("Hydrology export failed", failure);
-				source.sendFailure(Component.translatableWithFallback("reterraforged.server.hydrology.export.failed",
-					"Hydrology export failed."));
-			} else if (result instanceof ExportResult.Published published) {
-				source.sendSuccess(() -> Component.translatableWithFallback("reterraforged.server.hydrology.export.published",
-					"Exported %s ready landmasses to %s.", published.readyIslands(),
-					"exports/reterraforged/" + published.output().getFileName()), false);
-			} else if (result instanceof ExportResult.Refused refused) {
-				RTFCommon.LOGGER.info("Hydrology export refused ({}): {}", refused.reason(), refused.detail());
-				source.sendFailure(exportRefusalMessage(refused));
-			}
-		}, server::execute);
-		return 1;
-	}
-
-	private static Component exportRefusalMessage(ExportResult.Refused refused) {
-		return switch (refused.reason()) {
-			case LIMIT_EXCEEDED -> ExportLimitMessages.refusal(refused.limit().orElseThrow());
-			case UNKNOWN_OR_UNREADY_ISLAND -> Component.translatableWithFallback("reterraforged.server.hydrology.export.notReady",
-				"A selected island is unknown or its hydrology is not ready.");
-			case SNAPSHOT_INVALID -> Component.translatableWithFallback("reterraforged.server.hydrology.export.snapshotInvalid",
-				"The hydrology export snapshot could not be verified.");
-			case TERRAIN_UNPORTABLE -> Component.translatableWithFallback("reterraforged.server.hydrology.export.terrainUnportable",
-				"This world's terrain settings cannot be included in a hydrology datapack.");
-			case IN_PROGRESS -> Component.translatableWithFallback("reterraforged.server.hydrology.export.busy",
-				"A hydrology export is already in progress.");
-			case WORLD_CLOSED -> Component.translatableWithFallback("reterraforged.server.hydrology.export.worldClosed",
-				"The world closed before the hydrology export could finish.");
-			case IO -> Component.translatableWithFallback("reterraforged.server.hydrology.export.failed",
-				"Hydrology export failed.");
-			case OLDER_WORLD -> Component.translatableWithFallback("reterraforged.server.hydrology.export.olderWorld",
-				"This world was created with an older version, so its hydrology cannot be exported as a datapack.");
-		};
-	}
-
-	@Override
 	public int hydrologyCommandControl(CommandSourceStack source, HydrologyControlRequest.Control control) {
 		WorldHydrology hydrology = this.hydrology(source.getServer());
 		return hydrology == null ? -1 : hydrology.commandControl(source, control);
@@ -462,13 +300,6 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 	public int queueTravel(ServerPlayer player, ServerLevel destination, Vec3 point) {
 		Session session = this.sessionOf(destination);
 		return session == null || session.arrivals == null ? -1 : session.arrivals.enqueue(player, destination, point);
-	}
-
-	@Override
-	public boolean holdTeleport(ServerPlayer player, ServerLevel destination, Vec3 position, boolean replaceWarm, BooleanSupplier move) {
-		if (!destination.getServer().isSameThread()) return false;
-		Session session = this.sessionOf(destination);
-		return session != null && session.arrivals != null && session.arrivals.holdTeleport(player, destination, position, replaceWarm, move);
 	}
 
 	@Override

@@ -3,17 +3,17 @@ package raccoonman.reterraforged.test;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
-/** Takes the local runner's one-shot memory reading just before a test JVM starts. */
+/** Lets a local build runner admit a large test subprocess immediately before it starts. */
 public final class HeavyJvmTestGuard {
-	private HeavyJvmTestGuard() {}
+	private HeavyJvmTestGuard() {
+	}
 
-	public static int heap(String name, int requestedMiB) throws IOException, InterruptedException {
+	public static void await(String name) throws IOException, InterruptedException {
 		String guard = System.getenv("RTF_FLUVIAL_TEST_JVM_GUARD");
-		if (guard == null) return requestedMiB;
+		if (guard == null) return;
 		var process = new ProcessBuilder("pwsh", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-			"-File", guard, "-Name", name, "-HeapMiB", Integer.toString(requestedMiB)).redirectErrorStream(true).start();
-		String receipt = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-		if (process.waitFor() != 0) throw new IOException("Test JVM resource reading failed for " + name + ":\n" + receipt);
-		return Integer.parseInt(receipt);
+			"-File", guard, "-Name", name).redirectErrorStream(true).start();
+		String receipt = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		if (process.waitFor() != 0) throw new IOException("Test JVM admission failed for " + name + ":\n" + receipt);
 	}
 }

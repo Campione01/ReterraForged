@@ -2,15 +2,15 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.awt.Color;
 import java.io.IOException;
-import java.time.Duration;
-import java.util.IdentityHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.function.LongSupplier;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.jetbrains.annotations.Nullable;
@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableList;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
 
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -27,10 +28,9 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
-import net.minecraft.client.gui.components.toasts.Toast;
-import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -41,23 +41,15 @@ import net.minecraft.core.RegistryAccess;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.level.biome.BiomeSource;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
 import raccoonman.reterraforged.client.gui.Tooltips;
-import raccoonman.reterraforged.client.gui.WrappedToast;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialPanel;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialProgressBar;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialStatusBadge;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.client.gui.screen.page.BisectedPage;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateTracking;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialMessages;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
@@ -74,37 +66,27 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationResult;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
-import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
-import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, AbstractWidget, AbstractWidget> {
-	private Slider zoom;
-	private Slider zoom3D;
-	private final FitIslandView mapFit = new FitIslandView();
-	private final FitIslandView isometricFit = new FitIslandView();
-	private int fitCenterX, fitCenterZ;
+	private PreviewZoomSlider zoom;
+	private PreviewZoomSlider zoom3D;
+	PreviewViewport viewport = new PreviewViewport();
 	private CycleButton<RenderMode> renderMode;
 	private CycleButton<RenderMode> renderMode3D;
-	private FluvialPreviewCoordinator.ReadyFacts lastLayerReady;
-	private ValueButton<Integer> seed;
+	private EditBox seed;
+	private boolean invalidSeed;
+	private Button randomSeed;
 	private Preview preview;
 	private Preview3D preview3D;
 	private Button fitIsland;
 	private final PreviewRevealLatch reveal = new PreviewRevealLatch();
-	// Whether a pass this frame or the last showed the mask, and when the mask began lifting off a READY result.
-	private boolean maskShown;
-	private long revealStart = Long.MIN_VALUE;
-	private final Map<AbstractWidget, PreviewDetailsTooltip> shownDetails = new IdentityHashMap<>();
-	private static final Duration DETAILS_DELAY = Duration.ofMillis(1500L);
 	// Viewport requests while the player drags either preview; both follow the shared centre.
 	private final ViewportRequests mapRequests = new ViewportRequests();
 	private final ViewportRequests isometricRequests = new ViewportRequests();
@@ -140,38 +122,18 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			case REALISTIC -> new RealisticHydrologySettingsPage(this.screen, this.preset);
 			case REALISTIC_ADVANCED -> new RealisticAdvancedSettingsPage(this.screen, this.preset);
 			case FILTER -> new FilterSettingsPage(this.screen, this.preset);
-			case STRUCTURE -> new StructureSettingsPage(this.screen, this.preset);
 			case MISCELLANEOUS -> new MiscellaneousPage(this.screen, this.preset);
 		};
 	}
 
-	/** Adds a row unless {@link HiddenSettings} lists it under this name. */
-	protected final void addRow(AbstractWidget row, String... name) {
-		if (!HiddenSettings.hides(name)) this.left.addWidget(row);
-	}
-
-	// A settings edit: the draft and its estimate follow at once, the previews once the edits pause, as a dragged slider sends many.
 	protected void regenerate() {
 		this.updateFluvialDraft();
-		long now = Util.getMillis();
-		this.mapRequests.changed(now);
-		this.isometricRequests.changed(now);
-	}
-
-	// A change that comes once, a result or Fit Island: both panes at once, which covers any edit still waiting.
-	private void regenerateNow() {
-		this.updateFluvialDraft();
-		this.mapRequests.submitted();
-		this.isometricRequests.submitted();
-		this.regeneratePanes(false);
-	}
-
-	// Both panes, whose tiles wait together for both READY drafts.
-	private void regeneratePanes(boolean resize) {
-		ReadyPreviewHold.around(hold -> {
-			if (this.preview != null) this.preview.regenerate(hold);
-			if (this.preview3D != null) this.preview3D.regenerate(resize, hold);
-		});
+		if (this.preview != null) {
+			this.preview.regenerate();
+		}
+		if (this.preview3D != null) {
+			this.preview3D.regenerate();
+		}
 	}
 
 	@Override
@@ -179,11 +141,12 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		super.init();
 		boolean resize = this.screen.resizing();
 		if (!resize) this.closePreviews();
+		this.seed = null; // The new input is initialized from the current Create World model below.
 		this.updateFluvialDraft();
 		this.reveal.latch(this.fluvialCoordinator());
 		this.screen.fluvialCoordinator().setDrawnChangedListener(() -> {
 			this.updateFitAvailability();
-			this.regenerateNow();
+			this.regenerate();
 		});
 
 		int startX = this.left.getColumnLeft();
@@ -194,11 +157,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		this.right.setX(-9999);
 		this.right.setColumnWidth(0);
 
-		double oldZoom = this.zoom == null ? -1 : this.zoom.getValue();
-		double oldZoom3D = this.zoom3D == null ? -1 : this.zoom3D.getValue();
 		this.createPreviewControls();
-		if (resize && oldZoom >= 0) this.zoom.setValue(oldZoom);
-		if (resize && oldZoom3D >= 0) this.zoom3D.setValue(oldZoom3D);
 		this.initLeftPreviewColumn(layout.left(), layout.size(), resize);
 		this.initRightPreviewColumn(layout.right(), layout.size(), resize);
 
@@ -207,24 +166,24 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	}
 
 	private void createPreviewControls() {
-		this.zoom = new PreviewZoomSlider(this.zoom, this.mapFit, this.mapRequests, Util::getMillis);
-		this.zoom.setValue((this.zoom.getLerpedValue() - 1.0D) / 99.0D);
-		this.renderMode = PresetWidgets.createEnumCycle(ImmutableList.copyOf(RenderMode.values()), this.renderMode != null ? this.renderMode.getValue() : RenderMode.BIOME_TYPE, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, (button, value) -> {
-			fitRenderModeLabel(button);
-			if (value.fluvialFacts()) this.preview.regenerate();
-			else this.preview.redraw();
+		this.zoom = new PreviewZoomSlider(this.viewport, false, () -> {
+			if (this.preview != null) this.preview.regenerate();
 		});
-		this.zoom3D = new PreviewZoomSlider(this.zoom3D, this.isometricFit, this.isometricRequests, Util::getMillis);
-		this.zoom3D.setValue((this.zoom3D.getLerpedValue() - 1.0D) / 99.0D);
-		this.renderMode3D = PresetWidgets.createEnumCycle(ImmutableList.copyOf(RenderMode.values()), this.renderMode3D != null ? this.renderMode3D.getValue() : RenderMode.HYPSOMETRIC, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, (button, value) -> {
-			fitRenderModeLabel(button);
-			if (value.fluvialFacts()) this.preview3D.regenerate();
-			else this.preview3D.redraw();
+		this.renderMode = PresetWidgets.createEnumCycle(ImmutableList.copyOf(RenderMode.values()), this.viewport.mapMode, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, (button, value) -> {
+			this.viewport.mapMode = value;
+			this.preview.redraw();
 		});
-		this.seed = PresetWidgets.createRandomButton(RTFTranslationKeys.GUI_BUTTON_SEED, (int) this.screen.getSettings().options().seed(), (i) -> {
-			this.screen.setSeed(i);
-			this.regenerate();
+		this.zoom3D = new PreviewZoomSlider(this.viewport, true, () -> {
+			if (this.preview3D != null) this.preview3D.regenerate();
 		});
+		this.renderMode3D = PresetWidgets.createEnumCycle(ImmutableList.copyOf(RenderMode.values()), this.viewport.isometricMode, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, (button, value) -> {
+			this.viewport.isometricMode = value;
+			this.preview3D.redraw();
+		});
+		this.bindSeedInput(new EditBox(Minecraft.getInstance().font, -1, -1, -1, -1, CommonComponents.EMPTY));
+		this.randomSeed = Button.builder(Component.literal("↻"), button -> this.screen.setSeed(java.util.concurrent.ThreadLocalRandom.current().nextLong()))
+			.tooltip(Tooltips.create(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_RANDOM_SEED)))
+			.bounds(0, 0, 1, PreviewColumnsLayout.CONTROL_HEIGHT).build();
 		this.fitIsland = Button.builder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND), (button) -> this.fitIsland()).bounds(0, 0, 1, 20).build();
 		this.fitIsland.setTooltip(Tooltips.create(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND)));
 	}
@@ -241,7 +200,6 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		}
 		this.position(this.zoom, column.x(), column.controlY(0), width);
 		this.position(this.renderMode, column.x(), column.controlY(1), width);
-		fitRenderModeLabel(this.renderMode);
 		this.screen.addWidgetToScreen(this.preview);
 		this.screen.addWidgetToScreen(this.zoom);
 		this.screen.addWidgetToScreen(this.renderMode);
@@ -258,32 +216,22 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		} else {
 			this.preview3D = new Preview3D(column.x(), column.previewY(), width, width);
 		}
-		this.position(this.seed, column.x(), column.controlY(0), width);
-		int fitWidth = PreviewColumnsLayout.pairedWidth(width);
-		this.position(this.zoom3D, column.x(), column.controlY(1), column.paired() ? width - fitWidth - PreviewColumnsLayout.PAIR_GAP : width);
+		this.position(this.seed, column.x(), column.controlY(0), Math.max(1, width - 34));
+		this.position(this.randomSeed, column.x() + Math.max(1, width - 30), column.controlY(0), Math.min(30, width));
+		this.position(this.zoom3D, column.x(), column.controlY(1), width);
 		this.position(this.renderMode3D, column.x(), column.controlY(2), width);
-		fitRenderModeLabel(this.renderMode3D);
 		if (this.realisticPreset()) {
-			if (column.paired()) {
-				this.position(this.fitIsland, column.x() + width - fitWidth, column.controlY(1), fitWidth);
-			} else {
-				this.position(this.fitIsland, column.x(), column.controlY(3), width);
-			}
+			this.position(this.fitIsland, column.x(), column.controlY(3), width);
 			this.updateFitAvailability();
 			this.screen.addWidgetToScreen(this.fitIsland);
 		}
 		this.screen.addWidgetToScreen(this.preview3D);
 		this.screen.addWidgetToScreen(this.seed);
+		this.screen.addWidgetToScreen(this.randomSeed);
 		this.screen.addWidgetToScreen(this.zoom3D);
 		this.screen.addWidgetToScreen(this.renderMode3D);
-		this.regeneratePanes(reuse);
-	}
-
-	// A narrow preview column shows the view's name alone, or cut, with the full label on hover.
-	private static void fitRenderModeLabel(CycleButton<RenderMode> button) {
-		FittedCycleLabel.apply(button, Component.translatable(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE),
-			value -> Component.translatable(RTFTranslationKeys.enumValue(value)),
-			Component.translatable(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE)), Minecraft.getInstance().font::width);
+		this.preview.regenerate();
+		this.preview3D.regenerate(reuse);
 	}
 
 	private void position(AbstractWidget widget, int x, int y, int width) {
@@ -295,8 +243,8 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	// Preview tiles run on the pool for contexts that only predict terrain, through the executor of their request. The overlay is
 	// always passed explicitly: the overload without it would take the overlay of a running server level with an equal preset.
-	static GeneratorContext makePreviewContext(Preset preset, HolderGetter<Noise> noises, int seed, int tileSize, int batchCount, Executor executor, @Nullable FluvialOverlay overlay) {
-		GeneratorContext context = GeneratorContext.makeUncached(preset, noises, seed, tileSize, 0, batchCount, overlay);
+	static GeneratorContext makePreviewContext(Preset preset, HolderGetter<Noise> noises, long worldSeed, int tileSize, int batchCount, Executor executor, @Nullable FluvialOverlay overlay) {
+		GeneratorContext context = GeneratorContext.makeUncached(preset, noises, worldSeed, tileSize, 0, batchCount, overlay);
 		context.generator.setExecutor(executor);
 		return context;
 	}
@@ -320,53 +268,38 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	protected final void updateFluvialDraft() {
 		Preset current = this.preset.getPreset();
 		long seed = this.screen.getSettings().options().seed();
-		var draft = this.screen.fluvialDraft(current, seed);
-		var placement = FluvialEstimateSession.Placement.of(current.filters().erosion);
-		this.screen.fluvialCoordinator().updateDraft(this.realisticPreset(), draft, placement);
-		this.updateFullModeEstimate(draft, placement);
-	}
-
-	// The time forecast only exists for the full mode; both modes check memory, so Quick Hydrology runs the estimate too.
-	private void updateFullModeEstimate(@Nullable FluvialDraft draft, FluvialEstimateSession.Placement placement) {
-		var session = this.screen.estimateSession();
-		var confirm = draft == null ? null : this.fluvialCoordinator().spawnConfirmation(draft);
-		if (draft == null) {
-			session.update(null, null);
-			return;
-		}
-		Preset current = this.preset.getPreset();
-		// Quick mode has no ETA: its estimate is the memory check and, after an automatic spawn change, the primary island.
-		Object shown = draft.fastMode() ? draft : FluvialEstimateSession.Inputs.of(draft, current.fluvialErosion(),
-			current.world().properties.spawnType, placement, session.key(), this::sameIsland);
-		FluvialEstimateTracking.update(session, this.fluvialCoordinator(), shown, confirm, (cancelled, primary) -> {
-			var frozen = this.frozenRequest();
-			var options = new FluvialPreparationOptions(draft.timeBudgetSeconds());
-			// The primary island only counts for the key it was found under, so a preset that changed since then reports none.
-			var proof = primary != null && !draft.selectedSpawn() && shown.equals(estimateKeyOf(frozen.preset(), draft.seed(), options)) ? primary : null;
-			return this.screen.realisticPreparation().estimateFullMode(frozen.preset(), frozen.noises(), draft.seed(),
-				options, cancelled, proof);
-		});
-	}
-
-	@Nullable
-	private static Object estimateKeyOf(Preset frozen, long seed, FluvialPreparationOptions options) {
-		var draft = RealisticPreparation.draft(frozen, seed, options);
-		if (draft == null) return null;
-		if (draft.fastMode()) return draft;
-		return FluvialEstimateSession.Inputs.of(draft, frozen.fluvialErosion(), frozen.world().properties.spawnType,
-			FluvialEstimateSession.Placement.of(frozen.filters().erosion), null,
-			(fromSeed, input, fromX, fromZ, toX, toZ) -> false);
-	}
-
-	// Whether island 0 of the result on display, computed for this seed and terrain, holds both blocks.
-	private boolean sameIsland(long seed, String inputFingerprint, int fromX, int fromZ, int toX, int toZ) {
-		FluvialResult drawn = this.fluvialCoordinator().drawnResult();
-		if (drawn == null || drawn.identity().seed() != seed || !drawn.identity().inputFingerprint().equals(inputFingerprint)) return false;
-		return drawn.ownsAnchor(fromX, fromZ) && drawn.ownsAnchor(toX, toZ);
+		this.screen.fluvialCoordinator().updateDraft(this.realisticPreset(), this.isSeedInputCurrent() ? RealisticPreparation.draft(current, seed) : null);
 	}
 
 	protected final FluvialPreviewCoordinator fluvialCoordinator() {
 		return this.screen.fluvialCoordinator();
+	}
+
+	private CycleButton<SpawnType> spawnControl;
+
+	final CycleButton<SpawnType> createSpawnControl(WorldSettings.Properties properties) {
+		this.spawnControl = PresetWidgets.createCycle(SpawnType.values(), properties.spawnType, RTFTranslationKeys.GUI_BUTTON_SPAWN_TYPE, (button, value) -> {
+			properties.spawnType = value;
+			this.regenerate();
+		});
+		return this.spawnControl;
+	}
+
+	final boolean selectPreviewSpawn(int x, int z) {
+		if (this.fluvialCoordinator().state().busy()) return false;
+		Preset current = this.preset.getPreset();
+		if (this.preview != null) this.viewport.pan(this.preview.centerX, this.preview.centerZ);
+		if (this.spawnControl != null) this.spawnControl.setValue(SpawnType.USER_SELECTED);
+		boolean realistic = selectSpawn(current, x, z, this::updateFluvialDraft, this::previewOverlayIdentity, () -> {
+			if (this.preview != null) this.preview.regenerate();
+			if (this.preview3D != null) this.preview3D.regenerate();
+		});
+		if (realistic) this.updateFitAvailability();
+		if (this.preview != null) {
+			this.preview.showsSpawnCenter = false;
+			this.preview.updateSpawnLegend(current.world().properties);
+		}
+		return true;
 	}
 
 	static boolean selectSpawn(Preset preset, int x, int z, Runnable updateDraft, Supplier<String> drawnIdentity, Runnable redraw) {
@@ -385,19 +318,64 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	private void reportFrameFailure(PreviewSession session, long generation, String identity, Throwable failure) {
 		session.reportFailure(generation, failure, task -> Minecraft.getInstance().execute(task), cause -> {
+			RTFCommon.LOGGER.error("Failed to generate preset preview", cause);
 			var coordinator = this.fluvialCoordinator();
-			if (!identity.equals(coordinator.drawnIdentity())) return;
-			if (coordinator.state() == FluvialPreviewState.PUBLISHING || coordinator.awaitingFrames()) {
-				coordinator.frameFailed(cause);
-			} else {
-				var settings = this.preset.getPreset().fluvialErosion();
-				coordinator.logFrameFailure(settings.fastMode, settings.quality == null ? "CUSTOM" : settings.quality.name(), cause);
+			if (identity.equals(coordinator.drawnIdentity())) {
+				coordinator.frameFailed(cause.getMessage() == null ? cause.toString() : cause.getMessage());
 			}
 		});
 	}
 
+	void bindSeedInput(EditBox box) {
+		this.seed = box;
+		this.invalidSeed = false;
+		// EditBox clips pasted text. Keep an overflow digit so a valid prefix cannot become the seed.
+		box.setMaxLength(WorldSeedInput.MAX_LENGTH + 1);
+		box.setFilter(value -> value.matches("-?\\d*"));
+		box.setHint(Component.translatable(RTFTranslationKeys.GUI_BUTTON_SEED));
+		// Merely opening the page should not convert the parent's blank or textual seed to a number.
+		box.setValue(Long.toString(this.screen.getSettings().options().seed()));
+		box.setResponder(this::seedEdited);
+	}
+
+	private void seedEdited(String text) {
+		OptionalLong parsed = WorldSeedInput.parse(text);
+		this.seed.setTextColor(parsed.isPresent() ? 0xFFFFFFFF : 0xFFFF5555);
+		if (parsed.isPresent()) {
+			boolean restored = this.invalidSeed && parsed.getAsLong() == this.screen.getSettings().options().seed();
+			this.invalidSeed = false;
+			this.screen.setSeed(parsed.getAsLong());
+			if (restored) this.regenerate();
+		} else {
+			this.invalidSeed = true;
+			this.screen.fluvialCoordinator().updateDraft(this.realisticPreset(), null);
+			if (this.preview != null) this.preview.regenerate();
+			if (this.preview3D != null) this.preview3D.regenerate();
+		}
+	}
+
+	void syncSeedInput(long worldSeed) {
+		if (this.seed != null) {
+			String text = Long.toString(worldSeed);
+			if (!text.equals(this.seed.getValue())) {
+				this.seed.setValue(text);
+			}
+		}
+	}
+
+	void worldSeedChanged() {
+		this.regenerate();
+	}
+
+	boolean isSeedInputCurrent() {
+		if (this.seed == null) return true;
+		OptionalLong parsed = WorldSeedInput.parse(this.seed.getValue());
+		return parsed.isPresent() && parsed.getAsLong() == this.screen.getSettings().options().seed();
+	}
+
 	protected final void setSeedInputLocked(boolean locked) {
 		if (this.seed != null) this.seed.active = !locked;
+		if (this.randomSeed != null) this.randomSeed.active = !locked;
 	}
 
 	private void updateFitAvailability() {
@@ -410,24 +388,13 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	// Start or Recompute: the preset and its noise lookup are frozen as the previews build them.
 	protected final void startFluvial() {
+		if (!this.isSeedInputCurrent()) return;
 		this.updateFluvialDraft();
-		// A settings change between rendering the footer and clicking it can invalidate the check.
-		var estimate = this.screen.estimateSession();
-		if (!estimate.allowsStart()) return;
-		estimate.suspend();
-		var frozen = this.frozenRequest();
-		estimate.start(this.fluvialCoordinator(), this.screen.realisticPreparation().computation(frozen.preset(), frozen.noises()));
-	}
-
-	private record FrozenRequest(Preset preset, HolderGetter<Noise> noises) {
-	}
-
-	private FrozenRequest frozenRequest() {
 		WorldCreationContext settings = this.screen.getSettings();
-		var registries = settings.worldgenLoadContext();
-		HolderLookup.Provider provider = this.preset.getPreset().buildPatch(registries);
+		HolderLookup.Provider provider = this.preset.getPreset().buildPatch(settings.worldgenLoadContext());
 		Preset frozen = provider.lookupOrThrow(RTFRegistries.PRESET).getOrThrow(Preset.KEY).value();
-		return new FrozenRequest(frozen, provider.lookupOrThrow(RTFRegistries.NOISE));
+		HolderGetter<Noise> noises = provider.lookupOrThrow(RTFRegistries.NOISE);
+		this.fluvialCoordinator().start(this.screen.realisticPreparation().computation(frozen, noises));
 	}
 
 	/** Whether this page covers its previews with the computation's status while there is no current result (the REALISTIC page). */
@@ -438,31 +405,24 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	/** Before the screen draws its widgets: the 3D pane paints a waiting frame, then both panes take one reading of the state. */
 	void beginRenderPass() {
 		long now = Util.getMillis();
-		var coordinator = this.fluvialCoordinator();
-		// Keep the in-flight panes alive until both have reported the verified result.
-		var ready = coordinator.awaitingFrames() ? null : coordinator.readyFacts();
-		if (!java.util.Objects.equals(ready, this.lastLayerReady)) {
-			this.lastLayerReady = ready;
-			if (ready != null) {
-				if (this.preview != null && this.renderMode.getValue().fluvialFacts()) this.preview.regenerate();
-				// The 3D pane draws the READY ground and water in every view; the map needs READY only for a fact view's colours.
-				if (this.preview3D != null) this.preview3D.regenerate();
-			}
-		}
-		boolean map = this.preview != null && this.mapRequests.poll(now);
-		boolean isometric = this.preview3D != null && this.isometricRequests.poll(now);
-		if (map || isometric) {
-			ReadyPreviewHold.around(hold -> {
-				if (map) this.preview.regenerate(hold);
-				if (isometric) this.preview3D.regenerate(false, hold);
-			});
-		}
-		if (this.preview != null) this.preview.refine(ready);
-		if (this.preview3D != null) this.preview3D.refine(ready);
+		if (this.preview != null && this.mapRequests.poll(now)) this.preview.regenerate();
+		if (this.preview3D != null && this.isometricRequests.poll(now)) this.preview3D.regenerate();
 		this.reveal.beginPass(() -> {
 			if (this.preview3D != null) this.preview3D.paintPending();
-		}, coordinator);
-		if (!this.reveal.state().busy()) this.screen.estimateSession().startFinished(this.reveal.display().failure());
+		}, this.fluvialCoordinator());
+	}
+
+	final boolean navigatePreview(int button, Supplier<PreviewPan.Centre> pick) {
+		return this.viewport.navigate(button, pick, () -> {
+			if (this.preview == null) return;
+			var properties = this.preset.getPreset().world().properties;
+			PreviewPan.Centre view = properties.spawnType == SpawnType.USER_SELECTED
+				? this.viewport.center(properties.spawnX, properties.spawnZ)
+				: this.viewport.center(this.preview.spawnCenterX, this.preview.spawnCenterZ);
+			this.preview.centerX = view.x();
+			this.preview.centerZ = view.z();
+			this.viewReleased();
+		});
 	}
 
 	// The shared centre moved during a drag: both previews ask for the new viewport once the drag pauses.
@@ -498,30 +458,44 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		if (box == null || this.preview == null) {
 			return;
 		}
-		this.fitCenterX = this.preview.centerX = (int) (((long) box[0] + box[2]) / 2);
-		this.fitCenterZ = this.preview.centerZ = (int) (((long) box[1] + box[3]) / 2);
+		this.preview.centerX = (int) (((long) box[0] + box[2]) / 2);
+		this.preview.centerZ = (int) (((long) box[1] + box[3]) / 2);
+		this.viewport.pan(this.preview.centerX, this.preview.centerZ);
 		FitIslandView.Choice choice = FitIslandView.choose(box);
 		double sliderValue = (choice.zoom() - 1.0D) / 99.0D;
 		this.zoom.setValue(sliderValue);
+		this.zoom.applyValue();
 		this.zoom3D.setValue(sliderValue);
-		this.mapFit.fit(choice);
-		this.isometricFit.fit(choice);
-		this.regenerateNow();
+		this.zoom3D.applyValue();
+		this.viewport.mapFit.fit(choice);
+		this.viewport.isometricFit.fit(choice);
+		this.regenerate();
 	}
 
-	// A zoom slider asks its own pane for a frame, which comes once the slider stops rather than for every step it passes.
 	static final class PreviewZoomSlider extends Slider {
 		private final FitIslandView fit;
-		private final ViewportRequests requests;
-		private final LongSupplier clock;
+		private final Runnable regenerate;
 
-		PreviewZoomSlider(@Nullable Slider previous, FitIslandView fit, ViewportRequests requests, LongSupplier clock) {
-			super(-1, -1, -1, -1, previous == null ? 68 : (int) previous.getLerpedValue(), 1, 100,
-				Component.translatable(RTFTranslationKeys.GUI_SLIDER_ZOOM), Slider.Format.INT, null);
-			this.fit = fit;
-			this.requests = requests;
-			this.clock = clock;
+		PreviewZoomSlider(PreviewViewport viewport, boolean isometric, Runnable regenerate) {
+			super(-1, -1, -1, -1, 68, 1, 100, Component.translatable(RTFTranslationKeys.GUI_SLIDER_ZOOM), Slider.Format.INT,
+				(slider, value) -> {
+					if (isometric) viewport.isometricZoom = value;
+					else viewport.mapZoom = value;
+					return value;
+				});
+			this.setValue(isometric ? viewport.isometricZoom : viewport.mapZoom);
+			this.fit = isometric ? viewport.isometricFit : viewport.mapFit;
+			this.regenerate = regenerate;
 			this.setTooltip(Tooltips.create(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_ZOOM)));
+		}
+
+		boolean scroll(double scrollY) {
+			if (scrollY == 0) return false;
+			double previous = this.getValue();
+			this.setValue(Math.clamp(previous + Math.copySign(0.05D, scrollY), 0.0D, 1.0D));
+			this.applyValue();
+			this.manualZoom(previous);
+			return true;
 		}
 
 		@Override
@@ -548,119 +522,92 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 		private void manualZoom(double previous) {
 			// Vanilla skips its change callback at a clamped value, but the first zoom gesture still leaves Fit.
-			if (this.fit.manualZoom() || this.getValue() != previous) this.requests.changed(this.clock.getAsLong());
+			if (this.fit.manualZoom() || this.getValue() != previous) this.regenerate.run();
 		}
 	}
 
-	// The computation's panel in place of a preview while REALISTIC has no result to show it, a badge in the corner of the previews on
-	// the other pages, and the mask lifting off in steps when a READY result comes in. Returns whether the panel covers the preview.
-	private boolean renderFluvialStatus(GuiGraphics guiGraphics, AbstractWidget preview, FluvialCalcPanel.Side side, boolean hasUnderlay,
-		FluvialProgressBar.Smooth smooth) {
-		boolean covered = this.drawFluvialStatus(guiGraphics, preview, side, hasUnderlay, smooth);
-		this.details(preview).render(preview);
-		return covered;
-	}
-
-	private boolean drawFluvialStatus(GuiGraphics guiGraphics, AbstractWidget preview, FluvialCalcPanel.Side side, boolean hasUnderlay,
-		FluvialProgressBar.Smooth smooth) {
+	// The computation's status in place of a preview: progress while it runs, the state and any message otherwise.
+	private boolean renderFluvialStatus(GuiGraphics guiGraphics, int x, int y, int width, int height) {
 		FluvialPreviewCoordinator coordinator = this.fluvialCoordinator();
 		this.announceFailure(coordinator);
 		PreviewRevealLatch.Cover cover = this.reveal.cover(this.showsFluvialMask());
-		int x = preview.getX();
-		int y = preview.getY();
-		int width = preview.getWidth();
-		int height = preview.getHeight();
-		long now = Util.getMillis();
-		var display = this.reveal.display();
-		Throwable failure = display.failure() != null ? display.failure() : display.previewNotice();
-		String detail = FluvialMessages.hasDetail(failure) ? FluvialMessages.detail(failure).getString() : null;
-		if (cover != PreviewRevealLatch.Cover.MASK) this.showDetails(preview, detail);
 		if (cover == PreviewRevealLatch.Cover.NONE) {
-			if (this.maskShown && this.reveal.state() == FluvialPreviewState.READY) this.revealStart = now;
-			this.maskShown = false;
-			int alpha = this.revealStart == Long.MIN_VALUE ? 0 : FluvialCalcPanel.revealAlpha(now - this.revealStart);
-			if (alpha > 0) guiGraphics.fill(x, y, x + width, y + height, alpha << 24 | FluvialUiPalette.PANEL_SCRIM & 0xFFFFFF);
 			return false;
 		}
-		this.maskShown = cover == PreviewRevealLatch.Cover.MASK;
-		this.revealStart = Long.MIN_VALUE;
-		FluvialCanvas canvas = FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font);
-		FluvialCalcPanel.View view = this.fluvialView();
+		Font font = Minecraft.getInstance().font;
+		FluvialPreviewState state = this.reveal.state();
 		if (cover == PreviewRevealLatch.Cover.STATUS_LINE) {
-			FluvialStatusBadge.draw(canvas, x + 3, y + 3, width - 6, view.tone(), FluvialCalcPanel.badge(view), now);
+			guiGraphics.drawString(font, Component.translatable(RTFTranslationKeys.fluvialStatus(state)), x + 4, y + 4, 0xFFFFFF55);
 			return false;
 		}
-		boolean omitted = FluvialCalcPanel.draw(canvas, view, side, x, y, width, height, hasUnderlay, smooth, now);
-		this.showDetails(preview, detail != null ? detail : FluvialCalcPanel.hover(view, side, omitted));
+		guiGraphics.fill(x, y, x + width, y + height, 0xFF000000);
+		List<FormattedCharSequence> title = font.split(Component.translatable(RTFTranslationKeys.fluvialStatus(state)), width - 8);
+		int textColor = 0xFFFFFF;
+		// Computing, cancelling and publishing all keep the bar and its details, read from the snapshot latched for this pass.
+		if (this.reveal.showsProgress()) {
+			FluvialProgressSnapshot progress = this.reveal.progress();
+			FluvialProgressText text = FluvialProgressText.of(progress);
+			var island = font.split(text.island(), width - 8);
+			var stage = font.split(text.stage(), width - 8);
+			var time = font.split(text.time(), width - 8);
+			var layout = FluvialProgressLayout.fit(height, title.size(), stage.size(), island.size(), time.size());
+			int barWidth = Math.max(1, width - 24);
+			int barX = x + (width - barWidth) / 2;
+			int barY = y + Math.round(layout.barY());
+			guiGraphics.fill(barX, barY, barX + barWidth, barY + FluvialProgressLayout.BAR, 0xFF1D291D);
+			int completed = (int) Math.round(barWidth * progress.totalProgress());
+			if (completed > 0) guiGraphics.fill(barX, barY, barX + completed, barY + FluvialProgressLayout.BAR, 0xFF32CD32);
+			int center = x + width / 2;
+			float scale = layout.textScale();
+			drawProgressLines(guiGraphics, font, title, center, y + layout.titleY(), scale, textColor);
+			float detailY = y + layout.detailsY();
+			if (layout.showIsland()) {
+				detailY = drawProgressLines(guiGraphics, font, island, center, detailY, scale, 0xA0FFA0);
+			}
+			detailY = drawProgressLines(guiGraphics, font, stage, center, detailY, scale, 0xA0FFA0);
+			if (layout.showTime()) drawProgressLines(guiGraphics, font, time, center, detailY, scale, 0xA0FFA0);
+			return true;
+		}
+		List<FormattedCharSequence> lines = new ArrayList<>(title);
+		if (state == FluvialPreviewState.FAILED || (state == FluvialPreviewState.STALE && !coordinator.error().isEmpty())) {
+			lines.addAll(font.split(FluvialMessages.describe(coordinator.failure(), coordinator.error()), width - 8));
+			textColor = 0xFF8080;
+		}
+		float scale = Math.min(1.0F, (float) Math.max(1, height - 8) / (Math.max(1, lines.size()) * FluvialProgressLayout.LINE));
+		float textHeight = lines.size() * FluvialProgressLayout.LINE * scale;
+		drawProgressLines(guiGraphics, font, lines, x + width / 2, y + (height - textHeight) / 2, scale, textColor);
 		return true;
 	}
 
-	// What the panel shows this pass, from the state and the progress latched for it.
-	private FluvialCalcPanel.View fluvialView() {
-		var display = this.reveal.display();
-		FluvialPreviewState state = display.state();
-		String error = display.error();
-		boolean explained = state == FluvialPreviewState.FAILED || (state == FluvialPreviewState.STALE && !error.isEmpty());
-		String message = explained ? FluvialMessages.describe(display.failure(), error).getString() : null;
-		boolean refused = state == FluvialPreviewState.FAILED && FluvialMessages.refused(display.failure());
-		return new FluvialCalcPanel.View(state, refused, this.reveal.progress(), message, state.busy() ? this.fluvialRun() : null, editorLocale(),
-			this.fluvialCoordinator().hasResult(), display.previewFailed());
+	private static float drawProgressLines(GuiGraphics graphics, Font font, List<FormattedCharSequence> lines,
+		int center, float y, float scale, int color) {
+		PoseStack pose = graphics.pose();
+		pose.pushPose();
+		try {
+			pose.translate(center, y, 0.0F);
+			pose.scale(scale, scale, 1.0F);
+			for (int i = 0; i < lines.size(); i++) {
+				graphics.drawCenteredString(font, lines.get(i), 0, i * FluvialProgressLayout.LINE, color);
+			}
+		} finally {
+			pose.popPose();
+		}
+		return y + lines.size() * FluvialProgressLayout.LINE * scale;
 	}
 
-	private FluvialCalcPanel.Run fluvialRun() {
-		var settings = this.preset.getPreset().fluvialErosion();
-		return new FluvialCalcPanel.Run(Component.translatable(RTFTranslationKeys.enumValue(settings.quality)).getString(), settings.landscapeAge,
-			// The seed as the seed button shows it, so the player can match the two.
-			settings.fastMode, (int) this.screen.getSettings().options().seed(), settings.evolutionSeed);
-	}
-
-	private static Locale editorLocale() {
-		return RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
-	}
-
-	// The panel's full text on hover when it had to leave some out or says something only there, and no hover text otherwise.
-	private void showDetails(AbstractWidget preview, @Nullable String details) {
-		this.details(preview).set(details);
-	}
-
-	private PreviewDetailsTooltip details(AbstractWidget preview) {
-		return this.shownDetails.computeIfAbsent(preview, key -> new PreviewDetailsTooltip(DETAILS_DELAY));
-	}
-
-	// Announce each failed Start once. Estimates remain in the settings row without raising a toast.
+	// Announce each failure once. The mask or the result can still display it after the toast disappears.
 	private void announceFailure(FluvialPreviewCoordinator coordinator) {
-		var display = this.reveal.display();
-		Throwable failure = display.failure();
-		String error = display.error();
-		if (error.isEmpty() || display.state().busy()) {
+		Throwable failure = coordinator.failure();
+		String error = coordinator.error();
+		if (error.isEmpty() || coordinator.state().busy()) {
 			return;
 		}
 		Object token = failure != null ? failure : error;
-		if (!this.screen.announce(token)) {
+		if (token == this.screen.lastAnnouncedFluvialFailure()) {
 			return;
 		}
-		if (display.draftBound()) {
-			Minecraft minecraft = Minecraft.getInstance();
-			var toast = WrappedToast.of(minecraft.font, SystemToastId.PACK_LOAD_FAILURE, Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REFUSED),
-				FluvialMessages.describe(failure, error), minecraft.getWindow().getGuiScaledWidth(), StatusTone.REFUSED);
-			minecraft.getToasts().addToast(new RefusalToast(coordinator, failure, toast, this.screen.notices()));
-			return;
-		}
-		boolean refused = FluvialMessages.refused(failure);
-		Toasts.notify(FluvialCalcPanel.failureTitleKey(display.previewFailed(), refused),
-			FluvialMessages.describe(failure, error), SystemToastId.PACK_LOAD_FAILURE, refused ? StatusTone.REFUSED : StatusTone.FAILED);
-	}
-
-	// A queued or visible notice must stop drawing as soon as its draft changes, another Start replaces it or the editor visit it was queued in ends.
-	record RefusalToast(FluvialPreviewCoordinator coordinator, Throwable failure, Toast notice, EditorNoticeScope scope) implements Toast {
-		@Override public int width() { return this.notice.width(); }
-		@Override public int height() { return this.notice.height(); }
-		@Override public Object getToken() { return this.notice.getToken(); }
-
-		@Override
-		public Visibility render(GuiGraphics graphics, ToastComponent toasts, long time) {
-			return this.scope.open() && this.coordinator.display().failure() == this.failure ? this.notice.render(graphics, toasts, time) : Visibility.HIDE;
-		}
+		this.screen.setLastAnnouncedFluvialFailure(token);
+		Toasts.notify(RTFTranslationKeys.fluvialStatus(FluvialPreviewState.FAILED), FluvialMessages.describe(failure, error), SystemToastId.PACK_LOAD_FAILURE);
 	}
 
 	// Leaving a page keeps its edits in memory; the screen saves them on Done or when the player chooses Save.
@@ -693,7 +640,6 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		return this.screen.done(this.preset);
 	}
 
-	// The legend under a preview, in a recessed well: other scripts at full size, Latin labels at a size on whole screen pixels.
 	private static void drawPreviewLegend(GuiGraphics graphics, Component[] labels, String[] values, int x, int previewBottom,
 		int columnWidth, boolean rightAligned) {
 		List<String> text = java.util.Arrays.stream(labels).map(Component::getString).toList();
@@ -701,150 +647,89 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		int lineHeight = PreviewLegendLayout.LINE_HEIGHT;
 		int availableWidth = PreviewLegendLayout.textWidth(columnWidth, scale);
 		Font font = Minecraft.getInstance().font;
-		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
 		int labelWidth = rightAligned ? 0 : PreviewLegendLayout.labelWidth(text, availableWidth, font::width);
-		FluvialPanel.drawWell(canvas, x, previewBottom, columnWidth, scaledHeight(labels.length, scale) + 2 * PreviewLegendLayout.WELL_PAD);
-		int left = x + PreviewLegendLayout.INSET;
-		int top = previewBottom + PreviewLegendLayout.WELL_PAD;
-		for (int i = 0; i < labels.length; i++) {
-			int y = i * lineHeight;
-			if (rightAligned) {
-				var line = PreviewLegendLayout.fitRight(text.get(i), values[i], availableWidth, font::width);
-				canvas.scaledText(line.value(), left, top, scale, line.valueX(), y, FluvialUiPalette.TEXT_PRIMARY);
-				canvas.scaledText(line.suffix(), left, top, scale, line.suffixX(), y, FluvialUiPalette.TEXT_MUTED);
-			} else {
-				String label = PreviewLegendLayout.shorten(text.get(i), labelWidth, font::width);
-				String value = PreviewLegendLayout.shorten(values[i], availableWidth - labelWidth, font::width);
-				canvas.scaledText(label, left, top, scale, 0, y, FluvialUiPalette.TEXT_MUTED);
-				canvas.scaledText(value, left, top, scale, labelWidth, y, FluvialUiPalette.TEXT_PRIMARY);
+		PoseStack pose = graphics.pose();
+		pose.pushPose();
+		try {
+			float topOffset = PreviewLegendLayout.topOffset(PreviewColumnsLayout.LEGEND_HEIGHT, labels.length, scale);
+			pose.translate(x + PreviewLegendLayout.INSET, previewBottom + topOffset, 0);
+			pose.scale(scale, scale, 1);
+			for (int i = 0; i < labels.length; i++) {
+				int y = i * lineHeight;
+				if (rightAligned) {
+					var line = PreviewLegendLayout.fitRight(text.get(i), values[i], availableWidth, font::width);
+					graphics.drawString(font, line.value(), line.valueX(), y, 0xFFFFFF);
+					graphics.drawString(font, line.suffix(), line.suffixX(), y, 0xAAAAAA);
+				} else {
+					String label = PreviewLegendLayout.shorten(text.get(i), labelWidth, font::width);
+					String value = PreviewLegendLayout.shorten(values[i], availableWidth - labelWidth, font::width);
+					graphics.drawString(font, label, 0, y, 0xFFFFFF);
+					graphics.drawString(font, value, labelWidth, y, 0xFFFFFF);
+				}
 			}
+		} finally {
+			pose.popPose();
 		}
 	}
 
-	// How tall these many legend lines are in GUI pixels at this scale, from the first line's top to the last glyph's foot.
-	private static int scaledHeight(int lines, float scale) {
-		return (int) Math.ceil(((lines - 1) * PreviewLegendLayout.LINE_HEIGHT + PreviewLegendLayout.GLYPH_HEIGHT) * scale);
-	}
-
 	// The strip at the top of both previews: a held failure, or else the islands a READY result left to RTF's own terrain, or else
-	// the islands its Start left out; either way followed by a neighbour search that stopped at its limit.
+	// the islands its Start left for the world to compute.
 	private void renderHeldFluvialFailure(GuiGraphics graphics, int x, int y, int width) {
 		var coordinator = this.fluvialCoordinator();
 		if (!this.reveal.realistic() || this.reveal.state() != FluvialPreviewState.READY) {
 			return;
 		}
 		Font font = Minecraft.getInstance().font;
-		var display = this.reveal.display();
-		if (display.error().isEmpty()) {
-			if (display.previewNotice() != null) {
-				Preview.renderStrip(graphics, font, FluvialMessages.previewNotice(display.previewNotice()), StatusTone.QUEUED, x, y, width);
+		if (coordinator.error().isEmpty()) {
+			int tooLarge = tooLargeIslands(coordinator.drawnResult());
+			if (tooLarge == 0) {
+				Component deferred = deferredNotice(dispatch(coordinator.drawnResult()));
+				if (deferred == null) return;
+				Preview.renderStrip(graphics, font, deferred, 0xCC0C1418, 0xE0E8F0, x, y, width);
 				return;
 			}
-			Component summary = summaryNotice(coordinator.drawnResult());
-			if (summary == null) return;
-			// A skipped island is the stronger news: the strip is in the stale colour whenever one is among the notices.
-			Preview.renderStrip(graphics, font, summary, skippedNotice(coordinator.drawnResult()) == null ? StatusTone.QUEUED : StatusTone.STALE, x, y, width);
+			Preview.renderStrip(graphics, font, tooLargeNotice(tooLarge), 0xCC18180C, 0xFFFF55, x, y, width);
 			return;
 		}
-		var message = FluvialMessages.describe(display.failure(), display.error());
-		Preview.renderStrip(graphics, font, message, FluvialMessages.refused(display.failure()) ? StatusTone.REFUSED : StatusTone.FAILED, x, y, width);
+		var message = FluvialMessages.describe(coordinator.failure(), coordinator.error());
+		Preview.renderStrip(graphics, font, message, 0xCC180C0C, 0xFF8080, x, y, width);
 	}
 
-	// The legend entry for uncomputed ground, in the preview's lower left corner: a hatched swatch and its name. Returns the box's top.
-	private static int renderUncomputedKey(GuiGraphics graphics, int x, int y, int width, int height) {
+	// The legend entry for uncomputed ground, in the preview's lower left corner: a hatched swatch and its name.
+	private static void renderUncomputedKey(GuiGraphics graphics, int x, int y, int width, int height) {
 		Font font = Minecraft.getInstance().font;
-		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
 		String label = Component.translatable(RTFTranslationKeys.GUI_LABEL_PREVIEW_UNCOMPUTED).getString();
 		float scale = legendScale(List.of(label));
+		int swatch = 7;
 		// The text wraps when it no longer fits beside the swatch, as it can at a low GUI scale, where it is drawn larger.
-		int textSpace = (int) ((width - 4 - KEY_TEXT_X - 3) / scale);
-		List<String> lines = PreviewLegendLayout.keyLines(label, font::width, textSpace, editorLocale());
+		int textSpace = (int) ((width - 4 - (swatch + 5) - 2) / scale);
+		Locale locale = RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
+		List<String> lines = PreviewLegendLayout.keyLines(label, font::width, textSpace, locale);
 		int textWidth = lines.stream().mapToInt(font::width).max().orElse(0);
-		int textHeight = scaledHeight(lines.size(), scale);
-		int boxWidth = Math.min(width - 4, KEY_TEXT_X + (int) Math.ceil(textWidth * scale) + 3);
-		int boxHeight = Math.max(KEY_SWATCH, textHeight) + 6;
+		int textHeight = (int) Math.ceil((9 + (lines.size() - 1) * PreviewLegendLayout.LINE_HEIGHT) * scale);
+		int boxWidth = Math.min(width - 4, swatch + 6 + (int) Math.ceil(textWidth * scale) + 2);
+		int boxHeight = Math.max(swatch, textHeight) + 4;
 		int left = x + 2;
 		int top = y + height - boxHeight - 2;
-		keyBox(canvas, left, top, boxWidth, boxHeight);
-		int swatchTop = top + (boxHeight - KEY_SWATCH) / 2;
-		for (int sz = 0; sz < KEY_SWATCH; sz++) {
-			for (int sx = 0; sx < KEY_SWATCH; sx++) {
+		graphics.fill(left, top, left + boxWidth, top + boxHeight, 0xC0000000);
+		int swatchTop = top + (boxHeight - swatch) / 2;
+		for (int sz = 0; sz < swatch; sz++) {
+			for (int sx = 0; sx < swatch; sx++) {
 				int color = UncomputedShade.apply(0xFF5E8C3E, sx, sz);
-				canvas.fill(left + 3 + sx, swatchTop + sz, left + 4 + sx, swatchTop + sz + 1, color);
+				graphics.fill(left + 2 + sx, swatchTop + sz, left + 3 + sx, swatchTop + sz + 1, color);
 			}
 		}
-		int textTop = top + (boxHeight - textHeight) / 2;
-		for (int i = 0; i < lines.size(); i++) {
-			canvas.scaledText(lines.get(i), left + KEY_TEXT_X, textTop, scale, 0, i * PreviewLegendLayout.LINE_HEIGHT, FluvialUiPalette.TEXT_PRIMARY);
-		}
-		return top;
-	}
-
-	private static final int KEY_SWATCH = 7;
-	// Edge, gap, swatch, gap.
-	private static final int KEY_TEXT_X = 3 + KEY_SWATCH + 3;
-
-	// A key's box over the map: an ink edge round the panel's scrim.
-	private static void keyBox(FluvialCanvas canvas, int left, int top, int width, int height) {
-		canvas.fill(left, top, left + width, top + height, FluvialUiPalette.EDGE_OUTER);
-		canvas.fill(left + 1, top + 1, left + width - 1, top + height - 1, FluvialUiPalette.PANEL_SCRIM);
-	}
-
-	private static boolean flowShown(@Nullable ReadyPreviewFacts.Grid facts, RenderMode mode, int size, FluvialPreviewCoordinator coordinator) {
-		var grid = shownFacts(facts, size, coordinator);
-		return mode == RenderMode.FLUVIAL_FLOW && grid != null && grid.colours(mode);
-	}
-
-	// The flow view's key, in the lower left corner above any uncomputed key: one solid swatch and a name per colour. Returns the box's top.
-	private static int renderFlowKey(GuiGraphics graphics, int x, int bottom, int width) {
-		Font font = Minecraft.getInstance().font;
-		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
-		List<String> labels = FLOW_KEYS.stream().map(key -> Component.translatable(key.label()).getString()).toList();
-		float scale = legendScale(labels);
-		int textSpace = (int) ((width - 4 - KEY_TEXT_X - 3) / scale);
-		Locale locale = editorLocale();
-		List<List<String>> lines = labels.stream().map(label -> PreviewLegendLayout.keyLines(label, font::width, textSpace, locale)).toList();
-		int textWidth = lines.stream().flatMap(List::stream).mapToInt(font::width).max().orElse(0);
-		int[] heights = new int[lines.size()];
-		int boxHeight = 4;
-		for (int i = 0; i < heights.length; i++) {
-			heights[i] = Math.max(KEY_SWATCH, scaledHeight(lines.get(i).size(), scale)) + 2;
-			boxHeight += heights[i];
-		}
-		int boxWidth = Math.min(width - 4, KEY_TEXT_X + (int) Math.ceil(textWidth * scale) + 3);
-		int left = x + 2;
-		int top = bottom - boxHeight - 2;
-		keyBox(canvas, left, top, boxWidth, boxHeight);
-		int rowTop = top + 2;
-		for (int i = 0; i < lines.size(); i++) {
-			int swatchTop = rowTop + (heights[i] - KEY_SWATCH) / 2;
-			canvas.fill(left + 3, swatchTop, left + 3 + KEY_SWATCH, swatchTop + KEY_SWATCH, argb(FLOW_KEYS.get(i).color()));
-			int textTop = rowTop + (heights[i] - scaledHeight(lines.get(i).size(), scale)) / 2;
-			for (int line = 0; line < lines.get(i).size(); line++) {
-				canvas.scaledText(lines.get(i).get(line), left + KEY_TEXT_X, textTop, scale, 0, line * PreviewLegendLayout.LINE_HEIGHT,
-					FluvialUiPalette.TEXT_PRIMARY);
+		PoseStack pose = graphics.pose();
+		pose.pushPose();
+		try {
+			pose.translate(left + swatch + 5, top + (boxHeight - textHeight) / 2.0F + 1, 0.0F);
+			pose.scale(scale, scale, 1.0F);
+			for (int i = 0; i < lines.size(); i++) {
+				graphics.drawString(font, lines.get(i), 0, i * PreviewLegendLayout.LINE_HEIGHT, 0xFFFFFF);
 			}
-			rowTop += heights[i];
+		} finally {
+			pose.popPose();
 		}
-		return top;
-	}
-
-	// The key shows a channel a little short of the brightest, as most channels on the map are.
-	private static final float FLOW_KEY_AREA = 1048576.0F;
-
-	/** One entry of the flow view's key: a colour the view paints water in (ABGR, as NativeImage stores it) and its name. */
-	record FlowKey(int color, String label) {
-	}
-
-	static final List<FlowKey> FLOW_KEYS = List.of(
-		new FlowKey(RenderMode.flowChannel(Double.NaN, FLOW_KEY_AREA), RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_CHANNEL),
-		new FlowKey(RenderMode.FLOW_LAKE, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_LAKE),
-		new FlowKey(RenderMode.FLOW_WETLAND, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND),
-		new FlowKey(RenderMode.FLOW_OUTLET, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_OUTLET));
-
-	// NativeImage stores ABGR; GUI fills take ARGB.
-	private static int argb(int abgr) {
-		return (abgr & 0xFF00FF00) | ((abgr & 0xFF) << 16) | ((abgr >>> 16) & 0xFF);
 	}
 
 	// The legend scale on this screen, from its GUI scale.
@@ -858,50 +743,9 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			: Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_TOO_LARGE_ISLANDS, islands);
 	}
 
-	/** One island has its own sentence; several are counted. */
-	static Component uncertifiedNotice(int islands) {
-		return islands == 1 ? Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLAND)
-			: Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLANDS, islands);
-	}
-
-	/** One island has its own sentence; several are counted. */
-	static Component uncertifiedKeptNotice(int islands) {
-		return islands == 1 ? Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_KEPT_ISLAND)
-			: Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_KEPT_ISLANDS, islands);
-	}
-
-	/** The islands a READY result skipped and left to RTF's own terrain or rivers, one sentence for each reason; null when it skipped none. */
-	@Nullable
-	static Component skippedNotice(@Nullable FluvialResult result) {
-		var uncertified = uncertifiedCounts(result);
-		return skippedNotice(tooLargeIslands(result), uncertified.quickHydrology(), uncertified.keepingRtfRivers());
-	}
-
-	@Nullable
-	private static Component skippedNotice(int tooLarge, int quick, int kept) {
-		return joinedNotices(joinedNotices(tooLarge == 0 ? null : tooLargeNotice(tooLarge), quick == 0 ? null : uncertifiedNotice(quick)),
-			kept == 0 ? null : uncertifiedKeptNotice(kept));
-	}
-
 	/**
-	 * Everything a READY result has to say about the islands it left out: the ones it skipped, then the ones its time limit or its
-	 * spawn-first policy deferred, then a neighbour search that stopped at its limit. Each shows whenever it applies; null when none does.
-	 */
-	@Nullable
-	static Component summaryNotice(@Nullable FluvialResult result) {
-		var uncertified = uncertifiedCounts(result);
-		return summaryNotice(tooLargeIslands(result), uncertified.quickHydrology(), uncertified.keepingRtfRivers(), dispatch(result));
-	}
-
-	@Nullable
-	static Component summaryNotice(int tooLarge, int quick, int kept, @Nullable FluvialPreparationDispatch dispatch) {
-		Component skipped = skippedNotice(tooLarge, quick, kept);
-		return joinedNotices(joinedNotices(skipped, deferredNotice(dispatch)), searchStoppedNotice(dispatch));
-	}
-
-	/**
-	 * The islands a Start left out, from its creation receipt: an exploration world's spawn island is ready and its neighbours are
-	 * computed in the world; a fixed set's time limit stops after some, and the rest keep RTF rivers. Null when it left none.
+	 * The islands a Start left for the world, from its creation receipt: an exploration world's spawn island is ready and its
+	 * neighbours are computed in the world; a time limit stops after some. Null when it left none.
 	 */
 	@Nullable
 	static Component deferredNotice(@Nullable FluvialPreparationDispatch dispatch) {
@@ -916,80 +760,59 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		};
 	}
 
-	/** A Start whose neighbour search stopped at a limit says so: only the islands it found are included. Null otherwise. */
-	@Nullable
-	static Component searchStoppedNotice(@Nullable FluvialPreparationDispatch dispatch) {
-		return dispatch == null || dispatch.neighborDiscoveryComplete() ? null : Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_SEARCH_STOPPED);
-	}
-
-	/** Two notices as one strip text, joined as the language joins sentences; either may be missing. */
-	@Nullable
-	static Component joinedNotices(@Nullable Component first, @Nullable Component second) {
-		if (first == null) return second;
-		if (second == null) return first;
-		return Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_NOTICES, first, second);
-	}
-
 	/** The creation receipt of an editor Start, or null for a result without one. */
 	@Nullable
 	static FluvialPreparationDispatch dispatch(@Nullable FluvialResult result) {
 		return result instanceof RealisticPreparation.ServiceResult service ? service.prepared().dispatch() : null;
 	}
 
-	/** Islands whose full-mode river network could not be certified: how many end up with Quick Hydrology, and how many keep RTF rivers. */
-	record UncertifiedCounts(int quickHydrology, int keepingRtfRivers) {
-	}
-
-	/** From the result and the settings it was prepared with, never from the editor's current ones. */
-	static UncertifiedCounts uncertifiedCounts(@Nullable FluvialResult result) {
-		if (!(result instanceof RealisticPreparation.ServiceResult service)) {
-			return new UncertifiedCounts(0, 0);
-		}
-		var identity = service.identity();
-		return uncertifiedCounts(service.prepared(), identity.policy(), identity.fastMode());
-	}
-
-	/**
-	 * An exploration world computes a skipped neighbour with Quick Hydrology when it reaches it. A fixed set never explores: Start has
-	 * already computed a neighbour that full mode refused with Quick Hydrology, which a result not asked for Quick Hydrology shows as
-	 * a member of that profile, and a skip that is left had neither, so it keeps RTF rivers.
-	 */
-	static UncertifiedCounts uncertifiedCounts(FluvialPreparationResult prepared, FluvialWorldPolicy policy, boolean requestedFast) {
-		int skipped = (int) prepared.skippedCandidates().stream()
-			.filter(skip -> skip.reason() == FluvialPreparationResult.SkipReason.ADAPTIVE_SUPPORT_UNCERTIFIED).count();
-		if (policy != FluvialWorldPolicy.PRECOMPUTED_SET_ONLY) {
-			return new UncertifiedCounts(skipped, 0);
-		}
-		int fallbacks = requestedFast ? 0 : (int) prepared.canonicalLandmasses().values().stream().filter(landmass -> landmass.profile().isFast()).count();
-		return new UncertifiedCounts(fallbacks, skipped);
-	}
-
-	/** The spawn line of the 2D legend: the chosen block, or the spawn type by the name its button shows. */
-	static String spawnLegend(WorldSettings.Properties properties) {
-		return properties.spawnType == SpawnType.USER_SELECTED ? properties.spawnX + ":" + properties.spawnZ
-			: Component.translatable(RTFTranslationKeys.enumValue(properties.spawnType)).getString();
-	}
-
 	static int tooLargeIslands(@Nullable FluvialResult result) {
 		return result instanceof RealisticPreparation.ServiceResult service ? service.prepared().tooLargeIslands().size() : 0;
 	}
 
-	public class Preview extends Button {
-		// The strip across the preview's top: up to three lines at the language's breaks in the state's colours, and a last line that
-		// still does not fit scrolling as the single line did before.
-		private static void renderStrip(GuiGraphics graphics, Font font, Component text, StatusTone tone, int x, int y, int width) {
-			FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
-			int left = x + PreviewStrip.TEXT_LEFT;
-			int right = x + width - PreviewStrip.TEXT_RIGHT;
-			List<String> lines = PreviewStrip.lines(text.getString(), font::width, right - left, editorLocale());
-			FluvialPanel.drawStrip(canvas, x, y, width, PreviewStrip.height(lines.size()), tone, Util.getMillis());
+	// Keep both widgets on the same input path. The current slider is looked up after each resize.
+	abstract class PreviewButton extends Button {
+		PreviewButton(int x, int y, int width, int height) {
+			super(x, y, width, height, CommonComponents.EMPTY, button -> {}, DEFAULT_NARRATION);
+		}
+
+		abstract PreviewZoomSlider slider();
+		abstract void beginPan(double mouseX, double mouseY);
+		@Nullable abstract PreviewPan.Centre pick(int mouseX, int mouseY);
+
+		@Override
+		public final boolean mouseClicked(double mouseX, double mouseY, int button) {
+			if (!this.isMouseOver(mouseX, mouseY)) return false;
+			if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+				return PresetEditorPage.this.navigatePreview(button, () -> this.pick((int) mouseX, (int) mouseY));
+			}
+			this.beginPan(mouseX, mouseY);
+			return true;
+		}
+
+		@Override
+		public final boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+			return this.isMouseOver(mouseX, mouseY) && this.slider().scroll(scrollY);
+		}
+	}
+
+	public class Preview extends PreviewButton {
+		// The strip over the preview's top: up to two lines at the language's breaks, its background as tall as they are, and a
+		// last line that still does not fit scrolling as the single line did before.
+		private static void renderStrip(GuiGraphics graphics, Font font, Component text, int background, int color, int x, int y, int width) {
+			int left = x + 4;
+			int right = x + width - 4;
+			Locale locale = RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
+			List<String> lines = PreviewStrip.lines(text.getString(), font::width, right - left, locale);
+			int top = y + PreviewStrip.INSET;
+			graphics.fill(x + 2, top, x + width - 2, top + PreviewStrip.height(lines.size()), background);
 			for (int i = 0; i < lines.size(); i++) {
-				int lineY = y + PreviewStrip.TEXT_TOP + i * PreviewStrip.LINE_HEIGHT;
+				int lineY = top + PreviewStrip.TEXT_TOP + i * PreviewStrip.LINE_HEIGHT;
 				String line = lines.get(i);
 				if (font.width(line) <= right - left) {
-					canvas.text(line, left, lineY, tone.badgeText);
+					graphics.drawString(font, line, left, lineY, color);
 				} else {
-					renderScrollingString(graphics, font, Component.literal(line), left, lineY - 1, right, lineY + 9, tone.badgeText);
+					renderScrollingString(graphics, font, Component.literal(line), left, lineY - 2, right, lineY + 9, color);
 				}
 			}
 		}
@@ -999,23 +822,19 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    private DynamicTexture texture = new DynamicTexture(new NativeImage(SIZE, SIZE, true));
 	    private ResourceLocation textureId = Minecraft.getInstance().getTextureManager().register(RTFCommon.MOD_ID + "-preview-" + Integer.toUnsignedString(System.identityHashCode(this)), this.texture);
 	    private final PreviewSession session = new PreviewSession();
-	    private final FluvialProgressBar.Smooth gauge = new FluvialProgressBar.Smooth();
 	    private Tile tile;
 	    @Nullable
 	    private RealisticMarks marks;
-	    private ReadyPreviewFacts.Grid facts;
+	    // The final game biomes of the frame on display, for RenderMode.GAME_BIOME; null when the preset's biome source is unreadable.
+	    @Nullable
+	    private PreviewBiomes biomes;
 	    private boolean showsSpawnCenter;
 	    private int spawnCenterX, spawnCenterZ;
 	    // The view's centre, which a drag moves at once, and the centre of the frame on display, which follows when it arrives.
 	    private int centerX, centerZ;
 	    private int frameCenterX, frameCenterZ;
 	    private int sampleScale;
-	    private boolean initialized;
 	    private boolean hasSelectedSpawn;
-	    // The READY colours of a fact view: coarse at once, then exact tile by tile.
-	    private final ReadyPreviewRefiner refiner = new ReadyPreviewRefiner("map", 150);
-	    // The READY layer of a frame whose tile is still to come.
-	    private final ReadyPreviewDraft draft = new ReadyPreviewDraft("map");
 
 	    private String hoveredCoords = "";
 	    //TODO maybe make this a map or something instead?
@@ -1036,7 +855,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    private int dragCenterZ;
 
 	    public Preview(int x, int y, int width, int height) {
-	        super(x, y, width, height, CommonComponents.EMPTY, (b) -> {}, DEFAULT_NARRATION);
+	        super(x, y, width, height);
 	        NativeImage pixels = this.texture.getPixels();
 	        int[] cachedPixels = PresetEditorPage.this.screen.getPreviewPixels(SIZE * SIZE);
 	        if (cachedPixels != null) {
@@ -1050,10 +869,6 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    }
 
 	    public void regenerate() {
-	    	ReadyPreviewHold.around(this::regenerate);
-	    }
-
-	    void regenerate(ReadyPreviewHold hold) {
 	    	long generation = this.session.begin();
 			WorldCreationContext settings = PresetEditorPage.this.screen.getSettings();
 	        RegistryAccess.Frozen registries = settings.worldgenLoadContext();
@@ -1067,139 +882,120 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 				.orElseGet(PerformanceConfig::makeDefault);
 	        String overlayIdentity = PresetEditorPage.this.previewOverlayIdentity();
 	        FluvialResult frameResult = PresetEditorPage.this.fluvialCoordinator().drawnResult();
-	        GeneratorContext generatorContext = makePreviewContext(preset, noises, (int) settings.options().seed(), FACTOR, config.batchCount(), hold.executor(this.session.executor(generation, ThreadPools.BACKGROUND)), PresetEditorPage.this.previewOverlay());
+	        GeneratorContext generatorContext;
+	        try {
+	        	generatorContext = makePreviewContext(preset, noises, settings.options().seed(), FACTOR, config.batchCount(), this.session.executor(generation, ThreadPools.BACKGROUND), PresetEditorPage.this.previewOverlay());
+	        } catch (RuntimeException | Error failure) {
+	        	PresetEditorPage.this.mapRequests.finished();
+	        	PresetEditorPage.this.reportFrameFailure(this.session, generation, overlayIdentity, failure);
+	        	return;
+	        }
 
+	        PreviewLevels levels = new PreviewLevels(properties);
 	        int sampleScale;
 	        int frameCenterX;
 	        int frameCenterZ;
-	        RenderMode renderMode;
-	        Levels levels;
-	        CompletableFuture<Tile> frame;
 	        try {
-		        if (!this.initialized) {
-		        	this.centerX = 0;
-		        	this.centerZ = 0;
-		        	if (properties.spawnType == SpawnType.CONTINENT_CENTER) {
-		        		long nearestContinentCenter = generatorContext.lookup.getHeightmap().continent().getNearestCenter(0, 0);
-		        		this.centerX = PosUtil.unpackLeft(nearestContinentCenter);
-		        		this.centerZ = PosUtil.unpackRight(nearestContinentCenter);
-		        	} else if (properties.spawnType == SpawnType.USER_SELECTED) {
-		        		this.centerX = properties.spawnX;
-		        		this.centerZ = properties.spawnZ;
-		        	}
-					if (PresetEditorPage.this.realisticPreset() && (PresetEditorPage.this.mapFit.fitted() || PresetEditorPage.this.isometricFit.fitted())) {
-						this.centerX = PresetEditorPage.this.fitCenterX;
-						this.centerZ = PresetEditorPage.this.fitCenterZ;
-					}
-		        	this.initialized = true;
-		        }
-		        this.updateSpawnLegend(properties);
-		        if (preset.rivers().hydrologyMode == HydrologyMode.REALISTIC) {
-		        	BlockPos center = properties.spawnType.getSearchCenter(generatorContext);
-		        	this.spawnCenterX = center.getX();
-		        	this.spawnCenterZ = center.getZ();
-		        	this.showsSpawnCenter = properties.spawnType != SpawnType.USER_SELECTED;
-		        } else {
-		        	this.showsSpawnCenter = false;
-		        }
+				BlockPos center = properties.spawnType.getSearchCenter(generatorContext);
+				this.spawnCenterX = center.getX();
+				this.spawnCenterZ = center.getZ();
+				this.showsSpawnCenter = preset.rivers().hydrologyMode == HydrologyMode.REALISTIC && properties.spawnType != SpawnType.USER_SELECTED;
+				this.updateSpawnLegend(properties);
+				if (!this.dragging) {
+					PreviewPan.Centre view = PresetEditorPage.this.viewport.center(this.spawnCenterX, this.spawnCenterZ);
+					this.centerX = view.x();
+					this.centerZ = view.z();
+				}
 
 		        sampleScale = this.getZoom();
 		        frameCenterX = this.centerX;
 		        frameCenterZ = this.centerZ;
-		        renderMode = PresetEditorPage.this.renderMode.getValue();
-		        levels = new Levels(properties.terrainScaler(), properties.seaLevel);
-		        frame = generatorContext.generator.generateZoomed(frameCenterX, frameCenterZ, sampleScale, false);
-	        } catch (RuntimeException e) {
+	        } catch (RuntimeException | Error e) {
 	        	GeneratorContext.closeQuietly(generatorContext);
-	        	throw e;
+	        	PresetEditorPage.this.mapRequests.finished();
+	        	PresetEditorPage.this.reportFrameFailure(this.session, generation, overlayIdentity, e);
+	        	return;
 	        }
 	        float origin = SIZE * sampleScale / 2.0F;
-	        var coordinator = PresetEditorPage.this.fluvialCoordinator();
-	        var ready = renderMode.fluvialFacts() ? coordinator.readyFacts() : null;
-	        var facts = this.refiner.start(ready, renderMode, false, frameCenterX - origin, frameCenterZ - origin, sampleScale, SIZE,
-	        	() -> this.session.isCurrent(generation) && ready != null && coordinator.isReady(ready));
-	        // The marks need no tile, so they draw the READY layer before it comes.
-	        var marks = RealisticMarks.async(frameResult, frameCenterX - origin, frameCenterZ - origin, sampleScale, SIZE,
-	        	() -> this.session.isCurrent(generation), ThreadPools.BACKGROUND);
-	        boolean drafting = frameResult != null && coordinator.readyFacts() != null;
-	        this.draft.request(generation, drafting);
-	        var draftFrame = facts.first().thenCombine(marks, (grid, frameMarks) -> new MarkedTile(null, frameMarks, grid));
-	        if (drafting) hold.await(draftFrame);
-	        draftFrame.thenAccept(drafted -> Minecraft.getInstance().execute(() -> this.applyDraft(generation, drafted, frameCenterX, frameCenterZ, sampleScale)));
-	        this.session.track(generation, frame, () -> GeneratorContext.closeQuietly(generatorContext))
-				.thenCombine(marks, (tile, frameMarks) -> new MarkedTile(tile, frameMarks, null))
-				.thenCombine(facts.first(), (marked, grid) -> new MarkedTile(marked.tile(), marked.marks(), grid))
-	        	.thenAccept(marked -> Minecraft.getInstance().execute(() -> this.applyFrame(generation, marked, frameCenterX, frameCenterZ, sampleScale, levels, overlayIdentity)))
-				.exceptionally(error -> {
-					Minecraft.getInstance().execute(() -> {
-						this.draft.failed(generation);
-						PresetEditorPage.this.frameSettled(PresetEditorPage.this.mapRequests, this.session, generation);
-					});
-					PresetEditorPage.this.reportFrameFailure(this.session, generation, overlayIdentity, error);
-					return null;
-				});
+	        int sampleScaleValue = sampleScale;
+	        int centerXValue = frameCenterX;
+	        int centerZValue = frameCenterZ;
+	        boolean needsBiomes = this.needsBiomes();
+	        BiomeSource biomeSource = needsBiomes ? PreviewBiomeSource.of(provider) : null;
+	        BooleanSupplier current = () -> this.session.isCurrent(generation);
+	        // One quick unfiltered frame is generated for each preview request.
+	        CompletableFuture<Void> viewport;
+	        try {
+	        	viewport = PreviewTerrainGenerator.generateRaw(generatorContext, FACTOR, 0, centerXValue, centerZValue, sampleScaleValue,
+	        		ThreadPools.BACKGROUND, current)
+	        		.thenCompose(rawTile -> {
+	        			if (!current.getAsBoolean()) {
+	        				rawTile.close();
+	        				return CompletableFuture.failedFuture(new CancellationException("Preview generation superseded"));
+	        			}
+	        			MarkedBiomes bundle = markAndResolve(rawTile, frameResult, centerXValue - origin, centerZValue - origin,
+	        				sampleScaleValue, SIZE, needsBiomes, biomeSource, generatorContext.generator.getHeightmap(), current);
+	        			Minecraft.getInstance().execute(() -> {
+	        				if (this.session.isCurrent(generation)) {
+	        					this.applyFrame(generation, bundle.marked().tile(), bundle.marked().marks(), bundle.biomes(), centerXValue,
+	        						centerZValue, sampleScaleValue, levels, overlayIdentity);
+	        				} else {
+	        					bundle.marked().tile().close();
+	        				}
+	        			});
+	        			if (!current.getAsBoolean()) {
+	        				return CompletableFuture.failedFuture(new CancellationException("Preview generation superseded"));
+	        			}
+	        			return CompletableFuture.completedFuture(null);
+	        		});
+	        } catch (RuntimeException | Error failure) {
+	        	GeneratorContext.closeQuietly(generatorContext);
+	        	PresetEditorPage.this.mapRequests.finished();
+	        	PresetEditorPage.this.reportFrameFailure(this.session, generation, overlayIdentity, failure);
+	        	return;
+	        }
+	        CompletableFuture<Void> tracked = new CompletableFuture<>();
+	        viewport.whenComplete((ignored, failure) -> {
+	        	GeneratorContext.closeQuietly(generatorContext);
+	        	if (failure != null) {
+	        		tracked.completeExceptionally(failure);
+	        		Minecraft.getInstance().execute(() -> PresetEditorPage.this.frameSettled(PresetEditorPage.this.mapRequests, this.session, generation));
+	        		PresetEditorPage.this.reportFrameFailure(this.session, generation, overlayIdentity, failure);
+	        	} else {
+	        		tracked.complete(null);
+	        	}
+	        });
+	        this.session.track(generation, tracked, () -> {});
 	    }
 
-	    private void applyFrame(long generation, MarkedTile marked, int centerX, int centerZ, int sampleScale, Levels levels, String overlayIdentity) {
+	    private PreviewLevels levels;
+
+	    private void applyFrame(long generation, Tile tile, @Nullable RealisticMarks marks, @Nullable PreviewBiomes biomes, int centerX, int centerZ,
+	    		int sampleScale, PreviewLevels levels, String overlayIdentity) {
 	    	if (!this.session.isCurrent(generation)) {
+	    		tile.close();
 	    		return;
 	    	}
-	    	this.tile = marked.tile();
-	    	this.marks = marked.marks();
-	    	if (!this.draft.framed(generation)) {
-	    		this.facts = marked.facts();
-	    		this.refiner.install();
-	    	}
+	    	Tile previous = this.tile;
+	    	this.tile = tile;
+	    	this.marks = marks;
+	    	this.biomes = biomes;
 	    	this.frameCenterX = centerX;
 	    	this.frameCenterZ = centerZ;
 	    	this.sampleScale = sampleScale;
-	    	this.paint(this.tile, PresetEditorPage.this.renderMode.getValue(), levels);
+	    	this.levels = levels;
+	    	this.paint(tile, PresetEditorPage.this.renderMode.getValue());
+	    	if (previous != null && previous != tile) previous.close();
 	    	PresetEditorPage.this.mapRequests.finished();
 	    	PresetEditorPage.this.screen.fluvialCoordinator().frameShown(false, overlayIdentity);
 	    }
 
-	    // The READY layer of the frame on its way, until its tile fills in the rest; the frame then keeps the newest READY copy.
-	    private void applyDraft(long generation, MarkedTile drafted, int centerX, int centerZ, int sampleScale) {
-	    	if (!this.session.isCurrent(generation) || !this.draft.accepts(generation)) return;
-	    	if (drafted.marks() == null && drafted.facts() == null) return;
-	    	this.draft.show(generation);
-	    	this.tile = null;
-	    	this.marks = drafted.marks();
-	    	this.facts = drafted.facts();
-	    	this.refiner.install();
-	    	this.frameCenterX = centerX;
-	    	this.frameCenterZ = centerZ;
-	    	this.sampleScale = sampleScale;
-	    	this.paintDraft();
-	    }
-
-	    private void paintDraft() {
-	    	NativeImage pixels = this.texture.getPixels();
-	    	RenderMode mode = PresetEditorPage.this.renderMode.getValue();
-	    	ReadyPreviewFacts.Grid grid = shownFacts(this.facts, SIZE, PresetEditorPage.this.fluvialCoordinator());
-	    	ReadyPreviewFacts.Grid facts = grid != null && grid.colours(mode) ? grid : null;
-	    	RealisticMarks marks = this.marks != null && this.marks.size() == SIZE ? this.marks : null;
-	    	for (int z = 0; z < SIZE; z++) {
-	    		for (int x = 0; x < SIZE; x++) pixels.setPixelRGBA(x, z, ReadyPreviewDraft.mapPixel(x, z, SIZE, facts, marks, ISLAND_OUTLINE));
-	    	}
-	    	this.texture.upload();
-	    }
-
 	    private void selectSpawn(int x, int z) {
-	    	if (PresetEditorPage.this.fluvialCoordinator().state().busy()) {
-	    		return;
-	    	}
-			PresetEditorPage page = PresetEditorPage.this;
-			Preset current = page.preset.getPreset();
-			boolean realistic = PresetEditorPage.selectSpawn(current, x, z, page::updateFluvialDraft, page::previewOverlayIdentity, () -> {
-				this.regenerate();
-				if (page.preview3D != null) page.preview3D.regenerate();
-			});
-			if (realistic) page.updateFitAvailability();
-			this.updateSpawnLegend(current.world().properties);
+	    	PresetEditorPage.this.selectPreviewSpawn(x, z);
 	    }
 
-	    private void beginPan(double mouseX, double mouseY) {
+		@Override
+		void beginPan(double mouseX, double mouseY) {
 	    	this.dragging = true;
 	    	this.dragStartX = mouseX;
 	    	this.dragStartY = mouseY;
@@ -1220,49 +1016,40 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    	boolean moved = this.dragging && (Math.abs(this.centerX - this.dragCenterX) > 0 || Math.abs(this.centerZ - this.dragCenterZ) > 0);
 	    	this.dragging = false;
 			if (moved) {
-				PresetEditorPage.this.fitCenterX = this.centerX;
-				PresetEditorPage.this.fitCenterZ = this.centerZ;
+				PresetEditorPage.this.viewport.pan(this.centerX, this.centerZ);
 				PresetEditorPage.this.viewReleased();
 			}
 	    	return moved;
 	    }
 
 	    public void redraw() {
-	    	if (this.tile == null) {
-	    		if (this.draft.showing()) this.paintDraft();
+	    	if (this.tile == null) return;
+	    	RenderMode mode = PresetEditorPage.this.renderMode.getValue();
+	    	if (mode == RenderMode.GAME_BIOME && this.biomes == null) {
+	    		// The frame on display was generated for another layer; a frame with biomes has to be generated for this one.
+	    		this.regenerate();
 	    		return;
 	    	}
-	    	WorldSettings.Properties properties = PresetEditorPage.this.preset.getPreset().world().properties;
-	    	this.paint(this.tile, PresetEditorPage.this.renderMode.getValue(), new Levels(properties.terrainScaler(), properties.seaLevel));
+	    	this.paint(this.tile, mode);
 	    }
 
-	    // A finer copy of the READY colours on display, at most once per interval while the fact view is refined.
-	    void refine(@Nullable FluvialPreviewCoordinator.ReadyFacts ready) {
-	    	var grid = this.refiner.poll(ready, PresetEditorPage.this.renderMode.getValue().fluvialFacts());
-	    	if (grid == null || this.tile == null && !this.draft.showing()) return;
-	    	this.facts = grid;
-	    	this.redraw();
+	    // Whether the layer on display needs the final game biomes of the frame. Only the biome cycle of this preview counts; the
+	    // isometric preview asks for its own.
+	    private boolean needsBiomes() {
+	    	return PresetEditorPage.this.renderMode != null && PresetEditorPage.this.renderMode.getValue() == RenderMode.GAME_BIOME;
 	    }
 
-	    private void paint(Tile tile, RenderMode renderMode, Levels levels) {
+	    private void paint(Tile tile, RenderMode renderMode) {
 	        int stroke = 2;
 	        int width = tile.getBlockSize().size();
 	        int[] cache = new int[width * width];
 	        NativeImage pixels = this.texture.getPixels();
 	        RealisticMarks marks = this.marks != null && this.marks.size() == width ? this.marks : null;
-	        ReadyPreviewFacts.Grid grid = shownFacts(this.facts, width, PresetEditorPage.this.fluvialCoordinator());
-	        ReadyPreviewFacts.Grid facts = grid != null && grid.colours(renderMode) ? grid : null;
+	        PreviewBiomes biomes = this.biomes;
 	        tile.iterate((cell, x, z) -> {
-	            boolean interior = x >= stroke && z >= stroke && x < width - stroke && z < width - stroke;
 	            int color = x < stroke || z < stroke || x >= width - stroke || z >= width - stroke
 	                ? Color.BLACK.getRGB()
-	                : renderMode.getColor(cell, levels);
-	            if (facts != null && interior) color = facts.color(x, z, color);
-	            if (marks != null && interior) {
-	            	if (!marks.owned(x, z)) color = UncomputedShade.apply(color, x, z);
-	            	if (facts == null) color = RealisticMarks.blendWater(color, marks.waterShade(x, z));
-	            	if (marks.outline(x, z)) color = ISLAND_OUTLINE;
-	            }
+	                : pixelColor(renderMode, cell, this.levels, biomes, marks, x, z, width);
 	            pixels.setPixelRGBA(x, z, color);
 	            cache[z * width + x] = color;
 	        });
@@ -1272,16 +1059,18 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	    public void close() throws Exception {
 	    	this.session.close();
-	    	this.refiner.close();
+	    	if (this.tile != null) {
+	    		this.tile.close();
+	    		this.tile = null;
+	    	}
+	    	this.biomes = null;
 	    	Minecraft.getInstance().getTextureManager().release(this.textureId);
 	    }
 
-	    @Override
-	    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-	    		if (button != 0 || !this.isMouseOver(mouseX, mouseY)) return false;
-	    		this.beginPan(mouseX, mouseY);
-	    		return true;
-	    }
+		@Override
+		PreviewPan.Centre pick(int mouseX, int mouseY) {
+			return this.updateLegend(mouseX, mouseY) ? new PreviewPan.Centre(this.hoveredWorldX, this.hoveredWorldZ) : null;
+		}
 
 	    @Override
 	    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
@@ -1295,7 +1084,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    		boolean moved = this.finishPan();
 	    		if (moved || !this.updateLegend((int) mouseX, (int) mouseY) || this.hoveredCoords.isEmpty()) return true;
 	    		if (Screen.hasShiftDown()) {
-	    			PresetEditorPage.this.screen.minecraft.keyboardHandler.setClipboard(this.hoveredCoords);
+	    			Minecraft.getInstance().keyboardHandler.setClipboard(this.hoveredCoords);
 	    		} else {
 	    			this.selectSpawn(this.hoveredWorldX, this.hoveredWorldZ);
 	    			PresetEditorPage.this.preview3D.redraw();
@@ -1303,15 +1092,10 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    		return true;
 	    }
 
-	    @Override
-	    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-	    		if (!this.isMouseOver(mouseX, mouseY)) return false;
-				if (scrollY == 0 && PresetEditorPage.this.mapFit.fitted()) return false;
-				PresetEditorPage.this.mapFit.manualZoom();
-	    		PresetEditorPage.this.zoom.setValue(Math.max(0.0D, Math.min(1.0D, PresetEditorPage.this.zoom.getValue() + (scrollY > 0 ? 0.05D : -0.05D))));
-				PresetEditorPage.this.mapRequests.changed(Util.getMillis());
-	    		return true;
-	    }
+		@Override
+		PreviewZoomSlider slider() {
+			return PresetEditorPage.this.zoom;
+		}
 
 	    @Override
 	    public void renderWidget(GuiGraphics guiGraphics, int mx, int my, float partialTicks) {
@@ -1323,20 +1107,21 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	        RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA, GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);
 	        RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
 	    	PreviewPan.Offset shift = this.frameOffset();
-	    	if (this.tile == null || shift.pixelX() != 0 || shift.pixelY() != 0) {
-	    		// Ground no frame covers yet, or that a drag has uncovered, shows the empty base until the new frame arrives.
-	    		FluvialPanel.drawEmpty(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), x, y, this.width, this.height);
+	    	if (shift.pixelX() != 0 || shift.pixelY() != 0) {
+	    		// Ground the drag has uncovered is grey until the new frame arrives.
+	    		guiGraphics.fill(x, y, x + this.width, y + this.height, UNCOVERED);
 	    	}
 	    	guiGraphics.enableScissor(x, y, x + this.width, y + this.height);
 	    	guiGraphics.blit(this.textureId, x + shift.pixelX(), y + shift.pixelY(), 0, 0, this.width, this.height, this.width, this.height);
 	    	guiGraphics.disableScissor();
-	    	if (PresetEditorPage.this.renderFluvialStatus(guiGraphics, this, FluvialCalcPanel.Side.GAUGE, this.tile != null, this.gauge)) return;
+	    	if (PresetEditorPage.this.renderFluvialStatus(guiGraphics, x, y, this.width, this.height)) return;
 	    	if (this.showsSpawnCenter && this.tile != null) {
 	    		int mapWidth = this.tile.getBlockSize().size() * this.sampleScale;
 	    		int markerX = x + this.width / 2 + NoiseUtil.round(((float) (this.spawnCenterX - this.centerX) / mapWidth) * this.width);
 	    		int markerY = y + this.height / 2 + NoiseUtil.round(((float) (this.spawnCenterZ - this.centerZ) / mapWidth) * this.height);
 	    		if (markerX >= x && markerX <= x + this.width && markerY >= y && markerY <= y + this.height) {
-					SpawnCross.draw(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), markerX, markerY, SpawnCross.SEARCH_START);
+	    			guiGraphics.fill(markerX - 5, markerY, markerX + 6, markerY + 1, 0xFFFFFF40);
+	    			guiGraphics.fill(markerX, markerY - 5, markerX + 1, markerY + 6, 0xFFFFFF40);
 	    		}
 	    	}
 	    	if (this.hasSelectedSpawn && this.tile != null) {
@@ -1345,18 +1130,13 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    		int markerX = x + this.width / 2 + NoiseUtil.round(((float) (properties.spawnX - this.centerX) / mapWidth) * this.width);
 	    		int markerY = y + this.height / 2 + NoiseUtil.round(((float) (properties.spawnZ - this.centerZ) / mapWidth) * this.height);
 	    		if (markerX >= x && markerX <= x + this.width && markerY >= y && markerY <= y + this.height) {
-					SpawnCross.draw(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), markerX, markerY, SpawnCross.SELECTED);
+	    			guiGraphics.fill(markerX - 5, markerY, markerX + 6, markerY + 1, 0xFFFF4040);
+	    			guiGraphics.fill(markerX, markerY - 5, markerX + 1, markerY + 6, 0xFFFF4040);
 	    		}
 	    	}
 
 			PresetEditorPage.this.renderHeldFluvialFailure(guiGraphics, x, y, this.width);
-			int keyBottom = y + this.height;
-			if (this.marks != null && this.marks.anyUncomputed()) keyBottom = renderUncomputedKey(guiGraphics, x, y, this.width, this.height);
-			if (flowShown(this.facts, PresetEditorPage.this.renderMode.getValue(), this.facts == null ? 0 : this.facts.size(), PresetEditorPage.this.fluvialCoordinator())) {
-				keyBottom = renderFlowKey(guiGraphics, x, keyBottom, this.width);
-			}
-			if (this.refiner.refining() || this.draft.waiting()) ReadyPreviewHint.draw(guiGraphics, x, y, this.width, this.height, keyBottom);
-			else if (this.refiner.coarse()) ReadyPreviewHint.drawCoarse(guiGraphics, x, y, this.width, this.height, keyBottom);
+			if (this.marks != null && this.marks.anyUncomputed()) renderUncomputedKey(guiGraphics, x, y, this.width, this.height);
 	    	this.updateLegend(mx, my);
 
 			drawPreviewLegend(guiGraphics, this.legendLabels, this.legendValues, x, y + this.height, this.width, false);
@@ -1366,12 +1146,6 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    }
 
 	    private boolean updateLegend(int mx, int my) {
-	    	if (this.tile == null) {
-	    		// A draft shows the new view before its tile: the view's area, and no ground to pick yet.
-	    		if (this.draft.showing()) this.legendValues[0] = SIZE * this.sampleScale + "x" + SIZE * this.sampleScale;
-	    		this.hoveredCoords = "";
-	    		return false;
-	    	}
 	        if (this.tile != null) {
 	            int left = this.getX();
 	            int top = this.getY();
@@ -1388,7 +1162,11 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	            if (pick != null) {
 	                Cell cell = this.tile.lookup(pick.cellX(), pick.cellZ());
 	                this.legendValues[1] = getTerrainName(cell);
-	                this.legendValues[2] = getBiomeName(cell);
+	                int index = pick.cellZ() * this.tile.getBlockSize().size() + pick.cellX();
+	                PreviewDetails detail = PreviewDetails.forCell(PresetEditorPage.this.renderMode.getValue(), cell, this.levels,
+	                	this.biomes == null ? null : this.biomes.idAt(index));
+	                this.legendLabels[2] = detail.label();
+	                this.legendValues[2] = detail.value();
 	                this.hoveredWorldX = pick.worldX();
 	                this.hoveredWorldZ = pick.worldZ();
 	                this.hoveredCoords = pick.worldX() + ":" + pick.worldZ();
@@ -1402,7 +1180,9 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	    private void updateSpawnLegend(WorldSettings.Properties properties) {
 	    	this.hasSelectedSpawn = properties.spawnType == SpawnType.USER_SELECTED;
-			this.legendValues[3] = spawnLegend(properties);
+	    	this.legendValues[3] = this.hasSelectedSpawn
+	    		? properties.spawnX + ":" + properties.spawnZ
+	    		: properties.spawnType.getSerializedName().toLowerCase();
 	    }
 
 	    // Where the frame on display sits while the view has moved on from its centre.
@@ -1415,7 +1195,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	    private int getZoom() {
 	        double zoom = PresetEditorPage.this.zoom.getLerpedValue();
 	        return PresetEditorPage.this.realisticPreset()
-	            ? PresetEditorPage.this.mapFit.span(zoom) / SIZE : PreviewScale.sampleScale(zoom);
+	            ? PresetEditorPage.this.viewport.mapFit.span(zoom) / SIZE : PreviewScale.sampleScale(zoom);
 	    }
 
 	    private static String getTerrainName(Cell cell) {
@@ -1425,7 +1205,8 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	        return cell.terrain.getName().toLowerCase();
 	    }
 
-	    private static String getBiomeName(Cell cell) {
+	    // The intermediate BiomeType name of a cell: what the terrain generator picked, ocean climates included.
+	    static String getBiomeName(Cell cell) {
 	        String terrain = cell.terrain.getName().toLowerCase();
 	        if (terrain.contains("ocean")) {
 	            if (cell.temperature < 0.3F) {
@@ -1445,43 +1226,58 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 	// ABGR, as NativeImage stores pixels: a pale yellow that reads on every render mode.
 	private static final int ISLAND_OUTLINE = 0xFF40FFFF;
+	// ARGB for GUI fills: the map's ground a drag has uncovered before its frame arrives.
+	private static final int UNCOVERED = 0xFF202020;
 
-	// The frame's READY grid while it still belongs to the READY result on hand; its colours are for its own view only.
-	private static @Nullable ReadyPreviewFacts.Grid shownFacts(@Nullable ReadyPreviewFacts.Grid facts, int size,
-		FluvialPreviewCoordinator coordinator) {
-		if (facts == null || facts.size() != size) return null;
-		var ready = coordinator.readyFacts();
-		return ready != null && facts.identity().equals(ready.identity()) ? facts : null;
-	}
-
-	/** The height a column stands at in the 3D view, as it is painted: a READY column at its solid top, else the tile's surface; NaN without either. */
-	static float columnHeight(@Nullable ReadyPreviewFacts.Grid grid, @Nullable Cell cell, Levels levels, boolean realistic, int x, int z) {
-		if (grid != null && grid.solid(x, z) != Integer.MIN_VALUE) return levels.scale(grid.solid(x, z));
-		return cell == null ? Float.NaN : PreviewSurfaceHeight.top(cell, realistic);
-	}
-
-	// A draft has no tile yet.
-	private record MarkedTile(@Nullable Tile tile, @Nullable RealisticMarks marks, @Nullable ReadyPreviewFacts.Grid facts) {
-	}
-
-	// A draft's frame has no tile yet; its READY layer has the tile's size.
-	private record PreviewFrame(@Nullable Tile tile, int centerX, int centerZ, float sampleScale, int visibleSpan, float heightScaleFactor,
-		Levels levels, boolean fitted, boolean realistic) {
-		int size() {
-			return this.tile == null ? PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION : this.tile.getBlockSize().size();
+	static int pixelColor(RenderMode mode, Cell cell, PreviewLevels levels, @Nullable PreviewBiomes biomes,
+			@Nullable RealisticMarks marks, int x, int z, int size) {
+		if (levels.clipped(cell)) return PreviewLevels.CLIPPED;
+		int color = mode == RenderMode.GAME_BIOME ? PreviewBiomes.color(biomes, cell, levels, z * size + x) : mode.getColor(cell, levels);
+		if (marks != null && marks.size() == size) {
+			if (marks.outline(x, z)) return ISLAND_OUTLINE;
+			if (marks.water(x, z)) return RenderMode.waterColor();
+			if (!marks.owned(x, z)) return UncomputedShade.apply(color, x, z);
 		}
+		return color;
+	}
+
+	private record PreviewFrame(Tile tile, int centerX, int centerZ, float sampleScale, int visibleSpan, float heightScaleFactor, PreviewLevels levels,
+		boolean fitted, boolean realistic, @Nullable PreviewBiomes biomes) {
 	}
 
 	private record IsometricInputs(long seed, RegistryAccess.Frozen registries, String overlay, int centerX, int centerZ,
 		double zoom, int visibleSpan, boolean fitted) {
 	}
 
-	public class Preview3D extends Button {
+	// A marked tile and the game biomes resolved for it, which travel together from the worker thread to the client thread.
+	private record MarkedBiomes(PreviewTerrainGenerator.MarkedTile marked, @Nullable PreviewBiomes biomes) {
+	}
+
+	// Marks a generated frame and resolves its game biomes for the layer that shows them. A failure of either step releases the
+	// tile, so a superseded or failed frame never keeps pooled cells; the caller then owns nothing.
+	private static MarkedBiomes markAndResolve(Tile tile, @Nullable FluvialResult result, float originX, float originZ, float step, int size,
+		boolean needsBiomes, @Nullable BiomeSource biomeSource, Heightmap heightmap, BooleanSupplier current) {
+		PreviewTerrainGenerator.MarkedTile marked = PreviewTerrainGenerator.marked(tile, result, originX, originZ, step, size, current);
+		try {
+			return new MarkedBiomes(marked, needsBiomes ? PreviewBiomes.of(biomeSource, heightmap, marked.tile(), originX, originZ, step, current) : null);
+		} catch (RuntimeException | Error failure) {
+			marked.tile().close();
+			throw failure;
+		}
+	}
+
+	// The legend's biome line of one frame cell: the final game biome where the frame resolved it, the intermediate BiomeType
+	// name otherwise. Both previews read it, so a hovered cell names what the world would generate there.
+	static String biomeName(@Nullable PreviewBiomes biomes, Cell cell, int index) {
+		String resolved = biomes == null ? null : biomes.idAt(index);
+		return resolved != null ? resolved : Preview.getBiomeName(cell);
+	}
+
+	public class Preview3D extends PreviewButton {
 		private static final int FACTOR = PreviewScale.ISOMETRIC_TILE_FACTOR;
 		private DynamicTexture texture;
 		private ResourceLocation textureId;
 		private final Preview3DFrames<IsometricInputs> frames = new Preview3DFrames<>();
-		private final FluvialProgressBar.Smooth gauge = new FluvialProgressBar.Smooth();
 		private final String[] legendValues = { "", "", "", "" };
 		private final Component[] legendLabels = {
 			Component.translatable(RTFTranslationKeys.GUI_LABEL_PREVIEW_AREA),
@@ -1498,13 +1294,8 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		@Nullable
 		private RealisticMarks marks;
 		@Nullable
-		private ReadyPreviewFacts.Grid facts;
-		private String frameIdentity = FluvialPreviewCoordinator.NO_OVERLAY;
+		private String frameIdentity;
 		private boolean dirty;
-		// The READY ground, water and colours: coarse at once, then exact tile by tile.
-		private final ReadyPreviewRefiner refiner = new ReadyPreviewRefiner("isometric", 300);
-		// The READY columns of a frame whose tile is still to come.
-		private final ReadyPreviewDraft draft = new ReadyPreviewDraft("isometric");
 		private int hoveredX;
 		private int hoveredZ;
 		private String hoveredCoords = "";
@@ -1513,52 +1304,51 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		private double dragStartY;
 
 		public Preview3D(int x, int y, int width, int height) {
-			super(x, y, width, height, CommonComponents.EMPTY, (button) -> {}, DEFAULT_NARRATION);
+			super(x, y, width, height);
+			NativeImage pixels = this.ensureTexture(width, height);
 			int[] cachedPixels = PresetEditorPage.this.screen.getPreview3DPixels(width, height);
-			// Without a kept frame there is no texture until the first one is painted, so the empty panel shows instead of black.
 			if (cachedPixels != null) {
-				NativeImage pixels = this.ensureTexture(width, height);
 				for (int pixelY = 0; pixelY < height; pixelY++) {
 					for (int pixelX = 0; pixelX < width; pixelX++) {
 						pixels.setPixelRGBA(pixelX, pixelY, cachedPixels[pixelY * width + pixelX]);
 					}
 				}
-				this.texture.upload();
+			} else {
+				pixels.fillRect(0, 0, width, height, 0xFF000000);
 			}
+			this.texture.upload();
 		}
 
 		public void regenerate() {
-			ReadyPreviewHold.around(hold -> this.regenerate(false, hold));
+			this.regenerate(false);
 		}
 
-		void regenerate(boolean resize, ReadyPreviewHold hold) {
+		private void regenerate(boolean resize) {
 			WorldCreationContext settings = PresetEditorPage.this.screen.getSettings();
 			RegistryAccess.Frozen registries = settings.worldgenLoadContext();
 			String overlayIdentity = PresetEditorPage.this.previewOverlayIdentity();
 			int centerX = PresetEditorPage.this.preview != null ? PresetEditorPage.this.preview.centerX : 0;
 			int centerZ = PresetEditorPage.this.preview != null ? PresetEditorPage.this.preview.centerZ : 0;
 			double zoom = PresetEditorPage.this.zoom3D.getLerpedValue();
-			FitIslandView fit = PresetEditorPage.this.isometricFit;
+			FitIslandView fit = PresetEditorPage.this.viewport.isometricFit;
 			boolean fitted = PresetEditorPage.this.realisticPreset() && fit.fitted();
 			int visibleSpan = fitted ? fit.span(zoom) : PreviewScale.worldSpan(zoom);
 			var inputs = new IsometricInputs(settings.options().seed(), registries, overlayIdentity, centerX, centerZ, zoom, visibleSpan, fitted);
-			float sampleScale = fitted ? visibleSpan / (float) PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION : PreviewScale.isometricSampleScale(zoom, this.width);
+			float sampleScale = fitted ? visibleSpan / (float) PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION : PreviewScale.isometricSampleScale(zoom, this.width, this.height);
 			var request = this.frames.request(inputs, sampleScale, this.width, this.height, resize);
 			PreviewSession session = this.frames.session();
 			long generation = request.generation();
 			if (resize && !request.keepFrame()) {
-				this.frame = null;
+				this.closeFrame();
 				this.marks = null;
-				this.facts = null;
 				this.projection = null;
 				this.dirty = false;
-				this.releaseTexture();
+				// Keep the last uploaded texture as a non-interactive backdrop while the new frame loads.
 			} else if (request.reproject()) {
 				if (!this.frame.fitted()) this.updateProjection(this.frame);
 				this.dirty = true;
 			}
 			if (!request.generate()) {
-				this.draft.request(generation, false);
 				PresetEditorPage.this.isometricRequests.finished();
 				return;
 			}
@@ -1571,55 +1361,55 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 				.resultOrPartial(RTFCommon.LOGGER::error)
 				.orElseGet(PerformanceConfig::makeDefault);
 			FluvialResult frameResult = PresetEditorPage.this.fluvialCoordinator().drawnResult();
-			GeneratorContext generatorContext = makePreviewContext(preset, noises, (int) settings.options().seed(), FACTOR, config.batchCount(), hold.executor(session.executor(generation, ThreadPools.BACKGROUND)), PresetEditorPage.this.previewOverlay());
-			float heightScaleFactor = PreviewScale.heightScaleFactor(zoom);
-			Levels levels = new Levels(properties.terrainScaler(), properties.seaLevel);
-
-			CompletableFuture<Tile> frame;
+			GeneratorContext generatorContext;
 			try {
-				frame = generatorContext.generator.generateZoomed(centerX, centerZ, sampleScale, false);
-			} catch (RuntimeException e) {
-				GeneratorContext.closeQuietly(generatorContext);
-				throw e;
+				generatorContext = makePreviewContext(preset, noises, settings.options().seed(), FACTOR, config.batchCount(), session.executor(generation, ThreadPools.BACKGROUND), PresetEditorPage.this.previewOverlay());
+			} catch (RuntimeException | Error failure) {
+				PresetEditorPage.this.isometricRequests.finished();
+				PresetEditorPage.this.reportFrameFailure(session, generation, overlayIdentity, failure);
+				return;
 			}
+			float heightScaleFactor = PreviewScale.heightScaleFactor(zoom);
+			PreviewLevels levels = new PreviewLevels(properties);
 			float origin = PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION * sampleScale / 2.0F;
-			RenderMode mode = PresetEditorPage.this.renderMode3D.getValue();
-			var coordinator = PresetEditorPage.this.fluvialCoordinator();
-			var ready = coordinator.readyFacts();
-			var facts = this.refiner.start(ready, mode, true, centerX - origin, centerZ - origin, sampleScale,
-				PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION, () -> session.isCurrent(generation) && ready != null && coordinator.isReady(ready));
-			// The marks need no tile, so they go with the READY columns drawn before it comes.
-			var marks = RealisticMarks.async(frameResult, centerX - origin, centerZ - origin, sampleScale, PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION,
-				() -> session.isCurrent(generation), ThreadPools.BACKGROUND);
-			boolean drafting = frameResult != null && ready != null;
-			this.draft.request(generation, drafting);
-			var draftFrame = facts.first().thenCombine(marks, (grid, frameMarks) -> new MarkedTile(null, frameMarks, grid));
-			if (drafting) hold.await(draftFrame);
-			draftFrame.thenAccept(drafted -> Minecraft.getInstance().execute(() -> this.applyDraft(generation, new PreviewFrame(null, centerX, centerZ,
-				sampleScale, visibleSpan, heightScaleFactor, levels, fitted, frameResult != null), drafted)));
-			session.track(generation, frame, () -> GeneratorContext.closeQuietly(generatorContext))
-				.thenCombine(marks, (tile, frameMarks) -> new MarkedTile(tile, frameMarks, null))
-				.thenCombine(facts.first(), (marked, grid) -> new MarkedTile(marked.tile(), marked.marks(), grid))
-				.thenAccept(marked -> this.frames.deliver(request, Minecraft.getInstance()::execute,
-					() -> this.applyFrame(generation, new PreviewFrame(marked.tile(), centerX, centerZ, sampleScale, visibleSpan, heightScaleFactor,
-						levels, fitted, frameResult != null), marked.marks(), marked.facts(), overlayIdentity)))
-				.exceptionally(error -> {
-					Minecraft.getInstance().execute(() -> {
-						this.draft.failed(generation);
-						PresetEditorPage.this.frameSettled(PresetEditorPage.this.isometricRequests, session, generation);
-					});
-					PresetEditorPage.this.reportFrameFailure(session, generation, overlayIdentity, error);
-					return null;
-				});
+			boolean needsBiomes = PresetEditorPage.this.renderMode3D != null && PresetEditorPage.this.renderMode3D.getValue() == RenderMode.GAME_BIOME;
+			BiomeSource biomeSource = needsBiomes ? PreviewBiomeSource.of(provider) : null;
+			BooleanSupplier current = () -> session.isCurrent(generation);
+			// Generate only one quick terrain frame; there is no filtered follow-up request.
+			CompletableFuture<Void> viewport;
+			try {
+				viewport = PreviewTerrainGenerator.generateRaw(generatorContext, FACTOR, 0, centerX, centerZ, sampleScale,
+					ThreadPools.BACKGROUND, current)
+					.thenApplyAsync(tile -> markAndResolve(tile, frameResult, centerX - origin, centerZ - origin, sampleScale,
+						tile.getBlockSize().size(), needsBiomes, biomeSource, generatorContext.generator.getHeightmap(), current),
+						ThreadPools.BACKGROUND)
+					.thenAccept(bundle -> this.frames.deliver(request, Minecraft.getInstance()::execute,
+						() -> this.applyFrame(new PreviewFrame(bundle.marked().tile(), centerX, centerZ, sampleScale, visibleSpan, heightScaleFactor,
+							levels, fitted, frameResult != null, bundle.biomes()), bundle.marked().marks(), overlayIdentity, generation), () -> bundle.marked().tile().close()));
+			} catch (RuntimeException | Error failure) {
+				GeneratorContext.closeQuietly(generatorContext);
+				PresetEditorPage.this.isometricRequests.finished();
+				PresetEditorPage.this.reportFrameFailure(session, generation, overlayIdentity, failure);
+				return;
+			}
+			CompletableFuture<Void> tracked = new CompletableFuture<>();
+			viewport.whenComplete((ignored, failure) -> {
+				GeneratorContext.closeQuietly(generatorContext);
+				if (failure != null) {
+					tracked.completeExceptionally(failure);
+					Minecraft.getInstance().execute(() -> PresetEditorPage.this.frameSettled(PresetEditorPage.this.isometricRequests, session, generation));
+					PresetEditorPage.this.reportFrameFailure(session, generation, overlayIdentity, failure);
+				} else {
+					tracked.complete(null);
+				}
+			});
+			session.track(generation, tracked, () -> {});
 		}
 
-		private void applyFrame(long generation, PreviewFrame frame, @Nullable RealisticMarks marks, @Nullable ReadyPreviewFacts.Grid facts,
-			String overlayIdentity) {
+		private void applyFrame(PreviewFrame frame, @Nullable RealisticMarks marks, @Nullable String overlayIdentity, long generation) {
+			PreviewFrame previous = this.frame;
 			this.frame = frame;
-			if (!this.draft.framed(generation)) {
-				this.facts = facts;
-				this.refiner.install();
-			}
+			if (previous != null && previous.tile() != frame.tile()) previous.tile().close();
 			this.picking = null;
 			this.updateProjection(frame);
 			this.marks = marks;
@@ -1628,17 +1418,13 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			PresetEditorPage.this.isometricRequests.finished();
 		}
 
-		// The READY columns of the frame on its way, until its tile fills in the rest; the frame then keeps the newest READY copy.
-		private void applyDraft(long generation, PreviewFrame frame, MarkedTile drafted) {
-			if (!this.frames.session().isCurrent(generation) || !this.draft.accepts(generation) || drafted.facts() == null) return;
-			this.draft.show(generation);
-			this.frame = frame;
-			this.facts = drafted.facts();
-			this.refiner.install();
+		private void closeFrame() {
+			if (this.frame != null) {
+				this.frame.tile().close();
+				this.frame = null;
+			}
+			this.frameIdentity = null;
 			this.picking = null;
-			this.updateProjection(frame);
-			this.marks = drafted.marks();
-			this.dirty = true;
 		}
 
 		// Where the frame on display sits while the shared centre has moved on from the frame's own.
@@ -1650,47 +1436,40 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		}
 
 		private void updateProjection(PreviewFrame frame) {
-			int tileSize = frame.size();
+			int tileSize = frame.tile().getBlockSize().size();
 			if (frame.fitted()) {
-				var facts = shownFacts(this.facts, tileSize, PresetEditorPage.this.fluvialCoordinator());
 				int maxLift = 0;
 				for (int z = 0; z < tileSize; z++) {
 					for (int x = 0; x < tileSize; x++) {
-						// A draft lifts its READY columns alone.
-						float height = frame.tile() == null ? 0.0F : PreviewSurfaceHeight.top(frame.tile().lookup(x, z), frame.realistic());
-							if (facts != null && facts.solid(x, z) != Integer.MIN_VALUE) {
-								height = frame.levels().scale(Math.max(facts.solid(x, z), facts.fluid(x, z)));
-							}
-						maxLift = Math.max(maxLift, Math.abs(NoiseUtil.round(height * 2 * frame.heightScaleFactor())));
+						int lift = frame.levels().lift(frame.tile().lookup(x, z), frame.realistic(), 2 * frame.heightScaleFactor());
+						maxLift = Math.max(maxLift, Math.abs(lift));
 					}
 				}
 				this.projection = FitIslandView.Projection.fitted(tileSize, maxLift);
 			} else {
-				this.projection = new FitIslandView.Projection(this.width, this.height, PreviewScale.isometricHalfWidth(this.width, tileSize),
-					PreviewScale.isometricHalfHeight(this.width, tileSize));
+				this.projection = PreviewScale.projection(this.width, this.height, tileSize);
 			}
 		}
 
 		public void redraw() {
-			if (this.frame != null) this.dirty = true;
+			if (this.frame == null) return;
+			RenderMode mode = PresetEditorPage.this.renderMode3D == null ? RenderMode.HYPSOMETRIC : PresetEditorPage.this.renderMode3D.getValue();
+			if (mode == RenderMode.GAME_BIOME && this.frame.biomes() == null) {
+				// The frame on display was generated for another layer; a frame with biomes has to be generated for this one.
+				this.regenerate();
+				return;
+			}
+			this.dirty = true;
 		}
 
 		void paintPending() {
 			if (this.dirty) this.paint();
 		}
 
-		// A finer copy of the READY facts on display. A fitted frame keeps its projection until the copy is exact, so nothing moves.
-		void refine(@Nullable FluvialPreviewCoordinator.ReadyFacts ready) {
-			var grid = this.refiner.poll(ready, true);
-			if (grid == null || this.frame == null) return;
-			this.facts = grid;
-			if (this.frame.fitted() && this.refiner.complete()) this.updateProjection(this.frame);
-			this.dirty = true;
-		}
-
 		public void close() {
 			this.frames.close();
-			this.refiner.close();
+			this.closeFrame();
+			this.marks = null;
 			this.releaseTexture();
 		}
 
@@ -1713,13 +1492,16 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		}
 
 		@Override
-		public boolean mouseClicked(double mouseX, double mouseY, int button) {
-			if (button != 0 || !this.isMouseOver(mouseX, mouseY)) return false;
+		PreviewPan.Centre pick(int mouseX, int mouseY) {
+			return this.updateLegend(mouseX, mouseY) ? new PreviewPan.Centre(this.hoveredX, this.hoveredZ) : null;
+		}
+
+		@Override
+		void beginPan(double mouseX, double mouseY) {
 			this.dragging = true;
 			this.dragStartX = mouseX;
 			this.dragStartY = mouseY;
 			PresetEditorPage.this.preview.beginPan(mouseX, mouseY);
-			return true;
 		}
 
 		@Override
@@ -1747,13 +1529,8 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		}
 
 		@Override
-		public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-			if (!this.isMouseOver(mouseX, mouseY)) return false;
-			if (scrollY == 0 && PresetEditorPage.this.isometricFit.fitted()) return false;
-			PresetEditorPage.this.isometricFit.manualZoom();
-			PresetEditorPage.this.zoom3D.setValue(Math.max(0.0D, Math.min(1.0D, PresetEditorPage.this.zoom3D.getValue() + (scrollY > 0 ? 0.05D : -0.05D))));
-			PresetEditorPage.this.isometricRequests.changed(Util.getMillis());
-			return true;
+		PreviewZoomSlider slider() {
+			return PresetEditorPage.this.zoom3D;
 		}
 
 		@Override
@@ -1763,34 +1540,24 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 				NativeImage pixels = this.texture.getPixels();
 				PreviewPan.Offset shift = this.frameOffset();
 				if (shift.pixelX() != 0 || shift.pixelY() != 0) {
-					FluvialPanel.drawEmpty(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), this.getX(), this.getY(), this.width, this.height);
+					guiGraphics.fill(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height, 0xFF000000);
 				}
 				guiGraphics.enableScissor(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height);
 				guiGraphics.blit(this.textureId, this.getX() + shift.pixelX(), this.getY() + shift.pixelY(), this.width, this.height, 0.0F, 0.0F,
 					pixels.getWidth(), pixels.getHeight(), pixels.getWidth(), pixels.getHeight());
 				guiGraphics.disableScissor();
 			} else {
-				FluvialPanel.drawEmpty(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), this.getX(), this.getY(), this.width, this.height);
+				guiGraphics.fill(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height, 0xFF000000);
 			}
 			PresetEditorPage.this.updateFitAvailability();
-			boolean underlay = this.textureId != null && this.frame != null;
-			if (PresetEditorPage.this.renderFluvialStatus(guiGraphics, this, FluvialCalcPanel.Side.STAGES, underlay, this.gauge)) return;
+			if (PresetEditorPage.this.renderFluvialStatus(guiGraphics, this.getX(), this.getY(), this.width, this.height)) return;
 			if (this.frame == null) {
 				PresetEditorPage.this.renderHeldFluvialFailure(guiGraphics, this.getX(), this.getY(), this.width);
 				return;
 			}
 			this.renderSpawnMarker(guiGraphics);
 			PresetEditorPage.this.renderHeldFluvialFailure(guiGraphics, this.getX(), this.getY(), this.width);
-			int keyBottom = this.getY() + this.height;
-			if (this.marks != null && this.marks.anyUncomputed()) keyBottom = renderUncomputedKey(guiGraphics, this.getX(), this.getY(), this.width, this.height);
-			if (flowShown(this.facts, PresetEditorPage.this.renderMode3D.getValue(), this.frame.size(), PresetEditorPage.this.fluvialCoordinator())) {
-				keyBottom = renderFlowKey(guiGraphics, this.getX(), keyBottom, this.width);
-			}
-			if (this.refiner.refining() || this.draft.waiting()) {
-				ReadyPreviewHint.draw(guiGraphics, this.getX(), this.getY(), this.width, this.height, keyBottom);
-			} else if (this.refiner.coarse()) {
-				ReadyPreviewHint.drawCoarse(guiGraphics, this.getX(), this.getY(), this.width, this.height, keyBottom);
-			}
+			if (this.marks != null && this.marks.anyUncomputed()) renderUncomputedKey(guiGraphics, this.getX(), this.getY(), this.width, this.height);
 			this.updateLegend(mouseX, mouseY);
 			drawPreviewLegend(guiGraphics, this.legendLabels, this.legendValues, this.getX(), this.getY() + this.height, this.width, true);
 			if (!this.hoveredCoords.isEmpty()) {
@@ -1810,10 +1577,6 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			} else {
 				this.paintTerrain(pixels);
 			}
-			this.texture.upload();
-			this.dirty = false;
-			// A draft is neither kept for the screen's next layout nor a frame of the result.
-			if (this.frame.tile() == null) return;
 			int[] cachedPixels = new int[pixels.getWidth() * pixels.getHeight()];
 			for (int pixelY = 0; pixelY < pixels.getHeight(); pixelY++) {
 				for (int pixelX = 0; pixelX < pixels.getWidth(); pixelX++) {
@@ -1821,58 +1584,37 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 				}
 			}
 			PresetEditorPage.this.screen.setPreview3DPixels(pixels.getWidth(), pixels.getHeight(), cachedPixels);
-			PresetEditorPage.this.screen.fluvialCoordinator().frameShown(true, this.frameIdentity);
+			this.texture.upload();
+			this.dirty = false;
+			if (this.frameIdentity != null) {
+				PresetEditorPage.this.screen.fluvialCoordinator().frameShown(true, this.frameIdentity);
+			}
 		}
 
 		private void paintTerrain(NativeImage pixels) {
 			pixels.fillRect(0, 0, pixels.getWidth(), pixels.getHeight(), 0xFF000000);
 
 			Tile tile = this.frame.tile();
-			int tileSize = this.frame.size();
+			int tileSize = tile.getBlockSize().size();
 			int halfWidth = this.projection.halfWidth();
 			int blockWidth = halfWidth * 2;
 			float heightScale = blockWidth * this.frame.heightScaleFactor();
 			int halfTile = tileSize / 2;
 			RenderMode mode = PresetEditorPage.this.renderMode3D.getValue();
-			var grid = shownFacts(this.facts, tileSize, PresetEditorPage.this.fluvialCoordinator());
-			boolean coloured = grid != null && grid.colours(mode);
 			PreviewPicking picking = new PreviewPicking(pixels.getWidth(), pixels.getHeight());
 
 			for (int z = 0; z < tileSize; z++) {
 				for (int x = 0; x < tileSize; x++) {
-					Cell cell = tile == null ? null : tile.lookup(x, z);
-					// A READY column stands at its solid top, and its water is drawn above it, in every view.
-					boolean placed = grid != null && grid.solid(x, z) != Integer.MIN_VALUE;
-					// A draft draws its READY columns alone, in the view's READY colours or a neutral ground.
-					if (cell == null && !placed) continue;
-					int baseColor = cell == null ? ReadyPreviewDraft.LAND : mode.getColor(cell, this.frame.levels());
-					if (coloured) baseColor = grid.color(x, z, baseColor);
-					if (this.marks != null && this.marks.size() == tileSize) {
-						if (!this.marks.owned(x, z)) baseColor = UncomputedShade.apply(baseColor, x, z);
-						if (!coloured && !placed) baseColor = RealisticMarks.blendWater(baseColor, this.marks.waterShade(x, z));
-						if (this.marks.outline(x, z)) baseColor = ISLAND_OUTLINE;
-					}
-					int shadedColor = this.jitterColor(baseColor, x, z);
-					float solid = cell == null ? 0.0F : PreviewSurfaceHeight.top(cell, this.frame.realistic());
-					int fluid = Integer.MIN_VALUE;
-					if (placed) {
-						solid = this.frame.levels().scale(grid.solid(x, z));
-						fluid = grid.fluid(x, z);
-					}
-					int lift = NoiseUtil.round(solid * heightScale);
+					Cell cell = tile.lookup(x, z);
+					int baseColor = pixelColor(mode, cell, this.frame.levels(), this.frame.biomes(), this.marks, x, z, tileSize);
+					int shadedColor = baseColor == PreviewLevels.CLIPPED ? baseColor : this.jitterColor(baseColor, x, z);
+					int lift = this.frame.levels().lift(cell, this.frame.realistic(), heightScale);
 					PreviewPicking.Column column = PreviewPicking.column(this.projection, x - halfTile, z - halfTile, lift);
 					int left = column.left(), top = column.top(), bottom = column.ground() + column.blockHeight();
 
 					this.fillRect(pixels, left, top, left + column.blockWidth(), top + column.blockHeight(), shadedColor);
 					this.fillRect(pixels, left, top + column.blockHeight(), left + column.halfWidth(), bottom, this.sideColor(shadedColor, 0.75F, z == tileSize - 1));
 					this.fillRect(pixels, left + column.halfWidth(), top + column.blockHeight(), left + column.blockWidth(), bottom, this.sideColor(shadedColor, 0.60F, x == tileSize - 1));
-					if (fluid != Integer.MIN_VALUE) {
-						int fluidLift = NoiseUtil.round(this.frame.levels().scale(fluid) * heightScale);
-						var surface = PreviewPicking.column(this.projection, x - halfTile, z - halfTile, Math.max(lift, fluidLift));
-						this.fillRect(pixels, left, surface.top(), left + column.blockWidth(), top + column.blockHeight(),
-							RealisticMarks.blendWater(shadedColor, 0.55F));
-						picking.paint(surface, z * tileSize + x);
-					}
 					picking.paint(column, z * tileSize + x);
 				}
 			}
@@ -1905,46 +1647,35 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 
 		private void renderSpawnMarker(GuiGraphics guiGraphics) {
 			WorldSettings.Properties properties = PresetEditorPage.this.preset.getPreset().world().properties;
-			int spawnX, spawnZ, color;
-			if (properties.spawnType == SpawnType.USER_SELECTED) {
-				spawnX = properties.spawnX;
-				spawnZ = properties.spawnZ;
-				color = SpawnCross.SELECTED;
-			} else if (properties.spawnType == SpawnType.CONTINENT_CENTER) {
-				// Where the spawn search begins, as the map computes and marks it.
-				Preview map = PresetEditorPage.this.preview;
-				if (map == null || !map.showsSpawnCenter) return;
-				spawnX = map.spawnCenterX;
-				spawnZ = map.spawnCenterZ;
-				color = SpawnCross.SEARCH_START;
-			} else {
-				return;
-			}
+			if (properties.spawnType != SpawnType.USER_SELECTED && properties.spawnType != SpawnType.CONTINENT_CENTER) return;
 
 			Tile tile = this.frame.tile();
-			int tileSize = this.frame.size();
+			int tileSize = tile.getBlockSize().size();
 			float zoom = this.frame.sampleScale();
+			Preview map = PresetEditorPage.this.preview;
+			int spawnX = properties.spawnType == SpawnType.USER_SELECTED ? properties.spawnX : map.spawnCenterX;
+			int spawnZ = properties.spawnType == SpawnType.USER_SELECTED ? properties.spawnZ : map.spawnCenterZ;
 			int x = NoiseUtil.round(((float) (spawnX - this.frame.centerX()) / zoom) + tileSize / 2.0F);
 			int z = NoiseUtil.round(((float) (spawnZ - this.frame.centerZ()) / zoom) + tileSize / 2.0F);
 			if (x < 0 || x >= tileSize || z < 0 || z >= tileSize) return;
-			var grid = shownFacts(this.facts, tileSize, PresetEditorPage.this.fluvialCoordinator());
-			float height = columnHeight(grid, tile == null ? null : tile.lookup(x, z), this.frame.levels(), this.frame.realistic(), x, z);
-			if (Float.isNaN(height)) return;
 
 			int halfWidth = this.projection.halfWidth();
 			int halfHeight = this.projection.halfHeight();
 			int blockWidth = halfWidth * 2;
+			Cell cell = tile.lookup(x, z);
 			int dx = x - tileSize / 2, dz = z - tileSize / 2;
 			int rasterX = this.projection.left(dx, dz) + halfWidth;
-			int rasterY = this.projection.top(dx, dz) - NoiseUtil.round(height * blockWidth * this.frame.heightScaleFactor()) + halfHeight;
+			int rasterY = this.projection.top(dx, dz)
+				- this.frame.levels().lift(cell, this.frame.realistic(), blockWidth * this.frame.heightScaleFactor()) + halfHeight;
 			PreviewPan.Offset shift = this.frameOffset();
 			int markerX = this.getX() + shift.pixelX() + Math.round(rasterX * (float) this.width / this.projection.width());
 			int markerY = this.getY() + shift.pixelY() + Math.round(rasterY * (float) this.height / this.projection.height());
-			SpawnCross.draw(FluvialCanvas.of(guiGraphics, Minecraft.getInstance().font), markerX, markerY, color);
+			guiGraphics.fill(markerX - 5, markerY, markerX + 6, markerY + 1, 0xFFFF2222);
+			guiGraphics.fill(markerX, markerY - 5, markerX + 1, markerY + 6, 0xFFFF2222);
 		}
 
 		private boolean updateLegend(int mouseX, int mouseY) {
-			if (this.frame == null || this.frame.tile() == null || !this.isMouseOver(mouseX, mouseY)) {
+			if (this.frame == null || !this.isMouseOver(mouseX, mouseY)) {
 				this.hoveredCoords = "";
 				return false;
 			}
@@ -1965,7 +1696,10 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			int tileZ = picked / tileSize;
 			Cell cell = tile.lookup(tileX, tileZ);
 			this.legendValues[1] = Preview.getTerrainName(cell);
-			this.legendValues[2] = Preview.getBiomeName(cell);
+			PreviewDetails detail = PreviewDetails.forCell(PresetEditorPage.this.renderMode3D.getValue(), cell, this.frame.levels(),
+				this.frame.biomes() == null ? null : this.frame.biomes().idAt(picked));
+			this.legendLabels[2] = detail.label();
+			this.legendValues[2] = detail.value();
 			this.hoveredX = this.frame.centerX() + NoiseUtil.round((tileX - tileSize / 2) * sampleScale);
 			this.hoveredZ = this.frame.centerZ() + NoiseUtil.round((tileZ - tileSize / 2) * sampleScale);
 			this.hoveredCoords = this.hoveredX + ":" + this.hoveredZ;
@@ -1975,7 +1709,8 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		private String getSpawnCoords() {
 			WorldSettings.Properties properties = PresetEditorPage.this.preset.getPreset().world().properties;
 			if (properties.spawnType == SpawnType.USER_SELECTED) return "x" + properties.spawnX + " z" + properties.spawnZ;
-			if (properties.spawnType == SpawnType.CONTINENT_CENTER || properties.spawnType == SpawnType.ISLANDS) return "~x" + this.frame.centerX() + " ~z" + this.frame.centerZ();
+			Preview map = PresetEditorPage.this.preview;
+			if (properties.spawnType == SpawnType.CONTINENT_CENTER || properties.spawnType == SpawnType.ISLANDS) return "~x" + map.spawnCenterX + " ~z" + map.spawnCenterZ;
 			return "x0 z0";
 		}
 	}

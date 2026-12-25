@@ -6,7 +6,6 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /**
  * How a landform shows in a cell, for every overlay alike: overlays call these from {@link FluvialOverlay#mark}, and the generator
@@ -38,10 +37,11 @@ public final class FluvialMarks {
 	private FluvialMarks() {
 	}
 
-	/** The climate point of the land before the lake can take a river biome, at depth 0 (the surface). */
-	private static Climate.TargetPoint landClimate(Cell cell, Heightmap heightmap) {
-		return Climate.target(CellSampler.Field.TEMPERATURE.read(cell, heightmap), CellSampler.Field.MOISTURE.read(cell, heightmap),
+	/** Whether the land biome of the cell's climate (depth 0, the surface) freezes water at the cell's lake top block. */
+	static boolean landFreezes(Cell cell, Heightmap heightmap, LandTemperature land) {
+		Climate.TargetPoint target = Climate.target(CellSampler.Field.TEMPERATURE.read(cell, heightmap), CellSampler.Field.MOISTURE.read(cell, heightmap),
 			CellSampler.Field.CONTINENT.read(cell, heightmap), CellSampler.Field.EROSION.read(cell, heightmap), 0.0F, CellSampler.Field.WEIRDNESS.read(cell, heightmap));
+		return freezes(land.baseTemperature(target), WaterSurfaceResolver.topBlock(cell.fluvialWaterLevel, heightmap.levels()));
 	}
 
 	/**
@@ -64,33 +64,6 @@ public final class FluvialMarks {
 		if (width >= RIVER_BIOME_MIN_WIDTH) {
 			cell.terrain = TerrainType.RIVER;
 		}
-	}
-
-	/** New land of a river delta: RTF's wetland, so its climate gives the swamp or the mangrove. */
-	public static void delta(Cell cell) {
-		cell.fluvialLandform = FluvialLandform.DELTA;
-		cell.erosionMask = true;
-		wetland(cell);
-	}
-
-	/** An arm of a delta. One too narrow for the river biome takes that of the land beside it, not that of the sea it was. */
-	public static void deltaArm(Cell cell, float width) {
-		channel(cell, width);
-		if (width < RIVER_BIOME_MIN_WIDTH) {
-			wetland(cell);
-		}
-	}
-
-	private static void wetland(Cell cell) {
-		cell.terrain = TerrainType.WETLAND;
-		cell.fluvialWetland = true;
-	}
-
-	/** A narrow wetted column. Its authored bed leaves the input to climate, erosion and noise interpolation alone. */
-	public static void rill(Cell cell, RillPlan.Column column, float waterLevel) {
-		cell.fluvialLandform = FluvialLandform.RILL;
-		cell.fluvialRill = column;
-		cell.fluvialWaterLevel = waterLevel;
 	}
 
 	/** A cell of a lake inside its lake (see {@link #lake(Cell, boolean, float)}), its water level unknown. */
@@ -124,7 +97,7 @@ public final class FluvialMarks {
 		cell.fluvialLandform = FluvialLandform.FILLED_BASIN;
 	}
 
-	/** A dry landform: the class only, terrain and climate stay. */
+	/** A dry landform (anything but CHANNEL and LAKE): the class only, terrain and climate stay. */
 	public static void dry(Cell cell, byte landform) {
 		if (FluvialLandform.holdsWater(landform)) {
 			throw new IllegalArgumentException("landform " + landform + " holds water");
@@ -149,38 +122,17 @@ public final class FluvialMarks {
 		cell.height = filterInput;
 	}
 
-	/** {@link #mark(FluvialOverlay, Heightmap, Cell, float, float, Object)} with {@link FluvialOverlay#lock}. */
-	public static void lock(FluvialOverlay overlay, Heightmap heightmap, Cell cell, float x, float z, Object scratch) {
-		float filterInput = cell.height;
-		if (heightmap.needsTerrainFinish()) heightmap.finishTerrain(cell, x, z);
-		overlay.lock(cell, x, z, scratch);
-		cell.height = filterInput;
-	}
-
 	/**
 	 * Runs on owned cells right after climate in both cell paths: a river channel gets the climate of a legacy river, and so does the
 	 * interior of a lake unless the land biome it has without this rule is cold enough to freeze water at the lake's top block
-	 * ({@link #freezes}); such a lake keeps the land's biome and its flag is cleared. The land biome is recorded for the ice
-	 * policy, including at the shore where biome zoom can select river climate from a neighboring quart. A lake cell's climate
-	 * fields do not depend on its height (lake terrain is never fake
+	 * ({@link #freezes}); such a lake keeps the land's biome and freezes over, and its flag is cleared. Only lake interiors ask
+	 * the land's temperature (one table lookup); a lake cell's climate fields do not depend on its height (lake terrain is never fake
 	 * water or beach), so both cell paths ask with the same point. With land null every interior takes the river climate.
-	 * The wetland of a delta gets its terrain back: climate still sees the bed of the sea there, and in a region that lies at the
-	 * coast it makes ocean of it. Erosion and weirdness are those of the wetland already.
 	 */
 	public static void afterClimate(Cell cell, Heightmap heightmap, LandTemperature land) {
-		if (cell.fluvialWetland) {
-			cell.terrain = TerrainType.WETLAND;
-		}
-		if (cell.fluvialLandform == FluvialLandform.LAKE && land != null) {
-			Climate.TargetPoint target = landClimate(cell, heightmap);
-			cell.fluvialLakeLandBiome = land.biome(target);
-			if (cell.fluvialRiverClimate) {
-				float baseTemperature = cell.fluvialLakeLandBiome == null ? land.baseTemperature(target) : cell.fluvialLakeLandBiome.getBaseTemperature();
-				if (freezes(baseTemperature, WaterSurfaceResolver.topBlock(cell.fluvialWaterLevel, heightmap.levels()))) {
-					cell.fluvialRiverClimate = false;
-					return;
-				}
-			}
+		if (cell.fluvialLandform == FluvialLandform.LAKE && cell.fluvialRiverClimate && land != null && landFreezes(cell, heightmap, land)) {
+			cell.fluvialRiverClimate = false;
+			return;
 		}
 		if (cell.fluvialLandform == FluvialLandform.CHANNEL && cell.terrain.isRiver() || cell.fluvialLandform == FluvialLandform.LAKE && cell.fluvialRiverClimate) {
 			cell.erosion = RIVER_EROSION;

@@ -6,15 +6,13 @@ import raccoonman.reterraforged.concurrent.Resource;
 import raccoonman.reterraforged.concurrent.cache.SafeCloseable;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
-import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filterable;
 
-/**
- * One square of filtered terrain. While it is made it holds a cell for every column, the border included. What {@link TileCache} gives out is
- * a {@link PackedTile} with the same values: it makes a new cell for each call that returns one, so a reader of many columns should fill one
- * of its own ({@link #read}, {@link Chunk#read}, {@link Chunk#sample}).
- */
 public class Tile implements SafeCloseable, Filterable, CellLookup {
+	// A memoized sample can identify the filtered tile without retaining its pooled cells.
+	private final Object sampleIdentity = new Object();
+	public Object sampleIdentity() { return this.sampleIdentity; }
+
 	private int x, z;
 	private int chunkX, chunkZ;
 	private int size;
@@ -27,11 +25,6 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 	private Chunk[] chunks;
 	
 	public Tile(int x, int z, int size, int border, Size blockSize, Size chunkSize, Resource<Cell[]> cacheResource, Resource<Chunk[]> chunkResource) {
-		this(x, z, size, border, blockSize, chunkSize, cacheResource, chunkResource, true);
-	}
-
-	/** Unless it is open from the start, a tile takes its cells with {@link #open}, so that one that waits for a worker holds none. */
-	public Tile(int x, int z, int size, int border, Size blockSize, Size chunkSize, Resource<Cell[]> cacheResource, Resource<Chunk[]> chunkResource, boolean open) {
 		this.x = x;
 		this.z = z;
         this.chunkX = x << size;
@@ -42,30 +35,8 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 		this.chunkSize = chunkSize;
 		this.cacheResource = cacheResource;
 		this.chunkResource = chunkResource;
-		if (open) this.open();
-	}
-
-	/** Takes the cells unless that has happened. Each thread that fills the tile calls it before it asks for a chunk, and then sees the same ones. */
-	public synchronized void open() {
-		if (this.cache == null) {
-			this.chunks = this.chunkResource.get();
-			this.cache = this.cacheResource.get();
-		}
-	}
-
-	/** A tile of the same place and shape that has no cells. */
-	Tile(Tile place) {
-		this.x = place.x;
-		this.z = place.z;
-		this.chunkX = place.chunkX;
-		this.chunkZ = place.chunkZ;
-		this.size = place.size;
-		this.border = place.border;
-		this.blockSize = place.blockSize;
-		this.chunkSize = place.chunkSize;
-		this.cacheResource = Resource.empty();
-		this.chunkResource = Resource.empty();
-		this.chunks = new Chunk[place.chunkSize.arraySize()];
+		this.cache = cacheResource.get();
+		this.chunks = chunkResource.get();
 	}
 	
 	public int getX() {
@@ -81,13 +52,8 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 		int border = this.blockSize.border();
         int relBlockX = border + this.blockSize.mask(blockX);
         int relBlockZ = border + this.blockSize.mask(blockZ);
-        return this.cell(relBlockX, relBlockZ);
-	}
-
-	/** Copies what {@link #lookup} returns for the column into a cell of the caller, without an allocation. */
-	public void read(int blockX, int blockZ, Cell into) {
-		int border = this.blockSize.border();
-		this.load(border + this.blockSize.mask(blockX), border + this.blockSize.mask(blockZ), into);
+        int index = this.blockSize.indexOf(relBlockX, relBlockZ);
+        return this.cache[index];
 	}
 	
 	public Chunk getChunkWriter(int chunkX, int chunkZ) {
@@ -107,7 +73,9 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
             int z = this.blockSize.border() + dz;
             for (int dx = 0; dx < this.blockSize.size(); ++dx) {
                 int x = this.blockSize.border() + dx;
-                visitor.visit(this.cell(x, z), dx, dz);
+                int index = this.blockSize.indexOf(x, z);
+                Cell cell = this.cache[index];
+                visitor.visit(cell, dx, dz);
             }
         }
     }
@@ -133,7 +101,6 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 
 	@Override
 	public Cell[] getBacking() {
-		if (this.cache == null) this.open();
 		return this.cache;
 	}
 
@@ -148,39 +115,15 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 
 	@Override
 	public void close() {
-		if (this.cache != null) {
-			for (Cell cell : this.cache) {
-				cell.reset();
-			}
-			Arrays.fill(this.chunks, null);
-		}
+        for (Cell cell : this.cache) {
+        	cell.reset();
+        }
+        Arrays.fill(this.chunks, null);
 		this.cacheResource.close();
 		this.chunkResource.close();
 	}
 	
-	// How the values of a column are read, by its position in the padded tile.
-	Cell cell(int relX, int relZ) {
-		return this.cache[this.blockSize.indexOf(relX, relZ)];
-	}
-
-	void load(int relX, int relZ, Cell into) {
-		into.copyFrom(this.cell(relX, relZ));
-	}
-
-	float height(int relX, int relZ) {
-		return this.cell(relX, relZ).height;
-	}
-
-	float biomeRegionEdge(int relX, int relZ) {
-		return this.cell(relX, relZ).biomeRegionEdge;
-	}
-
-	Cell sample(CellSampler.Field field, int relX, int relZ, Cell scratch) {
-		return this.cell(relX, relZ);
-	}
-
     private Chunk computeChunk(int index, int chunkX, int chunkZ) {
-        if (this.chunks == null) this.open();
         Chunk chunk = this.chunks[index];
         if (chunk == null) {
             chunk = new Chunk(chunkX, chunkZ);
@@ -225,30 +168,8 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
         public Cell getCell(int blockX, int blockZ) {
             int relX = this.regionBlockX + (blockX & 0xF);
             int relZ = this.regionBlockZ + (blockZ & 0xF);
-            return Tile.this.cell(relX, relZ);
-        }
-
-        /** Copies what {@link #getCell} returns for the column into a cell of the caller, without an allocation. */
-        public void read(int blockX, int blockZ, Cell into) {
-            Tile.this.load(this.regionBlockX + (blockX & 0xF), this.regionBlockZ + (blockZ & 0xF), into);
-        }
-
-        /** The height of the column's cell. */
-        public float getHeight(int blockX, int blockZ) {
-            return Tile.this.height(this.regionBlockX + (blockX & 0xF), this.regionBlockZ + (blockZ & 0xF));
-        }
-
-        /** The biome region edge of the column's cell. */
-        public float getBiomeRegionEdge(int blockX, int blockZ) {
-            return Tile.this.biomeRegionEdge(this.regionBlockX + (blockX & 0xF), this.regionBlockZ + (blockZ & 0xF));
-        }
-
-        /**
-         * A cell for {@link CellSampler.Field#read} of this one field at the column. A finished tile puts only the values that the field looks at
-         * into {@code scratch} and returns that, so the rest of the cell means nothing; other tiles return their own cell.
-         */
-        public Cell sample(CellSampler.Field field, int blockX, int blockZ, Cell scratch) {
-            return Tile.this.sample(field, this.regionBlockX + (blockX & 0xF), this.regionBlockZ + (blockZ & 0xF), scratch);
+            int index = Tile.this.blockSize.indexOf(relX, relZ);
+            return Tile.this.cache[index];
         }
 	}
 }

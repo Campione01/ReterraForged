@@ -11,9 +11,8 @@ public final class SpillReaderFixture {
     private static final float[] BASES = {-0.0f, 0.0f, 62.0f, 63.5f, 64.0f, 65.0f, 80.0f, 105.125f};
 
     public static void main(String[] args) {
-        var guarded = new SpillReader(form(true, false));
-        var unguarded = new SpillReader(form(false, false));
-        var confined = new SpillReader(form(true, true));
+        var guarded = new SpillReader(form(true));
+        var unguarded = new SpillReader(form(false));
         var window = new SpillReader.Window();
 
         // Empty bins, complex supports, outside lattice, and an actual indexed channel.
@@ -22,9 +21,6 @@ public final class SpillReaderFixture {
         compareWindow(guarded, window, 510, 520, 48, true);
         // Reopen the same scratch with a different form, changing its land-above-sea rule.
         compareWindow(unguarded, window, -23, -20, 224, true);
-        // The stored change reaches only nodes admitted to terrain writes, and fades to the next node beside them.
-        compareWindow(confined, window, -23, -20, 224, true);
-        compareWindow(confined, window, 510, 520, 48, false);
 
         witness(guarded, window, worldX(4), worldZ(4), 90.0f, true, BlockSample.NONE, Double.NaN);
         witness(guarded, window, worldX(4), worldZ(4), 64.0f, true, BlockSample.NONE, Double.NaN);
@@ -95,13 +91,12 @@ public final class SpillReaderFixture {
         return (int) (ORIGIN_Z + node * SPACING);
     }
 
-    private static StoredForm form(boolean guard, boolean confined) {
+    private static StoredForm form(boolean guard) {
         var read = new ReadParameters();
         if (!guard) {
             read.landAboveSea = 0.0;
             read.sideReach = 0.0;
         }
-        read.confinedTerrainWrites = confined;
         var header = new StoredForm.Header(ORIGIN_X, ORIGIN_Z, SPACING, 132, 132, SEA, read);
         var tiles = new StoredForm.Tile[] {tile(header, 0, 0), tile(header, 1, 0), tile(header, 0, 1), null};
 
@@ -130,20 +125,12 @@ public final class SpillReaderFixture {
                 dz[e] = (short) (gx <= 6 && gz <= 6 ? -64 : Math.floorMod(803 * gx - 357 * gz, 257) - 128);
             }
         }
-        boolean confined = header.read.confinedTerrainWrites;
-        byte[] flags2 = new byte[edge * edge];
-        if (confined) {
-            for (int e = 0; e < flags2.length; e++) {
-                int gx = tx * StoredForm.TILE + e % edge, gz = tz * StoredForm.TILE + e / edge;
-                // Whole patches with and without support, and single nodes of either kind.
-                if ((gx / 9 + gz / 7) % 2 == 0 ^ (5 * gx + 3 * gz) % 11 == 0) flags2[e] = StoredForm.WRITE_SUPPORT;
-            }
-        }
-        if (tx != 0 || tz != 0) return new StoredForm.Tile(tx, tz, dz, null, flags, null, null, null, confined ? flags2 : null);
+        if (tx != 0 || tz != 0) return new StoredForm.Tile(tx, tz, dz, null, flags, null);
 
         short[] elevation = new short[edge * edge];
         Arrays.fill(elevation, (short) (96 * 16));
         short[] lake = new short[edge * edge];
+        byte[] flags2 = new byte[edge * edge];
         short[] belt = new short[edge * edge];
         flags[node(8, 8)] |= StoredForm.FLOODPLAIN;
         flags[node(12, 8)] |= StoredForm.FILLED;
@@ -151,8 +138,8 @@ public final class SpillReaderFixture {
         flags[lakeNode] |= StoredForm.LAKE;
         elevation[lakeNode] = 72 * 16;
         lake[lakeNode] = 1;
-        flags2[node(20, 8)] |= StoredForm.DEPOSIT | StoredForm.RAISED;
-        flags2[node(24, 8)] |= 2;
+        flags2[node(20, 8)] = StoredForm.DEPOSIT | StoredForm.RAISED;
+        flags2[node(24, 8)] = 2;
         belt[node(28, 8)] = 1024;
         for (int j = 6; j <= 10; j++) {
             for (int i = 30; i <= 34; i++) {
@@ -161,8 +148,8 @@ public final class SpillReaderFixture {
                 dz[e] = 64;
             }
         }
-        flags2[node(33, 8)] |= StoredForm.RAISED;
-        flags2[node(40, 8)] |= StoredForm.RAISED;
+        flags2[node(33, 8)] = StoredForm.RAISED;
+        flags2[node(40, 8)] = StoredForm.RAISED;
         flags[node(44, 8)] = (byte) StoredForm.OUTSIDE;
         return new StoredForm.Tile(tx, tz, dz, elevation, flags, lake, null, null, flags2, null, belt);
     }

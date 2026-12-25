@@ -1,28 +1,23 @@
 package raccoonman.reterraforged.world.worldgen.cell.terrain;
 
 public class CompositeTerrain extends Terrain {
+    private boolean flat;
+    private float erosion;
     
     CompositeTerrain(int id, Terrain a, Terrain b) {
-        this(id, a, b, getDominant(a, b));
+        super(id, a.getName() + "-" + b.getName(), getDominant(a, b));
+        this.flat = (a.isFlat() && b.isFlat());
+        this.erosion = Math.min(a.erosionModifier(), b.erosionModifier());
     }
     
-    private CompositeTerrain(int id, Terrain a, Terrain b, Terrain dominant) {
-        super(id, a.getName() + "-" + b.getName(), dominant.getCategory(), dominant, new ITerrain.Delegate() {
-            @Override
-            public ITerrain getDelegate() {
-                return dominant;
-            }
-
-            @Override
-            public float erosionModifier() {
-                return Math.min(a.erosionModifier(), b.erosionModifier());
-            }
-
-            @Override
-            public boolean isFlat() {
-                return a.isFlat() && b.isFlat();
-            }
-        });
+    @Override
+    public float erosionModifier() {
+        return this.erosion;
+    }
+    
+    @Override
+    public boolean isFlat() {
+        return this.flat;
     }
     
     private static Terrain getDominant(Terrain a, Terrain b) {

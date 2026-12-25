@@ -5,11 +5,6 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 public class RiverSettings {
-	private static final MapCodec<Boolean> RILLS_ENABLED = MapCodec.of(
-		Codec.BOOL.optionalFieldOf("rillsEnabled", true),
-		PresetCodecs.strictOptionalField(Codec.BOOL, "rillsEnabled", true)
-	);
-
 	private static final MapCodec<HydrologyMode> HYDROLOGY_MODE = MapCodec.of(
 		HydrologyMode.CODEC.optionalFieldOf("hydrologyMode", HydrologyMode.FLAT),
 		PresetCodecs.strictOptionalField(HydrologyMode.CODEC, "hydrologyMode", HydrologyMode.FLAT)
@@ -27,11 +22,9 @@ public class RiverSettings {
 
 	public static final Codec<RiverSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 		BASE_CODEC.forGetter(settings -> settings),
-		HYDROLOGY_MODE.forGetter((o) -> o.hydrologyMode),
-		RILLS_ENABLED.forGetter((o) -> o.rillsEnabled)
-	).apply(instance, (settings, mode, rillsEnabled) -> {
+		HYDROLOGY_MODE.forGetter((o) -> o.hydrologyMode)
+	).apply(instance, (settings, mode) -> {
 		settings.hydrologyMode = mode;
-		settings.rillsEnabled = rillsEnabled;
 		return settings;
 	}));
 	
@@ -42,7 +35,6 @@ public class RiverSettings {
     public Lake lakes;
     public Wetland wetlands;
     public HydrologyMode hydrologyMode;
-    public boolean rillsEnabled = true;
     
     public RiverSettings(int seedOffset, int riverCount, River mainRivers, River branchRivers, Lake lakes, Wetland wetlands) {
         this(seedOffset, riverCount, mainRivers, branchRivers, lakes, wetlands, HydrologyMode.FLAT);
@@ -59,9 +51,7 @@ public class RiverSettings {
     }
     
     public RiverSettings copy() {
-        var copy = new RiverSettings(this.seedOffset, this.riverCount, this.mainRivers.copy(), this.branchRivers.copy(), this.lakes.copy(), this.wetlands.copy(), this.hydrologyMode);
-        copy.rillsEnabled = this.rillsEnabled;
-        return copy;
+        return new RiverSettings(this.seedOffset, this.riverCount, this.mainRivers.copy(), this.branchRivers.copy(), this.lakes.copy(), this.wetlands.copy(), this.hydrologyMode);
     }
 
     public static class River {

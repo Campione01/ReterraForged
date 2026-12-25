@@ -19,11 +19,9 @@ import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -37,8 +35,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Explore
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SolvedLandmasses.Land;
 
 /** Closes a headless owner session and reopens its real on-disk store. */
-@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class RuntimeCloseStoreTest {
 	@Test
 	void ownerClosePreservesReadyAndCancelsUncommittedLandmasses(@TempDir(cleanup = CleanupMode.NEVER) Path directory) throws Exception {
@@ -86,7 +83,7 @@ class RuntimeCloseStoreTest {
 				} else {
 					FluvialOverlay.request(mirror, running.landX, running.landZ, running.landX, running.landZ, FluvialOverlay.Priority.ARRIVAL);
 				}
-				assertTrue(TestDeadlines.await(source.inFlight, 20, TimeUnit.SECONDS), "the solve must reach the cancellation gate");
+				assertTrue(source.inFlight.await(20, TimeUnit.SECONDS), "the solve must reach the cancellation gate");
 				overlay.request(queued.landX, queued.landZ, queued.landX, queued.landZ, priority);
 				await(() -> overlay.status().queued() == 1, "the second solve is queued behind the running solve");
 				assertEquals(ExplorationStatus.State.COMPUTING, status(overlay, running).state());
@@ -104,7 +101,7 @@ class RuntimeCloseStoreTest {
 				try {
 					closed.get(1, TimeUnit.SECONDS);
 				} catch (TimeoutException waited) {
-					fail("owner close exceeded one second with one running and one queued solve; " + TestDeadlines.load(), waited);
+					fail("owner close exceeded one second with one running and one queued solve", waited);
 				}
 				assertEquals(0, source.stopped.getCount(), "the running solve observed cancellation before close returned");
 				assertEquals(0, queued.computes.get(), "the queued solve entered the source during close");

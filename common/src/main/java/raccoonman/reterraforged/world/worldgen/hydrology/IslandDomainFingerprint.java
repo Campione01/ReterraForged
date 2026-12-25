@@ -7,7 +7,8 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 
 public record IslandDomainFingerprint(String value) {
-	public static final int VERSION = 1;
+	/** 3: terrain offsets wrap at 32 bits again; prior ownership grids can describe different land. */
+	public static final int VERSION = 3;
 
 	public IslandDomainFingerprint {
 		if (value == null || value.length() != 64) {
@@ -19,6 +20,7 @@ public record IslandDomainFingerprint(String value) {
 		return from(preset, false, PresetFingerprinting.effectiveIslandMode(preset));
 	}
 
+	/** A predecessor projection retained for explicit historical storage migration. */
 	public static IslandDomainFingerprint legacyFrom(Preset preset) {
 		return legacyFrom(preset, preset.island().generationMode);
 	}
@@ -30,14 +32,15 @@ public record IslandDomainFingerprint(String value) {
 	private static IslandDomainFingerprint from(Preset preset, boolean legacy, IslandGenerationMode islandMode) {
 		JsonObject encoded = PresetFingerprinting.encode(preset);
 		JsonObject relevant = new JsonObject();
-		relevant.addProperty("domainFingerprintVersion", VERSION);
+		// Keep the exact historical domain projection for explicit storage migration; current identities add filter identity.
+		relevant.addProperty("domainFingerprintVersion", legacy ? 1 : VERSION);
 		relevant.add("world", legacy ? PresetFingerprinting.domainWorld(encoded) : PresetFingerprinting.currentWorld(encoded, preset));
+		if (!legacy) PresetFingerprinting.copyFilterIdentity(encoded, relevant);
 		PresetFingerprinting.copy(encoded, relevant, "terrain");
 		PresetFingerprinting.copyIsland(encoded, relevant, islandMode);
 		if (!legacy && IslandGenerationPolicy.isEnhanced(preset.island())) {
-			relevant.addProperty("enhancedCoastRevision", 1);
+			relevant.addProperty("enhancedCoastRevision", IslandGenerationPolicy.ENHANCED_LANDSHAPE_REVISION);
 		}
-		PresetFingerprinting.copyRules(encoded, relevant);
 		return new IslandDomainFingerprint(PresetFingerprinting.sha256(relevant));
 	}
 }

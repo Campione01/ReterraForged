@@ -36,11 +36,6 @@ final class NodeKindBuilder {
 		return Math.min(InputRules.OWN_RING, Math.max(2, Math.ceilDiv(96, spacing)));
 	}
 
-	// An owned block rounds to its nearest node, but the reader samples floor(u)-1 through floor(u)+2.
-	static int clearanceNodes(int spacing) {
-		return ringNodes(spacing) + 2;
-	}
-
 	/** Reduces land candidates in place, then delegates the meanings of kinds and the ocean ring to the core. */
 	static Result build(PreparationLattice lattice, float[] elevation, byte[] candidates, long[] riverMaps,
 		long[] coarseLand, int coarseSpacing, int anchorX, int anchorZ, float seaLevel, BooleanSupplier cancelled,
@@ -59,13 +54,10 @@ final class NodeKindBuilder {
 		float seaLevel, BooleanSupplier cancelled, LongPredicate alreadyOwned, int landNodes, LandmassOwnership geometry)
 		throws FluvialPreparationRefusedException {
 		LongOpenHashSet continents = new LongOpenHashSet();
-		long previous = 0;
 		for (int n = 0; n < candidates.length; n++) {
 			if ((n & CHECK_MASK) == 0) LatticeSampler.checkCancelled(cancelled);
 			if (candidates[n] == CONNECTED) {
-				if (riverMaps[n] == previous && !continents.isEmpty()) continue;
-				previous = riverMaps[n];
-				if (continents.add(previous) && continents.size() > WorldFluvialManifest.IslandEntryV3.MAXIMUM_RIVER_CONTINENTS) {
+				if (continents.add(riverMaps[n]) && continents.size() > WorldFluvialManifest.IslandEntryV3.MAXIMUM_RIVER_CONTINENTS) {
 					throw new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.TOO_MANY_RIVER_MAPS,
 						"REALISTIC island spans too many legacy river maps");
 				}
@@ -77,47 +69,19 @@ final class NodeKindBuilder {
 		Arrays.sort(riverContinents);
 		LatticeSampler.checkCancelled(cancelled);
 		byte[] kind = InputRules.nodeKinds(elevation, candidates, seaLevel);
-		if (geometry != null && geometry.independentIslet()) {
-			requireFineTerminals(lattice, kind, geometry, cancelled);
-		}
 		LatticeSampler.checkCancelled(cancelled);
 		byte[] owned = InputRules.ownership(kind, lattice.width(), lattice.height(), ringNodes(lattice.spacing()));
-		for (int z = 0, n = 0; z < lattice.height(); z++) {
-			int blockZ = lattice.blockZ(z);
-			for (int x = 0; x < lattice.width(); x++, n++) {
-				if ((n & CHECK_MASK) == 0) LatticeSampler.checkCancelled(cancelled);
-				if (geometry != null && kind[n] == HydrologyInput.OUTSIDE) kind[n] = foreignOrUnowned(lattice, kind, n, geometry);
-				if (owned[n] == 0) continue;
-				int blockX = lattice.blockX(x);
-				if (geometry != null && kind[n] == HydrologyInput.OCEAN && !geometry.sea(blockX, blockZ)
-					|| alreadyOwned.test(HydrologyDomainDescriptor.pack(blockX, blockZ))) owned[n] = 0;
+		for (int n = 0; n < owned.length; n++) {
+			if ((n & CHECK_MASK) == 0) LatticeSampler.checkCancelled(cancelled);
+			if (geometry != null && kind[n] == HydrologyInput.OUTSIDE) kind[n] = foreignOrUnowned(lattice, kind, n, geometry);
+			if (geometry != null && owned[n] != 0 && kind[n] == HydrologyInput.OCEAN
+				&& !geometry.sea(lattice.blockX(n % lattice.width()), lattice.blockZ(n / lattice.width()))) owned[n] = 0;
+			if (owned[n] != 0 && alreadyOwned.test(HydrologyDomainDescriptor.pack(lattice.blockX(n % lattice.width()), lattice.blockZ(n / lattice.width())))) {
+				owned[n] = 0;
 			}
 		}
 		LatticeSampler.checkCancelled(cancelled);
 		return new Result(kind, owned, riverContinents, landNodes);
-	}
-
-	/** Drainage terminals remain wet input even when a different landmass owns the marine write. */
-	private static void requireFineTerminals(PreparationLattice lattice, byte[] kind, LandmassOwnership geometry,
-		BooleanSupplier cancelled) throws FluvialPreparationRefusedException {
-		int width = lattice.width(), height = lattice.height();
-		boolean found = false;
-		for (int n = 0; n < kind.length; n++) {
-			if ((n & CHECK_MASK) == 0) LatticeSampler.checkCancelled(cancelled);
-			if (kind[n] != HydrologyInput.OCEAN) continue;
-			int x = n % width, z = n / width;
-			boolean nearLand = false;
-			for (int j = Math.max(0, z - 1); j <= Math.min(height - 1, z + 1) && !nearLand; j++) {
-				for (int i = Math.max(0, x - 1); i <= Math.min(width - 1, x + 1); i++) {
-					if (kind[j * width + i] == HydrologyInput.LAND) { nearLand = true; break; }
-				}
-			}
-			if (!nearLand) continue;
-			if (geometry.guardedOutlet(lattice.blockX(x), lattice.blockZ(z), lattice.spacing())) found = true;
-			else kind[n] = HydrologyInput.UNOWNED_LAND;
-		}
-		if (!found) throw new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.NO_COASTAL_BASIN,
-			"No guarded wet outlet reaches the independent islet's solve lattice");
 	}
 
 	/**
@@ -169,39 +133,6 @@ final class NodeKindBuilder {
 			}
 		}
 		return added;
-	}
-
-	/**
-	 * initialFlood and completePartition in one scan, for a lattice without LAND in its outer {@code clearance} nodes. The partition
-	 * takes every candidate, and the order of the flood only decides which node a contact with the border names.
-	 * Returns the number of LAND nodes, or -1 with nothing changed when a candidate lies in the outer nodes.
-	 */
-	static int connectClear(PreparationLattice lattice, byte[] candidates, int clearance, BooleanSupplier cancelled, BorderContact contact) {
-		int width = lattice.width(), height = lattice.height();
-		LatticeSampler.checkCancelled(cancelled);
-		for (int z = 0; z < height; z++) {
-			int row = z * width;
-			int sides = z < clearance || z >= height - clearance ? width : Math.min(clearance, width);
-			for (int x = 0; x < sides; x++) {
-				if (candidates[row + x] == CANDIDATE || candidates[row + width - 1 - x] == CANDIDATE) return -1;
-			}
-		}
-		int land = 0;
-		for (int z = 0; z < height; z++) {
-			LatticeSampler.checkCancelled(cancelled);
-			int row = z * width, first = -1, last = -1;
-			for (int x = 0; x < width; x++) {
-				if (candidates[row + x] != CANDIDATE) continue;
-				candidates[row + x] = CONNECTED;
-				if (first < 0) first = x;
-				last = x;
-				land++;
-			}
-			if (first < 0) continue;
-			contact.include(first, z);
-			contact.include(last, z);
-		}
-		return land;
 	}
 
 	static int initialFlood(PreparationLattice lattice, byte[] candidates, long[] coarseLand, int coarseSpacing,
@@ -286,7 +217,7 @@ final class NodeKindBuilder {
 		private final int[] extentX = {Integer.MAX_VALUE, Integer.MIN_VALUE, 0, 0};
 		private final int[] extentZ = {0, 0, Integer.MAX_VALUE, Integer.MIN_VALUE};
 
-		void include(int i, int j) {
+		private void include(int i, int j) {
 			if (i < this.extentX[WEST]) this.setExtent(WEST, i, j);
 			if (i > this.extentX[EAST]) this.setExtent(EAST, i, j);
 			if (j < this.extentZ[NORTH]) this.setExtent(NORTH, i, j);

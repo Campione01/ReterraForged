@@ -33,6 +33,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Fluvial
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader.ImportProgress;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /** Checks a persistent Overworld before the client hands the world and its datapacks to the integrated server. */
@@ -62,16 +63,35 @@ public final class FluvialWorldPreflight {
 
 	@Nullable
 	public static Refusal check(LevelStorageAccess storage, WorldStem stem, boolean creatingWorld) {
+		return check(storage, stem, creatingWorld, ImportProgress.NONE);
+	}
+
+	@Nullable
+	static Refusal check(LevelStorageAccess storage, WorldStem stem, boolean creatingWorld, ImportProgress progress) {
 		RegistryAccess registries = stem.registries().compositeAccess();
-		Preset preset = registries.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY))
-			.map(holder -> holder.value()).orElse(null);
+		Preset preset = activePreset(registries);
 		if (preset == null || preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
 			return checkInactivePreset(storage, creatingWorld);
 		}
-		if (registries.lookup(Registries.LEVEL_STEM).flatMap(stems -> stems.get(LevelStem.OVERWORLD)).isEmpty()) {
+		if (!hasOverworld(registries)) {
 			return null;
 		}
-		return Realistic.check(storage, stem, preset, creatingWorld);
+		return Realistic.check(storage, stem, preset, creatingWorld, progress);
+	}
+
+	static boolean needsImportScreen(WorldStem stem) {
+		RegistryAccess registries = stem.registries().compositeAccess();
+		Preset preset = activePreset(registries);
+		return preset != null && preset.rivers().hydrologyMode == HydrologyMode.REALISTIC && hasOverworld(registries);
+	}
+
+	private static @Nullable Preset activePreset(RegistryAccess registries) {
+		return registries.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY))
+			.map(holder -> holder.value()).orElse(null);
+	}
+
+	private static boolean hasOverworld(RegistryAccess registries) {
+		return registries.lookup(Registries.LEVEL_STEM).flatMap(stems -> stems.get(LevelStem.OVERWORLD)).isPresent();
 	}
 
 	private static @Nullable Refusal checkInactivePreset(@Nullable LevelStorageAccess storage, boolean creatingWorld) {
@@ -180,13 +200,14 @@ public final class FluvialWorldPreflight {
 		}
 
 		@Nullable
-		static Refusal check(LevelStorageAccess storage, WorldStem stem, Preset preset, boolean creatingWorld) {
+		static Refusal check(LevelStorageAccess storage, WorldStem stem, Preset preset, boolean creatingWorld, ImportProgress progress) {
 			// The world's own noise registry, as the server binds with it: its datapack files lie wherever the loader keeps them.
 			HolderGetter<Noise> noises = stem.registries().compositeAccess().lookup(RTFRegistries.NOISE)
 				.<HolderGetter<Noise>>map(lookup -> lookup).orElse(null);
 			FluvialOverlayRequest request = new FluvialOverlayRequest(storage.getLevelPath(LevelResource.ROOT), stem.resourceManager(),
 				WorldFluvialBinding.DIMENSION_ID, stem.worldData().worldGenOptions().seed(), preset, noises);
-			return verify(request, creatingWorld, creatingWorld && isFresh(storage, false), WorldFluvialRepositoryLoader.standard()::verify);
+			return verify(request, creatingWorld, creatingWorld && isFresh(storage, false),
+				candidate -> WorldFluvialRepositoryLoader.standard().verify(candidate, progress));
 		}
 
 		// The fixed set's binding in its committed location is evidence of an older build's world even if the file is damaged.

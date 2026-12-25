@@ -11,10 +11,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
@@ -91,8 +89,6 @@ final class SolvedLandmasses implements LandmassSource {
 	volatile CountDownLatch gate;
 	/** Counted down once by every computation as it begins. */
 	volatile CountDownLatch begun;
-	/** Where the memory is counted. The shared account reads this JVM's real heap; a test that sets its own free memory needs its own. */
-	HeapReservations account = HeapReservations.shared();
 
 	Land add(int terrain) {
 		Land land = new Land(terrain);
@@ -112,11 +108,6 @@ final class SolvedLandmasses implements LandmassSource {
 	}
 
 	@Override
-	public HeapReservations reservations() {
-		return this.account;
-	}
-
-	@Override
 	public List<Plan> locate(int gridX, int gridZ) {
 		Land touched = this.lands.stream().filter(land -> land.mask.contains(gridX, gridZ)).findFirst().orElseThrow();
 		return List.of(new Plan(touched.id, touched.start, touched.mask, touched.planRefusal));
@@ -132,7 +123,7 @@ final class SolvedLandmasses implements LandmassSource {
 			begun.countDown();
 		}
 		try {
-			if (gate != null && !TestDeadlines.await(gate, 60, TimeUnit.SECONDS)) {
+			if (gate != null && !gate.await(60, TimeUnit.SECONDS)) {
 				throw new LandmassUnavailableException("the held computation was never released");
 			}
 		} catch (InterruptedException interrupted) {

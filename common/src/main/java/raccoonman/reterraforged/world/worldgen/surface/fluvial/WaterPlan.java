@@ -1,7 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import java.util.Arrays;
-import java.util.BitSet;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
 
 /**
  * The surface-stage plan for the 16 x 16 columns of one chunk: where water goes, how it is placed, and which air must become
@@ -11,8 +12,6 @@ public final class WaterPlan {
 	public static final int CHUNK_SIZE = 16;
 	public static final int COLUMNS = CHUNK_SIZE * CHUNK_SIZE;
 	private static final WaterColumnType[] TYPES = WaterColumnType.values();
-	// An ineligible one-block ice cap becomes a source and retains the original stone bed.
-	static final byte SOURCE_OVER_UNCHANGED_BED = 13;
 
 	private final int minBlockX, minBlockZ;
 	private final byte[] type = new byte[COLUMNS];
@@ -21,22 +20,10 @@ public final class WaterPlan {
 	private final int[] surface = new int[COLUMNS];
 	private final int[] sealBottom = new int[COLUMNS];
 	private final int[] sealTop = new int[COLUMNS];
-	private final byte[][] profile;
-	// Q4 only: a contiguous source prefix, a falling run, and one tip code.
-	private final int[] sourceTop, high;
-	private final byte[] tips;
-	private final BitSet keepLiquid = new BitSet();
+	private final byte[][] profile = new byte[COLUMNS][];
 	private boolean empty = true;
 
 	WaterPlan(int minBlockX, int minBlockZ) {
-		this(minBlockX, minBlockZ, false);
-	}
-
-	WaterPlan(int minBlockX, int minBlockZ, boolean trial) {
-		this.profile = trial ? null : new byte[COLUMNS][];
-		this.sourceTop = trial ? new int[COLUMNS] : null;
-		this.high = trial ? new int[COLUMNS] : null;
-		this.tips = trial ? new byte[COLUMNS] : null;
 		this.minBlockX = minBlockX;
 		this.minBlockZ = minBlockZ;
 		Arrays.fill(this.sealTop, -1);
@@ -52,30 +39,6 @@ public final class WaterPlan {
 
 	void setProfile(int column, byte[] blocks) {
 		this.profile[column] = blocks;
-	}
-
-	void trialProfile(int column, int sources, int top, byte tip) {
-		this.sourceTop[column] = sources;
-		this.high[column] = top;
-		this.tips[column] = tip;
-	}
-
-	/** Q4 never marks keepLiquid, so the BitSet retains only its initial word. */
-	public static long aprioriTrialBytes() {
-		return 128 + 48 + 48 + 3L * (32 + COLUMNS) + 6L * (32 + 4 * COLUMNS);
-	}
-
-	public long actualTrialBytes() {
-		if (this.profile != null) throw new IllegalStateException("Not a trial plan");
-		return aprioriTrialBytes();
-	}
-
-	void keepLiquid(int column) {
-		this.keepLiquid.set(column);
-	}
-
-	boolean keepsLiquid(int column) {
-		return this.keepLiquid.get(column);
 	}
 
 	void setSeal(int column, int bottom, int top) {
@@ -121,31 +84,31 @@ public final class WaterPlan {
 
 	/**
 	 * The settled blocks of a water column from the block above its bed upwards: {@link #SOURCE}, {@link #FALLING}, {@link #ICE} or
-	 * flowing water of amount 1..7 (codes 2..8, block level 8 - amount). Use {@link #level} to include sources with preserved
-	 * stone beds. A copy.
+	 * flowing water of amount 1..7 (codes 2..8, block level 8 - amount). A copy.
 	 */
 	public byte[] profile(int column) {
-		if (this.profile != null) return this.profile[column] == null ? new byte[0] : this.profile[column].clone();
-		if (!hasWater(column)) return new byte[0];
-		byte[] result = new byte[this.high[column] - this.bed[column]];
-		int prefix = this.sourceTop[column] - this.bed[column];
-		Arrays.fill(result, 0, prefix, SOURCE);
-		Arrays.fill(result, prefix, result.length, FALLING);
-		result[result.length - 1] = this.tips[column];
-		return result;
+		return this.profile[column] == null ? new byte[0] : this.profile[column].clone();
 	}
 
 	/** The highest settled water or ice block of a water column: its {@link #surface}, or higher under a fall, or lower where water drains. */
 	public int waterTop(int column) {
-		if (this.profile == null) return hasWater(column) ? this.high[column] : this.bed[column];
 		return this.bed[column] + (this.profile[column] == null ? 0 : this.profile[column].length);
+	}
+
+	/** The water top used for navigation; falling-water columns retain direction data for an explicit upstream step lift. */
+	int currentSurface(int column, int minY, int maxY) {
+		byte[] blocks = this.profile[column];
+		if (blocks == null || blocks.length == 0) return ChunkCurrent.NO_SURFACE;
+		byte top = blocks[blocks.length - 1];
+		int y = this.bed[column] + blocks.length;
+		return top != ICE && y >= minY && y < maxY ? y : ChunkCurrent.NO_SURFACE;
 	}
 
 	public static final byte SOURCE = FluvialWaterSettler.SOURCE, FALLING = FluvialWaterSettler.FALLING, ICE = FluvialWaterSettler.ICE;
 
 	/** The block level of a settled water code (0 for a source, 8 for falling water), or -1 for ice. */
 	public static int level(byte code) {
-		return code == SOURCE || code == SOURCE_OVER_UNCHANGED_BED ? 0 : code == FALLING ? 8 : code == ICE ? -1 : 8 - FluvialWaterSettler.amount(code);
+		return code == SOURCE ? 0 : code == FALLING ? 8 : code == ICE ? -1 : 8 - FluvialWaterSettler.amount(code);
 	}
 
 	/** The FluvialLandform of a water column. */
@@ -166,28 +129,12 @@ public final class WaterPlan {
 		return this.sealTop[column] >= this.sealBottom[column];
 	}
 
-	/** No profile copies in the verification loop. All warm tip fields are canonical. */
-	public boolean sameProfile(int column, WaterPlan other) {
-		if (this.profile != null && other.profile != null) return Arrays.equals(this.profile[column], other.profile[column]);
-		if (this.profile != null || other.profile != null) return Arrays.equals(profile(column), other.profile(column));
-		if (!hasWater(column) || !other.hasWater(column)) return hasWater(column) == other.hasWater(column);
-		return this.high[column] - this.bed[column] == other.high[column] - other.bed[column]
-			&& this.sourceTop[column] - this.bed[column] == other.sourceTop[column] - other.bed[column]
-			&& this.tips[column] == other.tips[column];
-	}
-
-	private boolean sameProfiles(WaterPlan other) {
-		if (this.profile != null && other.profile != null) return Arrays.deepEquals(this.profile, other.profile);
-		for (int i = 0; i < COLUMNS; i++) if (!sameProfile(i, other)) return false;
-		return true;
-	}
-
 	@Override
 	public boolean equals(Object other) {
 		return other instanceof WaterPlan plan && plan.minBlockX == this.minBlockX && plan.minBlockZ == this.minBlockZ
 			&& Arrays.equals(plan.type, this.type) && Arrays.equals(plan.landform, this.landform) && Arrays.equals(plan.bed, this.bed)
 			&& Arrays.equals(plan.surface, this.surface) && Arrays.equals(plan.sealBottom, this.sealBottom)
-			&& Arrays.equals(plan.sealTop, this.sealTop) && sameProfiles(plan) && plan.keepLiquid.equals(this.keepLiquid);
+			&& Arrays.equals(plan.sealTop, this.sealTop) && Arrays.deepEquals(plan.profile, this.profile);
 	}
 
 	@Override
@@ -202,7 +149,7 @@ public final class WaterPlan {
 			if (this.hasWater(column) || this.hasSeal(column)) {
 				text.append(' ').append(column % CHUNK_SIZE).append(',').append(column / CHUNK_SIZE).append(':').append(this.type(column));
 				if (this.hasWater(column)) {
-					text.append(' ').append(this.bed[column]).append('-').append(this.surface[column]).append(" settled ").append(Arrays.toString(profile(column)));
+					text.append(' ').append(this.bed[column]).append('-').append(this.surface[column]).append(" settled ").append(Arrays.toString(this.profile[column]));
 				}
 				if (this.hasSeal(column)) {
 					text.append(" seal ").append(this.sealBottom[column]).append('-').append(this.sealTop[column]);

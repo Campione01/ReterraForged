@@ -5,6 +5,7 @@ import java.util.Optional;
 public enum PresetEditorRoute {
 	WORLD,
 	SURFACE,
+	FILTER,
 	CAVE,
 	CLIMATE,
 	TERRAIN,
@@ -13,23 +14,16 @@ public enum PresetEditorRoute {
 	RIVER,
 	REALISTIC,
 	REALISTIC_ADVANCED,
-	FILTER,
-	STRUCTURE,
 	MISCELLANEOUS;
 
 	public Optional<PresetEditorRoute> previous() {
-		return this.step(-1);
+		int index = this.ordinal() - 1;
+		return index >= 0 ? Optional.of(values()[index]) : Optional.empty();
 	}
 
 	public Optional<PresetEditorRoute> next() {
-		return this.step(1);
-	}
-
-	private Optional<PresetEditorRoute> step(int direction) {
+		int index = this.ordinal() + 1;
 		PresetEditorRoute[] routes = values();
-		for (int index = this.ordinal() + direction; index >= 0 && index < routes.length; index += direction) {
-			if (!HiddenSettings.hides(routes[index])) return Optional.of(routes[index]);
-		}
-		return Optional.empty();
+		return index < routes.length ? Optional.of(routes[index]) : Optional.empty();
 	}
 }

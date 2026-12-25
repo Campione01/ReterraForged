@@ -6,10 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.function.BooleanSupplier;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput.BoundaryMode;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 
 final class SampledInputFingerprint {
 	private SampledInputFingerprint() {
@@ -35,16 +32,6 @@ final class SampledInputFingerprint {
 		}
 		flush(digest, buffer, cancelled);
 		return ArtifactFingerprint.ofBytes(digest.digest());
-	}
-
-	/** Binds the controls and weights actually used by the successful solve before publishing its products. */
-	static ArtifactFingerprint bindRunoff(ArtifactFingerprint original, RunoffProfile profile, HydrologyResult solved) {
-		if (profile == RunoffProfile.LEGACY) return original;
-		if (!(solved.statistics.get("climateRunoff") instanceof ClimateRunoffControls.Receipt receipt)
-			|| receipt.profile() != profile) {
-			throw new IllegalStateException("Prepared fluvial result is missing the selected runoff provenance");
-		}
-		return ArtifactFingerprint.parse(receipt.bindSampledInput(original.value()));
 	}
 
 	private static void flush(MessageDigest digest, ByteBuffer buffer, BooleanSupplier cancelled) {

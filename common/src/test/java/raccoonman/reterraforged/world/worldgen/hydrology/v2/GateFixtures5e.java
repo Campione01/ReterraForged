@@ -246,7 +246,7 @@ final class GateFixtures5e {
         ErosionParameters p = params();
         ErosionState st = saddle(6, 10);
         int n = st.lattice.size;
-        st.supply = new SparseColumn(n, 0f);
+        st.supply = new float[n];
         st.alluvium = new float[n];
         Arrays.fill(st.alluvium, 2f);
         float[] before = st.z.clone();
@@ -274,7 +274,7 @@ final class GateFixtures5e {
                 double lowered = (double) before[i] - st.z[i];
                 float supply = in ? (float) lowered : 0f;
                 float alluvium = in ? (lowered >= 2.0 ? 0f : (float) (2.0 - lowered)) : 2f;
-                if (st.supply.get(i) != supply || st.alluvium[i] != alluvium) wrong++;
+                if (st.supply[i] != supply || st.alluvium[i] != alluvium) wrong++;
             }
             int outlet;
             try (RowParallel par = new RowParallel(1)) {
@@ -370,12 +370,12 @@ final class GateFixtures5e {
             st.z0[i] -= 7f;
             st.z[i] = st.z0[i];
         }
-        st.supply = new SparseColumn(st.lattice.size, 0f);
+        st.supply = new float[st.lattice.size];
         float[] before = st.z.clone();
         RiverCapture.Report r = step(st, params());
         RiverCapture.StepCount c = r.steps.get(0);
         boolean noSupply = true;
-        for (float s : SparseColumns.plain(st.supply)) noSupply &= s == 0f;
+        for (float s : st.supply) noSupply &= s == 0f;
         report("5e capture rollback: a candidate whose cut fails the local verification is restored bit for bit, nothing committed or set loose",
             r.events.isEmpty() && c.examined == 1 && c.rejectedVerify == 1 && sameBits(st.z, before) && st.corridor == null && noSupply, counts(r));
     }
@@ -414,13 +414,14 @@ final class GateFixtures5e {
         int id = a.addLake(160f, at(23, 8));
         for (int x = 21; x <= 22; x++) {
             a.flags[at(x, 8)] |= NodeFlags.LAKE;
-            a.lakeId.set(at(x, 8), id);
+            a.lakeId[at(x, 8)] = id;
         }
         float[] za = a.z.clone();
         RiverCapture.Report ra = step(a, params());
         ErosionState b = saddle(6, 10);
-        b.minElevation = new SparseColumn(b.lattice.size, Float.NEGATIVE_INFINITY);
-        b.minElevation.set(at(20, 7), 140f);
+        b.minElevation = new float[b.lattice.size];
+        Arrays.fill(b.minElevation, Float.NEGATIVE_INFINITY);
+        b.minElevation[at(20, 7)] = 140f;
         float[] zb = b.z.clone();
         RiverCapture.Report rb = step(b, params());
         ErosionState c = saddle(6, 10);
@@ -530,12 +531,13 @@ final class GateFixtures5e {
         HydrologyInput in = new HydrologyInput(0.0, 0.0, GateFixtures.SPACING, w, h, GateFixtures.SEA, base, kind, owned, rock, rain, p, np,
             new ReadParameters(), null, null, HydrologyInput.BoundaryMode.OWNED_DIVIDE);
         HydrologySolver.Detailed d = HydrologySolver.solveDetailed(in);
+        boolean[] band = d.state.bandBase;
         int wrong = 0;
         int bands = 0;
         for (int i = 0; i < n; i++) {
             boolean want = d.kinds[i] == HydrologyInput.UNOWNED_LAND || d.kinds[i] == HydrologyInput.FOREIGN_LAND
-                || d.foreignFrozen != null && d.foreignFrozen.get(i) || d.edgeFrozen != null && d.edgeFrozen.get(i);
-            boolean got = d.state.inBand(i);
+                || d.foreignFrozen != null && d.foreignFrozen[i] || d.edgeFrozen != null && d.edgeFrozen[i];
+            boolean got = band != null && band[i];
             if (want) bands++;
             if (want != got || (got && d.kinds[i] == HydrologyInput.OCEAN)) wrong++;
         }
@@ -736,11 +738,11 @@ final class GateFixtures5e {
         }
         st.alluvium = new float[st.lattice.size];
         Arrays.fill(st.alluvium, 2f);
-        st.supply = new SparseColumn(st.lattice.size, 0f);
+        st.supply = new float[st.lattice.size];
         try (RowParallel par = new RowParallel(1)) {
             FlowRouting stale = route(st, p, par);
             st.z[at(21, 1)] = 92f;
-            float[] before = st.z.clone(), cover = st.alluvium.clone(), supply = SparseColumns.plain(st.supply);
+            float[] before = st.z.clone(), cover = st.alluvium.clone(), supply = st.supply.clone();
             FlowRouting pre = route(st, p, par);
             RiverCapture.Report r = new RiverCapture.Report();
             new RiverCapture(st.lattice).apply(st, stale, p, 19, 1.0, Double.NaN, null, null, null, 1, r, par);
@@ -752,7 +754,7 @@ final class GateFixtures5e {
                 .append(", events ").append(r.events.size()).append(", snapshotStale ").append(count.snapshotStale);
             if (band) return moved && r.events.isEmpty() && count.rejectedOutlet > 0 && st.corridor == null
                 && outletOf(next, victim) == outletOf(pre, victim) && sameBits(before, st.z)
-                && sameBits(cover, st.alluvium) && sameBits(supply, SparseColumns.plain(st.supply));
+                && sameBits(cover, st.alluvium) && sameBits(supply, st.supply);
             if (!moved || r.events.size() != 1) return false;
             RiverCapture.Event e = r.events.get(0);
             detail.append(", recorded ").append(xy(st, e.newOutlet));
@@ -825,13 +827,13 @@ final class GateFixtures5e {
         mark[at(20, 7)] = true;
         boolean[] earlier = mark.clone();
         st.alluvium = new float[st.lattice.size];
-        st.supply = new SparseColumn(st.lattice.size, 0f);
+        st.supply = new float[st.lattice.size];
         Arrays.fill(st.alluvium, 2f);
-        float[] before = st.z.clone(), cover = st.alluvium.clone(), supply = SparseColumns.plain(st.supply);
+        float[] before = st.z.clone(), cover = st.alluvium.clone(), supply = st.supply.clone();
         RiverCapture.Report r = step(st, params("upliftAdditive", "true"), 1, 1, 0.9925, 1.0, rtf, mark);
         report("5e capture under forcing B: refusal preserves prior zone mark and cover",
             r.events.isEmpty() && r.steps.get(0).rejectedVerifyRescale > 0 && Arrays.equals(mark, earlier)
-                && sameBits(st.z, before) && sameBits(st.alluvium, cover) && sameBits(SparseColumns.plain(st.supply), supply) && st.corridor == null,
+                && sameBits(st.z, before) && sameBits(st.alluvium, cover) && sameBits(st.supply, supply) && st.corridor == null,
             counts(r) + ", prior mark " + mark[at(20, 7)]);
     }
 
@@ -873,7 +875,7 @@ final class GateFixtures5e {
     static void lakeApproach() {
         ErosionState st = saddle(6, 10);
         int head = at(20, 3), outlet = at(20, 2);
-        st.lakeId.set(head, st.addLake(st.z[head], outlet));
+        st.lakeId[head] = st.addLake(st.z[head], outlet);
         st.flags[head] |= NodeFlags.LAKE;
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         float[] before = st.z.clone();

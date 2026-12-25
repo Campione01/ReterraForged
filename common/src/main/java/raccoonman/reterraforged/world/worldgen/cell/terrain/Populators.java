@@ -63,20 +63,6 @@ public class Populators {
 		}
 		return new OceanPopulator(TerrainType.DEEP_OCEAN, height, seabedLimit);
 	}
-
-	/** Global upper bound for makeDeepOcean. Its clamped noise signals are in [0,1]. */
-	public static boolean deepOceanIsSubmerged(float water, int depth) {
-		return deepOceanUpper(water, depth) <= water;
-	}
-
-	public static float deepOceanUpper(float water, int depth) {
-		if (!(water > 0 && water <= 1)) return Float.NaN;
-		float high = Math.max(water * 0.7F + water * 0.2F, water * 0.7F + water * 0.15F);
-		// Linear blend rounds b-a, then its product by t in [0,1], then the addition.
-		float blended = high + 4 * Math.ulp(high);
-		float scale = Math.max(0, depth) / (float) WorldSettings.Properties.DEFAULT_OCEAN_DEPTH;
-		return Math.max(0, blended * scale + water * (1.0F - scale));
-	}
     
 	public static CellPopulator makeShallowOcean(Levels levels) {
 		 return new OceanPopulator(TerrainType.SHALLOW_OCEAN, Noises.constant(levels.water(-7)));
@@ -128,22 +114,15 @@ public class Populators {
     	return makePlains(seed, ground, settings, settings, verticalScale);
     }
 	
-	/** A length of a landform's recipe, stretched with the landform. Every length of a recipe takes the same stretch, so the noises and their number stay. */
-	private static int blocks(int length, float stretch) {
-		return Math.round(length * stretch);
-	}
-
 	public static TerrainPopulator makePlateau(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale) {
-		float stretch = settings.horizontalScale;
-
-		Noise valley = Noises.perlinRidge(seed.next(), blocks(500, stretch), 1);
+		Noise valley = Noises.perlinRidge(seed.next(), 500, 1);
 		valley = Noises.invert(valley);
-		valley = Noises.warpPerlin(valley, seed.next(), blocks(100, stretch), 1, 150.0F * stretch);
-		valley = Noises.warpPerlin(valley, seed.next(), blocks(20, stretch), 1, 15.0F * stretch);
-
-		Noise top = Noises.perlinRidge(seed.next(), blocks(150, stretch), 3, 2.45F);
-		top = Noises.warpPerlin(top, seed.next(), blocks(300, stretch), 1, 150.0F * stretch);
-		top = Noises.warpPerlin(top, seed.next(), blocks(40, stretch), 2, 20.0F * stretch);
+		valley = Noises.warpPerlin(valley, seed.next(), 100, 1, 150.0F);
+		valley = Noises.warpPerlin(valley, seed.next(), 20, 1, 15.0F);
+		
+		Noise top = Noises.perlinRidge(seed.next(), 150, 3, 2.45F);
+		top = Noises.warpPerlin(top, seed.next(), 300, 1, 150.0F);
+		top = Noises.warpPerlin(top, seed.next(), 40, 2, 20.0F);
 		top = Noises.mul(top, 0.15F);
 		
 		Noise valleyScaler = Noises.clamp(valley, 0.02F, 0.1F);
@@ -151,11 +130,11 @@ public class Populators {
 		
 		top = Noises.mul(top, valleyScaler);
 		
-		Noise surface = Noises.perlin(seed.next(), blocks(20, stretch), 3);
+		Noise surface = Noises.perlin(seed.next(), 20, 3);
 		surface = Noises.mul(surface, 0.05F);
-		surface = Noises.warpPerlin(surface, seed.next(), blocks(40, stretch), 2, 20.0F * stretch);
-
-		Noise cubic = Noises.cubic(seed.next(), blocks(500, stretch), 1);
+		surface = Noises.warpPerlin(surface, seed.next(), 40, 2, 20.0F);
+		
+		Noise cubic = Noises.cubic(seed.next(), 500, 1);
 		cubic = Noises.mul(cubic, 0.6F);
 		cubic = Noises.add(cubic, 0.3F);
 		
@@ -174,34 +153,30 @@ public class Populators {
 	}
 	
 	public static TerrainPopulator makeHills1(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale) {
-		float stretch = settings.horizontalScale;
-
-		Noise height = Noises.perlin(seed.next(), blocks(200, stretch), 3);
-
-		Noise scaler = Noises.billow(seed.next(), blocks(400, stretch), 3);
+		Noise height = Noises.perlin(seed.next(), 200, 3);
+		
+		Noise scaler = Noises.billow(seed.next(), 400, 3);
 		scaler = Noises.alpha(scaler, 0.5F);
-
+		
 		height = Noises.mul(height, scaler);
-		height = Noises.warpPerlin(height, seed.next(), blocks(30, stretch), 3, 20.0F * stretch);
-		height = Noises.warpPerlin(height, seed.next(), blocks(400, stretch), 3, 200.0F * stretch);
+		height = Noises.warpPerlin(height, seed.next(), 30, 3, 20.0F);
+		height = Noises.warpPerlin(height, seed.next(), 400, 3, 200.0F);
 		height = Noises.mul(height, 0.6F * verticalScale);
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(TerrainType.HILLS, ground, height, DEFAULT_EROSION, DEFAULT_WEIRDNESS, settings);
 	}
 
 	public static TerrainPopulator makeHills2(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale) {
-		float stretch = settings.horizontalScale;
+		Noise height = Noises.cubic(seed.next(), 128, 2);
 
-		Noise height = Noises.cubic(seed.next(), blocks(128, stretch), 2);
-
-		Noise scaler1 = Noises.perlin(seed.next(), blocks(32, stretch), 4);
+		Noise scaler1 = Noises.perlin(seed.next(), 32, 4);
 		scaler1 = Noises.alpha(scaler1, 0.075F);
 		height = Noises.mul(height, scaler1);
+		
+		height = Noises.warpPerlin(height, seed.next(), 30, 3, 20.0F);
+		height = Noises.warpPerlin(height, seed.next(), 400, 3, 200.0F);
 
-		height = Noises.warpPerlin(height, seed.next(), blocks(30, stretch), 3, 20.0F * stretch);
-		height = Noises.warpPerlin(height, seed.next(), blocks(400, stretch), 3, 200.0F * stretch);
-
-		Noise scaler2 = Noises.perlinRidge(seed.next(), blocks(512, stretch), 2);
+		Noise scaler2 = Noises.perlinRidge(seed.next(), 512, 2);
 		scaler2 = Noises.alpha(scaler2, 0.8F);
 		height = Noises.mul(height, scaler2);
 		
@@ -211,16 +186,14 @@ public class Populators {
 	}
 
 	public static TerrainPopulator makeDales(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings) {
-		float stretch = settings.horizontalScale;
-
-		Noise hills1 = Noises.billow(seed.next(), blocks(300, stretch), 4, 4.0F, 0.8F);
+		Noise hills1 = Noises.billow(seed.next(), 300, 4, 4.0F, 0.8F);
 		hills1 = Noises.powCurve(hills1, 0.5F);
 		hills1 = Noises.mul(hills1, 0.75F);
 		
-		Noise hills2 = Noises.billow(seed.next(), blocks(350, stretch), 3, 4.0F, 0.8F);
+		Noise hills2 = Noises.billow(seed.next(), 350, 3, 4.0F, 0.8F);
 		hills2 = Noises.pow(hills2, 1.25F);
-
-		Noise selector = Noises.perlin(seed.next(), blocks(400, stretch), 1);
+		
+		Noise selector = Noises.perlin(seed.next(), 400, 1);
 		selector = Noises.clamp(selector, 0.3F, 0.6F);
 		selector = Noises.map(selector, 0.0F, 1.0F);
 		
@@ -230,28 +203,26 @@ public class Populators {
 		
 		Noise height = hillsBlend;
 		height = Noises.pow(height, 1.125F);
-		height = Noises.warpPerlin(height, warpSeed, blocks(300, stretch), 1, 100.0F * stretch);
+		height = Noises.warpPerlin(height, warpSeed, 300, 1, 100.0F);
 		Noise finalHeight = Noises.mul(height, 0.4F);
 		finalHeight = Noises.cache2d(finalHeight);
 		return TerrainPopulator.make(TerrainType.HILLS, ground, finalHeight, Noises.threshold(selector, Erosion.LEVEL_2.mid(), Erosion.LEVEL_4.mid(), 0.5F), Noises.min(Noises.mul(height, -1.0F), Noises.constant(-0.06F)), settings);
 	}
 
 	public static TerrainPopulator makeBadlands(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings) {
-		float stretch = settings.horizontalScale;
-
-		Noise mask = Noises.perlin(seed.next(), blocks(270, stretch), 3);
+		Noise mask = Noises.perlin(seed.next(), 270, 3);
 		mask = Noises.clamp(mask, 0.35F, 0.65F);
 		mask = Noises.map(mask, 0.0F, 1.0F);
-
-		Noise hills = Noises.perlinRidge(seed.next(), blocks(275, stretch), 4);
-		hills = Noises.warpPerlin(hills, seed.next(), blocks(400, stretch), 2, 100.0F * stretch);
-		hills = Noises.warpPerlin(hills, seed.next(), blocks(18, stretch), 1, 20.0F * stretch);
+		
+		Noise hills = Noises.perlinRidge(seed.next(), 275, 4);
+		hills = Noises.warpPerlin(hills, seed.next(), 400, 2, 100.0F);
+		hills = Noises.warpPerlin(hills, seed.next(), 18, 1, 20.0F);
 		hills = Noises.mul(hills, mask);
-
+		
 		float modulation = 0.4F;
 		float alpha = 1.0F - modulation;
-
-		Noise mod1 = Noises.warpPerlin(hills, seed.next(), blocks(100, stretch), 1, 50.0F * stretch);
+		
+		Noise mod1 = Noises.warpPerlin(hills, seed.next(), 100, 1, 50.0F);
 		mod1 = Noises.mul(mod1, modulation);
 		
 		Noise lowFreq = Noises.steps(hills, 4, 0.6F, 0.7F);
@@ -265,7 +236,7 @@ public class Populators {
 		Noise detail = Noises.add(lowFreq, highFreq);
 		detail = Noises.alpha(detail, 0.5F);
 		
-		Noise scaler = Noises.perlin(seed.next(), blocks(200, stretch), 3);
+		Noise scaler = Noises.perlin(seed.next(), 200, 3);
 		scaler = Noises.mul(scaler, modulation);
 		
 		Noise mod2 = Noises.mul(hills, scaler);
@@ -284,24 +255,22 @@ public class Populators {
 	
 	// TODO only use erosion + ridge combos that respect continentalness
 	public static TerrainPopulator makeTorridonian(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings) {
-		float stretch = settings.horizontalScale;
-
-		Noise plains = Noises.perlin(seed.next(), blocks(100, stretch), 3);
-		plains = Noises.warpPerlin(plains, seed.next(), blocks(300, stretch), 1, 150.0F * stretch);
-		plains = Noises.warpPerlin(plains, seed.next(), blocks(20, stretch), 1, 40.0F * stretch);
+		Noise plains = Noises.perlin(seed.next(), 100, 3);
+		plains = Noises.warpPerlin(plains, seed.next(), 300, 1, 150.0F);
+		plains = Noises.warpPerlin(plains, seed.next(), 20, 1, 40.0F);
 		plains = Noises.mul(plains, 0.15F);
-
-		Noise hills = Noises.perlin(seed.next(), blocks(150, stretch), 4);
-		hills = Noises.warpPerlin(hills, seed.next(), blocks(300, stretch), 1, 200.0F * stretch);
-		hills = Noises.warpPerlin(hills, seed.next(), blocks(20, stretch), 2, 20.0F * stretch);
+		
+		Noise hills = Noises.perlin(seed.next(), 150, 4);
+		hills = Noises.warpPerlin(hills, seed.next(), 300, 1, 200.0F);
+		hills = Noises.warpPerlin(hills, seed.next(), 20, 2, 20.0F);
 		hills = Noises.boost(hills);
-
-		Noise selector = Noises.perlin(seed.next(), blocks(200, stretch), 3);
-
-		Noise modulation = Noises.perlin(seed.next(), blocks(120, stretch), 1);
+		
+		Noise selector = Noises.perlin(seed.next(), 200, 3);
+		
+		Noise modulation = Noises.perlin(seed.next(), 120, 1);
 		modulation = Noises.mul(modulation, 0.25F);
-
-		Noise mask = Noises.perlin(seed.next(), blocks(200, stretch), 1);
+		
+		Noise mask = Noises.perlin(seed.next(), 200, 1);
 		mask = Noises.mul(mask, 0.5F);
 		mask = Noises.add(mask, 0.5F);
 		
@@ -323,7 +292,7 @@ public class Populators {
     private static final float MOUNTAINS_V = 1.3F;
     private static final int MOUNTAINS3_H = 600;
     private static final float MOUNTAINS3_V = 1.185F;
-	private static TerrainPopulator makeMountains(Terrain terrainType, @Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+	private static TerrainPopulator makeMountains(Terrain terrainType, @Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
 		int scaleH = legacyScaling ? Math.round(410.0F * settings.horizontalScale) : Math.round(MOUNTAINS_H * settings.horizontalScale);
 
 		Noise height = Noises.perlinRidge(seed.next(), scaleH, 4, 2.35F, 1.15F);
@@ -334,21 +303,37 @@ public class Populators {
 		height = Noises.mul(height, scaler);
 		height = Noises.warpPerlin(height, seed.next(), 350, 1, 150.0F);
 		if(makeFancy) {
-			height = makeFancy(seed, height);
+			height = makeFancy(seed, height, erosionStrength);
 		}
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(terrainType, ground, Noises.mul(height, (legacyScaling ? 0.7F : MOUNTAINS_V) * verticalScale), Erosion.LEVEL_1.source(), Noises.min(Noises.mul(height, Noises.constant(-1.0F)), Noises.constant(-0.08F)), settings);
 	}
 	
 	public static TerrainPopulator makeMountains(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) { 
-		return makeMountains(TerrainType.MOUNTAINS_1, seed, ground, settings, horizontalScale, verticalScale, makeFancy, legacyScaling);
+		return makeMountains(TerrainType.MOUNTAINS_1, seed, ground, settings, horizontalScale, verticalScale, makeFancy, legacyScaling, 0.65F);
 	}
-	
-	public static TerrainPopulator makeMountainChain(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) { 
-		return makeMountains(TerrainType.MOUNTAIN_CHAIN, seed, ground, settings, legacyScaling ? horizontalScale : horizontalScale * 2.25F, verticalScale, makeFancy, legacyScaling);
+
+	public static TerrainPopulator[] mountainProfiles(Seed seed, Noise ground, TerrainSettings.Terrain settings, float scale, boolean fancy, boolean legacy, float erosion) {
+		return new TerrainPopulator[] {
+			makeMountains(TerrainType.MOUNTAINS_1, seed, ground, settings, 1.0F, scale, fancy, legacy, erosion),
+			makeMountains2(seed, ground, settings, scale, fancy, legacy, erosion),
+			makeMountains3(seed, ground, settings, scale, fancy, legacy, erosion)
+		};
 	}
-	
+
+	public static TerrainPopulator makeMountainChain(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+		return makeMountainChain(seed, ground, settings, horizontalScale, verticalScale, makeFancy, legacyScaling, 0.65F);
+	}
+
+	public static TerrainPopulator makeMountainChain(Seed seed, Noise ground, TerrainSettings.Terrain settings, float horizontalScale, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
+		return makeMountains(TerrainType.MOUNTAIN_CHAIN, seed, ground, settings, legacyScaling ? horizontalScale : horizontalScale * 2.25F, verticalScale, makeFancy, legacyScaling, erosionStrength);
+	}
+
 	public static TerrainPopulator makeMountains2(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+		return makeMountains2(seed, ground, settings, verticalScale, makeFancy, legacyScaling, 0.65F);
+	}
+
+	private static TerrainPopulator makeMountains2(Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
 		Noise cell = Noises.worleyEdge(seed.next(), legacyScaling ? 360 : Math.round(360 * settings.horizontalScale), EdgeFunction.DISTANCE_2, DistanceFunction.EUCLIDEAN);
 		cell = Noises.mul(cell, 1.2F);
 		cell = Noises.clamp(cell, 0.0F, 1.0F);
@@ -365,13 +350,17 @@ public class Populators {
 		height = Noises.mul(height, surface);
 		height = Noises.pow(height, 1.1F);
 		if(makeFancy) { 
-			height = makeFancy(seed, height);
+			height = makeFancy(seed, height, erosionStrength);
 		}
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(TerrainType.MOUNTAINS_2, ground, Noises.mul(height, 0.645F * verticalScale), Erosion.LEVEL_2.source(), Noises.min(Noises.mul(height, Noises.constant(-1.0F)), Noises.constant(-0.08F)), settings);
 	}
 	
     public static TerrainPopulator makeMountains3(@Deprecated Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling) {
+        return makeMountains3(seed, ground, settings, verticalScale, makeFancy, legacyScaling, 0.65F);
+    }
+
+    private static TerrainPopulator makeMountains3(Seed seed, Noise ground, TerrainSettings.Terrain settings, float verticalScale, boolean makeFancy, boolean legacyScaling, float erosionStrength) {
     	Noise cell = Noises.worleyEdge(seed.next(), legacyScaling ? 400 : Math.round(MOUNTAINS3_H * settings.horizontalScale), EdgeFunction.DISTANCE_2, DistanceFunction.EUCLIDEAN);
     	cell = Noises.mul(cell, 1.2F);
     	cell = Noises.clamp(cell, 0.0F, 1.0F);
@@ -399,19 +388,23 @@ public class Populators {
     	
     	Noise height = Noises.advancedTerrace(mountains, modulation, mask, slope, 0.20000000298023224F, 0.44999998807907104F, 24, 1);
     	if(makeFancy) {
-        	height = makeFancy(seed, height);
+        	height = makeFancy(seed, height, erosionStrength);
     	}
 		height = Noises.cache2d(height);
 		return TerrainPopulator.make(TerrainType.MOUNTAINS_3, ground, Noises.mul(height, (legacyScaling ? 0.645F : MOUNTAINS3_V) * verticalScale), Erosion.LEVEL_1.source(), Noises.min(Noises.mul(height, Noises.constant(-1.0F)), Noises.constant(-0.08F)), settings);
     }
     
 	public static Noise makeFancy(@Deprecated Seed seed, Noise input) {
+		return makeFancy(seed, input, 0.65F);
+	}
+
+	private static Noise makeFancy(Seed seed, Noise input, float erosionStrength) {
 		Domain domain = Domains.direction(
 			Noises.perlin(seed.next(), 10, 1),
 			Noises.constant(2.0F)
 		);
 		input = Noises.cacheErosionInput(input);
-		Noise erosion = Noises.erosion(input, seed.next(), 2, 0.65F, 128.0F, 0.15F, 3.1F, 0.8F, BlendMode.CONSTANT);
+		Noise erosion = Noises.erosion(input, seed.next(), 2, erosionStrength, 128.0F, 0.15F, 3.1F, 0.8F, BlendMode.CONSTANT);
 		erosion = Noises.warp(erosion, domain);
 		return erosion;
 	}

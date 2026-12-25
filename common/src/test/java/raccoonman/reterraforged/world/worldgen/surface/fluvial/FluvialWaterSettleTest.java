@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,6 +32,7 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
 
 /**
  * The settled water on hand-made rivers over 3 x 3 chunks, each chunk planned and placed on its own: the placed blocks are a fixed
@@ -53,6 +53,24 @@ class FluvialWaterSettleTest {
 		biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
 		biomes.register(Biomes.PLAINS, vanilla.getOrThrow(Biomes.PLAINS).value(), RegistrationInfo.BUILT_IN);
 		biomes.freeze();
+	}
+
+	@Test
+	void currentSurfaceRejectsIceFallsWaterfallLipsAndOutOfBounds() {
+		WaterPlan plan = new WaterPlan(0, 0);
+		for (int column = 0; column < 5; column++) {
+			plan.setWater(column, 62, 63, FluvialLandform.CHANNEL, column == 3 ? WaterColumnType.WATERFALL : WaterColumnType.STILL);
+		}
+		plan.setProfile(0, new byte[]{WaterPlan.SOURCE});
+		plan.setProfile(1, new byte[]{WaterPlan.ICE});
+		plan.setProfile(2, new byte[]{WaterPlan.FALLING});
+		plan.setProfile(3, new byte[]{WaterPlan.SOURCE});
+		assertEquals(63, plan.currentSurface(0, -64, 320));
+		assertEquals(ChunkCurrent.NO_SURFACE, plan.currentSurface(1, -64, 320));
+		assertEquals(63, plan.currentSurface(2, -64, 320), "falling-water columns retain direction data for manual ascent");
+		assertEquals(63, plan.currentSurface(3, -64, 320), "waterfall columns retain direction data for manual ascent");
+		assertEquals(ChunkCurrent.NO_SURFACE, plan.currentSurface(4, -64, 320));
+		assertEquals(ChunkCurrent.NO_SURFACE, plan.currentSurface(0, -64, 63));
 	}
 
 	/** Per absolute block column: the planned top water block (NO_WATER for dry ground) and the bed or ground. */
@@ -122,120 +140,6 @@ class FluvialWaterSettleTest {
 
 	static float height(int y) {
 		return (y + 0.5F) / LEVELS.worldHeight;
-	}
-
-	/** Build the same supply for the dense game settler and the non-freezing Q4 settler. */
-	private static final class TrialGrid {
-		final int width, height;
-		final int[] bed, top;
-		final byte[][] ring;
-		final FluvialWaterSettler.WarmRing supply;
-		int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
-
-		TrialGrid(int width, int height) {
-			this.width = width;
-			this.height = height;
-			this.bed = new int[width * height];
-			this.top = new int[width * height];
-			Arrays.fill(this.top, WaterSurfaceResolver.NO_WATER);
-			this.ring = new byte[width * height][];
-			this.supply = new FluvialWaterSettler.WarmRing(width * height);
-		}
-
-		int column(int x, int z, int floor, int surface) {
-			int i = x + this.width * z;
-			this.bed[i] = floor;
-			this.top[i] = surface;
-			this.low = Math.min(this.low, floor);
-			this.high = Math.max(this.high, surface);
-			return i;
-		}
-
-		void feed(int i, int sourceTop, int high, byte tip) {
-			this.supply.put(i, sourceTop, high, tip);
-			this.high = Math.max(this.high, high);
-			byte[] row = this.ring[i] = new byte[high - this.bed[i]];
-			Arrays.fill(row, FluvialWaterSettler.FALLING);
-			Arrays.fill(row, 0, sourceTop - this.bed[i], FluvialWaterSettler.SOURCE);
-			row[row.length - 1] = tip;
-		}
-
-		FluvialWaterSettler compare() {
-			var dense = new FluvialWaterSettler(this.width, this.height, -27, 13, this.bed, this.top, this.ring);
-			var trial = FluvialWaterSettler.trial(this.width, this.height, -27, 13, this.bed, this.top, this.supply);
-			assertEquals(FluvialWaterSettler.aprioriTrialBytes(this.top.length), trial.actualTrialBytes());
-			assertEquals(FluvialWaterSettler.WarmRing.bytes(this.top.length), this.supply.bytes());
-			this.sameColumns(dense, trial);
-			dense.settle(FluvialWaterPlanner.Freezer.NEVER::freezes);
-			trial.settle(FluvialWaterPlanner.Freezer.NEVER::freezes);
-			this.sameColumns(dense, trial);
-			return trial;
-		}
-
-		private void sameColumns(FluvialWaterSettler dense, FluvialWaterSettler trial) {
-			for (int i = 0; i < this.top.length; i++) {
-				assertEquals(dense.wet(i), trial.wet(i));
-				int end = dense.waterTop(i);
-				assertEquals(end, trial.waterTop(i));
-				assertEquals(dense.contiguousWaterTop(i), trial.contiguousWaterTop(i));
-				int source = this.bed[i];
-				while (source < end && dense.get(i, source + 1) == FluvialWaterSettler.SOURCE) source++;
-				assertEquals(source, trial.sourceTop(i));
-				assertEquals(end == Integer.MIN_VALUE ? FluvialWaterSettler.AIR : dense.get(i, end), trial.tip(i));
-				for (int y = this.low - 1; y <= this.high + 2; y++) {
-					byte expected = dense.get(i, y), actual = trial.get(i, y);
-					if (expected != actual) assertEquals(expected, actual, "column " + i + " at " + y);
-				}
-			}
-		}
-	}
-
-	@Test
-	void warmTrialMatchesDeepWaterFallsAndDrainedSteps() {
-		var deep = new TrialGrid(5, 3);
-		int pool = deep.column(2, 1, -3071, 6200);
-		var placed = deep.compare();
-		assertEquals(6200, placed.sourceTop(pool));
-
-		var falls = new TrialGrid(6, 3);
-		falls.feed(falls.column(0, 1, -5, 14), 14, 14, FluvialWaterSettler.SOURCE);
-		falls.column(1, 1, -1, 14);
-		int drop = falls.column(2, 1, -4, 6);
-		falls.column(3, 1, -5, 6);
-		falls.column(4, 1, 4, 6);
-		falls.feed(falls.column(5, 1, 4, 6), 4, 8, (byte) 7);
-		var settled = falls.compare();
-		assertEquals(14, settled.waterTop(drop));
-		assertEquals(FluvialWaterSettler.FALLING, settled.get(drop, 11));
-
-		var steps = new TrialGrid(5, 3);
-		int dry = steps.column(1, 1, 6, 7);
-		steps.column(2, 1, 5, 6);
-		steps.column(3, 1, 4, 5);
-		var drained = steps.compare();
-		assertEquals(Integer.MIN_VALUE, drained.waterTop(dry));
-		assertEquals(FluvialWaterSettler.AIR, drained.tip(dry));
-		assertEquals(placed.actualTrialBytes(), drained.actualTrialBytes());
-	}
-
-	@Test
-	void warmTrialMatchesSidewaysSpreadAndAnUnfedOuterFall() {
-		var spread = new TrialGrid(4, 4);
-		spread.feed(spread.column(0, 1, 0, 4), 4, 4, FluvialWaterSettler.SOURCE);
-		spread.feed(spread.column(1, 0, 0, 4), 4, 4, FluvialWaterSettler.SOURCE);
-		int corner = spread.column(1, 1, 1, 3);
-		int next = spread.column(2, 1, 2, 3);
-		var filled = spread.compare();
-		assertEquals(4, filled.sourceTop(corner));
-		assertEquals(4, filled.waterTop(next));
-		assertEquals(3, filled.sourceTop(next));
-
-		var unfed = new TrialGrid(6, 3);
-		unfed.column(0, 1, 1, 12);
-		unfed.column(1, 1, 1, 3);
-		unfed.column(2, 1, 1, 3);
-		unfed.column(3, 1, 1, 3);
-		unfed.compare();
 	}
 
 	/** The fixed-point violations in the middle chunk, water running into it from its neighbours included. */

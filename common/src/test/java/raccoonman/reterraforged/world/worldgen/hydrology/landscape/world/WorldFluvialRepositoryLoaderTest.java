@@ -45,8 +45,7 @@ class WorldFluvialRepositoryLoaderTest {
 
 	@BeforeAll
 	static void setUp() throws IOException {
-		RealIslandFixture fixture = RealIslandFixture.get();
-		RepositoryFiles files = RepositoryFiles.write(fixture, temp.resolve("preview"), fixture.result.stored.withCurrentVersion());
+		RepositoryFiles files = RepositoryFiles.write(RealIslandFixture.get(), temp.resolve("preview"));
 		Path pack = temp.resolve("pack");
 		WorldFluvialBundleExporter.export(pack, files.store, files.manifest);
 		bundle = pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);

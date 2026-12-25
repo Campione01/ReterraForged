@@ -28,8 +28,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFl
  * digest of the binding used at initialization.
  * <p>
  * Each entry carries {@link #identityKey()}, which hashes the seed, dimension, input and settings fingerprints, policy,
- * versioned world and producer rules, directory mode, and any seal. The record therefore keeps the producer that began the world
- * when a newer build adds landmasses to it.
+ * versioned world and producer rules, directory mode, and any seal.
  * <p>
  * Outside the identity: the node budget of the preset's quality when the world was created (for information; what exploration
  * uses now is decided by {@link LandmassWorldSettings}), and the entries seeded from the editor, each with its id and the hash of its
@@ -44,7 +43,7 @@ public final class WorldRecord {
 	/** Regular and migrated records share a version and distinguish their artifact directories explicitly. */
 	public static final int FLAT_VERSION = VERSION;
 	/** D12: bounded block-level ownership; coarse identity 6 and fine-only identity 4 remain valid. */
-	public static final int CANONICAL_WORLD_RULE_VERSION = 8;
+	public static final int CANONICAL_WORLD_RULE_VERSION = 7;
 	public static final int MAXIMUM_BYTES = 64 * 1024;
 	public static final int MAXIMUM_SEEDED = 64;
 	private static final int MAGIC = 0x52544657;
@@ -97,7 +96,6 @@ public final class WorldRecord {
 	private final ExplorationRules rules;
 	private final int expressionVersion;
 	private final int canonicalWorldRuleVersion;
-	private final int prodAlgorithmVersion;
 	private final boolean terrainDirectory;
 	private final @Nullable Seal seal;
 	private final int initialNodeBudget;
@@ -113,12 +111,12 @@ public final class WorldRecord {
 	WorldRecord(long seed, String dimension, ArtifactFingerprint inputFingerprint, ArtifactFingerprint settingsFingerprint, ExplorationRules rules,
 		int initialNodeBudget, List<Seeded> seeded, @Nullable Seal seal) {
 		this(seed, dimension, inputFingerprint, settingsFingerprint, rules, WorldFluvialBinding.EXPRESSION_VERSION, CANONICAL_WORLD_RULE_VERSION,
-			StoredFormFiles.PROD_ALGORITHM_VERSION, false, seal, initialNodeBudget, seeded);
+			false, seal, initialNodeBudget, seeded);
 	}
 
 	private WorldRecord(long seed, String dimension, ArtifactFingerprint inputFingerprint, ArtifactFingerprint settingsFingerprint,
-		ExplorationRules rules, int expressionVersion, int canonicalWorldRuleVersion, int prodAlgorithmVersion, boolean terrainDirectory,
-		@Nullable Seal seal, int initialNodeBudget, List<Seeded> seeded) {
+		ExplorationRules rules, int expressionVersion, int canonicalWorldRuleVersion, boolean terrainDirectory, @Nullable Seal seal,
+		int initialNodeBudget, List<Seeded> seeded) {
 		if (dimension == null || dimension.isEmpty() || dimension.length() > 256 || inputFingerprint == null || settingsFingerprint == null
 			|| rules == null || canonicalWorldRuleVersion < 1 || initialNodeBudget < 1 || seeded == null || seeded.size() > MAXIMUM_SEEDED) {
 			throw new IllegalArgumentException("World record identity is invalid");
@@ -144,7 +142,6 @@ public final class WorldRecord {
 		this.rules = rules;
 		this.expressionVersion = expressionVersion;
 		this.canonicalWorldRuleVersion = canonicalWorldRuleVersion;
-		this.prodAlgorithmVersion = prodAlgorithmVersion;
 		this.terrainDirectory = terrainDirectory;
 		this.seal = seal;
 		this.initialNodeBudget = initialNodeBudget;
@@ -165,7 +162,7 @@ public final class WorldRecord {
 			output.writeInt(rules.ringRuleVersion());
 			output.writeInt(canonicalWorldRuleVersion);
 			output.writeInt(this.storedFormVersion());
-			output.writeInt(prodAlgorithmVersion);
+			output.writeInt(this.prodAlgorithmVersion());
 			output.writeByte(seal != null ? SEALED : (terrainDirectory ? TERRAIN_DIRECTORY : FLAT));
 			if (seal != null) {
 				seal.identity().write(output);
@@ -226,9 +223,8 @@ public final class WorldRecord {
 		return StoredFormFiles.STORED_FORM_VERSION;
 	}
 
-	/** The producer that began the world. Its landmasses are of this producer or of a newer one. */
 	public int prodAlgorithmVersion() {
-		return this.prodAlgorithmVersion;
+		return StoredFormFiles.PROD_ALGORITHM_VERSION;
 	}
 
 	/** The node budget of the preset's quality when the world was created; information only. */
@@ -253,7 +249,7 @@ public final class WorldRecord {
 	/** Decision 19: the same world without the seeded entries an older build prepared; the identity key does not change. */
 	WorldRecord withoutSeeds() {
 		return new WorldRecord(this.seed, this.dimension, this.inputFingerprint, this.settingsFingerprint, this.rules, this.expressionVersion,
-			this.canonicalWorldRuleVersion, this.prodAlgorithmVersion, this.terrainDirectory, this.seal, this.initialNodeBudget, List.of());
+			this.canonicalWorldRuleVersion, this.terrainDirectory, this.seal, this.initialNodeBudget, List.of());
 	}
 
 	boolean usesTerrainDirectory() {
@@ -262,13 +258,10 @@ public final class WorldRecord {
 
 	WorldRecord migrateTerrain(ArtifactFingerprint inputFingerprint) {
 		return new WorldRecord(this.seed, this.dimension, inputFingerprint, this.settingsFingerprint, this.rules, this.expressionVersion,
-			this.canonicalWorldRuleVersion, this.prodAlgorithmVersion, true, this.seal, this.initialNodeBudget, List.of());
+			this.canonicalWorldRuleVersion, true, this.seal, this.initialNodeBudget, List.of());
 	}
 
 	/**
-	 * Reads a record of this build's producer, or a sealed one of an older producer; whether this build opens a world of that producer
-	 * is decided where the world's preset is known.
-	 *
 	 * @param where the place the bytes came from, for the message
 	 * @throws FluvialOverlayUnavailableException CORRUPT for damage, UNSUPPORTED_VERSION (with its direction) for a record, layout,
 	 * expression, policy or rule this build does not know
@@ -296,10 +289,8 @@ public final class WorldRecord {
 			int ringRule = requireVersion(input.readInt(), current.ringRuleVersion(), "ring rule", where);
 			int canonicalWorldRule = requireVersion(input.readInt(), CANONICAL_WORLD_RULE_VERSION, "canonical world rule", where);
 			requireVersion(input.readInt(), StoredFormFiles.STORED_FORM_VERSION, "stored form", where);
-			int producer = input.readInt();
-			if (producer > StoredFormFiles.PROD_ALGORITHM_VERSION) throw unsupportedProducer(producer, where);
+			requireVersion(input.readInt(), StoredFormFiles.PROD_ALGORITHM_VERSION, "producer algorithm", where);
 			int mode = input.readUnsignedByte();
-			if (producer != StoredFormFiles.PROD_ALGORITHM_VERSION && mode != SEALED) throw unsupportedProducer(producer, where);
 			Seal seal = switch (mode) {
 				case FLAT, TERRAIN_DIRECTORY -> null;
 				case SEALED -> new Seal(FluvialTransportIdentity.read(input), FluvialTransportIdentity.readHash(input));
@@ -327,7 +318,7 @@ public final class WorldRecord {
 				throw new IOException("it contains trailing data");
 			}
 			WorldRecord record = new WorldRecord(seed, dimension, inputFingerprint, settingsFingerprint, new ExplorationRules(budgetRule, ringRule),
-				expression, canonicalWorldRule, producer, mode == TERRAIN_DIRECTORY, seal, initialNodeBudget, List.of(seeded));
+				expression, canonicalWorldRule, mode == TERRAIN_DIRECTORY, seal, initialNodeBudget, List.of(seeded));
 			if (!Arrays.equals(record.encoded, encoded)) {
 				throw new IOException("its encoding is not canonical");
 			}
@@ -339,19 +330,12 @@ public final class WorldRecord {
 		}
 	}
 
-	/** The refusal of a world begun by a producer this build does not open. */
-	static FluvialOverlayUnavailableException unsupportedProducer(int found, String where) {
-		return unsupportedVersion(found, StoredFormFiles.PROD_ALGORITHM_VERSION, "producer algorithm", where);
-	}
-
 	private static int requireVersion(int found, int supported, String field, String where) throws FluvialOverlayUnavailableException {
-		if (found != supported) throw unsupportedVersion(found, supported, field, where);
+		if (found != supported) {
+			throw FluvialOverlayUnavailableException.unsupportedVersion("the landscape in " + where + " has " + field + " version " + found
+				+ " (this build reads " + supported + ")", found > supported ? VersionDirection.NEWER : VersionDirection.OLDER);
+		}
 		return found;
-	}
-
-	private static FluvialOverlayUnavailableException unsupportedVersion(int found, int supported, String field, String where) {
-		return FluvialOverlayUnavailableException.unsupportedVersion("the landscape in " + where + " has " + field + " version " + found
-			+ " (this build reads " + supported + ")", found > supported ? VersionDirection.NEWER : VersionDirection.OLDER);
 	}
 
 	private static ArtifactFingerprint readFingerprint(DataInputStream input) throws IOException {

@@ -17,21 +17,12 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
  */
 final class ExecutorFluvialComputation implements FluvialComputation {
 	private final PreviewHydrologyExecutor executor;
-	private final String quality;
 	private final BlockingRun run;
 
 	ExecutorFluvialComputation(PreviewHydrologyExecutor executor, BlockingRun run) {
-		this(executor, "UNKNOWN", run);
-	}
-
-	ExecutorFluvialComputation(PreviewHydrologyExecutor executor, String quality, BlockingRun run) {
 		this.executor = executor;
-		this.quality = quality;
 		this.run = run;
 	}
-
-	@Override
-	public String quality() { return this.quality; }
 
 	@Override
 	public Job start(FluvialDraft request, Consumer<FluvialProgressSnapshot> progress) {

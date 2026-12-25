@@ -31,8 +31,6 @@ final class HydrologyControls {
 	static final long FEEDBACK_MILLIS = 8_000;
 	/** How long the end of a queued pregeneration stays on screen: it comes unasked, often long after Queue was pressed. */
 	static final long OUTCOME_MILLIS = 30_000;
-	/** How long an applied quality stands in for the snapshot, which the server refreshes every second. */
-	static final long QUALITY_HOLD_MILLIS = 5_000;
 	enum Tone { DONE, NOTE, REFUSED }
 
 	record Feedback(Component message, Tone tone, long at, long millis) {
@@ -52,17 +50,6 @@ final class HydrologyControls {
 	private final HydrologyRequests requests;
 	@Nullable
 	private Feedback feedback;
-	// The quality the server last applied for this screen, until a snapshot shows it or the hold runs out.
-	@Nullable
-	private HydrologySnapshot.Quality appliedQuality;
-	private long appliedQualityAt;
-	// The worker pair the server last applied for this screen, held like the quality: both settings arrive as one write.
-	@Nullable
-	private Workers appliedWorkers;
-	private long appliedWorkersAt;
-
-	record Workers(int busy, int idle) {
-	}
 
 	/** Controls with a ledger of their own, for a screen that has no play connection to keep one on. */
 	HydrologyControls(LongSupplier requestIds) {
@@ -99,47 +86,6 @@ final class HydrologyControls {
 		return this.waiting.values().stream().anyMatch(sent -> kind.isInstance(sent.control()));
 	}
 
-	/**
-	 * A status snapshot arrived. The server answers a control only after applying it, and drops a projection that began before the
-	 * answer (HydrologyService.deliver), so a snapshot that follows the answer shows the applied quality or a later change of
-	 * another administrator; either way it replaces the held value, whatever it shows.
-	 */
-	void snapshotArrived() {
-		this.appliedQuality = null;
-		this.appliedWorkers = null;
-	}
-
-	/**
-	 * The worker pair the sliders show. A change of one slider sends both, so after the server applied a pair the old snapshot must
-	 * not put the other slider back, or the next write would undo the first. Same lifetime as the quality hold.
-	 */
-	Workers workersAfterApplied(Workers shown, long now) {
-		if (this.appliedWorkers == null) {
-			return shown;
-		}
-		if (this.appliedWorkers.equals(shown) || now - this.appliedWorkersAt >= QUALITY_HOLD_MILLIS) {
-			this.appliedWorkers = null;
-			return shown;
-		}
-		return this.appliedWorkers;
-	}
-
-	/**
-	 * The quality the next change starts from. The server pushes its settings once a second, so right after it applied a change the
-	 * snapshot still shows the old value; a second press would then repeat the first. Until the next snapshot arrives, or
-	 * {@link #QUALITY_HOLD_MILLIS} pass, the applied value stands in for it.
-	 */
-	HydrologySnapshot.Quality qualityAfterApplied(HydrologySnapshot.Quality shown, long now) {
-		if (this.appliedQuality == null) {
-			return shown;
-		}
-		if (this.appliedQuality == shown || now - this.appliedQualityAt >= QUALITY_HOLD_MILLIS) {
-			this.appliedQuality = null;
-			return shown;
-		}
-		return this.appliedQuality;
-	}
-
 	/** Takes an answer of the given session; returns whether it belonged to this screen. */
 	boolean accept(HydrologyUpdate.ControlResult result, long sessionId, long now) {
 		if (this.idleWaiting.remove(result.requestId()) != null) {
@@ -150,14 +96,6 @@ final class HydrologyControls {
 		if (sent != null) {
 			if (result.code() == HydrologyUpdate.Result.QUEUED && sent.control() instanceof HydrologyControlRequest.Pregenerate pregenerate) {
 				this.requests.keep(result.requestId(), pregenerate.key(), sent.sessionId());
-			}
-			if (result.code() == HydrologyUpdate.Result.APPLIED && sent.control() instanceof HydrologyControlRequest.SetQuality quality) {
-				this.appliedQuality = quality.quality();
-				this.appliedQualityAt = now;
-			}
-			if (result.code() == HydrologyUpdate.Result.APPLIED && sent.control() instanceof HydrologyControlRequest.SetWorkers workers) {
-				this.appliedWorkers = new Workers(workers.busy(), workers.idle());
-				this.appliedWorkersAt = now;
 			}
 			if (result.code() == HydrologyUpdate.Result.CANCELLED && sent.control() instanceof HydrologyControlRequest.Cancel cancel) {
 				// The server answers the cancel and the queued request alike; either may come first, and both name the request.
@@ -210,8 +148,6 @@ final class HydrologyControls {
 	void clear() {
 		this.waiting.clear();
 		this.idleWaiting.clear();
-		this.appliedQuality = null;
-		this.appliedWorkers = null;
 		this.requests.clear();
 	}
 

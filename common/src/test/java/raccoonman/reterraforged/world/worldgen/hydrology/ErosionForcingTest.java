@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -108,17 +107,13 @@ class ErosionForcingTest {
 	}
 
 	@Test
-	void productionIdentityIncludesRound6SettingsAndAControlForcingHasItsOwn() {
+	void productionKeepsTheSettingsIdentityOfTheBuildBeforeItAndAControlForcingHasItsOwn() {
 		FluvialErosionSettings settings = FluvialErosionSettings.makeDefault();
-		// Pin the wire order independently of the fingerprint builder. Only production
-		// extends the Round 6 settings and runoff profile with the layered bank model and the river rules.
-		byte[] settingsSuffix = ("round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1"
-			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\",\"naturalCourses\":true,\"naturalReceivers\":true,\"riverDeltas\":true}")
-			.getBytes(StandardCharsets.UTF_8);
-		var bytes = ByteBuffer.allocate(40 + settingsSuffix.length);
+		// The canonical identity as the 4.1 build computed it: production's forcing must not move it (decision 19 recomputes the
+		// landmasses of such a world; the algorithm version tells them apart).
+		var bytes = ByteBuffer.allocate(40);
 		bytes.putInt(0x52544653).putInt(CanonicalSettingsFingerprint.VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
 		bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed);
-		bytes.put(settingsSuffix);
 		assertEquals(ArtifactFingerprint.hash(bytes.array()), CanonicalSettingsFingerprint.of(settings));
 		assertEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION));
 		assertNotEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.A));

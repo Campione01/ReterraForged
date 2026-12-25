@@ -88,6 +88,17 @@ class IslandSettingsCodecTest {
 	}
 
 	@Test
+	void macroDensityIsOptionalStrictAndCopied() {
+		var island = IslandSettings.makeDefault();
+		assertEquals(1.0F, island.macroDensityPercentage);
+		island.macroDensityPercentage = 0.35F;
+		var json = IslandSettings.CODEC.encodeStart(JsonOps.INSTANCE, island.copy()).getOrThrow().getAsJsonObject();
+		assertEquals(0.35F, IslandSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().macroDensityPercentage);
+		json.addProperty("macroDensityPercentage", 1.01F);
+		assertTrue(IslandSettings.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
+	}
+
+	@Test
 	void eachFieldIsWrittenOnlyWhenItLeavesItsDefault() {
 		for (boolean enabled : new boolean[] {false, true}) {
 			Preset preset = Presets.makeRTFDefault();

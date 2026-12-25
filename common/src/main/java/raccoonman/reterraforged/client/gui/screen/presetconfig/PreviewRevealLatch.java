@@ -20,7 +20,7 @@ final class PreviewRevealLatch {
 	}
 
 	private boolean realistic;
-	private FluvialPreviewCoordinator.Display display = new FluvialPreviewCoordinator.Display(FluvialPreviewState.NO_RESULT, "", null, false);
+	private FluvialPreviewState state = FluvialPreviewState.NO_RESULT;
 	private boolean masked;
 	private FluvialProgressSnapshot progress = FluvialProgressSnapshot.idle();
 
@@ -32,9 +32,9 @@ final class PreviewRevealLatch {
 
 	void latch(FluvialPreviewCoordinator coordinator) {
 		this.realistic = coordinator.realisticEnabled();
-		this.display = coordinator.display();
+		this.state = coordinator.state();
 		this.masked = coordinator.masksPreview();
-		this.progress = coordinator.liveProgress();
+		this.progress = coordinator.progress();
 	}
 
 	/** {@code showsMask}: the page covers its previews while there is no current result (the REALISTIC page). */
@@ -45,12 +45,12 @@ final class PreviewRevealLatch {
 		if (showsMask && this.masked) {
 			return Cover.MASK;
 		}
-		return this.state() == FluvialPreviewState.READY ? Cover.NONE : Cover.STATUS_LINE;
+		return this.state == FluvialPreviewState.READY ? Cover.NONE : Cover.STATUS_LINE;
 	}
 
 	/** Whether the mask carries the progress bar and its details: from Start until both previews have shown the result. */
 	boolean showsProgress() {
-		return this.state().busy();
+		return this.state.busy();
 	}
 
 	/** The progress both previews print in this pass. */
@@ -63,10 +63,6 @@ final class PreviewRevealLatch {
 	}
 
 	FluvialPreviewState state() {
-		return this.display.state();
-	}
-
-	FluvialPreviewCoordinator.Display display() {
-		return this.display;
+		return this.state;
 	}
 }

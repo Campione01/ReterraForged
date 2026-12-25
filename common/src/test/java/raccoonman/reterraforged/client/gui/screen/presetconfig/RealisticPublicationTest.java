@@ -8,12 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileSystems;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.DosFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -30,8 +27,6 @@ import java.util.zip.ZipFile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 
 import com.mojang.serialization.Lifecycle;
 
@@ -56,6 +51,7 @@ import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPreset;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResultIdentity;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
@@ -91,34 +87,37 @@ class RealisticPublicationTest {
 	void aPresetWithRealisticOffKeepsApplyPresetAndNothingElse() {
 		Preset flat = Presets.makeRTFDefault();
 		List<String> calls = new ArrayList<>();
-		assertTrue(DoneRouting.done(flat, () -> calls.add("applyPreset"), failure -> calls.add("failed"), () -> {
+		assertTrue(DoneRouting.done(flat, () -> calls.add("applyPreset"), () -> {
 			calls.add("realistic");
 			return false;
 		}), "the editor closes as before");
 		assertEquals(List.of("applyPreset"), calls);
 
-		assertFalse(DoneRouting.done(flat, () -> {
+		assertTrue(DoneRouting.done(flat, () -> {
 			throw new IOException("export failed");
-		}, failure -> calls.add("failed: " + failure.getMessage()), () -> {
+		}, () -> {
 			calls.add("realistic");
 			return false;
-		}), "a failed applyPreset keeps the editor open, so Done saves nothing");
-		assertFalse(DoneRouting.done(flat, () -> {
-			throw new IllegalStateException("reload refused");
-		}, failure -> calls.add("failed: " + failure.getMessage()), () -> {
-			calls.add("realistic");
-			return false;
-		}));
-		assertEquals(List.of("applyPreset", "failed: export failed", "failed: reload refused"), calls);
+		}), "an applyPreset failure is printed and the editor closes, as before");
+		assertEquals(List.of("applyPreset"), calls);
 
 		Preset realistic = Presets.makeRTFDefault();
 		realistic.rivers().hydrologyMode = HydrologyMode.REALISTIC;
-		assertFalse(DoneRouting.done(realistic, () -> calls.add("applyPreset"), failure -> calls.add("failed"), () -> {
+		assertFalse(DoneRouting.done(realistic, () -> calls.add("applyPreset"), () -> {
 			calls.add("realistic");
 			return false;
 		}));
-		assertEquals(List.of("applyPreset", "failed: export failed", "failed: reload refused", "realistic"), calls,
-			"REALISTIC goes through the transaction only");
+		assertEquals(List.of("applyPreset", "realistic"), calls, "REALISTIC goes through the transaction only");
+	}
+
+	@Test
+	void aHighBitOnlySeedChangeCannotPublishThePreviousBundle() {
+		var result = result(FluvialBundle.File.ofBytes("binding.bin", bytes("B")));
+		this.publication.publish(this.host, result, SEED ^ (1L << 48));
+		assertTrue(this.host.notReady);
+		assertEquals(0, this.host.presetWrites);
+		assertFalse(this.host.closed);
+		assertFalse(Files.exists(this.output()));
 	}
 
 	@Test
@@ -148,6 +147,41 @@ class RealisticPublicationTest {
 		assertEquals(0, this.backups());
 		assertEquals(SEED, this.host.seed, "the computed seed goes into the seed box");
 		assertEquals(0, this.leftovers(), "no staged file or temporary directory is left");
+	}
+
+	@Test
+	void editorAndCreateWorldShareTheWholeSeedAndRestoreTheDraftAfterInvalidInput() {
+		var host = new SeedUiHost(this.directory);
+		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
+		Preset preset = TestContexts.preset();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var entry = new PresetListPage.PresetEntry(Component.literal("Mine"), preset, false, button -> {});
+		var screen = new PresetConfigScreen(coordinator, Runnable::run, Runnable::run, null) {
+			final WorldSettingsPage editor = new WorldSettingsPage(this, entry);
+			{ this.currentPage = this.editor; }
+			@Override public WorldCreationContext getSettings() { return host.state.getSettings(); }
+			@Override void writeEditorSeed(long seed) { host.writeSeed(seed); }
+		};
+		long original = Long.MIN_VALUE + 42;
+		host.seedBox.setValue(Long.toString(original));
+		var box = new EditBox(null, 308, 20, Component.empty());
+		screen.editor.bindSeedInput(box);
+		assertEquals(Long.toString(original), box.getValue());
+		assertNull(host.seed, "opening the editor must not write back");
+		box.setValue("42");
+		assertEquals(42L, host.state.getSettings().options().seed());
+		assertEquals("42", host.seedBox.getValue());
+		assertTrue(coordinator.canStart());
+		box.setValue("-92233720368547758080");
+		assertFalse(screen.editor.isSeedInputCurrent());
+		assertFalse(coordinator.canStart());
+		assertEquals("42", host.seedBox.getValue());
+		box.setValue("42");
+		assertTrue(coordinator.canStart(), "restoring the same value must re-enable Start");
+		screen.setSeed(Long.MAX_VALUE);
+		assertEquals(Long.toString(Long.MAX_VALUE), box.getValue());
+		assertEquals(box.getValue(), host.seedBox.getValue());
+		coordinator.close();
 	}
 
 	@Test
@@ -186,13 +220,25 @@ class RealisticPublicationTest {
 		assertFalse(host.closed);
 
 		Preset flat = Presets.makeRTFDefault();
-		assertTrue(DoneRouting.done(flat, () -> {}, failure -> {
-			throw new AssertionError("FLAT Done failed", failure);
-		}, () -> {
+		assertTrue(DoneRouting.done(flat, () -> {}, () -> {
 			throw new AssertionError("FLAT Done must not publish a REALISTIC result or rewrite the seed");
 		}));
 		assertEquals("old seed words", host.state.getSeed());
 		assertEquals("old seed words", host.seedBox.getValue());
+	}
+
+	@Test
+	void aSuccessfulReloadMustActuallySelectTheFrozenRealisticPreset() throws IOException {
+		TestContexts.bootstrapMinecraft();
+		Preset frozen = TestContexts.preset().copy();
+		frozen.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var applied = Preset.DIRECT_CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+			PresetListPage.PresetEntry.encode(frozen)).getOrThrow();
+		PresetConfigScreen.requireAppliedPreset(frozen, applied);
+		assertThrows(IOException.class, () -> PresetConfigScreen.requireAppliedPreset(frozen, null));
+		assertThrows(IOException.class, () -> PresetConfigScreen.requireAppliedPreset(frozen, Presets.makeRTFDefault()));
+		applied.world().continent.continentScale++;
+		assertThrows(IOException.class, () -> PresetConfigScreen.requireAppliedPreset(frozen, applied));
 	}
 
 	@Test
@@ -201,44 +247,6 @@ class RealisticPublicationTest {
 		this.publication.publish(this.host, result(FluvialBundle.File.ofBytes("binding.bin", bytes("B"))), SEED);
 		assertEquals(DatapackPublicationTransaction.State.APPLYING, this.publication.transaction().state());
 		assertTrue(this.host.forced, "tryApplyNewDataPacks would skip an unchanged selection");
-	}
-
-	@Test
-	void anUnsupportedAtomicInstallLeavesThePreviousPackIntact() throws IOException {
-		Files.writeString(this.output(), "previous");
-		try (var archive = FileSystems.newFileSystem(this.directory.resolve("staging.zip"), Map.of("create", "true"))) {
-			Path staged = archive.getPath("/preset.zip");
-			Files.writeString(staged, "replacement");
-			assertThrows(AtomicMoveNotSupportedException.class, () -> DatapackZipPublication.install(staged, this.output()));
-			assertEquals("previous", Files.readString(this.output()));
-			assertEquals("replacement", Files.readString(staged));
-			assertEquals(0, this.backups());
-		}
-	}
-
-	@Test
-	@EnabledOnOs(OS.WINDOWS)
-	void failedReadOnlyInstallsPreserveTheTargetAndLeaveNoBackups() throws IOException {
-		Path output = Files.writeString(this.output(), "previous");
-		Files.setAttribute(output, "dos:readonly", true);
-		try {
-			for (int attempt = 0; attempt < 2; attempt++) {
-				Path staged = Files.writeString(DatapackZipPublication.stagedPath(output), "replacement");
-				assertThrows(IOException.class, () -> DatapackZipPublication.install(staged, output));
-				assertEquals("previous", Files.readString(output));
-				assertTrue(Files.readAttributes(output, DosFileAttributes.class).isReadOnly());
-				assertEquals("replacement", Files.readString(staged));
-				assertEquals(0, this.backups(), "failed installation must remove its backup");
-			}
-		} finally {
-			// Let the fixture cleanup work even when the regression leaves a read-only backup.
-			String backupPrefix = "." + output.getFileName() + ".backup-";
-			try (var paths = Files.list(this.directory)) {
-				for (Path file : paths.filter(path -> path.equals(output) || path.getFileName().toString().startsWith(backupPrefix)).toList()) {
-					Files.setAttribute(file, "dos:readonly", false);
-				}
-			}
-		}
 	}
 
 	@Test

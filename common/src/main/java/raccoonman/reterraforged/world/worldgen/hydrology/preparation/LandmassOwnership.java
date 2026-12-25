@@ -8,7 +8,6 @@ import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineDiscoveryLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents;
@@ -19,7 +18,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainReso
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.NearestCoarseLand;
-import raccoonman.reterraforged.world.worldgen.hydrology.domain.RefusedLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 
@@ -40,13 +38,14 @@ final class LandmassOwnership {
 	private final CanonicalLandmassResolver.Scope scope;
 	private final NearestCoarseLand coarseSea, fineSea;
 	private final FineLandComponents ownerTest;
-	private final long[] guardedOutlets;
 	private int otherRegionTests;
 	private int checks;
 	private long discoveryNanos, geodesicNanos, initialCacheBytes;
 	private LongConsumer geometryBytes = ignored -> {};
 	private int reattachedPoints, maximumAttachmentSteps, unrepresentedMisses, connectedBeyondLimit;
 	private final Consumer<CanonicalLandmassResolver.SubgridMiss> missRecorder = this::recordMiss;
+	private IsletCatalogue workingCatalogue;
+	private IsletCatalogue catalogue;
 	private GeodesicOwnership base;
 	private HydrologyBounds seeds;
 	private List<GeodesicOwnership> artifacts = List.of();
@@ -79,12 +78,9 @@ final class LandmassOwnership {
 		this.coarseSea = new NearestCoarseLand(COARSE, sampler, this::discoveryCancelled);
 		this.fineSea = this.kind == LandmassKind.FINE_ONLY ? new NearestCoarseLand(FINE, sampler, this::discoveryCancelled) : null;
 		this.ownerTest = new FineLandComponents(sampler, this::discoveryCancelled);
-		this.guardedOutlets = this.kind == LandmassKind.FINE_ONLY ? descriptor.outletBoundary() : new long[0];
 	}
 
 	void prepare() { prepare(ignored -> {}); }
-
-	CanonicalLandmassResolver.Scope adaptiveScope() { return this.scope; }
 
 	/** On the coordinator before sampling. Preflight charges local geometry and new cache/scratch, not the already retained cache. */
 	void prepare(LongConsumer requireBytes) {
@@ -99,17 +95,31 @@ final class LandmassOwnership {
 			var ownership = this.scope.ownershipForDescriptor(this.descriptor);
 			var after = this.cache.geodesicStats();
 			long geoNanos = after.discoveryNanos() - before.discoveryNanos() + after.multisourceNanos() - before.multisourceNanos();
-			var bounds = geodesicSeedBounds(this.descriptor, this.identityBounds, ownership, this::check);
+			var bounds = geodesicSeedBounds(ownership);
 			var all = new ArrayList<GeodesicOwnership>();
 			all.add(ownership);
 			long isletNanos = 0;
+			IsletCatalogue discovered = null;
+			if (this.kind == LandmassKind.COARSE) {
+				long start = System.nanoTime();
+				var components = new FineLandComponents(this.sampler, this::discoveryCancelled);
+				discovered = new IsletCatalogue(this.own, bounds, this.sampler, this.scope, ownership.region(),
+					bytes -> requireBytes.accept(scopeBytes() + newCacheBytes() + bytes), this::check);
+				this.workingCatalogue = discovered;
+				discovered.discover(components);
+				bounds = discovered.bounds();
+				all.addAll(discovered.attachments());
+				isletNanos = System.nanoTime() - start;
+			}
 			check();
 			this.seeds = bounds;
 			this.artifacts = List.copyOf(all);
 			this.geodesicNanos = geoNanos;
 			this.discoveryNanos = isletNanos;
+			this.catalogue = discovered;
 			this.base = ownership;
 		} finally {
+			this.workingCatalogue = null;
 			if (this.base == null) this.geometryBytes = ignored -> {};
 		}
 	}
@@ -128,13 +138,14 @@ final class LandmassOwnership {
 			this.connectedBeyondLimit);
 	}
 	long estimatedRetainedBytes() {
-		return scopeBytes() + newCacheBytes();
+		return scopeBytes() + newCacheBytes() + (this.catalogue == null ? 0 : this.catalogue.retainedBytes());
 	}
 
 	private long newCacheBytes() { return Math.max(0L, this.cache.retainedBytes() - this.initialCacheBytes); }
 	private long scopeBytes() { return SCOPE_ALLOWANCE + 32L * this.own.size(); }
 	private void checkSharedPeak(long peak) {
-		this.geometryBytes.accept(scopeBytes() + Math.max(0L, peak - this.initialCacheBytes));
+		long local = this.workingCatalogue != null ? this.workingCatalogue.workingBytes() : this.catalogue == null ? 0 : this.catalogue.retainedBytes();
+		this.geometryBytes.accept(scopeBytes() + local + Math.max(0L, peak - this.initialCacheBytes));
 	}
 
 	/** Only call on a node already classified as ground LAND. */
@@ -205,48 +216,24 @@ final class LandmassOwnership {
 
 	private boolean representedLand(int x, int z) {
 		int i = this.base.region().indexOfFine(x / FINE, z / FINE);
-		return i >= 0 && owns(this.descriptor, this.base, i);
+		if (i >= 0) return owns(this.base, i);
+		// A D7 component assigned to us must intersect our exact seed union and was stamped there in full.
+		return this.catalogue != null && this.catalogue.kindAtBlock(pack(x, z)) == IsletCatalogue.OWN_ISLET;
 	}
 
-	/** Only the matching native heightmap is safe to probe from a worker. */
-	boolean uses(Heightmap heightmap) {
-		return this.sampler instanceof TerrainSurfaceSampler.HeightmapSampler nativeSampler && nativeSampler.heightmap() == heightmap;
-	}
-
-	/** Read-only for sampling slots. Zero says nothing about land outside this region. */
-	byte label(int alignedX, int alignedZ) {
-		var owner = this.base.ownerAtFine(alignedX / FINE, alignedZ / FINE);
-		return owner == null ? 0 : this.descriptor.id().equals(owner.id()) ? (byte) 1 : (byte) -1;
-	}
-
-	/** Cardinal witnesses precede the refusal lookup. Only bounded BFS answers
-	 * come here. A prior full closure may have refused the point since the probe. */
-	boolean acceptSearch(int x, int z, int steps, int outsideTests) {
-		if (discoveryCancelled()) throw new java.util.concurrent.CancellationException("Landmass ownership cancelled");
-		if (this.cache.refused().find(RefusedLand.Grid.RAW, CanonicalLandmassResolver.Limits.PRODUCTION, x, z) != null) return false;
-		this.otherRegionTests += outsideTests;
-		if (steps == 0) recordMiss(CanonicalLandmassResolver.SubgridMiss.CLOSED_UNOWNED);
-		if (steps <= 0) return false;
-		this.reattachedPoints++;
-		this.maximumAttachmentSteps = Math.max(this.maximumAttachmentSteps, steps);
-		return true;
-	}
-
-	private static boolean owns(HydrologyDomainDescriptor descriptor, GeodesicOwnership ownership, int i) {
+	private boolean owns(GeodesicOwnership ownership, int i) {
 		var owner = ownership.ownerAtNode(i);
-		return owner != null && descriptor.id().equals(owner.id());
+		return owner != null && this.descriptor.id().equals(owner.id());
 	}
 
-	/** The coarse identity may omit peninsulas. A complete fine region may also contain other owners. */
-	static HydrologyBounds geodesicSeedBounds(HydrologyDomainDescriptor descriptor, HydrologyBounds identity,
-		GeodesicOwnership ownership, Runnable checkpoint) {
-		int minX = identity.minX(), minZ = identity.minZ();
-		int maxX = identity.maxX(), maxZ = identity.maxZ();
+	private HydrologyBounds geodesicSeedBounds(GeodesicOwnership ownership) {
+		int minX = this.identityBounds.minX(), minZ = this.identityBounds.minZ();
+		int maxX = this.identityBounds.maxX(), maxZ = this.identityBounds.maxZ();
 		var region = ownership.region();
 		boolean found = false;
 		for (int i = 0; i < region.nodeCount(); i++) {
-			if ((i & 4095) == 0) checkpoint.run();
-			if (!owns(descriptor, ownership, i)) continue;
+			if ((i & 4095) == 0) check();
+			if (!owns(ownership, i)) continue;
 			found = true;
 			long node = region.node(i);
 			int x = unpackX(node) * FINE, z = unpackZ(node) * FINE;
@@ -257,20 +244,6 @@ final class LandmassOwnership {
 		var limit = CanonicalLandmassResolver.Limits.PRODUCTION;
 		if ((long) maxX - minX > limit.maxExtentBlocks() || (long) maxZ - minZ > limit.maxExtentBlocks()) throw new LandmassLimitException(limit);
 		return new HydrologyBounds(minX, minZ, maxX, maxZ);
-	}
-
-	boolean independentIslet() { return this.kind == LandmassKind.FINE_ONLY; }
-
-	/** A solve-grid wet neighbor can project to a fixed-16 certified wet sample at this resolution. */
-	boolean guardedOutlet(int x, int z, int spacing) {
-		int reach = spacing / 2 + FINE / 2;
-		for (long az = Math.floorDiv((long) z - reach + FINE - 1, FINE) * FINE; az <= (long) z + reach; az += FINE) {
-			for (long ax = Math.floorDiv((long) x - reach + FINE - 1, FINE) * FINE; ax <= (long) x + reach; ax += FINE) {
-				if (ax >= Integer.MIN_VALUE && ax <= Integer.MAX_VALUE && az >= Integer.MIN_VALUE && az <= Integer.MAX_VALUE
-					&& java.util.Arrays.binarySearch(this.guardedOutlets, pack((int) ax, (int) az)) >= 0) return true;
-			}
-		}
-		return false;
 	}
 
 	/** Coarse sea keeps its world 256-grid priority. Only then may a fine-only component claim the nearest 16-grid LAND. */

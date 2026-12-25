@@ -31,11 +31,6 @@ public interface FluvialOverlay {
 		return ReadLease.NONE;
 	}
 
-	/** Pins an inclusive block rectangle for {@link #classifyRange} and the subsequent authoritative read. */
-	default ReadLease retainRange(int minX, int minZ, int maxX, int maxZ) {
-		return this.retain(minX, minZ, maxX, maxZ);
-	}
-
 	/**
 	 * Whether a node this overlay owns may lie inside the rectangle (inclusive bounds). False lets a whole tile skip the
 	 * overlay; true is always correct.
@@ -60,8 +55,8 @@ public interface FluvialOverlay {
 	 * Runs on owned nodes after Heightmap.applyTerrain and before climate and the tile filters. May set
 	 * {@link Cell#fluvialLandform}, the terrain type (RIVER on channels wide enough for the river biome, LAKE on lakes) and
 	 * {@link Cell#erosionMask} on every cell whose height {@link #compose} will set absolutely, so the filters leave those cells
-	 * alone, all through {@link FluvialMarks}. May also supply water geometry without changing the filter input, as for narrow
-	 * rills. Never writes height or riverMask. Both paths call it on the same applyTerrain result, so they mark alike.
+	 * alone, all through {@link FluvialMarks}. Never writes height, riverMask or the water level. Both paths call it on the same
+	 * applyTerrain result, so they mark alike.
 	 */
 	void mark(Cell cell, float x, float z);
 
@@ -88,37 +83,15 @@ public interface FluvialOverlay {
 		this.mark(cell, x, z);
 	}
 
-	/**
-	 * {@link #mark(Cell, float, float, Object)} for the height filters alone, which read nothing of a cell but
-	 * {@link Cell#erosionMask} and, where that is not set, the terrain type. Those come out as from {@code mark}; every other
-	 * mark may be missing. Runs in its place, never beside it.
-	 */
-	default void lock(Cell cell, float x, float z, Object scratch) {
-		this.mark(cell, x, z, scratch);
-	}
-
 	/** {@link #compose(Cell, float, float)} with the scratch of {@link #newScratch()}. */
 	default boolean compose(Cell cell, float x, float z, Object scratch) {
 		return this.compose(cell, x, z);
-	}
-
-	/**
-	 * {@link #compose(Cell, float, float, Object)} for a world whose surface settings change the ground: dry ground beside water that has
-	 * no landform of its own, or that of a wall, becomes {@link FluvialLandform#SHORE}. Runs in its place, never beside it.
-	 */
-	default boolean composeWithShores(Cell cell, float x, float z, Object scratch) {
-		return this.compose(cell, x, z, scratch);
 	}
 
 	/** Hard layers of a composed gorge or terrace face at world block heights, or null without banding. */
 	@Nullable
 	default IntPredicate hardFaceLayers(int x, int z, boolean gorge) {
 		return null;
-	}
-
-	/** Whether the river bed at a block column takes the bed material of its biome where the overlay has no exact material for it. */
-	default boolean biomeRiverBeds(int x, int z) {
-		return false;
 	}
 
 	/**
@@ -148,34 +121,6 @@ public interface FluvialOverlay {
 	default void release() {
 	}
 
-	/** Physical owner of this view's authoritative hydrology. */
-	default FluvialOverlay searchOwner() {
-		return this;
-	}
-
-	/** The result of inspecting a complete inclusive block rectangle without starting any hydrology work. */
-	enum RangeStatus {
-		/** Complete discovery found no owner or legacy river suppression dependency in the rectangle. */
-		NO_EFFECT,
-		/** Every relevant decision is usable. The caller still reads the authoritative terrain. */
-		DECISIONS_READY,
-		/** Some coverage or decision is unresolved or unavailable. */
-		NEEDS_PREPARATION
-	}
-
-	/**
-	 * Inspects resident decisions without starting discovery, solving, sampling terrain, reading storage or publishing a view.
-	 * Keep a {@link #retainRange} lease from before this check until the authoritative read completes. If more work is needed,
-	 * {@link #request} schedules preparation separately. A ready rectangle says nothing about reads outside its bounds.
-	 */
-	default RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
-		return this instanceof Lazy ? RangeStatus.NEEDS_PREPARATION : RangeStatus.DECISIONS_READY;
-	}
-
-	static RangeStatus classifyRange(@Nullable FluvialOverlay overlay, int minX, int minZ, int maxX, int maxZ) {
-		return overlay == null ? RangeStatus.NO_EFFECT : overlay.classifyRange(minX, minZ, maxX, maxZ);
-	}
-
 	/**
 	 * For readers that must never wait, such as a far-view predictor in an add-on context ({@code context.fluvialOverlay()}): true
 	 * when everything that can affect the rectangle of blocks (inclusive) is decided. For a non-waiting read, acquire
@@ -190,43 +135,6 @@ public interface FluvialOverlay {
 	 */
 	static boolean ready(@Nullable FluvialOverlay overlay, int minX, int minZ, int maxX, int maxZ) {
 		return !(overlay instanceof Lazy lazy) || lazy.ready(minX, minZ, maxX, maxZ);
-	}
-
-	/** What a reader that never waits can expect of a rectangle; see {@link #outlook}. */
-	enum Outlook {
-		/** As {@link #ready}: everything that can affect the rectangle is decided. */
-		DECIDED,
-		/** Something is still open. It is worked on once it is requested, and again when memory is free. */
-		OPEN,
-		/**
-		 * All that is still open certainly does not fit in the memory of this game, so background work leaves it alone. A player who
-		 * arrives there still gets a decision.
-		 */
-		GIVEN_UP
-	}
-
-	/**
-	 * As {@link #ready}, for a reader that has to know whether asking again later is of any use. While the answer is
-	 * {@link Outlook#OPEN}, {@link #request} the rectangle and ask again. With {@link Outlook#GIVEN_UP} no request changes anything: show
-	 * the rectangle without the overlay as a provisional answer and look again only now and then, since a player who arrives, more
-	 * memory or another hydrology mode can still decide it. One open landmass makes the whole rectangle OPEN, so nobody gives up too
-	 * early.
-	 * <p>
-	 * {@link Outlook#DECIDED} never changes during the life of the world: what a decided rectangle reads is kept with the world. After its
-	 * pages have left memory the answer is OPEN until the rectangle is requested again, and then the same decision comes back.
-	 * <p>
-	 * It may be called on any thread of the side the overlay belongs to, the server's for a world's own. It answers from memory alone and
-	 * never waits, computes, locates, reads a file or samples terrain.
-	 * <p>
-	 * A level that borrows the Overworld's landscape has no answer once the Overworld is closed: like {@link #ready}, this then throws a
-	 * {@link raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavailableException}. That happens only while the world closes.
-	 *
-	 * @param overlay the overlay of the context; null (REALISTIC off) and an overlay that has everything from the start are always DECIDED
-	 * @param minX the smallest world block x of the rectangle, inclusive like the other three
-	 * @return never null
-	 */
-	static Outlook outlook(@Nullable FluvialOverlay overlay, int minX, int minZ, int maxX, int maxZ) {
-		return overlay instanceof Lazy lazy ? lazy.outlook(minX, minZ, maxX, maxZ) : Outlook.DECIDED;
 	}
 
 	/** Asks, without waiting, for everything {@link #ready} is waiting for in the rectangle; repeating a request costs next to nothing. */
@@ -245,19 +153,8 @@ public interface FluvialOverlay {
 		/** {@link FluvialOverlay#ready(FluvialOverlay, int, int, int, int)} for this overlay. */
 		boolean ready(int minX, int minZ, int maxX, int maxZ);
 
-		/**
-		 * {@link FluvialOverlay#outlook} for this overlay. An implementation that does not know what is given up answers OPEN for all that
-		 * is not ready.
-		 */
-		default Outlook outlook(int minX, int minZ, int maxX, int maxZ) {
-			return this.ready(minX, minZ, maxX, maxZ) ? Outlook.DECIDED : Outlook.OPEN;
-		}
-
 		/** {@link FluvialOverlay#request} for this overlay. */
 		void request(int minX, int minZ, int maxX, int maxZ, Priority priority);
-
-		/** Reads or defers this point for an active bounded server search. */
-		default void requireSearchReady(int x, int z) { }
 	}
 
 	/** How soon a {@link #request}ed rectangle is wanted, most urgent first; everything a thread waits for goes before all of them. */

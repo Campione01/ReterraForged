@@ -21,7 +21,6 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import net.minecraft.core.BlockPos;
@@ -32,8 +31,6 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.PathPackResources;
 import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
-import raccoonman.reterraforged.test.TestJvm;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
@@ -75,8 +72,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOver
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /** Actual editor preparation, bundle resources, and the world factory with the real noise registry. */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = TestDeadlines.WATCHDOG_MULTIPLIER * 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalEditorAdoptionTest {
 	private static final long SEED = 0;
 	private static final String DIMENSION = WorldFluvialBinding.DIMENSION_ID;
@@ -90,23 +86,22 @@ class CanonicalEditorAdoptionTest {
 		// Exercise the production memory check without charging it for unrelated fixtures in the shared test JVM.
 		Path scratch = this.temp.toAbsolutePath();
 		Path log = scratch.resolve("adoption-child.log");
+		Path java = Path.of(System.getProperty("java.home"), "bin", "java");
 		// The child inherits the guarded test JVM's Windows priority class and CPU affinity.
-		// At 768 MiB the live evolution projection can refuse this island before export.
-		// Keep real admission enabled and leave room for the detailed solve to reach the adoption checks.
-		Process child = new ProcessBuilder(TestJvm.fixedBudget("editor-adoption", 1024, "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + scratch, "-XX:-UsePerfData",
-			"-cp", System.getProperty("java.class.path"), AdoptionChild.class.getName(), scratch.toString()))
+		Process child = new ProcessBuilder(java.toString(), "-Xmx512m", "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + scratch, "-XX:-UsePerfData",
+			"-cp", System.getProperty("java.class.path"), AdoptionChild.class.getName(), scratch.toString())
 			.directory(scratch.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
 		boolean exited;
 		try {
-			exited = TestDeadlines.await(child, 100, TimeUnit.SECONDS);
+			exited = child.waitFor(100, TimeUnit.SECONDS);
 		} finally {
 			if (child.isAlive()) {
 				child.destroyForcibly();
-				assertTrue(TestDeadlines.await(child, 10, TimeUnit.SECONDS), "the stopped adoption child did not exit");
+				assertTrue(child.waitFor(10, TimeUnit.SECONDS), "the stopped adoption child did not exit");
 			}
 		}
 		String output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
-		assertTrue(exited, () -> "the adoption child timed out; " + TestDeadlines.load() + "\n" + output);
+		assertTrue(exited, () -> "the adoption child timed out:\n" + output);
 		assertEquals(0, child.exitValue(), () -> "the adoption child failed:\n" + output);
 		assertTrue(Files.isRegularFile(scratch.resolve(COMPLETE)), () -> "the adoption child did not finish its assertions:\n" + output);
 	}
@@ -225,7 +220,7 @@ class CanonicalEditorAdoptionTest {
 			assertEquals(EXPLORATION, overlay.status().quality());
 			assertEquals(EXPLORATION.nodeBudget(), session.store().world().initialNodeBudget());
 			assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, session.store().world().canonicalWorldRuleVersion());
-			assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, session.store().world().canonicalWorldRuleVersion());
+			assertEquals(7, session.store().world().canonicalWorldRuleVersion());
 			String id = canonical.descriptor().id().value();
 			var lookup = session.store().lookup(id);
 			assertEquals(LandmassStore.State.COMMITTED, lookup.state());
@@ -312,7 +307,7 @@ class CanonicalEditorAdoptionTest {
 		var settings = FluvialInputFingerprint.settings(fixture.preset.fluvialErosion());
 		var store = new HydrologyArtifactStore(this.temp.resolve("legacy-preview"), FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
 		var written = StoredFormFiles.write(store, SEED, input, settings, id, fixture.levels.worldHeight,
-			ArtifactFingerprint.hashUtf8("legacy identity-2 loader fixture"), fixture.result.stored.withCurrentVersion());
+			ArtifactFingerprint.hashUtf8("legacy identity-2 loader fixture"), fixture.result.stored);
 		var island = new WorldFluvialManifest.IslandEntryV3(0, id, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
 			fixture.originX, fixture.originZ, fixture.width, fixture.height, fixture.spacing, fixture.box[0], fixture.box[1], fixture.box[2], fixture.box[3],
 			true, fixture.riverContinents);

@@ -12,6 +12,7 @@ import net.minecraft.core.Registry;
 import net.minecraft.resources.RegistryDataLoader.RegistryData;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.GameRules;
+import raccoonman.reterraforged.world.worldgen.biome.modifier.neoforge.BiomeModifiersImpl;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.registries.DataPackRegistriesHooks;
 import net.neoforged.neoforge.registries.DataPackRegistryEvent;

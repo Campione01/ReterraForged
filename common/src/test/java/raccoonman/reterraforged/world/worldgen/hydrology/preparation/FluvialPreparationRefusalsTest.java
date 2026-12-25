@@ -7,9 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -19,8 +17,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateText;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialMessages;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
@@ -30,7 +26,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmas
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Kind;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException.Memory;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
@@ -41,57 +36,6 @@ class FluvialPreparationRefusalsTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
-	}
-
-	@Test
-	void onlyTheCurrentOversizedDraftBlocksStartAndShowsItsReason() {
-		var refusal = FluvialPreparationRefusedException.fullModeTooLarge();
-		try (var session = new FluvialEstimateSession(() -> 0, 0, failure -> fail("Unexpected estimate error", failure))) {
-			session.update("large", cancel -> CompletableFuture.failedFuture(new IOException("wrapped", refusal)));
-			session.tick(false);
-			assertEquals(FluvialEstimateSession.State.TOO_LARGE, session.state());
-			assertFalse(session.allowsStart());
-			assertNull(session.forecast());
-			assertEquals(List.of(FluvialMessages.describe(refusal, "")), FluvialEstimateText.candidates(session.state(), session.forecast()));
-			session.update("smaller", cancel -> CompletableFuture.completedFuture(Optional.of(
-				new FluvialEstimateSession.Forecast(new FullModePreparationEstimate.WallSeconds(1, 2, 3), 1))));
-			assertFalse(session.allowsStart());
-			session.tick(false);
-			assertTrue(session.allowsStart());
-			session.update("large", cancel -> CompletableFuture.failedFuture(refusal));
-			session.tick(false);
-			assertFalse(session.allowsStart());
-			session.update(null, null);
-			assertTrue(session.allowsStart(), "Quick Hydrology needs no full-mode estimate");
-			assertEquals(FluvialEstimateSession.State.HIDDEN, session.state());
-		}
-	}
-
-	@Test
-	void uncertifiedNetworkKeepsTheDiagnosticOutOfTheEditor() {
-		String diagnostic = "UNCERTIFIED_TERMINAL river=7 node=42";
-		var refusal = new FluvialPreparationRefusedException(Kind.ADAPTIVE_SUPPORT_UNCERTIFIED, diagnostic);
-		var failure = new IOException("Fluvial network: " + diagnostic, refusal);
-		assertTrue(FluvialMessages.refused(failure));
-		assertRefusal(failure, Kind.ADAPTIVE_SUPPORT_UNCERTIFIED, "network", diagnostic);
-	}
-
-	@Test
-	void crossingFailureDistinguishesTemporaryFileIoFromGeometry() {
-		var geometry = new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.UNCERTIFIED_CROSSING, "crossing failed");
-		var storage = new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.UNCERTIFIED_CROSSING, "crossing failed");
-		storage.initCause(new IOException("arc record unavailable"));
-		assertCrossingMessage(geometry, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_ADAPTIVE_SUPPORT_UNCERTIFIED);
-		assertCrossingMessage(storage, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_TEMPORARY_FILE_IO);
-	}
-
-	private static void assertCrossingMessage(AdaptiveDrainage.Refusal crossing, String key) {
-		var refusal = FluvialPreparationRefusedException.canonical(LandmassPreparation.adaptiveRefusal(crossing), FluvialQuality.DRAFT, 0, 0);
-		var description = FluvialMessages.describe(new IOException("wrapped", refusal), "fallback");
-		var translated = assertInstanceOf(TranslatableContents.class, description.getContents());
-		assertEquals(key, translated.getKey());
-		assertEquals(0, translated.getArgs().length);
-		assertTrue(description.getSiblings().isEmpty());
 	}
 
 	@Test
@@ -182,15 +126,15 @@ class FluvialPreparationRefusalsTest {
 		preset.fluvialErosion().quality = FluvialQuality.DETAILED;
 		var request = new FluvialPreparationRequest(preset, TestContexts.noise(preset), 0);
 		var store = FluvialPreparationServiceTest.store(directory);
-		// Seed 0 DETAILED plans 3,451,657 nodes (1,293,409,237 bytes with I/O headroom).
-		// DRAFT fits the 600 MiB case at the same 365-byte charge.
+		// Seed 0 DETAILED plans 3,451,657 nodes (1,310,667,522 bytes with I/O headroom).
+		// DRAFT needs 574 MiB at the same 370-byte charge and fits the 600 MiB case.
 		for (int available : new int[] {1, 600}) {
 			var service = new FluvialPreparationService(store, 1, () -> ((long) available << 20) + 1023,
 				input -> fail("Heap refusal must precede the solve"));
 			String advice = available == 1 ? "No lower quality fits; increase the available JVM heap." : "Choose DRAFT.";
 			var refusal = expectRefusal(service, request, directory, Kind.NOT_ENOUGH_MEMORY, "lattice",
-				"Not enough heap for DETAILED (needs 1234 MiB, " + available + " MiB available). " + advice);
-			assertEquals(new Memory(FluvialQuality.DETAILED, 1234, available, available == 1 ? null : FluvialQuality.DRAFT),
+				"Not enough heap for DETAILED (needs 1250 MiB, " + available + " MiB available). " + advice);
+			assertEquals(new Memory(FluvialQuality.DETAILED, 1250, available, available == 1 ? null : FluvialQuality.DRAFT),
 				refusal.memory());
 			assertEquals(0, refusal.excludedNodes());
 			assertNull(refusal.coreReason());
@@ -244,13 +188,10 @@ class FluvialPreparationRefusalsTest {
 
 	@Test
 	void canonicalSelectedSpawnOnUnownedLandIsNotSilentlyMovedToAnotherIsland(@TempDir Path directory) throws IOException {
-		var preset = FluvialPreparationServiceTest.canonicalRequest(FluvialQuality.DRAFT, true).preset();
-		preset.world().properties.spawnX = 17;
-		preset.world().properties.spawnZ = 17;
-		var request = new FluvialPreparationRequest(preset, TestContexts.noise(preset), 42);
-		var service = CanonicalWorldFixture.service(FluvialPreparationServiceTest.store(directory), 1, () -> 512L << 20,
-			(x, z) -> x == 17 && z == 17 || Math.abs(x - 512) <= 64 && Math.abs(z) <= 64, new AtomicInteger());
-		var failure = assertThrows(IOException.class, () -> service.prepare(request, () -> false, ignored -> {}));
+		var service = CanonicalWorldFixture.service(FluvialPreparationServiceTest.store(directory), 1, () -> 256L << 20,
+			(x, z) -> x >= 16 && x <= 128 && z >= 16 && z <= 128, new AtomicInteger());
+		var failure = assertThrows(IOException.class, () -> service.prepare(FluvialPreparationServiceTest.canonicalRequest(FluvialQuality.DRAFT, true),
+			() -> false, ignored -> {}));
 		assertEquals(Kind.SPAWN_NOT_ON_ISLAND, FluvialPreparationRefusedException.find(failure).kind());
 		assertEmptyStore(directory);
 	}
@@ -261,13 +202,13 @@ class FluvialPreparationRefusalsTest {
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		TerrainSurfaceSampler terrain = (x, z, sample) -> {
 			boolean land = Math.abs(z) <= 32 && (Math.abs(x) <= 32 || Math.abs(x - 512) <= 32 || Math.abs(x - 1024) <= 32)
-				|| x == 2065 && z == 16;
+				|| x == 2064 && z == 16;
 			sample.set(land ? 1 : 0, land ? .75F : .25F, .25F, .5F, 0, 0);
 		};
 		// Not a memory test: with one shared collection per 30 s (review A M3), the test JVM's garbage must not decide it.
 		var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), 42, () -> 2L << 30);
 		var discovery = PreparationDomains.discoverCanonical((spawn, cancelled) -> List.of(new int[] {512, 0}, new int[] {512, 0},
-			new int[] {1024, 0}, new int[] {2065, 16}), terrain, BlockPos.ZERO, null, 42, IslandDomainFingerprint.from(preset),
+			new int[] {1024, 0}, new int[] {2064, 16}), terrain, BlockPos.ZERO, null, 42, IslandDomainFingerprint.from(preset),
 			preparation, FluvialQuality.DRAFT, 2, () -> false);
 		assertEquals(2, discovery.plans().size());
 		assertEquals(0, discovery.plans().getFirst().descriptor().canonicalAnchorX());
@@ -309,7 +250,6 @@ class FluvialPreparationRefusalsTest {
 	static void assertTranslation(FluvialPreparationRefusedException refusal, Throwable failure) {
 		String key = switch (refusal.kind()) {
 			case MODE_OFF -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OFF;
-			case FULL_MODE_TOO_LARGE -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_FULL_MODE_TOO_LARGE;
 			case NO_LAND_NEAR_SPAWN -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_NO_LAND;
 			case NO_COASTAL_BASIN -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_NO_BASIN;
 			case LAND_EXCLUDED -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_EXCLUDED;
@@ -318,26 +258,22 @@ class FluvialPreparationRefusalsTest {
 			case UNSUPPORTED_TERRAIN_TYPES -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_TERRAIN_TYPES;
 			case TOO_MANY_RIVER_MAPS -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_RIVER_MAPS;
 			case OCEAN_GUARD_BAND_UNPROVED -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OCEAN_GUARD;
-			case ADAPTIVE_SUPPORT_UNCERTIFIED -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_ADAPTIVE_SUPPORT_UNCERTIFIED;
 			case ISLAND_NOT_ENCLOSED -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_ISLAND_NOT_ENCLOSED;
 			case SPAWN_NOT_ON_LAND -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_SPAWN_NOT_ON_LAND;
 			case SPAWN_NOT_ON_ISLAND -> RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_SPAWN_NOT_ON_ISLAND;
 		};
 		// The wrapper is still usable for logs, but the editor must ignore its wording.
-		var description = FluvialMessages.describe(new IOException("Different wording", failure), "unavailable");
-		var translated = assertInstanceOf(TranslatableContents.class, description.getContents());
+		var translated = assertInstanceOf(TranslatableContents.class,
+			FluvialMessages.describe(new IOException("Different wording", failure), "unavailable").getContents());
 		assertEquals(key, translated.getKey());
-		if (refusal.kind() == Kind.ADAPTIVE_SUPPORT_UNCERTIFIED) {
-			assertEquals(0, translated.getArgs().length);
-			assertTrue(description.getSiblings().isEmpty());
-		} else if (refusal.kind() == Kind.OCEAN_GUARD_BAND_UNPROVED) {
+		if (refusal.kind() == Kind.OCEAN_GUARD_BAND_UNPROVED) {
 			assertArrayEquals(new Object[] {256, 0}, translated.getArgs());
 		} else if (refusal.kind() == Kind.ISLAND_NOT_ENCLOSED) {
 			assertArrayEquals(new Object[] {refusal.border().x(), refusal.border().z()}, translated.getArgs());
 		} else if (refusal.kind() == Kind.SPAWN_NOT_ON_ISLAND) {
 			assertArrayEquals(new Object[] {refusal.spawnIsland().anchorX(), refusal.spawnIsland().anchorZ()}, translated.getArgs());
 		} else if (refusal.kind() == Kind.NOT_ENOUGH_MEMORY) {
-			assertEquals(1234L, translated.getArgs()[1]);
+			assertEquals(1250L, translated.getArgs()[1]);
 		}
 	}
 

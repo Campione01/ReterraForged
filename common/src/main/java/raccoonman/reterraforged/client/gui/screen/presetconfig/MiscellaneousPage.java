@@ -16,7 +16,6 @@ public class MiscellaneousPage extends PresetEditorPage {
 	private Slider strataRegionSize;
 	private CycleButton<Boolean> strataDecorator;
 	private CycleButton<Boolean> oreCompatibleStoneOnly;
-	private CycleButton<Boolean> erosionDecorator;
 	private CycleButton<Boolean> plainStoneErosion;
 	private CycleButton<Boolean> naturalSnowDecorator;
 	private CycleButton<Boolean> customBiomeFeatures;
@@ -38,18 +37,13 @@ public class MiscellaneousPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
-		this.addSettings(this.preset.getPreset());
-	}
-
-	// The rows alone, without the previews and the screen of init.
-	void addSettings(Preset preset) {
+		
+		Preset preset = this.preset.getPreset();
 		MiscellaneousSettings miscellaneous = preset.miscellaneous();
 		
 		this.smoothLayerDecorator = PresetWidgets.createToggle(miscellaneous.smoothLayerDecorator, RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR, (button, value) -> {
 			miscellaneous.smoothLayerDecorator = value;
 		});
-		// Snow gets one depth, and that of the snow layers option goes first.
-		this.smoothLayerDecorator.active = !miscellaneous.snowLayers.enabled;
 		this.strataRegionSize = PresetWidgets.createIntSlider(miscellaneous.strataRegionSize, 50, 1000, RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE, (slider, value) -> {
 			miscellaneous.strataRegionSize = (int) slider.scaleValue(value);
 			return value;
@@ -60,17 +54,12 @@ public class MiscellaneousPage extends PresetEditorPage {
 		this.oreCompatibleStoneOnly = PresetWidgets.createToggle(miscellaneous.oreCompatibleStoneOnly, RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY, (button, value) -> {
 			miscellaneous.oreCompatibleStoneOnly = value;
 		});
-		this.erosionDecorator = PresetWidgets.createToggle(miscellaneous.erosionDecorator, RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR, (button, value) -> {
-			miscellaneous.erosionDecorator = value;
-			this.applyErosion(value);
-		});
 		this.plainStoneErosion = PresetWidgets.createToggle(miscellaneous.plainStoneErosion, RTFTranslationKeys.GUI_BUTTON_PLAIN_STONE_EROSION, (button, value) -> {
 			miscellaneous.plainStoneErosion = value;
 		});
 		this.naturalSnowDecorator = PresetWidgets.createToggle(miscellaneous.naturalSnowDecorator, RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR, (button, value) -> {
 			miscellaneous.naturalSnowDecorator = value;
 		});
-		this.applyErosion(miscellaneous.erosionDecorator);
 		this.customBiomeFeatures = PresetWidgets.createToggle(miscellaneous.customBiomeFeatures, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES, (button, value) -> {
 			miscellaneous.customBiomeFeatures = value;
 		});
@@ -96,23 +85,15 @@ public class MiscellaneousPage extends PresetEditorPage {
 		this.left.addWidget(this.strataRegionSize);
 		this.left.addWidget(this.strataDecorator);
 		this.left.addWidget(this.oreCompatibleStoneOnly);
-		this.left.addWidget(this.erosionDecorator);
-		this.left.addWidget(this.plainStoneErosion);
 		this.left.addWidget(this.naturalSnowDecorator);
 		this.left.addWidget(this.customBiomeFeatures);
 		this.left.addWidget(this.vanillaSprings);
 		this.left.addWidget(this.vanillaLavaLakes);
 		this.left.addWidget(this.vanillaLavaSprings);
-		this.addRow(this.mountainBiomeUsage, RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE);
-		this.addRow(this.volcanoBiomeUsage, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE);
+		this.left.addWidget(this.mountainBiomeUsage);
+		this.left.addWidget(this.volcanoBiomeUsage);
 	}
-
-	// Both only say what the erosion bares and how.
-	private void applyErosion(boolean on) {
-		this.plainStoneErosion.active = on;
-		this.naturalSnowDecorator.active = on;
-	}
-
+	
 	@Override
 	public Optional<Page> previous() {
 		return this.previous(PresetEditorRoute.MISCELLANEOUS);

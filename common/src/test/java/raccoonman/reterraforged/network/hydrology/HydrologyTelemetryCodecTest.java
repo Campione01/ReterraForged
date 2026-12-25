@@ -60,11 +60,11 @@ class HydrologyTelemetryCodecTest {
 
 	@Test
 	void channelsAreIndependentAndVersioned() {
-		assertEquals("4", HydrologyTelemetryPayloads.PROTOCOL_VERSION);
+		assertEquals("2", HydrologyTelemetryPayloads.PROTOCOL_VERSION);
 		assertEquals("reterraforged:hydrology/runtime_status_v2", RuntimeStatusV2.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/creation_status_v2", CreationStatusV2.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/arrival_status_v2", ArrivalStatusV2.TYPE.id().toString());
-		assertEquals("7", HydrologyPayloads.PROTOCOL_VERSION);
+		assertEquals("1", HydrologyPayloads.PROTOCOL_VERSION);
 	}
 
 	@Test
@@ -79,33 +79,10 @@ class HydrologyTelemetryCodecTest {
 		assertEquals(UNKNOWN, status.heap().availableBytes());
 		assertEquals(HeapAdmission.UNKNOWN, status.heap().admission());
 
-		var fast = new HydrologySnapshot.Settings(0, 1, 1, 1, 1, 1, 1, HydrologySnapshot.Quality.PRESET,
-			HydrologySnapshot.Quality.BALANCED, 1_000_000, HydrologySnapshot.FastMode.STANDARD,
-			HydrologySnapshot.FastMode.STANDARD, HydrologySnapshot.FastMode.STANDARD);
-		var neighbor = new HydrologySnapshot.PreparationNeighbor(LANDMASS_ID, new HydrologySnapshot.Point(16, -16),
-			HydrologySnapshot.NeighborState.REFUSED, HydrologySnapshot.NeighborReason.TIME_BUDGET);
-		var activity = new HydrologySnapshot.Activity(false, false, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0);
-		var snapshot = new HydrologySnapshot(activity, fast, List.of(), null, true, List.of(), List.of(), false, List.of(neighbor));
-		var update = new HydrologyPayloads.HydrologyUpdateV1(new HydrologyUpdate(status.sessionId(), status.viewId(), status.sequence(), snapshot));
-		roundTrip(HydrologyPayloads.HydrologyUpdateV1.CODEC, update, buf -> {});
-
-
 		for (IdleReason reason : IdleReason.values()) {
 			roundTrip(RuntimeStatusV2.CODEC, new RuntimeStatusV2(1, 2, 3, SETTINGS,
 				new IdleAdmission(reason, 0, 0, UNKNOWN, 0), HEAP), buf -> {});
 		}
-	}
-
-	@Test
-	void censusFollowsReadyInTheOneBasedTelemetryTags() {
-		int stageTag = FLIGHT_COUNT_OFFSET + Byte.BYTES + 2 * Long.BYTES + 2 * Byte.BYTES;
-		roundTrip(RuntimeStatusV2.CODEC, runtimeWithFlights(List.of(flight(0, Stage.READY))),
-			buf -> assertEquals(14, (int) buf.getUnsignedByte(stageTag)));
-		var census = runtimeWithFlights(List.of(flight(0, Stage.CENSUS)));
-		roundTrip(RuntimeStatusV2.CODEC, census, buf -> assertEquals(15, (int) buf.getUnsignedByte(stageTag)));
-		roundTrip(RuntimeStatusV2.CODEC, runtimeWithFlights(List.of(flight(0, Stage.RECALCULATING))),
-			buf -> assertEquals(16, (int) buf.getUnsignedByte(stageTag)));
-		assertRejected(RuntimeStatusV2.CODEC, census, buf -> buf.setByte(stageTag, 17));
 	}
 
 	@Test

@@ -31,11 +31,6 @@ public class ArrayPool<T> {
 		return new Item<>(this.constructor.apply(arraySize), this);
 	}
 
-	/** An array that leaves the pool, or is made, at the first {@link Resource#get}. Without one there is nothing to close. Not for several threads at once. */
-	public Resource<T[]> later(int arraySize) {
-		return new Later<>(this, arraySize);
-	}
-
 	private void restore(Item<T> item) {
 		if(this.poolSize.get() < this.capacity) {
 			this.pool.addLast(item);
@@ -83,37 +78,6 @@ public class ArrayPool<T> {
 		private Item<T> retain() {
 			this.released = false;
 			return this;
-		}
-	}
-
-	private static final class Later<T> implements Resource<T[]> {
-		private final ArrayPool<T> pool;
-		private final int arraySize;
-		private Resource<T[]> item;
-
-		private Later(ArrayPool<T> pool, int arraySize) {
-			this.pool = pool;
-			this.arraySize = arraySize;
-		}
-
-		@Override
-		public T[] get() {
-			if(this.item == null) {
-				this.item = this.pool.get(this.arraySize);
-			}
-			return this.item.get();
-		}
-
-		@Override
-		public boolean isOpen() {
-			return this.item != null && this.item.isOpen();
-		}
-
-		@Override
-		public void close() {
-			if(this.item != null) {
-				this.item.close();
-			}
 		}
 	}
 

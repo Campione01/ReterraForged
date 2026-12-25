@@ -153,19 +153,19 @@ public final class TerraceFixtures {
         try (RowParallel parallel = new RowParallel(1)) {
             for (int s = 1; s <= 10; s++) plane.apply(v.state, v.routing, p, report, parallel, s);
             firstHeight = v.state.z[far];
-            check("flume records its actual last planed height", same(r.height(far), firstHeight) && firstHeight > v.state.z[v.at(8, 7)],
-                "floor " + r.height(far) + ", surface " + firstHeight);
-            check("flume names the source whose ring reached the floor", r.source(far) == v.at(8, 7)
-                && r.source(near) == v.at(7, 7), "sources " + r.source(near) + "/" + r.source(far));
+            check("flume records its actual last planed height", same(r.floorZ[far], firstHeight) && firstHeight > v.state.z[v.at(8, 7)],
+                "floor " + r.floorZ[far] + ", surface " + firstHeight);
+            check("flume names the source whose ring reached the floor", r.floorSource[far] == v.at(8, 7)
+                && r.floorSource[near] == v.at(7, 7), "sources " + r.floorSource[near] + "/" + r.floorSource[far]);
             v.grade(7, 100f, 0.125f);
             makeBanks(v, 8, 100f);
             for (int s = 11; s <= 16; s++) plane.apply(v.state, v.routing, p, report, parallel, s);
             v.grade(7, 96f, 0.125f);
             for (int s = 17; s <= 22; s++) plane.apply(v.state, v.routing, p, report, parallel, s);
         }
-        check("flume old floor keeps its last step after a drop", r.step(far) == 10 && same(r.height(far), firstHeight), "step " + r.step(far));
-        check("flume revisited floor replaces its old step and height", r.step(near) == 16 && r.height(near) < firstHeight
-            && same(r.height(near), v.state.z[near]), "step " + r.step(near) + ", floor " + r.height(near));
+        check("flume old floor keeps its last step after a drop", r.step(far) == 10 && same(r.floorZ[far], firstHeight), "step " + r.step(far));
+        check("flume revisited floor replaces its old step and height", r.step(near) == 16 && r.floorZ[near] < firstHeight
+            && same(r.floorZ[near], v.state.z[near]), "step " + r.step(near) + ", floor " + r.floorZ[near]);
         TerraceClasses c = v.classes(0.016);
         check("two cuts leave a younger lower tread and an older higher tread", level(c, near) == 1 && level(c, far) == 2
             && v.state.z[near] < v.state.z[far], "levels " + level(c, near) + "/" + level(c, far));
@@ -186,17 +186,17 @@ public final class TerraceFixtures {
             v.state.z[north] = 99.75f;
             ErosionParameters p = planation(0.5);
             plane.apply(v.state, v.routing, p, new LateralPlanation.Report(), parallel, 1);
-            check("overlapping rings name the lowest target across chunks", v.state.floorRecord.source(floor) == north, "");
+            check("overlapping rings name the lowest target across chunks", v.state.floorRecord.floorSource[floor] == north, "");
             v.state.z[north] = 100f;
             plane.apply(v.state, v.routing, p, new LateralPlanation.Report(), parallel, 2);
-            check("equal ring targets prefer the lower source index", v.state.floorRecord.source(floor) == north
+            check("equal ring targets prefer the lower source index", v.state.floorRecord.floorSource[floor] == north
                 && v.state.floorRecord.step(floor) == 2, "");
             v.state.z[north] = 99.75f;
             v.state.z[floor] = 100.75f;
             LateralPlanation.Report knobs = new LateralPlanation.Report();
             plane.apply(v.state, v.routing, p, knobs, parallel, 3);
             check("a filled knob names its lowest contributing source", knobs.knobsFilled > 0 && v.state.floorRecord.step(floor) == 3
-                && v.state.floorRecord.source(floor) == north, "knobs " + knobs.knobsFilled);
+                && v.state.floorRecord.floorSource[floor] == north, "knobs " + knobs.knobsFilled);
         }
     }
 
@@ -212,8 +212,8 @@ public final class TerraceFixtures {
             ErosionSolver.rescale(v.state, p, rtf, rtf, new boolean[v.grid.size], 0.5, 0.75, new ErosionSolver.Result());
             double expected = additive ? 105.0 : 107.5;
             check((additive ? "additive" : "multiplicative") + " forcing moves only recorded heights with the datum",
-                same(record.height(i), expected) && record.step(i) == 9 && record.source(i) == source
-                    && record.step(unwritten) == 0 && record.height(unwritten) == 0f, "height " + record.height(i));
+                same(record.floorZ[i], expected) && record.step(i) == 9 && record.floorSource[i] == source
+                    && record.step(unwritten) == 0 && record.floorZ[unwritten] == 0f, "height " + record.floorZ[i]);
         }
     }
 
@@ -319,7 +319,7 @@ public final class TerraceFixtures {
                 }
             }
         }
-        StoredForm.Tile[] tiles = StoredForm.buildTiles(header, new float[size], finalZ, flags, lakes, new byte[size], deposit, flags2, SparseColumns.of(0f, laid));
+        StoredForm.Tile[] tiles = StoredForm.buildTiles(header, new float[size], finalZ, flags, lakes, new byte[size], deposit, flags2, laid);
         float[] lakeLevel = wet ? new float[]{126f} : new float[0];
         int[] lakeCount = wet ? new int[]{lakeNodes} : new int[0];
         ChannelVectors empty = ChannelVectors.of(new int[]{0}, new float[0], new float[0], new float[0], new float[0], new float[0],

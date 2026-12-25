@@ -27,6 +27,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.feature.DecorateSnowFeature.Config;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -34,6 +35,8 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
 public class DecorateSnowFeature extends Feature<Config> {
+    private static final float SNOW_ROCK_STEEPNESS = 0.45F;
+    private static final float SNOW_ROCK_HEIGHT = 95.0F / 255.0F;
     private static final float MIN = min(SnowLayerBlock.LAYERS);
     private static final float MAX = max(SnowLayerBlock.LAYERS);
 
@@ -62,10 +65,9 @@ public class DecorateSnowFeature extends Feature<Config> {
 			Config config = placeContext.config();
 			ErodeFeature.Config erodeConfig = config.erodeConfig();
 			
-			Cell cell = new Cell();
 			for(int x = 0; x < 16; x++) {
 				for(int z = 0; z < 16; z++) {
-					tileChunk.read(x, z, cell);
+		        	Cell cell = tileChunk.getCell(x, z);
 					int scaledY = levels.scale(cell.height);
 			        int surfaceY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
 			        if(scaledY == surfaceY && scaledY >= generator.getSeaLevel()) {
@@ -75,7 +77,13 @@ public class DecorateSnowFeature extends Feature<Config> {
 				        
 				        if(config.erode) {
 				        	if(level.getBiome(pos).value().getTemperature(pos) <= 0.25) {
-					            if (SnowErosion.slides(erodeConfig, rand, cell, worldX, worldZ)) {
+					            float var = -ColumnDecorator.sampleNoise(worldX, worldZ, 16, 0);
+					            float hNoise = rand.compute(worldX, worldZ, 4) * erodeConfig.heightModifier();
+					            float sNoise = rand.compute(worldX, worldZ, 5) * erodeConfig.slopeModifier();
+					            float vModifier = cell.terrain == TerrainType.VOLCANO ? 0.15F : 0F;
+					            float height = cell.height + var + hNoise + vModifier;
+					            float steepness = cell.gradient + var + sNoise + vModifier;
+					            if (snowErosion(erodeConfig, worldX, worldZ, steepness, height)) {
 					                Predicate<BlockState> predicate = Heightmap.Types.MOTION_BLOCKING.isOpaque();
 					                for (int dy = 2; dy > 0; dy--) {
 					                    pos.setY(surfaceY + dy);
@@ -113,7 +121,11 @@ public class DecorateSnowFeature extends Feature<Config> {
 		}
 	}
 
-    static void erodeSnow(ChunkAccess chunk, BlockPos.MutableBlockPos pos) {
+    private static boolean snowErosion(ErodeFeature.Config erodeConfig, float x, float z, float steepness, float height) {
+        return steepness > erodeConfig.rockSteepness() || (steepness > SNOW_ROCK_STEEPNESS && height > SNOW_ROCK_HEIGHT) || (steepness > erodeConfig.dirtSteepness() && height > ColumnDecorator.sampleNoise(x, z, erodeConfig.dirtVar(), erodeConfig.dirtMin()));
+    }
+
+    private static void erodeSnow(ChunkAccess chunk, BlockPos.MutableBlockPos pos) {
         chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false);
 
         if (pos.getY() > 0) {
@@ -140,7 +152,7 @@ public class DecorateSnowFeature extends Feature<Config> {
         }
     }
 
-    static void fixBaseBlock(ChunkAccess chunk, BlockPos pos, BlockState layerMaterial, int level) {
+    private static void fixBaseBlock(ChunkAccess chunk, BlockPos pos, BlockState layerMaterial, int level) {
         if (level > 1 && layerMaterial.is(Blocks.SNOW)) {
             BlockPos pos1 = pos.below();
             BlockState below = chunk.getBlockState(pos1);

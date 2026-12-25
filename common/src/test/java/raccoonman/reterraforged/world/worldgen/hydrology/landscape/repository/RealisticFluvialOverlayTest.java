@@ -23,7 +23,6 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
@@ -221,18 +220,10 @@ class RealisticFluvialOverlayTest {
 		fixture.reader.sample(x, z, base * (double) fixture.levels.worldHeight, sample);
 	}
 
-	static void assertComposed(Cell cell, FluvialReader reader, int x, int z, BlockSample sample, String where) {
-		double seaLevel = reader.header().seaLevel;
-		int units = fixture.levels.worldHeight;
-		double sampledHeight = sample.height;
-		byte landform = RealisticFluvialOverlay.landform(sample);
-		float water = FluvialLandform.holdsWater(landform) ? (float) (sample.water / units) : 0.0F;
-		double height = RealisticFluvialOverlay.shoreHeight(reader, x, z, sample, cell.beachNoise * units);
-		assertBits((float) (height / units), cell.height, "height" + where);
-		if (height != sampledHeight) {
-			landform = height < seaLevel ? FluvialLandform.SEA : FluvialLandform.NONE;
-		}
-		assertEquals(landform, cell.fluvialLandform, "landform" + where);
+	static void assertComposed(Cell cell, BlockSample sample, String where) {
+		assertBits((float) (sample.height / fixture.levels.worldHeight), cell.height, "height" + where);
+		assertEquals(RealisticFluvialOverlay.landform(sample.landform), cell.fluvialLandform, "landform" + where);
+		float water = sample.landform == BlockSample.CHANNEL || sample.landform == BlockSample.LAKE ? (float) (sample.water / fixture.levels.worldHeight) : 0.0F;
 		assertBits(water, cell.fluvialWaterLevel, "water level" + where);
 	}
 
@@ -273,10 +264,10 @@ class RealisticFluvialOverlayTest {
 						assertTrue(uncachedMarkBase != null, "uncached cell not marked" + where);
 						assertBits(reference.height, uncachedMarkBase, "uncached mark sees the base terrain" + where);
 						expect(x, z, composeBase, sample);
-						assertComposed(cell, fixture.reader, x, z, sample, " (tile)" + where);
+						assertComposed(cell, sample, " (tile)" + where);
 						boolean absolute = sample.absolute;
 						expect(x, z, reference.height, sample);
-						assertComposed(plain, fixture.reader, x, z, sample, " (uncached)" + where);
+						assertComposed(plain, sample, " (uncached)" + where);
 						// Protection: whatever mark found absolute keeps its base through the filters, so both paths agree there.
 						expect(x, z, markBase, sample);
 						if (sample.absolute) {
@@ -309,40 +300,10 @@ class RealisticFluvialOverlayTest {
 	}
 
 	@Test
-	void locksGiveTheHeightFiltersWhatTheMarksGiveThem() {
-		var filters = raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Modifier.range(0.0F, 0.0F);
-		Object marks = fixture.overlay.newScratch(), locks = fixture.overlay.newScratch();
-		Cell marked = new Cell(), locked = new Cell();
-		int open = 0, channels = 0, lakes = 0, floors = 0;
-		for (int[] t : waterTiles) {
-			for (int i = 0; i < TILE_BLOCKS * TILE_BLOCKS; i++) {
-				int x = t[0] * TILE_BLOCKS + i % TILE_BLOCKS, z = t[1] * TILE_BLOCKS + i / TILE_BLOCKS;
-				if (!fixture.overlay.owns(x, z)) continue;
-				String where = " at " + x + "," + z;
-				fixture.heightmap.applyTerrainForFilters(marked.reset(), x, z);
-				fixture.heightmap.applyTerrainForFilters(locked.reset(), x, z);
-				FluvialMarks.mark(fixture.overlay, fixture.heightmap, marked, x, z, marks);
-				FluvialMarks.lock(fixture.overlay, fixture.heightmap, locked, x, z, locks);
-				assertEquals(marked.erosionMask, locked.erosionMask, "mask" + where);
-				assertBits(marked.height, locked.height, "height" + where);
-				if (!marked.erosionMask) {
-					assertSame(marked.terrain, locked.terrain, "terrain" + where);
-					assertBits(filters.modify(marked, 1.0F), filters.modify(locked, 1.0F), "strength" + where);
-					open++;
-				} else if (marked.fluvialLandform == FluvialLandform.CHANNEL) channels++;
-				else if (marked.fluvialLandform == FluvialLandform.LAKE) lakes++;
-				else floors++;
-			}
-		}
-		System.out.printf("[reader] locks equal to the marks: %d open cells, %d of channels, %d of lakes, %d of floors%n", open, channels, lakes, floors);
-		assertTrue(open > 0 && channels + lakes > 0, "the checked tiles hold no water");
-	}
-
-	@Test
 	void tilesWithoutAnOwnedNodeAreBitIdenticalToNoOverlay() {
 		GeneratorContext with = this.keep(fixture.context());
 		GeneratorContext without = this.keep(GeneratorContext.makeCached(fixture.preset, fixture.noise, RealIslandFixture.SEED, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, null));
-		int border = Math.min(2, Math.max(1, fixture.preset.filters().erosion.dropletLifetime / 16)) << 4;
+		int border = Math.max(1, (raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion.requiredRadius(fixture.preset.filters()) + 15) / 16) << 4;
 		int compared = 0;
 		// The overlay also reaches the sea of its lattice (the legacy river rule), so look a few tiles further out.
 		int z0 = Math.floorDiv(fixture.box[1], TILE_BLOCKS) - 4, z1 = Math.floorDiv(fixture.box[3], TILE_BLOCKS) + 4;
@@ -404,7 +365,7 @@ class RealisticFluvialOverlayTest {
 					cell.height = base;
 					overlay.compose(cell, x, z);
 					winner.sample(x, z, base * (double) fixture.levels.worldHeight, expected);
-					assertComposed(cell, winner, x, z, expected, " order " + order + " at " + x + "," + z);
+					assertBits((float) (expected.height / fixture.levels.worldHeight), cell.height, "order " + order + " at " + x + "," + z);
 					decided[order]++;
 				}
 			}
@@ -440,10 +401,9 @@ class RealisticFluvialOverlayTest {
 
 	@Test
 	void farFromActionTheHeightIsUntouched() {
-		// Away from the shallow shore and the fluvial landforms, a zero correction preserves the exact input height.
+		// A correction of zero converts back to the very same float, whatever the base.
 		BlockSample sample = new BlockSample();
 		Cell cell = new Cell();
-		double seaLevel = fixture.reader.header().seaLevel;
 		int untouched = 0;
 		for (int z = fixture.box[1]; z <= fixture.box[3]; z += 5) {
 			for (int x = fixture.box[0]; x <= fixture.box[2]; x += 5) {
@@ -453,14 +413,13 @@ class RealisticFluvialOverlayTest {
 				fixture.heightmap.applyTerrain(cell.reset(), x, z);
 				float base = cell.height;
 				expect(x, z, base, sample);
-				if (sample.correction == 0.0 && !sample.absolute && Math.abs(sample.height - seaLevel) > 2.0) {
+				if (sample.correction == 0.0 && !sample.absolute) {
 					fixture.overlay.compose(cell, x, z);
 					assertBits(base, cell.height, "zero correction moved the height at " + x + "," + z);
 					untouched++;
 				}
 			}
 		}
-		assertTrue(untouched > 0, "fixture has ordinary terrain outside the shoreline band");
 		System.out.printf("[reader] owned cells with a zero correction, bit-identical after compose: %d%n", untouched);
 	}
 

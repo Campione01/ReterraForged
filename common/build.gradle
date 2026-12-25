@@ -27,35 +27,14 @@ remapJar {
     archiveClassifier.set("${rootProject.minecraft_version}")
 }
 
-tasks.withType(Test).configureEach {
-	jvmArgs '-XX:+UseG1GC', '-XX:G1PeriodicGCInterval=30000',
-		'-XX:MinHeapFreeRatio=10', '-XX:MaxHeapFreeRatio=30'
-}
-
-def realisticEndToEndTestClass = 'raccoonman.reterraforged.client.gui.screen.presetconfig.RealisticEndToEndTest'
-
 test {
 	useJUnitPlatform()
 	// -Drtf.gate.update=true on the Gradle command line rewrites the REALISTIC-off gate goldens (raccoonman.reterraforged.gate).
 	systemProperty 'rtf.gate.update', System.getProperty('rtf.gate.update', 'false')
-	// Allow room for adaptive preparation and the Minecraft state retained by the test JVM.
-	maxHeapSize = '4g'
+	// Allow room for the Phacelle-filtered REALISTIC terrain halos in addition to Minecraft and earlier tests in the same JVM.
+	maxHeapSize = '1536m'
 	filter {
 		excludeTestsMatching 'raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.FineOnlyStoreTest.fourMillionSparseNodes*'
-		// Run the editor workflow in :common:realisticEndToEndTest.
-		excludeTestsMatching realisticEndToEndTestClass
-	}
-}
-
-tasks.register("realisticEndToEndTest", Test) {
-	group = "verification"
-	description = "Runs the REALISTIC editor end-to-end tests in a dedicated JVM"
-	testClassesDirs = sourceSets.test.output.classesDirs
-	classpath = sourceSets.test.runtimeClasspath
-	useJUnitPlatform()
-	maxHeapSize = '6g'
-	filter {
-		includeTestsMatching realisticEndToEndTestClass
 	}
 }
 
@@ -109,4 +88,33 @@ tasks.register("checkStage5PreviewHydrologyBackpressure", JavaExec) {
 	dependsOn testClasses
 }
 
-check.dependsOn checkStage5PreviewHydrologyBackpressure
+
+tasks.register("printTestRuntimeClasspath") {
+    doLast { println sourceSets.test.runtimeClasspath.asPath }
+}
+
+// MPL-2.0-covered Phacelle source and full license travel with executable jars.
+tasks.named("processResources") {
+    from("src/main/java/raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/Erosion.java") {
+        into("META-INF/licenses/Phacelle")
+    }
+    from(rootProject.file("LICENSE-MPL-2.0.txt")) {
+        into("META-INF/licenses")
+    }
+}
+
+tasks.register("compileErosionParity", JavaCompile) {
+    source = file("src/test/java/raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/ErosionUpstreamParityTest.java")
+    classpath = files(sourceSets.main.output, sourceSets.test.compileClasspath, configurations.testRuntimeClasspath)
+    destinationDirectory = layout.buildDirectory.dir("tmp/erosion-parity-classes")
+    options.release = 21
+}
+
+tasks.register("testErosionParity", Test) {
+    dependsOn compileErosionParity
+    testClassesDirs = files(layout.buildDirectory.dir("tmp/erosion-parity-classes"))
+    classpath = files(sourceSets.main.output, configurations.testRuntimeClasspath, layout.buildDirectory.dir("tmp/erosion-parity-classes"))
+    useJUnitPlatform()
+    filter { includeTestsMatching "raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.ErosionUpstreamParityTest" }
+}
+

@@ -9,8 +9,6 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
-import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor.SettingImpact;
 
 public final class FluvialSettingCatalog {
@@ -66,34 +64,16 @@ public final class FluvialSettingCatalog {
 	}
 
 	/**
-	 * Status for existing widgets, which check the neighbour budget's request policy separately.
-	 * Use {@link #editorStatus} for profile and request applicability.
+	 * The active set names the R28 values consumed by the preparation entry points. The world policy is read by the editor's Start
+	 * (spawn-first for exploration worlds) since the idle runtime; the neighbour budget still waits for K14's post-island admission.
 	 */
 	public static FieldStatus status(Key key, Set<Key> activeRound6Fields) {
 		return switch (key) {
-			case WORLD_POLICY, TIME_BUDGET_SECONDS -> new Active();
+			case WORLD_POLICY -> new Active();
+			case TIME_BUDGET_SECONDS -> new Pending(K14_DELTA);
 			default -> ROUND6_FIELDS.contains(key) && !activeRound6Fields.contains(key)
 				? new Pending(R28_DELTA) : new Active();
 		};
-	}
-
-	/** Availability for the profile that will actually execute and the frozen request's dispatch policy. */
-	public static FieldStatus status(Key key, Set<Key> activeRound6Fields, ComputationProfile profile, boolean eagerNeighbors) {
-		if (key == Key.TIME_BUDGET_SECONDS) {
-			return eagerNeighbors ? new Active() : new Inactive(InactiveReason.NO_EAGER_NEIGHBORS);
-		}
-		if (profile != null && profile.isFast() && ROUND6_FIELDS.contains(key)) {
-			return new Inactive(InactiveReason.BYPASSED_IN_FAST);
-		}
-		return status(key, activeRound6Fields);
-	}
-
-	public static FieldStatus editorStatus(Key key, FluvialErosionSettings settings, ContinentType continent) {
-		var effective = EffectiveFluvialSettings.resolve(settings).effective();
-		var profile = settings.fastMode ? ComputationProfile.FAST : ComputationProfile.STANDARD;
-		boolean eagerNeighbors = settings.worldPolicy == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY
-			&& settings.effectiveMaximumComputedIslands(continent) > 1;
-		return status(key, effective.activeRound6Fields(), profile, eagerNeighbors);
 	}
 
 	public enum Key {
@@ -138,7 +118,6 @@ public final class FluvialSettingCatalog {
 			"reterraforged.gui.fluvial.world_policy",
 			new Choice<>(List.of("follows_exploration", "precomputed_set_only"), "follows_exploration",
 				"reterraforged.gui.fluvial.world_policy."), stages(K14_DELTA, "K14"), stages(0, "M1"))),
-		FAST_MODE(derived("fluvialErosion.fastMode", Home.PRESET, Layer.NONE, stages(0, "execution"))),
 		TIME_BUDGET_SECONDS(control("preparation.timeBudgetSeconds", Home.PREPARE_REQUEST, Page.ADVANCED, Section.PREPARATION,
 			Layer.NONE, "reterraforged.gui.fluvial.prepare.time_budget", new IntegerRange(0, Integer.MAX_VALUE, 1, 0),
 			stages(K14_DELTA, "K14"))),
@@ -242,9 +221,7 @@ public final class FluvialSettingCatalog {
 		}
 	}
 
-	public sealed interface FieldStatus permits Active, Pending, Inactive {}
-	public enum InactiveReason { BYPASSED_IN_FAST, NO_EAGER_NEIGHBORS }
-	public record Inactive(InactiveReason reason) implements FieldStatus {}
+	public sealed interface FieldStatus permits Active, Pending {}
 	public record Active() implements FieldStatus {}
 	public record Pending(int delta) implements FieldStatus {}
 

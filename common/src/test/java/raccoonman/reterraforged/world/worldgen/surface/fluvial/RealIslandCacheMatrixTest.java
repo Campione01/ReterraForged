@@ -67,7 +67,9 @@ class RealIslandCacheMatrixTest {
 	static void dropAll(TileCache cache, Set<Long> tiles) {
 		for (long tile : tiles) {
 			int tx = ChunkPos.getX(tile), tz = ChunkPos.getZ(tile);
-			cache.drop(tx, tz);
+			for (int i = 0; i < 4096 && cache.provideIfPresent(tx, tz) != null; i++) {
+				cache.drop(tx, tz);
+			}
 			assertNull(cache.provideIfPresent(tx, tz), "tile " + tx + "," + tz + " still cached");
 		}
 	}

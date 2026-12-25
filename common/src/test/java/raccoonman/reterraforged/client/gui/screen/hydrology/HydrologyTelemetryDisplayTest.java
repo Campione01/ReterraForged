@@ -246,19 +246,11 @@ class HydrologyTelemetryDisplayTest {
 		assertEquals(List.of(RTFTranslationKeys.GUI_HYDROLOGY_NO_ANSWER), keys(controls.feedback().message()));
 	}
 
-	// A short screen shows the idle controls that lie wholly in the column and leaves the rest out until it scrolls to them.
 	@Test
 	void aShortScreenLeavesTheIdleBlockOut() {
 		HydrologyScreen screen = this.open(new RuntimeHook(), 320, 240);
 		screen.selectTab(screen.settingsTab());
-		var body = screen.layout().body();
-		boolean cut = false;
-		for (AbstractWidget control : screen.settingsTab().idleControls()) {
-			boolean inside = control.getY() >= body.y() && control.getBottom() <= body.bottom();
-			assertEquals(inside, control.visible, control.getRectangle() + " in " + body);
-			cut |= !inside;
-		}
-		assertTrue(cut, "some of the idle block lies below the column");
+		for (AbstractWidget control : screen.settingsTab().idleControls()) assertFalse(control.visible);
 		assertTrue(screen.settingsTab().idle.visible, "the worker sliders stay");
 	}
 

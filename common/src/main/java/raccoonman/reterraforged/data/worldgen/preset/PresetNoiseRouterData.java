@@ -36,6 +36,7 @@ public class PresetNoiseRouterData {
 	private static final float SCALER = 128.0F;
 	private static final float UNIT = 1.0F / SCALER;
 	private static final double UNDERGROUND_COMPAT_DEPTH_MIN = 0.2D;
+	private static final int CAVE_BIOME_COMPAT_Y_MAX = 48;
 	
     public static void bootstrap(Preset preset, BootstrapContext<DensityFunction> ctx) {
         HolderGetter<DensityFunction> densityFunctions = PresetDensityKeys.remapLookup(ctx.lookup(Registries.DENSITY_FUNCTION));
@@ -114,15 +115,19 @@ public class PresetNoiseRouterData {
             return climateDepth;
         }
         DensityFunction terraBlenderDepth = climateDepth.clamp(-1.0D, terraBlenderClimateDepthMax(mode));
-        if(mode == CompatibilityMode.AUTO && TBCompat.hasUndergroundBiomeCompatTarget()) {
+        if(mode == CompatibilityMode.AUTO && hasUndergroundBiomeCompatTarget()) {
             DensityFunction undergroundDepth = terraBlenderDepth.clamp(UNDERGROUND_COMPAT_DEPTH_MIN, terraBlenderClimateDepthMax(mode));
-            return DensityFunctions.rangeChoice(y, -worldDepth, TBCompat.CAVE_BIOME_COMPAT_Y_MAX, undergroundDepth, terraBlenderDepth);
+            return DensityFunctions.rangeChoice(y, -worldDepth, CAVE_BIOME_COMPAT_Y_MAX, undergroundDepth, terraBlenderDepth);
         }
         return terraBlenderDepth;
     }
 
     private static double terraBlenderClimateDepthMax(CompatibilityMode mode) {
         return mode == CompatibilityMode.AUTO && ModLoaderUtil.isLoaded("darkerdepths") ? 0.9D : 1.0D;
+    }
+
+    private static boolean hasUndergroundBiomeCompatTarget() {
+        return ModLoaderUtil.isLoaded("darkerdepths") || ModLoaderUtil.isLoaded("deeperdarker");
     }
 
     private static DensityFunction underground(float cheeseCaveProbability, HolderGetter<DensityFunction> densityFunctions, HolderGetter<NormalNoise.NoiseParameters> noiseParams, DensityFunction slopedCheese) {

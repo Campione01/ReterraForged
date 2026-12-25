@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -25,11 +26,9 @@ import java.util.function.LongSupplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
 
@@ -43,8 +42,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Geodesi
  * A publication is held in the middle, after its geometry file and before its catalog entry, where the store reads the free heap
  * for its verification read; the hook holds whichever thread gets there first, so a request that wrote would be held itself.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceStorePublicationTest {
 	private static final int W = 40_000 / 16, N = 40_000 / 16;
 
@@ -82,7 +80,7 @@ class CanonicalSourceStorePublicationTest {
 			return () -> {
 				if (this.on.get() && this.held.compareAndSet(null, Thread.currentThread().getName())) {
 					this.inside.countDown();
-					try { TestDeadlines.await(this.finish, 120, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { this.finish.await(120, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 				return StoredFloodWorld.AMPLE;
 			};
@@ -97,10 +95,10 @@ class CanonicalSourceStorePublicationTest {
 		return StoredFloodWorld.open(directory, CanonicalSourceStorePublicationTest::land, () -> StoredFloodWorld.AMPLE, new AtomicInteger(), storeHeap, () -> {}, publisherClock);
 	}
 
-	/** Whether the request answered while the write stayed held. */
+	/** Whether the request answered within a minute: a request that waited for a write held by the test never does. */
 	private static boolean answered(Future<?> request) throws Exception {
 		try {
-			TestDeadlines.get(request, 60, TimeUnit.SECONDS);
+			request.get(60, TimeUnit.SECONDS);
 			return true;
 		} catch (TimeoutException waited) {
 			return false;
@@ -123,7 +121,7 @@ class CanonicalSourceStorePublicationTest {
 			// The first touch of W hands its region over and answers; the publisher is held in the middle of writing it.
 			var touchW = requests.submit(() -> StoredFloodWorld.describe(world.discover(W, 0)));
 			assertTrue(answered(touchW), "the first touch of W waited for its region to be written");
-			assertTrue(TestDeadlines.await(hold.inside, 60, TimeUnit.SECONDS), "W's region is being written");
+			assertTrue(hold.inside.await(60, TimeUnit.SECONDS), "W's region is being written");
 			assertEquals(CanonicalLandmassSource.PUBLISHER_THREAD, hold.held.get(), "a request wrote W's region");
 
 			// While W is written: a cell the store holds, another cell of W, and the first touch of N, whose region queues behind W's.
@@ -262,7 +260,7 @@ class CanonicalSourceStorePublicationTest {
 			world.awaitPublications();
 			hold.on.set(true);
 			world.discover(W, 0);
-			assertTrue(TestDeadlines.await(hold.inside, 60, TimeUnit.SECONDS), "W's region is being written");
+			assertTrue(hold.inside.await(60, TimeUnit.SECONDS), "W's region is being written");
 			var computation = computations.submit(() -> world.source.compute(plan, COMPUTE));
 			assertTrue(answered(computation), "a computation waited for the publication of another region");
 			assertTrue(computation.get() != null);
@@ -300,31 +298,30 @@ class CanonicalSourceStorePublicationTest {
 				if (admitted.getAndIncrement() == 0) writing.countDown();
 				try {
 					var released = admitted.get() == 1 ? finishWrite : finishUnexpectedWrite;
-					assertTrue(TestDeadlines.await(released, 60, TimeUnit.SECONDS), "the test did not release the geometry write");
+					assertTrue(released.await(60, TimeUnit.SECONDS), "the test did not release the geometry write");
 				} catch (InterruptedException interrupted) {
 					Thread.currentThread().interrupt();
 					throw new AssertionError(interrupted);
 				}
 			});
 			memoryW = StoredFloodWorld.describe(world.discover(W, 0));
-			assertTrue(TestDeadlines.await(writing, 60, TimeUnit.SECONDS), "W's region is being written");
+			assertTrue(writing.await(60, TimeUnit.SECONDS), "W's region is being written");
 			firstTouchN = StoredFloodWorld.describe(world.discover(0, N));
 			assertEquals(1, world.source.publications().written(), "N's region queues behind W's");
 			// A close that drains queued work will start N's blocked write instead of ending after W.
 			closer.start();
-			TestDeadlines.await(() -> world.source.publications().dropped() != 0 || !closer.isAlive(),
-				1, TimeUnit.SECONDS, "close discarded the queued geometry");
-			assertEquals(1L, world.source.publications().dropped(), "close kept the queued geometry waiting behind the admitted write");
+			awaitCloserIn(closer, "StorePublisher", "close");
 			long released = System.nanoTime();
 			finishWrite.countDown();
-			TestDeadlines.join(closer, 1, TimeUnit.SECONDS);
+			closer.join(1_000);
+			assertFalse(closer.isAlive(), "close held for queued reconstructible geometry after the admitted write finished");
 			System.out.println("RTF close after releasing accepted geometry write: " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - released) + " ms");
 			assertEquals(1, admitted.get(), "close started a queued write");
 			assertEquals(new StorePublisher.Counts(2, 0, 0, 1), world.source.publications());
 		} finally {
 			finishWrite.countDown();
 			finishUnexpectedWrite.countDown();
-			TestDeadlines.join(closer, 30, TimeUnit.SECONDS);
+			closer.join(TimeUnit.SECONDS.toMillis(30));
 			world.close();
 		}
 		try (var next = StoredFloodWorld.open(directory, CanonicalSourceStorePublicationTest::land)) {
@@ -346,7 +343,7 @@ class CanonicalSourceStorePublicationTest {
 				assertEquals(CanonicalLandmassSource.PUBLISHER_THREAD, writer);
 				beforeStoreCheck.countDown();
 				try {
-					assertTrue(TestDeadlines.await(finishWrite, 30, TimeUnit.SECONDS), "the test did not release the accepted write");
+					assertTrue(finishWrite.await(30, TimeUnit.SECONDS), "the test did not release the accepted write");
 				} catch (InterruptedException interrupted) {
 					Thread.currentThread().interrupt();
 					throw new AssertionError(interrupted);
@@ -360,15 +357,14 @@ class CanonicalSourceStorePublicationTest {
 			closer.setDaemon(true);
 			try {
 				world.discover(0, 0);
-				assertTrue(TestDeadlines.await(beforeStoreCheck, 30, TimeUnit.SECONDS), "the accepted write never reached its checkpoint");
+				assertTrue(beforeStoreCheck.await(30, TimeUnit.SECONDS), "the accepted write never reached its checkpoint");
 				closer.start();
-				// Check the real close budget while the accepted write is still held.
 				closer.join(2_000);
-				assertFalse(closer.isAlive(), () -> "the interrupted source close waited beyond its deadline; " + TestDeadlines.load());
+				assertFalse(closer.isAlive(), "the interrupted source close waited beyond its deadline");
 				assertTrue(interruptedOnReturn.get(), "close lost the caller's interrupt");
 			} finally {
 				finishWrite.countDown();
-				TestDeadlines.join(closer, 10, TimeUnit.SECONDS);
+				closer.join(10_000);
 			}
 			world.awaitPublications();
 			assertEquals(0, world.source.publications().written(), "the admitted checkpoint published after close");
@@ -387,28 +383,40 @@ class CanonicalSourceStorePublicationTest {
 			world.onStoreWrite(writer -> {
 				checkpoint.countDown();
 				try {
-					assertTrue(TestDeadlines.await(release, 30, TimeUnit.SECONDS), "the test did not release the geometry checkpoint");
+					assertTrue(release.await(30, TimeUnit.SECONDS), "the test did not release the geometry checkpoint");
 				} catch (InterruptedException interrupted) {
 					Thread.currentThread().interrupt();
 					throw new AssertionError(interrupted);
 				}
 			});
 			world.discover(W, 0);
-			assertTrue(TestDeadlines.await(checkpoint, 30, TimeUnit.SECONDS));
+			assertTrue(checkpoint.await(30, TimeUnit.SECONDS));
 			Thread closer = new Thread(world.source::close, "blocked geometry close");
 			closer.setDaemon(true);
 			try {
 				closer.start();
-				// A blocked checkpoint cannot make close exceed its real drain budget.
 				closer.join(2_000);
-				assertFalse(closer.isAlive(), () -> "the source joined the geometry writer after the publisher timed out; " + TestDeadlines.load());
+				assertFalse(closer.isAlive(), "the source joined the geometry writer after the publisher timed out");
 				assertArrayEquals(previous, Files.readAllBytes(catalog));
 			} finally {
 				release.countDown();
-				TestDeadlines.join(closer, 10, TimeUnit.SECONDS);
+				closer.join(10_000);
 			}
 			world.awaitPublications();
 			assertArrayEquals(previous, Files.readAllBytes(catalog), "the old writer published after close");
 		}
+	}
+
+	/** Until the closing thread waits inside the given method: a state it stays in until the test acts. */
+	static void awaitCloserIn(Thread closer, String type, String method) {
+		while (closer.isAlive()) {
+			var state = closer.getState();
+			if ((state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING)
+				&& Arrays.stream(closer.getStackTrace()).anyMatch(frame -> frame.getClassName().endsWith(type) && frame.getMethodName().equals(method))) {
+				return;
+			}
+			Thread.onSpinWait();
+		}
+		throw new AssertionError("the closing thread ended before it waited in " + type + "." + method);
 	}
 }

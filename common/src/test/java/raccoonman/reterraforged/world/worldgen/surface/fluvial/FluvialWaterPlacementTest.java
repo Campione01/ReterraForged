@@ -41,13 +41,11 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 /**
@@ -658,187 +656,6 @@ class FluvialWaterPlacementTest {
 		System.out.println("[water] fill: dip at " + dry[0] + "," + dry[1] + " floor " + dry[2] + " filled with " + filled + " blocks");
 	}
 
-	@Test
-	void surfaceOpensTheGrooveAboveItsSettledWaterAndClosesTheNativeBed() {
-		RillPlan.Column rill = new RillPlan.Column(4, 3, 70, 71);
-		WaterPlan plan = planRills(RillPlan.of(List.of(rill)), 0, FluvialWaterPlanner.Freezer.NEVER);
-		ProtoChunk chunk = emptyChunk(0, 0);
-		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-		for (int x = 3; x <= 5; x++) {
-			for (int z = 2; z <= 4; z++) {
-				for (int y = 68; y <= 74; y++) {
-					if (x == 5 && y == 72 && z >= 3) continue;
-					if (x != rill.x() || z != rill.z() || y < 69 || y > rill.bedY()) {
-						chunk.setBlockState(pos.set(x, y, z), STONE, false);
-					}
-				}
-			}
-		}
-		assertTrue(FluvialWaterPlacement.apply(chunk, plains, plan, STONE));
-		assertSame(STONE, chunk.getBlockState(pos.set(4, 68, 3)), "the first existing solid block is preserved");
-		assertSame(STONE, chunk.getBlockState(pos.set(4, 69, 3)), "the bed support closes the noise-stage dip");
-		assertSame(Blocks.GRAVEL.defaultBlockState(), chunk.getBlockState(pos.set(4, 70, 3)), "the original river bed material applies");
-		assertSame(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(4, 71, 3)));
-		assertSame(STONE, chunk.getBlockState(pos.set(5, 72, 3)), "a dry face seals through one block above the crest");
-		assertTrue(chunk.getBlockState(pos.set(5, 72, 4)).isAir(), "a diagonal gap lies outside the immediate rim");
-		for (int y = 72; y <= 74; y++) {
-			assertTrue(chunk.getBlockState(pos.set(4, y, 3)).isAir(), "the interpolated overburden is cleared");
-			assertSame(STONE, chunk.getBlockState(pos.set(5, y, 3)), "the dry bank keeps its original height");
-		}
-	}
-
-	@Test
-	void surfacePlacesAnAuthoredFallInEachChunkWithoutReadingItsNeighbour() {
-		RillPlan rills = RillPlan.of(List.of(new RillPlan.Column(14, 3, 72, 73), new RillPlan.Column(15, 3, 72, 73),
-			new RillPlan.Column(16, 3, 69, 70)));
-		for (int chunkX : new int[] {1, 0}) {
-			ProtoChunk chunk = emptyChunk(chunkX, 0);
-			int ox = chunk.getPos().getMinBlockX();
-			WaterPlan plan = planRills(rills, ox, (x, y, z) -> true);
-			BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-			for (int x = ox; x < ox + 16; x++) {
-				for (int z = 2; z <= 4; z++) {
-					for (int y = 68; y <= 74; y++) chunk.setBlockState(pos.set(x, y, z), STONE, false);
-				}
-			}
-			FluvialWaterPlacement.apply(chunk, snowy, plan, STONE);
-			for (RillPlan.Column rill : rills.columns()) {
-				if (Math.floorDiv(rill.x(), 16) != chunkX) continue;
-				int column = WaterPlan.column(rill.x() - ox, rill.z());
-				assertEquals(rill.bedY(), plan.bed(column));
-				assertEquals(rill.waterY(), plan.surface(column));
-				assertEquals(73, plan.waterTop(column));
-				assertTrue(plan.keepsLiquid(column));
-				for (int y = rill.bedY() + 1; y <= plan.waterTop(column); y++) {
-					assertTrue(chunk.getBlockState(pos.set(rill.x(), y, rill.z())).is(Blocks.WATER), "the whole settled column stays liquid");
-				}
-				assertTrue(chunk.getBlockState(pos.set(rill.x(), 74, rill.z())).isAir());
-				assertSame(STONE, chunk.getBlockState(pos.set(rill.x(), 74, rill.z() + 1)));
-			}
-		}
-	}
-
-	@Test
-	void nativeMouthsAndBothTarnRolesFollowOrdinarySourceFreezing() {
-		Cell scratch = new Cell();
-		var creek = new RillPlan.Column(3, 3, 75, 76, RillPlan.Role.TARN_CREEK);
-		var plunge = new RillPlan.Column(4, 3, 74, 76, RillPlan.Role.PLUNGE);
-		var old = new RillPlan.Column(9, 3, 75, 76);
-		var tagged = RillPlan.of(List.of(creek, plunge, old));
-		FluvialWaterPlanner.Freezer cold = new FluvialWaterPlanner.Freezer() {
-			public boolean freezes(int x, int y, int z) { return true; }
-			public boolean keepsIce(int x, int y, int z, byte landform, Biome biome) { return landform != FluvialLandform.RILL; }
-		};
-		WaterPlan plan = FluvialWaterPlanner.plan(levels, (x, z) -> {
-			scratch.reset();
-			if (z == 3 && (x == 2 || x == 5)) {
-				scratch.height = 75.5F / levels.worldHeight;
-				scratch.fluvialLandform = x == 2 ? FluvialLandform.LAKE : FluvialLandform.CHANNEL;
-				scratch.fluvialWaterLevel = 76.5F / levels.worldHeight;
-			} else if (tagged.at(x, z) != null) {
-				FluvialMarks.rill(scratch, tagged.at(x, z), levels.scale(76));
-			}
-			return scratch;
-		}, 0, 0, cold);
-		var chunk = new FreezeTestChunk(new ChunkPos(0, 0), snowy.getBiome(new BlockPos(3, 76, 3)));
-		for (int x : new int[]{2, 3, 4, 5, 9}) {
-			int bed = plan.bed(WaterPlan.column(x, 3));
-			chunk.setBlockState(new BlockPos(x, bed, 3), Blocks.DIRT.defaultBlockState(), false);
-		}
-		FluvialWaterPlacement.apply(chunk, snowy, plan, STONE);
-		for (int x = 2; x <= 5; x++) {
-			int index = WaterPlan.column(x, 3);
-			BlockPos top = new BlockPos(x, 76, 3);
-			assertEquals(WaterPlan.ICE, plan.profile(index)[plan.profile(index).length - 1], "a cold tarn source freezes at its exposed grade");
-			assertFalse(plan.keepsLiquid(index), "tarn columns and native mouths get no permanent freeze exclusion");
-			assertTrue(chunk.getBlockState(top).is(Blocks.ICE));
-			assertFalse(FluvialFreezeProtection.contains(chunk, top));
-		}
-		assertTrue(chunk.getBlockState(new BlockPos(3, 75, 3)).is(Blocks.DIRT), "a one-block frozen creek may cap its original dirt bed");
-		assertTrue(chunk.getBlockState(new BlockPos(4, 75, 3)).is(Blocks.WATER), "deep pools retain water under their cap");
-		assertTrue(FluvialFreezeProtection.contains(chunk, new BlockPos(9, 76, 3)), "legacy CREEK keeps its existing liquid contract");
-	}
-
-	@Test
-	void aFedTwelveBlockTarnSheetHasALocalPoolBankAndARealBedAcrossChunks() {
-		var rills = RillPlan.of(List.of(
-			new RillPlan.Column(14, 3, 81, 82, RillPlan.Role.TARN_CREEK),
-			new RillPlan.Column(15, 3, 81, 82, RillPlan.Role.TARN_CREEK),
-			new RillPlan.Column(16, 3, 68, 70, RillPlan.Role.PLUNGE),
-			new RillPlan.Column(17, 3, 69, 70, RillPlan.Role.TARN_CREEK)));
-		WaterPlan upper = planRills(rills, 0, FluvialWaterPlanner.Freezer.NEVER);
-		WaterPlan lower = planRills(rills, 16, FluvialWaterPlanner.Freezer.NEVER);
-		int lip = WaterPlan.column(15, 3), pool = WaterPlan.column(0, 3);
-		assertTrue(WaterPlan.level(upper.profile(lip)[0]) > 0, "the adjacent lip carries a top-fed flow");
-		assertEquals(82, lower.waterTop(pool));
-		assertEquals(70, lower.surface(pool));
-		assertEquals(71, lower.sealTop(WaterPlan.column(0, 4)), "the plunge side seals only one block above its pool");
-		assertEquals(83, upper.sealTop(WaterPlan.column(15, 4)), "the upstream side retains its crest");
-		ProtoChunk chunk = emptyChunk(1, 0);
-		chunk.setBlockState(new BlockPos(16, 68, 3), STONE, false);
-		chunk.setBlockState(new BlockPos(16, 67, 3), STONE, false);
-		chunk.setBlockState(new BlockPos(17, 69, 3), STONE, false);
-		chunk.setBlockState(new BlockPos(16, 75, 2), STONE, false);
-		FluvialWaterPlacement.apply(chunk, plains, lower, STONE);
-		assertTrue(chunk.getBlockState(new BlockPos(16, 68, 3)).is(Blocks.GRAVEL), "pool bed rests on native solid ground");
-		assertSame(STONE, chunk.getBlockState(new BlockPos(16, 67, 3)));
-		assertSame(STONE, chunk.getBlockState(new BlockPos(16, 75, 2)), "leave the natural cliff face intact");
-		for (int y = 69; y <= 82; y++) {
-			var state = chunk.getBlockState(new BlockPos(16, y, 3));
-			assertTrue(state.is(Blocks.WATER), "the water sheet must join the pool at every height");
-			if (y > 70 && y < 82) assertEquals(8, state.getValue(LiquidBlock.LEVEL), "interior falling water has vanilla level eight");
-			if (y > 71) assertTrue(chunk.getBlockState(new BlockPos(16, y, 4)).isAir(), "leave the airborne side open");
-		}
-		assertTrue(chunk.getBlockState(new BlockPos(17, 70, 3)).is(Blocks.WATER));
-	}
-
-	@Test
-	void aDetachedIceCapCannotTurnAnAirGapIntoAFallingTarnSheet() {
-		// Fixed upstream halo data makes a separated top directly observable by the profile reader.
-		int[] beds = new int[9], tops = new int[9];
-		java.util.Arrays.fill(tops, WaterSurfaceResolver.NO_WATER);
-		beds[1] = 70;
-		tops[1] = 74;
-		byte[][] ring = new byte[9][];
-		ring[1] = new byte[]{WaterPlan.SOURCE, WaterPlan.FALLING, FluvialWaterSettler.AIR, WaterPlan.ICE};
-		var settled = new FluvialWaterSettler(3, 3, 0, 0, beds, tops, ring);
-		assertEquals(74, settled.waterTop(1));
-		assertEquals(72, settled.contiguousWaterTop(1), "the profile ends at the first dry gap below a detached cap");
-	}
-
-	@Test
-	void aTarnFallWithoutAnUpperSupplyCannotManufactureItsOwnLip() {
-		var rills = RillPlan.of(List.of(new RillPlan.Column(5, 3, 80, 82, RillPlan.Role.TARN_CREEK),
-			new RillPlan.Column(6, 3, 68, 70, RillPlan.Role.PLUNGE)));
-		WaterPlan plan = planRills(rills, 0, FluvialWaterPlanner.Freezer.NEVER);
-		assertFalse(plan.hasWater(WaterPlan.column(5, 3)), "a dry tarn lip cannot invent a source above its pool");
-		assertEquals(70, plan.waterTop(WaterPlan.column(6, 3)), "an unfed pool has no airborne sheet");
-	}
-
-	@Test
-	void unsupportedRillRetainsItsLowestWaterBlockAndPreparedBed() {
-		RillPlan rills = RillPlan.of(List.of(new RillPlan.Column(5, 3, 72, 74), new RillPlan.Column(6, 3, 69, 70)));
-		WaterPlan plan = planRills(rills, 0, FluvialWaterPlanner.Freezer.NEVER);
-		int high = WaterPlan.column(5, 3);
-		assertTrue(plan.hasWater(high));
-		assertEquals(72, plan.bed(high));
-		assertEquals(74, plan.surface(high));
-		assertEquals(73, plan.waterTop(high), "a repair restores the lowest block from which the step can flow");
-		assertEquals(WaterPlan.SOURCE, plan.profile(high)[0]);
-	}
-
-	private static WaterPlan planRills(RillPlan rills, int ox, FluvialWaterPlanner.Freezer freezer) {
-		Cell cell = new Cell();
-		return FluvialWaterPlanner.plan(levels, (x, z) -> {
-			cell.reset();
-			RillPlan.Column rill = rills.at(x, z);
-			if (rill != null) {
-				FluvialMarks.rill(cell, rill, levels.scale(rill.waterY()));
-			}
-			return cell;
-		}, ox, 0, freezer);
-	}
-
 	// Placement writes the settled blocks as given (levels, ice) whatever stands there, except bedrock; freezing itself is decided by
 	// the settle (FluvialWaterSettleTest).
 	@Test
@@ -874,24 +691,6 @@ class FluvialWaterPlacementTest {
 		assertSame(Blocks.DIRT, chunk.getBlockState(pos.set(4, 71, 1)).getBlock(), "a dry column keeps its blocks");
 		assertSame(Blocks.GRAVEL, chunk.getBlockState(pos.set(1, 70, 1)).getBlock(), "wetted bed");
 		assertSame(Blocks.STONE, chunk.getBlockState(pos.set(2, 70, 1)).getBlock(), "no gravel over air");
-	}
-
-	@Test
-	void aOneBlockIceColumnGetsGravelOnItsSupportedBed() {
-		BlockPos bed = new BlockPos(1, 67, 1);
-		BlockPos cover = bed.above();
-		int column = WaterPlan.column(bed.getX(), bed.getZ());
-		WaterPlan plan = new WaterPlan(0, 0);
-		plan.setWater(column, bed.getY(), cover.getY(), FluvialLandform.CHANNEL, WaterColumnType.STILL);
-		plan.setProfile(column, new byte[] { WaterPlan.ICE });
-		ProtoChunk chunk = emptyChunk(0, 0);
-		chunk.setBlockState(bed.below(), STONE, false);
-		chunk.setBlockState(bed, STONE, false);
-
-		FluvialWaterPlacement.apply(chunk, snowy, plan, STONE);
-
-		assertSame(Blocks.ICE, chunk.getBlockState(cover).getBlock());
-		assertSame(Blocks.GRAVEL, chunk.getBlockState(bed).getBlock(), "gravel under single-block ice");
 	}
 
 	static final class CountingLookup extends WorldLookup {

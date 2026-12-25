@@ -131,7 +131,7 @@ public class TerrainType {
     
     private static Terrain registerMountain(String name, TerrainCategory type) {
         synchronized (TerrainType.LOCK) {
-            Terrain terrain = new ConfiguredTerrain(TerrainType.REGISTRY.size(), name, type, true, true, false);
+            Terrain terrain = new ConfiguredTerrain(TerrainType.REGISTRY.size(), name, type, true, true);
             TerrainType.REGISTRY.add(terrain);
             return terrain;
         }
@@ -139,7 +139,17 @@ public class TerrainType {
     
     private static Terrain registerVolcano(String name, TerrainCategory type) {
         synchronized (TerrainType.LOCK) {
-            Terrain terrain = new ConfiguredTerrain(TerrainType.REGISTRY.size(), name, type, true, true, true);
+            Terrain terrain = new ConfiguredTerrain(TerrainType.REGISTRY.size(), name, type, true, true) {
+                @Override
+                public boolean isVolcano() {
+                    return true;
+                }
+                
+                @Override
+                public boolean overridesCoast() {
+                    return true;
+                }
+            };
             TerrainType.REGISTRY.add(terrain);
             return terrain;
         }

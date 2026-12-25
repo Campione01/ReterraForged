@@ -55,10 +55,6 @@ final class PreviewHydrologyExecutor implements AutoCloseable {
 		} catch (RejectedExecutionException rejected) {
 			pending.result.completeExceptionally(new CancellationException("Preview hydrology scheduler rejected a request"));
 			finish(pending);
-		} catch (OutOfMemoryError exhausted) {
-			// Creating a worker can fail before the task gets a chance to complete its job.
-			pending.result.completeExceptionally(exhausted);
-			finish(pending);
 		}
 	}
 

@@ -12,12 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
-
-@Timeout(value = 30 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class IdleSchedulerIntegrationTest {
 	@Test
 	void aLocatorAndAnUrgentSolveBothTakeTheNextDrainedSlot() throws Exception {
@@ -37,7 +33,7 @@ class IdleSchedulerIntegrationTest {
 					resumedAllowance.set(run.checkpoint(true));
 					resumed.countDown();
 				}, failure -> { throw new AssertionError(failure); });
-				assertTrue(TestDeadlines.await(landed, 3, TimeUnit.SECONDS));
+				assertTrue(landed.await(3, TimeUnit.SECONDS));
 				scheduler.foregroundLocation(true);
 				assertEquals(0, background.checkpoint(false), "the urgent locator withdraws the next batch before finding a plan");
 				scheduler.submitResumable(priority, run -> {
@@ -46,11 +42,11 @@ class IdleSchedulerIntegrationTest {
 				}, failure -> { throw new AssertionError(failure); });
 				assertEquals(1L, urgentStarted.getCount(), "the admitted idle batch must drain before the urgent solve");
 				batch.countDown();
-				assertTrue(TestDeadlines.await(urgentStarted, 3, TimeUnit.SECONDS));
+				assertTrue(urgentStarted.await(3, TimeUnit.SECONDS));
 				assertEquals(LandmassScheduler.State.SUSPENDED, background.state());
 				scheduler.foregroundLocation(false);
 				urgentResult.countDown();
-				assertTrue(TestDeadlines.await(resumed, 3, TimeUnit.SECONDS));
+				assertTrue(resumed.await(3, TimeUnit.SECONDS));
 				assertEquals(1, resumedAllowance.get());
 			} finally {
 				batch.countDown();
@@ -75,16 +71,15 @@ class IdleSchedulerIntegrationTest {
 				release.await();
 				run.checkpoint(true);
 			}, ignored -> stopped.countDown());
-			assertTrue(TestDeadlines.await(entered, 3, TimeUnit.SECONDS));
+			assertTrue(entered.await(3, TimeUnit.SECONDS));
 			scheduler.limits(true, 1, 1);
 			assertEquals(0, background.checkpoint(false));
 			release.countDown();
 			await(() -> background.state() == LandmassScheduler.State.SUSPENDED, "idle body drains while paused");
 			assertFalse(background.cancelled(), "pause alone retains the solve");
-			scheduler.foregroundLocation(true);
 			pressure.set(true);
-			scheduler.refreshIdle();
-			assertTrue(TestDeadlines.await(stopped, 3, TimeUnit.SECONDS), "an urgent lookup under memory pressure can evict the speculative body");
+			scheduler.foregroundLocation(true);
+			assertTrue(stopped.await(3, TimeUnit.SECONDS), "an urgent lookup under memory pressure can evict the speculative body");
 			scheduler.foregroundLocation(false);
 		} finally {
 			release.countDown();

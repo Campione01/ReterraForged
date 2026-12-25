@@ -19,7 +19,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
@@ -57,7 +56,7 @@ final class RevisionTwoLandscapeTest {
 		assertEquals("stored form", failure.layer());
 		assertEquals(2, failure.foundVersion());
 		assertEquals(StoredFormFiles.STORED_FORM_VERSION, failure.supportedVersion());
-		assertEquals(StoredForm.VERSION, StoredFormFiles.STORED_FORM_VERSION);
+		assertEquals(5, StoredFormFiles.STORED_FORM_VERSION);
 	}
 
 	@Test

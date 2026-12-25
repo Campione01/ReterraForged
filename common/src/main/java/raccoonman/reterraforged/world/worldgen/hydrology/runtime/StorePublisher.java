@@ -12,7 +12,7 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * The one thread that writes what a source has completed to the world's store, so that no request and no computation does. A
- * caller hands a publication over with {@link #submit(Publication, long)} without waiting for a write. The worker is a below-normal-priority
+ * caller hands a publication over with {@link #submit} without waiting for a write. The worker is a below-normal-priority
  * daemon, started by the first publication. It writes in handover order, pausing between writes during normal operation
  * to give chunk I/O a chance to run. At most {@link #MAX_RETAINED} publications are retained, including the write in hand
  * and those set aside for a retry.
@@ -59,7 +59,6 @@ final class StorePublisher {
 
 	private static final class Entry {
 		final Publication what;
-		final long retainedBytes;
 		int tries;
 		@Nullable Throwable failure;
 		/** When it may be tried again (the publisher's clock), once set aside. */
@@ -67,9 +66,8 @@ final class StorePublisher {
 		/** Its next try is its last. */
 		boolean last;
 
-		Entry(Publication what, long retainedBytes) {
+		Entry(Publication what) {
 			this.what = what;
-			this.retainedBytes = retainedBytes;
 		}
 	}
 
@@ -81,7 +79,6 @@ final class StorePublisher {
 	private volatile @Nullable Thread thread;
 	private volatile @Nullable Throwable lastFailure;
 	private volatile int pending;
-	private volatile long retainedBytes;
 	private volatile boolean closing;
 	// Guarded by this monitor, as are queue and aside mutations.
 	private int retained;
@@ -98,22 +95,15 @@ final class StorePublisher {
 		this.clock = Objects.requireNonNull(nanoClock);
 	}
 
-	boolean submit(Publication publication) {
-		return this.submit(publication, 0L);
-	}
-
-	/** Hands the publication and its payload charge over without waiting for a write. False, taking nothing, when full or closing. */
-	synchronized boolean submit(Publication publication, long retainedBytes) {
+	/** Hands the publication over without waiting for a write. False, taking nothing, when full or closing. */
+	synchronized boolean submit(Publication publication) {
 		Objects.requireNonNull(publication);
-		if (retainedBytes < 0) throw new IllegalArgumentException("Negative publication payload size");
 		if (this.closing) return false;
 		if (this.retained >= MAX_RETAINED) {
 			if (this.thread == null) this.wake();
 			return false;
 		}
-		long total = Math.addExact(this.retainedBytes, retainedBytes);
-		this.queue.offer(new Entry(publication, retainedBytes));
-		this.retainedBytes = total;
+		this.queue.offer(new Entry(publication));
 		this.retained++;
 		this.pending++;
 		this.wake();
@@ -157,14 +147,6 @@ final class StorePublisher {
 
 	int pending() {
 		return this.pending;
-	}
-
-	/**
-	 * Payload bytes held by queued, claimed and set-aside publications, counted once per accepted entry across retries.
-	 * The topology may share those same payloads, so this total cannot be added to its heap usage.
-	 */
-	long retainedBytes() {
-		return this.retainedBytes;
 	}
 
 	/** Publications that failed and wait for their next try. */
@@ -245,7 +227,7 @@ final class StorePublisher {
 					} catch (Throwable failure) {
 						// E.g. no heap to set the entry aside. The thread goes on.
 						this.lost(next, failure);
-						this.complete(next);
+						this.complete();
 					}
 					nextWriteAt = System.nanoTime() + WRITE_PAUSE_NANOS;
 				}
@@ -270,7 +252,7 @@ final class StorePublisher {
 		if (failure == null) {
 			this.written.increment();
 			this.over(entry, null);
-			this.complete(entry);
+			this.complete();
 		} else {
 			this.failedTries.increment();
 			this.lastFailure = failure;
@@ -287,7 +269,7 @@ final class StorePublisher {
 			}
 			this.givenUp.increment();
 			this.over(entry, failure);
-			this.complete(entry);
+			this.complete();
 		}
 	}
 
@@ -309,15 +291,9 @@ final class StorePublisher {
 		}
 	}
 
-	private synchronized void complete(Entry entry) {
-		this.release(entry);
-		this.finishedAttempt();
-	}
-
-	// Under the monitor, only on a terminal attempt or when an unclaimed entry is discarded.
-	private void release(Entry entry) {
-		this.retainedBytes = Math.subtractExact(this.retainedBytes, entry.retainedBytes);
+	private synchronized void complete() {
 		this.retained--;
+		this.finishedAttempt();
 	}
 
 	private void finishedAttempt() {
@@ -339,22 +315,16 @@ final class StorePublisher {
 
 	/** Under the monitor, discard queued and set-aside work without calling any publication or owner code. */
 	private void dropUnstarted() {
-		int queued = this.drop(this.queue);
-		int discarded = queued + this.drop(this.aside);
+		int queued = this.queue.size();
+		int discarded = queued + this.aside.size();
 		if (discarded == 0) return;
+		this.queue.clear();
+		this.aside.clear();
 		this.dropped.add(discarded);
+		this.retained -= discarded;
 		this.pending -= queued;
 		if (queued != 0 && this.pending == 0 && this.thread != null) this.settleRequested = true;
 		this.notifyAll();
-	}
-
-	private int drop(ConcurrentLinkedQueue<Entry> entries) {
-		int count = 0;
-		for (Entry entry; (entry = entries.poll()) != null;) {
-			this.release(entry);
-			count++;
-		}
-		return count;
 	}
 
 	/** Stop accepting and immediately discard all unclaimed work. The worker may finish its claimed attempt. */

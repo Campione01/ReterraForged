@@ -18,8 +18,6 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
-import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
@@ -103,7 +101,7 @@ public final class ProvisionalLandmassSource implements LandmassSource {
 		this.noises = noises;
 		this.seed = seed;
 		this.workRoot = workRoot.toAbsolutePath().normalize();
-		this.probe = GeneratorContext.makeUncached(this.preset, noises, (int) seed, 3, 0, 2, null);
+		this.probe = GeneratorContext.makeUncached(this.preset, noises, seed, 3, 0, 2, null);
 		this.rule = new ProvisionalStartRule(TerrainSurfaceSampler.heightmap(this.probe.generator.getHeightmap()), seed, fingerprint);
 	}
 
@@ -174,15 +172,7 @@ public final class ProvisionalLandmassSource implements LandmassSource {
 	}
 
 	@Override
-	public boolean presetFastMode() {
-		return this.preset.fluvialErosion().fastMode;
-	}
-
-	@Override
 	public Outcome compute(Plan plan, Work work) {
-		if (work.profile().isFast()) {
-			throw new LandmassUnavailableException("FAST hydrology requires canonical landmass preparation");
-		}
 		int budget = work.nodeBudget();
 		FluvialQuality quality = ExplorationStatus.quality(budget);
 		if (quality == null) {
@@ -201,8 +191,7 @@ public final class ProvisionalLandmassSource implements LandmassSource {
 			try {
 				scratch = new HydrologyArtifactStore(root, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
 				FluvialPreparationService service = FluvialPreparationService.legacyReference(scratch, Math.max(1, work.workers()));
-				result = service.prepare(FluvialPreparationRequest.legacyReference(preset, this.noises, this.seed,
-					new BlockPos(plan.startBlockX(), 0, plan.startBlockZ()), ErosionForcing.PRODUCTION),
+				result = service.prepare(new FluvialPreparationRequest(preset, this.noises, this.seed, new BlockPos(plan.startBlockX(), 0, plan.startBlockZ())),
 					new PreparationWork() {
 						@Override
 						public int checkpoint(boolean await) {
@@ -268,8 +257,7 @@ public final class ProvisionalLandmassSource implements LandmassSource {
 	static boolean ofTheWorld(FluvialPreparationRefusedException.Kind kind) {
 		return switch (kind) {
 			case NO_COASTAL_BASIN, LAND_EXCLUDED, TOO_MANY_RIVER_MAPS, OCEAN_GUARD_BAND_UNPROVED, ISLAND_NOT_ENCLOSED -> true;
-			case NOT_ENOUGH_MEMORY, UNSUPPORTED_TERRAIN_TYPES, FULL_MODE_TOO_LARGE, ADAPTIVE_SUPPORT_UNCERTIFIED,
-				MODE_OFF, NO_LAND_NEAR_SPAWN, SPAWN_NOT_ON_LAND, SPAWN_NOT_ON_ISLAND -> false;
+			case NOT_ENOUGH_MEMORY, UNSUPPORTED_TERRAIN_TYPES, MODE_OFF, NO_LAND_NEAR_SPAWN, SPAWN_NOT_ON_LAND, SPAWN_NOT_ON_ISLAND -> false;
 		};
 	}
 

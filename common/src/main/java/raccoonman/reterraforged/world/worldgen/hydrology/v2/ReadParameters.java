@@ -78,22 +78,6 @@ public final class ReadParameters {
      * (itself included) is not drawn as lake: channel where a channel's band covers it, else dry at the lake's shore
      * floor, so a sill this wide stands between a lake and channel water falling beside it. 0: off, not listed. */
     public double lakeStrip = 0.0;
-    /** Keep admitted same-level inlet beds under the lake mask. Omitted in legacy forms. */
-    public boolean sameLakeInletBed;
-    /** Bound the dry ring of a low bank to its nearest water and the supported valley profile. */
-    public boolean localBankFreeboard;
-    /** Native Standard beds and bank transitions. Absent in previously written forms. */
-    public boolean c4Hydraulics;
-    /** Keep the ground beside rivers and between them at least at the mean height of the banks around it. Absent in previously written
-     * forms, which are read as they were: up to 0.0.9 the valley side of the lowest water alone decided. */
-    public boolean heldBetweenRivers;
-    /** The vectors hold the columns of river deltas, see {@link DeltaColumns}. Absent without one, also in previously written forms. */
-    public boolean riverDeltas;
-    /** A river bed without exact material facts takes the bed material of its biome. Absent in previously written forms, whose beds
-     * are gravel. */
-    public boolean biomeRiverBeds;
-    /** Use the committed terrain support carried by the second flag raster. */
-    public boolean confinedTerrainWrites;
     public static final double DEFAULT_RISER_WIDTH = 5.0;
     /** Revision 5d: width of a terrace riser in blocks. */
     public double riserWidth = DEFAULT_RISER_WIDTH;
@@ -143,13 +127,6 @@ public final class ReadParameters {
     private void putOptions(Map<String, Object> m) {
         if (bendAsymmetry != 0.0) m.put("bendAsymmetry", bendAsymmetry);
         if (lakeStrip != 0.0) m.put("lakeStrip", lakeStrip);
-        if (sameLakeInletBed) m.put("sameLakeInletBed", 1.0);
-        if (localBankFreeboard) m.put("localBankFreeboard", 1.0);
-        if (c4Hydraulics) m.put("c4Hydraulics", 1.0);
-        if (heldBetweenRivers) m.put("heldBetweenRivers", 1.0);
-        if (riverDeltas) m.put("riverDeltas", 1.0);
-        if (biomeRiverBeds) m.put("biomeRiverBeds", 1.0);
-        if (confinedTerrainWrites) m.put("confinedTerrainWrites", 1.0);
         if (riserWidth != DEFAULT_RISER_WIDTH) m.put("riserWidth", riserWidth);
         if (cliffBands != 0.0) m.put("cliffBands", cliffBands);
     }
@@ -193,34 +170,6 @@ public final class ReadParameters {
             case "bendInherit" -> bendInherit = v;
             case "bendAsymmetry" -> bendAsymmetry = v;
             case "lakeStrip" -> lakeStrip = v;
-            case "sameLakeInletBed" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("sameLakeInletBed must be 0 or 1");
-                sameLakeInletBed = v == 1.0;
-            }
-            case "localBankFreeboard" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("localBankFreeboard must be 0 or 1");
-                localBankFreeboard = v == 1.0;
-            }
-            case "c4Hydraulics" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("c4Hydraulics must be 0 or 1");
-                c4Hydraulics = v == 1.0;
-            }
-            case "heldBetweenRivers" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("heldBetweenRivers must be 0 or 1");
-                heldBetweenRivers = v == 1.0;
-            }
-            case "riverDeltas" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverDeltas must be 0 or 1");
-                riverDeltas = v == 1.0;
-            }
-            case "biomeRiverBeds" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("biomeRiverBeds must be 0 or 1");
-                biomeRiverBeds = v == 1.0;
-            }
-            case "confinedTerrainWrites" -> {
-                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("confinedTerrainWrites must be 0 or 1");
-                confinedTerrainWrites = v == 1.0;
-            }
             case "cliffBands" -> {
                 if (!(v >= 0.0 && v <= 1.0)) throw new IllegalArgumentException("cliffBands must be in [0, 1]");
                 cliffBands = v;

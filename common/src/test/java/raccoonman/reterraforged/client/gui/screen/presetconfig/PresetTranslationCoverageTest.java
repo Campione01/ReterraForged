@@ -39,8 +39,7 @@ class PresetTranslationCoverageTest {
 	private static final Set<String> PREFIXES = Set.of("GUI_LABEL_FLUVIAL_GROUP_PREFIX", "GUI_FLUVIAL_QUALITY_PREFIX", "GUI_VALUE_CAVE_COMPATIBILITY_MODE");
 	// Love's list of buttons that act on the list or are values, not preset settings, so they carry no help.
 	private static final Set<String> NOT_SETTINGS = Set.of("GUI_BUTTON_TRUE", "GUI_BUTTON_FALSE", "GUI_BUTTON_CREATE", "GUI_BUTTON_COPY", "GUI_BUTTON_DELETE",
-		"GUI_BUTTON_OPEN_PRESET_FOLDER", "GUI_BUTTON_OPEN_EXPORT_FOLDER", "GUI_BUTTON_EXPORT_AS_DATAPACK", "GUI_BUTTON_EXPORT_SUCCESS",
-		"GUI_BUTTON_EXPORT_PROGRESS");
+		"GUI_BUTTON_OPEN_PRESET_FOLDER", "GUI_BUTTON_OPEN_EXPORT_FOLDER", "GUI_BUTTON_EXPORT_AS_DATAPACK", "GUI_BUTTON_EXPORT_SUCCESS");
 
 	@Test
 	void everyDeclaredEditorKeyIsInEnglishAndChinese() throws Exception {
@@ -129,12 +128,14 @@ class PresetTranslationCoverageTest {
 		exact.put(RTFTranslationKeys.GUI_CLIMATE_SETTINGS_TITLE, new String[] { "Climate Settings", "气候设置" });
 		exact.put(RTFTranslationKeys.GUI_TERRAIN_SETTINGS_TITLE, new String[] { "Terrain Settings", "地形设置" });
 		exact.put(RTFTranslationKeys.GUI_RIVER_SETTINGS_TITLE, new String[] { "River Settings", "河流设置" });
-		exact.put(RTFTranslationKeys.GUI_FILTER_SETTINGS_TITLE, new String[] { "Filter Settings", "滤镜设置" });
-		exact.put(RTFTranslationKeys.GUI_STRUCTURE_SETTINGS_TITLE, new String[] { "Structure Settings", "结构设置" });
+		exact.put(RTFTranslationKeys.GUI_FILTER_SETTINGS_TITLE, new String[] { "Phacelle Erosion Filter", "Phacelle 侵蚀滤镜" });
 		exact.put(RTFTranslationKeys.GUI_MISCELLANEOUS_SETTINGS_TITLE, new String[] { "Miscellaneous Settings", "杂项设置" });
 		exact.put(RTFTranslationKeys.GUI_FAKE_WATER_BIOME_SETTINGS_TITLE, new String[] { "Fake Water Biomes", "假水体生物群系设置" });
 		exact.put(RTFTranslationKeys.GUI_ISLAND_SETTINGS_TITLE, new String[] { "Island Settings", "群岛设置" });
 		exact.put(RTFTranslationKeys.GUI_REALISTIC_SETTINGS_TITLE, new String[] { "Realistic Hydrology", "真实水文" });
+		exact.put(RTFTranslationKeys.GUI_LABEL_EROSION, new String[] { "Phacelle Erosion", "Phacelle 侵蚀" });
+		exact.put(RTFTranslationKeys.GUI_LABEL_EROSION_DECORATOR, new String[] { "Erosion Decorator", "侵蚀装饰器" });
+		exact.put(RTFTranslationKeys.GUI_LABEL_SCREE_THRESHOLDS, new String[] { "Scree Thresholds", "碎石坡阈值" });
 		exact.put(RTFTranslationKeys.GUI_LABEL_TRANSITIONS, new String[] { "Transitions", "地表过渡" });
 		exact.put(RTFTranslationKeys.GUI_LABEL_ISLAND, new String[] { "Island", "群岛" });
 		exact.put(RTFTranslationKeys.GUI_LABEL_FAKE_WATER_BIOMES, new String[] { "Fake Water Biomes", "假水体生物群系" });

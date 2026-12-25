@@ -1,22 +1,28 @@
 package raccoonman.reterraforged.world.worldgen.hydrology;
 
+import com.google.gson.JsonObject;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 
 /** Public face of the package-private PresetFingerprinting, for callers outside the hydrology package. */
 public final class PresetFingerprints {
+	/** Shared identity version for the terrain filter pipeline, including Phacelle erosion and smoothing. */
+	public static final int FILTER_ALGORITHM_VERSION = 2;
+
 	private PresetFingerprints() {
 	}
 
-	/** SHA-256 of the whole preset in the canonical identity encoding, with sorted JSON keys. */
+	/** SHA-256 of the canonical terrain-affecting preset settings plus the active filter algorithm version. Pure material controls are excluded. */
 	public static String whole(Preset preset) {
-		return PresetFingerprinting.sha256(PresetFingerprinting.encode(preset));
-	}
-
-	/** Canonical world identity with the future preparation preference at its codec default. */
-	public static String forAdmission(Preset preset) {
-		var normalized = preset.fluvialErosion().copy();
-		normalized.fastMode = FluvialErosionSettings.DEFAULT_FAST_MODE;
-		return whole(preset.withFluvialErosion(normalized));
+		JsonObject identity = PresetFingerprinting.encode(preset);
+		identity.remove("surface");
+		JsonObject materials = identity.getAsJsonObject("miscellaneous");
+		materials.remove("strataRegionSize");
+		materials.remove("strataDecorator");
+		materials.remove("oreCompatibleStoneOnly");
+		materials.remove("erosionDecorator");
+		materials.remove("plainStoneErosion");
+		identity.addProperty("filterAlgorithmVersion", FILTER_ALGORITHM_VERSION);
+		return PresetFingerprinting.sha256(identity);
 	}
 }

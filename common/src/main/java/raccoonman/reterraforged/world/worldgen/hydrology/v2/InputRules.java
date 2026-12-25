@@ -28,44 +28,35 @@ public final class InputRules {
         int n = kind.length;
         if (n != width * height) throw new IllegalArgumentException("array size");
         byte[] owned = new byte[n];
-        if (ring < 0) return owned;
-        // Each step grows the ring from the nodes the step before added. Inland LAND touches no ocean and never waits here.
-        int[] queue = new int[1024];
+        int[] dist = new int[n];
+        java.util.Arrays.fill(dist, Integer.MAX_VALUE);
+        int[] queue = new int[n];
         int head = 0;
         int tail = 0;
-        for (int z = 0, i = 0; z < height; z++) {
-            for (int x = 0; x < width; x++, i++) {
-                if (kind[i] != HydrologyInput.LAND) continue;
-                owned[i] = 1;
-                if (!besideOcean(kind, width, height, x, z)) continue;
-                if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, tail + (tail >> 1));
+        for (int i = 0; i < n; i++) {
+            if (kind[i] == HydrologyInput.LAND) {
+                dist[i] = 0;
                 queue[tail++] = i;
             }
         }
-        for (int step = 0; step < ring && head < tail; step++) {
-            for (int end = tail; head < end; head++) {
-                int x = queue[head] % width;
-                int z = queue[head] / width;
-                for (int zz = Math.max(0, z - 1); zz <= Math.min(height - 1, z + 1); zz++) {
-                    for (int xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) {
-                        int j = zz * width + xx;
-                        if (owned[j] != 0 || kind[j] != HydrologyInput.OCEAN) continue;
-                        owned[j] = 1;
-                        if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, tail + (tail >> 1));
-                        queue[tail++] = j;
-                    }
+        while (head < tail) {
+            int c = queue[head++];
+            if (dist[c] >= ring) continue;
+            int x = c % width;
+            int z = c / width;
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int xx = x + dx;
+                    int zz = z + dz;
+                    if (xx < 0 || zz < 0 || xx >= width || zz >= height) continue;
+                    int j = zz * width + xx;
+                    if (dist[j] != Integer.MAX_VALUE || kind[j] != HydrologyInput.OCEAN) continue;
+                    dist[j] = dist[c] + 1;
+                    queue[tail++] = j;
                 }
             }
         }
+        for (int i = 0; i < n; i++) owned[i] = (byte) (dist[i] <= ring && kind[i] != HydrologyInput.OUTSIDE ? 1 : 0);
         return owned;
-    }
-
-    private static boolean besideOcean(byte[] kind, int width, int height, int x, int z) {
-        for (int zz = Math.max(0, z - 1); zz <= Math.min(height - 1, z + 1); zz++) {
-            for (int xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) {
-                if (kind[zz * width + xx] == HydrologyInput.OCEAN) return true;
-            }
-        }
-        return false;
     }
 }

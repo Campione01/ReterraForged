@@ -18,10 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 
@@ -30,8 +28,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegi
  * running: a first touch flooding one island does not hold back a lookup on another, and concurrent lookups answer exactly as
  * one thread does, each region flooded once.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceConcurrencyTest {
 	private static final String SLOW = "slow-first-touch";
 
@@ -55,17 +52,17 @@ class CanonicalSourceConcurrencyTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(SLOW)) {
 					floodingA.countDown();
-					try { if (!TestDeadlines.await(otherDone, 30, TimeUnit.SECONDS)) heldBack.set(true); }
+					try { if (!otherDone.await(30, TimeUnit.SECONDS)) heldBack.set(true); }
 					catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 			});
 			ExecutorService slow = Executors.newSingleThreadExecutor(task -> new Thread(task, SLOW));
 			try {
 				var a = slow.submit(() -> world.discover(0, 0));
-				assertTrue(TestDeadlines.await(floodingA, 60, TimeUnit.SECONDS));
+				assertTrue(floodingA.await(60, TimeUnit.SECONDS));
 				var b = world.discover(40_000 / 16, 0);
 				otherDone.countDown();
-				var cellA = TestDeadlines.get(a, 60, TimeUnit.SECONDS);
+				var cellA = a.get(60, TimeUnit.SECONDS);
 				assertEquals(1, b.plans().size());
 				assertEquals(1, cellA.plans().size());
 				assertFalse(heldBack.get(), "the lookup on island B waited for island A's flood");
@@ -125,11 +122,11 @@ class CanonicalSourceConcurrencyTest {
 					int[] cell = cells.get(i);
 					boolean first = i < threads;
 					answers.add(pool.submit(() -> {
-						if (first) TestDeadlines.await(together, 30, TimeUnit.SECONDS);
+						if (first) together.await(30, TimeUnit.SECONDS);
 						return StoredFloodWorld.describe(world.discover(cell[0], cell[1]));
 					}));
 				}
-				for (int i = 0; i < cells.size(); i++) assertEquals(serial.get(i), TestDeadlines.get(answers.get(i), 120, TimeUnit.SECONDS), "cell " + cells.get(i)[0] + ", " + cells.get(i)[1]);
+				for (int i = 0; i < cells.size(); i++) assertEquals(serial.get(i), answers.get(i).get(120, TimeUnit.SECONDS), "cell " + cells.get(i)[0] + ", " + cells.get(i)[1]);
 			} finally {
 				pool.shutdownNow();
 			}

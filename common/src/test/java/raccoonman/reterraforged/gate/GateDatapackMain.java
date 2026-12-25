@@ -46,8 +46,8 @@ import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
-import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.level.dimension.LevelStem;
+import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.WorldDimensions;
@@ -57,13 +57,17 @@ import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.data.worldgen.preset.PresetConfiguredFeatures;
+import raccoonman.reterraforged.data.worldgen.preset.PresetBiomeModifierData;
 import raccoonman.reterraforged.data.worldgen.preset.PresetPlacedFeatures;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.tags.RTFBlockTagsProvider;
 import raccoonman.reterraforged.data.worldgen.tags.RTFDensityFunctionTagsProvider;
-import raccoonman.reterraforged.registries.RTFBuiltInRegistries;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifiers;
+import raccoonman.reterraforged.world.worldgen.feature.ErodeFeature;
+import raccoonman.reterraforged.world.worldgen.feature.RTFFeatures;
 import raccoonman.reterraforged.world.worldgen.feature.placement.RTFPlacementModifiers;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
@@ -82,8 +86,22 @@ public final class GateDatapackMain {
 		bootstrapRtfContent();
 		Map<String, String> entries = new TreeMap<>();
 		Path export = args.length > 1 ? Path.of(args[1]) : null;
-		try (CloseableResourceManager resources = vanillaData()) {
-			RegistryAccess.Frozen registries = registries(resources);
+		PackRepository packs = ServerPacksSource.createVanillaTrustedRepository();
+		packs.reload();
+		packs.setSelected(List.of("vanilla"));
+		try (CloseableResourceManager resources = new MultiPackResourceManager(PackType.SERVER_DATA, packs.openAllSelected())) {
+			LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
+			RegistryAccess.Frozen loaded = RegistryDataLoader.load(resources, layers.getAccessForLoading(RegistryLayer.WORLDGEN), RegistryDataLoader.WORLDGEN_REGISTRIES);
+			// The mod loader adds RTF's data registries to the worldgen layer, empty in the vanilla pack. Vanilla code would
+			// read them from the vanilla folders (no namespace prefix without NeoForge), so they are added empty here.
+			List<Registry<?>> all = new ArrayList<>();
+			loaded.registries().forEach(entry -> all.add(entry.value()));
+			for (ResourceKey<? extends Registry<?>> key : List.of(RTFRegistries.NOISE, RTFRegistries.PRESET, RTFRegistries.STRUCTURE_RULE, BiomeModifiers.registryKey())) {
+				all.add(emptyFrozen(key));
+			}
+			RegistryAccess.Frozen worldgen = new RegistryAccess.ImmutableRegistryAccess(all).freeze();
+			// The view CreateWorldScreen hands to the preset editor: static and worldgen layers.
+			RegistryAccess.Frozen registries = layers.replaceFrom(RegistryLayer.WORLDGEN, worldgen).getAccessForLoading(RegistryLayer.DIMENSIONS);
 			for (CellTileGateTest.Fixture fixture : CellTileGateTest.PRESETS) {
 				datapack(fixture.name(), fixture.preset().get(), registries, entries,
 						fixture.name().equals("rtf_default") ? export : null);
@@ -95,37 +113,13 @@ public final class GateDatapackMain {
 		System.exit(0);
 	}
 
-	/** The data of the game alone. The caller closes it. */
-	public static CloseableResourceManager vanillaData() {
-		PackRepository packs = ServerPacksSource.createVanillaTrustedRepository();
-		packs.reload();
-		packs.setSelected(List.of("vanilla"));
-		return new MultiPackResourceManager(PackType.SERVER_DATA, packs.openAllSelected());
-	}
-
-	/** The view CreateWorldScreen hands to the preset editor: static and worldgen layers. */
-	public static RegistryAccess.Frozen registries(ResourceManager resources) {
-		LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
-		RegistryAccess.Frozen loaded = RegistryDataLoader.load(resources, layers.getAccessForLoading(RegistryLayer.WORLDGEN), RegistryDataLoader.WORLDGEN_REGISTRIES);
-		// The mod loader adds RTF's data registries to the worldgen layer, empty in the vanilla pack. Vanilla code would
-		// read them from the vanilla folders (no namespace prefix without NeoForge), so they are added empty here.
-		List<Registry<?>> all = new ArrayList<>();
-		loaded.registries().forEach(entry -> all.add(entry.value()));
-		for (ResourceKey<? extends Registry<?>> key : List.of(RTFRegistries.NOISE, RTFRegistries.PRESET, RTFRegistries.STRUCTURE_RULE)) {
-			all.add(emptyFrozen(key));
-		}
-		RegistryAccess.Frozen worldgen = new RegistryAccess.ImmutableRegistryAccess(all).freeze();
-		return layers.replaceFrom(RegistryLayer.WORLDGEN, worldgen).getAccessForLoading(RegistryLayer.DIMENSIONS);
-	}
-
 	@SuppressWarnings({ "unchecked", "rawtypes" })
 	private static Registry<?> emptyFrozen(ResourceKey<? extends Registry<?>> key) {
 		MappedRegistry registry = new MappedRegistry((ResourceKey) key, Lifecycle.stable());
 		return registry.freeze();
 	}
 
-	/** After the game's own bootstrap, once in a JVM. */
-	public static void bootstrapRtfContent() throws ReflectiveOperationException {
+	static void bootstrapRtfContent() throws ReflectiveOperationException {
 		Field frozen = MappedRegistry.class.getDeclaredField("frozen");
 		frozen.setAccessible(true);
 		List<MappedRegistry<?>> reopened = new ArrayList<>();
@@ -137,11 +131,6 @@ public final class GateDatapackMain {
 		}
 		RTFCommon.bootstrap();
 		for (MappedRegistry<?> registry : reopened) {
-			registry.freeze();
-		}
-		for (Registry<?> registry : List.of(RTFBuiltInRegistries.NOISE_TYPE, RTFBuiltInRegistries.DOMAIN_TYPE, RTFBuiltInRegistries.CURVE_FUNCTION_TYPE,
-				RTFBuiltInRegistries.CHANCE_MODIFIER_TYPE, RTFBuiltInRegistries.TEMPLATE_PLACEMENT_TYPE, RTFBuiltInRegistries.TEMPLATE_DECORATOR_TYPE,
-				RTFBuiltInRegistries.STRUCTURE_RULE_TYPE)) {
 			registry.freeze();
 		}
 	}
@@ -157,7 +146,8 @@ public final class GateDatapackMain {
 				Files.write(path, bytes);
 			}
 		};
-		HolderLookup.Provider patch = preset.buildPatch(registries);
+		HolderLookup.Provider patch = preset.buildDatapackPatch(registries);
+		assertErosionRegistration(preset, patch);
 	assertSwampTreePlacement(name, preset, patch);
 		assertStableOverworld(registries, patch);
 		CompletableFuture<HolderLookup.Provider> lookup = CompletableFuture.completedFuture(patch);
@@ -166,6 +156,7 @@ public final class GateDatapackMain {
 		RegistryDataLoader.WORLDGEN_REGISTRIES.forEach(data -> codecs.put(data.key(), data.elementCodec()));
 		RegistryDataLoader.DIMENSION_REGISTRIES.forEach(data -> codecs.put(data.key(), data.elementCodec()));
 		codecs.put(RTFRegistries.NOISE, Noise.DIRECT_CODEC);
+		codecs.put(BiomeModifiers.registryKey(), BiomeModifiers.registryCodec());
 		codecs.put(RTFRegistries.STRUCTURE_RULE, StructureRule.DIRECT_CODEC);
 		codecs.put(RTFRegistries.PRESET, Preset.DIRECT_CODEC);
 
@@ -176,8 +167,44 @@ public final class GateDatapackMain {
 		writes.add(new RTFBlockTagsProvider(preset, output, lookup).run(capture));
 		writes.add(PackMetadataGenerator.forFeaturePack(output, Component.translatable(RTFTranslationKeys.PRESET_METADATA_DESCRIPTION)).run(capture));
 		CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new)).join();
+		var erosionLocation = PresetBiomeModifierData.ADD_EROSION.location();
+		String erosionJsonPath = "data/" + erosionLocation.getNamespace() + "/neoforge/biome_modifier/"
+			+ erosionLocation.getPath() + ".json";
+		assertEquals(preset.miscellaneous().erosionDecorator, files.containsKey(erosionJsonPath),
+			"NeoForge biome modifier JSON is written under neoforge/biome_modifier and follows the erosion toggle");
+		assertFalse(files.keySet().stream().anyMatch(path -> path.startsWith("data/reterraforged/biome_modifier/")),
+			"legacy RTF registry folder is not a NeoForge biome modifier folder");
 		files.forEach((path, value) -> entries.put("datapack/" + name + "/" + path, value));
 		entries.put("datapack/" + name + "/#files", "count=" + files.size());
+	}
+
+	private static void assertErosionRegistration(Preset preset, HolderLookup.Provider currentPatch) {
+		var configured = currentPatch.lookupOrThrow(Registries.CONFIGURED_FEATURE).get(PresetConfiguredFeatures.ERODE);
+		var placed = currentPatch.lookupOrThrow(Registries.PLACED_FEATURE).get(PresetPlacedFeatures.ERODE);
+		var modifiers = currentPatch.lookupOrThrow(BiomeModifiers.registryKey());
+		var modifier = modifiers.get(PresetBiomeModifierData.ADD_EROSION);
+		boolean enabled = preset.miscellaneous().erosionDecorator;
+		assertEquals(enabled, configured.isPresent(), "erode configured-feature registration follows the material decorator toggle");
+		assertEquals(enabled, placed.isPresent(), "erode placed-feature registration follows the material decorator toggle");
+		assertEquals(enabled, modifier.isPresent(), "erode biome modifier registration follows the material decorator toggle");
+		if (!enabled) {
+			System.out.println("Erode registration: absent as configured");
+			return;
+		}
+
+		var feature = configured.orElseThrow().value();
+		assertSame(RTFFeatures.ERODE, feature.feature(), "configured feature uses RTF's erosion feature");
+		var config = (ErodeFeature.Config) feature.config();
+		assertEquals(preset.surface().erosion().screeValue, config.screeValue(), "surface threshold reaches configured feature");
+		assertFalse(ErodeFeature.Config.CODEC.encodeStart(JsonOps.INSTANCE, config).getOrThrow().getAsJsonObject()
+			.has("sediment_modifier"), "Phacelle deposit signal is not rescaled through a legacy modifier");
+
+		var steps = modifier.orElseThrow().value();
+		assertTrue(steps.toString().contains(PresetPlacedFeatures.ERODE.location().toString()),
+			"the biome modifier attaches the erosion placed feature");
+		assertTrue(steps.toString().contains(GenerationStep.Decoration.RAW_GENERATION.toString()),
+			"the erosion biome modifier runs in RAW_GENERATION");
+		System.out.println("Erode registration: configured + placed + biome modifier, RAW_GENERATION");
 	}
 
 	private static void assertStableOverworld(RegistryAccess registries, HolderLookup.Provider patch) {
@@ -210,9 +237,8 @@ public final class GateDatapackMain {
 		System.out.println("Swamp placement " + name + ": four modifiers verified");
 	}
 
-	/** Writes what the preset has in this registry as files of a data pack. */
 	@SuppressWarnings("unchecked")
-	public static <T> CompletableFuture<?> writeRegistry(CachedOutput capture, PackOutput output, HolderLookup.Provider patch, ResourceKey<? extends Registry<?>> key, Codec<?> codec) {
+	private static <T> CompletableFuture<?> writeRegistry(CachedOutput capture, PackOutput output, HolderLookup.Provider patch, ResourceKey<? extends Registry<?>> key, Codec<?> codec) {
 		ResourceKey<? extends Registry<T>> typed = (ResourceKey<? extends Registry<T>>) key;
 		List<HolderLookup.RegistryLookup<T>> lookups = patch.lookup(typed).stream().toList();
 		if (lookups.isEmpty() || lookups.get(0).listElements().findAny().isEmpty()) {
@@ -223,8 +249,13 @@ public final class GateDatapackMain {
 		}
 		PackOutput.PathProvider paths = output.createRegistryElementsPathProvider(typed);
 		List<CompletableFuture<?>> writes = new ArrayList<>();
-		lookups.get(0).listElements().forEach(holder ->
-			writes.add(DataProvider.saveStable(capture, patch, (Codec<T>) codec, holder.value(), paths.json(holder.key().location()))));
+		lookups.get(0).listElements().forEach(holder -> {
+			Path path = key.equals(BiomeModifiers.registryKey())
+				? output.getOutputFolder().resolve("data").resolve(holder.key().location().getNamespace()).resolve("neoforge").resolve("biome_modifier")
+					.resolve(holder.key().location().getPath() + ".json")
+				: paths.json(holder.key().location());
+			writes.add(DataProvider.saveStable(capture, patch, (Codec<T>) codec, holder.value(), path));
+		});
 		return CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new));
 	}
 

@@ -258,7 +258,7 @@ class HydrologyConnectionHookTest {
 		server.subscribeUpdates(update -> this.hook.accept(this.wire.connection, roundTrip(HydrologyUpdateV1.CODEC, new HydrologyUpdateV1(update)).update()));
 		AtomicLong clock = new AtomicLong(50_000);
 		List<List<Component>> toasts = new ArrayList<>();
-		HydrologyRequests ledger = new HydrologyRequests(() -> this.wire.connection, (where, body, tone) -> toasts.add(List.of(where, body)), clock::get);
+		HydrologyRequests ledger = new HydrologyRequests(() -> this.wire.connection, (where, body) -> toasts.add(List.of(where, body)), clock::get);
 		this.hook.whenUnheard(ledger::unheard);
 
 		HydrologyScreen first = this.open(clock, ledger);

@@ -13,7 +13,7 @@ class LazyOverlayStatsTest {
 			stats.waitBegins(false);
 			stats.waitEnds(new LazyOverlayStats.Wait(i, "waiter", i, false, true), true);
 			stats.flightBegins();
-			stats.flightEnds(new LazyOverlayStats.Flight(i, 0, i, "READY"), true);
+			stats.flightEnds(new LazyOverlayStats.Flight(i, 2, i, i == 0 ? "UNAVAILABLE" : "READY"), true);
 			stats.located(new LazyOverlayStats.Located(i, 0, "locator", i, 1, 1));
 		}
 		stats.flightEnds(new LazyOverlayStats.Flight(5000, 0, 1, "RECALLED"), false);
@@ -22,6 +22,9 @@ class LazyOverlayStatsTest {
 
 		var waits = stats.waits();
 		assertEquals(5000, stats.waitCount());
+		assertEquals(4999L * 5000 / 2, stats.waitNanos());
+		assertEquals(10000L, stats.queuedNanos());
+		assertEquals(1, stats.unavailable());
 		assertEquals(4096, waits.size());
 		assertEquals(904, waits.getFirst().landmass());
 		assertEquals(4999, waits.getLast().landmass());

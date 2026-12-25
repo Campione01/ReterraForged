@@ -11,6 +11,7 @@ import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.GameRules;
 import raccoonman.reterraforged.registries.RTFRegistries;
+import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier;
 
 import java.util.List;
 
@@ -19,6 +20,11 @@ public final class RegistryUtil {
 
 //	public static <T> void register(Registry<T> registry, String name, T value) {
 //		getWritable(registry).register(RTFRegistries.createKey(registry.key(), name), value, RegistrationInfo.BUILT_IN);
+//	}
+//
+//	@ExpectPlatform
+//	public static Registry<BiomeModifier> getBiomeModifierRegistry() {
+//		throw new IllegalStateException();
 //	}
 //
 //	@ExpectPlatform

@@ -12,18 +12,15 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /**
  * Review M4: a lookup keeps nothing between calls. What its nearest-land searches learn is in the world's shared LAND bits, so
  * the next lookup, on whatever thread, reads it there; and those bits are bounded while a store holds the world.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceSharedLandBitsTest {
 	private static final AtomicLong SAMPLES = new AtomicLong();
 
@@ -48,7 +45,7 @@ class CanonicalSourceSharedLandBitsTest {
 			assertEquals(0, world.discover(cellX, cellZ).plans().size());
 			long cold = SAMPLES.get() - before;
 			before = SAMPLES.get();
-			assertEquals(0, TestDeadlines.get(other.submit(() -> world.discover(cellX + 1, cellZ)), 60, TimeUnit.SECONDS).plans().size());
+			assertEquals(0, other.submit(() -> world.discover(cellX + 1, cellZ)).get(60, TimeUnit.SECONDS).plans().size());
 			long neighbour = SAMPLES.get() - before;
 			assertTrue(cold > 2_000, "the first ocean cell searched its reach: " + cold + " samples");
 			assertTrue(neighbour * 4 < cold, "the neighbouring cell, asked on another thread, searched again: " + neighbour + " samples after " + cold);

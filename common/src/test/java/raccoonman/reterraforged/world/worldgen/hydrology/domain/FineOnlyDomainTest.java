@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.CoarseOwned;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.FineOwned;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Incomplete;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.IncompleteReason;
@@ -25,7 +26,7 @@ class FineOnlyDomainTest {
 	private static final int FIRST = -8000;
 
 	@Test
-	void far1562And1563SampleIslandsAreFineOnlyFromEveryStart() {
+	void far1562And1563SampleIslandsAreUnownedAndFineOnlyFromEveryStart() {
 		for (int count : new int[] {1562, 1563}) {
 			int last = FIRST + (count - 1) * 16;
 			var source = farStrip(count);
@@ -33,16 +34,23 @@ class FineOnlyDomainTest {
 			for (int z : new int[] {FIRST, last, -16, 0, 16}) {
 				var resolver = new CanonicalLandmassResolver();
 				var result = resolver.resolveDetailed(request(source, 16, z));
-				var descriptor = assertInstanceOf(Owned.class, result).descriptor();
-				assertEquals(LandmassKind.FINE_ONLY, descriptor.canonicalKind().orElseThrow());
-				assertEquals(count, descriptor.coarseLandMask().length);
-				assertEquals(new HydrologyBounds(16, FIRST, 16, last), descriptor.landBounds());
-				assertEquals(new HydrologyBounds(-16, FIRST - 32, 48, last + 32), descriptor.samplingBounds());
-				assertEquals(16, descriptor.canonicalAnchorX());
-				assertEquals(FIRST, descriptor.canonicalAnchorZ());
-				assertTrue(HydrologyDomainIntegrity.valid(descriptor));
-				if (reference == null) reference = descriptor;
-				else sameDescriptor(reference, descriptor);
+				if (count == 1562) {
+					var unowned = assertInstanceOf(Unowned.class, result);
+					assertEquals(399_872L, unowned.closed().areaBlocksSquared());
+					assertEquals(count, unowned.closed().nodeCount());
+					assertTrue(resolver.resolveContaining(request(source, 16, z)).isEmpty());
+				} else {
+					var descriptor = assertInstanceOf(Owned.class, result).descriptor();
+					assertEquals(LandmassKind.FINE_ONLY, descriptor.canonicalKind().orElseThrow());
+					assertEquals(count, descriptor.coarseLandMask().length);
+					assertEquals(new HydrologyBounds(16, FIRST, 16, last), descriptor.landBounds());
+					assertEquals(new HydrologyBounds(-16, FIRST - 32, 48, last + 32), descriptor.samplingBounds());
+					assertEquals(16, descriptor.canonicalAnchorX());
+					assertEquals(FIRST, descriptor.canonicalAnchorZ());
+					assertTrue(HydrologyDomainIntegrity.valid(descriptor));
+					if (reference == null) reference = descriptor;
+					else sameDescriptor(reference, descriptor);
+				}
 			}
 		}
 	}
@@ -57,12 +65,12 @@ class FineOnlyDomainTest {
 		assertEquals(pack(1, FIRST / 16), fine.closed().nodes()[0], "closed-component rank is signed x,z");
 		var descriptor = assertInstanceOf(Owned.class, scope.resolveDetailed(16, 0)).descriptor();
 		assertEquals(pack(1, 0), descriptor.coarseLandMask()[0], "descriptor storage stays naturally sorted packed longs");
-		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), descriptor.algorithmVersion());
+		assertEquals(4, descriptor.algorithmVersion());
 		assertEquals(16, descriptor.coarseSpacing());
 		assertEquals(16, descriptor.refinementSpacing());
 		assertEquals(2, descriptor.oceanGuardCells());
-		assertEquals(HydrologyDomainId.create(42, FINGERPRINT, 16, FIRST, 7), descriptor.id());
-		assertNotEquals(HydrologyDomainId.create(42, FINGERPRINT, 16, FIRST, 4), descriptor.id());
+		assertEquals(HydrologyDomainId.create(42, FINGERPRINT, 16, FIRST, 4), descriptor.id());
+		assertNotEquals(HydrologyDomainId.create(42, FINGERPRINT, 16, FIRST, 3), descriptor.id());
 		assertNotEquals(HydrologyDomainId.create(42, FINGERPRINT, 16, FIRST, LandmassKind.COARSE.identityVersion()), descriptor.id());
 		var serializer = new DomainArtifactSerializer();
 		var restored = serializer.deserialize(serializer.serialize(descriptor));
@@ -80,34 +88,27 @@ class FineOnlyDomainTest {
 		var nearest = new NearestCoarseLand(256, source, () -> false);
 		assertEquals(pack(0, 0), nearest.nearest(160, 16));
 		assertEquals(pack(2, 0), nearest.nearest(384, 16));
-		var islet = scope.resolveContaining(160, 16).orElseThrow();
-		assertEquals(LandmassKind.FINE_ONLY, islet.canonicalKind().orElseThrow());
-		assertNotEquals(leftCoarse.id(), islet.id());
-		assertNotEquals(rightCoarse.id(), islet.id());
 		for (int x : new int[] {160, 176, 256, 368, 384}) {
-			var owner = assertInstanceOf(FineOwned.class, scope.classifyKnownLand(x, 16));
-			assertEquals(15, owner.closed().nodeCount());
-			assertTrue(owner.closed().nearestMatch().isEmpty());
-			sameDescriptor(islet, scope.resolveContaining(x, 16).orElseThrow());
+			var owner = assertInstanceOf(CoarseOwned.class, scope.classifyKnownLand(x, 16));
+			assertEquals(pack(2, 0), owner.coarseSite());
+			assertNotNull(owner.attachedClosedIslet());
+			assertEquals(15, owner.attachedClosedIslet().nodeCount());
+			sameDescriptor(rightCoarse, scope.resolveContaining(x, 16).orElseThrow());
 		}
-		assertArrayEquals(new long[] {pack(0, 0)}, leftCoarse.coarseLandMask());
-		assertArrayEquals(new long[] {pack(2, 0)}, rightCoarse.coarseLandMask());
+		assertArrayEquals(new long[] {pack(2, 0)}, rightCoarse.coarseLandMask(), "attached islets never enter the coarse identity mask");
 	}
 
 	@Test
-	void aDetachedIsletsIdentityDoesNotChangeAcross768Blocks() {
+	void aNearIsletsFarEndStaysAttachedBeyondThePointwise768Clip() {
 		var source = terrain((x, z) -> x == 0 && z == 0 || z == 16 && x >= 752 && x <= 1024);
 		var scope = new CanonicalLandmassResolver().scope(request(source, 0, 0));
 		var mainland = scope.resolveContaining(0, 0).orElseThrow();
-		var islet = scope.resolveContaining(752, 16).orElseThrow();
-		assertNotEquals(mainland.id(), islet.id());
-		assertTrue(NearestCoarseLand.within(pack(0, 0), 256, 752, 16, 768));
 		assertFalse(NearestCoarseLand.within(pack(0, 0), 256, 1024, 16, 768));
 		for (int x : new int[] {752, 768, 896, 1024}) {
-			var owner = assertInstanceOf(FineOwned.class, scope.classifyKnownLand(x, 16));
-			assertEquals(18, owner.closed().nodeCount());
-			assertTrue(owner.closed().nearestMatch().isEmpty());
-			sameDescriptor(islet, scope.resolveContaining(x, 16).orElseThrow());
+			var owner = assertInstanceOf(CoarseOwned.class, scope.classifyKnownLand(x, 16));
+			assertEquals(pack(0, 0), owner.coarseSite());
+			assertEquals(new FineLandComponents.CoarseMatch(pack(0, 0), 752L * 752 + 16L * 16), owner.attachedClosedIslet().nearestMatch().orElseThrow());
+			sameDescriptor(mainland, scope.resolveContaining(x, 16).orElseThrow());
 		}
 	}
 
@@ -187,14 +188,12 @@ class FineOnlyDomainTest {
 		}
 		assertTrue(scope.cache().ownerships().isEmpty());
 		assertEquals(0, scope.cache().geodesicStats().buildCount());
-		var complete = assertInstanceOf(Owned.class, new CanonicalLandmassResolver().resolveDetailed(request(source, 16, -64)),
+		assertInstanceOf(Unowned.class, new CanonicalLandmassResolver().resolveDetailed(request(source, 16, -64)),
 			"a larger work allowance can close this small component; the partial scan never established too-large");
-		assertEquals(LandmassKind.FINE_ONLY, complete.descriptor().canonicalKind().orElseThrow());
-		assertEquals(9, complete.descriptor().coarseLandMask().length);
 	}
 
 	@Test
-	void crossingTheFormerAreaThresholdBeforeClosureCannotCreateAnIdentity() {
+	void crossingTheAreaThresholdBeforeTheFineFloodClosesCannotCreateAnIdentity() {
 		var source = terrain((x, z) -> x == 16 && z >= -32000 && z <= 0);
 		var resolver = new CanonicalLandmassResolver(new CanonicalLandmassResolver.Limits(100_000, 25_600));
 		for (int z : new int[] {-32000, 0}) {
@@ -220,7 +219,7 @@ class FineOnlyDomainTest {
 		assertEquals(LandmassKind.COARSE, coarse.canonicalKind().orElseThrow());
 		var serializer = new DomainArtifactSerializer();
 		sameDescriptor(coarse, serializer.deserialize(serializer.serialize(coarse)));
-		for (int version : new int[] {1, 2, 3, 4, 5, 99}) {
+		for (int version : new int[] {1, 2, 3, 5, 99}) {
 			for (int spacing : new int[] {16, 256}) {
 				var legacy = recode(coarse, version, spacing);
 				assertTrue(legacy.canonicalKind().isEmpty());
@@ -231,7 +230,7 @@ class FineOnlyDomainTest {
 		}
 		assertTrue(recode(coarse, 3, 16).canonicalKind().isEmpty());
 		assertTrue(recode(coarse, LandmassKind.COARSE.identityVersion(), 16).canonicalKind().isEmpty());
-		assertTrue(recode(coarse, LandmassKind.FINE_ONLY.identityVersion(), 256).canonicalKind().isEmpty());
+		assertTrue(recode(coarse, 4, 256).canonicalKind().isEmpty());
 	}
 
 	@Test
@@ -255,31 +254,27 @@ class FineOnlyDomainTest {
 	void closedIsletCanBeAdoptedWithoutAnotherFineTerrainFlood() {
 		var source = terrain((x, z) -> x == 16 && z >= -16 && z <= 16);
 		var closed = assertInstanceOf(FineLandComponents.ClosedIslet.class, new FineLandComponents(source, () -> false).discover(16, 0));
-		var samples = new AtomicInteger();
-		TerrainSurfaceSampler observationsAndCoast = (x, z, sample) -> {
-			boolean observation = x % 256 == 0 && z % 256 == 0;
-			boolean coast = (x == -16 || x == 0 || x == 32 || x == 48) && z >= -16 && z <= 16
-				|| x == 16 && (Math.abs(z) == 32 || Math.abs(z) == 48);
-			assertTrue(observation || coast, "adoption only reads the coarse observations and exterior coast at " + x + "," + z);
-			samples.incrementAndGet();
-			source.sample(x, z, sample);
+		var coarseSamples = new AtomicInteger();
+		TerrainSurfaceSampler coarseOnly = (x, z, sample) -> {
+			assertEquals(0, x % 256, "adoption may collect coarse observations, not re-flood fine terrain");
+			assertEquals(0, z % 256);
+			coarseSamples.incrementAndGet();
+			sample.set(0, .25F, .25F, .5F, 0, 0);
 		};
 		var cache = new CanonicalLandmassResolver.SharedCache(42, FINGERPRINT);
-		var scope = new CanonicalLandmassResolver().scope(request(observationsAndCoast, 16, 0), cache);
+		var scope = new CanonicalLandmassResolver().scope(request(coarseOnly, 16, 0), cache);
 		var binding = scope.ownershipOfClosedIslet(closed);
 		assertEquals(3, binding.region().nodeCount());
 		assertEquals(0, binding.region().coarseSourceCount());
 		assertSame(binding.region(), binding.islet().geodesicRegion());
 		assertArrayEquals(closed.nodes(), binding.islet().nodes(), "the old signed-order mask contract is preserved");
-		assertEquals(1, binding.ownerCount());
-		assertSame(binding.isolatedOwner(), binding.ownerAtFine(1, 0));
-		assertEquals(8, binding.isolatedOwner().coastline().length);
-		assertEquals(8, binding.isolatedOwner().outletBoundary().length);
-		assertTrue(samples.get() > 0);
-		int observed = samples.get();
+		assertTrue(binding.owners().isEmpty());
+		assertNull(binding.ownerAtFine(1, 0));
+		assertTrue(coarseSamples.get() > 0);
+		int observed = coarseSamples.get();
 		assertSame(binding, scope.ownershipOfClosedIslet(binding.islet()));
-		sameDescriptor(binding.isolatedOwner(), scope.resolveContaining(16, 0).orElseThrow());
-		assertEquals(observed, samples.get());
+		assertInstanceOf(Unowned.class, scope.resolveDetailed(16, 0));
+		assertEquals(observed, coarseSamples.get());
 		assertEquals(0, cache.geodesicStats().buildCount());
 		assertEquals(0, cache.geodesicStats().samples());
 	}
@@ -291,12 +286,12 @@ class FineOnlyDomainTest {
 		var binding = scope.ownershipAt(16, FIRST).orElseThrow();
 		assertEquals(1, binding.ownerCount());
 		assertSame(binding.owner(0), binding.isolatedOwner());
-		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), binding.isolatedOwner().algorithmVersion());
+		assertEquals(4, binding.isolatedOwner().algorithmVersion());
 		var restored = GeodesicOwnership.restore(42, FINGERPRINT, binding.region(), binding.owners(), i -> { throw new AssertionError(); },
 			binding.isolatedOwner(), binding.coarseObservations(), ignored -> {});
 		assertEquals(binding.key(), restored.key());
 		sameDescriptor(binding.isolatedOwner(), restored.isolatedOwner());
-		assertEquals(1, restored.coarseObservations().sample(4, 0), "the separate coarse LAND remains in the raw observations");
+		assertEquals(1, restored.coarseObservations().sample(4, 0), "the farther coarse LAND is observed but outside D7 attachment distance");
 		assertTrue(restored.islet().nearestMatch().isEmpty());
 		assertSame(restored.isolatedOwner(), restored.ownerAtNode(0));
 	}

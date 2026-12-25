@@ -192,6 +192,15 @@ class ClimateSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.biomeWarpScale);
 		this.left.addWidget(this.biomeWarpStrength);
 
+		// Underground-only settings do not invalidate the surface preview.
+		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_UNDERGROUND_BIOMES));
+		var underground = undergroundControls(preset);
+		this.left.addWidget(underground.horizontal());
+		this.left.addWidget(underground.vertical());
+		this.left.addWidget(underground.coverage());
+		this.left.addWidget(underground.influence());
+		this.left.addWidget(underground.banding());
+
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_BIOME_EDGE_SHAPE));
 		this.left.addWidget(this.biomeEdgeType);
 		this.left.addWidget(this.biomeEdgeScale);
@@ -199,6 +208,44 @@ class ClimateSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.biomeEdgeGain);
 		this.left.addWidget(this.biomeEdgeLacunarity);
 		this.left.addWidget(this.biomeEdgeStrength);
+	}
+
+	record UndergroundControls(Slider horizontal, Slider vertical, Slider coverage, Slider influence, CycleButton<Boolean> banding) {}
+
+	static UndergroundControls undergroundControls(Preset preset) {
+		var shape = preset.climate().biomeShape;
+		int maxVertical = clampUndergroundSize(preset);
+		return new UndergroundControls(
+			PresetWidgets.createIntSlider(shape.undergroundBiomeSize, ClimateSettings.BiomeShape.MIN_SIZE,
+				ClimateSettings.BiomeShape.MAX_SIZE, RTFTranslationKeys.GUI_SLIDER_UNDERGROUND_BIOME_SIZE, (slider, value) -> {
+					shape.undergroundBiomeSize = (int) slider.scaleValue(value);
+					return value;
+				}),
+			PresetWidgets.createIntSlider(shape.undergroundBiomeVerticalSize, ClimateSettings.BiomeShape.MIN_VERTICAL_SIZE,
+				maxVertical, RTFTranslationKeys.GUI_SLIDER_UNDERGROUND_BIOME_VERTICAL_SIZE, (slider, value) -> {
+					shape.undergroundBiomeVerticalSize = (int) slider.scaleValue(value);
+					return value;
+				}),
+			PresetWidgets.createFloatSlider(shape.undergroundBiomeCoverage, 0, 1,
+				RTFTranslationKeys.GUI_SLIDER_UNDERGROUND_BIOME_COVERAGE, (slider, value) -> {
+					shape.undergroundBiomeCoverage = (float) slider.scaleValue(value);
+					return value;
+				}),
+			PresetWidgets.createFloatSlider(shape.undergroundBiomeClimateInfluence, 0, 1,
+				RTFTranslationKeys.GUI_SLIDER_UNDERGROUND_BIOME_CLIMATE_INFLUENCE, (slider, value) -> {
+					shape.undergroundBiomeClimateInfluence = (float) slider.scaleValue(value);
+					return value;
+				}),
+			PresetWidgets.createToggle(shape.undergroundBiomeBanding, RTFTranslationKeys.GUI_BUTTON_UNDERGROUND_BIOME_BANDING,
+				(button, value) -> shape.undergroundBiomeBanding = value));
+	}
+
+	static int clampUndergroundSize(Preset preset) {
+		var world = preset.world().properties;
+		int maximum = Math.min(512, ClimateSettings.BiomeShape.maximumUndergroundVerticalSize(world.worldHeight, world.worldDepth));
+		var shape = preset.climate().biomeShape;
+		shape.undergroundBiomeVerticalSize = Math.clamp(shape.undergroundBiomeVerticalSize, ClimateSettings.BiomeShape.MIN_VERTICAL_SIZE, maximum);
+		return maximum;
 	}
 
 	@Override

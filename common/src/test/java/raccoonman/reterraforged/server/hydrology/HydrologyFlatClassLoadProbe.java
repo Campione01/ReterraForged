@@ -99,7 +99,7 @@ public final class HydrologyFlatClassLoadProbe {
 		var guest = source(server, guestOutput, 0);
 		var hydrology = dispatcher.getRoot().getChild("rtf").getChild("hydrology");
 		// Minecraft uses each node's canUse predicate to send the command tree to clients.
-		for (String command : List.of("pause", "resume", "quality", "workers", "startahead", "pregenerate", "export")) {
+		for (String command : List.of("pause", "resume", "quality", "workers", "startahead", "pregenerate")) {
 			var node = hydrology.getChild(command);
 			if (!node.canUse(operator) || node.canUse(guest)) {
 				throw new AssertionError("Wrong FLAT command visibility for " + command);
@@ -111,7 +111,7 @@ public final class HydrologyFlatClassLoadProbe {
 		}
 		String id = "0123456789abcdef0123456789abcdef";
 		for (String command : List.of("pause", "resume", "status", "status after " + id, "quality balanced", "workers 1 1", "startahead 0",
-			"pregenerate at 0 0", "pregenerate radius 0 0 1", "pregenerate cancel 0 0 0", "pregenerate landmass " + id, "export", "export selected " + id)) {
+			"pregenerate at 0 0", "pregenerate radius 0 0 1", "pregenerate cancel 0 0 0", "pregenerate landmass " + id)) {
 			checkUnavailable(dispatcher, operator, operatorOutput, command);
 		}
 		checkUnavailable(dispatcher, guest, guestOutput, "status");

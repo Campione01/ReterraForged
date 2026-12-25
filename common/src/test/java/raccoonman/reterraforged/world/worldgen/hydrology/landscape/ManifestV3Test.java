@@ -3,7 +3,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,11 +16,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 class ManifestV3Test {
 	private static final long SEED = 0x0123456789ab002aL;
@@ -48,30 +45,12 @@ class ManifestV3Test {
 		assertEquals(WorldFluvialManifest.Policy.PRECOMPUTED_SET_ONLY, restored.policy());
 		assertArrayEquals(manifest.islands(), restored.islands());
 		assertArrayEquals(CONTINENTS, restored.island(0).riverContinents());
-		assertNull(restored.island(0).rills());
 		assertEquals(manifest.contentHash(), restored.contentHash());
 		assertEquals("a2f5b237420f3ef26cb32c7f28c11aff897eaf7551af86f43687f9b405bed5f4", restored.island(0).rasterFingerprint().value());
 		assertEquals("655e00bdffd5a1e8cddb685b34dd54dabd68047f22d37bef70272b8e938dbbd6", restored.island(0).vectorsFingerprint().value());
 		assertEquals(new ArtifactKey(ArtifactKind.MANIFEST, 3,
 			ArtifactFingerprint.parse("9f9e8c0bea2ea8adfdb48800f44b7a141d15048d28c5078f8fce30c1c63ec901")), restored.key());
 		assertArrayEquals(payload, serializer.serialize(restored));
-	}
-
-	@Test
-	void optionalRillReferenceCommitsThePreviewManifestKey() throws Exception {
-		var old = makeManifest();
-		var island = old.island(1);
-		ArtifactKey rills = RillPlanArtifact.key(island.domainId(), island.storedFormHash(), RillPlan.EMPTY);
-		var manifest = create(old.island(0), island.withRills(rills));
-		assertNotEquals(old.key(), manifest.key());
-		assertNotEquals(old.contentHash(), manifest.contentHash());
-		var codec = serializer(manifest.key());
-		byte[] payload = codec.serialize(manifest);
-		assertEquals(496 + 1 + ArtifactFingerprint.BYTE_LENGTH, payload.length);
-		var restored = codec.deserialize(payload);
-		assertNull(restored.island(0).rills());
-		assertEquals(rills, restored.island(1).rills());
-		assertThrows(RequiredArtifactException.class, () -> codec.deserialize(Arrays.copyOf(payload, 496)));
 	}
 
 	@Test

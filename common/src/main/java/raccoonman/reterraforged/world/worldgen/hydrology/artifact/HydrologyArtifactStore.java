@@ -145,7 +145,7 @@ public final class HydrologyArtifactStore {
 	}
 
 	/**
-	 * Publishes a run's already verified files, with a raster, vectors and optional rills per island and the manifest last.
+	 * Publishes a run's already verified files, with one raster/vectors pair per island and the manifest last.
 	 * The staging store is exclusively owned by the caller and consumed on publication or failure.
 	 */
 	public synchronized void publishVerified(HydrologyArtifactStore staging, List<ArtifactKey> artifactKeys, ArtifactKey manifestKey) throws IOException {
@@ -383,101 +383,35 @@ public final class HydrologyArtifactStore {
 	private <T> CompressionCodec writeWithCompression(ArtifactKey key, T value, ArtifactSerializer<T> serializer,
 		ArtifactCompression compression, long previewEpoch, BooleanSupplier cancelled) throws IOException {
 		this.checkWriteCancelled(cancelled);
-		Path temporary = this.temporary(key);
+		Path target = this.path(key);
+		Path temporary = Files.createTempFile(this.directory, key.fileName() + ".", ".tmp");
 		try {
-			var header = this.encode(temporary, key, value, serializer, compression, () -> true);
-			this.commit(temporary, header, serializer, previewEpoch, cancelled);
+			ArtifactStreams.Header header;
+			try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
+				header = ArtifactStreams.write(channel, key, value, serializer, compression, this.limits);
+				channel.force(true);
+			}
+			this.checkWriteCancelled(cancelled);
+			try (InputStream input = Files.newInputStream(temporary)) {
+				ArtifactStreams.requireReadback(input, header, this.compressions, this.limits, serializer);
+			}
+			this.checkWriteCancelled(cancelled);
+			if (this.previewCache == null) {
+				this.replacement.move(temporary, target);
+			} else {
+				synchronized (this.previewCache) {
+					if (previewEpoch >= 0 && previewEpoch != this.previewCache.epoch()) {
+						Files.deleteIfExists(temporary);
+						return compression.codec();
+					}
+					this.replacement.move(temporary, target);
+					this.previewCache.enforceQuota(HydrologyPreviewCache.QUOTA_BYTES);
+				}
+			}
 			return compression.codec();
 		} catch (IOException | RuntimeException failure) {
 			deleteOnFailure(temporary, failure);
 			throw failure;
-		}
-	}
-
-	private Path temporary(ArtifactKey key) throws IOException {
-		return Files.createTempFile(this.directory, key.fileName() + ".", ".tmp");
-	}
-
-	private <T> ArtifactStreams.Header encode(Path temporary, ArtifactKey key, T value, ArtifactSerializer<T> serializer,
-		ArtifactCompression compression, BooleanSupplier goesOn) throws IOException {
-		// A worker that gave way leaves a part of the file behind.
-		try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-			var header = ArtifactStreams.write(channel, key, value, serializer, compression, this.limits, goesOn);
-			channel.force(true);
-			return header;
-		}
-	}
-
-	private <T> void commit(Path temporary, ArtifactStreams.Header header, ArtifactSerializer<T> serializer, long previewEpoch,
-		BooleanSupplier cancelled) throws IOException {
-		Path target = this.path(header.key());
-		this.checkWriteCancelled(cancelled);
-		try (InputStream input = Files.newInputStream(temporary)) {
-			ArtifactStreams.requireReadback(input, header, this.compressions, this.limits, serializer);
-		}
-		this.checkWriteCancelled(cancelled);
-		if (this.previewCache == null) {
-			this.replacement.move(temporary, target);
-		} else {
-			synchronized (this.previewCache) {
-				if (previewEpoch >= 0 && previewEpoch != this.previewCache.epoch()) {
-					Files.deleteIfExists(temporary);
-					return;
-				}
-				this.replacement.move(temporary, target);
-				this.previewCache.enforceQuota(HydrologyPreviewCache.QUOTA_BYTES);
-			}
-		}
-	}
-
-	/**
-	 * Begins {@link #write(ArtifactKey, Object, ArtifactSerializer, CompressionCodec)} on a worker, if one is free, while the
-	 * caller goes on with other files. Until finish() nothing is visible under the key and no failure is reported. The value must
-	 * not change before that. The worker needs the two 64 KiB buffers of the envelope writer and what the serializer needs. It
-	 * gives them back between two blocks when it may not go on, and finish() then encodes the file.
-	 */
-	public <T> EarlyWrite<T> writeEarly(HydrologyParallelism workers, ArtifactKey key, T value, ArtifactSerializer<T> serializer,
-		CompressionCodec codec) throws IOException {
-		this.requireWritable();
-		return new EarlyWrite<>(this, workers, key, value, serializer, this.compressions.require(codec));
-	}
-
-	/** One write in two steps. The owner calls all methods, on one thread. */
-	public static final class EarlyWrite<T> implements AutoCloseable {
-		private final HydrologyArtifactStore store;
-		private final ArtifactSerializer<T> serializer;
-		private final EarlyJob encoding;
-		private Path temporary;
-		private ArtifactStreams.Header header;
-
-		private EarlyWrite(HydrologyArtifactStore store, HydrologyParallelism workers, ArtifactKey key, T value,
-			ArtifactSerializer<T> serializer, ArtifactCompression compression) {
-			this.store = store;
-			this.serializer = serializer;
-			this.encoding = EarlyJob.start(workers, goesOn -> {
-				if (this.temporary == null) this.temporary = store.temporary(key);
-				this.header = store.encode(this.temporary, key, value, serializer, compression, goesOn);
-			});
-		}
-
-		/** Returns when no worker is at this file any more, so that the owner may pause. What is left to do waits for finish(). */
-		public void settle() {
-			this.encoding.settle();
-		}
-
-		/** Encodes the file if no worker has, reads it back and gives it its name. Throws what the write in one step throws. */
-		public void finish() throws IOException {
-			this.encoding.take();
-			if (this.temporary == null) throw new IllegalStateException("The artifact is already written");
-			this.store.commit(this.temporary, this.header, this.serializer, -1L, () -> false);
-			this.temporary = null;
-		}
-
-		/** Deletes a file that was not finished. */
-		@Override public void close() throws IOException {
-			this.encoding.abandon();
-			if (this.temporary != null) Files.deleteIfExists(this.temporary);
-			this.temporary = null;
 		}
 	}
 
@@ -502,10 +436,16 @@ public final class HydrologyArtifactStore {
 	}
 
 	public void importRequired(ArtifactKey key, InputStream input) throws IOException {
+		this.importVerified(key, input);
+	}
+
+	/** Imports and reads back an artifact once, returning the verified envelope for manifest checks. */
+	public ArtifactStreams.Header importVerified(ArtifactKey key, InputStream input) throws IOException {
 		if (key == null || input == null) throw new IllegalArgumentException("Artifact import inputs are required");
 		this.requireWritable();
 		Path temporary = Files.createTempFile(this.directory, key.fileName() + ".", ".tmp");
 		try {
+			ArtifactStreams.Header header;
 			try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
 				try {
 					ArtifactStreams.stageImport(input, Channels.newOutputStream(channel), key, this.compressions, this.limits);
@@ -514,8 +454,11 @@ public final class HydrologyArtifactStore {
 				}
 				channel.force(true);
 			}
-			ArtifactStreams.verify(temporary, key, this.compressions, this.limits);
+			try (InputStream staged = Files.newInputStream(temporary)) {
+				header = ArtifactStreams.verify(staged, key, this.compressions, this.limits);
+			}
 			this.replacement.move(temporary, this.path(key));
+			return header;
 		} finally {
 			Files.deleteIfExists(temporary);
 		}
@@ -609,24 +552,15 @@ public final class HydrologyArtifactStore {
 	}
 
 	private static Set<String> publicationNames(List<ArtifactKey> keys, ArtifactKey manifestKey, List<ArtifactKey> identities) {
-		if (manifestKey == null || manifestKey.kind() != ArtifactKind.MANIFEST || keys.isEmpty()) {
+		if (manifestKey == null || manifestKey.kind() != ArtifactKind.MANIFEST || keys.isEmpty() || keys.size() % 2 != 0) {
 			throw new IllegalArgumentException("Publication requires raster/vectors pairs and a manifest");
 		}
 		Set<String> names = new HashSet<>();
 		names.add(manifestKey.fileName());
-		for (int i = 0; i < keys.size();) {
-			if (i + 1 >= keys.size()) throw new IllegalArgumentException("Publication requires raster/vectors pairs");
-			ArtifactKey raster = keys.get(i++);
-			ArtifactKey vectors = keys.get(i++);
-			if (raster.kind() != ArtifactKind.RASTER || vectors.kind() != ArtifactKind.VECTORS
-				|| !names.add(raster.fileName()) || !names.add(vectors.fileName())) {
+		for (int i = 0; i < keys.size(); i++) {
+			ArtifactKey key = keys.get(i);
+			if (key.kind() != (i % 2 == 0 ? ArtifactKind.RASTER : ArtifactKind.VECTORS) || !names.add(key.fileName())) {
 				throw new IllegalArgumentException("Publication artifact keys must be distinct raster/vectors pairs");
-			}
-			if (i < keys.size() && keys.get(i).kind() == ArtifactKind.RILLS) {
-				ArtifactKey rills = keys.get(i++);
-				if (!RillPlanArtifact.isKey(rills) || !names.add(rills.fileName())) {
-					throw new IllegalArgumentException("Publication rill references must be distinct");
-				}
 			}
 		}
 		for (ArtifactKey identity : identities) {

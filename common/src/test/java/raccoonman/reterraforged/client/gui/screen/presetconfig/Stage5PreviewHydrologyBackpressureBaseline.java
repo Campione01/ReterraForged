@@ -1,6 +1,5 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -23,7 +22,7 @@ public final class Stage5PreviewHydrologyBackpressureBaseline {
 				await(release);
 				return 0;
 			});
-			require(TestDeadlines.await(started, 5, TimeUnit.SECONDS), "Preview hydrology task did not start");
+			require(started.await(5, TimeUnit.SECONDS), "Preview hydrology task did not start");
 			active.cancel(false);
 
 			List<CompletableFuture<Integer>> superseded = new ArrayList<>();
@@ -39,7 +38,7 @@ public final class Stage5PreviewHydrologyBackpressureBaseline {
 			}
 			require(latest != null, "Preview hydrology latest request was not retained");
 			release.countDown();
-			require(TestDeadlines.get(latest, 5, TimeUnit.SECONDS) == 100, "Preview hydrology did not execute the latest slider value");
+			require(latest.get(5, TimeUnit.SECONDS) == 100, "Preview hydrology did not execute the latest slider value");
 			require(executions.get() == 2, "Preview hydrology executed superseded slider requests: " + executions.get());
 			for (CompletableFuture<Integer> future : superseded) {
 				require(future.isCompletedExceptionally(), "Superseded preview hydrology request remained pending");

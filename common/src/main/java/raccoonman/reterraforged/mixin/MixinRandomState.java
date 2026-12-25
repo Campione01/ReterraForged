@@ -42,7 +42,6 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.tags.RTFDensityFunctionTags;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
-import raccoonman.reterraforged.world.worldgen.RTFChunkGenerator;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegistry;
@@ -70,12 +69,8 @@ class MixinRandomState {
 	@Final
     private SurfaceSystem surfaceSystem;
 	
-	// Whether the generator's own router has cell markers, assigned before optional density functions are browsed. VSS finds this field, seed, preset and
-	// generatorContext by name.
-	private boolean hasContext;
-	/** Only VSS reads and writes it, by its name. RTF's own preset is that of the context. */
-	@Nullable
-	private Preset preset;
+	// Assigned from the generator's own router, before browsing optional density functions.
+	private boolean ownsRouter;
 	@Nullable
 	private volatile GeneratorContext generatorContext;
 	@Nullable
@@ -119,7 +114,7 @@ class MixinRandomState {
 	        }
 		};
 		NoiseRouter mapped = router.mapAll(this.densityFunctionWrapper);
-		this.hasContext = markerSeen.get();
+		this.ownsRouter = markerSeen.get();
 		return mapped;
 	}
 
@@ -128,7 +123,7 @@ class MixinRandomState {
 	}
 
 	public void reterraforged$RTFRandomState$initialize(ServerLevel level, @Nullable ChunkGenerator generator) {
-		if (!this.hasContext) {
+		if (!this.ownsRouter) {
 			if (level != null) {
 				OverworldTerrainCensus.levelLoaded(level, false, null);
 			}
@@ -137,14 +132,13 @@ class MixinRandomState {
 		ChunkGenerator actualGenerator = generator != null ? generator : level.getChunkSource().getGenerator();
 		Holder<NoiseGeneratorSettings> settings = actualGenerator instanceof NoiseBasedChunkGenerator noise ? noise.generatorSettings() : null;
 		var binding = this.initializeContext(level.dimension(), level.registryAccess(), actualGenerator.getBiomeSource(),
-				((RTFChunkGenerator) actualGenerator).reterraforged$builtBiomeSource(),
 				(preset, noises) -> this.bindFluvialOverlay(level, noises, preset, settings));
 		var fallback = binding.fallbackReason();
 		OverworldTerrainCensus.levelLoaded(level, binding.overlay() instanceof MirrorFluvialOverlay, fallback == null ? null : fallback.name());
 	}
 
 	private synchronized FluvialWorldBinding.Result initializeContext(ResourceKey<Level> dimension, RegistryAccess registries, BiomeSource source,
-			BiomeSource builtSource, BiFunction<Preset, HolderGetter<Noise>, FluvialWorldBinding.Result> openOverlay) {
+			BiFunction<Preset, HolderGetter<Noise>, FluvialWorldBinding.Result> openOverlay) {
 		this.reterraforged$RTFRandomState$closeGeneratorContext();
 		GeneratorContext context = null;
 		try {
@@ -167,10 +161,10 @@ class MixinRandomState {
 
 			FluvialOverlay overlay = binding.overlay();
 			if (overlay != null && binding.registration() != null) {
-				overlay.bindLandTemperature(FluvialLandTemperature.of(source, builtSource));
+				overlay.bindLandTemperature(FluvialLandTemperature.of(source));
 			}
 
-			context = GeneratorContext.makeCached(preset, noises, (int) this.seed, config.tileSize(), config.batchCount(),
+			context = GeneratorContext.makeCached(preset, noises, this.seed, config.tileSize(), config.batchCount(),
 					ThreadPools.availableProcessors() > 4, overlay);
 			if (overlay != null) {
 				context.lookup = new StrongholdRingLookup(context);
@@ -184,6 +178,11 @@ class MixinRandomState {
 			}
 			this.biomeSource = source;
 			this.generatorContext = context;
+			if ((Object) this.sampler instanceof raccoonman.reterraforged.world.worldgen.biome.RTFClimateSampler climate) {
+				climate.bindUndergroundBiomes(dimension.equals(Level.OVERWORLD)
+					? new raccoonman.reterraforged.world.worldgen.biome.UndergroundBiomeBanding(context) : null);
+				climate.bindSampleLookup(context.lookup);
+			}
 			return binding;
 		} catch (RuntimeException failure) {
 			throw new IllegalStateException("Cannot initialize RTF dimension " + dimension.location() + ": " + failure.getMessage(), failure);
@@ -215,11 +214,11 @@ class MixinRandomState {
 	}
 
 	public DensityFunction reterraforged$RTFRandomState$wrap(DensityFunction function) {
-		return this.hasContext ? function.mapAll(this.densityFunctionWrapper) : function;
+		return this.ownsRouter ? function.mapAll(this.densityFunctionWrapper) : function;
 	}
 
 	public Noise reterraforged$RTFRandomState$seed(Noise noise) {
-		return this.hasContext ? Noises.shiftSeed(noise, (int) this.seed) : noise;
+		return this.ownsRouter ? Noises.shiftSeed(noise, (int) this.seed) : noise;
 	}
 
 	private FluvialWorldBinding.Result bindFluvialOverlay(ServerLevel level, HolderGetter<Noise> noises, Preset preset,
@@ -248,6 +247,10 @@ class MixinRandomState {
 
 	public synchronized void reterraforged$RTFRandomState$closeGeneratorContext() {
 		GeneratorContext context = this.generatorContext;
+		if ((Object) this.sampler instanceof raccoonman.reterraforged.world.worldgen.biome.RTFClimateSampler climate) {
+			climate.bindSampleLookup(null);
+			climate.bindUndergroundBiomes(null);
+		}
 		this.generatorContext = null;
 		this.biomeSource = null;
 		try {

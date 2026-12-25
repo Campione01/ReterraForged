@@ -51,6 +51,10 @@ public final class LazyOverlayStats {
 	private final History<Wait> waits = new History<>();
 	private final History<Flight> flights = new History<>();
 	private final History<Located> located = new History<>();
+	// Keep whole-session totals even after the bounded diagnostic histories roll over.
+	private final LongAdder queuedNanos = new LongAdder();
+	private final LongAdder waitNanos = new LongAdder();
+	private final LongAdder unavailable = new LongAdder();
 	private final LongAdder cellsResolved = new LongAdder();
 	private final LongAdder cellsResolvedByPoint = new LongAdder();
 	private final LongAdder tilePoolResolves = new LongAdder();
@@ -78,6 +82,7 @@ public final class LazyOverlayStats {
 		if (!wait.point()) {
 			this.waitingInIntersects.decrementAndGet();
 		}
+		this.waitNanos.add(wait.nanos());
 		this.waits.add(wait);
 		if (tilePool) {
 			this.tilePoolWaits.increment();
@@ -93,8 +98,14 @@ public final class LazyOverlayStats {
 		if (ran) {
 			this.computing.decrementAndGet();
 		}
+		this.queuedNanos.add(flight.queuedNanos());
+		if ("UNAVAILABLE".equals(flight.result())) this.unavailable.increment();
 		this.flights.add(flight);
 	}
+
+	public long queuedNanos() { return this.queuedNanos.sum(); }
+	public long waitNanos() { return this.waitNanos.sum(); }
+	public long unavailable() { return this.unavailable.sum(); }
 
 	void located(Located entry) {
 		this.located.add(entry);

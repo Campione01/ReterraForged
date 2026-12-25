@@ -18,18 +18,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
@@ -44,8 +41,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SolvedLandmasse
  * reads at level start, what it opens instead of computing, what it logs when the server thread waits, how the player's settings
  * reach it, and what closing leaves behind.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ExploredLandscapeSessionTest {
 	@TempDir
 	Path temp;
@@ -57,7 +53,8 @@ class ExploredLandscapeSessionTest {
 	void close() throws InterruptedException {
 		this.landscapes.forEach(ExploredLandscape::close);
 		for (Thread thread : this.threads) {
-			TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
+			thread.join(20000L);
+			assertFalse(thread.isAlive(), thread.getName() + " still waits after its landscape was closed");
 		}
 	}
 
@@ -106,6 +103,8 @@ class ExploredLandscapeSessionTest {
 		assertTrue(this.lines("REALISTIC landmass " + kept.id).stream().anyMatch(line -> line.contains("computed (BALANCED")
 			&& line.contains("committed to the world's store") && line.contains(kept.prepared.storedFormHash().value())), this.info.toString());
 		first.close();
+		assertTrue(this.info.stream().anyMatch(line -> line.contains("REALISTIC Hydrology Performance Report")
+			&& line.contains("storeReuse=0.0%") && line.contains("queuedMs=") && line.contains("unavailable=0")));
 
 		// Between the sessions a writer died and left the files of another landmass without their entry.
 		SolvedLandmasses again = new SolvedLandmasses();
@@ -131,31 +130,6 @@ class ExploredLandscapeSessionTest {
 	}
 
 	@Test
-	void repeatedServerThreadLocationsAreRateLimitedWithoutLosingDiscoveries() throws Exception {
-		AtomicInteger discoveries = new AtomicInteger();
-		LandmassSource source = new LandmassSource() {
-			@Override public boolean supportsCellDiscovery() { return true; }
-			@Override public CellDiscovery discoverCell(int x, int z, int reach) {
-				discoveries.incrementAndGet();
-				return new CellDiscovery(List.of(), null);
-			}
-			@Override public List<Plan> locate(int x, int z) { throw new AssertionError("legacy lookup"); }
-			@Override public Outcome compute(Plan plan, Work work) { throw new AssertionError("no landmass to solve"); }
-		};
-		ExploredLandscape landscape = this.open(source, new CoarseLandBitmap((x, z) -> false), this.store());
-		landscape.attach(null);
-		long start = System.nanoTime();
-		for (int i = 0; i < 128; i++) {
-			assertFalse(landscape.overlay().owns(i * CoarseLandBitmap.SPACING, 0));
-		}
-		long logLimit = 1 + TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start);
-		assertEquals(128, discoveries.get());
-		List<String> logged = this.lines("the server thread located ");
-		assertFalse(logged.isEmpty(), "the first location still supplies a diagnostic");
-		assertTrue(logged.size() <= logLimit, () -> logged.size() + " INFO lines for 128 locations, limit " + logLimit);
-	}
-
-	@Test
 	void eachWaitOfTheServerThreadIsOneLineWithTheLandmassTheReasonAndTheDuration() throws Exception {
 		SolvedLandmasses world = new SolvedLandmasses();
 		Land first = world.add(0), second = world.add(1);
@@ -163,9 +137,16 @@ class ExploredLandscapeSessionTest {
 		// This thread is the server thread of the test.
 		landscape.attach(null);
 		world.gate = new CountDownLatch(1);
-		var release = this.duringFirstWait(landscape.overlay(), world.gate, "release", 300L, () -> {});
+		Thread release = new Thread(() -> {
+			try {
+				Thread.sleep(300L);
+			} catch (InterruptedException ignored) {
+			}
+			world.gate.countDown();
+		}, "release");
+		this.threads.add(release);
+		release.start();
 		assertTrue(landscape.overlay().owns(first.landX, first.landZ));
-		TestDeadlines.get(release, 20, TimeUnit.SECONDS);
 		List<String> waited = this.lines("the server thread waited");
 		assertEquals(1, waited.size(), this.info.toString());
 		String line = waited.get(0);
@@ -182,7 +163,7 @@ class ExploredLandscapeSessionTest {
 		Thread worker = new Thread(() -> answer.set(landscape.overlay().owns(second.landX, second.landZ)), "a-chunk-worker");
 		this.threads.add(worker);
 		worker.start();
-		TestDeadlines.join(worker, 30, TimeUnit.SECONDS);
+		worker.join(30000L);
 		assertEquals(Boolean.TRUE, answer.get());
 		assertEquals(1, this.lines("the server thread waited").size(), this.info.toString());
 		assertEquals(1, landscape.serverThreadWaits());
@@ -203,12 +184,19 @@ class ExploredLandscapeSessionTest {
 		landscape.attach(null, due::get);
 		world.gate = new CountDownLatch(1);
 		AtomicLong midWait = new AtomicLong(-1L);
+		Thread watchdog = new Thread(() -> {
+			try {
+				Thread.sleep(300L);
+			} catch (InterruptedException ignored) {
+			}
+			midWait.set(landscape.watchdogGrace(tick, System.nanoTime(), max));
+			world.gate.countDown();
+		}, "watchdog");
+		this.threads.add(watchdog);
 		long begun = System.nanoTime();
-		var watchdog = this.duringFirstWait(landscape.overlay(), world.gate, "watchdog", 300L,
-			() -> midWait.set(landscape.watchdogGrace(tick, System.nanoTime(), max)));
+		watchdog.start();
 		assertTrue(landscape.overlay().owns(first.landX, first.landZ));
 		long spent = System.nanoTime() - begun;
-		TestDeadlines.get(watchdog, 20, TimeUnit.SECONDS);
 		assertTrue(midWait.get() >= TimeUnit.MILLISECONDS.toNanos(250), "a running wait was not left out: " + midWait.get());
 		long waited = landscape.watchdogGrace(tick, System.nanoTime(), max);
 		assertTrue(waited >= midWait.get() && waited <= spent, "the wait was left out as " + waited + " of " + spent);
@@ -229,14 +217,9 @@ class ExploredLandscapeSessionTest {
 		Thread worker = new Thread(() -> answer.set(landscape.overlay().owns(second.landX, second.landZ)), "a-chunk-worker");
 		this.threads.add(worker);
 		worker.start();
-		try {
-			await(() -> worker.getState() == Thread.State.WAITING && Arrays.stream(worker.getStackTrace())
-				.anyMatch(frame -> frame.getClassName().equals(LazyFluvialOverlay.class.getName()) && frame.getMethodName().equals("awaitQuietly")),
-				"the chunk worker waits for its landmass");
-		} finally {
-			world.gate.countDown();
-		}
-		TestDeadlines.join(worker, 30, TimeUnit.SECONDS);
+		Thread.sleep(200L);
+		world.gate.countDown();
+		worker.join(30000L);
 		assertEquals(Boolean.TRUE, answer.get());
 		assertEquals(waited, landscape.watchdogGrace(tick, System.nanoTime(), max), "a chunk worker's wait was left out of the server's tick");
 
@@ -246,28 +229,17 @@ class ExploredLandscapeSessionTest {
 		ExploredLandscape single = this.open(alone, alone.bitmap(), this.otherStore());
 		single.attach(null);
 		alone.gate = new CountDownLatch(1);
-		var release = this.duringFirstWait(single.overlay(), alone.gate, "release", 0L, () -> {});
-		assertTrue(single.overlay().owns(only.landX, only.landZ));
-		TestDeadlines.get(release, 20, TimeUnit.SECONDS);
-		assertEquals(0L, single.watchdogGrace(tick, tick + 10L * max, max));
-	}
-
-	private FutureTask<Void> duringFirstWait(LazyFluvialOverlay overlay, CountDownLatch gate, String name, long holdMillis, Runnable observe) {
-		FutureTask<Void> task = new FutureTask<>(() -> {
+		Thread release = new Thread(() -> {
 			try {
-				await(() -> overlay.stats().maxWaiting() == 1, "the landmass reader starts its first wait");
-				// The duration assertions measure time after the observed wait begins.
-				if (holdMillis > 0) Thread.sleep(holdMillis);
-				observe.run();
-			} finally {
-				gate.countDown();
+				Thread.sleep(150L);
+			} catch (InterruptedException ignored) {
 			}
-			return null;
-		});
-		Thread observer = new Thread(task, name);
-		this.threads.add(observer);
-		observer.start();
-		return task;
+			alone.gate.countDown();
+		}, "release");
+		this.threads.add(release);
+		release.start();
+		assertTrue(single.overlay().owns(only.landX, only.landZ));
+		assertEquals(0L, single.watchdogGrace(tick, tick + 10L * max, max));
 	}
 
 	LandmassStore otherStore() throws Exception {
@@ -315,17 +287,20 @@ class ExploredLandscapeSessionTest {
 		this.threads.add(waiting);
 		waiting.start();
 		// The scheduler can report COMPUTING before the worker enters the source.
-		assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "both computation bodies must enter before close");
+		assertTrue(world.begun.await(20, TimeUnit.SECONDS), "both computation bodies must enter before close");
 		await(() -> overlay.stats().maxWaiting() == 1, "the chunk worker waits for its computation");
+		long begun = System.nanoTime();
 		landscape.close();
-		TestDeadlines.join(waiting, 20, TimeUnit.SECONDS);
+		assertTrue(System.nanoTime() - begun < TimeUnit.SECONDS.toNanos(20), "closing waited for the computations to finish");
+		waiting.join(20000L);
 		assertInstanceOf(LandmassUnavailableException.class, answer.get(), "the waiting thread was answered as if the landmass had been decided");
 		assertEquals(1, background.stopped.get(), "the background computation was not told to stop");
 		assertEquals(1, waitedFor.stopped.get(), "the waited-for computation was not told to stop");
 		assertEquals(0, world.computing.get(), "a computation outlived the landscape");
 		// Nothing waits afterwards: a query that needs an undecided landmass fails at once.
+		long asked = System.nanoTime();
 		assertThrows(LandmassUnavailableException.class, () -> LazyExplorationTest.owns(overlay, background));
-		assertEquals(1, background.computes.get(), "the closed landscape started another computation");
+		assertTrue(System.nanoTime() - asked < TimeUnit.SECONDS.toNanos(5));
 		assertSame(LandmassStore.State.ABSENT, store.lookup(background.id()).state(), "a stopped landmass reached the store");
 		assertEquals(1, this.lines("REALISTIC exploration of ").stream().filter(line -> line.contains("closed in")).count(), this.info.toString());
 		landscape.close();
@@ -343,7 +318,7 @@ class ExploredLandscapeSessionTest {
 		LazyFluvialOverlay overlay = landscape.overlay();
 		overlay.concurrency(1);
 		LazyExplorationTest.request(overlay, running, LandmassPriority.START_AHEAD);
-		assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "the first body must occupy the compute slot");
+		assertTrue(world.begun.await(20, TimeUnit.SECONDS), "the first body must occupy the compute slot");
 		LazyExplorationTest.request(overlay, queued, LandmassPriority.PREGENERATION);
 		await(() -> overlay.screenActivity().queued() == 1, "the second request enters the scheduler queue");
 
@@ -362,7 +337,7 @@ class ExploredLandscapeSessionTest {
 				&& frame.getMethodName().equals("close")), "close has set the overlay fence and reached the scheduler");
 			overlay.concurrency(2);
 		}
-		TestDeadlines.get(close, 20, TimeUnit.SECONDS);
+		close.get(20, TimeUnit.SECONDS);
 		assertEquals(0, queued.computes.get(), "a queued computation entered the source after close began");
 		assertTrue(overlay.stats().flights().stream().anyMatch(flight -> flight.landmass() == queued.start && flight.result().equals("STOPPED")),
 			"the queued flight did not reach the overlay's close fence");

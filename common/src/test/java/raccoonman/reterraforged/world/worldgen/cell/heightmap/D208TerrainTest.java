@@ -71,8 +71,8 @@ class D208TerrainTest {
 	@Test
 	void unclampingWorksWithoutTheShoreProfileAndLegacyClampIsIndependent() {
 		var unclamped = TestContexts.preset();
-		unclamped.world().properties.oceanDepth = 160;
-		unclamped.world().properties.worldDepth = 5;
+		unclamped.world().properties.worldDepth = 64;
+		unclamped.world().properties.oceanDepth = unclamped.world().properties.maximumOceanDepth();
 		unclamped.world().properties.shoreProfile = ShoreProfileMode.OFF;
 		var legacy = unclamped.copy();
 		legacy.world().properties.seabedMode = SeabedMode.LEGACY_ZERO;
@@ -90,7 +90,7 @@ class D208TerrainTest {
 					old.applyTerrain(y.reset(), i, z);
 					if (x.height < 0.0F && x.terrain == TerrainType.DEEP_OCEAN) {
 						assertEquals(0.0F, y.height);
-						assertTrue(x.height >= open.levels().scale(-5));
+						assertTrue(x.height >= open.levels().scale(-unclamped.world().properties.worldDepth));
 						below++;
 					}
 				}

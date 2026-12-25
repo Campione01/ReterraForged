@@ -48,10 +48,24 @@ final class ErosionInputCache implements Noise {
     }
 
     float compute(State state, float x, float z, int seed) {
-        int at = state.find(x, z, seed);
-        if (at >= 0) return state.value(at);
+        long coordinates = ((long) Float.floatToRawIntBits(x) << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(z));
+        long[] table = state.table;
+        int first = slot(coordinates, seed) * (2 * WAYS);
+        for (int at = first; at < first + 2 * WAYS; at += 2) {
+            long entry = table[at + 1];
+            if (table[at] == coordinates && (int) (entry >>> 32) == seed) {
+                if (at != first) {
+                    System.arraycopy(table, first, table, first + 2, at - first);
+                    table[first] = coordinates;
+                    table[first + 1] = entry;
+                }
+                return Float.intBitsToFloat((int) entry);
+            }
+        }
         float value = this.source.compute(x, z, seed);
-        state.put(x, z, seed, value);
+        System.arraycopy(table, first, table, first + 2, 2 * WAYS - 2);
+        table[first] = coordinates;
+        table[first + 1] = ((long) seed << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(value));
         return value;
     }
 
@@ -92,10 +106,6 @@ final class ErosionInputCache implements Noise {
 
     private static Noise uncachedSource(Noise noise) {
         return noise instanceof ErosionInputCache cached ? cached.source : noise;
-    }
-
-    private static long coordinates(float x, float z) {
-        return ((long) Float.floatToRawIntBits(x) << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(z));
     }
 
     private static int slot(long coordinates, int seed) {
@@ -184,37 +194,6 @@ final class ErosionInputCache implements Noise {
                 while (slot(empty, 0) == set) empty++;
                 for (int way = 0; way < WAYS; way++) this.table[(set * WAYS + way) * 2] = empty;
             }
-        }
-
-        /** The place of a remembered value, now the most recent of its set, or -1. */
-        int find(float x, float z, int seed) {
-            long coordinates = coordinates(x, z);
-            int first = slot(coordinates, seed) * (2 * WAYS);
-            for (int at = first; at < first + 2 * WAYS; at += 2) {
-                long entry = this.table[at + 1];
-                if (this.table[at] == coordinates && (int) (entry >>> 32) == seed) {
-                    if (at != first) {
-                        System.arraycopy(this.table, first, this.table, first + 2, at - first);
-                        this.table[first] = coordinates;
-                        this.table[first + 1] = entry;
-                    }
-                    return first;
-                }
-            }
-            return -1;
-        }
-
-        float value(int place) {
-            return Float.intBitsToFloat((int) this.table[place + 1]);
-        }
-
-        /** Remembers a value that find did not have, instead of the oldest of its set. */
-        void put(float x, float z, int seed, float value) {
-            long coordinates = coordinates(x, z);
-            int first = slot(coordinates, seed) * (2 * WAYS);
-            System.arraycopy(this.table, first, this.table, first + 2, 2 * WAYS - 2);
-            this.table[first] = coordinates;
-            this.table[first + 1] = ((long) seed << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(value));
         }
     }
 }

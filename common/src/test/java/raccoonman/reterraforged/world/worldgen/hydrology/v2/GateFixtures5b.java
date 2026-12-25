@@ -49,12 +49,12 @@ final class GateFixtures5b {
         for (int x = 10; x < 40; x++) {
             int i = w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = 170f + (x - 9) * 1e-3f;
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         SedimentTransport.init(st, p);
-        st.supply.set(w + 50, 400f);
+        st.supply[w + 50] = 400f;
         SedimentTransport.Report r = new SedimentTransport.Report();
         boolean routed;
         try (RowParallel par = new RowParallel(1, null, SolveControl.NONE)) {
@@ -66,9 +66,9 @@ final class GateFixtures5b {
         report("5b lake exit held upstream: the refusal follows the first held proposal to the routed land exit",
             routed && r.steps == 1 && r.lakesCapped == 1 && r.lakesUnresolved == 1 && r.lakesUnresolvedExported == 0
                 && ordinary == 0.0 && r.lakeFill == 150.0 && r.passedThrough == 250.0
-                && st.supply.get(exit) == 250f && r.unresolvedCarried == 250.0 && r.exported == 0.0,
+                && st.supply[exit] == 250f && r.unresolvedCarried == 250.0 && r.exported == 0.0,
             String.format(java.util.Locale.ROOT, "routed %b, ordinary %.6f, fill %.6f, refusal %.6f, exit %.6f, carried %.6f, exported %.6f",
-                routed, ordinary, r.lakeFill, r.passedThrough, st.supply.get(exit), r.unresolvedCarried, r.exported));
+                routed, ordinary, r.lakeFill, r.passedThrough, st.supply[exit], r.unresolvedCarried, r.exported));
     }
 
     /** Two land exits ultimately reach the same base. Only the second branch has flow over its rim. */
@@ -93,12 +93,12 @@ final class GateFixtures5b {
         int id = st.addLake(170f, -1);
         for (int i : new int[] { west, east, first }) {
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = i == first ? 170.002f : 170.001f;
         }
         SedimentTransport.init(st, p);
-        st.supply.set(first, 30f);
-        st.supply.set(east, 50f);
+        st.supply[first] = 30f;
+        st.supply[east] = 50f;
         FlowRouting fr = new FlowRouting(lat);
         int[] stack = { root, right, east, left, west, first };
         int[] receivers = { -1, root, right, root, left, west };
@@ -119,9 +119,9 @@ final class GateFixtures5b {
         }
         report("5b lake exit observed flow: a recorded flowing exit takes precedence over the first held proposal",
             r.lakesUnresolved == 1 && r.lakesUnresolvedExported == 0 && r.lakeFill == 15.0 && r.passedThrough == 42.0
-                && r.exported == 23.0 && st.supply.get(left) == 0f && st.supply.get(right) == 42f,
+                && r.exported == 23.0 && st.supply[left] == 0f && st.supply[right] == 42f,
             String.format(java.util.Locale.ROOT, "fill %.6f, refusal %.6f, left %.6f, right %.6f, ordinary export %.6f",
-                r.lakeFill, r.passedThrough, st.supply.get(left), st.supply.get(right), r.exported));
+                r.lakeFill, r.passedThrough, st.supply[left], st.supply[right], r.exported));
     }
 
     static void lateZoneWrite() {
@@ -231,7 +231,7 @@ final class GateFixtures5b {
                 alluvium[i] = (byte) Math.round((1f + laid) / StoredForm.ALLUVIUM_QUANTUM);
             }
         }
-        StoredForm.Tile[] tiles = StoredForm.buildTiles(h, dz, zf, flags, new short[n], new byte[n], alluvium, flags2, SparseColumns.of(0f, deposited));
+        StoredForm.Tile[] tiles = StoredForm.buildTiles(h, dz, zf, flags, new short[n], new byte[n], alluvium, flags2, deposited);
         ChannelVectors none = ChannelVectors.of(new int[1], new float[0], new float[0], new float[0], new float[0], new float[0],
             new int[0], new int[0], new byte[0], new float[0], new int[0], 0, 0, 1, 1, new int[2], new int[0]);
         StoredForm sf = new StoredForm(h, tiles, none);
@@ -324,12 +324,12 @@ final class GateFixtures5b {
         float[] bed = st.bed();
         int high = 0;
         for (int i = 0; i < st.lattice.size; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0 || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             n[id]++;
             volume[id] += Math.max(0.0, (double) st.lakeLevel[id] - bed[i]);
-            filled[id] += st.lakeBedFill.get(i);
-            if (st.lakeBedFill.get(i) > 0f && bed[i] + st.lakeBedFill.get(i) > st.lakeLevel[id] - p.lakeFillDepth + 1e-3) high++;
+            filled[id] += st.lakeBedFill[i];
+            if (st.lakeBedFill[i] > 0f && bed[i] + st.lakeBedFill[i] > st.lakeLevel[id] - p.lakeFillDepth + 1e-3) high++;
         }
         int over = 0;
         int withFill = 0;
@@ -376,16 +376,16 @@ final class GateFixtures5b {
         int high = 2 * w + 3;
         z0[high] = 170.3f;
         ErosionState st = new ErosionState(lat, z0, land, k, rain, 63.0);
-        st.lakeBedFill = new SparseColumn(lat.size, 0f);
-        st.supply = new SparseColumn(lat.size, 0f);
+        st.lakeBedFill = new float[lat.size];
+        st.supply = new float[lat.size];
         int outlet = 2 * w + 8;
         int id = st.addLake(170f, outlet);
         for (int x = 2; x < 8; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = Math.max(st.z0[i], 170f + 1e-4f * (8 - x));
-            st.lakeBedFill.set(i, i == high ? 0f : 0.5f);
+            st.lakeBedFill[i] = i == high ? 0f : 0.5f;
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         st.z[outlet] = 170f;
@@ -393,11 +393,11 @@ final class GateFixtures5b {
         LakeEvolution lakes = new LakeEvolution(lat);
         lakes.relevel(st);
         boolean others = true;
-        for (int x = 2; x < 8; x++) if (2 * w + x != high) others &= st.lakeBedFill.get(2 * w + x) == 0.5f && st.supply.get(2 * w + x) == 0f;
-        boolean ok = lakes.lastDropped == 1 && (st.flags[high] & NodeFlags.LAKE) == 0 && st.lakeBedFill.get(high) == 0f && st.supply.get(high) == 0f
+        for (int x = 2; x < 8; x++) if (2 * w + x != high) others &= st.lakeBedFill[2 * w + x] == 0.5f && st.supply[2 * w + x] == 0f;
+        boolean ok = lakes.lastDropped == 1 && (st.flags[high] & NodeFlags.LAKE) == 0 && st.lakeBedFill[high] == 0f && st.supply[high] == 0f
             && others && st.lakesChanged;
         report("5b on the base's lake-node rule: a lake node lifted above its water leaves the lake, the others keep their fill, the lakes marked changed",
-            ok, "dropped " + lakes.lastDropped + ", fill left " + st.lakeBedFill.get(high) + ", set loose " + st.supply.get(high) + ", others kept " + others
+            ok, "dropped " + lakes.lastDropped + ", fill left " + st.lakeBedFill[high] + ", set loose " + st.supply[high] + ", others kept " + others
                 + ", lakes changed " + st.lakesChanged);
     }
 
@@ -435,21 +435,21 @@ final class GateFixtures5b {
         for (int x = 10; x < 40; x++) {
             int i = w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = 170f + (x - 9) * 1e-3f;
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         SedimentTransport.init(st, p);
-        st.supply.set(w + 50, 400f);
+        st.supply[w + 50] = 400f;
         SedimentTransport.Report r = new SedimentTransport.Report();
         try (RowParallel par = new RowParallel(1, null, SolveControl.NONE)) {
             FlowRouting fr = route(st, p, par);
             boolean west = fr.receiver[w + 10] == w + 9;
             new SedimentTransport(lat).apply(st, fr, p, r, par);
             double fill = 0.0;
-            for (int x = 10; x < 40; x++) fill += st.lakeBedFill.get(w + x);
+            for (int x = 10; x < 40; x++) fill += st.lakeBedFill[w + x];
             double cap = SedimentTransport.lakeCap(p, 30, 30 * 20.0);
-            float atExit = st.supply.get(w + 9);
+            float atExit = st.supply[w + 9];
             boolean ok = west && r.lakesUnresolved == 1 && r.lakesUnresolvedExported == 0 && r.lakesCapped == 1 && fill <= cap * (1.0 + 1e-5)
                 && atExit > 100f && Math.abs(atExit - r.unresolvedCarried) <= 1e-3
                 && Math.abs(r.released - r.deposited - r.lakeFill - r.exported - r.unresolvedCarried) <= 1e-4 * r.released;
@@ -511,7 +511,7 @@ final class GateFixtures5b {
                 }
             }
         }
-        StoredForm.Tile[] tiles = StoredForm.buildTiles(h, dz, zf, flags, lake, rk, alluvium, flags2, SparseColumns.of(0f, landLaid));
+        StoredForm.Tile[] tiles = StoredForm.buildTiles(h, dz, zf, flags, lake, rk, alluvium, flags2, landLaid);
         ChannelVectors none = ChannelVectors.of(new int[] { 0 }, new float[0], new float[0], new float[0], new float[0], new float[0],
             new int[0], new int[0], new byte[0], new float[0], new int[0], 0.0, 0.0, 1, 1, new int[2], new int[0]);
         StoredForm form = new StoredForm(h, tiles, none);
@@ -624,7 +624,7 @@ final class GateFixtures5b {
             for (int x = 1; x < w - 1; x++) {
                 int i = j * w + x;
                 st.z[i] = z0[i] + cut[x];
-                if (x == 5 && j >= 4) st.lastDrop.set(i, 20f);
+                if (x == 5 && j >= 4) st.lastDrop[i] = 20f;
             }
         }
         try (RowParallel par = new RowParallel(1, null, SolveControl.NONE)) {
@@ -716,8 +716,8 @@ final class GateFixtures5b {
         ErosionState st = new ErosionState(lat, z0, land, k, rain, 63.0);
         st.initSlopeLimits(p);
         SedimentTransport.init(st, p);
-        st.supply.set(w + 6, 5f);
-        st.supply.set(w + 9, bad);
+        st.supply[w + 6] = 5f;
+        st.supply[w + 9] = bad;
         try (RowParallel par = new RowParallel(1, null, SolveControl.NONE)) {
             FlowRouting fr = route(st, p, par);
             new SedimentTransport(lat).apply(st, fr, p, new SedimentTransport.Report(), par);
@@ -770,13 +770,13 @@ final class GateFixtures5b {
         for (int x = 5; x < 35; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = 170f + (35 - x) * 1e-3f;
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         st.initSlopeLimits(p);
         SedimentTransport.init(st, p);
-        for (int x = 5; x < 35; x++) st.lakeBedFill.set(2 * w + x, x < 10 ? 0.5f : 2f);
+        for (int x = 5; x < 35; x++) st.lakeBedFill[2 * w + x] = x < 10 ? 0.5f : 2f;
         st.z[outlet] = 165f;
         new LakeEvolution(lat).update(st, p);
         boolean ok = true;
@@ -785,7 +785,7 @@ final class GateFixtures5b {
             int i = 2 * w + x;
             if ((st.flags[i] & NodeFlags.LAKE) != 0) continue;
             left++;
-            ok &= st.lakeBedFill.get(i) == 0f && st.supply.get(i) == 0.5f;
+            ok &= st.lakeBedFill[i] == 0f && st.supply[i] == 0.5f;
         }
         return ok && left == 5;
     }
@@ -871,7 +871,7 @@ final class GateFixtures5b {
             for (int x = 5; x < 15; x++) {
                 int i = 2 * w + x;
                 st.flags[i] |= NodeFlags.LAKE;
-                st.lakeId.set(i, id);
+                st.lakeId[i] = id;
                 st.z[i] = sills[c] + (15 - x) * 1e-4f;
             }
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -922,29 +922,29 @@ final class GateFixtures5b {
             int id = st.addLake(170f, outlet);
             for (int x = 5; x < 35; x++) {
                 st.flags[w + x] |= NodeFlags.LAKE;
-                st.lakeId.set(w + x, id);
+                st.lakeId[w + x] = id;
             }
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
             st.initSlopeLimits(p);
             SedimentTransport.init(st, p);
             if (c == 1) for (int x = 5; x < 35; x++) st.z0[w + x] += 10f;
-            for (int x = 5; x < 35; x++) st.lakeBedFill.set(w + x, c == 0 ? 2f : 3f);
-            st.lakeBedFill.set(w + 5, 19.5f);
+            for (int x = 5; x < 35; x++) st.lakeBedFill[w + x] = c == 0 ? 2f : 3f;
+            st.lakeBedFill[w + 5] = 19.5f;
             st.lakesChanged = false;
             ErosionSolver.Result result = new ErosionSolver.Result();
             ErosionSolver.rescaleLakes(st, p, result);
             removed[c] = result.sediment.rescaleCutBack;
             marked[c] = st.lakesChanged;
-            atOutlet[c] = st.supply.get(outlet);
+            atOutlet[c] = st.supply[outlet];
             double hi = Double.NEGATIVE_INFINITY;
             for (int x = 5; x < 35; x++) {
-                atNodes[c] += st.supply.get(w + x);
-                total[c] += st.lakeBedFill.get(w + x);
-                hi = Math.max(hi, st.z0[w + x] + st.lakeBedFill.get(w + x));
+                atNodes[c] += st.supply[w + x];
+                total[c] += st.lakeBedFill[w + x];
+                hi = Math.max(hi, st.z0[w + x] + st.lakeBedFill[w + x]);
             }
             highest[c] = hi;
-            first[c] = st.lakeBedFill.get(w + 5);
-            other[c] = st.lakeBedFill.get(w + 6);
+            first[c] = st.lakeBedFill[w + 5];
+            other[c] = st.lakeBedFill[w + 6];
         }
         boolean a = marked[0] && marked[1] && first[0] == 19f && other[0] == 2f && Math.abs(removed[0] - 0.5) <= 1e-6 && atOutlet[0] == 0.5f && atNodes[0] == 0.0;
         boolean b = Math.abs(total[1] - 75.0) <= 1e-3 && Math.abs(removed[1] - (19.5 + 87.0 - total[1])) <= 1e-3
@@ -1033,7 +1033,7 @@ final class GateFixtures5b {
             for (int x = 5; x < 15; x++) {
                 int i = 2 * w + x;
                 st.flags[i] |= NodeFlags.LAKE;
-                st.lakeId.set(i, id);
+                st.lakeId[i] = id;
                 st.z[i] = 170.5f + (15 - x) * 1e-3f;
             }
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -1046,7 +1046,7 @@ final class GateFixtures5b {
                 if ((st.flags[i] & NodeFlags.FILLED) != 0) filledNodes[c]++;
             }
             lake[c] = lakeNodes[c] == 10;
-            level[c] = lakeNodes[c] > 0 ? st.lakeLevel[st.lakeId.get(2 * w + 10)] : Float.NaN;
+            level[c] = lakeNodes[c] > 0 ? st.lakeLevel[st.lakeId[2 * w + 10]] : Float.NaN;
         }
         boolean kept = lake[0] && Math.abs(level[0] - 169.0f) < 0.01f && filledNodes[0] == 0;
         boolean cut3 = !lake[1] && lakeNodes[1] == 0 && filledNodes[1] == 10;
@@ -1129,7 +1129,7 @@ final class GateFixtures5b {
             for (int i = 0; i < lat.size; i++) {
                 if (!plus[i]) continue;
                 st.flags[i] |= NodeFlags.LAKE;
-                st.lakeId.set(i, id);
+                st.lakeId[i] = id;
                 st.z[i] = 150f + (Math.abs(i % n - (c0 + 13)) + Math.abs(i / n - c0)) * 1e-4f;
             }
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -1174,16 +1174,16 @@ final class GateFixtures5b {
         int shoals = 0;
         float[] bed = st.bed();
         for (int i = 0; i < st.lattice.size; i++) {
-            if (!(st.alluvium[i] >= 0f) || !(st.deposited.get(i) >= 0f) || !(st.lakeBedFill.get(i) >= 0f) || !(st.seaFill.get(i) >= 0f)) bad++;
-            if ((st.flags[i] & NodeFlags.LAKE) != 0 && st.lakeBedFill.get(i) > 0f) {
+            if (!(st.alluvium[i] >= 0f) || !(st.deposited[i] >= 0f) || !(st.lakeBedFill[i] >= 0f) || !(st.seaFill[i] >= 0f)) bad++;
+            if ((st.flags[i] & NodeFlags.LAKE) != 0 && st.lakeBedFill[i] > 0f) {
                 filled++;
-                if (bed[i] + st.lakeBedFill.get(i) > st.lakeLevel[st.lakeId.get(i)] - p.lakeFillDepth + 1e-3) lakeHigh++;
+                if (bed[i] + st.lakeBedFill[i] > st.lakeLevel[st.lakeId[i]] - p.lakeFillDepth + 1e-3) lakeHigh++;
             }
-            if (st.seaFill.get(i) > 0f) {
+            if (st.seaFill[i] > 0f) {
                 shoals++;
-                if (st.z0[i] + st.seaFill.get(i) > st.seaLevel - p.seaShoalDepth + 1e-3) shoalHigh++;
+                if (st.z0[i] + st.seaFill[i] > st.seaLevel - p.seaShoalDepth + 1e-3) shoalHigh++;
             }
-            if (st.lakeBedFill.get(i) > 0f && (st.flags[i] & NodeFlags.LAKE) == 0) bad++;
+            if (st.lakeBedFill[i] > 0f && (st.flags[i] & NodeFlags.LAKE) == 0) bad++;
         }
         report("5b layer: alluvium, deposits, lake fills and shoals finite and >= 0; fills <= level - lakeFillDepth; shoals <= sea - seaShoalDepth",
             bad == 0 && lakeHigh == 0 && shoalHigh == 0 && filled > 0 && shoals > 0,
@@ -1206,8 +1206,8 @@ final class GateFixtures5b {
             int e = (z % StoredForm.TILE + StoredForm.APRON_LO) * StoredForm.EDGE + x % StoredForm.TILE + StoredForm.APRON_LO;
             boolean active = st.active(i);
             boolean lake = (st.flags[i] & NodeFlags.LAKE) != 0;
-            float h = !active ? st.seaFill.get(i) : lake ? st.lakeBedFill.get(i) : st.alluvium[i];
-            float laid = !active ? st.seaFill.get(i) : lake ? st.lakeBedFill.get(i) : st.deposited.get(i);
+            float h = !active ? st.seaFill[i] : lake ? st.lakeBedFill[i] : st.alluvium[i];
+            float laid = !active ? st.seaFill[i] : lake ? st.lakeBedFill[i] : st.deposited[i];
             int q = (int) Math.min(255L, Math.round(h / StoredForm.ALLUVIUM_QUANTUM));
             int a = t.alluvium == null ? 0 : t.alluvium[e] & 0xff;
             int g = t.flags2 == null ? 0 : t.flags2[e];
@@ -1217,7 +1217,7 @@ final class GateFixtures5b {
             if (dep && t.zFinal == null) wrong++;
             float storedLaid = t.landLaid == null ? 0f : t.landLaid[e];
             float expectedLaid = (t.flags[e] & (StoredForm.OCEAN | StoredForm.LAKE | StoredForm.OUTSIDE)) == 0
-                ? st.deposited.get(i) : 0f;
+                ? st.deposited[i] : 0f;
             if (Float.floatToRawIntBits(storedLaid) != Float.floatToRawIntBits(expectedLaid)) wrong++;
             checked++;
         }
@@ -1245,7 +1245,7 @@ final class GateFixtures5b {
         flags[k + 1] |= StoredForm.LAKE;
         flags[k + 2] |= (byte) StoredForm.OUTSIDE;
         deposited[k] = deposited[k + 1] = deposited[k + 2] = 0.375f;
-        StoredForm.Tile[] on = StoredForm.buildTiles(h, zero, zero, flags, lake, rock, packedCover, null, SparseColumns.of(0f, deposited));
+        StoredForm.Tile[] on = StoredForm.buildTiles(h, zero, zero, flags, lake, rock, packedCover, null, deposited);
         int first = StoredForm.APRON_LO * StoredForm.EDGE + StoredForm.APRON_LO;
         boolean exact = on[1].landLaid != null && on[0].landLaid != null && on[2].landLaid == null;
         for (int c = 0; c < laid.length && exact; c++) {
@@ -1264,7 +1264,7 @@ final class GateFixtures5b {
             new int[0], new int[0], new byte[0], new float[0], new int[0], 0, 0, 1, 1, new int[2], new int[0]);
         String hash = ContentHash.of(new StoredForm(h, on, none));
         deposited[start + 3] = Math.nextUp(deposited[start + 3]);
-        StoredForm.Tile[] shifted = StoredForm.buildTiles(h, zero, zero, flags, lake, rock, packedCover, null, SparseColumns.of(0f, deposited));
+        StoredForm.Tile[] shifted = StoredForm.buildTiles(h, zero, zero, flags, lake, rock, packedCover, null, deposited);
         String changed = ContentHash.of(new StoredForm(h, shifted, none));
         report("5b exact laid hash: one float ulp moves content", !hash.equals(changed), hash + " -> " + changed);
     }
@@ -1339,11 +1339,11 @@ final class GateFixtures5b {
         double[] filled = new double[lakes];
         float[] bed = st.bed();
         for (int i = 0; i < st.lattice.size; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0 || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             n[id]++;
             volume[id] += Math.max(0.0, (double) st.lakeLevel[id] - bed[i]);
-            filled[id] += st.lakeBedFill.get(i);
+            filled[id] += st.lakeBedFill[i];
         }
         int over = 0;
         int withFill = 0;
@@ -1395,20 +1395,20 @@ final class GateFixtures5b {
             for (int x = l[0]; x < l[1]; x++) {
                 int i = w + x;
                 st.flags[i] |= NodeFlags.LAKE;
-                st.lakeId.set(i, id);
+                st.lakeId[i] = id;
                 st.z[i] = l[2] + (l[1] - x) * 1e-3f;
             }
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         }
         SedimentTransport.init(st, p);
-        st.supply.set(w + 2, a);
-        st.supply.set(w + 20, b);
+        st.supply[w + 2] = a;
+        st.supply[w + 20] = b;
         try (RowParallel par = new RowParallel(1, null, SolveControl.NONE)) {
             FlowRouting fr = route(st, p, par);
             new SedimentTransport(lat).apply(st, fr, p, report, par);
         }
-        outletDeposit[0] = st.deposited.get(w + 40) + st.deposited.get(w + 56);
-        return Arrays.copyOfRange(SparseColumns.plain(st.lakeBedFill), w, 2 * w);
+        outletDeposit[0] = st.deposited[w + 40] + st.deposited[w + 56];
+        return Arrays.copyOfRange(st.lakeBedFill, w, 2 * w);
     }
 
     /**
@@ -1495,34 +1495,34 @@ final class GateFixtures5b {
         for (int x = 5; x < 35; x++) {
             int i = w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             nodes[x - 5] = i;
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         st.initSlopeLimits(p);
         SedimentTransport.init(st, p);
-        for (int q = 0; q < 30; q++) st.lakeBedFill.set(nodes[q], 4f + (q % 3) * 3f);
+        for (int q = 0; q < 30; q++) st.lakeBedFill[nodes[q]] = 4f + (q % 3) * 3f;
         double before = 0.0;
-        for (int i : nodes) before += st.lakeBedFill.get(i);
-        float[] was = SparseColumns.plain(st.lakeBedFill);
+        for (int i : nodes) before += st.lakeBedFill[i];
+        float[] was = st.lakeBedFill.clone();
         SedimentTransport.capLakes(st, p, nodes, nodes.length);
         double after = 0.0;
         double own = 0.0;
         double lo = Double.POSITIVE_INFINITY;
         double hi = Double.NEGATIVE_INFINITY;
         for (int i : nodes) {
-            after += st.lakeBedFill.get(i);
-            own += st.supply.get(i);
-            double share = st.lakeBedFill.get(i) / was[i];
+            after += st.lakeBedFill[i];
+            own += st.supply[i];
+            double share = st.lakeBedFill[i] / was[i];
             lo = Math.min(lo, share);
             hi = Math.max(hi, share);
         }
         double cap = SedimentTransport.lakeCap(p, 30, 30 * 20.0);
         boolean ok = before == 210.0 && cap == 150.0 && Math.abs(after - cap) <= 1e-3 && hi - lo <= 1e-6 && own == 0.0
-            && Math.abs(st.supply.get(outlet) - (before - after)) <= 1e-3;
+            && Math.abs(st.supply[outlet] - (before - after)) <= 1e-3;
         report("5b lake cut back: a lake over its cap after a re-flood keeps its cap (one share on every node), the excess set loose at its outlet",
             ok, String.format(java.util.Locale.ROOT, "fill %.1f -> %.3f (cap %.1f), share %.6f .. %.6f, set loose at the outlet %.3f, at the lake's nodes %.3f",
-                before, after, cap, lo, hi, st.supply.get(outlet), own));
+                before, after, cap, lo, hi, st.supply[outlet], own));
     }
 
     /**
@@ -1551,13 +1551,13 @@ final class GateFixtures5b {
         for (int x = 5; x < 35; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = 170f + (35 - x) * 1e-3f;
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         st.initSlopeLimits(p);
         SedimentTransport.init(st, p);
-        for (int x = 5; x < 35; x++) st.lakeBedFill.set(2 * w + x, 7.5f);
+        for (int x = 5; x < 35; x++) st.lakeBedFill[2 * w + x] = 7.5f;
         st.z[outlet] = 165f;
         int dirty = new LakeEvolution(lat).update(st, p);
         int n = 0;
@@ -1566,15 +1566,15 @@ final class GateFixtures5b {
         double atNodes = 0.0;
         for (int x = 5; x < 35; x++) {
             int i = 2 * w + x;
-            atNodes += st.supply.get(i);
+            atNodes += st.supply[i];
             if ((st.flags[i] & NodeFlags.LAKE) == 0) continue;
             n++;
-            volume += Math.max(0.0, (double) st.lakeLevel[st.lakeId.get(i)] - z0[i]);
-            filled += st.lakeBedFill.get(i);
+            volume += Math.max(0.0, (double) st.lakeLevel[st.lakeId[i]] - z0[i]);
+            filled += st.lakeBedFill[i];
         }
         double cap = SedimentTransport.lakeCap(p, n, volume);
         double out = 0.0;
-        for (int i = 0; i < lat.size; i++) if ((st.flags[i] & NodeFlags.LAKE) == 0 && st.lakeBedFill.get(i) == 0f) out += st.supply.get(i);
+        for (int i = 0; i < lat.size; i++) if ((st.flags[i] & NodeFlags.LAKE) == 0 && st.lakeBedFill[i] == 0f) out += st.supply[i];
         boolean ok = dirty == 1 && n > 0 && volume < 900.0 && filled <= cap * (1.0 + 1e-5) + 1e-6 && filled >= 0.99 * cap
             && atNodes == 0.0 && Math.abs(out - (225.0 - filled)) <= 1e-3;
         report("5b lake re-flood cap: a lake filled to its cap whose outlet is cut re-floods lower and keeps at most its new cap, the excess set loose at its outlet",
@@ -1778,8 +1778,8 @@ final class GateFixtures5b {
             int w = st.lattice.width;
             int outlet = w + 25;
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
-            st.supply.set(w + 1, 400f);
-            st.supply.set(w + 10, 50f);
+            st.supply[w + 1] = 400f;
+            st.supply[w + 10] = 50f;
             SedimentTransport sed = new SedimentTransport(st.lattice);
             SedimentTransport.Report r = new SedimentTransport.Report();
             sed.apply(st, fr, p, r, par);
@@ -1788,9 +1788,9 @@ final class GateFixtures5b {
             for (int x = 1; x < w - 1; x++) {
                 int i = w + x;
                 if (!(st.z[i] > st.z[fr.receiver[i]])) broken++;
-                if (st.deposited.get(i) > 0f) raised++;
+                if (st.deposited[i] > 0f) raised++;
             }
-            boolean ok = broken == 0 && raised > 5 && st.deposited.get(outlet) == 0f && Math.abs(r.released - 450.0) < 1e-3
+            boolean ok = broken == 0 && raised > 5 && st.deposited[outlet] == 0f && Math.abs(r.released - 450.0) < 1e-3
                 && Math.abs(r.released - r.deposited - r.exported) < 1e-3 * r.released;
             report("5b sediment pass: every link strictly descending right after it (before the repair), ledger closed, no deposit on a lake outlet",
                 ok, broken + " links not descending, " + raised + " nodes raised, laid " + String.format(java.util.Locale.ROOT, "%.2f, exported %.2f", r.deposited, r.exported));
@@ -1837,9 +1837,9 @@ final class GateFixtures5b {
                 int i = z * w + x;
                 double r = Math.hypot(x - apexX, z - apexZ);
                 int c = r <= 4 ? 0 : r <= 10 ? 1 : r <= 20 ? 2 : -1;
-                plainLaid += st.deposited.get(i);
+                plainLaid += st.deposited[i];
                 if (c < 0) continue;
-                ring[c] += st.deposited.get(i);
+                ring[c] += st.deposited[i];
                 count[c]++;
             }
         }

@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -28,17 +29,21 @@ public final class DatapackZipPublication {
         }
         Path backup = normalizedOutput.resolveSibling("." + normalizedOutput.getFileName() + ".backup-" + UUID.randomUUID());
         boolean hadPrevious = Files.exists(normalizedOutput);
+        if (hadPrevious) {
+            moveReplacing(normalizedOutput, backup);
+        }
         try {
-            if (hadPrevious) {
-                // Copy only the bytes so a read-only target does not make its temporary backup undeletable.
-                try (var previous = Files.newInputStream(normalizedOutput)) {
-                    Files.copy(previous, backup);
-                }
-            }
             moveReplacing(normalizedStaged, normalizedOutput);
             return new Installation(normalizedOutput, backup, hadPrevious);
         } catch (IOException failure) {
-            deleteIfExists(backup);
+            if (hadPrevious && Files.exists(backup)) {
+                try {
+                    Files.deleteIfExists(normalizedOutput);
+                    moveReplacing(backup, normalizedOutput);
+                } catch (IOException restoreFailure) {
+                    failure.addSuppressed(restoreFailure);
+                }
+            }
             throw failure;
         }
     }
@@ -60,7 +65,11 @@ public final class DatapackZipPublication {
     }
 
     private static void moveReplacing(Path source, Path target) throws IOException {
-        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     public static final class Installation {
@@ -108,6 +117,7 @@ public final class DatapackZipPublication {
                 if (!Files.exists(this.backup)) {
                     throw new IOException("Previous datapack backup is missing: " + this.backup);
                 }
+                Files.deleteIfExists(this.output);
                 moveReplacing(this.backup, this.output);
             } else {
                 Files.deleteIfExists(this.output);

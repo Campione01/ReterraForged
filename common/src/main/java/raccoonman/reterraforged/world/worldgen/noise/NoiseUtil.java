@@ -18,7 +18,6 @@ public class NoiseUtil {
     public static final Vec2f[] GRAD_2D_24;
     public static final Vec2f[] CELL_2D;
     private static final float[] SIN;
-    private static final byte[] GRAD_2D_SELECTORS = createGradientSelectors();
     
     public static Vec2f cell(int seed, int x, int y) {
         return NoiseUtil.CELL_2D[hash2D(seed, x, y) & 0xFF];
@@ -179,18 +178,12 @@ public class NoiseUtil {
     }
     
     public static Vec2f coord2D(int seed, int x, int y) {
-        int mix = seed ^ (X_PRIME * x) ^ (Y_PRIME * y);
-        return NoiseUtil.GRAD_2D[GRAD_2D_SELECTORS[mix & 0xFFFF]];
-    }
-
-    private static byte[] createGradientSelectors() {
-        byte[] selectors = new byte[1 << 16];
-        // The selector combines hash bits 0-2 and 13-15. Java int
-        // multiplication preserves the low 16 bits of the full hash.
-        for (int mix = 0; mix < selectors.length; mix++) {
-            selectors[mix] = (byte)(hash2D(mix, 0, 0) & 0x7);
-        }
-        return selectors;
+        int hash = seed;
+        hash ^= 1619 * x;
+        hash ^= 31337 * y;
+        hash = hash * hash * hash * 60493;
+        hash ^= hash >> 13;
+        return NoiseUtil.GRAD_2D[hash & 0x7];
     }
     
     public static Vec2f coord2D_24(int seed, int x, int y) {

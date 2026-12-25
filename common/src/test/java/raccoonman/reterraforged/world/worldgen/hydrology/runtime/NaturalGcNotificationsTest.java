@@ -36,7 +36,6 @@ import org.junit.jupiter.api.Test;
 
 import com.sun.management.GarbageCollectionNotificationInfo;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.NaturalGcNotifications.Completion;
 
 public class NaturalGcNotificationsTest {
@@ -253,12 +252,12 @@ public class NaturalGcNotificationsTest {
         try (var executor = Executors.newSingleThreadExecutor()) {
             var reading = executor.submit(subscription::completedCollections);
             try {
-                assertTrue(TestDeadlines.await(blocked.counterEntered, 5, TimeUnit.SECONDS));
+                assertTrue(blocked.counterEntered.await(5, TimeUnit.SECONDS));
                 subscription.close();
             } finally {
                 blocked.counterRelease.countDown();
             }
-            assertTrue(TestDeadlines.get(reading, 5, TimeUnit.SECONDS).isEmpty());
+            assertTrue(reading.get(5, TimeUnit.SECONDS).isEmpty());
         } finally {
             subscription.close();
         }
@@ -351,7 +350,7 @@ public class NaturalGcNotificationsTest {
             if (this.counterEntered != null) this.counterEntered.countDown();
             if (this.counterRelease != null) {
                 try {
-                    if (!TestDeadlines.await(this.counterRelease, 5, TimeUnit.SECONDS)) throw new AssertionError("counter was not released");
+                    if (!this.counterRelease.await(5, TimeUnit.SECONDS)) throw new AssertionError("counter was not released");
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException(interrupted);

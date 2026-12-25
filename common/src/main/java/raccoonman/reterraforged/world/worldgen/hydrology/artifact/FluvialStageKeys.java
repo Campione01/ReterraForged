@@ -2,7 +2,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import net.minecraft.resources.ResourceLocation;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
@@ -51,14 +50,6 @@ public final class FluvialStageKeys {
 			Double.toString(settings.lakeAmount()));
 	}
 
-	static ArtifactKey previewBaseFlow(ArtifactKey prepared, ArtifactFingerprint sampled, String ownership, Tuple settings) {
-		var bootstrap = HydrologyArtifactFingerprints.layer("preview-native-bootstrap", VERSION, ownership,
-			settings.runoffProfile().getSerializedName(), Integer.toString(prepared.semanticVersion()),
-			Integer.toString(StoredFormFiles.PROD_ALGORITHM_VERSION));
-		return new ArtifactKey(ArtifactKind.FLOW_CORE, VERSION,
-			baseFlow(prepared.fingerprint(), sampled, bootstrap, VERSION, settings));
-	}
-
 	/** Active forcing covers the schedule, driver values and event and selector inputs used during committed epochs. */
 	public static ArtifactFingerprint evolution(ArtifactFingerprint baseFlow, ArtifactFingerprint initialFlow,
 			ArtifactFingerprint activeForcing, int driverVersion, int evolutionVersion, Tuple settings) {
@@ -72,30 +63,6 @@ public final class FluvialStageKeys {
 			ArtifactFingerprint compilerProfile, ArtifactFingerprint postFilterBase, int quantizerVersion) {
 		return HydrologyArtifactFingerprints.layer("k3-fluvial", VERSION, evolution.value(), evolvedFacts.value(),
 			compilerProfile.value(), postFilterBase.value(), Integer.toString(quantizerVersion));
-	}
-
-	/** Binds the standard filter path used by certified native owner columns. */
-	public static ArtifactFingerprint filteredOwnerBase(ArtifactFingerprint terrain, ArtifactFingerprint owner,
-			int tileSide, int borderChunks) {
-		return HydrologyArtifactFingerprints.layer("k3-filtered-owner-columns", VERSION, terrain.value(), owner.value(),
-			Integer.toString(tileSide), Integer.toString(borderChunks));
-	}
-
-	/** The verified native owner product also carries the exact predecessor identities it was built from. */
-	public static Map<String, String> completedOwner(long seed, String owner, ArtifactFingerprint terrain,
-			ArtifactFingerprint ownership, ArtifactFingerprint sampled, ArtifactFingerprint bootstrap,
-			ArtifactFingerprint forcing, ArtifactFingerprint filtered, ArtifactFingerprint finalFacts,
-			QualityRule quality, int nodeBudget, Tuple settings, int producer, int schema) {
-		var domain = HydrologyArtifactFingerprints.layer("k3-canonical-owner-snapshot", VERSION,
-			Long.toString(seed), owner, terrain.value(), ownership.value());
-		var prepared = preparedInput(domain, terrain, terrain, quality, nodeBudget, 1);
-		var base = baseFlow(prepared, sampled, bootstrap, 1, settings);
-		var evolution = evolution(base, bootstrap, forcing, 1, producer, settings);
-		var compiler = HydrologyArtifactFingerprints.layer("k3-exact-block-compiler", VERSION,
-			Integer.toString(producer), Integer.toString(schema));
-		var complete = fluvial(evolution, finalFacts, compiler, filtered, 1);
-		return Map.of("owner", domain.value(), "prepared", prepared.value(), "baseFlow", base.value(),
-			"evolution", evolution.value(), "fluvial", complete.value());
 	}
 
 	/** Policy is the decoded M1 token. The verified members retain their canonical manifest order. */

@@ -18,9 +18,9 @@ import net.minecraft.world.level.biome.Climate;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings.CompatibilityMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.platform.ModLoaderUtil;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
-import raccoonman.reterraforged.world.worldgen.terrablender.TBCompat;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBTargetPoint;
 import terrablender.api.RegionType;
 import terrablender.api.Regions;
@@ -31,12 +31,15 @@ import terrablender.api.Regions;
 )
 class MixinParameterList<T> {
 	private static final float UNDERGROUND_DEPTH_THRESHOLD = 0.2F;
+	private static final int CAVE_BIOME_COMPAT_Y_MAX = 48;
 	private static final int UNDERGROUND_COMPAT_REGION_SCALE = 20;
 	private static final int UNDERGROUND_COMPAT_REGION_WEIGHT = 4;
 	private static final ResourceLocation DARKER_DEPTHS_REGION = ResourceLocation.fromNamespaceAndPath("darkerdepths", "overworld");
 	private static final ResourceLocation DEEPER_DARKER_REGION = ResourceLocation.fromNamespaceAndPath("deeperdarker", "overworld");
 	// The per-lookup counters and their periodic log lines are a debugging aid: -Dreterraforged.terrablenderDiagnostics=true
 	private static final boolean DIAGNOSTIC_COUNTERS = Boolean.getBoolean("reterraforged.terrablenderDiagnostics");
+	// The installed mods never change; resolved on first use because the mod list is not available when this class loads in every environment.
+	private static Boolean undergroundBiomeCompatTarget;
 
 	private int maxIndex;
 	private CompatibilityMode caveCompatibilityMode = CompatibilityMode.AUTO;
@@ -52,7 +55,6 @@ class MixinParameterList<T> {
 	private final AtomicLong diagnosticDirectOverrides = new AtomicLong();
 	private final AtomicLong diagnosticUnderground = new AtomicLong();
 
-	// Selected by name, because Loom drops the args of a @Desc when it remaps the jar. TerraBlenderHooks checks the descriptors.
 	@Inject(
 		at = @At("HEAD"),
 		method = "initializeForTerraBlender",
@@ -61,7 +63,7 @@ class MixinParameterList<T> {
     public void initializeForTerraBlender(RegistryAccess registryAccess, RegionType regionType, long seed, CallbackInfo callback) {
     	this.maxIndex = Regions.getCount(regionType) - 1;
 		this.caveCompatibilityMode = getCaveCompatibilityMode(registryAccess);
-		if(regionType == RegionType.OVERWORLD && TBCompat.hasUndergroundBiomeCompatTarget()) {
+		if(regionType == RegionType.OVERWORLD && hasUndergroundBiomeCompatTarget()) {
 			if(DIAGNOSTIC_COUNTERS) {
 				this.originalIndexCounts = new AtomicLongArray(this.maxIndex + 1);
 				this.rtfIndexCounts = new AtomicLongArray(this.maxIndex + 1);
@@ -69,16 +71,14 @@ class MixinParameterList<T> {
 			}
 			this.darkerDepthsIndex = getRegionIndex(regionType, DARKER_DEPTHS_REGION);
 			this.deeperDarkerIndex = getRegionIndex(regionType, DEEPER_DARKER_REGION);
-			if (DIAGNOSTIC_COUNTERS) {
-				RTFCommon.LOGGER.info(
-					"TerraBlender diagnostic enabled: maxIndex={}, darkerdepths={}, deeperdarker={}, caveCompatibilityMode={}, directUndergroundCompat={}",
-					this.maxIndex,
-					this.darkerDepthsIndex,
-					this.deeperDarkerIndex,
-					this.caveCompatibilityMode,
-					this.isDirectUndergroundCompatEnabled()
-				);
-			}
+			RTFCommon.LOGGER.info(
+				"TerraBlender diagnostic enabled: maxIndex={}, darkerdepths={}, deeperdarker={}, caveCompatibilityMode={}, directUndergroundCompat={}",
+				this.maxIndex,
+				this.darkerDepthsIndex,
+				this.deeperDarkerIndex,
+				this.caveCompatibilityMode,
+				this.isDirectUndergroundCompatEnabled()
+			);
 		}
 //
 //    	registryAccess.lookup(RTFRegistries.PRESET).flatMap((registry) -> {
@@ -108,7 +108,7 @@ class MixinParameterList<T> {
 				return selected;
 			}
 			float depth = Climate.unquantizeCoord(targetPoint.depth());
-			boolean underground = depth >= UNDERGROUND_DEPTH_THRESHOLD || (TBCompat.hasUndergroundBiomeCompatTarget() && QuartPos.toBlock(y) < TBCompat.CAVE_BIOME_COMPAT_Y_MAX);
+			boolean underground = depth >= UNDERGROUND_DEPTH_THRESHOLD || (hasUndergroundBiomeCompatTarget() && QuartPos.toBlock(y) < CAVE_BIOME_COMPAT_Y_MAX);
 			if(underground) {
 				int selected = this.getUniqueness(x, y, z);
 				this.recordDiagnosticSelection(selected, true, true);
@@ -118,7 +118,7 @@ class MixinParameterList<T> {
 			this.recordDiagnosticSelection(selected, false, false);
 			return selected;
 		} else {
-			return this.getUniqueness(x, y, z);
+			throw new IllegalStateException();
 		}
     }
 
@@ -139,10 +139,18 @@ class MixinParameterList<T> {
 		}
 	}
 
-	/** TerraBlender's own choice of the region. */
 	@Shadow
-	public int getUniqueness(int x, int y, int z) {
-		throw new UnsupportedOperationException();
+    public int getUniqueness(int x, int y, int z) {
+    	throw new UnsupportedOperationException();
+    }
+
+	private static boolean hasUndergroundBiomeCompatTarget() {
+		Boolean target = undergroundBiomeCompatTarget;
+		if(target == null) {
+			target = ModLoaderUtil.isLoaded("darkerdepths") || ModLoaderUtil.isLoaded("deeperdarker");
+			undergroundBiomeCompatTarget = target;
+		}
+		return target;
 	}
 
 	private static CompatibilityMode getCaveCompatibilityMode(RegistryAccess registryAccess) {
@@ -182,7 +190,7 @@ class MixinParameterList<T> {
 	}
 
 	private boolean isUndergroundCompatY(int y) {
-		return QuartPos.toBlock(y) < TBCompat.CAVE_BIOME_COMPAT_Y_MAX;
+		return QuartPos.toBlock(y) < CAVE_BIOME_COMPAT_Y_MAX;
 	}
 
 	private int selectUndergroundCompatTarget(int x, int y, int z) {
@@ -200,7 +208,7 @@ class MixinParameterList<T> {
 
 	private static int undergroundCompatRoll(int x, int y, int z) {
 		int hash = x >> 4;
-		hash = 31 * hash + TBCompat.undergroundCompatLayer(y);
+		hash = 31 * hash + (y >> 2);
 		hash = 31 * hash + (z >> 4);
 		hash ^= hash >>> 16;
 		hash *= 0x7feb352d;

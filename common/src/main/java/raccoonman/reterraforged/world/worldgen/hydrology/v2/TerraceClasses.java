@@ -48,7 +48,7 @@ public final class TerraceClasses {
                 || streamOfNode[i] >= 0) continue;
             int step = record.step(i);
             if (step == 0) continue;
-            int source = record.source(i);
+            int source = record.floorSource[i];
             int river = streamOfNode[source];
             if (river < 0) {
                 detached++;
@@ -67,7 +67,7 @@ public final class TerraceClasses {
             if (above > 20.0) row[4]++;
 
             if (width < MIN_WIDTH || step > record.steps - ABANDONED_STEPS
-                || Math.min((double) record.height(i) - bank, above) < MIN_HEIGHT) continue;
+                || Math.min((double) record.floorZ[i] - bank, above) < MIN_HEIGHT) continue;
             if (marks == null) marks = new byte[lattice.size];
             marks[i] = (byte) ((band << 2) | 3);
             if (left != null) left.set(i);
@@ -78,7 +78,7 @@ public final class TerraceClasses {
 
         for (int i = 0; i < marks.length; i++) {
             if (marks[i] == 0) continue;
-            int river = streamOfNode[record.source(i)];
+            int river = streamOfNode[record.floorSource[i]];
             int level = record.step(i) == youngest[river] ? 1 : 2;
             marks[i] = (byte) ((marks[i] & ~3) | level);
         }
@@ -140,12 +140,12 @@ public final class TerraceClasses {
 
     /** Return -2 for at least two neighbours, -1 for none, or the sole neighbour's node. */
     private static int neighbours(Lattice lattice, int[] owner, FloorRecord record, byte[] marks, int node) {
-        int river = owner[record.source(node)];
+        int river = owner[record.floorSource[node]];
         int level = marks[node] & 3;
         int only = -1;
         for (int k = 0; k < 8; k += 2) {
             int q = node + lattice.offset[k];
-            if ((marks[q] & 3) != level || owner[record.source(q)] != river) continue;
+            if ((marks[q] & 3) != level || owner[record.floorSource[q]] != river) continue;
             if (only >= 0) return -2;
             only = q;
         }

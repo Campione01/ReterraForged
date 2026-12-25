@@ -38,13 +38,12 @@ final class LandGrid {
 		this.ring = ring;
 	}
 
-	@Nullable Executor pool() { return this.pool; }
 	long terrainSamples() { return this.terrainSamples.sum(); }
 	int tileCount() { return this.tiles.size(); }
 	long retainedBytes() { return 64L + TILE_BYTES * this.tiles.size(); }
 	void clear() { this.tiles.clear(); }
 
-	/** One caller's last tile: node searches and connection checks walk tile by tile, so most lookups skip the shared map. */
+	/** One caller's last tile: floods and connection checks walk tile by tile, so most lookups skip the shared map. */
 	static final class Cursor {
 		private long key = Long.MIN_VALUE;
 		private @Nullable Tile tile;
@@ -57,7 +56,12 @@ final class LandGrid {
 	boolean land(Cursor cursor, int gx, int gz, TerrainSurfaceSampler local, @Nullable TerrainSurfaceSampler terrain, TerrainSurfaceSampler.Sample scratch) {
 		Tile tile = enter(cursor, gx, gz, terrain);
 		int bit = bit(gx, gz);
-		return tile.known(bit) ? tile.land(bit) : sample(tile, bit, local, scratch);
+		if (tile.known(bit)) return tile.land(bit);
+		local.sample(gx * GeodesicLandRegion.FINE_SPACING, gz * GeodesicLandRegion.FINE_SPACING, scratch);
+		this.terrainSamples.increment();
+		boolean land = scratch.land();
+		tile.set(bit, land);
+		return land;
 	}
 
 	/** 1 LAND, 0 not LAND, -1 when nobody has stored the node's bit; never samples and never asks the pool. */
@@ -76,63 +80,36 @@ final class LandGrid {
 		enter(cursor, gx, gz, null).set(bit(gx, gz), land);
 	}
 
-	/** The tile at these tile coordinates (a node's shifted by {@link #SHIFT}), with the look-ahead a caller that enters it causes. */
-	Tile open(int tx, int tz, @Nullable TerrainSurfaceSampler terrain) {
-		Tile tile = tile(key(tx, tz), tx, tz);
-		Executor workers = this.pool;
-		if (workers != null && terrain != null && (!tile.ahead || tile.requested == 0)) lookAhead(tile, terrain, workers);
-		return tile;
-	}
-
-	/** Hands the tile alone to the pool unless it was handed over already. False when there is no pool or it has no room. */
-	boolean offer(Tile tile, TerrainSurfaceSampler terrain) {
-		Executor workers = this.pool;
-		return workers != null && request(tile, terrain, workers);
-	}
-
-	/** Samples one node of the tile on the calling thread and stores its bit. */
-	boolean sample(Tile tile, int bit, TerrainSurfaceSampler local, TerrainSurfaceSampler.Sample scratch) {
-		int gx = tile.tx * SIDE + (bit & MASK), gz = tile.tz * SIDE + (bit >>> SHIFT);
-		local.sample(gx * GeodesicLandRegion.FINE_SPACING, gz * GeodesicLandRegion.FINE_SPACING, scratch);
-		this.terrainSamples.increment();
-		boolean land = scratch.land();
-		tile.set(bit, land);
-		return land;
-	}
-
 	private Tile enter(Cursor cursor, int gx, int gz, @Nullable TerrainSurfaceSampler terrain) {
 		int tx = gx >> SHIFT, tz = gz >> SHIFT;
 		long key = key(tx, tz);
 		Tile tile = cursor.key == key ? cursor.tile : null;
 		if (tile != null) return tile;
-		tile = open(tx, tz, terrain);
+		tile = tile(key, tx, tz);
 		cursor.key = key;
 		cursor.tile = tile;
+		Executor workers = this.pool;
+		if (workers != null && terrain != null && (!tile.ahead || tile.requested == 0)) lookAhead(tile, terrain, workers);
 		return tile;
 	}
 
 	private void lookAhead(Tile center, TerrainSurfaceSampler terrain, Executor workers) {
 		center.ahead = true;
-		boolean room = request(center, terrain, workers);
+		request(center, terrain, workers);
 		int r = this.ring;
-		for (int dz = -r; dz <= r && room; dz++) for (int dx = -r; dx <= r && room; dx++) {
+		for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
 			if ((dx | dz) == 0) continue;
 			int nx = center.tx + dx, nz = center.tz + dz;
-			room = request(tile(key(nx, nz), nx, nz), terrain, workers);
+			request(tile(key(nx, nz), nx, nz), terrain, workers);
 		}
 	}
 
-	/** False when the pool took nothing more. */
-	private boolean request(Tile tile, TerrainSurfaceSampler terrain, Executor workers) {
-		if (!Tile.REQUESTED.compareAndSet(tile, 0, 1)) return true;
-		boolean taken = false;
+	private void request(Tile tile, TerrainSurfaceSampler terrain, Executor workers) {
+		if (!Tile.REQUESTED.compareAndSet(tile, 0, 1)) return;
 		try {
 			workers.execute(new Fill(tile, this, terrain));
-			return taken = true;
 		} catch (RejectedExecutionException closing) {
-			return false;
-		} finally {
-			if (!taken) tile.requested = 0;
+			tile.requested = 0;
 		}
 	}
 
@@ -159,15 +136,8 @@ final class LandGrid {
 
 		@Override
 		public void run() {
-			if (this.tile.takenOver) {
-				// A flood samples what it needs of this tile itself; the next caller to enter it may ask again.
-				this.tile.takenOver = false;
-				this.tile.requested = 0;
-				return;
-			}
 			boolean filled = false;
 			long sampled = 0;
-			this.tile.running = true;
 			try {
 				var sample = new TerrainSurfaceSampler.Sample();
 				for (int word = 0; word < WORDS; word++) {
@@ -186,49 +156,22 @@ final class LandGrid {
 				// Look-ahead only: whoever needs the tile's bits samples them, and the next caller to enter the tile asks again.
 			} finally {
 				this.grid.terrainSamples.add(sampled);
-				this.tile.running = false;
 				// A pass that did not finish is forgotten, so the tile can be handed to the pool again.
 				if (!filled) this.tile.requested = 0;
 			}
 		}
 	}
 
-	/** 32 by 32 nodes; bit {@code (z & 31) << 5 | x & 31} of either word array is one node's. */
-	static final class Tile {
-		private static final AtomicIntegerFieldUpdater<Tile> REQUESTED = AtomicIntegerFieldUpdater.newUpdater(Tile.class, "requested");
+	private static final class Tile {
+		static final AtomicIntegerFieldUpdater<Tile> REQUESTED = AtomicIntegerFieldUpdater.newUpdater(Tile.class, "requested");
 		private final int tx, tz;
 		private final AtomicLongArray known = new AtomicLongArray(WORDS), land = new AtomicLongArray(WORDS);
 		/** The ring around this tile was handed to the pool. */
 		private volatile boolean ahead;
 		/** 1 while this tile's own pass is queued, running or done; 0 before, and again after a pass that failed. */
 		private volatile int requested;
-		/** A worker is inside this tile's pass. */
-		private volatile boolean running;
-		/** Set for a pass that has not begun: whoever set it samples the tile, so the pass has nothing to do. */
-		private volatile boolean takenOver;
 
 		Tile(int tx, int tz) { this.tx = tx; this.tz = tz; }
-
-		/** True when the caller may sample this tile by itself: no worker is in it, and one that comes to it leaves it alone. */
-		boolean takeOver() {
-			if (this.running) return false;
-			if (this.requested != 0) this.takenOver = true;
-			return true;
-		}
-
-		/** The rows of the tile, bit x of row z. A bit that reads as known has its LAND value; one that does not reads as anything. */
-		void rows(int[] known, int[] land) {
-			for (int word = 0; word < WORDS; word++) {
-				long bits = this.known.get(word);
-				known[2 * word] = (int) bits;
-				known[2 * word + 1] = (int) (bits >>> 32);
-			}
-			for (int word = 0; word < WORDS; word++) {
-				long bits = this.land.get(word);
-				land[2 * word] = (int) bits;
-				land[2 * word + 1] = (int) (bits >>> 32);
-			}
-		}
 
 		boolean known(int bit) { return (this.known.get(bit >>> 6) & 1L << bit) != 0; }
 		boolean land(int bit) { return (this.land.get(bit >>> 6) & 1L << bit) != 0; }

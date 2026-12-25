@@ -73,12 +73,6 @@ public final class GateFixtures {
     private static final List<String> failures = new ArrayList<>();
     private static int passed;
 
-    public static void assertLiftedLakeBed() {
-        GateFixturesForcing.lakeNodeAboveLevel((name, ok, detail) -> {
-            if (!ok) throw new AssertionError(name + " [" + detail + "]");
-        });
-    }
-
     public static void main(String[] args) {
         long t0 = System.nanoTime();
         GateFixtures5b.fluxOff();
@@ -2758,7 +2752,7 @@ public final class GateFixtures {
         for (int x = 5; x < 15; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = Math.nextUp(sill);
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -2835,7 +2829,7 @@ public final class GateFixtures {
             for (int x = 5; x < 15; x++) {
                 int i = 2 * w + x;
                 st.flags[i] |= NodeFlags.LAKE;
-                st.lakeId.set(i, id);
+                st.lakeId[i] = id;
                 st.z[i] = tilted && x < 8 ? 170.5f + (8 - x) * 1e-3f : sills[c] + (15 - x) * 1e-4f;
             }
             if (!baseOutlet) st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -2851,7 +2845,7 @@ public final class GateFixtures {
             fr.computeReceivers(st, p, null, 0, lat.height);
             Map<String, Object> after = Checks.lakeExits(r);
             for (int x = 5; x < 15; x++) if ((st.flags[2 * w + x] & NodeFlags.LAKE) != 0) lakeNodes[c]++;
-            level[c] = st.lakeLevel[st.lakeId.get(2 * w + 10) >= 0 ? st.lakeId.get(2 * w + 10) : id];
+            level[c] = st.lakeLevel[st.lakeId[2 * w + 10] >= 0 ? st.lakeId[2 * w + 10] : id];
             aboveBefore[c] = ((Number) before.get("lakesAbove")).intValue();
             aboveAfter[c] = ((Number) after.get("lakesAbove")).intValue();
             excessBefore[c] = ((Number) before.get("maxExcess")).doubleValue();
@@ -2882,7 +2876,7 @@ public final class GateFixtures {
                 if (x == 15) continue;
                 int i = 2 * w + x;
                 st.flags[i] |= NodeFlags.LAKE;
-                st.lakeId.set(i, x < 15 ? a : b);
+                st.lakeId[i] = x < 15 ? a : b;
                 if (x < 15) st.z[i] = 170f + (15 - x) * 1e-4f;
             }
             st.initSlopeLimits(p);
@@ -3297,11 +3291,11 @@ public final class GateFixtures {
         int perched = 0;
         boolean[] high = new boolean[st.lakeCount];
         for (int i = 0; i < st.lattice.size; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0 || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             for (int k = 0; k < 8; k++) {
                 int j = i + st.lattice.offset[k];
-                if (st.lakeId.get(j) != id && st.active(j) && st.z[j] < st.lakeLevel[id] - 0.05f) high[id] = true;
+                if (st.lakeId[j] != id && st.active(j) && st.z[j] < st.lakeLevel[id] - 0.05f) high[id] = true;
             }
         }
         for (int id = 0; id < st.lakeCount; id++) {
@@ -3474,7 +3468,7 @@ public final class GateFixtures {
     static void publicSettings() {
         Map<String, Object> d = PublicSettings.apply(ErosionParameters.builder(), 1.0, 1.0, 1.0).build().asMap();
         Map<String, Object> c = PublicSettings.apply(ErosionParameters.builder(), 0.5, 1.0, 2.0).build().asMap();
-        boolean ok = PublicSettings.LEGACY_MAPPING_VERSION == 2 && PublicSettings.MAPPING_VERSION == 3
+        boolean ok = PublicSettings.MAPPING_VERSION == 2
             && num(d, "strength") == 3.0 && num(d, "maxIncision") == 96.0 && num(d, "channelHeadArea") == 30000.0
             && num(d, "floodplainWidthFactor") == 6.0 && num(d, "lakeMinDepth") == 8.0 && num(d, "lakeMinArea") == 9216.0
             && num(d, "lakeDrainMax") == 6.0 && num(d, "breachMaxDepth") == 24.0 && num(d, "shallowLakeAreaFactor") == 4.0
@@ -3493,7 +3487,7 @@ public final class GateFixtures {
                 rejected++;
             }
         }
-        report("public settings mappings: legacy 2 and production 3, measured levels exact, network room 3.5, out of range rejected",
+        report("public settings mapping 2: measured levels exact, network room 3.5, out of range rejected",
             ok && room && rejected == bad.length, rejected + " of " + bad.length + " rejected");
         Map<String, Object> low = PublicSettings.apply(ErosionParameters.builder(), 1.0, 1.0, 0.25).build().asMap();
         Map<String, Object> half = PublicSettings.apply(ErosionParameters.builder(), 1.0, 1.0, 0.5).build().asMap();

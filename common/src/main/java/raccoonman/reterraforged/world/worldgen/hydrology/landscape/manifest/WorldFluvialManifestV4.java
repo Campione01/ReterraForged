@@ -17,8 +17,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-import org.jetbrains.annotations.Nullable;
-
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
@@ -28,7 +26,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStream
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership;
@@ -44,7 +41,7 @@ public final class WorldFluvialManifestV4 {
 	private static final int MAXIMUM_ISLAND_BYTES = LandmassEntry.DOMAIN_ID_LENGTH + 10 * Integer.BYTES + Byte.BYTES
 		+ Short.BYTES + LandmassEntry.MAXIMUM_RIVER_CONTINENTS * Long.BYTES + ArtifactFingerprint.BYTE_LENGTH
 		+ 2 * EnvelopeRef.WIRE_BYTES;
-	public static final int MAXIMUM_PAYLOAD_BYTES = HEADER_BYTES + MAXIMUM_ISLANDS * (MAXIMUM_ISLAND_BYTES + EnvelopeRef.WIRE_BYTES) + Long.BYTES;
+	public static final int MAXIMUM_PAYLOAD_BYTES = HEADER_BYTES + MAXIMUM_ISLANDS * MAXIMUM_ISLAND_BYTES;
 
 	public enum Source {
 		EDITOR(1),
@@ -73,7 +70,7 @@ public final class WorldFluvialManifestV4 {
 		public EnvelopeRef {
 			if (key == null || codec == null || payloadHash == null
 				|| encodedBytes < 1 || encodedBytes > ArtifactLimits.PREVIEW.maximumEncodedBytes()
-				|| decodedBytes < 1 || decodedBytes > ArtifactLimits.PREVIEW.forArtifact(key, codec).maximumUncompressedBytes()
+				|| decodedBytes < 1 || decodedBytes > ArtifactLimits.PREVIEW.maximumUncompressedBytes()
 				|| (codec == CompressionCodec.NONE && encodedBytes != decodedBytes)) {
 				throw new IllegalArgumentException("World fluvial envelope reference is invalid");
 			}
@@ -110,21 +107,13 @@ public final class WorldFluvialManifestV4 {
 	}
 
 	public record Island(String domainId, LandmassEntry.Lattice lattice, LandmassEntry.OwnedBox ownedBox, boolean enclosed,
-		List<Long> riverContinents, int nodeBudget, ArtifactFingerprint storedFormHash, EnvelopeRef raster, EnvelopeRef vectors, @Nullable EnvelopeRef rills) {
-		public Island(String domainId, LandmassEntry.Lattice lattice, LandmassEntry.OwnedBox ownedBox, boolean enclosed,
-			List<Long> riverContinents, int nodeBudget, ArtifactFingerprint storedFormHash, EnvelopeRef raster, EnvelopeRef vectors) {
-			this(domainId, lattice, ownedBox, enclosed, riverContinents, nodeBudget, storedFormHash, raster, vectors, null);
-		}
-
+		List<Long> riverContinents, int nodeBudget, ArtifactFingerprint storedFormHash, EnvelopeRef raster, EnvelopeRef vectors) {
 		public Island {
 			if (!LandmassEntry.isDomainId(domainId) || lattice == null || ownedBox == null || nodeBudget < 1
 				|| (long) lattice.width() * lattice.height() > nodeBudget || storedFormHash == null
 				|| !isEnvelope(raster, ArtifactKind.RASTER, RasterContainer.SEMANTIC_VERSION, CompressionCodec.NONE)
 				|| !isEnvelope(vectors, ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION, CompressionCodec.DEFLATE)
-				|| riverContinents == null || riverContinents.size() > LandmassEntry.MAXIMUM_RIVER_CONTINENTS
-				|| rills != null && (!isEnvelope(rills, ArtifactKind.RILLS, RillPlanArtifact.SEMANTIC_VERSION, CompressionCodec.NONE)
-					|| !rills.key().fingerprint().equals(rills.payloadHash()) || rills.decodedBytes() != rills.encodedBytes()
-					|| rills.decodedBytes() > RillPlanArtifact.MAXIMUM_PAYLOAD_BYTES)) {
+				|| riverContinents == null || riverContinents.size() > LandmassEntry.MAXIMUM_RIVER_CONTINENTS) {
 				throw new IllegalArgumentException("World fluvial manifest island is invalid");
 			}
 			riverContinents = List.copyOf(riverContinents);
@@ -176,11 +165,6 @@ public final class WorldFluvialManifestV4 {
 				input.readInt(), readHash(input), EnvelopeRef.read(input, ArtifactKind.RASTER, RasterContainer.SEMANTIC_VERSION),
 				EnvelopeRef.read(input, ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION));
 		}
-
-		private Island withRills(EnvelopeRef rills) {
-			return new Island(this.domainId, this.lattice, this.ownedBox, this.enclosed, this.riverContinents, this.nodeBudget,
-				this.storedFormHash, this.raster, this.vectors, rills);
-		}
 	}
 
 	private final FluvialTransportIdentity identity;
@@ -205,8 +189,7 @@ public final class WorldFluvialManifestV4 {
 		String previousExplored = null;
 		for (int index = 0; index < count; index++) {
 			Island island = this.islands.get(index);
-			if (!domains.add(island.domainId()) || !artifacts.add(island.raster().key()) || !artifacts.add(island.vectors().key())
-				|| island.rills() != null && !artifacts.add(island.rills().key())) {
+			if (!domains.add(island.domainId()) || !artifacts.add(island.raster().key()) || !artifacts.add(island.vectors().key())) {
 				throw new IllegalArgumentException("World fluvial manifest islands and artifact keys must be unique");
 			}
 			if (index >= baseCount) {
@@ -247,15 +230,6 @@ public final class WorldFluvialManifestV4 {
 			output.writeByte(this.islands.size());
 			output.write(this.canonicalMetadataHash.bytes());
 			for (Island island : this.islands) island.write(output);
-			// The optional trailer keeps all parts of a companion-free manifest byte-identical.
-			long rills = 0;
-			for (int index = 0; index < this.islands.size(); index++) {
-				if (this.islands.get(index).rills() != null) rills |= 1L << index;
-			}
-			if (rills != 0) {
-				output.writeLong(rills);
-				for (Island island : this.islands) if (island.rills() != null) island.rills().write(output);
-			}
 		} catch (IOException impossible) {
 			throw new IllegalStateException(impossible);
 		}
@@ -288,17 +262,6 @@ public final class WorldFluvialManifestV4 {
 					ArtifactFingerprint metadata = readHash(input);
 					List<Island> islands = new ArrayList<>(count);
 					for (int index = 0; index < count; index++) islands.add(Island.read(input));
-					if (input.available() != 0) {
-						long rills = input.readLong();
-						if (rills == 0 || count < Long.SIZE && (rills >>> count) != 0) {
-							throw new RequiredArtifactException("World fluvial manifest rill references are invalid");
-						}
-						for (int index = 0; index < count; index++) {
-							if ((rills & (1L << index)) != 0) {
-								islands.set(index, islands.get(index).withRills(EnvelopeRef.read(input, ArtifactKind.RILLS, RillPlanArtifact.SEMANTIC_VERSION)));
-							}
-						}
-					}
 					WorldFluvialManifestV4 manifest = new WorldFluvialManifestV4(identity, source, baseCount, metadata, islands);
 					if (!Arrays.equals(manifest.encoded, payload)) {
 						throw new RequiredArtifactException("World fluvial manifest payload is not canonical");

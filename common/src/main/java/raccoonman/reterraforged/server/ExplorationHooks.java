@@ -1,8 +1,6 @@
 package raccoonman.reterraforged.server;
 
-import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.apache.logging.log4j.LogManager;
@@ -18,7 +16,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.PortalProcessor;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.Vec3;
 import raccoonman.reterraforged.network.hydrology.HydrologyAvailability;
@@ -46,17 +43,6 @@ public final class ExplorationHooks {
 
 		default void serverStopping(MinecraftServer server) { }
 
-		/** After each pass of the loop in which a stopping server waits for its last chunk steps, before it saves its levels. */
-		default void serverStopPass(MinecraftServer server) { }
-
-		/**
-		 * Asked on the server thread before a chunk of {@code level} is stored. False when the chunk must not be: what the disk holds of it
-		 * stays, and it is generated from there when it is next loaded.
-		 */
-		default boolean mayStore(ServerLevel level, ChunkAccess chunk) {
-			return true;
-		}
-
 		/** After every tick of an integrated server, paused or not. */
 		void paused(MinecraftServer server, boolean paused);
 
@@ -80,10 +66,6 @@ public final class ExplorationHooks {
 			return -1;
 		}
 
-		default int hydrologyCommandExport(CommandSourceStack source, boolean allReady, Set<String> ids) {
-			return -1;
-		}
-
 		/** An entity touches a Nether portal block in {@code level}. */
 		void portal(Entity entity, Level level);
 
@@ -92,10 +74,6 @@ public final class ExplorationHooks {
 
 		default void acceptedDimensionTransfer(ServerPlayer player, ServerLevel target, Vec3 position) {
 			this.teleport(player, target, position.x(), position.z());
-		}
-
-		default boolean holdTeleport(ServerPlayer player, ServerLevel target, Vec3 position, boolean replaceWarm, BooleanSupplier move) {
-			return false;
 		}
 
 		default boolean portalArrival(ServerPlayer player, ServerLevel source, PortalProcessor portal) {
@@ -163,12 +141,6 @@ public final class ExplorationHooks {
 		return current == null ? -1 : current.queueTravel(player, level, target);
 	}
 
-	/** An intercepted move runs on the server tick after its exact destination is ready. */
-	public static boolean holdTeleport(ServerPlayer player, ServerLevel target, double x, double y, double z, boolean replaceWarm, BooleanSupplier move) {
-		Listener current = listener;
-		return current != null && current.holdTeleport(player, target, new Vec3(x, y, z), replaceWarm, move);
-	}
-
 	public static int cancelTravel(ServerPlayer player) {
 		Listener current = listener;
 		return current == null ? 0 : current.cancelTravel(player);
@@ -192,30 +164,6 @@ public final class ExplorationHooks {
 				failed(failure);
 			}
 		}
-	}
-
-	public static void serverStopPass(MinecraftServer server) {
-		Listener current = listener;
-		if (current != null) {
-			try {
-				current.serverStopPass(server);
-			} catch (RuntimeException failure) {
-				failed(failure);
-			}
-		}
-	}
-
-	/** Without a listener, or when it fails, every chunk is stored as always. */
-	public static boolean mayStore(ServerLevel level, ChunkAccess chunk) {
-		Listener current = listener;
-		if (current != null) {
-			try {
-				return current.mayStore(level, chunk);
-			} catch (RuntimeException failure) {
-				failed(failure);
-			}
-		}
-		return true;
 	}
 
 	public static void serverTick(MinecraftServer server) {
@@ -295,16 +243,6 @@ public final class ExplorationHooks {
 	public static int hydrologyCommandControl(CommandSourceStack source, HydrologyControlRequest.Control control) {
 		Listener current = listener;
 		int result = current == null ? -1 : current.hydrologyCommandControl(source, control);
-		return result >= 0 ? result : unavailable(source);
-	}
-
-	public static int hydrologyCommandExport(CommandSourceStack source, boolean allReady, Set<String> ids) {
-		if (!hydrologyCanControl(source)) {
-			source.sendFailure(Component.literal("Hydrology DENIED"));
-			return 0;
-		}
-		Listener current = listener;
-		int result = current == null ? -1 : current.hydrologyCommandExport(source, allReady, ids);
 		return result >= 0 ? result : unavailable(source);
 	}
 

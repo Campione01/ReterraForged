@@ -37,7 +37,7 @@ class HydrologyPartitionBoundaryTest {
         int draining = 0;
         int frozen = 0;
         for (int i = 0; i < input.nodeKind.length; i++) {
-            if (input.nodeKind[i] == HydrologyInput.FOREIGN_LAND || result.foreignFrozen.get(i)) {
+            if (input.nodeKind[i] == HydrologyInput.FOREIGN_LAND || result.foreignFrozen[i]) {
                 assertFalse(result.state.active(i));
                 assertFalse(result.state.wall(i));
                 assertEquals(-1, result.solve.routing.receiver[i]);
@@ -47,11 +47,11 @@ class HydrologyPartitionBoundaryTest {
             if (input.nodeKind[i] != HydrologyInput.LAND || input.owned[i] == 0) continue;
             assertEquals(HydrologyInput.LAND, result.kinds[i]);
             assertTrue((storedFlags(result.result, i % WIDTH, i / WIDTH) & StoredForm.OWNED) != 0);
-            if (result.foreignFrozen.get(i)) frozen++;
+            if (result.foreignFrozen[i]) frozen++;
             if (!result.state.active(i)) continue;
             int end = i;
             while (result.solve.routing.receiver[end] >= 0) end = result.solve.routing.receiver[end];
-            if (input.nodeKind[end] == HydrologyInput.FOREIGN_LAND || result.foreignFrozen.get(end)) draining++;
+            if (input.nodeKind[end] == HydrologyInput.FOREIGN_LAND || result.foreignFrozen[end]) draining++;
         }
         assertEquals(draining, result.partition.activeOwnedLandDrainingToForeignNodes());
         assertEquals(frozen, result.partition.frozenOwnedLandNodes());
@@ -99,7 +99,7 @@ class HydrologyPartitionBoundaryTest {
         assertTrue(result.result.empty);
         assertNull(result.state);
         for (int i = 0; i < result.kinds.length; i++) {
-            assertTrue(result.kinds[i] != HydrologyInput.LAND || result.frozen.get(i));
+            assertTrue(result.kinds[i] != HydrologyInput.LAND || result.frozen[i]);
         }
     }
 
@@ -153,18 +153,12 @@ class HydrologyPartitionBoundaryTest {
         kinds[center] = HydrologyInput.LAND;
         owned[center] = 1;
         base[center] = 100f;
-        var request = input(base, kinds, owned, width, height, 1, 1.0e12);
-        HydrologySolver.Detailed result = HydrologySolver.solveDetailed(request, false);
+        HydrologySolver.Detailed result = HydrologySolver.solveDetailed(input(base, kinds, owned, width, height, 1, 1.0e12), false);
         assertFalse(result.result.empty);
         assertTrue(result.result.stored.presentTiles() > 0);
         assertEquals(0, result.state.activeCount);
         assertNull(result.solve);
         assertNull(result.network);
-        try (var fixture = new raccoonman.reterraforged.world.worldgen.hydrology.preparation.GraphAdmissionFixture()) {
-            var plan = raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner.planForPreparation(
-                request, result.state, null, null, (x, z) -> org.junit.jupiter.api.Assertions.fail("frozen island has no route"), fixture.rillGrants(base.length));
-            assertTrue(plan.plan().isEmpty());
-        }
         assertEquals(0, result.partition.ownedLandExcludedNodes());
         assertEquals(0, result.partition.activeOwnedLandDrainingToForeignNodes());
         assertEquals(1, result.partition.frozenOwnedLandNodes());
@@ -190,7 +184,7 @@ class HydrologyPartitionBoundaryTest {
             assertEquals(result.solve.routing.area[channel.upstreamNode()], channel.drainageArea(), 0.0);
             assertEquals((channel.outletNode() % WIDTH) * SPACING, channel.outletX(), 0.0);
             assertEquals((channel.outletNode() / WIDTH) * SPACING, channel.outletZ(), 0.0);
-            assertTrue(result.foreignFrozen.get(channel.outletNode()), "the owned fixed band intercepts the foreign outlet");
+            assertTrue(result.foreignFrozen[channel.outletNode()], "the owned fixed band intercepts the foreign outlet");
             assertEquals(HydrologyInput.LAND, result.kinds[channel.outletNode()]);
         }
         Map<?, ?> diagnostics = (Map<?, ?>) result.result.statistics.get("12_partition");
@@ -229,8 +223,7 @@ class HydrologyPartitionBoundaryTest {
         byte[] originalOwned = source.owned.clone();
         HydrologySolver.Detailed result = HydrologySolver.solveDetailed(mode(source, HydrologyInput.BoundaryMode.OWNED_DIVIDE), false);
         assertFalse(result.result.empty);
-        // This direct solver input has neither an adaptive epoch nor climate runoff.
-        assertEquals(StoredForm.LEGACY_VERSION, result.result.stored.header.version);
+        assertEquals(StoredForm.VERSION, result.result.stored.header.version);
         assertEquals(0, result.result.excludedNodes);
         assertEquals(0, result.partition.ownedLandExcludedNodes());
         assertEquals(0, result.partition.foreignLandNodes());
@@ -242,7 +235,7 @@ class HydrologyPartitionBoundaryTest {
             int x = i % source.width, z = i / source.width;
             boolean edgeBand = x <= HydrologySolver.FROZEN_BAND || z <= HydrologySolver.FROZEN_BAND
                 || x >= source.width - 1 - HydrologySolver.FROZEN_BAND || z >= source.height - 1 - HydrologySolver.FROZEN_BAND;
-            assertEquals(edgeBand, result.edgeFrozen.get(i));
+            assertEquals(edgeBand, result.edgeFrozen[i]);
             assertEquals(HydrologyInput.LAND, result.kinds[i]);
             assertTrue((storedFlags(result.result, x, z) & StoredForm.OWNED) != 0);
             if (!edgeBand) continue;
@@ -292,7 +285,7 @@ class HydrologyPartitionBoundaryTest {
         assertEquals(0, result.partition.ownedLandExcludedNodes());
         for (int i = 0; i < source.nodeKind.length; i++) {
             assertEquals(HydrologyInput.LAND, result.kinds[i]);
-            assertTrue(result.edgeFrozen.get(i));
+            assertTrue(result.edgeFrozen[i]);
             assertEquals(source.baseElevation[i], result.state.z[i]);
             assertTrue((storedFlags(result.result, i % source.width, i / source.width) & StoredForm.OWNED) != 0);
             assertEquals(0, storedDz(result.result, i % source.width, i / source.width));
@@ -306,7 +299,7 @@ class HydrologyPartitionBoundaryTest {
         assertFalse(result.partition.edgeEndingChannels().isEmpty());
         assertTrue(result.partition.foreignEndingChannels().isEmpty());
         long expected = result.network.reaches.stream().filter(reach -> !result.state.active(reach.endNode)
-            && (result.edgeFrozen.get(reach.endNode) || result.state.lattice.onBorder(reach.endNode))).count();
+            && (result.edgeFrozen[reach.endNode] || result.state.lattice.onBorder(reach.endNode))).count();
         assertEquals(expected, result.partition.edgeEndingChannels().size());
         for (HydrologySolver.EdgeEndingChannel channel : result.partition.edgeEndingChannels()) {
             ChannelNetwork.Reach reach = result.network.reaches.get(channel.reach());
@@ -331,7 +324,7 @@ class HydrologyPartitionBoundaryTest {
         assertFalse(result.partition.foreignEndingChannels().isEmpty());
         int overlap = 0;
         for (int i = 0; i < source.nodeKind.length; i++) {
-            if (source.nodeKind[i] == HydrologyInput.LAND && source.owned[i] != 0 && result.foreignFrozen.get(i) && result.edgeFrozen.get(i)) overlap++;
+            if (source.nodeKind[i] == HydrologyInput.LAND && source.owned[i] != 0 && result.foreignFrozen[i] && result.edgeFrozen[i]) overlap++;
         }
         assertTrue(overlap > 0);
         assertEquals(overlap, result.partition.foreignAndEdgeFrozenOwnedLandNodes());
@@ -373,7 +366,7 @@ class HydrologyPartitionBoundaryTest {
         assertTrue(nearForeign(input, mouth));
         assertEquals(square, result.partition.foreignBandAcrossWaterNodes());
         assertTrue(square > 0);
-        for (int i = 0; i < input.nodeKind.length; i++) assertFalse(result.foreignFrozen.get(i), "node " + i);
+        for (int i = 0; i < input.nodeKind.length; i++) assertFalse(result.foreignFrozen[i], "node " + i);
         assertTrue(result.state.active(mouth));
         assertTrue(result.partition.foreignEndingChannels().isEmpty());
         assertEquals(0, result.partition.frozenOwnedLandNodes());
@@ -389,7 +382,7 @@ class HydrologyPartitionBoundaryTest {
         int frozen = 0;
         for (int i = 0; i < input.nodeKind.length; i++) {
             boolean expected = input.nodeKind[i] == HydrologyInput.LAND && nearForeign(input, i);
-            assertEquals(expected, result.foreignFrozen.get(i), "node " + i);
+            assertEquals(expected, result.foreignFrozen[i], "node " + i);
             if (expected) frozen++;
         }
         assertTrue(frozen > 0);
@@ -403,10 +396,10 @@ class HydrologyPartitionBoundaryTest {
         kinds[6 * WIDTH + STRAIT] = HydrologyInput.UNOWNED_LAND;
         HydrologyInput input = withKinds(mode(source, HydrologyInput.BoundaryMode.OWNED_DIVIDE), kinds);
         HydrologySolver.Detailed result = HydrologySolver.solveDetailed(input, false);
-        for (int i = 0; i < kinds.length; i++) assertFalse(result.foreignFrozen.get(i), "node " + i);
+        for (int i = 0; i < kinds.length; i++) assertFalse(result.foreignFrozen[i], "node " + i);
         assertEquals(0, result.partition.frozenOwnedLandNodes());
         assertTrue(result.partition.foreignEndingChannels().isEmpty());
-        assertFalse(result.frozen.get(RIVER_Z * WIDTH + STRAIT - 1), "the mouth is not frozen");
+        assertFalse(result.frozen[RIVER_Z * WIDTH + STRAIT - 1], "the mouth is not frozen");
     }
 
     @Test
@@ -432,12 +425,12 @@ class HydrologyPartitionBoundaryTest {
         HydrologyInput input = mode(input(base, kinds, owned, size, size, 1, 1.0e12), HydrologyInput.BoundaryMode.OWNED_DIVIDE);
         HydrologySolver.Detailed result = HydrologySolver.solveDetailed(input, false);
         assertTrue(nearForeign(input, 6 * size + 6), "the square band would reach the corner");
-        for (int i = 0; i < kinds.length; i++) assertFalse(result.foreignFrozen.get(i), "node " + i);
+        for (int i = 0; i < kinds.length; i++) assertFalse(result.foreignFrozen[i], "node " + i);
         // One land node beside the diagonal opens the step: the corner is then contiguous land.
         byte[] joined = kinds.clone();
         joined[6 * size + 7] = HydrologyInput.FOREIGN_LAND;
         HydrologySolver.Detailed contiguous = HydrologySolver.solveDetailed(mode(withKinds(input, joined), HydrologyInput.BoundaryMode.OWNED_DIVIDE), false);
-        assertTrue(contiguous.foreignFrozen.get(6 * size + 6));
+        assertTrue(contiguous.foreignFrozen[6 * size + 6]);
     }
 
     @Test
@@ -467,11 +460,11 @@ class HydrologyPartitionBoundaryTest {
         HydrologyInput input = mode(input(base, kinds, owned, size, size, 1, 1.0e12), HydrologyInput.BoundaryMode.OWNED_DIVIDE);
         HydrologySolver.Detailed result = HydrologySolver.solveDetailed(input, false);
         assertEquals(HydrologyInput.OCEAN, kinds[7 * size + 6]);
-        assertTrue(result.foreignFrozen.get(6 * size + 7));
-        assertTrue(result.foreignFrozen.get(6 * size + 6));
+        assertTrue(result.foreignFrozen[6 * size + 7]);
+        assertTrue(result.foreignFrozen[6 * size + 6]);
         // Two steps away only through that diagonal: the cardinal detour through (7, 6) needs three.
-        assertTrue(result.foreignFrozen.get(5 * size + 5), "the band crosses a diagonal beside one land node");
-        assertFalse(result.foreignFrozen.get(4 * size + 4));
+        assertTrue(result.foreignFrozen[5 * size + 5], "the band crosses a diagonal beside one land node");
+        assertFalse(result.foreignFrozen[4 * size + 4]);
     }
 
     @Test
@@ -500,7 +493,7 @@ class HydrologyPartitionBoundaryTest {
             }
             HydrologyInput input = ownedDivide(base, kinds, owned, size, size, 1.0e12);
             HydrologySolver.Detailed result = HydrologySolver.solveDetailed(input, false);
-            for (int i = 0; i < kinds.length; i++) assertFalse(result.edgeFrozen.get(i), "border " + border + " node " + i);
+            for (int i = 0; i < kinds.length; i++) assertFalse(result.edgeFrozen[i], "border " + border + " node " + i);
             assertEquals(0, result.partition.edgeFrozenOwnedLandNodes());
         }
     }

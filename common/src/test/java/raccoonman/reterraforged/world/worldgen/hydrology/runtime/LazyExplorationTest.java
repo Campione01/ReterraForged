@@ -20,14 +20,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Land;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Mode;
 
@@ -35,8 +31,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandma
  * How the lazy overlay explores, over hand-made landmasses kept in memory: what is asked for without waiting, which landmass is
  * computed next, what a pause and the player's settings do, what start-ahead names, what closing does, and what the status says.
  */
-@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LazyExplorationTest {
 	static final LocalSeaRules RULES = LocalSeaRules.PROVISIONAL;
 	final List<LazyFluvialOverlay> overlays = new ArrayList<>();
@@ -46,7 +41,7 @@ class LazyExplorationTest {
 	void close() throws InterruptedException {
 		this.overlays.forEach(LazyFluvialOverlay::close);
 		for (Thread thread : this.threads) {
-			TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
+			thread.join(20000L);
 			assertFalse(thread.isAlive(), thread.getName() + " still waits after its overlay was closed");
 		}
 	}
@@ -110,7 +105,7 @@ class LazyExplorationTest {
 		assertEquals(0, world.locates.get(), "ready located a landmass");
 		assertEquals(0L, overlay.bitmap().filledPages(), "ready sampled the terrain");
 		request(overlay, p, LandmassPriority.FAR_VIEW);
-		assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), "the request started no computation");
+		assertTrue(world.begun.await(20, TimeUnit.SECONDS), "the request started no computation");
 		assertFalse(ready(overlay, p), "ready before the landmass was computed");
 		ExplorationStatus.Entry computing = status(overlay, p);
 		assertSame(ExplorationStatus.State.COMPUTING, computing.state());
@@ -138,20 +133,17 @@ class LazyExplorationTest {
 		SyntheticLandmasses world = new SyntheticLandmasses();
 		Land p = world.add(land(1, 0, 0, 2.0)), q = world.add(land(2, 40, 0, 3.0)), r = world.add(land(3, 0, 40, 4.0)), s = world.add(land(4, -40, 0, 5.0));
 		p.gate = new CountDownLatch(1);
-		var settings = new AtomicReference<>(LandmassWorldSettings.defaults().withFastMode(FastMode.FAST));
-		var exploration = Exploration.inMemory(1).withSettings(settings::get);
-		LazyFluvialOverlay overlay = this.keep(world.overlay(RULES, exploration));
+		LazyFluvialOverlay overlay = this.keep(world.overlay(RULES, 1));
 		request(overlay, p, LandmassPriority.PREGENERATION);
 		await(() -> world.order.size() == 1, "the pregeneration of P runs");
 		request(overlay, q, LandmassPriority.PREGENERATION);
 		await(() -> state(overlay, q) == ExplorationStatus.State.QUEUED, "Q is queued");
 		request(overlay, r, LandmassPriority.START_AHEAD);
 		await(() -> state(overlay, r) == ExplorationStatus.State.QUEUED, "R is queued");
-		settings.set(settings.get().withFastMode(FastMode.STANDARD).withQuality(FluvialQuality.DETAILED));
 
 		// A chunk needs S: it does not wait for P, which holds the only slot, nor for what was asked for before it.
 		AtomicReference<Object> first = new AtomicReference<>();
-		TestDeadlines.join(this.asking(overlay, s, first), 20, TimeUnit.SECONDS);
+		this.asking(overlay, s, first).join(20000L);
 		assertEquals(Boolean.TRUE, first.get(), "the waiting thread was not served while background work held the slot");
 		assertEquals(List.of(p.start, s.start), List.copyOf(world.order).subList(0, 2));
 		assertEquals(1, p.stopped.get(), "the running background computation was not stopped");
@@ -160,7 +152,7 @@ class LazyExplorationTest {
 
 		// A chunk needs Q, which is queued behind P: Q moves ahead and P gives way again.
 		AtomicReference<Object> second = new AtomicReference<>();
-		TestDeadlines.join(this.asking(overlay, q, second), 20, TimeUnit.SECONDS);
+		this.asking(overlay, q, second).join(20000L);
 		assertEquals(Boolean.TRUE, second.get());
 		await(() -> world.order.size() == 6, "P starts over once more");
 		assertEquals(List.of(p.start, s.start, r.start, p.start, q.start, p.start), world.order);
@@ -173,11 +165,6 @@ class LazyExplorationTest {
 		assertEquals(1, q.computes.get());
 		assertEquals(1, r.computes.get());
 		assertEquals(1, s.computes.get());
-		assertEquals(List.of(ComputationProfile.FAST, ComputationProfile.FAST, ComputationProfile.FAST), p.profiles);
-		int balanced = FluvialQuality.BALANCED.nodeBudget();
-		assertEquals(List.of(balanced, balanced, balanced), p.budgets);
-		assertEquals(List.of(ComputationProfile.STANDARD), q.profiles);
-		assertEquals(List.of(FluvialQuality.DETAILED.nodeBudget()), q.budgets);
 		assertEquals(104.0, LazyFluvialOverlayTest.composed(overlay, 0, 40 * 256, 100.0), 0.0);
 		assertEquals(2, overlay.stats().waits().size(), "only the two asking threads waited");
 		assertEquals(2L, overlay.stats().flights().stream().filter(flight -> flight.result().equals("STOPPED")).count());
@@ -191,8 +178,8 @@ class LazyExplorationTest {
 		LazyFluvialOverlay overlay = this.keep(world.overlay(RULES, Exploration.inMemory(1).withSettings(settings::get)));
 		assertTrue(overlay.status().paused());
 		request(overlay, p, LandmassPriority.START_AHEAD);
-		await(() -> overlay.pendingRequests() == 0, "the locator has processed the request for P");
-		assertEquals(ExplorationStatus.State.QUEUED, state(overlay, p));
+		await(() -> state(overlay, p) == ExplorationStatus.State.QUEUED, "P is queued");
+		Thread.sleep(80L);
 		assertEquals(0, world.computes(), "background work ran during a pause");
 		// A chunk on another landmass, and one on the paused landmass itself: both are served.
 		assertTrue(owns(overlay, q));
@@ -200,8 +187,8 @@ class LazyExplorationTest {
 		assertTrue(owns(overlay, p), "a thread waited for a paused landmass and was not served");
 		assertEquals(1, p.computes.get());
 		request(overlay, r, LandmassPriority.PREGENERATION);
-		await(() -> overlay.pendingRequests() == 0, "the locator has processed the request for R");
-		assertEquals(ExplorationStatus.State.QUEUED, state(overlay, r));
+		await(() -> state(overlay, r) == ExplorationStatus.State.QUEUED, "R is queued");
+		Thread.sleep(80L);
 		assertEquals(0, r.computes.get());
 		settings.set(settings.get().withPaused(false));
 		overlay.settingsChanged();
@@ -302,7 +289,7 @@ class LazyExplorationTest {
 		await(() -> state(overlay, q) == ExplorationStatus.State.QUEUED, "Q is queued");
 		assertFalse(p.running.cancelled());
 		overlay.close();
-		TestDeadlines.join(waiting, 20, TimeUnit.SECONDS);
+		waiting.join(20000L);
 		assertFalse(waiting.isAlive(), "the waiting thread was left waiting");
 		assertInstanceOf(LandmassUnavailableException.class, answer.get(), "the waiting thread was answered as if the landmass had been decided");
 		assertEquals(1, p.stopped.get(), "the computation was not told to stop");
@@ -405,7 +392,7 @@ class LazyExplorationTest {
 		// Asked for ahead again, a moment later: the landmass is left alone, or a machine short of heap would compute in a loop.
 		request(overlay, p, LandmassPriority.START_AHEAD);
 		await(() -> overlay.pendingRequests() == 0, "the request was worked off");
-		assertEquals(ExplorationStatus.State.TO_COME, state(overlay, p), "the repeat request must not enqueue computation");
+		Thread.sleep(80L);
 		assertEquals(1, p.computes.get(), "a background request tried again at once");
 		assertFalse(ready(overlay, p));
 		assertTrue(owns(overlay, p), "a waiting thread was not served after an earlier failure");

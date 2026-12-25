@@ -171,16 +171,8 @@ class LandmassStoreCorruptionTest {
 			failure = assertThrows(StoredLandmassException.class, () -> store.open(found.entry(), 4), row);
 			assertThrows(StoredLandmassException.class, () -> store.open(found.entry(), 4), row + ": the answer changed");
 			if (found.entry().storedForm().raster().equals(damagedEntry.storedForm().raster())) {
-				// A same-raster retry verifies the lead and its agreement with the entry.
-				if (part == StoredLandmassException.Part.RASTER) {
-					StoredLandmassException retry = assertThrows(StoredLandmassException.class, () -> store.commit(damaged), row);
-					assertEquals(id, retry.domainId(), row);
-					assertEquals(StoredLandmassException.Reason.CORRUPT, retry.reason(), row);
-					assertEquals(StoredLandmassException.Part.RASTER, retry.part(), row);
-				} else {
-					LandmassStore.Committed again = store.commit(damaged);
-					assertFalse(again.rasterWritten() || again.vectorsWritten() || again.entryWritten(), row + ": a commit rewrote a committed landmass");
-				}
+				LandmassStore.Committed again = store.commit(damaged);
+				assertFalse(again.rasterWritten() || again.vectorsWritten() || again.entryWritten(), row + ": a commit rewrote a committed landmass");
 			}
 		}
 		assertEquals(id, failure.domainId(), row);
@@ -227,7 +219,7 @@ class LandmassStoreCorruptionTest {
 			byte[] replacement;
 			if (kind.endsWith("entry")) {
 				replacement = d.serialize();
-				ByteBuffer.wrap(replacement).putInt(4, kind.startsWith("newer") ? LandmassEntry.PROFILE_VERSION + 1 : LandmassEntry.VERSION - 1);
+				ByteBuffer.wrap(replacement).putInt(4, LandmassEntry.VERSION + (kind.startsWith("newer") ? 1 : -1));
 				withTrailer(replacement);
 			} else if (kind.equals("foreign") || kind.equals("another id")) {
 				replacement = LandmassEntry.ready(kind.equals("foreign") ? ArtifactFingerprint.hashUtf8("another world") : d.identityKey(),
@@ -328,7 +320,7 @@ class LandmassStoreCorruptionTest {
 		// D10 adds the canonical world rule after the ring rule, still before entries or mutable preparation choices.
 		int rules = 4 * Integer.BYTES + Long.BYTES + 2 + "minecraft:overworld".length() + 2 * ArtifactFingerprint.BYTE_LENGTH + 1;
 		Map<String, Integer> fields = Map.of("world record", 4, "store layout", 8, "expression", 12, "budget rule", rules, "ring rule", rules + 4,
-			"canonical world rule", rules + 8, "producer algorithm", rules + 4 * Integer.BYTES);
+			"canonical world rule", rules + 8);
 		for (Map.Entry<String, Integer> field : new TreeMap<>(fields).entrySet()) {
 			int written = ByteBuffer.wrap(original).getInt(field.getValue());
 			// A store is created with the regular record version; this build also reads the migrated record of a terrain migration.
@@ -436,7 +428,7 @@ class LandmassStoreCorruptionTest {
 		landmassFails(root, StoredLandmassException.Reason.CORRUPT, StoredLandmassException.Part.ENTRY, "explored entry truncated");
 
 		byte[] future = original.clone();
-		ByteBuffer.wrap(future).putInt(4, LandmassEntry.PROFILE_VERSION + 1);
+		ByteBuffer.wrap(future).putInt(4, LandmassEntry.VERSION + 1);
 		Files.write(entry, withTrailer(future));
 		assertEquals(VersionDirection.NEWER, landmassFails(root, StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.ENTRY, "entry version from the future")
 			.versionDirection());
@@ -466,19 +458,15 @@ class LandmassStoreCorruptionTest {
 		Path entry = file(root, damagedEntry.fileName());
 		LandmassEntry d = damagedEntry;
 		LandmassEntry.StoredFormRef s = d.storedForm();
-		int futureForm = s.storedFormVersion() + 1, futureAlgorithm = s.prodAlgorithmVersion() + 1;
-		int futureRaster = s.raster().semanticVersion() + 1, futureVectors = s.vectors().semanticVersion() + 1;
 		Object[][] rows = {
-			{ new LandmassEntry.StoredFormRef(futureForm, s.prodAlgorithmVersion(), s.raster(), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()),
-				StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.RASTER, VersionDirection.NEWER, "stored form " + futureForm },
-			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), futureAlgorithm, s.raster(), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()),
-				StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.RASTER, VersionDirection.NEWER, "algorithm " + futureAlgorithm },
-			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), s.prodAlgorithmVersion(), new ArtifactKey(ArtifactKind.RASTER, futureRaster, s.raster().fingerprint()),
-				s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()), StoredLandmassException.Reason.UNSUPPORTED_VERSION,
-				StoredLandmassException.Part.RASTER, VersionDirection.NEWER, "raster container " + futureRaster },
-			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), s.prodAlgorithmVersion(), s.raster(), new ArtifactKey(ArtifactKind.VECTORS, futureVectors, s.vectors().fingerprint()),
-				s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()), StoredLandmassException.Reason.UNSUPPORTED_VERSION,
-				StoredLandmassException.Part.VECTORS, VersionDirection.NEWER, "vectors " + futureVectors },
+			{ new LandmassEntry.StoredFormRef(6, 6, s.raster(), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()),
+				StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.RASTER, VersionDirection.NEWER, "stored form 6" },
+			{ new LandmassEntry.StoredFormRef(5, 12, s.raster(), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()),
+				StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.RASTER, VersionDirection.NEWER, "algorithm 12" },
+			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), s.prodAlgorithmVersion(), new ArtifactKey(ArtifactKind.RASTER, 2, s.raster().fingerprint()), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(),
+				s.rasterLeadHash()), StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.RASTER, VersionDirection.NEWER, "raster container 2" },
+			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), s.prodAlgorithmVersion(), s.raster(), new ArtifactKey(ArtifactKind.VECTORS, 2, s.vectors().fingerprint()), s.storedFormHash(), s.rasterLeadBytes(),
+				s.rasterLeadHash()), StoredLandmassException.Reason.UNSUPPORTED_VERSION, StoredLandmassException.Part.VECTORS, VersionDirection.NEWER, "vectors 2" },
 			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), s.prodAlgorithmVersion(), s.raster(), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), ArtifactFingerprint.hashUtf8("another index")),
 				StoredLandmassException.Reason.CORRUPT, StoredLandmassException.Part.RASTER, null, "another lead hash" },
 			{ new LandmassEntry.StoredFormRef(s.storedFormVersion(), s.prodAlgorithmVersion(), s.raster(), s.vectors(), ArtifactFingerprint.hashUtf8("another form"), s.rasterLeadBytes(), s.rasterLeadHash()),
@@ -493,11 +481,9 @@ class LandmassStoreCorruptionTest {
 			StoredLandmassException failure = landmassFails(root, (StoredLandmassException.Reason) row[1], (StoredLandmassException.Part) row[2], (String) row[4]);
 			assertEquals(row[3], failure.versionDirection(), (String) row[4]);
 		}
-		// Decision 19 discards entries for unreadable older producers. The current files these entries name stay available for adoption.
-		for (int[] older : new int[][] {
-			{ 3, 3 }, { 2, 2 }, { 4, 3 }, { 4, 4 }, { 4, 5 }, { 5, 5 }, { 5, 6 }, { 5, 7 }, { 5, 8 }, { 5, 9 }, { 5, 10 },
-			{ s.storedFormVersion(), OlderBuildFiles.UNREADABLE_OLDER_ALGORITHM },
-		}) {
+		// Decision 19: an entry naming an older stored form or algorithm is stale work, not damage. It is removed; the files of this build
+		// it named are not proven to be that older computation's and stay, to be adopted.
+		for (int[] older : new int[][] { { 3, 3 }, { 2, 2 }, { 4, 3 }, { 4, 4 }, { 4, 5 }, { 5, 5 }, { 5, 6 }, { 5, 7 }, { 5, 8 }, { 5, 9 }, { 5, 10 } }) {
 			Files.write(entry, LandmassEntry.ready(d.identityKey(), d.domainId(), LandmassEntry.Origin.EXPLORED, -1, d.nodeBudget(), d.coarseLand(),
 				new LandmassEntry.StoredFormRef(older[0], older[1], s.raster(), s.vectors(), s.storedFormHash(), s.rasterLeadBytes(), s.rasterLeadHash()),
 				d.lattice(), d.ownedBox(), d.enclosed(), d.riverContinents()).serialize());
@@ -512,7 +498,8 @@ class LandmassStoreCorruptionTest {
 		Files.write(entry, LandmassEntry.ready(d.identityKey(), d.domainId(), LandmassEntry.Origin.EXPLORED, -1, d.nodeBudget(), d.coarseLand(), s,
 			new LandmassEntry.Lattice(l.originX(), l.originZ(), l.width() + 1, l.height(), l.spacing()), d.ownedBox(), d.enclosed(), d.riverContinents()).serialize());
 		landmassFails(root, StoredLandmassException.Reason.CORRUPT, StoredLandmassException.Part.RASTER, "another lattice");
-		System.out.println("[corruption] future versions and corrupt references fail only the explored landmass; unreadable older entries are removed");
+		System.out.println("[corruption] explored entry naming stored form 6, algorithm 12, raster container 2, vectors 2 (UNSUPPORTED_VERSION, newer), another lead "
+			+ "hash, form hash, lattice or landmass's files (CORRUPT): each fails that landmass only; stored form 3, 2, 4 or algorithm 3, 4, 5, 6, 7, 8, 9, 10 is stale and removed");
 	}
 
 	@Test

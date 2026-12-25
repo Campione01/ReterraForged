@@ -59,6 +59,7 @@ public class FeatureTemplate {
 
     private static final int PASTE_FLAG = 3 | 16;
     private static final Direction[] directions = Direction.values();
+    private static final ThreadLocal<PasteBuffer> PASTE_BUFFER = ThreadLocal.withInitial(PasteBuffer::new);
     private static final ThreadLocal<TemplateBuffer> TEMPLATE_BUFFER = ThreadLocal.withInitial(TemplateBuffer::new);
     private static final ThreadLocal<TemplateRegion> TEMPLATE_REGION = ThreadLocal.withInitial(TemplateRegion::new);
 
@@ -106,7 +107,7 @@ public class FeatureTemplate {
     private <T extends TemplateContext> boolean pasteUnChecked(LevelAccessor world, T ctx, BlockPos origin, Mirror mirror, Rotation rotation, TemplatePlacement<T> placement, PasteConfig config) {
         boolean placed = false;
         BlockReader reader = new BlockReader();
-        PasteBuffer buffer = new PasteBuffer();
+        PasteBuffer buffer = PASTE_BUFFER.get();
         TemplateRegion region = TEMPLATE_REGION.get().init(origin);
         buffer.setRecording(config.updatePostPaste());
 

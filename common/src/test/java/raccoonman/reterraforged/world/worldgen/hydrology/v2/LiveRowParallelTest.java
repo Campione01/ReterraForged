@@ -475,13 +475,7 @@ class LiveRowParallelTest {
         for (int round = 0; round < 200; round++) {
             List<Thread> threads = new java.util.concurrent.CopyOnWriteArrayList<>();
             CountDownLatch sibling = new CountDownLatch(1);
-            // Two new threads per round: below normal priority a full machine lets each of them wait for seconds.
-            TestControl control = new TestControl(2) {
-                @Override
-                public int threadPriority() {
-                    return Thread.NORM_PRIORITY;
-                }
-            };
+            TestControl control = new TestControl(2);
             IllegalStateException failure = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> {
                 try (RowParallel parallel = new RowParallel(2, recordingFactory(threads), control)) {
                     parallel.forTasks(2, index -> {

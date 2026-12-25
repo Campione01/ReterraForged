@@ -19,33 +19,16 @@ public final class HydrologyResult {
     public final int excludedNodes;
 
     HydrologyResult(boolean empty, String emptyReason, StoredForm stored, Map<String, Object> statistics, int excludedNodes) {
-        this(empty, emptyReason, stored, statistics, excludedNodes, ContentHash.of(stored));
-    }
-
-    private HydrologyResult(boolean empty, String emptyReason, StoredForm stored, Map<String, Object> statistics,
-                            int excludedNodes, String contentHash) {
         this.empty = empty;
         this.emptyReason = emptyReason;
         this.stored = stored;
         this.statistics = Collections.unmodifiableMap(statistics);
         this.excludedNodes = excludedNodes;
-        this.contentHash = contentHash;
-    }
-
-    /** Adds preparation diagnostics without rebuilding or rehashing the same terrain product. */
-    public HydrologyResult withDiagnostic(String name, Object value) {
-        var diagnostics = new java.util.LinkedHashMap<>(statistics);
-        diagnostics.put(java.util.Objects.requireNonNull(name), java.util.Objects.requireNonNull(value));
-        return new HydrologyResult(empty, emptyReason, stored, diagnostics, excludedNodes, contentHash);
+        this.contentHash = ContentHash.of(stored);
     }
 
     /** A reader over the stored form in memory. */
     public FluvialReader reader() {
-        return new FluvialReader(stored);
-    }
-
-    public HydrologyResult withCurrentStoredFormVersion() {
-        StoredForm current = stored.withCurrentVersion();
-        return current == stored ? this : new HydrologyResult(empty, emptyReason, current, statistics, excludedNodes);
+        return new FluvialReader(stored.header, stored.source(), stored.vectors);
     }
 }

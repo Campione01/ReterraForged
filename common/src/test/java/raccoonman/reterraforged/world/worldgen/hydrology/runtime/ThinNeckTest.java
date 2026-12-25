@@ -13,14 +13,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
@@ -166,7 +164,7 @@ class ThinNeckTest {
 			thread.start();
 		}
 		for (Thread thread : started) {
-			TestDeadlines.join(thread, 60, TimeUnit.SECONDS);
+			thread.join(60000L);
 			assertFalse(thread.isAlive());
 		}
 		if (failed.get() != null) {

@@ -8,8 +8,6 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -36,8 +34,7 @@ class MixinConfiguredFeature {
 	private FeatureConfiguration config;
 
 	// REALISTIC: the game's trees, huge mushrooms, forest rocks, underwater magma and icebergs are not placed in river water (FluvialFeatureGuard). Every other
-	// feature passes the first type test untouched; without a fluvial overlay the covered ones pass a null check. Far-view mods place features in levels of
-	// their own, which may refuse to name a server level, so only the game's own are asked.
+	// feature passes the first type test untouched; without a fluvial overlay the covered ones pass a null check.
 	@Inject(
 		method = "place",
 		at = @At("HEAD"),
@@ -45,8 +42,8 @@ class MixinConfiguredFeature {
 	)
 	private void reterraforged$keepTrunksAndRocksOutOfRivers(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin, CallbackInfoReturnable<Boolean> callback) {
 		Feature<?> feature = this.feature;
-		if((feature instanceof TreeFeature || feature instanceof AbstractHugeMushroomFeature || feature instanceof BlockBlobFeature || feature instanceof UnderwaterMagmaFeature
-			|| feature instanceof IcebergFeature) && (level instanceof WorldGenRegion || level instanceof ServerLevel)) {
+		if(feature instanceof TreeFeature || feature instanceof AbstractHugeMushroomFeature || feature instanceof BlockBlobFeature || feature instanceof UnderwaterMagmaFeature
+			|| feature instanceof IcebergFeature) {
 			RandomState randomState = level.getLevel().getChunkSource().randomState();
 			if((Object) randomState instanceof RTFRandomState rtfRandomState) {
 				GeneratorContext generatorContext = rtfRandomState.generatorContext();

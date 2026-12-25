@@ -2,8 +2,6 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
@@ -42,7 +40,7 @@ class PreviewFrameFailureTest {
 			CompletableFuture.completedFuture(result)
 				.thenApply(value -> RealisticMarks.of(value, 0, 0, 64, 2))
 				.exceptionally(error -> {
-					session.reportFailure(generation, error, client::add, coordinator::frameFailed);
+					session.reportFailure(generation, error, client::add, cause -> coordinator.frameFailed(cause.getMessage()));
 					return null;
 				});
 			assertEquals(FluvialPreviewState.PUBLISHING, coordinator.state());
@@ -51,18 +49,6 @@ class PreviewFrameFailureTest {
 			assertEquals(FluvialPreviewState.FAILED, coordinator.state());
 			assertEquals("broken wet sample", coordinator.error());
 			assertTrue(result.released);
-		}
-	}
-
-	@Test
-	void currentFrameForwardsTheOriginalFailureIncludingItsWrapper() {
-		try (var session = new PreviewSession()) {
-			var error = new CompletionException(new OutOfMemoryError("Direct buffer memory"));
-			var received = new ArrayDeque<Throwable>();
-			session.reportFailure(session.begin(), error, Runnable::run, received::add);
-			Throwable delivered = received.remove();
-			assertSame(error, delivered);
-			assertThrows(AssertionError.class, () -> assertSame(error, delivered.getCause()));
 		}
 	}
 

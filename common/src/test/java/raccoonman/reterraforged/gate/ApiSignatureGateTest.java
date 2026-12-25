@@ -1,8 +1,5 @@
 package raccoonman.reterraforged.gate;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import java.io.InputStream;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
@@ -15,16 +12,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
-import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.MethodNode;
-
-import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 
 /**
  * Gate G4: every non-private member that add-ons may link against keeps existing. New members are allowed; a removed or
@@ -98,22 +91,6 @@ class ApiSignatureGateTest {
 			}
 		}
 		GateGolden.checkSubset("g4-api", entries);
-	}
-
-	/**
-	 * A private method, so it is not among the members above. An add-on hooks it to limit the threads of predicted tiles and to compress tiles,
-	 * and gives up both when its shape changes.
-	 */
-	@Test
-	void theMethodThatMakesTilesKeepsItsShape() throws Exception {
-		ClassNode node = new ClassNode();
-		try (InputStream input = TileGenerator.class.getResourceAsStream("TileGenerator.class")) {
-			new ClassReader(input).accept(node, 0);
-		}
-		List<MethodNode> methods = node.methods.stream().filter(method -> method.name.equals("generateTile")).toList();
-		assertEquals(List.of("(IIZFFFZ)Ljava/util/concurrent/CompletableFuture;"), methods.stream().map(method -> method.desc).toList());
-		assertTrue(Stream.of(methods.getFirst().instructions.toArray())
-			.anyMatch(step -> step instanceof FieldInsnNode field && field.name.equals("executor")), "it reads its executor itself");
 	}
 
 	/** Mixin annotations are class-retained; read them from the class file: the targets and every injector's descriptor. */

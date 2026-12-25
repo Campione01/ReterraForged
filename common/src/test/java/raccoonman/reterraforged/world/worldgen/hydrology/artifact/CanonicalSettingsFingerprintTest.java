@@ -6,60 +6,9 @@ import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
-import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
-import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata.Model;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 
 class CanonicalSettingsFingerprintTest {
-    @Test
-    void eachNonDefaultBankSettingSeparatesPersistedWorlds() {
-        var settings = TestContexts.preset().fluvialErosion();
-        var modes = java.util.List.of(new Model(0.20, false, "LEGACY", true),
-            new Model(0.55, false, "LEGACY", true), new Model(0.20, true, "LEGACY", true),
-            new Model(0.20, false, "SECTION", true), new Model(0.55, true, "SECTION", true),
-            new Model(0.20, false, "LEGACY", false));
-        assertEquals(modes.size(), modes.stream().map(m -> CanonicalSettingsFingerprint.of(settings,
-            ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, m)).distinct().count());
-        assertEquals(CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION,
-            Model.active()), CanonicalSettingsFingerprint.of(settings));
-    }
-
-    @Test
-    void theCourseRuleIsNamedInTheIdentity() {
-        isNamedInTheIdentity("naturalCourses", "rtf.fluvial.course");
-    }
-
-    @Test
-    void theReceiverRuleIsNamedInTheIdentity() {
-        isNamedInTheIdentity("naturalReceivers", "rtf.fluvial.receivers");
-    }
-
-    @Test
-    void theDeltaRuleIsNamedInTheIdentity() {
-        isNamedInTheIdentity("riverDeltas", "rtf.fluvial.deltas");
-    }
-
-    private static void isNamedInTheIdentity(String entry, String property) {
-        var settings = TestContexts.preset().fluvialErosion();
-        String given = System.getProperty(property);
-        try {
-            System.clearProperty(property);
-            var identity = CanonicalSettingsFingerprint.of(settings);
-            var control = CanonicalSettingsFingerprint.of(settings, ErosionForcing.A);
-            // Named also at its default, so the entry stays the same once the switch is gone.
-            assertTrue(CanonicalSettingsFingerprint.modelOverrides(new Model(0.20, false, "LEGACY", true)).get(entry).getAsBoolean());
-            System.setProperty(property, "true");
-            assertEquals(identity, CanonicalSettingsFingerprint.of(settings), "the rule is on without the property");
-            System.setProperty(property, "false");
-            assertNotEquals(identity, CanonicalSettingsFingerprint.of(settings), "without the rule it is another world");
-            assertEquals(control, CanonicalSettingsFingerprint.of(settings, ErosionForcing.A), "the control does not know the rule");
-        } finally {
-            if (given == null) System.clearProperty(property);
-            else System.setProperty(property, given);
-        }
-    }
-
     @Test
     void detailedPreparationAndBalancedExplorationHaveTheSameShapingIdentity() {
         var detailed = TestContexts.preset();

@@ -11,16 +11,12 @@ import java.util.TreeMap;
 /** Support on which the two forms can differ in the block reads used by drainage certification. */
 final class DrainageFootprint {
     static final int FRAME = 512;
-    static final int CELL = 32;
-    private static final int MASK_EDGE = FRAME / CELL + 1;
+    private static final int CELL = 32, MASK_EDGE = FRAME / CELL + 1;
     private static final int RASTER = 1, VECTOR = 2, BAND = 4;
     private static final int DIRECT = 1, FINAL_CHANGED = 2, FINAL_USED = 4, LAKE_CHANGED = 8, LAKE_CORNER = 16;
     private static final int NODE_FLAGS =
         StoredForm.OWNED | StoredForm.LAKE | StoredForm.FLOODPLAIN | StoredForm.FILLED | StoredForm.WALL | StoredForm.OCEAN;
-    private static final int SECOND_FLAGS =
-        StoredForm.TERRACE_MASK | StoredForm.DEPOSIT | StoredForm.RAISED | StoredForm.WRITE_SUPPORT;
-    /** A section of c blocks looks c / 3 + spacing / 2 + 0.5 blocks far for a node that is not admitted: enough for c = 350. */
-    private static final int SUPPORT_BLOCKS = 128;
+    private static final int SECOND_FLAGS = StoredForm.TERRACE_MASK | StoredForm.DEPOSIT | StoredForm.RAISED;
 
     /** The last cell of each axis contains only the shared edge sample. A null mask covers the entire frame. */
     record Frame(long key, boolean[] affected) {
@@ -87,11 +83,6 @@ final class DrainageFootprint {
         int shore = Math.max(1, (int) Math.min(16.0, Math.max(before.header.read.lakeShoreReach, after.header.read.lakeShoreReach)));
         for (int i = 0; i < after.tiles.length; i++) {
             StoredForm.Tile a = before.tiles[i], b = after.tiles[i];
-            int ix = i % after.header.tilesX * StoredForm.TILE, iz = i / after.header.tilesX * StoredForm.TILE;
-            int sx = Math.min(StoredForm.TILE, after.header.width - ix);
-            int sz = Math.min(StoredForm.TILE, after.header.height - iz);
-            // Both forms agree on this rule here, it is part of the general read.
-            if (after.header.read.confinedTerrainWrites && a != b) markAdmission(a, b, grid, marks, ix, iz, sx, sz);
             if (a == null || b == null) {
                 StoredForm.Tile present = a == null ? b : a;
                 if (present != null) {
@@ -104,26 +95,11 @@ final class DrainageFootprint {
             boolean checkLevels = levelsChanged && (a.lake != null || b.lake != null);
             boolean checkTerraces = terraceChanged && (a.flags2 != null || b.flags2 != null);
             if (!checkLevels && !checkTerraces && sameTile(a, b)) continue;
+            int ix = i % after.header.tilesX * StoredForm.TILE, iz = i / after.header.tilesX * StoredForm.TILE;
+            int sx = Math.min(StoredForm.TILE, after.header.width - ix);
+            int sz = Math.min(StoredForm.TILE, after.header.height - iz);
             markRasterTile(a, b, olderLevels, newerLevels, checkLevels, checkTerraces, shore, grid, marks, ix, iz, sx, sz);
         }
-    }
-
-    /** A node that only one form admits changes the depth of sections far outside the cells that take its height. */
-    private static void markAdmission(StoredForm.Tile a, StoredForm.Tile b, Grid grid, Marks marks, int ix, int iz, int sx, int sz) {
-        for (int z = 0; z < sz; z++) {
-            int row = (z + StoredForm.APRON_LO) * StoredForm.EDGE + StoredForm.APRON_LO, start = -1;
-            for (int x = 0; x <= sx; x++) {
-                boolean changed = x < sx && admitted(a, row + x) != admitted(b, row + x);
-                if (changed && start < 0) start = x;
-                if (changed || start < 0) continue;
-                marks.add(grid.nodes(ix + start, iz + z, ix + x - 1, iz + z).grow(SUPPORT_BLOCKS), RASTER, false);
-                start = -1;
-            }
-        }
-    }
-
-    private static boolean admitted(StoredForm.Tile tile, int q) {
-        return tile != null && DryBankCut.admitted(tile, q);
     }
 
     private static boolean sameTile(StoredForm.Tile a, StoredForm.Tile b) {
@@ -291,9 +267,7 @@ final class DrainageFootprint {
 
     private static void markBands(StoredForm before, StoredForm after, Grid grid, Marks marks) {
         ReadParameters a = before.header.read, b = after.header.read;
-        // A section fixes the height of a wall before its bands are read. They only choose its material.
-        boolean amount = !same(a.cliffBands, b.cliffBands)
-            && !(DryBankCut.sections(before.vectors) && DryBankCut.sections(after.vectors));
+        boolean amount = !same(a.cliffBands, b.cliffBands);
         boolean slopes = !same(a.cliffSlope, b.cliffSlope) || !same(a.talusSlope, b.talusSlope);
         boolean layers = !same(a.layerThickness, b.layerThickness);
         boolean gorge = slopes || layers;
@@ -422,11 +396,6 @@ final class DrainageFootprint {
 
         Box cells(int x0, int z0, int x1, int z1) {
             return new Box(x[x0], z[z0], x[x1] - 1, z[z1] - 1);
-        }
-
-        /** From the first node to the last one, both included. */
-        Box nodes(int x0, int z0, int x1, int z1) {
-            return new Box(x[x0], z[z0], x[x1], z[z1]);
         }
 
         Box tile(StoredForm.Header h, int i) {

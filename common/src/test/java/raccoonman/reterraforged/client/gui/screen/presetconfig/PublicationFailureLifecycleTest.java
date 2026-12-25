@@ -50,10 +50,10 @@ class PublicationFailureLifecycleTest {
 		page.done = () -> screen.publication().publish(host, coordinator.readyResult(DRAFT), DRAFT.seed());
 		assertFalse(screen.onDone());
 		assertTrue(host.notReady);
-		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START), screen.publicationStatus());
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT), screen.publicationStatus());
 		coordinator.updateDraft(true, DRAFT);
 		screen.refreshPage();
-		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START), screen.publicationStatus());
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT), screen.publicationStatus());
 		assertEquals(State.FAILED, transaction.state());
 
 		assertTrue(coordinator.start((draft, progress) -> job(result)));
@@ -99,7 +99,7 @@ class PublicationFailureLifecycleTest {
 		var host = new RealisticPublicationTest.FakeHost(this.directory);
 		screen.publication().publish(host, coordinator.readyResult(DRAFT), DRAFT.seed());
 		assertTrue(host.notReady);
-		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.RECALCULATE), screen.publicationStatus(),
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT), screen.publicationStatus(),
 			"earlier transitions must not clear a newer failure");
 		coordinator.frameShown(true, result.identity().contentHash());
 		assertEquals(FluvialPreviewState.READY, coordinator.state());
@@ -125,7 +125,7 @@ class PublicationFailureLifecycleTest {
 			transaction.begin(false);
 		};
 		assertFalse(screen.onDone());
-		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START), screen.publicationStatus(), "a new refusal still shows");
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT), screen.publicationStatus(), "a new refusal still shows");
 		assertSame(second, screen.page());
 	}
 

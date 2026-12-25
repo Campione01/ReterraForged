@@ -14,12 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
-
-@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LandmassSchedulerSmallArrivalTest {
 	private final List<Throwable> failures = new CopyOnWriteArrayList<>();
 	private LandmassScheduler scheduler;
@@ -28,7 +24,7 @@ class LandmassSchedulerSmallArrivalTest {
 	void close() {
 		if (this.scheduler != null) {
 			this.scheduler.close();
-			assertTrue(this.scheduler.awaitQuiet(10000L * TestDeadlines.WATCHDOG_MULTIPLIER));
+			assertTrue(this.scheduler.awaitQuiet(10000L));
 		}
 	}
 
@@ -42,7 +38,7 @@ class LandmassSchedulerSmallArrivalTest {
 
 	private void finished(CountDownLatch gate) {
 		gate.countDown();
-		assertTrue(this.scheduler.awaitQuiet(10000L * TestDeadlines.WATCHDOG_MULTIPLIER));
+		assertTrue(this.scheduler.awaitQuiet(10000L));
 		assertTrue(this.failures.isEmpty(), this.failures.toString());
 	}
 
@@ -57,7 +53,7 @@ class LandmassSchedulerSmallArrivalTest {
 		var first = this.scheduler.submitSmallArrival(true, hold, this.failures::add);
 		assertEquals(2, first.workers(), "the initial arrival must leave room for a peer");
 		var second = this.scheduler.submitSmallArrival(false, hold, this.failures::add);
-		assertTrue(TestDeadlines.await(entered, 10L, TimeUnit.SECONDS), "the second small arrival entered");
+		assertTrue(entered.await(10L, TimeUnit.SECONDS), "the second small arrival entered");
 		assertSame(LandmassPriority.ARRIVAL, first.priority());
 		assertEquals(Thread.NORM_PRIORITY - 1, second.threadPriority());
 		assertEquals(2, second.workers());
@@ -149,33 +145,6 @@ class LandmassSchedulerSmallArrivalTest {
 		assertEquals(2, this.scheduler.suspended());
 		this.finished(finish);
 		assertEquals(1, first.runs());
-		assertEquals(1, second.runs());
-	}
-
-	@Test
-	void withdrawnSmallArrivalsKeepTheirShareUntilThePeerDrains() throws Exception {
-		this.scheduler(4, 6);
-		this.scheduler.limits(false, 4, 4);
-		CountDownLatch drain = new CountDownLatch(1), finish = new CountDownLatch(1);
-		var first = this.scheduler.submitSmallArrival(true, run -> waitFor(run, finish), this.failures::add);
-		var second = this.scheduler.submitSmallArrival(true, run -> {
-			waitFor(run, drain);
-			run.checkpoint(true);
-		}, this.failures::add);
-		this.scheduler.releaseArrival(first, LandmassPriority.PREGENERATION);
-		this.scheduler.releaseArrival(second, LandmassPriority.PREGENERATION);
-		assertSame(LandmassScheduler.State.RUNNING, first.state());
-		assertSame(LandmassScheduler.State.SUSPENDING, second.state());
-		assertEquals(2, first.checkpoint(false));
-		assertEquals(2, second.workers());
-		this.scheduler.limits(false, 1, 4);
-		assertEquals(1, first.checkpoint(false), "a lower background cap still applies");
-		this.scheduler.limits(false, 4, 4);
-		assertEquals(2, first.checkpoint(false));
-		drain.countDown();
-		await(() -> second.state() == LandmassScheduler.State.SUSPENDED && first.workers() == 4,
-			"the remaining background job receives the full allowance after drain");
-		this.finished(finish);
 		assertEquals(1, second.runs());
 	}
 

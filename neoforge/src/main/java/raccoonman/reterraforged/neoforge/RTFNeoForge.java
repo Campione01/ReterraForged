@@ -21,14 +21,12 @@ import net.neoforged.neoforge.event.entity.EntityTeleportEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.handling.IPayloadHandler;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
-import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFLanguageProvider;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
@@ -43,10 +41,11 @@ import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.Idl
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.RuntimeStatusV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.ArrivalStatusV2;
 import raccoonman.reterraforged.platform.neoforge.RegistryUtilImpl;
+import raccoonman.reterraforged.world.worldgen.biome.modifier.neoforge.BiomeModifiersImpl;
 import raccoonman.reterraforged.server.ExplorationHooks;
+import raccoonman.reterraforged.world.worldgen.util.WorldGenTracker;
 import raccoonman.reterraforged.server.hydrology.DedicatedHydrologyWarning;
 import raccoonman.reterraforged.server.hydrology.HydrologyCommands;
-import raccoonman.reterraforged.world.worldgen.biome.CustomBiomeFeatures;
 
 @Mod("reterraforged")
 public class RTFNeoForge {
@@ -56,6 +55,7 @@ public class RTFNeoForge {
 
     public RTFNeoForge(IEventBus modEventBus, ModContainer container) {
     	RTFCommon.bootstrap();
+        raccoonman.reterraforged.neoforge.current.NeoForgeCurrents.register(modEventBus, container);
 
     	if (FMLEnvironment.dist == Dist.CLIENT) {
     		modEventBus.addListener(RTFNeoForgeClient::registerPresetEditors);
@@ -64,15 +64,18 @@ public class RTFNeoForge {
     	}
     	modEventBus.addListener(RTFNeoForge::gatherData);
         modEventBus.addListener(RTFNeoForge::registerHydrologyPayloads);
-        RegistryUtilImpl.register(NeoForgeRegistries.BIOME_MODIFIER_SERIALIZERS, "custom_biome_features", CustomBiomeFeaturesModifier.CODEC);
     	RegistryUtilImpl.register(modEventBus);
-        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, CustomBiomeFeaturesModifier::levelLoaded);
-        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> CustomBiomeFeatures.forgetFormer());
         NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent event) -> HydrologyCommands.register(event.getDispatcher()));
-        NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) -> DedicatedHydrologyWarning.serverStarted(event.getServer()));
+        NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) -> {
+            WorldGenTracker.of(event.getServer()).serverReady();
+            DedicatedHydrologyWarning.serverStarted(event.getServer());
+        });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> ExplorationHooks.serverStopping(event.getServer()));
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent event) -> {
-            if (event.getEntity() instanceof ServerPlayer player) DedicatedHydrologyWarning.playerJoined(player);
+            if (event.getEntity() instanceof ServerPlayer player) {
+                WorldGenTracker.of(player.serverLevel().getServer()).playerJoined();
+                DedicatedHydrologyWarning.playerJoined(player);
+            }
         });
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, EntityTeleportEvent.EnderPearl.class, RTFNeoForge::pearlArrival);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, EntityTeleportEvent.ChorusFruit.class, RTFNeoForge::chorusArrival);
@@ -80,7 +83,6 @@ public class RTFNeoForge {
     }
 
     private static void registerHydrologyPayloads(RegisterPayloadHandlersEvent event) {
-        // Negotiate requests and updates together so older decoders never receive new reason tags.
         event.registrar(HydrologyPayloads.PROTOCOL_VERSION).optional()
             .playToServer(HydrologyStatusRequestV1.TYPE, HydrologyStatusRequestV1.CODEC, (payload, context) -> {
                 ServerPlayer player = (ServerPlayer) context.player();

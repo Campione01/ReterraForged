@@ -25,8 +25,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint
  * A landmass is the closure of checked eight-neighbour candidates between 256-block LAND samples. Every edge requires
  * four-neighbour connectivity on the world-aligned 16-block grid inside the intersection of its endpoints' 768-block windows. Continent keys, solve
  * quality, request order and previously resolved landmasses play no part. Connected fine land uses its geodesic nearest coarse
- * source. Each closed source-free 16-grid component has its own identity. Off-grid LAND reaches a represented owner
- * only over a witnessed cardinal LAND path, without changing the fixed-grid identity.
+ * source. Closed source-free 16-grid islets retain D7 attachment and area rules. Decision 12 projects unrepresented raw LAND
+ * along a bounded LAND-only path to an owned 16-grid sample, without changing the fixed-grid identity.
  */
 public final class CanonicalLandmassResolver {
 	public static final int ALGORITHM_VERSION = 6;
@@ -172,6 +172,9 @@ public final class CanonicalLandmassResolver {
 				}
 				var shared = this.regions.remember(ownership.region(), cancelled, bytes -> memory.accept(nonRegionBytes() + ownership.bindingBytes() + bytes));
 				GeodesicOwnership value = ownership.withRegion(shared);
+				for (var descriptor : value.owners()) {
+					if (descriptor.canonicalKind().orElseThrow() == LandmassKind.COARSE) rememberDescriptor(descriptor, cancelled, memory);
+				}
 				memory.accept(retainedBytes() + value.bindingBytes() + 256L * (ownershipCount() + 1));
 				check(cancelled);
 				synchronized (this.indexLock) {
@@ -231,7 +234,8 @@ public final class CanonicalLandmassResolver {
 	public final class Scope {
 		private final IslandDomainResolver.Request request;
 		private final TerrainSampleMemo memo;
-		private int coastlineSamples;
+		/** Shared 16-grid LAND bits populated by domain discovery and its look-ahead sampler. */
+		private final GeodesicLandRegions.LandBits landBits;
 		private final @Nullable TerrainSurfaceSampler prefetchTerrain;
 		private final TerrainSurfaceSampler.Sample sample = new TerrainSurfaceSampler.Sample();
 		private final NearestCoarseLand coarse;
@@ -247,6 +251,7 @@ public final class CanonicalLandmassResolver {
 			// The memo starts small. Charge the full workspace only when a LAND search needs it.
 			this.memo = request.sampler() instanceof TerrainSampleMemo memo ? memo
 				: new TerrainSampleMemo(request.sampler(), IslandDomainResolver.DEFAULT_MEMO_CAPACITY);
+			this.landBits = cache.landBits();
 			this.prefetchTerrain = prefetch ? this.memo.delegate() : null;
 			this.request = new IslandDomainResolver.Request(request.seed(), request.presetFingerprint(), request.anchorX(), request.anchorZ(),
 				this.memo, request.cancelled(), request.progress());
@@ -254,7 +259,6 @@ public final class CanonicalLandmassResolver {
 		}
 
 		public SharedCache cache() { return this.cache; }
-		public int coastlineSamples() { return this.coastlineSamples; }
 
 		/** Caller-confined terrain queries share the resolver's existing bounded snapshot memo. */
 		public void sample(int x, int z, TerrainSurfaceSampler.Sample output) {
@@ -289,11 +293,7 @@ public final class CanonicalLandmassResolver {
 			check(this.request);
 			if (!this.sample.land()) return NotLand.INSTANCE;
 			return switch (this.classifyKnownLand(x, z)) {
-				case CoarseOwned owned -> {
-					int ax = blockX(owned.coarseSite()), az = blockZ(owned.coarseSite());
-					yield new Owned(Objects.requireNonNull(ownershipAt(ax, az).orElseThrow()
-						.ownerAtFine(ax / CONNECTION_SPACING, az / CONNECTION_SPACING)));
-				}
+				case CoarseOwned owned -> new Owned(Objects.requireNonNull(this.cache.coarse(owned.coarseSite())));
 				case FineOwned owned -> new Owned(Objects.requireNonNull(this.ownershipOfClosedIslet(owned.closed()).isolatedOwner()));
 				case Unowned unowned -> unowned;
 				case Incomplete incomplete -> incomplete;
@@ -331,53 +331,29 @@ public final class CanonicalLandmassResolver {
 		/** The callback decides ownership of the aligned samples the search reaches; misses may be null. */
 		public @Nullable LandProjection projectKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned,
 			@Nullable Consumer<SubgridMiss> misses) {
-			var witness = this.witnessForKnownLand(x, z, owned, true);
-			if (witness instanceof LandProjection projection) return projection;
-			if (misses != null) misses.accept(witness == null ? SubgridMiss.CLOSED_UNOWNED : SubgridMiss.CONNECTED_BEYOND_LIMIT);
-			return null;
-		}
-
-		/** The predicate recognizes every canonical owner. A distant witness identifies the terrain's island after a bounded miss. */
-		public @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned) {
-			return this.witnessForKnownLand(x, z, owned, false);
-		}
-
-		private @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned, boolean legacyProjection) {
 			check(this.request);
 			int sx = nearestFine(x), sz = nearestFine(z);
 			if (sx == x && sz == z) return new LandProjection(sx, sz, 0);
-			this.memo.sample(sx, sz, this.sample);
-			boolean nearestIsLand = this.sample.land();
-			if (nearestIsLand && (cardinalWitness(x, z, sx, sz, true) || cardinalWitness(x, z, sx, sz, false))) {
-				return new LandProjection(sx, sz, 0);
+			int cachedLand = this.landBits.peek(sx / CONNECTION_SPACING, sz / CONNECTION_SPACING);
+			if (cachedLand < 0) {
+				this.memo.sample(sx, sz, this.sample);
+				cachedLand = this.sample.land() ? 1 : 0;
 			}
+			if (cachedLand == 1) return new LandProjection(sx, sz, 0);
 			var refusal = this.cache.refused.find(RefusedLand.Grid.RAW, limits, x, z);
-			// An incomplete flood from a different column can overlap this column before reaching
-			// an anchor. Only a closed anchorless component proves the same miss from every origin.
-			if (refusal != null && (legacyProjection || refusal.reason() == IncompleteReason.RAW_ISLET_WITHOUT_FIXED_ANCHOR)) {
-				throw refusal.failure(x, z);
-			}
+			if (refusal != null) throw refusal.failure(x, z);
 			if (this.subgrid == null) this.subgrid = new SubgridLandSearch();
 			var searched = this.subgrid.findDetailed(x, z, this.memo, owned, this.request.cancelled());
 			var hit = searched.hit();
 			if (hit != null) return new LandProjection(hit.x(), hit.z(), hit.steps());
 			// A naturally exhausted search has already closed a small raw component. A capped search has not.
+			SubgridMiss miss = SubgridMiss.CLOSED_UNOWNED;
 			if (searched.completedSteps() == SubgridLandSearch.MAX_STEPS) {
-				return SubgridLandComponent.close(x, z, nearestIsLand, this.memo, owned, this.request.cancelled(), limits, this::need, this.cache.refused);
+				var closed = SubgridLandComponent.close(x, z, this.memo, owned, this.request.cancelled(), limits, this::need, this.cache.refused);
+				if (closed.reachesOwnedLand()) miss = SubgridMiss.CONNECTED_BEYOND_LIMIT;
 			}
+			if (misses != null) misses.accept(miss);
 			return null;
-		}
-
-		private boolean cardinalWitness(int x, int z, int sx, int sz, boolean xFirst) {
-			int xStep = Integer.compare(sx, x), zStep = Integer.compare(sz, z);
-			while (x != sx || z != sz) {
-				if (x != sx && (xFirst || z == sz)) x += xStep;
-				else z += zStep;
-				if (x == sx && z == sz) return true;
-				this.memo.sample(x, z, this.sample);
-				if (!this.sample.land()) return false;
-			}
-			return true;
 		}
 
 		private boolean hasOwnedSample(int x, int z) {
@@ -396,16 +372,7 @@ public final class CanonicalLandmassResolver {
 			return value.region().coarseSource(source);
 		}
 
-		public @Nullable GeodesicLandRegion cachedRegionAt(int alignedBlockX, int alignedBlockZ) {
-			return this.cache.regions.cachedRegionAt(alignedBlockX, alignedBlockZ);
-		}
-
 		public Optional<GeodesicOwnership> ownershipAt(int alignedBlockX, int alignedBlockZ) {
-			return ownershipAt(alignedBlockX, alignedBlockZ, () -> {});
-		}
-
-		/** The closure hook runs after the cached/refused checks and before starting a new region flood. */
-		public Optional<GeodesicOwnership> ownershipAt(int alignedBlockX, int alignedBlockZ, Runnable onClosure) {
 			check(this.request);
 			long before = this.regionWorkspace;
 			Optional<GeodesicLandRegion> region;
@@ -414,7 +381,7 @@ public final class CanonicalLandmassResolver {
 				region = this.cache.regions.regionAt(alignedBlockX, alignedBlockZ, this.memo, this.prefetchTerrain, this.request.cancelled(), limits, bytes -> {
 					this.regionWorkspace = Math.max(0, bytes - this.cache.regions.retainedBytes());
 					this.memory.accept(SCOPE_MEMO_BYTES + this.pendingOwnershipBytes + this.cache.nonRegionBytes() + bytes);
-				}, this::guardCoarse, onClosure);
+				}, this::guardCoarse);
 			} finally { this.regionWorkspace = before; }
 			return region.map(this::ownership);
 		}
@@ -453,7 +420,12 @@ public final class CanonicalLandmassResolver {
 		private Classification classification(GeodesicOwnership binding, int gx, int gz) {
 			int index = binding.region().indexOfFine(gx, gz), source = binding.region().sourceOrdinalAtNode(index);
 			if (source >= 0) return new CoarseOwned(binding.region().coarseSource(source), null);
-			return new FineOwned(Objects.requireNonNull(binding.islet()));
+			var islet = binding.islet();
+			return switch (islet.disposition()) {
+				case ATTACHED -> new CoarseOwned(islet.nearestMatch().orElseThrow().site(), islet);
+				case FINE_ONLY -> new FineOwned(islet);
+				case UNOWNED -> new Unowned(islet);
+			};
 		}
 
 		private GeodesicOwnership ownership(GeodesicLandRegion region) {
@@ -511,13 +483,15 @@ public final class CanonicalLandmassResolver {
 		private GeodesicOwnership buildOwnership(GeodesicLandRegion region) {
 			long saved = this.pendingOwnershipBytes;
 			try {
-				var observations = observations(region);
+				var observations = CoarseLandObservations.capture(region.bounds(), this.memo, this.request.cancelled(), this::need);
 				this.pendingOwnershipBytes += observations.retainedBytes();
 				int sources = region.coarseSourceCount();
 				need(32L + 4L * sources);
 				int[] sourceOwners = new int[sources]; Arrays.fill(sourceOwners, -1);
 				this.pendingOwnershipBytes += 32L + 4L * sources;
 				var owners = new ArrayList<HydrologyDomainDescriptor>();
+				FineLandComponents.CoarseMatch nearest = null;
+				HydrologyDomainDescriptor isolated = null;
 				if (sources > 0) {
 					TerrainSurfaceSampler mask = (bx, bz, value) -> {
 						boolean land = bx % CONNECTION_SPACING == 0 && bz % CONNECTION_SPACING == 0 && region.indexOfFine(bx / CONNECTION_SPACING, bz / CONNECTION_SPACING) >= 0;
@@ -534,7 +508,7 @@ public final class CanonicalLandmassResolver {
 						long source = region.coarseSource(i);
 						var descriptor = this.cache.coarse(source);
 						if (descriptor == null) {
-							descriptor = resolveCoarse(local, maskedCoarse, source, sampledLand(local), false);
+							descriptor = resolveCoarse(local, maskedCoarse, source, sampledLand(local));
 							descriptor = this.cache.rememberDescriptor(descriptor, this.request.cancelled(), this::cacheNeed);
 						} else requireCachedLimit(descriptor);
 						need(8L * sources + 512L * (owners.size() + 1));
@@ -546,74 +520,47 @@ public final class CanonicalLandmassResolver {
 						owners.add(descriptor);
 					}
 				} else {
-					owners.add(fineDescriptor(region));
+					need(8L << 20);
+					nearest = GeodesicOwnership.nearestIsletSource(region, observations, this.request.cancelled());
+					if (nearest != null) {
+						isolated = this.cache.coarse(nearest.site());
+						if (isolated == null) {
+							var reached = ownershipAt(blockX(nearest.site()), blockZ(nearest.site())).orElseThrow();
+							isolated = reached.ownerAtFine(blockX(nearest.site()) / CONNECTION_SPACING, blockZ(nearest.site()) / CONNECTION_SPACING);
+						}
+						owners.add(Objects.requireNonNull(isolated));
+					} else if ((long) region.nodeCount() * CONNECTION_SPACING * CONNECTION_SPACING >= FineLandComponents.AREA_THRESHOLD) {
+						isolated = fineDescriptor(region);
+						owners.add(isolated);
+					}
 				}
-				var sample = new TerrainSurfaceSampler.Sample();
-				CanonicalCoast.Shore shore = this.prefetchTerrain == null ? (x, z) -> CanonicalCoast.observe(this.memo, x, z, sample)
-					: CanonicalCoast.sampled(region, this.cache.regions.samplingPool(), this.memo, this.prefetchTerrain, this.request.cancelled());
-				CanonicalCoast.describe(region, owners, i -> sources == 0 ? 0 : sourceOwners[region.sourceOrdinalAtNode(i)], (x, z) -> {
-					this.coastlineSamples++;
-					return shore.at(x, z);
-				}, this.request.cancelled(), this::need);
-				var isolated = sources == 0 ? owners.getFirst() : null;
-				return GeodesicOwnership.completed(this.cache.seed, this.cache.fingerprint, region, owners, sourceOwners, isolated, observations,
+				return GeodesicOwnership.completed(this.cache.seed, this.cache.fingerprint, region, owners, sourceOwners, isolated, observations, nearest,
 					this.request.cancelled(), bytes -> need(Math.max(0, bytes - region.retainedBytes() - observations.retainedBytes())));
 			} finally { this.pendingOwnershipBytes = saved; }
-		}
-
-		/** A caller that meters its samples takes every one through the memo; otherwise the shared LAND bits answer what they hold. */
-		private CoarseLandObservations observations(GeodesicLandRegion region) {
-			if (this.prefetchTerrain == null) return CoarseLandObservations.capture(region.bounds(), this.memo, this.request.cancelled(), this::need);
-			return CoarseLandObservations.capture(region.bounds(), this.cache.regions.samplingPool(), () -> storedOrSampled(this.memo),
-				() -> storedOrSampled(this.prefetchTerrain), this.request.cancelled(), this::need);
-		}
-
-		/** LAND of the 256-block grid, for one thread; stores nothing. */
-		private NearestCoarseLand.GridLand storedOrSampled(TerrainSurfaceSampler terrain) {
-			var bits = this.cache.regions.landBits();
-			var sample = new TerrainSurfaceSampler.Sample();
-			return (gridX, gridZ) -> {
-				int stored = bits.peek(gridX * GeodesicLandRegion.RATIO, gridZ * GeodesicLandRegion.RATIO);
-				if (stored >= 0) return stored == 1;
-				terrain.sample(gridX * COARSE_SPACING, gridZ * COARSE_SPACING, sample);
-				return sample.land();
-			};
 		}
 
 		/** Called by the region engine only after the nearest-source distance layer is proved; never reenters regionAt. */
 		private void guardCoarse(long start) {
 			check(this.request);
 			var cached = this.cache.coarse(start);
-			if (cached == null) {
-				int x = blockX(start), z = blockZ(start);
-				var region = this.cache.regions.cachedRegionAt(x, z);
-				var binding = region == null ? null : this.cache.ownership(region);
-				if (binding != null) cached = binding.ownerAtFine(x / CONNECTION_SPACING, z / CONNECTION_SPACING);
-			}
 			if (cached != null) {
 				requireCachedLimit(cached);
 				return;
 			}
 			var scratch = new TerrainSurfaceSampler.Sample();
 			var cursor = new LandGrid.Cursor();
-			boolean metered = this.prefetchTerrain == null;
-			var coarseLand = metered ? this.coarse : NearestCoarseLand.over(COARSE_SPACING, storedOrSampled(this.memo), this.request.cancelled());
-			var descriptor = resolveCoarse(this.request, coarseLand, start, (x, z) -> this.cache.regions.gridLand(cursor, x / CONNECTION_SPACING,
-				z / CONNECTION_SPACING, this.memo, this.prefetchTerrain, scratch), metered);
+			var descriptor = resolveCoarse(this.request, this.coarse, start, (x, z) -> this.cache.regions.gridLand(cursor, x / CONNECTION_SPACING,
+				z / CONNECTION_SPACING, this.memo, this.prefetchTerrain, scratch));
 			this.cache.rememberDescriptor(descriptor, this.request.cancelled(), this::cacheNeed);
 		}
 
 
 
-		/**
-		 * A coarse component over the fixed limits is remembered by the sites it reached; none of them is flooded again. {@code metered}: the
-		 * samples behind {@code land} are counted against a budget, so exactly those of the plain rule are taken.
-		 */
-		private HydrologyDomainDescriptor resolveCoarse(IslandDomainResolver.Request request, NearestCoarseLand coarse, long start, GridLand land,
-			boolean metered) {
+		/** A coarse component over the fixed limits is remembered by the sites it reached; none of them is flooded again. */
+		private HydrologyDomainDescriptor resolveCoarse(IslandDomainResolver.Request request, NearestCoarseLand coarse, long start, GridLand land) {
 			var refusal = this.cache.refused.find(RefusedLand.Grid.COARSE, limits, blockX(start), blockZ(start));
 			if (refusal != null) throw refusal.failure(blockX(start), blockZ(start));
-			var component = new Component(request, coarse, start, this::need, land, metered);
+			var component = new Component(request, coarse, start, this::need, land);
 			try {
 				return component.resolve();
 			} catch (LandmassLimitException tooLarge) {
@@ -683,14 +630,8 @@ public final class CanonicalLandmassResolver {
 		};
 	}
 
-	public sealed interface LandWitness permits LandProjection, UnattachedWitness {
-		int x();
-		int z();
-	}
 	/** Coordinates are aligned blocks; zero steps means the original fixed-grid representative needed no repair. */
-	public record LandProjection(int x, int z, int steps) implements LandWitness {}
-	/** First owned aligned block in the finite raw closure. A wet nearest representative selects the native terrain fringe. */
-	public record UnattachedWitness(int x, int z, boolean nearestIsLand) implements LandWitness {}
+	public record LandProjection(int x, int z, int steps) { }
 	public enum SubgridMiss { CLOSED_UNOWNED, CONNECTED_BEYOND_LIMIT }
 
 	private static int nearestFine(int block) {
@@ -698,8 +639,6 @@ public final class CanonicalLandmassResolver {
 		long ceiling = (long) floor + CONNECTION_SPACING;
 		return block - floor > CONNECTION_SPACING / 2 && ceiling <= Integer.MAX_VALUE ? (int) ceiling : floor;
 	}
-
-	private static final long ADMISSION_STEP_BYTES = 64L * 1024;
 
 	private final class Component {
 		private final IslandDomainResolver.Request request;
@@ -709,18 +648,15 @@ public final class CanonicalLandmassResolver {
 		private final ArrayDeque<Long> queue = new ArrayDeque<>();
 		private final Connection connection;
 		private final LongConsumer memory;
-		/** The workspace the heap account has granted so far, and whether it grants steps ahead of the need. */
-		private long granted;
-		private boolean ahead = true;
 		private long canonical;
 		private int minX, minZ, maxX, maxZ;
 
-		Component(IslandDomainResolver.Request request, NearestCoarseLand coarse, long start, LongConsumer memory, GridLand land, boolean metered) {
+		Component(IslandDomainResolver.Request request, NearestCoarseLand coarse, long start, LongConsumer memory, GridLand land) {
 			this.request = request;
 			this.coarse = coarse;
 			this.memory = memory;
 			memory.accept(256L * 1024);
-			this.connection = new Connection(request, land, metered);
+			this.connection = new Connection(request, land);
 			this.canonical = start;
 			this.minX = this.maxX = blockX(start);
 			this.minZ = this.maxZ = blockZ(start);
@@ -739,11 +675,15 @@ public final class CanonicalLandmassResolver {
 					if (!representable(nx) || !representable(nz)) continue;
 					long to = HydrologyDomainDescriptor.pack((int) nx, (int) nz);
 					if (this.land.contains(to)) continue;
-					need(256L * 1024 + 64L * (this.classified.size() + 1) + 96L * (this.land.size() + 1));
+					this.memory.accept(256L * 1024 + 64L * (this.classified.size() + 1) + 96L * (this.land.size() + 1));
 					this.classified.add(to);
 					// At the production limits the extent binds first: 160,529 blocks span at most 628 coarse nodes a side, so the
 					// classified set stays near 400,000, far below 4,000,000 (review B m4). The count bounds smaller test limits.
 					if (this.classified.size() > limits.maxClassifiedNodes()) throw limit();
+					if ((this.classified.size() & 4095) == 0) {
+						this.request.progress().accept(new IslandDomainResolver.Progress(IslandDomainResolver.Phase.COARSE_SCAN,
+							this.land.size(), this.classified.size()));
+					}
 					if (this.coarse.isLand((int) nx, (int) nz) && this.connection.connected(from, to)) add(to);
 				}
 			}
@@ -770,24 +710,6 @@ public final class CanonicalLandmassResolver {
 				landBounds, samplingBounds, COARSE_SPACING, CONNECTION_SPACING, OCEAN_GUARD_CELLS, mask, empty, empty, content);
 		}
 
-		/** Asks the heap account in steps ahead of the need. Where a step does not fit, the exact need decides, as if it had always been asked. */
-		private void need(long bytes) {
-			if (bytes <= this.granted) return;
-			if (this.ahead) {
-				try {
-					this.memory.accept(bytes + ADMISSION_STEP_BYTES);
-					this.granted = bytes + ADMISSION_STEP_BYTES;
-					return;
-				} catch (CancellationException stopped) {
-					throw stopped;
-				} catch (RuntimeException noRoomForTheStep) {
-					this.ahead = false;
-				}
-			}
-			this.memory.accept(bytes);
-			this.granted = bytes;
-		}
-
 		private void add(long node) {
 			int x = blockX(node), z = blockZ(node);
 			this.minX = Math.min(this.minX, x);
@@ -804,19 +726,14 @@ public final class CanonicalLandmassResolver {
 	private static final class Connection {
 		private final IslandDomainResolver.Request request;
 		private final GridLand grid;
-		private final boolean metered;
 		private byte[] state = new byte[0];
 		private int[] queue = new int[0];
 		private int originX, originZ, width, height, length;
 
-		Connection(IslandDomainResolver.Request request, GridLand grid, boolean metered) {
-			this.request = request;
-			this.grid = grid;
-			this.metered = metered;
-		}
+		Connection(IslandDomainResolver.Request request, GridLand grid) { this.request = request; this.grid = grid; }
 
 		/** The same rule over the request's own sampler, as the corpus probe calls it. */
-		Connection(IslandDomainResolver.Request request) { this(request, sampledLand(request), true); }
+		Connection(IslandDomainResolver.Request request) { this(request, sampledLand(request)); }
 
 		boolean connected(long a, long b) {
 			if (NearestCoarseLand.compareSigned(a, b) > 0) { long swap = a; a = b; b = swap; }
@@ -828,8 +745,6 @@ public final class CanonicalLandmassResolver {
 				if (!land(ax + step * dx, az + step * dz)) { straight = false; break; }
 			}
 			if (straight) return true;
-			// Two rays that meet at a corner are a witness inside the window, so the search would find the connection too.
-			if (!this.metered && dx != 0 && dz != 0 && (corner(ax, az, dx, 0, 0, dz) || corner(ax, az, 0, dz, dx, 0))) return true;
 
 			long lower = Math.ceilDiv((long) Integer.MIN_VALUE, CONNECTION_SPACING) * CONNECTION_SPACING;
 			long upper = Math.floorDiv((long) Integer.MAX_VALUE, CONNECTION_SPACING) * CONNECTION_SPACING;
@@ -857,16 +772,6 @@ public final class CanonicalLandmassResolver {
 				}
 			}
 			return false;
-		}
-
-		/** LAND along one side of the coarse cell and then along the next, from (x, z) up to the node before the far corner. */
-		private boolean corner(int x, int z, int firstX, int firstZ, int thenX, int thenZ) {
-			int steps = COARSE_SPACING / CONNECTION_SPACING;
-			for (int step = 1; step < 2 * steps; step++) {
-				if (step <= steps) { x += firstX; z += firstZ; } else { x += thenX; z += thenZ; }
-				if (!land(x, z)) return false;
-			}
-			return true;
 		}
 
 		private void visit(int x, int z) {

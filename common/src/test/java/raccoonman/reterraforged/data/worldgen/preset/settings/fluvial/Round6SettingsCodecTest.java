@@ -44,29 +44,10 @@ class Round6SettingsCodecTest {
 		assertEquals(1.0, absent.valleyWidth);
 		assertEquals(1.0, absent.lakeAmount);
 		assertEquals(0, absent.evolutionSeed);
-		assertEquals(FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1, absent.runoffProfile);
 		assertArrayEquals(new int[] {30, 100, 100, 100, 100}, shaping(absent));
 		assertEquals(Set.of("quality", "maximumComputedIslands", "erosionStrength", "valleyWidth", "lakeAmount", "evolutionSeed"),
 			encode(absent).getAsJsonObject().keySet());
 		assertEquals(encode(absent), encode(explicit));
-	}
-
-	@Test
-	void constructorsUseTheCodecRunoffDefaultUnlessExplicitlyOverridden() {
-		var quality = FluvialQuality.BALANCED;
-		var policy = FluvialWorldPolicy.FOLLOWS_EXPLORATION;
-		var defaults = encode(decode("{}"));
-		for (var settings : new FluvialErosionSettings[] {
-			new FluvialErosionSettings(quality, 1, 1, 1, 1, 0),
-			new FluvialErosionSettings(quality, 1, 1, 1, 1, 0, policy),
-			new FluvialErosionSettings(quality, 1, 1, 1, 1, 0, 30, 100, 100, 100, 100),
-			new FluvialErosionSettings(quality, 1, 1, 1, 1, 0, 30, 100, 100, 100, 100, policy)
-		}) {
-			assertEquals(FluvialErosionSettings.DEFAULT_RUNOFF_PROFILE, settings.runoffProfile);
-			assertEquals(defaults, encode(settings));
-		}
-		var legacy = new FluvialErosionSettings(quality, 1, 1, 1, 1, 0, 30, 100, 100, 100, 100, policy, FluvialRunoffProfile.LEGACY);
-		assertEquals("legacy", encode(legacy.copy()).getAsJsonObject().get("runoffProfile").getAsString());
 	}
 
 	@Test
@@ -76,21 +57,13 @@ class Round6SettingsCodecTest {
 		assertFalse(input.has("fluvialErosion"));
 		var absent = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, input).getOrThrow().fluvialErosion();
 		assertEquals(encode(FluvialErosionSettings.makeDefault()), encode(absent));
-		assertEquals(FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1, absent.runoffProfile);
 
 		input.add("fluvialErosion", JsonParser.parseString("{\"quality\":\"FAST\",\"valleyWidth\":0.6666666666666666}"));
 		var legacy = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, input).getOrThrow().fluvialErosion();
 		assertEquals(FluvialQuality.FAST, legacy.quality);
 		assertEquals(2.0 / 3.0, legacy.valleyWidth);
 		assertEquals(1, legacy.maximumComputedIslands);
-		assertEquals(FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1, legacy.runoffProfile);
 		assertArrayEquals(new int[] {30, 100, 100, 100, 100}, shaping(legacy));
-
-		input.add("fluvialErosion", JsonParser.parseString("{\"runoffProfile\":\"legacy\"}"));
-		var explicitLegacy = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, input).getOrThrow();
-		assertEquals(FluvialRunoffProfile.LEGACY, explicitLegacy.fluvialErosion().runoffProfile);
-		var written = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, explicitLegacy).getOrThrow().getAsJsonObject();
-		assertEquals("legacy", written.getAsJsonObject("fluvialErosion").get("runoffProfile").getAsString());
 
 		input.add("fluvialErosion", JsonNull.INSTANCE);
 		assertTrue(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, input).error().isPresent());

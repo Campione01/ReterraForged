@@ -8,7 +8,6 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.LongBuffer;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
@@ -42,21 +41,23 @@ public final class DomainArtifactSerializer implements ArtifactSerializer<Hydrol
 	}
 
 	private static boolean writeDescriptor(HydrologyDomainDescriptor descriptor, DataOutputStream output, boolean framed, long maximumFrameBytes) throws IOException {
-		LongBuffer mask = descriptor.coarseLandMaskView();
-		LongBuffer coastline = descriptor.coastlineView();
-		LongBuffer outlets = descriptor.outletBoundaryView();
-		if (mask.remaining() > MAX_ENTRIES || coastline.remaining() > MAX_ENTRIES || outlets.remaining() > MAX_ENTRIES) {
+		long[] mask = descriptor.coarseLandMask();
+		long[] coastline = descriptor.coastline();
+		long[] outlets = descriptor.outletBoundary();
+		String preset = descriptor.presetFingerprint().value();
+		long hash = HydrologyDomainIntegrity.hash(descriptor.seed(), preset, descriptor.algorithmVersion(), descriptor.canonicalAnchorX(),
+			descriptor.canonicalAnchorZ(), descriptor.landBounds(), descriptor.samplingBounds(), descriptor.coarseSpacing(),
+			descriptor.refinementSpacing(), descriptor.oceanGuardCells(), mask, coastline, outlets);
+		if (hash != descriptor.contentHash()) throw new IOException("Cannot persist a domain with an invalid content hash");
+		if (mask.length > MAX_ENTRIES || coastline.length > MAX_ENTRIES || outlets.length > MAX_ENTRIES) {
 			throw new IOException("Domain artifact array is too large");
 		}
-		String preset = descriptor.presetFingerprint().value();
 		String id = descriptor.id().value();
-		int length = 0;
 		if (framed) {
-			length = FIXED_BYTES + utfBytes(id) + utfBytes(preset) + Long.BYTES * (mask.remaining() + coastline.remaining() + outlets.remaining());
+			int length = FIXED_BYTES + utfBytes(id) + utfBytes(preset) + Long.BYTES * (mask.length + coastline.length + outlets.length);
 			if ((long) Integer.BYTES + length > maximumFrameBytes) return false;
+			output.writeInt(length);
 		}
-		if (!descriptor.hasValidContentHash()) throw new IOException("Cannot persist a domain with an invalid content hash");
-		if (framed) output.writeInt(length);
 		output.writeInt(MAGIC);
 		output.writeInt(VERSION);
 		output.writeUTF(id);
@@ -150,9 +151,9 @@ public final class DomainArtifactSerializer implements ArtifactSerializer<Hydrol
 		return new HydrologyBounds(input.readInt(), input.readInt(), input.readInt(), input.readInt());
 	}
 
-	private static void writeLongArray(DataOutputStream output, LongBuffer values) throws IOException {
-		output.writeInt(values.remaining());
-		while (values.hasRemaining()) output.writeLong(values.get());
+	private static void writeLongArray(DataOutputStream output, long[] values) throws IOException {
+		output.writeInt(values.length);
+		for (long value : values) output.writeLong(value);
 	}
 
 	private static long[] readLongArray(DataInputStream input, ArtifactStreams.BoundedInput frame, int maximumEntries, String format,

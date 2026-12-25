@@ -13,10 +13,6 @@ public class RegionLerper implements CellPopulator {
         this.upper = upper;
     }
     
-    // The census binds the exact nodes and settings used by apply.
-    public CellPopulator censusLower() { return this.lower; }
-    public CellPopulator censusUpper() { return this.upper; }
-
     @Override
     public void apply(Cell cell, float x, float y) {
         float alpha = cell.terrainRegionEdge;
