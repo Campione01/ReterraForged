@@ -31,13 +31,10 @@ import net.minecraft.world.level.levelgen.feature.configurations.UnderwaterMagma
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.feature.template.TemplateFeature;
 import raccoonman.reterraforged.world.worldgen.feature.template.template.BlockInfo;
 import raccoonman.reterraforged.world.worldgen.feature.template.template.FeatureTemplate;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /**
  * Trunks and boulders kept out of REALISTIC water on the water fixture: a trunk in a wetted column is refused, a canopy over water
@@ -234,25 +231,6 @@ class FluvialFeatureGuardTest {
 		assertSame(flowing, FluvialFeatureGuard.hidesFlowingWater(context, still, at(unowned), flowing), "flowing water off the overlay's land");
 		BlockState sand = Blocks.SAND.defaultBlockState();
 		assertSame(sand, FluvialFeatureGuard.hidesFlowingWater(context, still, at(wet), sand), "a block that is not water");
-	}
-
-	@Test
-	void waterPlantsCannotRootInAStillRillSource() {
-		BlockPos pos = new BlockPos(-1, 97, -17);
-		var column = new RillPlan.Column(pos.getX(), pos.getZ(), 96, 97);
-		GeneratorContext context = FluvialWaterPlacementTest.context(new FluvialOverlay() {
-			@Override public boolean owns(float x, float z) { return x == column.x() && z == column.z(); }
-			@Override public void mark(Cell cell, float x, float z) { FluvialMarks.rill(cell, column, 97.0F / 256); }
-			@Override public boolean compose(Cell cell, float x, float z) { return false; }
-		});
-		try {
-			BlockState source = Blocks.WATER.defaultBlockState();
-			BlockGetter still = water(Map.of());
-			assertTrue(FluvialFeatureGuard.hidesFlowingWater(context, still, pos, source).isAir(), "a rill's still source must stay clear");
-			assertSame(source, FluvialFeatureGuard.hidesFlowingWater(context, still, pos.east(), source));
-		} finally {
-			context.close();
-		}
 	}
 
 	// U3: seagrass stood in a still pocket on a cascade step, beside falling water. Still water in a wetted column with flowing or

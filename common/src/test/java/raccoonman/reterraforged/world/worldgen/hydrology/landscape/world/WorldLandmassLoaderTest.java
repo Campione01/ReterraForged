@@ -107,7 +107,7 @@ class WorldLandmassLoaderTest {
 		fixtureGeometry = CanonicalRepositoryFiles.resolve(fixture);
 		descriptor = fixtureGeometry.descriptor();
 		domainId = descriptor.id().value();
-		// Write current canonical transport around the existing reader fixture's payload.
+		// The canonical transport changes, not the reader fixture's stored-form bytes.
 		files = writeFiles(temp.resolve("preview"), fixture.result.stored, domainId, FluvialRepository.Identity.of(fixture.preset, RealIslandFixture.SEED));
 		metadata = Map.of(domainId, new CanonicalLandmassFile.Prepared(descriptor, fixture.preset.fluvialErosion().quality.nodeBudget(),
 			CanonicalRepositoryFiles.writeGeometry(files.store, fixtureGeometry)));
@@ -141,7 +141,7 @@ class WorldLandmassLoaderTest {
 	private static CanonicalFiles writeFiles(Path root, StoredForm stored, String id, FluvialRepository.Identity identity) throws IOException {
 		HydrologyArtifactStore store = new HydrologyArtifactStore(root, FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
 		StoredFormFiles.Written written = StoredFormFiles.write(store, RealIslandFixture.SEED, identity.inputFingerprint(), identity.settingsFingerprint(), id,
-			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ), stored.withCurrentVersion());
+			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ), stored);
 		var island = new WorldFluvialManifest.IslandEntryV3(0, id, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
 			fixture.originX, fixture.originZ, fixture.width, fixture.height, fixture.spacing, fixture.box[0], fixture.box[1], fixture.box[2], fixture.box[3],
 			true, fixture.riverContinents);
@@ -296,8 +296,8 @@ class WorldLandmassLoaderTest {
 		String geometry = fixtureGeometry.ownership().key().fileName();
 		String manifest = bundleProof.manifest().key().fileName();
 		String canonical = CanonicalLandmassFile.FILE_NAME, binding = WorldFluvialBinding.FILE_NAME;
-		// The first six opens verify the bundle. Installation makes two bounded rereads for geometry and raster.
-		assertEquals(List.of(binding, manifest, canonical, geometry, raster, vectors, geometry, raster), world.opened());
+		// Proof and manifest admission precede geometry and the raster pair.
+		assertEquals(List.of(binding, manifest, canonical, geometry, raster, vectors, manifest, canonical), world.opened());
 		Map<String, String> store = tree(world.store());
 		String layout = world.layout().getFileName() + java.io.File.separator;
 		String proof = world.proof().getFileName() + java.io.File.separator;
@@ -326,7 +326,7 @@ class WorldLandmassLoaderTest {
 		assertEquals(new WorldRecord.Seal(transport, ArtifactFingerprint.hash(Files.readAllBytes(world.proof().resolve(binding)))), record.seal());
 		WorldInitializationReceipt.require(world.store(), record);
 		assertEquals(ExplorationRules.CURRENT, record.rules());
-		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, record.canonicalWorldRuleVersion());
+		assertEquals(7, record.canonicalWorldRuleVersion());
 		assertEquals(fixture.preset.fluvialErosion().quality.nodeBudget(), record.initialNodeBudget(), "the world record notes the preset's quality at creation");
 		assertTrue(opened.settings().followsPreset(), "a new world's exploration follows the preset's quality");
 		assertEquals(LandmassWorldSettings.defaults(), opened.settings());
@@ -341,8 +341,7 @@ class WorldLandmassLoaderTest {
 		assertEquals(island.rasterKey(), seeded.storedForm().raster());
 		assertEquals(island.vectorsKey(), seeded.storedForm().vectors());
 		assertEquals(island.storedFormHash(), seeded.storedForm().storedFormHash());
-		assertEquals(StoredFormFiles.STORED_FORM_VERSION, seeded.storedForm().storedFormVersion());
-		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, seeded.storedForm().prodAlgorithmVersion());
+		assertEquals(5, seeded.storedForm().storedFormVersion());
 		assertEquals(new LandmassEntry.Lattice(island.originX(), island.originZ(), island.width(), island.height(), island.spacing()), seeded.lattice());
 		assertEquals(new LandmassEntry.OwnedBox(island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ()), seeded.ownedBox());
 		assertEquals(island.enclosed(), seeded.enclosed());
@@ -358,6 +357,23 @@ class WorldLandmassLoaderTest {
 		assertTrue(world.info().get(1).contains("Opened sealed REALISTIC hydrology"), world.info().toString());
 		assertTrue(world.warn().isEmpty(), world.warn().toString());
 		System.out.println("[landmass loader] restart without the bundle -> " + world.info().get(1));
+	}
+
+	@Test
+	void reportsRealImportProgressWithoutReportingAnotherImportOnReopen() throws Exception {
+		World world = world(bundle);
+		var updates = new ArrayList<String>();
+		WorldFluvialRepositoryLoader.ImportProgress progress = (stage, done, total) -> {
+			assertFalse(Files.exists(world.store()), "only private staging exists before installation");
+			updates.add(stage + " " + done + "/" + total);
+		};
+		world.loader().verify(request(world), progress);
+		assertEquals(List.of("COPYING 0/3", "COPYING 1/3", "COPYING 2/3", "COPYING 3/3",
+			"VERIFYING 0/2", "VERIFYING 1/2", "VERIFYING 2/2", "INSTALLING 0/0"), updates);
+		WorldInitializationReceipt.require(world.store(), open(world, message -> {}).world());
+		updates.clear();
+		world.loader(WorldFluvialRepositoryLoaderTest.NO_BUNDLE).verify(request(world), progress);
+		assertTrue(updates.isEmpty());
 	}
 
 	@Test
@@ -614,7 +630,7 @@ class WorldLandmassLoaderTest {
 	}
 
 	@Test
-	void fineOnlyTransportIsAdoptedByTheCurrentRuleWithItsDetailedBudgetAndNoComputation() throws Exception {
+	void fineOnlyFourTransportIsAdoptedByRuleSixWithItsDetailedBudgetAndNoComputation() throws Exception {
 		// A genuine fine-only certificate over synthetic land wraps the unchanged reader payload.
 		int fineSpacing = 16, x0 = fixture.originX, z0 = fixture.originZ;
 		TerrainSurfaceSampler terrain = (x, z, sample) -> {
@@ -641,10 +657,10 @@ class WorldLandmassLoaderTest {
 		assertWorks(world.loader().load(request(world, RealIslandFixture.SEED, balanced)));
 		var store = LandmassStore.openSealed(world.store(), FluvialRepository.Identity.of(balanced, RealIslandFixture.SEED),
 			IslandDomainFingerprint.from(balanced), balancedTransport, ignored -> {});
-		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, store.world().canonicalWorldRuleVersion());
+		assertEquals(7, store.world().canonicalWorldRuleVersion());
 		assertEquals(FluvialQuality.BALANCED.nodeBudget(), store.world().initialNodeBudget());
 		var entry = store.lookup(id).entry();
-		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), entry.descriptor().algorithmVersion());
+		assertEquals(4, entry.descriptor().algorithmVersion());
 		assertEquals(FluvialQuality.DETAILED.nodeBudget(), entry.nodeBudget());
 		assertEquals(LandmassStore.State.COMMITTED, store.lookup(id).state());
 		CoarseMask fineMask = CoarseMask.of(fineSpacing, mask);
@@ -712,14 +728,43 @@ class WorldLandmassLoaderTest {
 	}
 
 	@Test
+	void materialOnlyPresetEditsKeepTheImportedWorldBinding() throws Exception {
+		World existing = world();
+		existing.loader().load(request(existing));
+		List<java.util.function.Consumer<Preset>> materialEdits = List.of(
+			preset -> preset.surface().erosion().screeValue += 0.01F,
+			preset -> preset.miscellaneous().erosionDecorator = !preset.miscellaneous().erosionDecorator,
+			preset -> preset.miscellaneous().plainStoneErosion = !preset.miscellaneous().plainStoneErosion,
+			preset -> preset.miscellaneous().strataRegionSize++,
+			preset -> preset.miscellaneous().strataDecorator = !preset.miscellaneous().strataDecorator,
+			preset -> preset.miscellaneous().oreCompatibleStoneOnly = !preset.miscellaneous().oreCompatibleStoneOnly
+		);
+		for (var edit : materialEdits) {
+			Preset materialOnly = fixture.preset.copy();
+			edit.accept(materialOnly);
+			assertWorks(existing.loader().load(request(existing, RealIslandFixture.SEED, materialOnly)));
+		}
+	}
+
+	@Test
 	void anotherPresetOrOtherSettingsAreAnotherWorld() throws Exception {
 		Preset terrain = fixture.preset.copy();
 		terrain.climate().moisture.seedOffset += 1;
 		Preset settings = fixture.preset.copy();
 		settings.fluvialErosion().erosionStrength = 0.75;
-		for (Preset preset : List.of(terrain, settings)) {
-			String row = preset == terrain ? "another preset (moisture seed offset + 1)" : "other settings (erosion strength 0.75)";
-			BindingMismatch expected = preset == terrain ? BindingMismatch.Field.PRESET : BindingMismatch.Field.SETTINGS;
+		Preset phacelle = fixture.preset.copy();
+		phacelle.filters().erosion.scale += 0.1F;
+		Preset smoothing = fixture.preset.copy();
+		smoothing.filters().smoothing.iterations++;
+		for (Preset preset : List.of(terrain, settings, phacelle, smoothing)) {
+			boolean hydrologySetting = preset == settings;
+			String row = switch (preset == terrain ? 0 : hydrologySetting ? 1 : preset == phacelle ? 2 : 3) {
+				case 0 -> "another preset (moisture seed offset + 1)";
+				case 1 -> "other settings (erosion strength 0.75)";
+				case 2 -> "another Phacelle scale";
+				default -> "another smoothing iteration";
+			};
+			BindingMismatch expected = hydrologySetting ? BindingMismatch.Field.SETTINGS : BindingMismatch.Field.PRESET;
 			World fresh = world();
 			assertEquals(expected, fails(Reason.BOUND_ELSEWHERE, fresh.loader(), request(fresh, RealIslandFixture.SEED, preset), "first start, " + row).bindingMismatch());
 			assertNoStore(fresh);

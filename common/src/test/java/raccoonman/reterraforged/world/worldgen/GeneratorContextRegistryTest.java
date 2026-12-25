@@ -70,7 +70,7 @@ class GeneratorContextRegistryTest {
 	}
 
 	int border() {
-		return Math.min(2, Math.max(1, realistic.filters().erosion.dropletLifetime / 16));
+		return Math.max(1, (raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion.requiredRadius(realistic.filters()) + 15) / 16);
 	}
 
 	@Test
@@ -120,6 +120,30 @@ class GeneratorContextRegistryTest {
 			FluvialOverlayRegistry.global().unregister(registration);
 		}
 		assertNull(this.keep(GeneratorContext.makeCached(realistic, noise, SEED, SIZE, BATCH, false)).fluvialOverlay(), "nothing registered, no overlay");
+	}
+
+	@Test
+	void longWorldSeedsSelectTheExactRegisteredOverlayAndStayOnContextIdentity() {
+		long firstSeed = 0x1234_5678_0000_3039L;
+		long secondSeed = firstSeed ^ 0x0000_0001_0000_0000L;
+		var first = new raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay(fixture);
+		var second = new raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay(fixture);
+		var registry = FluvialOverlayRegistry.global();
+		var firstRegistration = registry.register(first, firstSeed, FluvialOverlayRegistry.OVERWORLD, realistic, null);
+		var secondRegistration = registry.register(second, secondSeed, FluvialOverlayRegistry.OVERWORLD, realistic, null);
+		try {
+			GeneratorContext firstContext = this.keep(GeneratorContext.makeUncached(realistic, noise, firstSeed, SIZE, 1, BATCH));
+			GeneratorContext secondContext = this.keep(GeneratorContext.makeUncached(realistic, noise, secondSeed, SIZE, 1, BATCH));
+			assertEquals(firstSeed, firstContext.worldSeed);
+			assertEquals(secondSeed, secondContext.worldSeed);
+			assertSame(first, firstContext.fluvialOverlay());
+			assertSame(second, secondContext.fluvialOverlay());
+			assertNull(this.keep(GeneratorContext.makeUncached(realistic, noise, (int) firstSeed, SIZE, 1, BATCH)).fluvialOverlay(),
+				"the compatibility int API must reject a low-bit collision between different worlds");
+		} finally {
+			registry.unregister(firstRegistration);
+			registry.unregister(secondRegistration);
+		}
 	}
 
 	// The same cells as the explicit overload, through the Tile path (a fresh tile) and, for contexts with a cache (the lookup of an

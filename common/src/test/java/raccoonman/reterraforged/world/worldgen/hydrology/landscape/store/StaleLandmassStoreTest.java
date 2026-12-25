@@ -31,7 +31,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * A newer version is refused and real damage stays DAMAGED, both with every file left as it was.
  */
 class StaleLandmassStoreTest {
-	private static final int OLDER = OlderBuildFiles.UNREADABLE_OLDER_ALGORITHM, NEWER = StoredFormFiles.PROD_ALGORITHM_VERSION + 1;
+	private static final int OLDER = StoredFormFiles.PROD_ALGORITHM_VERSION - 1, NEWER = StoredFormFiles.PROD_ALGORITHM_VERSION + 1;
 	@TempDir
 	static Path temp;
 	static PreparedLandmass current, old;
@@ -152,34 +152,6 @@ class StaleLandmassStoreTest {
 		LandmassEntry adopted = store.adopt(current.details());
 		assertEquals(entry.storedForm().raster(), adopted.storedForm().raster(), "adopted in this session, not only after a reopen");
 		assertEquals(State.COMMITTED, store.lookup(entry.domainId()).state());
-	}
-
-	@Test
-	void refusedRescanAfterDiscardRebuildsOrphansOnNextLookup() throws Exception {
-		Path root = store();
-		var entry = open(root).commit(current).entry();
-		byte[] older = entry.serialize();
-		ByteBuffer.wrap(older).putInt(4, LandmassEntry.VERSION - 1);
-		Files.write(LandmassStoreCorruptionTest.file(root, entry.fileName()), LandmassStoreCorruptionTest.withTrailer(older));
-		var store = open(root);
-		assertTrue(store.orphans().isEmpty());
-		var refusal = StoreMemoryFaults.shortage();
-		store.probe(new LandmassStore.Probe() {
-			boolean fired;
-			@Override public void at(LandmassStore.Step step, String id) {}
-			@Override public void beforeRead(LandmassStore.ReadStep point) {
-				if (!fired && point == LandmassStore.ReadStep.ORPHAN_SCAN) {
-					fired = true;
-					throw refusal;
-				}
-			}
-		});
-		assertEquals(refusal, assertThrows(raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations.Shortage.class,
-			() -> store.lookup(entry.domainId())));
-		var found = store.lookup(entry.domainId());
-		assertEquals(State.ORPHANED, found.state());
-		assertEquals(entry.storedForm().raster(), found.orphans().getFirst().raster());
-		assertEquals(entry.storedForm().raster(), store.adopt(current.details()).storedForm().raster());
 	}
 
 	/**

@@ -27,8 +27,16 @@ final class Preview3DFrames<K> {
 	}
 
 	void deliver(Request<K> request, Executor client, Runnable installFrame) {
+		this.deliver(request, client, installFrame, () -> {});
+	}
+
+	// The rejected callback releases a frame that a newer request or close made stale before presentation.
+	void deliver(Request<K> request, Executor client, Runnable installFrame, Runnable rejected) {
 		client.execute(() -> {
-			if (!this.session.isCurrent(request.generation())) return;
+			if (!this.session.isCurrent(request.generation())) {
+				rejected.run();
+				return;
+			}
 			installFrame.run();
 			this.accepted = request.inputs();
 			this.acceptedScale = request.sampleScale();

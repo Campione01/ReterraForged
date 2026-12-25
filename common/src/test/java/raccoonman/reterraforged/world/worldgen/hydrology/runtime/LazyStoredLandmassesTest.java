@@ -21,19 +21,16 @@ import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
@@ -44,10 +41,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainD
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainId;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainIntegrity;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLand;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
@@ -60,8 +54,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SolvedLandmasse
  * what a first touch does when the store has the landmass, has only its files, has it damaged, or has nothing; that a landmass is
  * committed before anyone reads it; and what a later session finds.
  */
-@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LazyStoredLandmassesTest {
 	static final int BALANCED = FluvialQuality.BALANCED.nodeBudget(), DRAFT = FluvialQuality.DRAFT.nodeBudget();
 	@TempDir
@@ -74,7 +67,7 @@ class LazyStoredLandmassesTest {
 	void close() throws InterruptedException {
 		this.overlays.forEach(LazyFluvialOverlay::close);
 		for (Thread thread : this.threads) {
-			TestDeadlines.join(thread, 20, TimeUnit.SECONDS);
+			thread.join(20000L);
 			assertFalse(thread.isAlive());
 		}
 	}
@@ -144,35 +137,6 @@ class LazyStoredLandmassesTest {
 	}
 
 	@Test
-	void secondIslandDropsRebuildableTilesBeforeTheReadbackReread() throws Exception {
-		var world = new SolvedLandmasses();
-		var first = world.add(0);
-		var second = world.add(1);
-		var store = this.open();
-		var free = new AtomicLong(1L << 30);
-		var previous = new AtomicReference<RasterTileCache>();
-		var collector = new AdmissionCollector(() -> 0L, () -> {
-			assertEquals(0, previous.get().resident(), "old cache still owns the decoded tile during collection");
-			free.set(1L << 30);
-		});
-		world.account = new HeapReservations(collector);
-		var keeper = new StoredLandmassKeeper(store, 4, collector, free::get);
-		var overlay = this.session(world, Exploration.inMemory(1).withKeeper(keeper));
-		assertTrue(owns(overlay, first));
-		var tiles = overlay.screenKnownLandmass(first.id).island().tiles();
-		previous.set(tiles);
-		var tile = Arrays.stream(first.prepared.stored().tiles).filter(value -> value != null).findFirst().orElseThrow();
-		var borrowed = tiles.tile(tile.tx, tile.tz);
-		assertTrue(tiles.resident() > 0);
-		free.set(0L);
-		assertTrue(owns(overlay, second));
-		assertEquals(1, collector.collections());
-		assertEquals(2, keeper.committed());
-		assertEquals(1, second.computes.get());
-		assertArrayEquals(borrowed.flags, tiles.tile(tile.tx, tile.tz).flags);
-	}
-
-	@Test
 	void aComputedLandmassIsCommittedBeforeAnyoneReadsItAndTheNextSessionOpensIt() throws Exception {
 		SolvedLandmasses world = new SolvedLandmasses();
 		Land first = world.add(0), second = world.add(1);
@@ -191,7 +155,7 @@ class LazyStoredLandmassesTest {
 				Kept result = stored.keep(plan, nodeBudget, computed, workers);
 				kept.countDown();
 				try {
-					assertTrue(TestDeadlines.await(release, 30, TimeUnit.SECONDS));
+					assertTrue(release.await(30, TimeUnit.SECONDS));
 				} catch (InterruptedException interrupted) {
 					throw new IOException(interrupted);
 				}
@@ -215,19 +179,15 @@ class LazyStoredLandmassesTest {
 		});
 		this.threads.add(asking);
 		asking.start();
-		try {
-			assertTrue(TestDeadlines.await(kept, 30, TimeUnit.SECONDS), "the landmass never reached the store");
-			TestDeadlines.await(() -> asking.getState() == Thread.State.WAITING || answer.get() != null,
-				20, TimeUnit.SECONDS, "the asking thread waits for the keeper or answers prematurely");
-			// The entry is committed, and still nothing can read the landmass.
-			assertEquals(LandmassStore.State.COMMITTED, store.lookup(first.id).state());
-			assertNull(answer.get(), "a query was answered before the keeper handed the landmass back");
-			assertNull(overlay.landmasses().get(0).island(), "the landmass was published before the keeper handed it back");
-			assertFalse(overlay.ready(first.landX, first.landZ, first.landX, first.landZ));
-		} finally {
-			release.countDown();
-		}
-		TestDeadlines.join(asking, 20, TimeUnit.SECONDS);
+		assertTrue(kept.await(30, TimeUnit.SECONDS), "the landmass never reached the store");
+		// The entry is committed, and still nothing can read the landmass.
+		assertEquals(LandmassStore.State.COMMITTED, store.lookup(first.id).state());
+		Thread.sleep(80L);
+		assertNull(answer.get(), "a query was answered before the keeper handed the landmass back");
+		assertNull(overlay.landmasses().get(0).island(), "the landmass was published before the keeper handed it back");
+		assertFalse(overlay.ready(first.landX, first.landZ, first.landX, first.landZ));
+		release.countDown();
+		asking.join(20000L);
 		assertEquals(Boolean.TRUE, answer.get());
 		LandmassEntry entry = store.lookup(first.id).entry();
 		assertTrue(entry.ready());
@@ -601,7 +561,7 @@ class LazyStoredLandmassesTest {
 		Thread asking = new Thread(() -> answer.set(owns(next, secondAgain)));
 		this.threads.add(asking);
 		asking.start();
-		assertTrue(TestDeadlines.await(again.begun, 30, TimeUnit.SECONDS));
+		assertTrue(again.begun.await(30, TimeUnit.SECONDS));
 		assertTrue(owns(next, firstAgain), "a stored landmass waited for the computation of another");
 		assertNull(answer.get());
 		assertEquals(0, firstAgain.computes.get());

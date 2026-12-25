@@ -26,7 +26,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
@@ -44,7 +43,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Hydrolo
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4.EnvelopeRef;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4.Island;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
 
 /** Manifest-bound transport identity, prepared budget and ownership references of each island. */
 public final class CanonicalLandmassFile {
@@ -56,8 +54,6 @@ public final class CanonicalLandmassFile {
 	/** A bundle must fit the destination ownership catalog, which admits at most one million regions. */
 	public static final int MAXIMUM_GEOMETRY_REFERENCES = 1_000_000;
 	public static final int VERSION_V4 = 4;
-	/** Canonical metadata for manifest V4 with computation profiles or a future world override. */
-	public static final int VERSION_V5 = 5;
 	public static final long MAXIMUM_V4_BYTES = 4L * 1024 * 1024 * 1024;
 	public static final int MAXIMUM_V4_GEOMETRY_REFERENCES = 4096;
 	private static final int MAGIC = 0x46574349;
@@ -66,18 +62,12 @@ public final class CanonicalLandmassFile {
 
 	private CanonicalLandmassFile() { }
 
-	public record Prepared(HydrologyDomainDescriptor descriptor, int nodeBudget, List<ArtifactKey> geometryKeys,
-		ComputationProfile profile) {
+	public record Prepared(HydrologyDomainDescriptor descriptor, int nodeBudget, List<ArtifactKey> geometryKeys) {
 		/** Descriptor-only metadata is useful in codec tests, not sufficient for a world bundle. */
 		public Prepared(HydrologyDomainDescriptor descriptor, int nodeBudget) { this(descriptor, nodeBudget, List.of()); }
 
-		public Prepared(HydrologyDomainDescriptor descriptor, int nodeBudget, List<ArtifactKey> geometryKeys) {
-			this(descriptor, nodeBudget, geometryKeys, ComputationProfile.STANDARD);
-		}
-
 		public Prepared {
 			Objects.requireNonNull(descriptor);
-			Objects.requireNonNull(profile);
 			if (nodeBudget < 1 || descriptor.canonicalKind().isEmpty() || !HydrologyDomainIntegrity.valid(descriptor)
 				|| !descriptor.id().equals(HydrologyDomainId.create(descriptor.seed(), descriptor.presetFingerprint(), descriptor.canonicalAnchorX(),
 					descriptor.canonicalAnchorZ(), descriptor.algorithmVersion()))) {
@@ -99,33 +89,24 @@ public final class CanonicalLandmassFile {
 		}
 	}
 
-	public record V4(Map<String, Prepared> prepared, Map<ArtifactKey, EnvelopeRef> geometry, FastMode fastMode) {
+	public record V4(Map<String, Prepared> prepared, Map<ArtifactKey, EnvelopeRef> geometry) {
 		public V4 {
 			prepared = Collections.unmodifiableMap(new LinkedHashMap<>(prepared));
 			geometry = Collections.unmodifiableMap(new LinkedHashMap<>(geometry));
-			Objects.requireNonNull(fastMode);
 		}
 	}
 
 	/** Writes the metadata in island order and returns the SHA-256 of the complete file for the manifest. */
 	public static ArtifactFingerprint writeV4(OutputStream destination, FluvialTransportIdentity identity, List<Island> islands,
 		Map<String, Prepared> prepared, Map<ArtifactKey, EnvelopeRef> geometry) throws IOException {
-		return writeV4(destination, identity, islands, prepared, geometry, FastMode.PRESET);
-	}
-
-	public static ArtifactFingerprint writeV4(OutputStream destination, FluvialTransportIdentity identity, List<Island> islands,
-		Map<String, Prepared> prepared, Map<ArtifactKey, EnvelopeRef> geometry, FastMode fastMode) throws IOException {
 		islands = List.copyOf(islands);
 		prepared = Map.copyOf(prepared);
 		geometry = Map.copyOf(geometry);
-		Objects.requireNonNull(fastMode);
 		if (islands.isEmpty() || islands.size() > WorldFluvialManifestV4.MAXIMUM_ISLANDS || islands.size() != prepared.size()
 			|| geometry.isEmpty() || geometry.size() > MAXIMUM_V4_GEOMETRY_REFERENCES) {
 			throw new IllegalArgumentException("Canonical metadata island or geometry count is invalid");
 		}
 		requireV4Complete(identity, islands, prepared, geometry);
-		boolean hasProfiles = fastMode != FastMode.PRESET
-			|| prepared.values().stream().anyMatch(value -> !value.profile().equals(ComputationProfile.STANDARD));
 
 		List<EnvelopeRef> proofs = new ArrayList<>(geometry.values());
 		proofs.sort(Comparator.comparing(ref -> ref.key().fingerprint().value()));
@@ -134,9 +115,8 @@ public final class CanonicalLandmassFile {
 		LimitedOutput output = new LimitedOutput(new BufferedOutputStream(new DigestOutputStream(destination, digest), 64 * 1024), MAXIMUM_V4_BYTES);
 		DataOutputStream body = new DataOutputStream(output);
 		body.writeInt(MAGIC);
-		body.writeInt(hasProfiles ? VERSION_V5 : VERSION_V4);
+		body.writeInt(VERSION_V4);
 		identity.write(body);
-		if (hasProfiles) body.writeByte(fastModeTag(fastMode));
 		body.writeByte(islands.size());
 		body.writeShort(proofs.size());
 		for (int index = 0; index < proofs.size(); index++) {
@@ -150,10 +130,6 @@ public final class CanonicalLandmassFile {
 			body.write(island.domainId().getBytes(StandardCharsets.US_ASCII));
 			body.writeByte(kindTag(value.descriptor().canonicalKind().orElseThrow()));
 			body.writeInt(value.nodeBudget());
-			if (hasProfiles) {
-				value.profile().requireSupported("Canonical landmass metadata for " + island.domainId());
-				value.profile().write(body);
-			}
 			if (!serializer.tryWriteLengthPrefixedTo(value.descriptor(), body, MAXIMUM_V4_BYTES - output.count)) {
 				throw new HydrologyDatapackExport.Refusal(ExportResult.Limit.BUNDLE_BYTES, MAXIMUM_V4_BYTES + 1L, MAXIMUM_V4_BYTES);
 			}
@@ -172,12 +148,8 @@ public final class CanonicalLandmassFile {
 		try {
 			if (input.readInt() != MAGIC) throw new IOException("Not canonical landmass metadata");
 			int version = input.readInt();
-			if (version != VERSION_V4 && version != VERSION_V5) {
-				int supported = version < VERSION_V4 ? VERSION_V4 : VERSION_V5;
-				throw new UnsupportedArtifactVersionException("Canonical landmass metadata", "format", version, supported);
-			}
+			if (version != VERSION_V4) throw new UnsupportedArtifactVersionException("Canonical landmass metadata", "format", version, VERSION_V4);
 			if (!FluvialTransportIdentity.read(input).equals(manifest.identity())) throw new IOException("Canonical metadata belongs to another world");
-			FastMode fastMode = version == VERSION_V5 ? readFastMode(input) : FastMode.PRESET;
 			if (input.readUnsignedByte() != manifest.islands().size()) throw new IOException("Canonical metadata does not cover every manifest island");
 			int proofCount = input.readUnsignedShort();
 			if (proofCount < 1 || proofCount > MAXIMUM_V4_GEOMETRY_REFERENCES) throw new IOException("Canonical geometry proof count is invalid");
@@ -206,8 +178,6 @@ public final class CanonicalLandmassFile {
 				int tag = input.readUnsignedByte();
 				int budget = input.readInt();
 				if (island.nodeBudget() != budget) throw new IOException("Canonical descriptor budget differs from the manifest");
-				ComputationProfile profile = version == VERSION_V5 ? ComputationProfile.read(input) : ComputationProfile.STANDARD;
-				profile.requireSupported("Canonical landmass metadata for " + island.domainId());
 				int length = input.readInt();
 				if (length < 1 || length > serializer.maximumPayloadBytes() || length > MAXIMUM_V4_BYTES - bounded.count) {
 					throw new IOException("Canonical descriptor payload length is invalid");
@@ -228,7 +198,7 @@ public final class CanonicalLandmassFile {
 					ownership.add(key);
 					referenced.add(key);
 				}
-				Prepared value = new Prepared(descriptor, budget, ownership, profile);
+				Prepared value = new Prepared(descriptor, budget, ownership);
 				preset = requireV4Island(manifest.identity(), island, value, preset);
 				prepared.put(island.domainId(), value);
 			}
@@ -237,30 +207,12 @@ public final class CanonicalLandmassFile {
 			if (!ArtifactFingerprint.ofBytes(digest.digest()).equals(manifest.canonicalMetadataHash())) {
 				throw new IOException("Canonical metadata SHA-256 differs from the manifest");
 			}
-			return new V4(prepared, geometry, fastMode);
+			return new V4(prepared, geometry);
 		} catch (EOFException truncated) {
 			throw new IOException("Canonical landmass metadata is truncated", truncated);
 		} catch (IllegalArgumentException invalid) {
 			throw new IOException("Canonical landmass metadata is invalid: " + invalid.getMessage(), invalid);
 		}
-	}
-
-	private static int fastModeTag(FastMode fastMode) {
-		return switch (fastMode) {
-			case PRESET -> 0;
-			case STANDARD -> 1;
-			case FAST -> 2;
-		};
-	}
-
-	private static FastMode readFastMode(DataInputStream input) throws IOException {
-		int tag = input.readUnsignedByte();
-		return switch (tag) {
-			case 0 -> FastMode.PRESET;
-			case 1 -> FastMode.STANDARD;
-			case 2 -> FastMode.FAST;
-			default -> throw new UnsupportedArtifactVersionException("Canonical landmass metadata", "future fast mode", tag, 2);
-		};
 	}
 
 	private static void requireV4Complete(FluvialTransportIdentity identity, List<Island> islands, Map<String, Prepared> prepared,
@@ -305,23 +257,10 @@ public final class CanonicalLandmassFile {
 
 	/** Writes in manifest order; neither the map nor its descriptor arrays are modified. The caller owns the stream. */
 	public static void write(OutputStream destination, WorldFluvialManifest.V3 manifest, Map<String, Prepared> prepared) throws IOException {
-		if (!tryWriteV3(destination, manifest, prepared, ComputationProfile.STANDARD, MAXIMUM_BYTES)) {
-			throw new IOException("Canonical metadata is too long");
-		}
-	}
-
-	/** The enclosing receipt supplies the shared profile. Discard the stream on a size refusal. */
-	public static boolean tryWriteV3(OutputStream destination, WorldFluvialManifest.V3 manifest, Map<String, Prepared> prepared,
-		ComputationProfile profile, int maximumBytes) throws IOException {
-		int references = requireComplete(manifest, prepared, profile);
-		// Reserve the header, checksum, island IDs, tags, budgets and geometry tables before any descriptor.
-		long fixed = 2L * Integer.BYTES + 2L * ArtifactFingerprint.BYTE_LENGTH + Byte.BYTES
-			+ (LandmassEntry.DOMAIN_ID_LENGTH + Byte.BYTES + 2L * Integer.BYTES) * manifest.islandCount()
-			+ (long) GEOMETRY_KEY_BYTES * references;
-		long remaining = Math.min(MAXIMUM_BYTES, maximumBytes) - fixed;
+		requireComplete(manifest, prepared);
 		LimitedOutput output = new LimitedOutput(destination);
 		MessageDigest digest = sha256();
-		DataOutputStream body = new DataOutputStream(new BufferedOutputStream(new DigestOutputStream(output, digest), 64 * 1024));
+		DataOutputStream body = new DataOutputStream(new DigestOutputStream(output, digest));
 		body.writeInt(MAGIC);
 		body.writeInt(VERSION);
 		body.write(manifest.key().fingerprint().bytes());
@@ -332,9 +271,9 @@ public final class CanonicalLandmassFile {
 			body.write(island.domainId().getBytes(StandardCharsets.US_ASCII));
 			body.writeByte(kindTag(value.descriptor().canonicalKind().orElseThrow()));
 			body.writeInt(value.nodeBudget());
-			int start = body.size();
-			if (!serializer.tryWriteLengthPrefixedTo(value.descriptor(), body, remaining)) return false;
-			remaining -= body.size() - start;
+			byte[] payload = serializer.serialize(value.descriptor());
+			body.writeInt(payload.length);
+			body.write(payload);
 			body.writeInt(value.geometryKeys().size());
 			for (ArtifactKey key : value.geometryKeys()) {
 				body.writeInt(key.semanticVersion());
@@ -344,7 +283,6 @@ public final class CanonicalLandmassFile {
 		body.flush();
 		output.write(digest.digest());
 		output.flush();
-		return true;
 	}
 
 	public static byte[] serialize(WorldFluvialManifest.V3 manifest, Map<String, Prepared> prepared) throws IOException {
@@ -419,7 +357,7 @@ public final class CanonicalLandmassFile {
 		return read(new ByteArrayInputStream(encoded), manifest);
 	}
 
-	private static int requireComplete(WorldFluvialManifest.V3 manifest, Map<String, Prepared> prepared, ComputationProfile profile) {
+	private static void requireComplete(WorldFluvialManifest.V3 manifest, Map<String, Prepared> prepared) {
 		Objects.requireNonNull(manifest);
 		Objects.requireNonNull(prepared);
 		Set<String> ids = new HashSet<>();
@@ -428,14 +366,10 @@ public final class CanonicalLandmassFile {
 		int references = 0;
 		for (WorldFluvialManifest.IslandEntryV3 island : manifest.islands()) {
 			Prepared value = Objects.requireNonNull(prepared.get(island.domainId()));
-			if (!value.profile().equals(profile)) {
-				throw new IllegalArgumentException("A computation profile requires manifest V4 canonical metadata");
-			}
 			requireIsland(manifest, island, value);
 			references += value.geometryKeys().size();
 			if (references > MAXIMUM_GEOMETRY_REFERENCES) throw new IllegalArgumentException("Too many canonical geometry references");
 		}
-		return references;
 	}
 
 	private static void requireIsland(WorldFluvialManifest.V3 manifest, WorldFluvialManifest.IslandEntryV3 island, Prepared prepared) {

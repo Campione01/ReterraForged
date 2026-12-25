@@ -6,7 +6,8 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 
 /**
  * Reads the water of one column from the fluvial overlay's result in a cell. Only that result makes water here: a column holds
- * water when the overlay classed it CHANNEL, LAKE or RILL and its water level lies above its floor.
+ * water when the overlay classed it CHANNEL or LAKE and its water level lies above its floor. riverMask, legacy rivers and the
+ * sea level play no part.
  */
 public final class WaterSurfaceResolver {
 	/** The surface of a column without fluvial water. */
@@ -17,22 +18,9 @@ public final class WaterSurfaceResolver {
 	private WaterSurfaceResolver() {
 	}
 
-	/** The top solid block of the effective surface, with the exact authored bed for a narrow rill. */
+	/** The top solid block the noise stage builds for the cell's height. */
 	public static int floorY(Cell cell, Levels levels) {
-		return cell.fluvialRill == null ? levels.scale(cell.height) : cell.fluvialRill.bedY();
-	}
-
-	/** Use the noise stage's float multiplication and truncation before publishing an exact block. */
-	public static float encodedFloor(float preferred, int top, int units) {
-		if (units <= 0) return Float.NaN;
-		if (Float.isFinite(preferred) && (int) (preferred * units) == top) return preferred;
-		float inside = (float) ((top + (top < 0 ? -0.5 : 0.5)) / units);
-		return (int) (inside * units) == top ? inside : Float.NaN;
-	}
-
-	/** Effective terrain height for consumers that work in normalized units, after the narrow rill cut. */
-	public static float floorHeight(Cell cell, Levels levels) {
-		return cell.fluvialRill == null ? cell.height : levels.scale(cell.fluvialRill.bedY());
+		return levels.scale(cell.height);
 	}
 
 	/** The top water block of a water level (height units), whatever the bed: the floor rule with the sea snap of surfaceY. */
@@ -53,13 +41,6 @@ public final class WaterSurfaceResolver {
 	 * preset's own sea top block (Levels.waterY), so water graded to the sea still meets the sea's top block.
 	 */
 	public static int surfaceY(Cell cell, Levels levels) {
-		if (cell.fluvialRill != null) {
-			return cell.fluvialRill.waterY();
-		}
-		var exact = cell.fluvialBlock;
-		if (exact != null && exact.overridesPlacement() && exact.solidTopY() == floorY(cell, levels)) {
-			return FluvialLandform.holdsWater(cell.fluvialLandform) ? exact.waterTopY() : NO_WATER;
-		}
 		if (!FluvialLandform.holdsWater(cell.fluvialLandform) || cell.fluvialWaterLevel <= 0.0F) {
 			return NO_WATER;
 		}

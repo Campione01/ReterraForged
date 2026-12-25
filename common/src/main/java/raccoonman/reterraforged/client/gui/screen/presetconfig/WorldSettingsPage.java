@@ -48,6 +48,11 @@ public class WorldSettingsPage extends PresetEditorPage {
 	private Slider oceanDepth;
 	private Slider lavaLevel;
 	
+	// The model stores floats. A valid double slider distance can round to a zero span.
+	static boolean positiveSpan(double deepOcean, double inland) {
+		return Float.isFinite((float) deepOcean) && Float.isFinite((float) inland) && (float) deepOcean < (float) inland;
+	}
+
 	public WorldSettingsPage(PresetConfigScreen screen, PresetEntry preset) {
 		super(screen, preset);
 	}
@@ -60,15 +65,13 @@ public class WorldSettingsPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
-		this.addSettings(this.preset.getPreset());
-	}
-
-	// The rows alone, without the previews and the screen of init.
-	void addSettings(Preset preset) {
+		
+		Preset preset = this.preset.getPreset();
 		WorldSettings world = preset.world();
 		WorldSettings.Continent continent = world.continent;
 		WorldSettings.ControlPoints controlPoints = world.controlPoints;
 		WorldSettings.Properties properties = world.properties;
+		properties.oceanDepth = properties.effectiveOceanDepth();
 		
 		this.continentType = PresetWidgets.createEnumCycle(
 			ImmutableList.of(
@@ -135,6 +138,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 		});
 		this.deepOcean = PresetWidgets.createFloatSlider(controlPoints.deepOcean, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_DEEP_OCEAN, (slider, value) -> {
 			value = Mth.clamp(value, this.islandCoast.getValue(), this.shallowOcean.getValue());
+			if (!positiveSpan(slider.scaleValue(value), controlPoints.inland)) return slider.getSliderValue(controlPoints.deepOcean);
 			controlPoints.deepOcean = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -159,17 +163,17 @@ public class WorldSettingsPage extends PresetEditorPage {
 		});
 		this.inland = PresetWidgets.createFloatSlider(controlPoints.inland, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_INLAND, (slider, value) -> {
 			value = Math.max(value, this.coast.getValue());
+			if (!positiveSpan(controlPoints.deepOcean, slider.scaleValue(value))) return slider.getSliderValue(controlPoints.inland);
 			controlPoints.inland = (float) slider.scaleValue(value);
 			this.regenerate();
 			return value;
 		});
-		this.spawnType = PresetWidgets.createCycle(SpawnType.values(), properties.spawnType, RTFTranslationKeys.GUI_BUTTON_SPAWN_TYPE, (button, value) -> {
-			properties.spawnType = value;
-			this.regenerate();
-		});
+		this.spawnType = this.createSpawnControl(properties);
 		this.worldHeight = PresetWidgets.createIntSlider(properties.worldHeight, 0, 1024, RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT, (slider, value) -> {
 			int nearestMultiple = Math.max(getNearestMultiple(slider, (float) value, 16), 16);
 			properties.worldHeight = nearestMultiple;
+			ClimateSettingsPage.clampUndergroundSize(this.preset.getPreset());
+			this.updateSeaLevelRange(properties);
 			this.regenerate();
 			return slider.getSliderValue(nearestMultiple);
 		});
@@ -177,15 +181,20 @@ public class WorldSettingsPage extends PresetEditorPage {
 			int nearestMultiple = getNearestMultiple(slider, (float) value, 16);
 			boolean changesFloor = properties.seabedMode == SeabedMode.UNCLAMPED && properties.worldDepth != nearestMultiple;
 			properties.worldDepth = nearestMultiple;
+			ClimateSettingsPage.clampUndergroundSize(this.preset.getPreset());
+			this.updateOceanDepthRange(properties);
 			if (changesFloor) this.regenerate();
 			return slider.getSliderValue(nearestMultiple);
 		});
 		this.seaLevel = PresetWidgets.createIntSlider(properties.seaLevel, 0, 255, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL, (slider, value) -> {
 			properties.seaLevel = (int) slider.scaleValue(value);
+			this.updateOceanDepthRange(properties);
 			this.regenerate();
 			return value;
 		});
-		this.oceanDepth = PresetWidgets.createIntSlider(properties.oceanDepth, 0, 160, RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH, (slider, value) -> {
+		this.updateSeaLevelRange(properties);
+		properties.oceanDepth = properties.effectiveOceanDepth();
+		this.oceanDepth = PresetWidgets.createIntSlider(properties.oceanDepth, 0, properties.maximumOceanDepth(), RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH, (slider, value) -> {
 			properties.oceanDepth = (int) slider.scaleValue(value);
 			this.regenerate();
 			return value;
@@ -222,7 +231,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 		this.left.addWidget(this.continentNoiseLacunarity);
 
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_CONTROL_POINTS));
-		this.addRow(this.islandInland, RTFTranslationKeys.GUI_SLIDER_ISLAND_INLAND);
+		this.left.addWidget(this.islandInland);
 		this.left.addWidget(this.islandCoast);
 		this.left.addWidget(this.deepOcean);
 		this.left.addWidget(this.shallowOcean);
@@ -242,6 +251,28 @@ public class WorldSettingsPage extends PresetEditorPage {
 		this.updateShoreDepthRow(shoreDepthRow, properties.shoreProfile);
 	}
 
+	static int maximumSeaLevel(int worldHeight) {
+		return Math.max(0, Math.min(255, worldHeight));
+	}
+
+	static int clampSeaLevel(int seaLevel, int worldHeight) {
+		return Math.clamp(seaLevel, 0, maximumSeaLevel(worldHeight));
+	}
+
+	private void updateSeaLevelRange(WorldSettings.Properties properties) {
+		if (this.seaLevel == null) return;
+		int maximum = maximumSeaLevel(properties.worldHeight);
+		properties.seaLevel = clampSeaLevel(properties.seaLevel, properties.worldHeight);
+		this.seaLevel.setRange(0, maximum, properties.seaLevel);
+		this.updateOceanDepthRange(properties);
+	}
+
+	private void updateOceanDepthRange(WorldSettings.Properties properties) {
+		if (this.oceanDepth == null) return;
+		properties.oceanDepth = properties.effectiveOceanDepth();
+		this.oceanDepth.setRange(0, properties.maximumOceanDepth(), properties.oceanDepth);
+	}
+
 	private void updateShoreDepthRow(WidgetList.Entry<AbstractWidget> shoreDepthRow, ShoreProfileMode mode) {
 		boolean show = mode == ShoreProfileMode.LEGACY_DEPTH;
 		if (this.left.children().contains(shoreDepthRow) == show) return;
@@ -253,7 +284,7 @@ public class WorldSettingsPage extends PresetEditorPage {
 		} else {
 			rows.remove(shoreDepthRow);
 		}
-		this.left.replaceEntries(rows);
+		this.left.setEntries(rows);
 		this.left.setScrollAmount(this.left.getScrollAmount());
 	}
 

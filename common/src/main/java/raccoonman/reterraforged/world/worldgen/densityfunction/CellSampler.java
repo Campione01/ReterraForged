@@ -1,6 +1,5 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction;
 
-import java.util.Arrays;
 import java.util.function.Supplier;
 
 import com.mojang.serialization.MapCodec;
@@ -14,14 +13,13 @@ import net.minecraft.core.QuartPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.StringRepresentable;
+import net.minecraft.world.level.biome.Climate;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
-import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.biome.Continentalness;
 import raccoonman.reterraforged.world.worldgen.biome.Erosion;
-import raccoonman.reterraforged.world.worldgen.biome.Humidity;
-import raccoonman.reterraforged.world.worldgen.biome.Temperature;
 import raccoonman.reterraforged.world.worldgen.biome.Weirdness;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
@@ -32,10 +30,34 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
-public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) implements MarkerFunction.Mapped {
-	/** @deprecated Direct samples no longer keep a shared thread-local cell. */
-	@Deprecated
+public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) implements MarkerFunction.Mapped, RTFCellFunction {
+	// Vanilla ranges include both endpoints. A tie lets the previous R-tree hit decide the biome.
+	private static final float DEEP_OCEAN_MAX = Climate.unquantizeCoord(Climate.quantizeCoord(Continentalness.DEEP_OCEAN.max()) - 1);
+	private static final float SHALLOW_OCEAN_MIN = Climate.unquantizeCoord(Climate.quantizeCoord(Continentalness.OCEAN.min()) + 1);
+	private static final ThreadLocal<Cache2d> CELL = ThreadLocal.withInitial(Cache2d::new);
+
+	/**
+	 * C2ME's density-function compiler interns equivalent sampler nodes. The lookup supplier is runtime context,
+	 * not part of the density function's semantic identity; samplers for the same climate field are equivalent.
+	 */
+	@Override
+	public boolean equals(Object other) {
+		return other instanceof CellSampler sampler && this.field == sampler.field;
+	}
+
+	@Override
+	public int hashCode() {
+		return this.field.hashCode();
+	}
+
+	@Override
+	public CellSampler rtf$unwrap() {
+		return this;
+	}
+	
 	public static void clearThreadLocalCache() {
+		CELL.remove();
+		PointCellCache.clear();
 	}
 	
 	@Override
@@ -44,16 +66,19 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		if(worldLookup == null) {
 			return 0.0D;
 		}
-		CellSamples samples = worldLookup.samples();
-		if (samples == null) {
-			return this.field.read(HydrologySearch.columnCell(worldLookup, ctx.blockX(), ctx.blockZ()), worldLookup.getHeightmap());
-		}
-		return samples.read(this.field, worldLookup, ctx.blockX(), ctx.blockZ());
+		Cell cell = raccoonman.reterraforged.config.WorldgenOptions.pointCache()
+			? PointCellCache.get(worldLookup, ctx.blockX(), ctx.blockZ(), true) : null;
+		if (cell == null) cell = CELL.get().getAndUpdate(worldLookup, ctx.blockX(), ctx.blockZ(), true);
+		return this.field.read(cell, worldLookup.getHeightmap());
 	}
 
 	@Override
 	public double minValue() {
-		return 0.0F;
+		return switch (this.field) {
+			case TEMPERATURE, MOISTURE, EROSION, WEIRDNESS -> -1.0F;
+			case CONTINENT -> Continentalness.MUSHROOM_FIELDS.min();
+			default -> 0.0F;
+		};
 	}
 
 	@Override
@@ -69,35 +94,19 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 	public static class Cache2d {
 		private long lastPos = Long.MAX_VALUE;
 		private Object lastLookupIdentity;
-		private boolean lastLoad;
-		private boolean lastClimate;
-		/** Whether a tile gave the cell when it was read last. */
-		boolean fromTile;
 		private final Cell cell = new Cell.BiomeSample();
-		@Nullable
-		private ChunkValues chunkValues;
 		
 		public Cell getAndUpdate(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate) {
-			return this.sampleQuart(lookup, blockX, blockZ, sampleClimate, this.loadsTiles());
-		}
-
-		Cell sampleQuart(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate, boolean load) {
 			blockX = QuartPos.toBlock(QuartPos.fromBlock(blockX));
 			blockZ = QuartPos.toBlock(QuartPos.fromBlock(blockZ));
-			return this.sampleBlock(lookup, blockX, blockZ, sampleClimate, load);
-		}
-
-		private Cell sampleBlock(WorldLookup lookup, int blockX, int blockZ, boolean sampleClimate, boolean load) {
+			
 			long packedPos = PosUtil.pack(blockX, blockZ);
-			// A search must recheck its deadline and lazy owner, even at the same position.
-			// Never reuse or publish a search sample across the boundary with generation.
-			Object lookupIdentity = lookup.inBoundedSearch() ? null : lookup.cacheIdentity();
-			if(lookupIdentity == null || this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity
-					|| this.lastLoad != load || this.lastClimate != sampleClimate) {
-				// A deferred search can unwind after resetting this shared cell.
-				this.lastLookupIdentity = null;
-				this.fromTile = lookup.applyCell(this.cell.reset(), blockX, blockZ, load, sampleClimate);
+			Object lookupIdentity = lookup.cacheIdentity();
+			if(this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity) {
+				lookup.applyCell(this.cell.reset(), blockX, blockZ, this.loadsTiles(), sampleClimate);
 				lookup.getHeightmap().fakeWaterBiomeResolver().apply(this.cell);
+				this.lastPos = packedPos;
+				this.lastLookupIdentity = lookupIdentity;
 				if (this.cell.fakeWaterBiome.isRiver()) {
 					this.cell.erosion = Erosion.LEVEL_6.mid();
 					this.cell.weirdness = Weirdness.VALLEY.mid();
@@ -105,88 +114,22 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 					this.cell.erosion = Erosion.LEVEL_3.mid();
 					this.cell.weirdness = Weirdness.VALLEY.mid();
 				}
-				if (this.cell.terrain == TerrainType.ISLAND_BEACH) {
-					this.cell.erosion = Erosion.LEVEL_4.mid();
-					this.cell.weirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.mid();
-					this.cell.temperature = Temperature.LEVEL_3.mid();
-					this.cell.moisture = Humidity.LEVEL_1.mid();
-				}
-				this.lastPos = packedPos;
-				this.lastLoad = load;
-				this.lastClimate = sampleClimate;
-				this.lastLookupIdentity = lookupIdentity;
 			}
 			return this.cell;
 		}
 
-		private ChunkValues chunkValues(Tile.Chunk chunk) {
-			ChunkValues values = this.chunkValues;
-			if (values == null || values.chunk != chunk) {
-				this.chunkValues = values = new ChunkValues(chunk);
-			}
-			return values;
-		}
-
-		/** Explicit tile-backed climate reads stay accurate even with filteredSamplers disabled. */
+		/** Whether a cell's tile is generated when it is not cached; the world's samplers read the uncached path instead. */
 		protected boolean loadsTiles() {
 			return false;
 		}
 	}
 	
-	/**
-	 * What the samplers of a NoiseChunk have read in its own chunk so far. The tile does not change, and noise asks for the height in every
-	 * block and biomes for the climate in every quart, so each column is worked out once.
-	 */
-	private static final class ChunkValues {
-		private static final int FIELDS = Field.values().length;
-		private final Tile.Chunk chunk;
-		/** By field and column, NaN where nothing was read yet. */
-		private final float[][] read = new float[FIELDS][];
-		private final Cell cell = new Cell();
-
-		private ChunkValues(Tile.Chunk chunk) {
-			this.chunk = chunk;
-		}
-
-		private static int column(int blockX, int blockZ) {
-			return (blockZ & 15) << 4 | blockX & 15;
-		}
-
-		private float[] columns(Field field) {
-			float[] columns = this.read[field.ordinal()];
-			if (columns == null) {
-				this.read[field.ordinal()] = columns = new float[16 * 16];
-				Arrays.fill(columns, Float.NaN);
-			}
-			return columns;
-		}
-
-		private float read(Field field, int blockX, int blockZ, Heightmap heightmap) {
-			float[] columns = this.columns(field);
-			int column = column(blockX, blockZ);
-			float value = columns[column];
-			if (Float.isNaN(value)) {
-				columns[column] = value = field.read(this.chunk.sample(field, blockX, blockZ, this.cell), heightmap);
-			}
-			return value;
-		}
-	}
-
 	public class CacheChunk implements MarkerFunction.Mapped {
 		@Nullable
 		private Tile.Chunk chunk;
 		private Cache2d cache2d;
 		private int chunkX, chunkZ;
-		/** This field's columns of {@link ChunkValues}, null before the first read in the own chunk. */
-		@Nullable
-		private float[] columns;
-		/** The value of the last column beside the own chunk that a tile gave: noise and aquifers read one from bottom to top. */
-		private double kept;
-		private int keptX, keptZ;
-		/** {@link WorldLookup#cacheIdentity} of the lookup that gave the kept value, null before the first one. */
-		@Nullable
-		private Object keptLookupIdentity;
-
+		
 		public CacheChunk(@Nullable Tile.Chunk chunk, @Nullable Cache2d cache2d, int chunkX, int chunkZ) {
 			this.chunk = chunk;
 			this.cache2d = cache2d != null ? cache2d : new Cache2d();
@@ -198,53 +141,16 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		public double compute(FunctionContext ctx) {
 			int blockX = ctx.blockX();
 			int blockZ = ctx.blockZ();
+			int chunkX = SectionPos.blockToSectionCoord(blockX);
+			int chunkZ = SectionPos.blockToSectionCoord(blockZ);
 			WorldLookup worldLookup = CellSampler.this.deferredLookup.get();
 			if(worldLookup == null) {
 				return 0.0D;
 			}
-			// Also for a value that was read before: this refuses a dimension whose landscape is gone.
-			Heightmap heightmap = worldLookup.getHeightmap();
-			// Asked at every read: a search can begin and end between two reads of one column.
-			boolean searching = worldLookup.inBoundedSearch();
-			boolean chunkBound = this.chunk != null && !searching;
-			if (chunkBound) {
-				if (this.chunkX == SectionPos.blockToSectionCoord(blockX) && this.chunkZ == SectionPos.blockToSectionCoord(blockZ)) {
-					return this.readOwn(blockX, blockZ, heightmap);
-				}
-				if (this.keptX == blockX && this.keptZ == blockZ && this.keptLookupIdentity == worldLookup.cacheIdentity()) {
-					return this.kept;
-				}
-			}
-			CellSamples land = searching ? HydrologySearch.landSamples() : null;
-			if (land != null) {
-				return land.read(CellSampler.this.field, worldLookup, blockX, blockZ);
-			}
-			boolean load = this.cache2d.loadsTiles() || worldLookup.requiresSamplerTile(this.chunk != null);
-			boolean fromTile = chunkBound && load;
-			// Aquifer centres can be off the quart grid. Both chunks must read the same block.
-			Cell cell = fromTile
-				? this.cache2d.sampleBlock(worldLookup, blockX, blockZ, false, true)
-				: this.cache2d.sampleQuart(worldLookup, blockX, blockZ, false, load);
-			double value = CellSampler.this.field.read(cell, heightmap);
-			// A value read without its tile is not kept: it changes when the tile is there.
-			return fromTile ? this.keep(worldLookup, blockX, blockZ, value) : value;
-		}
-
-		private float readOwn(int blockX, int blockZ, Heightmap heightmap) {
-			if (this.columns != null) {
-				float value = this.columns[ChunkValues.column(blockX, blockZ)];
-				if (!Float.isNaN(value)) return value;
-			}
-			ChunkValues values = this.cache2d.chunkValues(this.chunk);
-			this.columns = values.columns(CellSampler.this.field);
-			return values.read(CellSampler.this.field, blockX, blockZ, heightmap);
-		}
-
-		private double keep(WorldLookup lookup, int blockX, int blockZ, double value) {
-			this.keptLookupIdentity = lookup.cacheIdentity();
-			this.keptX = blockX;
-			this.keptZ = blockZ;
-			return this.kept = value;
+			Cell cell = (this.chunk != null && this.chunkX == chunkX && this.chunkZ == chunkZ) ? 
+				this.chunk.getCell(blockX, blockZ) :
+				this.cache2d.getAndUpdate(worldLookup, blockX, blockZ, true);
+			return CellSampler.this.field.read(cell, worldLookup.getHeightmap());
 		}
 
 		@Override
@@ -279,18 +185,15 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		},
 		CONTINENT("continent") {
 			
-			//TODO move this somewhere else
 			@Override
 			public float read(Cell cell, Heightmap heightmap) {
 				Levels levels = heightmap.levels();
 				ControlPoints controlPoints = heightmap.controlPoints();
-				
 				float deepOcean = controlPoints.deepOcean;
 				float shallowOcean = controlPoints.shallowOcean;
 				float beach = controlPoints.beach;
-				float coast = controlPoints.coast;
 				float inland = controlPoints.inland;
-				
+
 				FakeWaterBiomeTarget fakeWaterBiome = refreshFakeWaterBiome(cell, heightmap);
 				if (fakeWaterBiome.isRiver()) {
 					return Continentalness.NEAR_INLAND.mid();
@@ -298,35 +201,36 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 				if (fakeWaterBiome.isOcean()) {
 					return Continentalness.OCEAN.mid();
 				}
-				
-				if(cell.terrain == TerrainType.MUSHROOM_FIELDS) {
+
+				// Filters can move the shoreline after terrain selection. A carved freshwater bed
+				// below sea level is not open ocean, even when a narrow channel kept its land tag.
+				boolean ocean = cell.terrain.isDeepOcean() || cell.terrain.isShallowOcean();
+				boolean shore = cell.terrain.isCoast() || cell.terrain.getCategory() == TerrainCategory.ISLAND;
+				if ((ocean || shore) && cell.height <= levels.water && !FluvialLandform.holdsWater(cell.fluvialLandform)) {
+					if (cell.terrain.isDeepOcean()) {
+						if (deepOcean <= 0.0F) return Continentalness.DEEP_OCEAN.mid();
+						float alpha = NoiseUtil.clamp(cell.continentEdge / deepOcean, 0.0F, 1.0F);
+						return Math.min(DEEP_OCEAN_MAX, NoiseUtil.lerp(Continentalness.DEEP_OCEAN.min() + 0.05F, Continentalness.DEEP_OCEAN.max(), alpha));
+					}
+					if (shallowOcean <= deepOcean) return Continentalness.OCEAN.mid();
+					float edge = NoiseUtil.clamp(cell.continentEdge, deepOcean, shallowOcean);
+					float alpha = NoiseUtil.lerp(edge, deepOcean, shallowOcean, 0.0F, 0.98F);
+					return Math.max(SHALLOW_OCEAN_MIN, NoiseUtil.lerp(Continentalness.OCEAN.min(), Continentalness.OCEAN.max(), alpha));
+				}
+				if (cell.terrain == TerrainType.MUSHROOM_FIELDS) {
 					return Continentalness.MUSHROOM_FIELDS.mid();
 				}
-				
-				if(cell.terrain.isDeepOcean()) {
-					float alpha = NoiseUtil.clamp(cell.continentEdge, 0.0F, deepOcean);
-					alpha = NoiseUtil.lerp(alpha, 0.0F, deepOcean, 0.0F, 1.0F);
-					return NoiseUtil.lerp(Continentalness.DEEP_OCEAN.min() + 0.05F, Continentalness.DEEP_OCEAN.max(), alpha);					
+				if (ocean || cell.terrain == TerrainType.ISLAND_BEACH) {
+					return Continentalness.COAST.mid();
 				}
-				
-				if(cell.terrain.isShallowOcean()) {
-					float alpha = NoiseUtil.clamp(cell.continentEdge, deepOcean, shallowOcean);
-					alpha = NoiseUtil.lerp(alpha, deepOcean, shallowOcean, 0.0F, 0.98F);
-					return NoiseUtil.lerp(Continentalness.OCEAN.min(), Continentalness.OCEAN.max(), alpha);
-				}
-				
-				if(cell.terrain == TerrainType.ISLAND_BEACH) {
+				if (cell.terrain.getDelegate() == TerrainCategory.BEACH && cell.height + cell.beachNoise < levels.water(5)) {
+					if (beach <= shallowOcean) return Continentalness.COAST.mid();
 					float alpha = NoiseUtil.clamp(cell.continentEdge, shallowOcean, beach);
 					alpha = NoiseUtil.lerp(alpha, shallowOcean, beach, 0.0F, 1.0F);
-					return NoiseUtil.lerp(Continentalness.COAST.min(), Continentalness.COAST.min() + (Continentalness.COAST.max() - Continentalness.COAST.min()) * 0.3F, alpha);
+					return NoiseUtil.lerp(-0.185F, Continentalness.COAST.max(), alpha);
 				}
-				
-				if(cell.terrain.getDelegate() == TerrainCategory.BEACH && cell.height + cell.beachNoise < levels.water(5)) {
-					float alpha = NoiseUtil.clamp(cell.continentEdge, shallowOcean, beach);
-					alpha = NoiseUtil.lerp(alpha, shallowOcean, beach, 0.0F, 1.0F);
-					return NoiseUtil.lerp(Continentalness.COAST.min(), Continentalness.COAST.max(), alpha);
-				}
-			
+
+				if (inland <= beach) return Continentalness.NEAR_INLAND.mid();
 				float alpha = NoiseUtil.clamp(cell.continentEdge, beach, inland);
 				alpha = NoiseUtil.lerp(alpha, beach, inland, 0.0F, 1.0F);
 				return NoiseUtil.lerp(Continentalness.NEAR_INLAND.mid(), Continentalness.FAR_INLAND.max(), alpha);
@@ -343,9 +247,6 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 				if(fakeWaterBiome.isOcean()) {
 					return Erosion.LEVEL_3.mid();
 				}
-				if(cell.terrain == TerrainType.ISLAND_BEACH) {
-					return Erosion.LEVEL_4.mid();
-				}
 				return cell.erosion;
 			}
 		},
@@ -357,8 +258,11 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 				if(fakeWaterBiome.isRiver() || fakeWaterBiome.isOcean()) {
 					return Weirdness.VALLEY.mid();
 				}
-				if(cell.terrain == TerrainType.ISLAND_BEACH) {
-					return Weirdness.MID_SLICE_NORMAL_DESCENDING.mid();
+				// Use the low coast slice, leaving snowy, ordinary and hot beaches to multi-noise.
+				if (cell.height > heightmap.levels().water && !cell.erosionMask && !FluvialLandform.holdsWater(cell.fluvialLandform)
+						&& (cell.terrain == TerrainType.ISLAND_BEACH || cell.terrain == TerrainType.BEACH
+							|| cell.terrain.isShallowOcean() || cell.terrain.isDeepOcean())) {
+					return -0.15F;
 				}
 				return cell.weirdness;
 			}
@@ -374,9 +278,6 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			
 			@Override
 			public float read(Cell cell, Heightmap heightmap) {
-				if(cell.terrain == TerrainType.ISLAND_BEACH) {
-					return Temperature.LEVEL_3.mid();
-				}
 				return cell.temperature;
 			}
 		},
@@ -384,9 +285,6 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			
 			@Override
 			public float read(Cell cell, Heightmap heightmap) {
-				if(cell.terrain == TerrainType.ISLAND_BEACH) {
-					return Humidity.LEVEL_1.mid();
-				}
 				return cell.moisture;
 			}
 		},

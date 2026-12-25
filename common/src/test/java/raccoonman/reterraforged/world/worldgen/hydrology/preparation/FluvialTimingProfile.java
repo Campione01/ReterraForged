@@ -35,9 +35,11 @@ public final class FluvialTimingProfile {
 	}
 
 	public static void main(String[] args) throws IOException, InterruptedException {
-		if (args.length != 5 || !("default".equals(args[1]) || "owner".equals(args[1]))) {
-			throw new IllegalArgumentException("Usage: FluvialTimingProfile <owner-preset.json> <default|owner> <seed> <quality> <fresh-scratch>");
+		if ((args.length != 5 && args.length != 6) || !("default".equals(args[1]) || "owner".equals(args[1]))) {
+			throw new IllegalArgumentException("Usage: FluvialTimingProfile <owner-preset.json> <default|owner> <seed> <quality> <fresh-scratch> [workers]");
 		}
+		int workers = args.length == 6 ? Integer.parseInt(args[5]) : 16;
+		if (workers < 1 || workers > 128) throw new IllegalArgumentException("workers must be between 1 and 128");
 		String presetName = args[1];
 		long seed = Long.parseLong(args[2]);
 		FluvialQuality quality = FluvialQuality.valueOf(args[3].toUpperCase(Locale.ROOT));
@@ -46,7 +48,7 @@ public final class FluvialTimingProfile {
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		preset.fluvialErosion().quality = quality;
 		var request = new FluvialPreparationRequest(preset, TestContexts.noise(preset), seed);
-		var service = new FluvialPreparationService(freshScratch(Path.of(args[4])), WORKERS);
+		var service = new FluvialPreparationService(freshScratch(Path.of(args[4])), workers);
 		var progress = new ProgressTimes();
 		FluvialPreparationResult result;
 		long totalNanos;
@@ -58,7 +60,7 @@ public final class FluvialTimingProfile {
 			totalNanos = System.nanoTime() - started;
 			peakBytes = heap.sample();
 		}
-		String measured = row(presetName, seed, quality, result, progress, totalNanos, peakBytes);
+		String measured = row(presetName, seed, quality, workers, result, progress, totalNanos, peakBytes);
 		System.out.println("FLUVIAL_TIMING_HEADER " + HEADER);
 		System.out.println("FLUVIAL_TIMING_ROW " + measured);
 	}
@@ -78,7 +80,7 @@ public final class FluvialTimingProfile {
 		return Files.createDirectory(parent.resolve(path.getFileName()));
 	}
 
-	private static String row(String presetName, long seed, FluvialQuality quality, FluvialPreparationResult result,
+	private static String row(String presetName, long seed, FluvialQuality quality, int workers, FluvialPreparationResult result,
 		ProgressTimes progress, long totalNanos, long peakBytes) {
 		int ready = result.islands().size();
 		int planned = progress.plannedIslands;
@@ -101,12 +103,12 @@ public final class FluvialTimingProfile {
 		}
 		long terrainSamples = latticeNodes + driverSamples;
 		if (sampleMillis <= 0) throw new IllegalStateException("Sampling was below the IslandReport millisecond resolution");
-		String rate = String.format(Locale.ROOT, "%.3f", 1000.0 * terrainSamples / sampleMillis / WORKERS);
+		String rate = String.format(Locale.ROOT, "%.3f", 1000.0 * terrainSamples / sampleMillis / workers);
 		String hashes = result.islands().stream().map(report -> report.storedFormHash().value()).collect(Collectors.joining(";"));
 		// STORED_FORM is a subset of solve; its ending callback comes before the frozen core hashes the result.
-		return csv(presetName, seed, quality, WORKERS, planned, ready, latticeNodes, landNodes, excludedNodes, ownedNodes,
+		return csv(presetName, seed, quality, workers, planned, ready, latticeNodes, landNodes, excludedNodes, ownedNodes,
 			driverSamples, terrainSamples, rate, progress.millis(Stage.ANCHOR, 1), progress.millis(Stage.DOMAIN, 1),
-			progress.millis(Stage.LATTICE, 1), sampleMillis, solveMillis, progress.millis(Stage.STORED_FORM, ready),
+			progress.millis(Stage.LATTICE, ready + 1), sampleMillis, solveMillis, progress.millis(Stage.STORED_FORM, ready),
 			writeMillis, verifyMillis, progress.millis(Stage.MANIFEST, 1), millis(progress.publicationNanos), millis(totalNanos),
 			peakBytes, hashes, result.manifestKey().fingerprint().value());
 	}

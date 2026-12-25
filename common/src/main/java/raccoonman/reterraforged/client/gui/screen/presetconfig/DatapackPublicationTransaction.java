@@ -1,7 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -10,7 +9,6 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 
 public final class DatapackPublicationTransaction {
     private final LongSupplier previewRevision;
-    private final Supplier<Component> startLabel;
     private State state = State.IDLE;
     private String error = "";
     private @Nullable Component failureStatus;
@@ -21,13 +19,7 @@ public final class DatapackPublicationTransaction {
     }
 
     DatapackPublicationTransaction(LongSupplier previewRevision) {
-        this(previewRevision, () -> FluvialStartLabel.START);
-    }
-
-    /** {@code startLabel}: the footer action as the REALISTIC page shows it now, which the refusal of a Done without a result names. */
-    DatapackPublicationTransaction(LongSupplier previewRevision, Supplier<Component> startLabel) {
         this.previewRevision = previewRevision;
-        this.startLabel = startLabel;
     }
 
     public synchronized boolean begin(boolean ready) {
@@ -36,7 +28,7 @@ public final class DatapackPublicationTransaction {
         }
         if (!ready) {
             return this.fail("REALISTIC world creation requires the current READY fluvial result",
-                Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, this.startLabel.get()));
+                Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT));
         }
         this.state = State.EXPORTING;
         this.error = "";

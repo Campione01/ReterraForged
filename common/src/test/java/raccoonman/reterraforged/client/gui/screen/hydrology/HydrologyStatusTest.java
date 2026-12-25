@@ -64,7 +64,7 @@ class HydrologyStatusTest {
 		String[][] words = {
 			{ RTFTranslationKeys.GUI_HYDROLOGY_STATUS_COMPUTING, "Computing", "计算中" },
 			{ RTFTranslationKeys.GUI_HYDROLOGY_STATUS_LOCATING, "Locating", "定位中" },
-			{ RTFTranslationKeys.GUI_HYDROLOGY_STATUS_EXPLORING, "Locating nearby", "探索定位中" },
+			{ RTFTranslationKeys.GUI_HYDROLOGY_STATUS_EXPLORING, "Locating (player exploration)", "定位中（玩家探索）" },
 			{ RTFTranslationKeys.GUI_HYDROLOGY_STATUS_QUEUED, "Queued", "排队中" },
 			{ RTFTranslationKeys.GUI_HYDROLOGY_STATUS_IDLE, "Idle", "空闲" } };
 		for (String[] word : words) {

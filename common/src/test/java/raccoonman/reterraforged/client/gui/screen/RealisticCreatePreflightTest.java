@@ -115,6 +115,10 @@ class RealisticCreatePreflightTest {
 		assertEquals("20261126", state.getSeed());
 		assertEquals(PREPARED, state.getSettings().options().seed());
 		assertEquals(1, reopened[0], "back to Create World");
+		var verified = state.getSettings();
+		assertEquals(true, RealisticCreatePreflight.stillCurrent(verified, state));
+		seedBox.setValue(Long.toString(PREPARED ^ (1L << 52)));
+		assertEquals(false, RealisticCreatePreflight.stillCurrent(verified, state), "an old pass cannot press Create on a new seed");
 	}
 
 	private static void requireSeed(long seed) throws FluvialOverlayUnavailableException {

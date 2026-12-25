@@ -15,8 +15,6 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 public final class CoastalProfile {
     static final int STEP = 32;
     private static final int SPAN = 256;
-    /** Blocks a side of one cached window. Far fewer windows are kept than a whole island touches, so finish one before the next. */
-    public static final int WINDOW_BLOCKS = SPAN;
     // One extra knot on either side supplies identical three-knot support in adjacent patches.
     private static final int CORE = SPAN / STEP + 3;
     private static final int REACH = 384;

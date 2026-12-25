@@ -39,7 +39,6 @@ class LandmassStoreTerrainMigrationTest {
 	private static final IslandDomainFingerprint CURRENT_DOMAIN = new IslandDomainFingerprint(ArtifactFingerprint.hashUtf8("new domain").value());
 	private static final LandmassStore.LegacyTerrainIdentity PREDECESSOR = new LandmassStore.LegacyTerrainIdentity(OLD.inputFingerprint(), OLD_DOMAIN);
 	private static final int ALGORITHM = StoredFormFiles.PROD_ALGORITHM_VERSION;
-	private static final int OLDER = OlderBuildFiles.UNREADABLE_OLDER_ALGORITHM;
 
 	private static PreparedLandmass prepared;
 
@@ -155,7 +154,7 @@ class LandmassStoreTerrainMigrationTest {
 	@Test
 	void verifiesOlderProducerFilesEvenAfterDecisionNineteenClearsTheirSeedList() throws Exception {
 		Path retained = this.root.resolve("retained");
-		WorldRecord initial = seeded(retained, OLDER);
+		WorldRecord initial = seeded(retained, ALGORITHM - 1);
 		String id = initial.seeded().getFirst().domainId();
 		Path retainedSeed = LandmassStore.directory(retained).resolve(LandmassEntry.fileName(id));
 		byte[] oldEntry = Files.readAllBytes(retainedSeed);
@@ -166,7 +165,7 @@ class LandmassStoreTerrainMigrationTest {
 		assertArrayEquals(oldEntry, Files.readAllBytes(retainedSeed));
 
 		Path damaged = this.root.resolve("damaged");
-		WorldRecord stillNamed = seeded(damaged, OLDER);
+		WorldRecord stillNamed = seeded(damaged, ALGORITHM - 1);
 		Path directory = LandmassStore.directory(damaged);
 		Path damagedSeed = directory.resolve(LandmassEntry.fileName(stillNamed.seeded().getFirst().domainId()));
 		var parsed = LandmassEntry.parse(Files.readAllBytes(damagedSeed), stillNamed.seeded().getFirst().domainId());
@@ -179,7 +178,7 @@ class LandmassStoreTerrainMigrationTest {
 		LandmassStore.create(this.root, OLD, StoreLandmasses.NODE_BUDGET).finish();
 		LandmassStore migrated = migrate(this.root);
 		var details = prepared.details();
-		var files = OlderBuildFiles.write(migrated.directory(), CURRENT, details.domainId(), prepared.inputContentHash(), prepared.stored(), OLDER);
+		var files = OlderBuildFiles.write(migrated.directory(), CURRENT, details.domainId(), prepared.inputContentHash(), prepared.stored(), ALGORITHM - 1);
 		var older = OlderBuildFiles.explore(migrated.directory(), migrated.world().identityKey(), details.domainId(), files, details.nodeBudget(),
 			details.coarseLand(), details.enclosed(), details.riverContinents(), details.descriptor());
 		LandmassStore upgraded = migrate(this.root);

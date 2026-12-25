@@ -82,7 +82,7 @@ class FluvialOverlaySeamTest {
 	}
 
 	static int tileBorder() {
-		return Math.min(2, Math.max(1, preset.filters().erosion.dropletLifetime / 16));
+		return Math.max(1, (raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion.requiredRadius(preset.filters()) + 15) / 16);
 	}
 
 	static SyntheticOverlay overlay(SyntheticOverlay.Mode mode) {
@@ -170,10 +170,12 @@ class FluvialOverlaySeamTest {
 		}
 	}
 
-	// Takes a tile out of a context's cache, as its expiry does.
+	// Takes a tile out of a context's cache, as its expiry does: every chunk of it reported done.
 	static void forget(GeneratorContext context, int tileX, int tileZ) {
-		context.cache.drop(tileX, tileZ);
-		assertNull(context.cache.provideIfPresent(tileX, tileZ), "tile " + tileX + "," + tileZ + " does not leave the cache");
+		for (int drops = 0; context.cache.provideIfPresent(tileX, tileZ) != null; drops++) {
+			assertTrue(drops < 4096, "tile " + tileX + "," + tileZ + " does not leave the cache");
+			context.cache.drop(tileX, tileZ);
+		}
 	}
 
 	private static void checkAgreement(SyntheticOverlay full, boolean owned, byte expected, Cell tile, Cell plain, String where) {

@@ -12,10 +12,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
@@ -25,8 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReserva
  * cache, not reserved again by every lookup in flight; and once its flood is done the lookup holds nothing, although it has not
  * returned yet.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceReservationScopeTest {
 	private static final String FLOOD_A = "flood-A";
 	/** The sampling workers' tiles are counted as retained a moment before or after the workspace is read: that much may differ. */
@@ -55,15 +52,15 @@ class CanonicalSourceReservationScopeTest {
 				try {
 					if (stage == FloodStage.CLAIMED_FIRST) {
 						holdingFirst.countDown();
-						TestDeadlines.await(resume, 60, TimeUnit.SECONDS);
+						resume.await(60, TimeUnit.SECONDS);
 					} else if (stage == FloodStage.SEARCHED) {
 						searched.countDown();
-						TestDeadlines.await(finish, 60, TimeUnit.SECONDS);
+						finish.await(60, TimeUnit.SECONDS);
 					}
 				} catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			});
 			var a = pool.submit(() -> world.source.discoverCell(0, 0, LocalSeaRules.PROVISIONAL.trigger()));
-			assertTrue(TestDeadlines.await(holdingFirst, 60, TimeUnit.SECONDS));
+			assertTrue(holdingFirst.await(60, TimeUnit.SECONDS));
 			long retainedByB = 0;
 			if (publishB) {
 				long before = world.topology().retainedBytes();
@@ -72,10 +69,10 @@ class CanonicalSourceReservationScopeTest {
 				retainedByB = world.topology().retainedBytes() - before;
 			}
 			resume.countDown();
-			assertTrue(TestDeadlines.await(searched, 60, TimeUnit.SECONDS));
+			assertTrue(searched.await(60, TimeUnit.SECONDS));
 			long reserved = world.reservations.reserved();
 			finish.countDown();
-			assertEquals(1, TestDeadlines.get(a, 60, TimeUnit.SECONDS).plans().size());
+			assertEquals(1, a.get(60, TimeUnit.SECONDS).plans().size());
 			assertEquals(0, world.reservations.live(), "a finished lookup closed its reservation");
 			return new long[] {reserved, retainedByB};
 		} finally {

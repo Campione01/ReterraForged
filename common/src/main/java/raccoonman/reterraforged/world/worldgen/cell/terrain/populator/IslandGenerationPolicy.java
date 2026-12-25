@@ -2,11 +2,16 @@ package raccoonman.reterraforged.world.worldgen.cell.terrain.populator;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 
 public final class IslandGenerationPolicy {
+	public static final int ENHANCED_LANDSHAPE_REVISION = 3;
+
 	private IslandGenerationPolicy() {
 	}
 
@@ -15,8 +20,8 @@ public final class IslandGenerationPolicy {
 		return islands.enableArchipelago && islands.generationMode == IslandGenerationMode.ENHANCED;
 	}
 
-	public static int seedSalt(IslandGenerationMode mode, int worldSeed) {
-		return mode == IslandGenerationMode.ENHANCED ? worldSeed : 0;
+	public static int seedSalt(IslandGenerationMode mode, long worldSeed) {
+		return mode == IslandGenerationMode.ENHANCED ? (int) worldSeed : 0;
 	}
 
 	/**
@@ -59,6 +64,22 @@ public final class IslandGenerationPolicy {
 			return true;
 		}
 		return selection > 1.0F - chance;
+	}
+
+	/** Reconcile the ENHANCED shore before river carving, never after REALISTIC composition.
+	 * Local samplers use increasing mainland control points, not FTF's reversed island axis. */
+	public static void classifyShore(Cell cell, Levels levels, ControlPoints points) {
+		if (cell.height <= levels.water) {
+			if (isIslandTerrain(cell.terrain)) {
+				cell.terrain = TerrainType.SHALLOW_OCEAN;
+				cell.continentEdge = points.shallowOcean;
+			}
+		} else if (cell.terrain == TerrainType.ISLAND_BEACH
+				|| (cell.terrain == TerrainType.SHALLOW_OCEAN && cell.continentEdge >= points.shallowOcean)) {
+			// The inclusive ocean/coast endpoint is ambiguous in the multi-noise search.
+			cell.terrain = TerrainType.ISLAND_BEACH;
+			cell.continentEdge = Math.max(cell.continentEdge, points.beach);
+		}
 	}
 
 	public static boolean isIslandTerrain(Terrain terrain) {

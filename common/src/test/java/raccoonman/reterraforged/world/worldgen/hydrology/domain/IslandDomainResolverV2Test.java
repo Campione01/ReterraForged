@@ -10,7 +10,6 @@ import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 
@@ -95,7 +94,7 @@ class IslandDomainResolverV2Test {
 				if (taskThreads.add(Thread.currentThread())) {
 					started.countDown();
 					try {
-						if (!TestDeadlines.await(started, 5, TimeUnit.SECONDS)) throw new IllegalStateException("Not all band workers started");
+						if (!started.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Not all band workers started");
 					} catch (InterruptedException error) {
 						Thread.currentThread().interrupt();
 						throw new IllegalStateException(error);

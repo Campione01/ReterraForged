@@ -1,19 +1,9 @@
 package raccoonman.reterraforged.mixin;
 
-import java.util.Collection;
-import java.util.concurrent.CompletableFuture;
-import java.util.function.BooleanSupplier;
-
-import org.jetbrains.annotations.Nullable;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
@@ -22,124 +12,85 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.storage.ServerLevelData;
-import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.registries.RTFRegistries;
-import raccoonman.reterraforged.server.ExplorationHooks;
+import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
-import raccoonman.reterraforged.world.worldgen.HydrologySearch;
-import raccoonman.reterraforged.world.worldgen.LocateSearches;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.biome.RTFClimateSampler;
 import raccoonman.reterraforged.world.worldgen.cell.biome.spawn.SpawnFinderFix;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SpawnIsland;
-import raccoonman.reterraforged.world.worldgen.structure.locate.LevelStructureLocateService;
-import raccoonman.reterraforged.world.worldgen.structure.locate.LocateTickAccounting;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup;
+
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import net.minecraft.server.level.progress.ChunkProgressListener;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import raccoonman.reterraforged.world.worldgen.util.WorldGenTracker;
 
 @Mixin(MinecraftServer.class)
-class MixinMinecraftServer implements LocateTickAccounting.Host, LocateSearches.Host {
-	@Unique private @Nullable LocateTickAccounting reterraforged$locateTickAccounting;
-	@Unique private @Nullable LocateTickAccounting.ServerTickEvent reterraforged$locateServerTick;
-	@Unique private @Nullable LocateSearches reterraforged$locateSearches;
+class MixinMinecraftServer implements WorldGenTracker.Host {
+	@Unique private final WorldGenTracker reterraforged$tracker = new WorldGenTracker();
 
 	@Override
-	public @Nullable LocateTickAccounting reterraforged$locateTickAccounting(boolean create) {
-		if (create && this.reterraforged$locateTickAccounting == null) {
-			MinecraftServer server = (MinecraftServer) (Object) this;
-			this.reterraforged$locateTickAccounting = new LocateTickAccounting(server.getTickCount());
+	public WorldGenTracker reterraforged$metrics() { return this.reterraforged$tracker; }
+
+	@WrapMethod(method = "prepareLevels", require = 1)
+	private void reterraforged$measureSpawn(ChunkProgressListener listener, Operation<Void> original) {
+		long start = System.nanoTime();
+		original.call(listener);
+		this.reterraforged$tracker.preparedSpawn(System.nanoTime() - start);
+	}
+
+	@Inject(method = "stopServer", at = @At("RETURN"), require = 1)
+	private void reterraforged$report(CallbackInfo ci) {
+		String report = this.reterraforged$tracker.finish();
+		if (report != null) RTFCommon.LOGGER.info("{}", report);
+	}
+
+	@WrapOperation(method = "setInitialSpawn", at = @At(value = "INVOKE",
+		target = "Lnet/minecraft/world/level/biome/Climate$Sampler;findSpawnPosition()Lnet/minecraft/core/BlockPos;"), require = 1)
+	private static BlockPos reterraforged$findSpawnPosition(Climate.Sampler sampler, Operation<BlockPos> original,
+			ServerLevel level, ServerLevelData data, boolean bonusChest, boolean debug) {
+		RandomState state = level.getChunkSource().randomState();
+		if (!level.dimension().equals(Level.OVERWORLD) || !((Object) state instanceof RTFRandomState rtf)
+				|| !((Object) sampler instanceof RTFClimateSampler spawnSampler)) {
+			return original.call(sampler);
 		}
-		return this.reterraforged$locateTickAccounting;
-	}
-
-	@Override
-	public LocateSearches reterraforged$locateSearches() {
-		if (this.reterraforged$locateSearches == null) this.reterraforged$locateSearches = new LocateSearches();
-		return this.reterraforged$locateSearches;
-	}
-
-	@Inject(method = "tickChildren", at = @At("HEAD"))
-	private void reterraforged$serviceStructureLocate(BooleanSupplier haveTime, CallbackInfo callback) {
-		MinecraftServer server = (MinecraftServer) (Object) this;
-		if (this.reterraforged$locateTickAccounting != null) {
-			this.reterraforged$locateTickAccounting.advanceTo(server.getTickCount());
+		GeneratorContext context = rtf.generatorContext();
+		if (context == null) {
+			return original.call(sampler);
 		}
-		LevelStructureLocateService.tick(server);
-		if (this.reterraforged$locateSearches != null) this.reterraforged$locateSearches.tick();
-	}
-
-	@Inject(method = "tickServer", at = @At("HEAD"))
-	private void reterraforged$beginLocateServerTick(BooleanSupplier haveTime, CallbackInfo callback) {
-		this.reterraforged$locateServerTick = LocateTickAccounting.ServerTickEvent.start();
-	}
-
-	@Inject(method = "tickServer", at = @At("RETURN"))
-	private void reterraforged$endLocateServerTick(BooleanSupplier haveTime, CallbackInfo callback) {
-		if (this.reterraforged$locateServerTick != null) {
-			this.reterraforged$locateServerTick.finish(((MinecraftServer) (Object) this).getTickCount());
-			this.reterraforged$locateServerTick = null;
+		var preset = context.preset;
+		BlockPos center = preset.world().properties.spawnType.getSearchCenter(context);
+		spawnSampler.setSpawnSearchCenter(center);
+		spawnSampler.setSpawnPenaltyOrigin(SpawnFinderFix.penaltyOrigin(preset, center));
+		if (!(context.lookup instanceof StrongholdRingLookup)) {
+			return original.call(sampler);
 		}
-	}
-
-	@Inject(method = "stopServer", at = @At("HEAD"))
-	private void reterraforged$stopLocateSearches(CallbackInfo callback) {
-		if (this.reterraforged$locateSearches != null) this.reterraforged$locateSearches.close();
-	}
-
-	// The only wait in stopServer is that of the loop which runs until the levels have no chunk work left. Should another mod have replaced
-	// the loop, a stopping server only waits longer for landmasses (LazyFluvialOverlay.serverStopPass).
-	@Inject(method = "stopServer", require = 0,
-		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;waitUntilNextTick()V"))
-	private void reterraforged$passStopLoop(CallbackInfo callback) {
-		ExplorationHooks.serverStopPass((MinecraftServer) (Object) this);
-	}
-
-	@Inject(method = "stopServer", at = @At("RETURN"))
-	private void reterraforged$finishLocateTickAccounting(CallbackInfo callback) {
-		if (this.reterraforged$locateTickAccounting != null) {
-			this.reterraforged$locateTickAccounting.finish();
+		// Scope the actual invocation, including a sampler replaced by another mod. A manually selected spawn still
+		// uses the terrain-only search, but it is never moved to a prepared island by RTF.
+		long totalStarted = System.nanoTime();
+		long searchStarted = totalStarted;
+		BlockPos spawn = StrongholdRingLookup.fromTerrain(context.lookup, () -> original.call(sampler));
+		long searchNanos = System.nanoTime() - searchStarted;
+		long settleStarted = System.nanoTime();
+		if (!sampler.spawnTarget().isEmpty() && SpawnFinderFix.settlesOnLandscape(preset)) {
+			spawn = SpawnIsland.of(context, level.getSeed(), center).settle(spawn);
 		}
+		long settleNanos = System.nanoTime() - settleStarted;
+		// Start only the area vanilla can inspect immediately; chunk generation still waits for complete hydrology.
+		int x = spawn.getX() & ~15, z = spawn.getZ() & ~15;
+		long areaRequestStarted = System.nanoTime();
+		FluvialOverlay.request(context.generator.getFluvialOverlay(), x - 80, z - 80, x + 95, z + 95, FluvialOverlay.Priority.ARRIVAL);
+		long areaRequestNanos = System.nanoTime() - areaRequestStarted;
+		RTFCommon.LOGGER.info("Selected REALISTIC spawn search position {}, {}: spawnSearchMs={} spawnSettleMs={} "
+			+ "spawnAreaRequestMs={} totalMs={} before spawn chunk generation",
+			spawn.getX(), spawn.getZ(), millis(searchNanos), millis(settleNanos), millis(areaRequestNanos), millis(System.nanoTime() - totalStarted));
+		return spawn;
 	}
 
-	@Inject(method = "reloadResources", at = @At("RETURN"))
-	private void reterraforged$invalidateStructureLocate(Collection<String> packs, CallbackInfoReturnable<CompletableFuture<Void>> callback) {
-		LevelStructureLocateService.invalidateAfterReload((MinecraftServer) (Object) this, callback.getReturnValue());
-	}
-
-	@WrapMethod(method = "pollTask")
-	private boolean reterraforged$suspendSearchWhilePolling(Operation<Boolean> original) {
-		try (var suspended = HydrologySearch.suspend()) {
-			return original.call();
-		}
-	}
-
-	@Inject(
-		at = @At(
-			value = "INVOKE",
-			target = "Lnet/minecraft/world/level/biome/Climate$Sampler;findSpawnPosition()Lnet/minecraft/core/BlockPos;"
-		),
-		method = "setInitialSpawn"
-	)
-    private static void findSpawnPosition(ServerLevel serverLevel, ServerLevelData serverLevelData, boolean bl, boolean bl2, CallbackInfo callback) {
-		if(!serverLevel.dimension().equals(Level.OVERWORLD)) {
-			return;
-		}
-		RandomState randomState = serverLevel.getChunkSource().randomState();
-		Climate.Sampler sampler = randomState.sampler();
-		serverLevel.registryAccess().lookup(RTFRegistries.PRESET).flatMap((registry) -> {
-			return registry.get(Preset.KEY);
-		}).ifPresent((preset) -> {
-			if((Object) randomState instanceof RTFRandomState rtfRandomState && rtfRandomState.generatorContext() != null && (Object) sampler instanceof RTFClimateSampler rtfClimateSampler) {
-				BlockPos searchCenter = preset.value().world().properties.spawnType.getSearchCenter(rtfRandomState.generatorContext());
-				rtfClimateSampler.setSpawnSearchCenter(searchCenter);
-				rtfClimateSampler.setSpawnPenaltyOrigin(SpawnFinderFix.penaltyOrigin(preset.value(), searchCenter));
-				rtfClimateSampler.setSpawnLand(SpawnFinderFix.settlesOnLandscape(preset.value())
-					? spawnIsland(rtfRandomState.generatorContext(), serverLevel.getSeed(), searchCenter) : null);
-			}
-		});
-    }
-
-	// Only a REALISTIC world reaches this, so with REALISTIC off no hydrology class is loaded.
-	@Unique
-	private static RTFClimateSampler.SpawnLand spawnIsland(GeneratorContext context, long seed, BlockPos searchCenter) {
-		return SpawnIsland.of(context, seed, searchCenter);
+	private static long millis(long nanos) {
+		return nanos / 1_000_000L;
 	}
 }

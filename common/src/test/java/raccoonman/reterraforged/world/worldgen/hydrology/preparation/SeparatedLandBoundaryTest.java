@@ -72,7 +72,7 @@ class SeparatedLandBoundaryTest {
 		var input = SolveBackends.input(lattice, sampled.sampled(), context.preset.fluvialErosion(), SEED, 1, SolveControl.NONE, null);
 		input.network.areaChannel = 16.0 * 24 * 24;
 		var result = HydrologySolver.solveDetailed(input, false);
-		assertFalse(result.frozen.get(mouth), "the mouth is not frozen");
+		assertFalse(result.frozen[mouth], "the mouth is not frozen");
 		assertTrue(result.partition.foreignEndingChannels().isEmpty());
 		assertTrue(result.partition.unownedEndingChannels().isEmpty());
 		ChannelNetwork.Reach river = result.network.reaches.stream()
@@ -85,7 +85,7 @@ class SeparatedLandBoundaryTest {
 		var divide = HydrologySolver.solveDetailed(new HydrologyInput(input.originX, input.originZ, input.spacing, input.width, input.height,
 			input.seaLevel, input.baseElevation, foreign, input.owned, input.erodibility, input.rain, input.erosion, input.network, input.read,
 			input.control, input.threadFactory, input.boundaryMode), false);
-		assertTrue(divide.frozen.get(mouth));
+		assertTrue(divide.frozen[mouth]);
 		assertFalse(divide.partition.foreignEndingChannels().isEmpty());
 	}
 
@@ -125,8 +125,8 @@ class SeparatedLandBoundaryTest {
 			elevation, kinds.nodeKind(), kinds.owned(), rock, rain, ErosionParameters.builder().set("threads", "1").build(),
 			new ChannelNetwork.Parameters(), new ReadParameters(), null, null, HydrologyInput.BoundaryMode.OWNED_DIVIDE);
 		var result = HydrologySolver.solveDetailed(input, false);
-		assertTrue(result.foreignFrozen.get(own));
-		assertTrue(result.foreignFrozen.get(inner));
+		assertTrue(result.foreignFrozen[own]);
+		assertTrue(result.foreignFrozen[inner]);
 	}
 
 	private static HydrologyDomainDescriptor resolve(TerrainSurfaceSampler terrain, int x, int z) {

@@ -76,39 +76,4 @@ class ViewportRequestsTest {
 		requests.reset();
 		assertFalse(requests.poll(10_000));
 	}
-
-	// A settings slider or a zoom slider dragged for a second, a step every frame, while each frame takes 300 ms to compute.
-	@Test
-	void aDraggedSliderComputesItsFinalStateOnce() {
-		ViewportRequests requests = new ViewportRequests();
-		List<Long> submitted = new ArrayList<>();
-		long lastEdit = 62 * 16;
-		long finishAt = -1;
-		for (long now = 0; now <= 4_000; now += 16) {
-			if (now <= lastEdit) requests.changed(now);
-			if (finishAt >= 0 && now >= finishAt) {
-				requests.finished();
-				finishAt = -1;
-			}
-			if (requests.poll(now)) {
-				submitted.add(now);
-				finishAt = now + 300;
-			}
-		}
-		assertTrue(submitted.size() < 1_000 / 16 / 4, "far fewer frames than slider steps: " + submitted);
-		assertEquals(1, submitted.stream().filter(at -> at >= lastEdit).count(), "the final state is computed once: " + submitted);
-		assertTrue(submitted.getLast() - lastEdit <= ViewportRequests.MAX_WAIT_MILLIS, "and soon after the slider stops: " + submitted);
-	}
-
-	@Test
-	void aFrameAskedForAtOnceCoversWhatWaitedAndComputesUntilFinished() {
-		ViewportRequests requests = new ViewportRequests();
-		requests.changed(0);
-		requests.submitted();
-		assertFalse(requests.poll(10_000), "the frame asked for at once already shows the edit");
-		requests.changed(20_000);
-		assertFalse(requests.poll(20_000 + ViewportRequests.DEBOUNCE_MILLIS), "it still computes");
-		requests.finished();
-		assertTrue(requests.poll(20_000 + ViewportRequests.DEBOUNCE_MILLIS), "the next edit follows once it is done");
-	}
 }

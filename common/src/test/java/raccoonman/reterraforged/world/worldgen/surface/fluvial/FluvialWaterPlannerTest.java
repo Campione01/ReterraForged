@@ -3,15 +3,12 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.lang.management.ManagementFactory;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 
-import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -60,124 +57,6 @@ class FluvialWaterPlannerTest {
 		}
 		assertEquals(read.size(), calls[0], "each column is sampled once");
 		return plan;
-	}
-
-	@Test
-	void sparseStepDoesNotAllocateTheTrialCascadeSquare() {
-		var cell = new Cell();
-		FluvialWaterPlanner.ColumnSampler pair = (x, z) -> {
-			cell.reset();
-			if (z == MIN_Z && (x == MIN_X || x == MIN_X + 1)) {
-				cell.height = height(78);
-				cell.fluvialLandform = FluvialLandform.LAKE;
-				cell.fluvialWaterLevel = height(x == MIN_X ? 81 : 80);
-			}
-			return cell;
-		};
-		var threads = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
-		assumeTrue(threads != null && threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
-			"requires per-thread allocation counts");
-		// Warm the ordinary path, then subtract the same halo and dense settle without reach tracing.
-		FluvialWaterPlanner.plan(LEVELS, pair, MIN_X, MIN_Z);
-		long before = threads.getCurrentThreadAllocatedBytes();
-		var direct = FluvialWaterPlanner.plan(LEVELS, pair, MIN_X, MIN_Z, FluvialWaterPlanner.Freezer.NEVER,
-			FluvialWaterPlanner.SETTLE_RADIUS, false);
-		long between = threads.getCurrentThreadAllocatedBytes();
-		var traced = FluvialWaterPlanner.plan(LEVELS, pair, MIN_X, MIN_Z);
-		long extra = threads.getCurrentThreadAllocatedBytes() - between - (between - before);
-		assertEquals(direct, traced);
-		assertTrue(traced.hasWater(col(1, 0)));
-		// One seed needs a small frontier. The trial FIFO alone would consume 140 x 140 ints.
-		assertTrue(extra < 64 * 1024L, () -> "reach tracing allocated " + extra + " extra bytes");
-	}
-
-	@Test
-	void trialBandsKeepTheOriginalStepTraceAndEveryProfileByte() {
-		// A local bed keeps the dense reference small even at a million and across the old key's 21-bit boundary.
-		for (int datum : new int[]{80, 1_000_000, (1 << 21) - 1028}) {
-			var expected = new java.util.ArrayList<Long>();
-			var actual = new java.util.ArrayList<Long>();
-			var amounts = new java.util.ArrayList<Long>();
-			var old = FluvialWaterPlanner.plan(LEVELS, steps(datum, expected), MIN_X, MIN_Z);
-			var trial = FluvialWaterPlanner.planTrial(LEVELS, steps(datum, actual), MIN_X, MIN_Z, amounts::add);
-			assertEquals(expected, actual);
-			assertEquals(expected.size(), new HashSet<>(actual).size());
-			assertTrue(expected.size() > 2500);
-			assertTrue(java.util.Collections.max(amounts) > amounts.getFirst());
-			assertTrue(java.util.Collections.max(amounts) <= FluvialWaterPlanner.aprioriTrialFluidBytes(3297, 2913, 12));
-			assertEquals(WaterPlan.aprioriTrialBytes(), trial.actualTrialBytes());
-			assertEquals(old, trial);
-			for (int i = 0; i < WaterPlan.COLUMNS; i++) {
-				assertEquals(old.waterTop(i), trial.waterTop(i));
-				org.junit.jupiter.api.Assertions.assertArrayEquals(old.profile(i), trial.profile(i));
-			}
-		}
-	}
-
-	private static FluvialWaterPlanner.ColumnSampler steps(int datum, java.util.List<Long> calls) {
-		var cell = new Cell();
-		return (x, z) -> {
-			calls.add((long) x << 32 | Integer.toUnsignedLong(z));
-			int dx = x - MIN_X, dz = z - MIN_Z;
-			cell.reset();
-			cell.height = height(datum - 5);
-			if (dx >= -40 && dx <= 75 && dz >= -14 && dz <= 31) {
-				int distance = dz - 6;
-				int level = distance < 0 || distance < 9 && dx > 34 + distance * 3 ? 12
-					: dx < 4 ? 0 : dx <= 7 ? 2 : 4;
-				cell.fluvialLandform = FluvialLandform.LAKE;
-				cell.fluvialWaterLevel = height(datum + level);
-			}
-			return cell;
-		};
-	}
-
-	@Test
-	void warmCapacityIsIndependentOfTheVerticalRange() {
-		var cell = new Cell();
-		cell.height = height(-3071);
-		cell.fluvialLandform = FluvialLandform.LAKE;
-		cell.fluvialWaterLevel = 1_000_000f / LEVELS.worldHeight;
-		var grants = new java.util.ArrayList<Long>();
-		var samples = new java.util.ArrayList<Long>();
-		var trial = FluvialWaterPlanner.planTrial(LEVELS, (x, z) -> {
-			samples.add((long) x << 32 | Integer.toUnsignedLong(z));
-			return cell;
-		}, MIN_X, MIN_Z, grants::add);
-		// The legacy 50 x 50 x 1,003,071 state overflows int. A level, unfrozen lake has only
-		// sources above the truncated bed, with a single bed plug in every column.
-		var expected = new WaterPlan(MIN_X, MIN_Z, true);
-		for (int i = 0; i < WaterPlan.COLUMNS; i++) {
-			expected.setWater(i, -3070, 1_000_000, FluvialLandform.LAKE, WaterColumnType.STILL);
-			expected.setSeal(i, -3070, -3070);
-			expected.trialProfile(i, 1_000_000, 1_000_000, WaterPlan.SOURCE);
-		}
-		// Keep the comparison and any failure message compact, even for million-block profiles.
-		assertTrue(expected.equals(trial), "uniform deep lake differs from the all-source plan");
-		assertEquals(levelLakeSamples(), samples);
-		assertEquals(FluvialWaterPlanner.actualTrialFluidBytes(0), java.util.Collections.max(grants));
-		assertTrue(FluvialWaterPlanner.aprioriTrialFluidBytes(3297, 2913, 12) < (384L << 20));
-		assertTrue(FluvialWaterPlanner.aprioriTrialFluidBytes(2785, 2857, 16) < (384L << 20));
-	}
-
-	private static java.util.List<Long> levelLakeSamples() {
-		// The 50 x 50 halo is read first. Only the fed ring needs another face outside it.
-		var expected = new java.util.ArrayList<Long>();
-		int west = MIN_X - 17, east = MIN_X + 32, north = MIN_Z - 17, south = MIN_Z + 32;
-		for (int z = north; z <= south; z++) {
-			for (int x = west; x <= east; x++) {
-				expected.add((long) x << 32 | Integer.toUnsignedLong(z));
-			}
-		}
-		for (int z = north; z <= south; z++) {
-			for (int x = west; x <= east; x++) {
-				if (x == west) expected.add((long) (west - 1) << 32 | Integer.toUnsignedLong(z));
-				if (x == east) expected.add((long) (east + 1) << 32 | Integer.toUnsignedLong(z));
-				if (z == north) expected.add((long) x << 32 | Integer.toUnsignedLong(north - 1));
-				if (z == south) expected.add((long) x << 32 | Integer.toUnsignedLong(south + 1));
-			}
-		}
-		return expected;
 	}
 
 	static float height(int y) {

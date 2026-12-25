@@ -2,18 +2,12 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.lang.ref.Reference;
-import java.lang.ref.ReferenceQueue;
-import java.lang.ref.WeakReference;
 import java.nio.file.Path;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
-import java.util.function.BiFunction;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
@@ -44,125 +38,18 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileSource;
  */
 public final class RasterTileCache implements TileSource {
 	public static final int DEFAULT_CAPACITY = 96;
-	private static final Accounting MEMORY = new Accounting();
-
-	/**
-	 * Array charges across raster caches. Decoding covers the indexed encoded blob, not codec scratch. Evicted tiles
-	 * stay charged until the collector clears their weak references, which can be later than the last read.
-	 * These diagnostics are neither a reservation nor a heap bound.
-	 */
-	public record MemoryUsage(long decodingBytes, long cachedBytes, long evictedBytes) {
-	}
-
-	/** A concurrent sample. Each load is observed in one state, without stopping readers or requesting collection. */
-	public static MemoryUsage memoryUsage() {
-		return MEMORY.snapshot();
-	}
-
-	/** The array charge includes a header and the payload rounded up to a multiple of 16 bytes. */
-	public static long arrayBytes(long payload) {
-		if (payload < 0) throw new IllegalArgumentException("Negative array payload");
-		return Math.addExact(32L, Math.addExact(payload, 15L) & ~15L);
-	}
-
-	/** All primitive arrays of one decoded tile. The codec allocates a distinct array for each present layer. */
-	public static long tileBytes(StoredForm.Tile tile) {
-		return Math.addExact(layerBytes(tile), joinBytes(tile));
-	}
-
-	private static long layerBytes(StoredForm.Tile tile) {
-		long bytes = arrayBytes(Math.multiplyExact((long) tile.dz.length, Short.BYTES));
-		bytes = Math.addExact(bytes, arrayBytes(tile.flags.length));
-		if (tile.zFinal != null) bytes = Math.addExact(bytes, arrayBytes(Math.multiplyExact((long) tile.zFinal.length, Short.BYTES)));
-		if (tile.lake != null) bytes = Math.addExact(bytes, arrayBytes(Math.multiplyExact((long) tile.lake.length, Short.BYTES)));
-		if (tile.rock != null) bytes = Math.addExact(bytes, arrayBytes(tile.rock.length));
-		if (tile.alluvium != null) bytes = Math.addExact(bytes, arrayBytes(tile.alluvium.length));
-		if (tile.flags2 != null) bytes = Math.addExact(bytes, arrayBytes(tile.flags2.length));
-		if (tile.landLaid != null) bytes = Math.addExact(bytes, arrayBytes(Math.multiplyExact((long) tile.landLaid.length, Float.BYTES)));
-		if (tile.beltCorrection != null) bytes = Math.addExact(bytes, arrayBytes(Math.multiplyExact((long) tile.beltCorrection.length, Short.BYTES)));
-		if (tile.support2 != null) bytes = Math.addExact(bytes, arrayBytes(tile.support2.length));
-		return bytes;
-	}
-
-	private static long joinBytes(StoredForm.Tile tile) {
-		// DrainageTile.bytes() is the combined payload of equal-length long[] and double[] arrays.
-		return tile.joins == null ? 0 : Math.multiplyExact(2L, arrayBytes(tile.joins.bytes() / 2L));
-	}
-
-	// A load cannot keep its cache, tile or joins alive. Losing the whole cache without release() also ends ownership.
-	private static final class Charge extends WeakReference<RasterTileCache> {
-		final long encodedBytes;
-		Payload joins;
-		volatile Payload tile;
-
-		Charge(RasterTileCache cache, int length) {
-			super(cache);
-			this.encodedBytes = arrayBytes(length);
-		}
-
-		void decoded(StoredForm.Tile value, ReferenceQueue<Object> retired) {
-			// BlockSample can keep its last DrainageTile independently. Publish both charges in one volatile write.
-			if (value.joins != null) this.joins = new Payload(value.joins, retired, this, joinBytes(value));
-			this.tile = new Payload(value, retired, this, layerBytes(value));
-		}
-
-		long liveBytes() {
-			long layers = this.tile.liveBytes();
-			return this.joins == null ? layers : Math.addExact(layers, this.joins.liveBytes());
-		}
-	}
-
-	private static final class Payload extends WeakReference<Object> {
-		final Charge charge;
-		final long bytes;
-
-		Payload(Object value, ReferenceQueue<Object> retired, Charge charge, long bytes) {
-			super(value, retired);
-			this.charge = charge;
-			this.bytes = bytes;
-		}
-
-		long liveBytes() {
-			return this.refersTo(null) ? 0 : this.bytes;
-		}
-	}
-
-	static final class Accounting {
-		private final Set<Charge> active = ConcurrentHashMap.newKeySet();
-		private final ReferenceQueue<Object> retired = new ReferenceQueue<>();
-
-		private void drain() {
-			for (Reference<?> ref; (ref = this.retired.poll()) != null;) {
-				Charge charge = ((Payload) ref).charge;
-				if (charge.tile != null && charge.liveBytes() == 0) this.active.remove(charge);
-			}
-		}
-
-		MemoryUsage snapshot() {
-			this.drain();
-			long decoding = 0, cached = 0, evicted = 0;
-			for (Charge charge : this.active) {
-				if (charge.tile == null) decoding = Math.addExact(decoding, charge.encodedBytes);
-				else if (charge.refersTo(null)) evicted = Math.addExact(evicted, charge.liveBytes());
-				else cached = Math.addExact(cached, charge.liveBytes());
-			}
-			return new MemoryUsage(decoding, cached, evicted);
-		}
-	}
 
 	private static final class Entry {
 		final StoredForm.Tile tile;
-		final Charge charge;
 		volatile boolean used = true;
 
-		Entry(StoredForm.Tile tile, Charge charge) {
+		Entry(StoredForm.Tile tile) {
 			this.tile = tile;
-			this.charge = charge;
 		}
 	}
 
 	@FunctionalInterface
-	interface Reader {
+	private interface Reader {
 		StoredForm.Tile read(int tx, int tz) throws IOException;
 	}
 
@@ -193,8 +80,6 @@ public final class RasterTileCache implements TileSource {
 	}
 
 	private final Reader reader;
-	private final BiFunction<Integer, Integer, RasterContainer.TileMetadata> metadata;
-	private final Accounting accounting;
 	private final String domainId;
 	private final int tilesX, tilesZ, capacity;
 	private final boolean[] present, allOwned;
@@ -205,23 +90,21 @@ public final class RasterTileCache implements TileSource {
 
 	/** The caller keeps {@code raster} open for the life of this cache. */
 	public RasterTileCache(RasterContainer raster, int capacity) {
-		this(raster.header(), raster::tileMetadata, (tx, tz) -> StoredFormFiles.readTile(raster, tx, tz), capacity, MEMORY);
+		this(raster.header(), raster::tileMetadata, (tx, tz) -> StoredFormFiles.readTile(raster, tx, tz), capacity);
 	}
 
 	/** Over the raster at {@code path}, verified as {@code index}; no file stays open between loads. */
 	public RasterTileCache(Path path, RasterContainer.VerifiedIndex index, int capacity) {
 		this(index.header(), index::tileMetadata,
-			(tx, tz) -> StoredFormFiles.toStoredTile(tx, tz, index.readTile(path, tx, tz)), capacity, MEMORY);
+			(tx, tz) -> StoredFormFiles.toStoredTile(tx, tz, index.readTile(path, tx, tz)), capacity);
 	}
 
-	RasterTileCache(RasterContainer.Header header, BiFunction<Integer, Integer, RasterContainer.TileMetadata> metadata, Reader reader,
-		int capacity, Accounting accounting) {
+	private RasterTileCache(RasterContainer.Header header, java.util.function.BiFunction<Integer, Integer, RasterContainer.TileMetadata> metadata, Reader reader,
+		int capacity) {
 		if (capacity < 1) {
 			throw new IllegalArgumentException("A tile cache needs room for at least one tile");
 		}
 		this.reader = reader;
-		this.metadata = metadata;
-		this.accounting = accounting;
 		this.domainId = header.domainId();
 		this.capacity = capacity;
 		this.tilesX = header.tilesX();
@@ -237,12 +120,6 @@ public final class RasterTileCache implements TileSource {
 			}
 		}
 		this.slots = new AtomicReferenceArray<>(count);
-	}
-
-	/** Arrays owned by the cache itself, separate from the file index and decoded payloads. */
-	public long directoryBytes() {
-		return Math.addExact(Math.multiplyExact(2L, arrayBytes(this.present.length)),
-			arrayBytes(Math.multiplyExact(8L, this.slots.length())));
 	}
 
 	public int capacity() {
@@ -309,33 +186,25 @@ public final class RasterTileCache implements TileSource {
 	private StoredForm.Tile load(int index, int tx, int tz, CompletableFuture<StoredForm.Tile> mine) {
 		this.reserve();
 		StoredForm.Tile tile;
-		Charge charge = null;
 		try {
-			this.accounting.drain();
-			charge = new Charge(this, this.metadata.apply(tx, tz).length());
-			this.accounting.active.add(charge);
 			tile = this.reader.read(tx, tz);
 			if (tile == null) {
 				throw new IOException("the tile index says present but the raster returned no tile");
 			}
-			Entry entry = new Entry(tile, charge);
-			charge.decoded(tile, this.accounting.retired);
-			this.loads.incrementAndGet();
-			this.slots.set(index, entry);
 		} catch (IOException | RuntimeException | Error failure) {
-			if (charge != null) this.accounting.active.remove(charge);
 			this.slots.compareAndSet(index, mine, null);
 			this.resident.decrementAndGet();
-			if (failure instanceof Error error) {
-				mine.completeExceptionally(error);
-				throw error;
-			}
 			RuntimeException thrown = failure instanceof IOException io
 				? new TileUnavailableException(this.domainId, tx, tz, io)
-				: (RuntimeException) failure;
+				: failure instanceof RuntimeException runtime ? runtime : new RuntimeException(failure);
 			mine.completeExceptionally(thrown);
+			if (failure instanceof Error error) {
+				throw error;
+			}
 			throw thrown;
 		}
+		this.loads.incrementAndGet();
+		this.slots.set(index, new Entry(tile));
 		mine.complete(tile);
 		return tile;
 	}
@@ -345,7 +214,6 @@ public final class RasterTileCache implements TileSource {
 			return (StoredForm.Tile) loading.join();
 		} catch (CompletionException failed) {
 			Throwable cause = failed.getCause();
-			if (cause instanceof Error error) throw error;
 			throw cause instanceof RuntimeException runtime ? runtime : failed;
 		}
 	}
@@ -375,7 +243,6 @@ public final class RasterTileCache implements TileSource {
 				if (entry.used) {
 					entry.used = false;
 				} else if (this.slots.compareAndSet(index, entry, null)) {
-					entry.charge.clear();
 					this.resident.decrementAndGet();
 					return true;
 				}
@@ -388,7 +255,6 @@ public final class RasterTileCache implements TileSource {
 	public void release() {
 		for (int index = 0; index < this.slots.length(); index++) {
 			if (this.slots.get(index) instanceof Entry entry && this.slots.compareAndSet(index, entry, null)) {
-				entry.charge.clear();
 				this.resident.decrementAndGet();
 			}
 		}

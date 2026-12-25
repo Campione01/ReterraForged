@@ -12,7 +12,6 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseData;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
@@ -41,16 +40,7 @@ public final class TestContexts {
 	}
 
 	public static Preset preset() {
-		var preset = Presets.makeRTFDefault();
-		// Existing synthetic solver and stored-world fixtures pin legacy runoff.
-		preset.fluvialErosion().runoffProfile = FluvialRunoffProfile.LEGACY;
-		return preset;
-	}
-
-	/** This preset in a world of these rules, also of rules above WorldRules.CURRENT that no world has yet. Shares its groups of settings with the preset. */
-	public static Preset withRules(Preset preset, int rulesVersion) {
-		return new Preset(preset.world(), preset.surface(), preset.caves(), preset.climate(), preset.terrain(), preset.island(), preset.fakeWaterBiomes(), preset.rivers(),
-			preset.filters(), preset.structures(), preset.miscellaneous(), preset.fluvialErosion(), preset.overworldTerrainOverrides(), rulesVersion, preset.biomes());
+		return Presets.makeRTFDefault();
 	}
 
 	public static GeneratorContext cached(int seed) {

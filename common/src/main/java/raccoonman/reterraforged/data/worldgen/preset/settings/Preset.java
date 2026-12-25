@@ -25,6 +25,7 @@ import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.world.level.dimension.LevelStem;
 import raccoonman.reterraforged.data.worldgen.compat.terrablender.TBNoiseRouterData;
 import raccoonman.reterraforged.data.worldgen.preset.PresetBiomeData;
+import raccoonman.reterraforged.data.worldgen.preset.PresetBiomeModifierData;
 import raccoonman.reterraforged.data.worldgen.preset.PresetConfiguredCarvers;
 import raccoonman.reterraforged.data.worldgen.preset.PresetConfiguredFeatures;
 import raccoonman.reterraforged.data.worldgen.preset.PresetDimensionTypes;
@@ -36,13 +37,12 @@ import raccoonman.reterraforged.data.worldgen.preset.PresetPlacedFeatures;
 import raccoonman.reterraforged.data.worldgen.preset.PresetStructureRuleData;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.registries.RTFRegistries;
+import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifier;
+import raccoonman.reterraforged.world.worldgen.biome.modifier.BiomeModifiers;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
 
-/**
- * {@code rulesVersion} says which rules the world of this preset follows; {@link WorldRules} has the numbers and how a rule asks.
- */
-public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings caves, ClimateSettings climate, TerrainSettings terrain, IslandSettings island, FakeWaterBiomeSettings fakeWaterBiomes, RiverSettings rivers, FilterSettings filters, StructureSettings structures, MiscellaneousSettings miscellaneous, FluvialErosionSettings fluvialErosion, Map<ResourceLocation, OverworldTerrainOverride> overworldTerrainOverrides, int rulesVersion, BiomeSettings biomes) {
+public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings caves, ClimateSettings climate, TerrainSettings terrain, IslandSettings island, FakeWaterBiomeSettings fakeWaterBiomes, RiverSettings rivers, FilterSettings filters, StructureSettings structures, MiscellaneousSettings miscellaneous, FluvialErosionSettings fluvialErosion, Map<ResourceLocation, OverworldTerrainOverride> overworldTerrainOverrides) {
 	// Preserve the original field group and its JSON field order.
 	private static final MapCodec<Preset> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		WorldSettings.CODEC.fieldOf("world").forGetter(Preset::world),
@@ -62,9 +62,7 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		BASE_CODEC.forGetter(preset -> preset),
 		fluvialErosionField().forGetter(Preset::fluvialErosion),
 		Codec.unboundedMap(ResourceLocation.CODEC, OverworldTerrainOverride.CODEC)
-			.optionalFieldOf("overworldTerrainOverrides", Map.of()).forGetter(Preset::overworldTerrainOverrides),
-		PresetCodecs.omittedAtDefault(WorldRules.CODEC, WorldRules.KEY, WorldRules.ORIGINAL).forGetter(Preset::rulesVersion),
-		BiomeSettings.FIELD.forGetter(Preset::biomes)
+			.optionalFieldOf("overworldTerrainOverrides", Map.of()).forGetter(Preset::overworldTerrainOverrides)
 	).apply(instance, Preset::withExtraSettings));
 	
 	@Deprecated
@@ -75,7 +73,7 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	}
 
 	public Preset(WorldSettings world, SurfaceSettings surface, CaveSettings caves, ClimateSettings climate, TerrainSettings terrain, IslandSettings island, FakeWaterBiomeSettings fakeWaterBiomes, RiverSettings rivers, FilterSettings filters, StructureSettings structures, MiscellaneousSettings miscellaneous, FluvialErosionSettings fluvialErosion) {
-		this(world, surface, caves, climate, terrain, island, fakeWaterBiomes, rivers, filters, structures, miscellaneous, fluvialErosion, Map.of(), WorldRules.ORIGINAL, new BiomeSettings());
+		this(world, surface, caves, climate, terrain, island, fakeWaterBiomes, rivers, filters, structures, miscellaneous, fluvialErosion, Map.of());
 	}
 
 	public Preset {
@@ -83,43 +81,11 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	}
 
 	public Preset withOverworldTerrainOverrides(Map<ResourceLocation, OverworldTerrainOverride> overrides) {
-		return this.withExtraSettings(this.fluvialErosion, overrides, this.rulesVersion, this.biomes);
+		return this.withExtraSettings(this.fluvialErosion, overrides);
 	}
 
-	public Preset withFluvialErosion(FluvialErosionSettings settings) {
-		return this.withExtraSettings(settings, this.overworldTerrainOverrides, this.rulesVersion, this.biomes);
-	}
-
-	public Preset withBiomes(BiomeSettings settings) {
-		return this.withExtraSettings(this.fluvialErosion, this.overworldTerrainOverrides, this.rulesVersion, settings);
-	}
-
-	/** Whether RTF shares the land of this world out among the biome mods, by {@link #biomes()} and in a climate sized to its continents. */
-	public boolean managesBiomes() {
-		return this.rulesVersion >= WorldRules.BIOME_MANAGEMENT && this.biomes.enabled;
-	}
-
-	/** A copy of {@link #terrain()} as the landforms of this world follow it: from {@link WorldRules#TERRAIN_SCALES} on within its limits, before it with those scales at 1.0. */
-	public TerrainSettings landforms() {
-		TerrainSettings settings = this.terrain.copy();
-		if (this.rulesVersion >= WorldRules.TERRAIN_SCALES) {
-			settings.limitHorizontalScales();
-		} else {
-			settings.resetAddedScales();
-		}
-		return settings;
-	}
-
-	/**
-	 * This preset as a world that does not exist yet gets it, with the present rules; never for the preset of an existing world. The
-	 * result shares its groups of settings with this one.
-	 */
-	public Preset forNewWorld() {
-		return this.withExtraSettings(this.fluvialErosion, this.overworldTerrainOverrides, WorldRules.CURRENT, this.biomes);
-	}
-
-	private Preset withExtraSettings(FluvialErosionSettings settings, Map<ResourceLocation, OverworldTerrainOverride> overrides, int rulesVersion, BiomeSettings biomes) {
-		return new Preset(this.world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers, this.filters, this.structures, this.miscellaneous, settings, overrides, rulesVersion, biomes);
+	private Preset withExtraSettings(FluvialErosionSettings settings, Map<ResourceLocation, OverworldTerrainOverride> overrides) {
+		return new Preset(this.world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers, this.filters, this.structures, this.miscellaneous, settings, overrides);
 	}
 
 	private static MapCodec<FluvialErosionSettings> fluvialErosionField() {
@@ -136,14 +102,24 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	}
 	
 	public Preset copy() {
-		return new Preset(this.world.copy(), this.surface.copy(), this.caves.copy(), this.climate.copy(), this.terrain.copy(), this.island.copy(), this.fakeWaterBiomes.copy(), this.rivers.copy(), this.filters.copy(), this.structures.copy(), this.miscellaneous.copy(), this.fluvialErosion.copy(), this.overworldTerrainOverrides, this.rulesVersion, this.biomes.copy());
+		return new Preset(this.world.copy(), this.surface.copy(), this.caves.copy(), this.climate.copy(), this.terrain.copy(), this.island.copy(), this.fakeWaterBiomes.copy(), this.rivers.copy(), this.filters.copy(), this.structures.copy(), this.miscellaneous.copy(), this.fluvialErosion.copy(), this.overworldTerrainOverrides);
 	}
 
-	@SuppressWarnings("unchecked")
 	public HolderLookup.Provider buildPatch(RegistryAccess registries) {
+		return this.buildPatch(registries, false);
+	}
+
+	/** Builds the preset patch for datapack serialization, using holders owned by the patch for the generated overworld stem. */
+	public HolderLookup.Provider buildDatapackPatch(RegistryAccess registries) {
+		return this.buildPatch(registries, true);
+	}
+
+	private HolderLookup.Provider buildPatch(RegistryAccess registries, boolean datapackSerialization) {
+		this.world.controlPoints.requireValid();
 		RegistrySetBuilder builder = new RegistrySetBuilder();
 		this.addPatch(builder, RTFRegistries.PRESET, (preset, ctx) -> ctx.register(KEY, preset));
 		this.addPatch(builder, RTFRegistries.NOISE, PresetNoiseData::bootstrap);
+		this.addPatch(builder, BiomeModifiers.registryKey(), PresetBiomeModifierData::bootstrap);
 		this.addPatch(builder, RTFRegistries.STRUCTURE_RULE, PresetStructureRuleData::bootstrap);
 		this.addPatch(builder, Registries.CONFIGURED_FEATURE, (preset, ctx) -> {
 			PresetConfiguredFeatures.bootstrap(preset, ctx);
@@ -159,28 +135,32 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 			TBNoiseRouterData.bootstrap(ctx);
 		});
 		this.addPatch(builder, Registries.NOISE_SETTINGS, PresetNoiseGeneratorSettings::bootstrap);
-		builder.add(Registries.LEVEL_STEM, ctx -> PresetLevelStems.bootstrap(ctx, registries));
+		builder.add(Registries.LEVEL_STEM, ctx -> PresetLevelStems.bootstrap(ctx, registries, datapackSerialization));
 
 		Cloner.Factory factory = new Cloner.Factory();
-		RegistryDataLoader.WORLDGEN_REGISTRIES.forEach(registryData -> registryData.runWithArguments(factory::addCodec));
-		// 添加其他已加载的注册表，确保所有注册表都有克隆器
-		registries.registries().forEach(entry -> {
-			ResourceKey<? extends Registry<?>> key = entry.key();
-			Registry<?> registry = entry.value();
-			try {
-				Codec<?> codec = registry.byNameCodec();
-				// 未经检查的转换，但这是安全的，因为编解码器与注册表类型匹配
-				factory.addCodec((ResourceKey) key, (Codec) codec);
-			} catch (UnsupportedOperationException e) {
-				// 某些注册表可能没有byNameCodec，忽略
-			}
+		RegistryAccess source = patchSource(PresetLevelStems.withStemRegistry(registries), factory);
+		return builder.buildPatch(RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY), source, factory).patches();
+	}
+
+	// A registry's namespace says nothing about whether we can clone its values. A by-name
+	// codec only resolves references and must not replace the world's direct element codec.
+	static RegistryAccess patchSource(RegistryAccess registries, Cloner.Factory factory) {
+		var supported = new java.util.HashSet<ResourceKey<? extends Registry<?>>>();
+		RegistryDataLoader.WORLDGEN_REGISTRIES.forEach(data -> {
+			data.runWithArguments(factory::addCodec);
+			supported.add(data.key());
 		});
+		if (supported.add(Registries.STRUCTURE_SET)) {
+			factory.addCodec(Registries.STRUCTURE_SET, net.minecraft.world.level.levelgen.structure.StructureSet.DIRECT_CODEC);
+		}
 		factory.addCodec(Registries.LEVEL_STEM, LevelStem.CODEC);
 		factory.addCodec(RTFRegistries.NOISE, Noise.DIRECT_CODEC);
+		factory.addCodec(BiomeModifiers.registryKey(), BiomeModifiers.registryCodec());
 		factory.addCodec(RTFRegistries.STRUCTURE_RULE, StructureRule.DIRECT_CODEC);
 		factory.addCodec(RTFRegistries.PRESET, Preset.DIRECT_CODEC);
-		return builder.buildPatch(RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY),
-			PresetLevelStems.withStemRegistry(registries), factory).patches();
+		Collections.addAll(supported, Registries.LEVEL_STEM, RTFRegistries.NOISE, BiomeModifiers.registryKey(),
+			RTFRegistries.STRUCTURE_RULE, RTFRegistries.PRESET);
+		return new RegistryAccess.ImmutableRegistryAccess(registries.registries().filter(entry -> supported.contains(entry.key())));
 	}
 	
 	private <T> void addPatch(RegistrySetBuilder builder, ResourceKey<? extends Registry<T>> key, Patch<T> patch) {

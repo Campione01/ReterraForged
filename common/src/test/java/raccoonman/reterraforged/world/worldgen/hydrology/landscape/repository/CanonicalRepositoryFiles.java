@@ -11,7 +11,6 @@ import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
@@ -27,11 +26,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipCodec;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /**
- * Writes current canonical transport for reader fixtures. The decoded payload and sampled-input provenance are retained.
+ * Canonical transport adapter for reader fixtures, not a new canonical solve. Only temporary envelopes/identity are rewritten;
+ * the old core payload and sampled-input provenance are retained and the stored-form hash must stay exactly equal.
  */
 public record CanonicalRepositoryFiles(Path storeRoot, HydrologyArtifactStore store, FluvialRepository.Identity identity,
 	StoredFormFiles.Written written, WorldFluvialManifest.V3 manifest, HydrologyDomainDescriptor descriptor,
@@ -74,17 +73,6 @@ public record CanonicalRepositoryFiles(Path storeRoot, HydrologyArtifactStore st
 
 	public static CanonicalRepositoryFiles rekey(HydrologyArtifactStore source, WorldFluvialManifest.V3 original, FluvialRepository.Identity identity,
 		Geometry geometry, Path targetRoot, int nodeBudget) throws IOException {
-		return rekey(source, original, identity, geometry, targetRoot, nodeBudget, false);
-	}
-
-	/** Republishes a verified archival payload whose stored header predates the current writer. */
-	public static CanonicalRepositoryFiles rekeyHistorical(HydrologyArtifactStore source, WorldFluvialManifest.V3 original, FluvialRepository.Identity identity,
-		Geometry geometry, Path targetRoot, int nodeBudget) throws IOException {
-		return rekey(source, original, identity, geometry, targetRoot, nodeBudget, true);
-	}
-
-	private static CanonicalRepositoryFiles rekey(HydrologyArtifactStore source, WorldFluvialManifest.V3 original, FluvialRepository.Identity identity,
-		Geometry geometry, Path targetRoot, int nodeBudget, boolean upgradeStoredFormat) throws IOException {
 		var descriptor = geometry.descriptor();
 		if (original.islandCount() != 1 || original.worldSeed() != identity.seed() || descriptor.seed() != identity.seed()
 			|| !original.inputFingerprint().equals(identity.inputFingerprint())) {
@@ -94,14 +82,11 @@ public record CanonicalRepositoryFiles(Path storeRoot, HydrologyArtifactStore st
 		var island = original.island(0);
 		var oldHeader = RasterContainer.peekHeader(source.directory().resolve(island.rasterKey().fileName()), island.rasterKey(), FluvialRepository.LIMITS);
 		var stored = StoredFormFiles.read(source, FluvialRepository.LIMITS, island.rasterKey(), island.vectorsKey());
-		if (!oldHeader.storedFormHash().equals(island.storedFormHash())) throw new AssertionError("The original manifest does not name the decoded payload");
-		var writable = upgradeStoredFormat ? stored.withCurrentVersion() : stored;
-		var expectedHash = writable == stored ? island.storedFormHash() : ArtifactFingerprint.parse(ContentHash.of(writable));
 		var destination = new HydrologyArtifactStore(targetRoot, FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
 		String id = descriptor.id().value();
 		var written = StoredFormFiles.write(destination, identity.seed(), identity.inputFingerprint(), identity.settingsFingerprint(), id,
-			identity.unitsPerNormalized(), oldHeader.inputContentHash(), writable);
-		if (!written.storedFormHash().equals(expectedHash)) throw new AssertionError("Canonical transport changed the stored-form payload");
+			identity.unitsPerNormalized(), oldHeader.inputContentHash(), stored);
+		if (!written.storedFormHash().equals(island.storedFormHash())) throw new AssertionError("D9 transport adaptation changed the frozen stored-form payload");
 		var updated = new WorldFluvialManifest.IslandEntryV3(0, id, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
 			island.originX(), island.originZ(), island.width(), island.height(), island.spacing(), island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(),
 			island.enclosed(), island.riverContinents());

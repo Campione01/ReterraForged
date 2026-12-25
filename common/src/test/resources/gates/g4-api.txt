@@ -55,7 +55,8 @@ CellSampler$Marker|public_java.lang.String_toString() member
 CellSampler$Marker|public_net.minecraft.util.KeyDispatchDataCodec<raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler$Marker>_codec() member
 CellSampler$Marker|public_raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler$Field_field() member
 CellSampler$Marker|public_static_final_com.mojang.serialization.MapCodec<raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler$Marker>_CODEC field
-CellSampler|class public_record:implements:raccoonman.reterraforged.world.worldgen.densityfunction.MarkerFunction$Mapped
+# accepted local C2ME compatibility contract from upstream PR #223: marker unwrapping interface and post-wrapNew injection timing
+CellSampler|class public_record:implements:raccoonman.reterraforged.world.worldgen.densityfunction.MarkerFunction$Mapped:implements:raccoonman.reterraforged.world.worldgen.densityfunction.RTFCellFunction
 CellSampler|public_<init>(java.util.function.Supplier<raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup>,raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler$Field) member
 CellSampler|public_boolean_equals(java.lang.Object) member
 CellSampler|public_double_compute(net.minecraft.world.level.levelgen.DensityFunction$FunctionContext) member
@@ -160,7 +161,7 @@ MixinChunkMap|public_void_close(org.spongepowered.asm.mixin.injection.callback.C
 MixinNoiseChunk|@NoiseChunk(Lnet/minecraft/world/level/levelgen/RandomState;ILnet/minecraft/world/level/levelgen/RandomState;II)Lnet/minecraft/world/level/levelgen/NoiseRouter; Lorg/spongepowered/asm/mixin/injection/Redirect;{at=Lorg/spongepowered/asm/mixin/injection/At;{value=INVOKE,target=Lnet/minecraft/world/level/levelgen/RandomState;router()Lnet/minecraft/world/level/levelgen/NoiseRouter;},method=[<init>]}
 MixinNoiseChunk|@class Lorg/spongepowered/asm/mixin/Mixin;{value=[Lnet/minecraft/world/level/levelgen/NoiseChunk;]}
 MixinNoiseChunk|@modifyFluidPicker(Lnet/minecraft/world/level/levelgen/Aquifer$FluidPicker;ILnet/minecraft/world/level/levelgen/RandomState;IILnet/minecraft/world/level/levelgen/NoiseSettings;Lnet/minecraft/world/level/levelgen/DensityFunctions$BeardifierOrMarker;Lnet/minecraft/world/level/levelgen/NoiseGeneratorSettings;)Lnet/minecraft/world/level/levelgen/Aquifer$FluidPicker; Lorg/spongepowered/asm/mixin/injection/ModifyVariable;{method=[<init>],at=Lorg/spongepowered/asm/mixin/injection/At;{value=HEAD},name=[fluidPicker],index=7,ordinal=0,argsOnly=true}
-MixinNoiseChunk|@wrapNew(Lnet/minecraft/world/level/levelgen/DensityFunction;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V Lorg/spongepowered/asm/mixin/injection/Inject;{at=[Lorg/spongepowered/asm/mixin/injection/At;{value=HEAD}],method=[wrapNew],cancellable=true}
+MixinNoiseChunk|@wrapNew(Lnet/minecraft/world/level/levelgen/DensityFunction;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V Lorg/spongepowered/asm/mixin/injection/Inject;{at=[Lorg/spongepowered/asm/mixin/injection/At;{value=RETURN}],method=[wrapNew],cancellable=true}
 MixinNoiseChunk|class package_class
 MixinNoiseChunk|package_<init>() member
 MixinNoiseChunk|package_int_firstNoiseX field

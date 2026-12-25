@@ -1,0 +1,98 @@
+1.现在，碎石坡数值能够正确地在山体上生成碎石坡。这使得在世界生成过程中，除了裸露的石头之外，还能呈现更多样的多材质堆积效果。
+https://github.com/ETcodehome/FreeTerraForged/pull/140
+2.地下生物群系现在支持多层堆叠，显著提升了超深世界中洞穴生物群系的多样性。新增预设滑块，可更好地控制地下生物群系。
+https://github.com/ETcodehome/FreeTerraForged/pull/152
+3.河流现在具有方向性（预设控制），将从山源流向大海。河流可以推动船只。轻微的粒子特效会显示水流方向。未添加任何自定义方块。
+https://github.com/ETcodehome/FreeTerraForged/pull/106
+4.	生物群系预览器现在会显示游戏中实际生成的生物群系，而不是之前令人困惑的 BiomeType，后者与游戏中的生物群系对应关系不清晰。此外，还新增了对主流生物群系库 Biolith、Lithostitched 和 Terrablender 的支持。
+https://github.com/ETcodehome/FreeTerraForged/pull/180
+5.通过调整预设滑块，可以实现更多样化的山峰，从而为用户配置的山峰设置增加变化性。
+https://github.com/ETcodehome/FreeTerraForged/pull/95
+6.海洋深度可在世界深度和海平面的 10 个方块范围内进行配置。
+https://github.com/ETcodehome/FreeTerraForged/pull/97
+7.动态矿石生成机制会兼顾超深/超高的世界以及浅世界（而不仅仅是原版游戏的矿石生成范围）。第三方矿石供应商提供的矿石生成方案也会被采纳，并且只会生成在其指定的范围内。
+https://github.com/ETcodehome/FreeTerraForged/pull/187
+8.改进了岛屿生成机制，以生成更少尖锐、更有趣、更多样化的岛屿。
+https://github.com/ETcodehome/FreeTerraForged/pull/207
+9.增加额外的气候和点样本缓存以减少噪声产生的重新计算
+https://github.com/ETcodehome/FreeTerraForged/pull/132
+10.减少线程锁是防止 JDK 25 相关死锁的副作用。
+https://github.com/ETcodehome/FreeTerraForged/pull/148
+11.大幅提升了生物群落预览性能，尤其是在复杂的模组组合下。
+https://github.com/ETcodehome/FreeTerraForged/pull/204
+12.改进了对 C2ME 密度函数编译的支持。
+https://github.com/ETcodehome/FreeTerraForged/pull/223
+13.显著减少了进入世界前的世界生成进度启动延迟
+https://github.com/ETcodehome/FreeTerraForged/pull/228
+14.审判室、古代城市和海底遗迹会根据世界的高度和深度动态放置。
+https://github.com/ETcodehome/FreeTerraForged/pull/97
+15.提高了预览窗口中生成位置更新的可靠性
+https://github.com/ETcodehome/FreeTerraForged/pull/135
+16.提高了与 NeoForge 上添加生物群系修改器的模组的兼容性
+https://github.com/ETcodehome/FreeTerraForged/pull/151
+17.现在，在超高超深的星球上，洞穴特征的放置更加可靠了。
+https://github.com/ETcodehome/FreeTerraForged/pull/154
+18.修复了岛屿海滩错误地归类为热带草原生物群落的问题。
+https://github.com/ETcodehome/FreeTerraForged/pull/160
+19.已防止因在用户界面中将所有控制点设置为零而导致的崩溃。
+https://github.com/ETcodehome/FreeTerraForged/pull/167
+20.解决了由于传递给生物群落选择逻辑的生物群落描述不准确而导致的各种生物群落问题。
+https://github.com/ETcodehome/FreeTerraForged/pull/170
+21.取消了河流区域的手动控制，提高了河流周围生物群落生成的可靠性。
+https://github.com/ETcodehome/FreeTerraForged/pull/180
+22.使流体拾取器能够识别海洋，因此用户配置的高熔岩水平将不再消除海洋。
+https://github.com/ETcodehome/FreeTerraForged/pull/182
+23.海洋遗迹不再能在海平面以上生成流体块。
+https://github.com/ETcodehome/FreeTerraForged/pull/182
+24.修复了因鼠标滚轮滚动预览而导致的预览缩放级别罕见回弹问题。
+https://github.com/ETcodehome/FreeTerraForged/pull/189
+25.设置页面切换时预览画面出现黑屏闪烁的问题已得到解决。
+https://github.com/ETcodehome/FreeTerraForged/pull/191
+26.修复了高程和地形预览范围映射，以适应超深和超高的世界
+https://github.com/ETcodehome/FreeTerraForged/pull/193
+27.阻止洞穴生物群落从地下生物群落带渗漏出来
+https://github.com/ETcodehome/FreeTerraForged/pull/201
+28.防止了 Worley Edge 噪声生成过程中罕见的除以零崩溃。
+https://github.com/ETcodehome/FreeTerraForged/pull/216
+29.古道遗迹现在掩埋得更加可靠了。
+https://github.com/ETcodehome/FreeTerraForged/pull/221
+30.防止岛屿周围生物群落分类不当，从而避免陆地上出现海洋结构。
+https://github.com/ETcodehome/FreeTerraForged/pull/232
+31.解决了加载器之间模组元数据不一致的问题
+https://github.com/ETcodehome/FreeTerraForged/pull/233
+32.64 位种子不再被错误地截断为 32 位种子。
+https://github.com/ETcodehome/FreeTerraForged/pull/236
+33.在日志中新增了原生生成性能指标报告
+https://github.com/ETcodehome/FreeTerraForged/pull/132
+34.预览中按世界高度区域截断后，现在突出显示荧光粉色
+https://github.com/ETcodehome/FreeTerraForged/pull/136
+35.现在可以通过右键单击来浏览预览，而无需移动当前生成点。单击鼠标中键将重新定位生成点。
+https://github.com/ETcodehome/FreeTerraForged/pull/137
+36.现在可以在预设编辑界面输入和重新生成种子。
+https://github.com/ETcodehome/FreeTerraForged/pull/139
+37.在预设界面或主世界编辑菜单中输入的种子会在两个方向上保持同步。
+https://github.com/ETcodehome/FreeTerraForged/pull/142
+38.对预设列表界面进行了大幅重构，提升了用户体验。预设现在默认保留。
+https://github.com/ETcodehome/FreeTerraForged/pull/155
+39.为预设添加了更完善的时间戳管理，并预先填充了重命名字段。
+https://github.com/ETcodehome/FreeTerraForged/pull/175
+40.现在，预览渲染模式的工具提示对于每种模式都是唯一的，显示与该视图类型相关的值。
+https://github.com/ETcodehome/FreeTerraForged/pull/180
+41.改进的3D预览深度透视效果，防止立面拉伸
+https://github.com/ETcodehome/FreeTerraForged/pull/200
+42.增加了对旧版预设的处理，并改进了相关的用户界面元素
+https://github.com/ETcodehome/FreeTerraForged/pull/231
+43.已改进与扩展主世界维度的模组（例如 Eternal Starlight
+https://github.com/ETcodehome/FreeTerraForged/pull/122
+44.已改进向 Minecraft 命名空间注入新内容的模组的兼容性
+https://github.com/ETcodehome/FreeTerraForged/pull/123
+45./locate structure minecraft:swamp_hut 不再导致 RTF 崩溃。此更改还意味着建筑物的生成更加可靠
+https://github.com/ETcodehome/FreeTerraForged/pull/127
+46.历史结构控制功能已被禁用，因为它们实际上并未实现其功能，因此无法正常工作
+https://github.com/ETcodehome/FreeTerraForged/pull/128
+47.在3D河流中，船只可以逆流而上而不会沉没，从而更有利于生存
+https://github.com/ETcodehome/FreeTerraForged/pull/103
+48.性能改进
+Racoonman2 又名 Bozo，实现了显著（17%）的生成速度优化
+79.预设页面现在采用颜色编码，以便更轻松地区分不同的预设。灰色预设为旧版预设，绿色为当前默认预设，金色为自定义预设，浅绿色为社区贡献预设。
+

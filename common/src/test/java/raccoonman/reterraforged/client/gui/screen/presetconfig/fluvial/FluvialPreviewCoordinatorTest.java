@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -22,10 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.MemoryDecision;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.WallSeconds;
 
 /** The transition table of PIPELINE-SPEC 4.2, row by row, and the rule that a result that is not current is never drawn. */
 class FluvialPreviewCoordinatorTest {
@@ -76,10 +72,13 @@ class FluvialPreviewCoordinatorTest {
 			assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "reverted: READY without a new run");
 			assertNotNull(this.coordinator.drawnOverlay());
 		}
-		this.coordinator.updateDraft(true, MOVED_ON_ISLAND);
-		assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "a spawn moved on island 0 keeps the result current");
-		assertTrue(this.coordinator.readyFor(MOVED_ON_ISLAND));
-		assertEquals(1, this.computation.started.size(), "no change ever starts work");
+		this.coordinator.updateDraft(true, null);
+		assertEquals(FluvialPreviewState.STALE, this.coordinator.state(), "an incomplete seed has no draft and cannot keep a result ready");
+		assertNull(this.coordinator.drawnOverlay(), "an invalid seed must immediately hide the previous overlay");
+		assertFalse(this.coordinator.readyFor(null));
+		this.coordinator.updateDraft(true, DRAFT);
+		assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "restoring the prior valid seed restores its matching result");
+		assertNotNull(this.coordinator.drawnOverlay());
 		assertEquals(0, result.released.get());
 	}
 
@@ -208,14 +207,12 @@ class FluvialPreviewCoordinatorTest {
 		assertNull(this.coordinator.drawnResult());
 		assertEquals("changed settings failed", this.coordinator.error());
 		assertSame(failure, this.coordinator.failure());
-		assertFalse(this.coordinator.display().draftBound(), "An ordinary failure uses the regular toast");
 		assertEquals(0, previous.released.get());
 
 		this.coordinator.updateDraft(true, DRAFT);
 		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
 		assertEquals("changed settings failed", this.coordinator.error());
 		assertSame(failure, this.coordinator.failure());
-		assertSame(failure, this.coordinator.display().failure(), "Only a forecast is specific to a draft");
 		this.coordinator.updateDraft(true, OTHER_SETTINGS);
 		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
 		this.assertNextStartClearsFailure();
@@ -255,7 +252,7 @@ class FluvialPreviewCoordinatorTest {
 		this.coordinator.start(this.computation);
 		FakeResult fresh = new FakeResult("hash-2", DRAFT);
 		this.computation.last().completion.complete(fresh);
-		this.coordinator.frameFailed(new IOException("overlay could not be opened"));
+		this.coordinator.frameFailed("overlay could not be opened");
 		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state());
 		assertEquals(1, fresh.released.get());
 		assertNull(this.coordinator.drawnOverlay());
@@ -271,271 +268,6 @@ class FluvialPreviewCoordinatorTest {
 		this.coordinator.tick();
 		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state(), "30 s without both frames");
 		assertEquals(1, slow.released.get());
-	}
-
-	@Test
-	void verifiedTimeoutPromotesOnlyTheMatchingDraftAndClearsAfterBothFrames() {
-		var previous = this.readyWith("old");
-		var current = publishUntilTimeout(true);
-		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
-		assertSame(current, this.coordinator.readyResult(DRAFT));
-		assertTrue(this.coordinator.readyFor(DRAFT));
-		assertEquals(1, previous.released.get());
-		assertEquals(0, current.released.get());
-		assertNull(this.coordinator.failure());
-		assertEquals("", this.coordinator.error());
-		assertTrue(this.coordinator.display().previewNotice() instanceof FluvialPreviewCoordinator.PreviewTimeout);
-		this.coordinator.frameShown(true, "old");
-		this.coordinator.frameShown(false, "new");
-		assertNotNull(this.coordinator.display().previewNotice());
-		this.coordinator.frameShown(true, "new");
-		assertNull(this.coordinator.display().previewNotice());
-		assertSame(current, this.coordinator.readyResult(DRAFT));
-
-		// Removing verification sends the identical timeout through the old failPublication path.
-		var discarded = publishUntilTimeout(false);
-		assertThrows(AssertionError.class, () -> assertSame(discarded, this.coordinator.readyResult(DRAFT)));
-		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state());
-		assertEquals(1, discarded.released.get());
-		assertNull(this.coordinator.display().previewNotice());
-	}
-
-	private FakeResult publishUntilTimeout(boolean verified) {
-		this.coordinator.start(this.computation);
-		var result = new FakeResult("new", DRAFT, verified);
-		this.computation.last().completion.complete(result);
-		this.now.addAndGet(FluvialPreviewCoordinator.PUBLICATION_TIMEOUT_MILLIS + 1);
-		this.coordinator.tick();
-		return result;
-	}
-
-	@Test
-	void verifiedFrameMemoryFailureKeepsTheResultButAnUnverifiedOneIsReleased() {
-		var memory = new IOException("frame", new OutOfMemoryError("Direct buffer memory"));
-		this.coordinator.updateDraft(true, DRAFT);
-		this.coordinator.start(this.computation);
-		var result = new FakeResult("verified", DRAFT, true);
-		this.computation.last().completion.complete(result);
-		this.coordinator.frameFailed(memory);
-		assertSame(result, this.coordinator.readyResult(DRAFT));
-		assertTrue(FluvialMessages.memoryFailure(this.coordinator.display().previewNotice()));
-		assertFalse(this.coordinator.display().previewFailed());
-		assertEquals(0, result.released.get());
-		this.coordinator.frameShown(true, "verified");
-		this.coordinator.frameShown(false, "verified");
-		assertNull(this.coordinator.display().previewNotice());
-
-		this.coordinator.start(this.computation);
-		var unverified = new FakeResult("unverified", DRAFT);
-		this.computation.last().completion.complete(unverified);
-		this.coordinator.frameFailed(memory);
-		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state());
-		assertFalse(this.coordinator.display().previewFailed());
-		assertEquals(1, unverified.released.get());
-		assertThrows(AssertionError.class, () -> assertSame(unverified, this.coordinator.readyResult(DRAFT)));
-	}
-
-	@Test
-	void changedDraftStaysStaleAndALateTypedMemoryFailureReplacesTheLoadingNotice() {
-		this.coordinator.updateDraft(true, DRAFT);
-		this.coordinator.start(this.computation);
-		this.computation.last().completion.complete(new FakeResult("verified", DRAFT, true));
-		this.coordinator.updateDraft(true, OTHER_SETTINGS);
-		this.now.addAndGet(FluvialPreviewCoordinator.PUBLICATION_TIMEOUT_MILLIS + 1);
-		this.coordinator.tick();
-		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
-		assertThrows(AssertionError.class, () -> assertTrue(this.coordinator.readyFor(OTHER_SETTINGS)));
-		assertNull(this.coordinator.display().previewNotice());
-		this.coordinator.updateDraft(true, DRAFT);
-		var failure = FluvialPreparationRefusedException.previewMemory(new OutOfMemoryError("Java heap space"));
-		this.coordinator.frameFailed(failure);
-		assertSame(failure, this.coordinator.display().previewNotice().getCause());
-		assertTrue(this.coordinator.readyFor(DRAFT));
-	}
-
-	@Test
-	void timeoutListsOnlyMissingCurrentFramesAndReportsOnce() {
-		for (String missing : List.of("2D", "3D", "2D,3D")) {
-			List<String> lines = new ArrayList<>();
-			try (var editor = new FluvialPreviewCoordinator(Runnable::run, this.now::get, lines::add)) {
-				editor.updateDraft(true, DRAFT);
-				editor.start(this.computation);
-				this.computation.last().completion.complete(new FakeResult("fresh", DRAFT));
-				editor.frameShown(false, missing.contains("2D") ? "stale" : "fresh");
-				editor.frameShown(true, missing.contains("3D") ? "stale" : "fresh");
-				this.now.addAndGet(FluvialPreviewCoordinator.PUBLICATION_TIMEOUT_MILLIS + 1);
-				editor.tick();
-				editor.tick();
-				assertTrue(editor.failure() instanceof FluvialPreviewCoordinator.PreviewTimeout);
-				assertEquals(1, lines.size());
-				String suffix = "missingFrames=" + missing;
-				String line = lines.getFirst();
-				assertTrue(line.endsWith(suffix));
-				assertThrows(AssertionError.class, () -> assertTrue(line.substring(0, line.indexOf("missingFrames=")).endsWith(suffix)));
-			}
-		}
-	}
-
-	@Test
-	void frameFailureKeepsItsCauseAndReportsOnlyTheFirstFrame() {
-		List<String> lines = new ArrayList<>();
-		try (var editor = new FluvialPreviewCoordinator(Runnable::run, this.now::get, lines::add)) {
-			editor.updateDraft(true, DRAFT);
-			editor.start(this.computation);
-			this.computation.last().completion.complete(new FakeResult("fresh", DRAFT));
-			var error = new CompletionException(new IOException("frame\nfailed", new OutOfMemoryError("Direct buffer memory")));
-			editor.frameFailed(error);
-			editor.frameFailed(new IOException("other pane"));
-			assertSame(error, editor.failure().getCause());
-			assertTrue(FluvialMessages.refused(editor.display().failure()));
-			assertEquals(1, lines.size());
-			String line = lines.getFirst();
-			assertTrue(line.contains("stage=PUBLISHING mode=FULL"));
-			assertTrue(line.contains("CompletionException") && line.contains("IOException") && line.contains("OutOfMemoryError"));
-			assertEquals(1, line.lines().count());
-			var textOnly = new FluvialPreviewCoordinator.PreviewFailure(new IOException(error.getMessage()));
-			assertThrows(AssertionError.class, () -> assertTrue(FluvialMessages.refused(textOnly)));
-		}
-	}
-
-	@Test
-	void computationReportsTheFrozenQualityAndLastStage() {
-		List<String> lines = new ArrayList<>();
-		try (var editor = new FluvialPreviewCoordinator(Runnable::run, this.now::get, lines::add)) {
-			editor.updateDraft(true, DRAFT);
-			var job = new FakeJob(ignored -> {});
-			editor.start(new FluvialComputation() {
-				@Override public String quality() { return "BALANCED"; }
-				@Override public Job start(FluvialDraft request, Consumer<FluvialProgressSnapshot> progress) {
-					progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.CENSUS, 0, 0, 0, -1));
-					return job;
-				}
-			});
-			editor.updateDraft(true, OTHER_SETTINGS);
-			var error = new OutOfMemoryError("Java heap space");
-			job.completion.completeExceptionally(error);
-			assertSame(error, editor.failure());
-			assertEquals(1, lines.size());
-			String context = "stage=CENSUS mode=FULL quality=BALANCED";
-			String line = lines.getFirst();
-			assertTrue(line.contains(context));
-			assertThrows(AssertionError.class, () -> assertTrue(line.replace("BALANCED", "UNKNOWN").contains(context)));
-		}
-	}
-
-	@Test
-	void fullModeKeepsTheForecastDuringDiscoveryAndAcceptsSlowerMeasurements() {
-		this.coordinator.updateDraft(true, DRAFT);
-		var forecast = new FluvialEstimateSession.Forecast(new WallSeconds(1800, 2100, 3000), 1);
-		this.now.set(0);
-		this.coordinator.start(this.computation, forecast);
-		FakeJob run = this.computation.last();
-		this.now.set(29_000);
-		run.progress.accept(new FluvialProgressSnapshot(0, 1, FluvialPreparationStage.DOMAIN, 0, 0.01, 29_000, -1));
-		// The default regular engine starts the countdown at the central forecast, as its schedule does.
-		assertEquals(2_071_000, this.coordinator.liveProgress().estimatedRemainingMillis());
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 1, 0.35, 29_000, 2_050_000));
-		this.now.set(330_000);
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.CONDITIONING, 0.45, 0.4, 330_000, 2_300_000));
-		assertEquals(2_300_000, this.coordinator.liveProgress().estimatedRemainingMillis());
-		this.now.addAndGet(2_300_000);
-		assertTrue(this.coordinator.liveProgress().estimatedRemainingMillis() > 0);
-	}
-
-	@Test
-	void theMemoryDecisionOfTheLatestReportIsInTheLiveProgress() {
-		this.coordinator.updateDraft(true, DRAFT);
-		this.coordinator.start(this.computation);
-		FakeJob run = this.computation.last();
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 0.5, 0.3, 10, 100));
-		assertEquals(MemoryDecision.UNKNOWN, this.coordinator.liveProgress().memoryDecision());
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.CONDITIONING, 0.1, 0.35, 20, 90, 0L, MemoryDecision.ON_DEMAND));
-		this.now.addAndGet(500);
-		assertEquals(MemoryDecision.ON_DEMAND, this.coordinator.liveProgress().memoryDecision());
-		assertEquals(MemoryDecision.ON_DEMAND, this.coordinator.progress().memoryDecision());
-		run.progress.accept(new FluvialProgressSnapshot(2, 2, FluvialPreparationStage.ANCHOR, 0.0, 0.36, 30, 80, 0L, MemoryDecision.UNKNOWN));
-		assertEquals(MemoryDecision.UNKNOWN, this.coordinator.liveProgress().memoryDecision(), "a new island starts without a decision");
-	}
-
-	@Test
-	void silenceSpendsOnlyTheActivePhaseAndKeepsTheSuffixWhenProgressIsClamped() {
-		this.coordinator.updateDraft(true, DRAFT);
-		var forecast = new FluvialEstimateSession.Forecast(new WallSeconds(500, 600, 800), 2);
-		this.coordinator.start(this.computation, forecast);
-		FakeJob run = this.computation.last();
-		run.progress.accept(new FluvialProgressSnapshot(1, 2, FluvialPreparationStage.NETWORK, 0.1, 0.5, 0, 610_000));
-		run.progress.accept(new FluvialProgressSnapshot(1, 2, FluvialPreparationStage.NETWORK, 0.2, 0.4, 0, 605_000, 600_000));
-		assertEquals(600_000, this.coordinator.progress().suffixMillis());
-		this.now.set(2_000);
-		assertEquals(603_000, this.coordinator.liveProgress().estimatedRemainingMillis());
-		assertEquals(600_000, this.coordinator.liveProgress().suffixMillis());
-		this.now.set(30_000);
-		assertEquals(600_208, this.coordinator.liveProgress().estimatedRemainingMillis());
-		this.now.set(3_600_000);
-		assertEquals(600_002, this.coordinator.liveProgress().estimatedRemainingMillis());
-	}
-
-	@Test
-	void theFinalSecondNeverReachesZeroBeforeEditorReady() {
-		this.coordinator.updateDraft(true, DRAFT);
-		for (boolean preflight : new boolean[] {true, false}) {
-			var forecast = preflight ? new FluvialEstimateSession.Forecast(new WallSeconds(10, 20, 30), 1) : null;
-			this.now.set(0L);
-			assertTrue(this.coordinator.start(this.computation, forecast));
-			FakeJob run = this.computation.last();
-			run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.MANIFEST, 0.5, 0.98, 0, 1_000));
-			for (long age : new long[] {0, 100, 500, 501, 1_000, 60_000}) {
-				this.now.set(age);
-				assertEquals(1_000, this.coordinator.liveProgress().estimatedRemainingMillis(), "preflight " + preflight + ", ms " + age);
-			}
-			run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.READY, 1, 1, 60_000, 0));
-			assertEquals(1_000, this.coordinator.liveProgress().estimatedRemainingMillis());
-			this.publish(run, "hash");
-			assertEquals(0, this.coordinator.liveProgress().estimatedRemainingMillis());
-		}
-	}
-
-	@Test
-	void theLiveClockAcceptsFreshReportsAfterAnUncalibratedEstimateRunsOut() {
-		this.now.set(1_000L);
-		this.coordinator.updateDraft(true, DRAFT);
-		this.coordinator.start(this.computation);
-		FakeJob run = this.computation.last();
-		this.now.set(4_000L);
-		FluvialProgressSnapshot before = this.coordinator.liveProgress();
-		assertEquals(3_000L, before.elapsedMillis(), "the clock runs from Start before the first report");
-		assertEquals(FluvialProgressSnapshot.ETA_ESTIMATING, before.estimatedRemainingMillis());
-
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 1.0D, 0.84D, 2_500L, 15_000L));
-		FluvialProgressSnapshot reported = this.coordinator.liveProgress();
-		assertEquals(3_000L, reported.elapsedMillis(), "a report that lags the clock does not set it back");
-		assertEquals(15_000L, reported.estimatedRemainingMillis());
-		this.now.set(14_000L);
-		FluvialProgressSnapshot silent = this.coordinator.liveProgress();
-		assertEquals(13_000L, silent.elapsedMillis(), "a stage that reports nothing does not stop the elapsed time");
-		assertEquals(5_000L, silent.estimatedRemainingMillis(), "the estimate counts down between reports");
-		assertEquals(0.84D, silent.totalProgress(), "the bar keeps the reported progress");
-		assertEquals(FluvialPreparationStage.SAMPLING, silent.stage());
-
-		this.now.set(19_000L);
-		assertEquals(1_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "the last second holds without a forecast");
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.EVOLUTION, 0.4D, 0.89D, 17_000L, FluvialProgressSnapshot.ETA_ESTIMATING));
-		assertEquals(1_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "an untimed event cannot restart the estimate");
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.EVOLUTION, 0.5D, 0.9D, 18_000L, 15_000L));
-		assertEquals(15_000L, this.coordinator.liveProgress().estimatedRemainingMillis(),
-			"new observations can move the expected finish later");
-		assertEquals(18_000L, this.coordinator.liveProgress().elapsedMillis());
-		run.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.READY, 1.0D, 1.0D, 18_500L, 0L));
-		assertEquals(1_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "the repository is still opening");
-
-		this.coordinator.cancel();
-		run.completion.completeExceptionally(new CancellationException());
-		assertTrue(this.coordinator.start(this.computation));
-		FakeJob next = this.computation.last();
-		this.now.set(20_000L);
-		next.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 0.5D, 0.3D, 1_000L, 9_000L));
-		assertEquals(9_000L, this.coordinator.liveProgress().estimatedRemainingMillis(), "each run starts its own countdown");
-		assertEquals(1_000L, this.coordinator.liveProgress().elapsedMillis(), "and its own clock");
 	}
 
 	@Test
@@ -635,19 +367,10 @@ class FluvialPreviewCoordinatorTest {
 		final FluvialResultIdentity identity;
 		final FakeOverlay overlay = new FakeOverlay();
 		final AtomicInteger released = new AtomicInteger();
-		final boolean verified;
 
 		FakeResult(String hash, FluvialDraft draft) {
-			this(hash, draft, false);
-		}
-
-		FakeResult(String hash, FluvialDraft draft, boolean verified) {
-			this.verified = verified;
 			this.identity = new FluvialResultIdentity("manifest-" + hash, hash, draft.seed(), draft.inputFingerprint(), draft.settingsFingerprint(), draft.islands());
 		}
-
-		@Override
-		public boolean verifiedForPublication() { return this.verified; }
 
 		@Override
 		public FluvialResultIdentity identity() {

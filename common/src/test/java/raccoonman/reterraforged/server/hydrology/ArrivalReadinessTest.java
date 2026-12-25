@@ -17,63 +17,16 @@ import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.server.hydrology.ArrivalReadiness.Snapshot;
 import raccoonman.reterraforged.server.hydrology.ArrivalReadiness.State;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.ReadLease;
 
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = TestDeadlines.WATCHDOG_MULTIPLIER * 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ArrivalReadinessTest {
 	private static final long TTL = TimeUnit.MINUTES.toNanos(1);
 	private static final Target TARGET = new Target("overworld", 42, -96, 1);
 	private static final Target REPLACEMENT = new Target("overworld", 42, -96, 2);
-
-	@Test
-	void aConnectedActorCanWaitLongerThanAContinentSolveWithoutBlockingTheTick() throws Exception {
-		AtomicLong clock = new AtomicLong();
-		HeldPreparation preparation = new HeldPreparation();
-		try (var readiness = new ArrivalReadiness<Integer, Target>(clock::get)) {
-			try {
-				assertTrue(readiness.admit(1, TARGET, 0, preparation::prepare));
-				await(preparation.entered);
-				for (int minute = 1; minute <= 25; minute++) {
-					clock.set(TimeUnit.MINUTES.toNanos(minute));
-					readiness.tick();
-					assertEquals(new Snapshot<>(TARGET, State.WARMING), readiness.snapshot(1),
-						"live cold travel survives the old fifteen-minute deadline");
-					assertFalse(readiness.tryTransfer(1, TARGET, () -> fail("The server tick cannot move before readiness")));
-				}
-				preparation.finish.countDown();
-				awaitState(readiness, 1, TARGET, State.READY);
-				assertTrue(readiness.tryTransfer(1, TARGET, () -> assertEquals(0, preparation.lease.closes.get())));
-				assertEquals(1, preparation.lease.closes.get());
-			} finally {
-				preparation.finish.countDown();
-			}
-		}
-	}
-
-	@Test
-	void disconnectRevokesAnUnlimitedArrivalEvenIfItsLeaseFinishesLate() throws Exception {
-		HeldPreparation preparation = new HeldPreparation();
-		try (var readiness = new ArrivalReadiness<Integer, Target>()) {
-			try {
-				assertTrue(readiness.admit(1, TARGET, 0, preparation::prepare));
-				await(preparation.entered);
-				assertTrue(readiness.cancel(1));
-				await(preparation.interrupted);
-				preparation.finish.countDown();
-				await(preparation.lease.closed);
-				assertEquals(new Snapshot<>(TARGET, State.CANCELLED), readiness.snapshot(1));
-				assertFalse(readiness.tryTransfer(1, TARGET, () -> fail("No transfer after the player disconnects")));
-			} finally {
-				preparation.finish.countDown();
-			}
-		}
-	}
 
 	@Test
 	void readyLeaseIsRequiredAndConsumedOnce() throws Exception {
@@ -253,12 +206,12 @@ class ArrivalReadinessTest {
 	}
 
 	private static void await(CountDownLatch latch) throws InterruptedException {
-		assertTrue(TestDeadlines.await(latch, 5, TimeUnit.SECONDS), "The preparation or lease did not reach its expected checkpoint");
+		assertTrue(latch.await(5, TimeUnit.SECONDS), "The preparation or lease did not reach its expected checkpoint");
 	}
 
 	private static void awaitState(ArrivalReadiness<Integer, Target> readiness, int actor, Target target, State state) {
 		Snapshot<Target> expected = new Snapshot<>(target, state);
-		long deadline = System.nanoTime() + TestDeadlines.nanos(5, TimeUnit.SECONDS);
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 		while (System.nanoTime() - deadline < 0) {
 			if (expected.equals(readiness.snapshot(actor))) {
 				return;

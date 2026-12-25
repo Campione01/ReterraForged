@@ -2,7 +2,11 @@ package raccoonman.reterraforged.world.worldgen.cell.terrain.populator;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -45,12 +49,70 @@ class EnhancedIslandsTest {
 	}
 
 	@Test
+	void filteredShoreTracksFinalWaterlineAndProtectsInlandWater() {
+		var points = Presets.makeRTFDefault().world().controlPoints;
+		var levels = new Levels(256, 63);
+		var cell = new Cell();
+		for (Terrain terrain : List.of(TerrainType.ISLAND_BEACH, TerrainType.ISLAND, TerrainType.ISLAND_MOUNTAINS, TerrainType.MUSHROOM_FIELDS)) {
+			cell.terrain = terrain;
+			cell.height = levels.water;
+			cell.continentEdge = points.inland;
+			IslandGenerationPolicy.classifyShore(cell, levels, points);
+			assertEquals(TerrainType.SHALLOW_OCEAN, cell.terrain);
+			assertEquals(points.shallowOcean, cell.continentEdge);
+			cell.height = Math.nextUp(levels.water);
+			IslandGenerationPolicy.classifyShore(cell, levels, points);
+			assertEquals(TerrainType.ISLAND_BEACH, cell.terrain);
+			assertEquals(points.beach, cell.continentEdge);
+		}
+		for (Terrain protectedTerrain : List.of(TerrainType.RIVER, TerrainType.LAKE, TerrainType.WETLAND, TerrainType.FLATS)) {
+			cell.terrain = protectedTerrain;
+			cell.height = levels.water(-3);
+			IslandGenerationPolicy.classifyShore(cell, levels, points);
+			assertEquals(protectedTerrain, cell.terrain);
+		}
+	}
+
+	@Test
+	void macroCoverageParticipatesInBothRealisticFingerprints() {
+		var original = preset(IslandGenerationMode.ENHANCED, island -> {});
+		var reduced = original.copy();
+		reduced.island().macroDensityPercentage = 0.4F;
+		assertNotEquals(IslandDomainFingerprint.from(original), IslandDomainFingerprint.from(reduced));
+		assertNotEquals(FluvialInputFingerprint.from(original), FluvialInputFingerprint.from(reduced));
+	}
+
+	@Test
+	void macroCoverageReducesEnhancedIslandsAndShelfStaysSubmerged() {
+		var preset = preset(IslandGenerationMode.ENHANCED, island -> island.islandDensity = 1.0F);
+		var levels = new Levels(256, 63);
+		var points = preset.world().controlPoints;
+		int[] counts = new int[3];
+		for (int i = 0; i < counts.length; ++i) {
+			preset.island().macroDensityPercentage = i / 2.0F;
+			var islands = new ArchipelagoPopulator(preset.island(), levels, points, 42, true);
+			Cell cell = new Cell();
+			for (int z = -20000; z < 20000; z += 400) {
+				for (int x = -20000; x < 20000; x += 400) {
+					cell.reset().height = levels.water(-30);
+					cell.terrain = TerrainType.DEEP_OCEAN;
+					islands.apply(cell, x, z);
+					if (IslandGenerationPolicy.isIslandTerrain(cell.terrain)) counts[i]++;
+					assertEquals(cell.height > levels.water, IslandGenerationPolicy.isIslandTerrain(cell.terrain));
+				}
+			}
+		}
+		assertEquals(0, counts[0]);
+		assertTrue(counts[1] > 0 && counts[1] < counts[2]);
+	}
+
+	@Test
 	void theSameSeedGivesTheSameCellsTwice() {
 		Preset preset = preset(IslandGenerationMode.ENHANCED, island -> island.mushroomIslandChance = 0.3F);
 		long[] first = sample(preset, 7);
 		long[] second = sample(preset.copy(), 7);
 		assertArrayEquals(first, second);
-		// The world (makeCached), the preview and the REALISTIC preparation (makeUncached) all build from the int world seed.
+		// Terrain noise still derives the same low 32 bits inside GeneratorContext; the context also carries the full world seed.
 		GeneratorContext world = GeneratorContext.makeCached(preset.copy(), TestContexts.noise(preset), 7, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, null);
 		try {
 			assertArrayEquals(first, sample(world.generator.getHeightmap()));

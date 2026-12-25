@@ -47,7 +47,7 @@ class HydrologyClientTest {
 	void theBoundConnectionKeepsOneLedgerForEveryScreenAndToastsWhatNoScreenTakes() {
 		HydrologyConnectionHookTest.Wire wire = new HydrologyConnectionHookTest.Wire();
 		List<Component> toasts = new ArrayList<>();
-		HydrologyConnectionHook bound = HydrologyClient.bind(wire, Runnable::run, (where, body, tone) -> toasts.add(body));
+		HydrologyConnectionHook bound = HydrologyClient.bind(wire, Runnable::run, (where, body) -> toasts.add(body));
 		HydrologyRequests ledger = HydrologyClient.requests(bound);
 		assertSame(ledger, HydrologyClient.requests(HydrologyClient.hook()), "every screen on the connection shares its ledger");
 		HydrologyClient.UnboundHook other = new HydrologyClient.UnboundHook(() -> true);

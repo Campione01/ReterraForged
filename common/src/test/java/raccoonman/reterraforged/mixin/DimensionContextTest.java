@@ -59,7 +59,6 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.NoiseFunction;
-import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlaySource;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialWorldBinding;
@@ -80,7 +79,7 @@ class DimensionContextTest {
 	private static final Method MAP = method("RandomState", NoiseRouter.class, DensityFunction.Visitor.class,
 			NoiseGeneratorSettings.class, HolderGetter.class, long.class);
 	private static final Method INITIALIZE = method("initializeContext", ResourceKey.class, RegistryAccess.class,
-			BiomeSource.class, BiomeSource.class, BiFunction.class);
+			BiomeSource.class, BiFunction.class);
 	private static BiomeSource cold;
 	private static BiomeSource hot;
 	private static Holder<NoiseGeneratorSettings> overworldSettings;
@@ -136,7 +135,7 @@ class DimensionContextTest {
 			var firstTile = first.context().cache.provideAtChunk(-4, -4);
 			var secondTile = second.context().cache.provideAtChunk(-4, -4);
 			assertNotSame(firstTile, secondTile);
-			TestTiles.assertSameValues(firstTile.lookup(-64, -64), firstTile.getChunkReader(-4, -4).getCell(-64, -64), "the same column");
+			assertSame(firstTile.lookup(-64, -64), firstTile.getChunkReader(-4, -4).getCell(-64, -64));
 			read(first);
 			read(second);
 		} finally {
@@ -257,8 +256,7 @@ class DimensionContextTest {
 			assertNull(bound.session());
 			assertNotSame(owner.context().cache, alias.context().cache);
 			assertNotSame(owner.context().lookup.cacheIdentity(), alias.context().lookup.cacheIdentity());
-			long ownerPin = read(owner);
-			assertEquals(ownerPin, read(alias), "the real contexts disagree on identical terrain inputs");
+			assertEquals(read(owner), read(alias), "the real contexts disagree on identical terrain inputs");
 			assertEquals(1, landscape.overlay.binds);
 
 			mirror.bindLandTemperature(FluvialLandTemperature.of(hot));
@@ -270,8 +268,6 @@ class DimensionContextTest {
 			var reopened = openRealistic(alias, SECOND, access, hot, binding, server, overworldSettings);
 			assertNotSame(mirror, reopened.overlay());
 			assertTrue(assertInstanceOf(MirrorFluvialOverlay.class, reopened.overlay()).isLiveMirrorOf(landscape.overlay));
-			assertSame(ownerClimate, reopened.overlay().landTemperature());
-			assertEquals(ownerPin, read(alias), "the reopened mirror must read the same terrain from its new cache");
 		}
 		assertEquals(1, landscape.opened);
 		assertEquals(1, landscape.closed);
@@ -370,26 +366,16 @@ class DimensionContextTest {
 	}
 
 	private static long read(State state) {
-		var context = state.context();
-		var fields = context.generator.getHeightmap();
-		boolean filtered = context.fluvialOverlay() != null
-			&& Boolean.parseBoolean(System.getProperty("rtf.fluvial.filteredSamplers", "true"));
 		long pin = 1;
 		for (int x : new int[] {-16384, -4096, -64, 0, 1024, 16388}) {
 			int z = x / 4 * 4;
 			var point = new DensityFunction.SinglePointContext(x, 64, z);
+			var context = state.context();
+			var fields = context.generator.getHeightmap();
 			var cell = new Cell.BiomeSample();
-			if (!filtered) context.lookup.applyCell(cell, x, z, false, true);
-			// Sample before inspecting the tile. Preloading it to compute the expectation would
-			// hide a cold fallback or a mirror routed to the owner's cache at the same seed.
-			double sampledHeight = state.router.barrierNoise().compute(point);
-			if (filtered) {
-				var tile = context.cache.provideAtChunkIfPresent(x >> 4, z >> 4);
-				assertNotNull(tile, "the router must populate its own dimension's tile at " + x + "," + z);
-				cell.copyFrom(tile.lookup(x, z));
-			}
+			context.lookup.applyCell(cell, x, z, false, true);
 			assertEquals((double) CellSampler.Field.TEMPERATURE.read(cell, fields), state.router.temperature().compute(point));
-			assertEquals((double) CellSampler.Field.HEIGHT.read(cell, fields), sampledHeight);
+			assertEquals((double) CellSampler.Field.HEIGHT.read(cell, fields), state.router.barrierNoise().compute(point));
 			double height = state.router.finalDensity().compute(point);
 			pin = 31 * pin + Double.doubleToRawLongBits(height);
 		}
@@ -414,7 +400,7 @@ class DimensionContextTest {
 
 	private static FluvialWorldBinding.Result open(State state, ResourceKey<net.minecraft.world.level.Level> key, RegistryAccess registries, BiomeSource biomes,
 			BiFunction<Preset, HolderGetter<Noise>, FluvialWorldBinding.Result> binding) {
-		return (FluvialWorldBinding.Result) invoke(INITIALIZE, state.mixin, key, registries, biomes, biomes, binding);
+		return (FluvialWorldBinding.Result) invoke(INITIALIZE, state.mixin, key, registries, biomes, binding);
 	}
 
 	private static FluvialWorldBinding.Result openRealistic(State state, ResourceKey<net.minecraft.world.level.Level> dimension,

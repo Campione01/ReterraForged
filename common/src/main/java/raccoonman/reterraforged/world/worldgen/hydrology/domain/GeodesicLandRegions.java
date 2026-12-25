@@ -20,7 +20,9 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrays;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.IncompleteReason;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
@@ -101,9 +103,6 @@ public final class GeodesicLandRegions {
 	/** Terrain samples the shared 16-grid LAND bits have taken (each grid node is sampled once per world while it is kept). */
 	public long terrainSamples() { return this.grid.terrainSamples(); }
 
-	/** The pool that takes sampling without blocking, or null. */
-	@org.jetbrains.annotations.Nullable java.util.concurrent.Executor samplingPool() { return this.grid.pool(); }
-
 	/** The node's LAND bit through the shared grid; terrain may be null when no pool may look ahead for the caller. */
 	boolean gridLand(LandGrid.Cursor cursor, int gx, int gz, TerrainSurfaceSampler local, @org.jetbrains.annotations.Nullable TerrainSurfaceSampler terrain,
 		TerrainSurfaceSampler.Sample scratch) {
@@ -115,9 +114,6 @@ public final class GeodesicLandRegions {
 	 * samples). Confined to one thread at a time; the bits behind it are shared and never wait for anyone.
 	 */
 	public final class LandBits {
-		/** The bits are stored in square tiles of 1 << TILE_SHIFT nodes. */
-		public static final int TILE_SHIFT = LandGrid.SHIFT;
-
 		private final LandGrid.Cursor cursor = new LandGrid.Cursor();
 		private final TerrainSurfaceSampler.Sample scratch = new TerrainSurfaceSampler.Sample();
 
@@ -170,7 +166,7 @@ public final class GeodesicLandRegions {
 		synchronized (this.indexLock) { return List.copyOf(this.completed); }
 	}
 	public long retainedBytes() {
-		synchronized (this.indexLock) { return BASE_BYTES + this.regionBytes + indexBytes(this.buckets.size(), this.bucketReferences) + this.refused.bytes() + this.grid.retainedBytes(); }
+		synchronized (this.indexLock) { return BASE_BYTES + this.regionBytes + indexBytes(this.buckets.size(), this.bucketReferences) + this.refused.retainedBytes() + this.grid.retainedBytes(); }
 	}
 
 	/** Drops completed results; refused land stays remembered. Timings/counters remain cumulative so callers can measure deltas. */
@@ -222,21 +218,7 @@ public final class GeodesicLandRegions {
 			Objects.requireNonNull(nearestCoarseGuard), terrain));
 	}
 
-	Optional<GeodesicLandRegion> regionAt(int blockX, int blockZ, TerrainSurfaceSampler sampler,
-		@org.jetbrains.annotations.Nullable TerrainSurfaceSampler terrain, BooleanSupplier cancelled, Limits limits,
-		LongConsumer preflight, LongConsumer nearestCoarseGuard, Runnable onClosure) {
-		return regionAt(blockX, blockZ, new Work(sampler, cancelled, limits, preflight, nearestCoarseGuard, terrain), onClosure);
-	}
-
-	GeodesicLandRegion cachedRegionAt(int blockX, int blockZ) {
-		return find(blockX / FINE_SPACING, blockZ / FINE_SPACING);
-	}
-
 	private Optional<GeodesicLandRegion> regionAt(int blockX, int blockZ, Work work) {
-		return regionAt(blockX, blockZ, work, () -> {});
-	}
-
-	private Optional<GeodesicLandRegion> regionAt(int blockX, int blockZ, Work work, Runnable onClosure) {
 		if (blockX % FINE_SPACING != 0 || blockZ % FINE_SPACING != 0) throw new IllegalArgumentException("Geodesic seed is not 16-grid aligned");
 		check(work.cancelled);
 		int gx = blockX / FINE_SPACING, gz = blockZ / FINE_SPACING;
@@ -244,7 +226,6 @@ public final class GeodesicLandRegions {
 		if (cached != null) return guardedHit(cached, gx, gz, work);
 		var refusal = this.refused.find(RefusedLand.Grid.FINE, work.limits, blockX, blockZ);
 		if (refusal != null) throw refusal.failure(blockX, blockZ);
-		onClosure.run();
 		var flood = new Flood(this.floodAges.incrementAndGet(), gx, gz);
 		try {
 			for (;;) {
@@ -313,7 +294,7 @@ public final class GeodesicLandRegions {
 		 * gave them back).
 		 */
 		void claim(int gx, int gz) {
-			stopIfDisplaced();
+			if (this.state.get() instanceof Flood taker) throw new FloodYield(taker);
 			long key = it.unimi.dsi.fastutil.HashCommon.mix(pack(gx >> LandGrid.SHIFT, gz >> LandGrid.SHIFT));
 			if (key == this.lastTile) return;
 			this.lastTile = key;
@@ -326,10 +307,6 @@ public final class GeodesicLandRegions {
 			this.held.add(key);
 			if (find(this.seedX, this.seedZ) != null) throw new FloodYield(null);
 			at(this.held.size() == 1 ? FloodStage.CLAIMED_FIRST : FloodStage.CLAIMED);
-		}
-
-		void stopIfDisplaced() {
-			if (this.state.get() instanceof Flood taker) throw new FloodYield(taker);
 		}
 
 		/** True when this flood now yields to the older one: it was still searching, or another older flood had displaced it already. */
@@ -470,11 +447,10 @@ public final class GeodesicLandRegions {
 			throw new IllegalArgumentException("Complete region exceeds this workspace's bounds");
 		}
 		var keys = new Points(region.retainedBytes(), bytes -> need(work, bytes));
-		for (int i = 0, end, runs = 0; i < region.nodeCount(); i = end) {
-			if ((runs++ & 127) == 0) check(work.cancelled);
+		for (int i = 0; i < region.nodeCount(); i++) {
+			if ((i & 1023) == 0) check(work.cancelled);
 			long p = region.node(i);
-			end = bucketRun(region, i);
-			if (indexed(region, i, end)) {
+			if (find(x(p), z(p)) != null) {
 				// The same region may have been published after the anchor check (a flood and an adopted islet, or two floods).
 				synchronized (this.indexLock) { if (this.indexVersion != version) return IndexEntries.AGAIN; }
 				throw new IllegalArgumentException("Overlapping geodesic regions");
@@ -492,38 +468,14 @@ public final class GeodesicLandRegions {
 		need(work, region.retainedBytes() + keys.bytes() + 64L * unique + indexBytes(indexedBuckets + addedBuckets, references + unique));
 		var masks = new Long2ObjectOpenHashMap<long[]>(unique);
 		for (long bucket : keys.set) masks.put(bucket, new long[RATIO * RATIO / Long.SIZE]);
-		for (int i = 0, end, runs = 0; i < region.nodeCount(); i = end) {
-			if ((runs++ & 127) == 0) check(work.cancelled);
-			end = bucketRun(region, i);
-			long[] mask = masks.get(bucket(x(region.node(i)), z(region.node(i))));
-			for (int j = i; j < end; j++) {
-				int at = bucketIndex(x(region.node(j)), z(region.node(j)));
-				mask[at / Long.SIZE] |= 1L << (at % Long.SIZE);
-			}
+		for (int i = 0; i < region.nodeCount(); i++) {
+			if ((i & 1023) == 0) check(work.cancelled);
+			long node = region.node(i);
+			int gx = x(node), gz = z(node), at = bucketIndex(gx, gz);
+			masks.get(bucket(gx, gz))[at / Long.SIZE] |= 1L << (at % Long.SIZE);
 		}
 		check(work.cancelled);
 		return new IndexEntries(null, keys.set, masks);
-	}
-
-	/** The end of the nodes from {@code from} on that share its column and its bucket: they follow each other, at most {@link GeodesicLandRegion#RATIO}. */
-	private static int bucketRun(GeodesicLandRegion region, int from) {
-		long run = region.node(from) & -RATIO;
-		int end = from + 1;
-		while (end < region.nodeCount() && (region.node(end) & -RATIO) == run) end++;
-		return end;
-	}
-
-	/** Whether the index holds any node of one bucket run. */
-	private boolean indexed(GeodesicLandRegion region, int from, int to) {
-		synchronized (this.indexLock) {
-			var candidates = this.buckets.get(bucket(x(region.node(from)), z(region.node(from))));
-			if (candidates == null) return false;
-			for (int i = from; i < to; i++) {
-				int at = bucketIndex(x(region.node(i)), z(region.node(i)));
-				for (var candidate : candidates) if (candidate.contains(at)) return true;
-			}
-			return false;
-		}
 	}
 
 	private GeodesicLandRegion build(int gx, int gz, Work work, Flood flood) {
@@ -565,29 +517,19 @@ public final class GeodesicLandRegions {
 		}
 	}
 
-	/**
-	 * One region's search, node by node. With a thread-safe terrain the region is closed tile by tile instead, before the coarse guard is asked:
-	 * the guard reads LAND all over the region, which a pool has then sampled. A region over a limit is searched node by node to the end, so
-	 * its refusal and the land remembered with it are always that search's.
-	 */
-	private final class Search implements LandTileFlood.Owner {
-		private static final int FIRST_LAND = 64;
-		private static final long TILE_STEP_BYTES = 128L * 1024;
+	private final class Search {
 		private final Work work;
 		private final TerrainSurfaceSampler.Sample sample;
 		private final LandGrid.Cursor cursor = new LandGrid.Cursor();
 		private final Flood flood;
 		private Points seen;
 		private long[] land;
-		/** The closed region, when tiles closed it; {@link #land} then holds only what was found node by node before. */
-		private @org.jetbrains.annotations.Nullable LandTileFlood closed;
-		private long reported;
 		private int count, sources;
 		private final int seedX, seedZ;
 		private int minX, maxX, minZ, maxZ;
+		private long anchor;
 		private long guardNanos;
 		private boolean guarded;
-		private @org.jetbrains.annotations.Nullable RuntimeException heapRefusal;
 
 		Search(int gx, int gz, Work work, TerrainSurfaceSampler.Sample sample, boolean guarded, Flood flood) {
 			this.work = work;
@@ -597,33 +539,19 @@ public final class GeodesicLandRegions {
 			this.guarded = guarded || work.nearestCoarseGuard == null;
 			this.seedX = this.minX = this.maxX = gx;
 			this.seedZ = this.minZ = this.maxZ = gz;
-			long seed = pack(gx, gz);
-			this.seen = new Points(0, this::report);
-			report(this.seen.bytes() + landBytes(FIRST_LAND));
-			this.land = new long[FIRST_LAND];
-			this.seen.add(seed, landBytes(FIRST_LAND));
-			accept(seed);
+			this.anchor = pack(gx, gz);
+			this.seen = new Points(0, bytes -> need(work, bytes));
+			need(work, this.seen.bytes() + 32L + 8L * 64);
+			this.land = new long[64];
+			this.seen.add(this.anchor, landBytes());
+			accept(this.anchor);
 		}
 
 		void close() {
-			boolean byTiles = this.work.terrain != null;
 			for (int head = 0; head < this.count;) {
 				// Every node at this distance has been discovered before any node in the layer is expanded.
 				int layerEnd = this.count;
-				boolean guardNow = !this.guarded && this.sources != 0;
-				long nearest = guardNow ? nearestSource(head, layerEnd) : 0;
-				long before = this.reported;
-				RuntimeException noHeap = null;
-				if (byTiles && (this.guarded || guardNow)) {
-					byTiles = false;
-					if (!guardNow || !coarseRefused(nearest)) noHeap = closeByTiles();
-				}
-				if (guardNow) guard(nearest, before);
-				if (noHeap != null) throw noHeap;
-				if (this.closed != null) {
-					adopt(this.closed);
-					return;
-				}
+				if (!this.guarded && this.sources != 0) guardLayer(head, layerEnd);
 				while (head < layerEnd) {
 					check(this.work.cancelled);
 					long node = this.land[head++];
@@ -633,7 +561,7 @@ public final class GeodesicLandRegions {
 						long next = pack(nx, nz);
 						if (this.seen.set.contains(next)) continue;
 						if (this.seen.size() == this.work.limits.maxFineRegionNodes()) throw limit(IncompleteReason.CLASSIFIED_NODES);
-						this.seen.add(next, landBytes(this.land.length));
+						this.seen.add(next, landBytes());
 						if (!land(nx, nz, this.work, this.sample, this.cursor)) continue;
 						this.flood.claim(nx, nz);
 						accept(next);
@@ -644,76 +572,7 @@ public final class GeodesicLandRegions {
 			this.seen = null;
 		}
 
-		/**
-		 * Leaves {@link #closed} null when the region exceeds a limit. A heap refusal is returned while the guard is due, for the caller to throw
-		 * after the guard: land that is too large has to be refused as such, and remembered, however little heap there is.
-		 */
-		private @org.jetbrains.annotations.Nullable RuntimeException closeByTiles() {
-			long before = this.reported;
-			var tiles = new LandTileFlood(GeodesicLandRegions.this.grid, this.work.sampler, this.work.terrain, this.work.limits, this);
-			RuntimeException noHeap = null;
-			try {
-				if (tiles.close(this.seedX, this.seedZ)) {
-					this.closed = tiles;
-					return null;
-				}
-			} catch (RuntimeException failure) {
-				if (this.guarded || failure != this.heapRefusal) throw failure;
-				noHeap = failure;
-			}
-			report(before);
-			return noHeap;
-		}
-
-		private void adopt(LandTileFlood tiles) {
-			check(this.work.cancelled);
-			// Each classified node counts as one LAND test, as it does when it is reached node by node.
-			GeodesicLandRegions.this.samples.add(tiles.classified() - this.seen.size());
-			this.seen = null;
-			this.count = tiles.land();
-			this.sources = tiles.coarseNodes();
-			this.minX = tiles.minX(); this.minZ = tiles.minZ();
-			this.maxX = tiles.maxX(); this.maxZ = tiles.maxZ();
-		}
-
-		@Override
-		public void stopIfAsked() {
-			check(this.work.cancelled);
-			this.flood.stopIfDisplaced();
-		}
-
-		@Override public void claim(int gridX, int gridZ) { this.flood.claim(gridX, gridZ); }
-
-		/**
-		 * The tiles take little: what the flood needs is room for the region of the LAND it has found, as {@link #label} will ask for it.
-		 * It asks as it goes along, so a flood that cannot end stops early and an older one sees its need in time. It asks in fixed steps of at most
-		 * a quarter: tiles come in the order the pool samples them, and that must not change what a flood holds once it has found this much.
-		 */
-		@Override
-		public void grown(int land, int tiles) {
-			long bytes = labelBytes(this.seen.bytes() + landBytes(this.land.length) + LandTileFlood.workspaceBytes(tiles), land, 1);
-			bytes -= bytes % Math.max(TILE_STEP_BYTES, Long.highestOneBit(bytes) / 4);
-			if (bytes > this.reported) report(bytes);
-		}
-
-		private void report(long bytes) {
-			this.reported = bytes;
-			try {
-				need(this.work, bytes);
-			} catch (CancellationException stopped) {
-				throw stopped;
-			} catch (RuntimeException refusal) {
-				this.heapRefusal = refusal;
-				throw refusal;
-			}
-		}
-
-		private boolean coarseRefused(long site) {
-			return GeodesicLandRegions.this.refused.find(RefusedLand.Grid.COARSE, this.work.limits, x(site) * GeodesicLandRegion.COARSE_SPACING,
-				z(site) * GeodesicLandRegion.COARSE_SPACING) != null;
-		}
-
-		private long nearestSource(int from, int to) {
+		private void guardLayer(int from, int to) {
 			long nearest = 0;
 			boolean found = false;
 			for (int i = from; i < to; i++) {
@@ -727,20 +586,12 @@ public final class GeodesicLandRegions {
 				}
 			}
 			if (!found) throw new IllegalStateException("First geodesic source layer is missing its source");
-			return nearest;
-		}
-
-		/** The guard has a workspace of its own. The heap account sees it beside {@code before}, what was reported before the tiles were closed. */
-		private void guard(long nearest, long before) {
-			long searched = this.reported;
-			if (searched != before) report(before);
 			check(this.work.cancelled);
 			long start = System.nanoTime();
 			try { this.work.nearestCoarseGuard.accept(nearest); }
 			finally { this.guardNanos = System.nanoTime() - start; }
 			this.guarded = true;
 			check(this.work.cancelled);
-			if (searched != before) report(searched);
 		}
 
 		private void accept(long point) {
@@ -748,48 +599,65 @@ public final class GeodesicLandRegions {
 			this.maxX = Math.max(this.maxX, x(point)); this.maxZ = Math.max(this.maxZ, z(point));
 			if ((long) (this.maxX - this.minX) * FINE_SPACING > this.work.limits.maxExtentBlocks()
 				|| (long) (this.maxZ - this.minZ) * FINE_SPACING > this.work.limits.maxExtentBlocks()) throw limit(IncompleteReason.EXTENT);
+			if (NearestCoarseLand.compareSigned(point, this.anchor) < 0) this.anchor = point;
 			if (GeodesicLandRegion.onCoarseGrid(point)) this.sources++;
 			if (this.count == this.land.length) {
 				int size = Math.min(this.work.limits.maxFineRegionNodes(), this.land.length * 2);
-				report(landBytes(this.land.length) + this.seen.bytes() + landBytes(size));
+				need(this.work, landBytes() + this.seen.bytes() + 32L + 8L * size);
 				this.land = Arrays.copyOf(this.land, size);
 			}
 			this.land[this.count++] = point;
 		}
 
 		GeodesicLandRegion label() {
-			long held = landBytes(this.land.length) + (this.closed == null ? 0L : LandTileFlood.workspaceBytes(this.closed.tiles()));
-			need(this.work, labelBytes(held, this.count, this.sources));
-			long[] nodes = nodes();
-			this.land = null;
-			this.closed = null;
-			var region = GeodesicLabels.label(nodes, this.sources, new HydrologyBounds(this.minX * FINE_SPACING, this.minZ * FINE_SPACING,
-				this.maxX * FINE_SPACING, this.maxZ * FINE_SPACING), anchor(nodes), this.work.cancelled);
-			check(this.work.cancelled);
-			return region;
-		}
-
-		/** In storage order. */
-		private long[] nodes() {
-			if (this.closed != null) return this.closed.nodes();
+			long bytes = GeodesicLandRegion.bytesFor(this.count, this.sources);
+			need(this.work, landBytes() + bytes);
 			long[] nodes = this.count == this.land.length ? this.land : Arrays.copyOf(this.land, this.count);
+			this.land = null;
 			Arrays.sort(nodes);
-			return nodes;
+			long[] source = new long[this.sources];
+			int[] label = new int[this.count], distance = new int[this.count];
+			Arrays.fill(label, -1);
+			Arrays.fill(distance, -1);
+			if (source.length > 0) {
+				need(this.work, bytes + 128L + 40L * this.count);
+				var indices = new Long2IntOpenHashMap(this.count);
+				indices.defaultReturnValue(-1);
+				int si = 0;
+				for (int i = 0; i < nodes.length; i++) {
+					if ((i & 1023) == 0) check(this.work.cancelled);
+					indices.put(nodes[i], i);
+					if (GeodesicLandRegion.onCoarseGrid(nodes[i])) source[si++] = GeodesicLandRegion.coarseOf(nodes[i]);
+				}
+				LongArrays.quickSort(source, NearestCoarseLand::compareSigned);
+				int[] queue = new int[this.count];
+				int tail = source.length;
+				for (int ordinal = 0; ordinal < source.length; ordinal++) {
+					int i = indices.get(GeodesicLandRegion.fineOf(source[ordinal]));
+					queue[ordinal] = i; label[i] = ordinal; distance[i] = 0;
+				}
+				// FIFO tracks increasing distance. Within any layer, lower source ordinals enqueue their next layer first.
+				for (int head = 0; head < tail; head++) {
+					if ((head & 1023) == 0) check(this.work.cancelled);
+					int from = queue[head];
+					long point = nodes[from];
+					for (int[] step : STEPS) {
+						int to = indices.get(pack(x(point) + step[0], z(point) + step[1]));
+						if (to < 0 || label[to] >= 0) continue;
+						label[to] = label[from];
+						distance[to] = distance[from] + 1;
+						queue[tail++] = to;
+					}
+				}
+				if (tail != this.count) throw new IllegalStateException("Closed geodesic region was not connected");
+			}
+			check(this.work.cancelled);
+			return GeodesicLandRegion.completed(nodes, source, label, distance,
+				new HydrologyBounds(this.minX * FINE_SPACING, this.minZ * FINE_SPACING, this.maxX * FINE_SPACING, this.maxZ * FINE_SPACING),
+				this.anchor);
 		}
 
-		/** The signed-minimum node: in the first column, which stores its negative z last. */
-		private static long anchor(long[] nodes) {
-			long anchor = nodes[0];
-			for (int i = 1; i < nodes.length && x(nodes[i]) == x(anchor); i++) if (z(nodes[i]) < z(anchor)) anchor = nodes[i];
-			return anchor;
-		}
-
-		/** Listing the nodes beside what the search still holds, then labelling them, when that is gone. */
-		private static long labelBytes(long held, int land, int sources) {
-			return GeodesicLandRegion.bytesFor(land, sources) + Math.max(held, sources == 0 ? 0L : GeodesicLabels.workspaceBytes(land));
-		}
-
-		private static long landBytes(int capacity) { return 32L + 8L * capacity; }
+		private long landBytes() { return 32L + 8L * this.land.length; }
 		long[] reached() { return Arrays.copyOf(this.land, this.count); }
 		private FineDiscoveryLimitException limit(IncompleteReason reason) {
 			check(this.work.cancelled);

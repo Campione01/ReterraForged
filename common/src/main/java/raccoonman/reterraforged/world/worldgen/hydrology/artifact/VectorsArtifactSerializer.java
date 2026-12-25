@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Array;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -21,7 +20,6 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 	public static final int MAXIMUM_HEADER_BYTES = 2 * Integer.BYTES + 2 + RasterContainer.DOMAIN_ID_LENGTH + ArtifactFingerprint.BYTE_LENGTH;
 	private static final int MAGIC = 0x52544656;
 	private static final int MAX_ARRAYS = 256;
-	private static final int PIECE_BYTES = 64 << 10;
 	private static final int MIN_ARRAY_HEADER_BYTES = Short.BYTES + 1 + Byte.BYTES + Integer.BYTES;
 
 	public record Header(String domainId, ArtifactFingerprint rasterFingerprint) {
@@ -56,42 +54,23 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 
 	@Override
 	public byte[] serialize(Vectors vectors) throws IOException {
-		// Domain IDs and array names have already been restricted to single-byte ASCII.
-		long bytes = MAXIMUM_HEADER_BYTES + Integer.BYTES;
-		for (NamedArray array : vectors.arrays()) {
-			bytes += arrayBytes(array.name(), Type.of(array.values()), Array.getLength(array.values()));
-		}
-		if (bytes > this.maximumPayloadBytes()) throw new IOException("Vectors artifact payload is too large");
-		var buffer = new ByteArrayOutputStream((int) bytes) {
-			byte[] finish() {
-				return count == buf.length ? buf : toByteArray();
-			}
-		};
+		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 		this.writeTo(vectors, buffer);
-		return buffer.finish();
-	}
-
-	private static long arrayBytes(String name, Type type, int length) {
-		return Short.BYTES + name.length() + Byte.BYTES + Integer.BYTES + (long) length * type.elementBytes;
+		return buffer.toByteArray();
 	}
 
 	@Override
 	public void writeTo(Vectors vectors, OutputStream stream) throws IOException {
-		writeArrays(vectors, new DataOutputStream(stream), 0);
-	}
-
-	/** The stored-form adapter emits its remaining named arrays directly into this same stream. */
-	void writeArrays(Vectors vectors, DataOutputStream output, int trailing) throws IOException {
-		if (trailing < 0 || trailing > MAX_ARRAYS - vectors.arrays().size()) throw new IOException("Invalid vectors array count");
+		DataOutputStream output = new DataOutputStream(stream);
 		output.writeInt(MAGIC);
 		output.writeInt(SEMANTIC_VERSION);
 		output.writeUTF(vectors.domainId());
 		output.write(vectors.rasterFingerprint().bytes());
-		output.writeInt(vectors.arrays().size() + trailing);
+		output.writeInt(vectors.arrays().size());
 		for (NamedArray array : vectors.arrays()) {
 			Type type = Type.of(array.values());
 			int length = Array.getLength(array.values());
-			long bytes = output.size() + arrayBytes(array.name(), type, length);
+			long bytes = (long) output.size() + Short.BYTES + array.name().length() + Byte.BYTES + Integer.BYTES + (long) length * type.elementBytes;
 			if (bytes > this.maximumPayloadBytes()) {
 				throw new IOException("Vectors artifact payload is too large");
 			}
@@ -109,16 +88,6 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 
 	@Override
 	public Vectors readFrom(InputStream stream, int payloadLength) throws IOException {
-		return readArrays(stream, payloadLength, null);
-	}
-
-	@FunctionalInterface
-	interface Tail {
-		/** Return true only after consuming this array and every following array. */
-		boolean read(String name, Type type, int length, int following, DataInputStream input) throws IOException;
-	}
-
-	Vectors readArrays(InputStream stream, int payloadLength, Tail tail) throws IOException {
 		if (payloadLength < 0) throw new ArtifactRejectedException("Vectors artifact payload length is invalid");
 		ArtifactStreams.BoundedInput frame = new ArtifactStreams.BoundedInput(stream, payloadLength);
 		DataInputStream input = new DataInputStream(frame);
@@ -140,7 +109,6 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 				if (length < 0 || (long) length * type.elementBytes > frame.remaining() - remainingHeaders) {
 					throw new ArtifactRejectedException("Invalid vectors array length: " + name);
 				}
-				if (tail != null && tail.read(name, type, length, count - i - 1, input)) break;
 				arrays.add(new NamedArray(name, type.read(input, length)));
 			}
 			if (frame.remaining() != 0) {
@@ -177,7 +145,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 		}
 	}
 
-	enum Type {
+	private enum Type {
 		INT(1, Integer.BYTES, int[].class),
 		FLOAT(2, Float.BYTES, float[].class),
 		DOUBLE(3, Double.BYTES, double[].class),
@@ -186,7 +154,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 		LONG(6, Long.BYTES, long[].class);
 
 		private static final Type[] TYPES = values();
-		final int id;
+		private final int id;
 		private final int elementBytes;
 		private final Class<?> arrayClass;
 
@@ -221,27 +189,22 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 			return switch (this) {
 				case INT -> {
 					int[] values = new int[length];
-					this.read(input, length, (piece, from, count) -> piece.asIntBuffer().get(values, from, count));
+					for (int i = 0; i < length; i++) values[i] = input.readInt();
 					yield values;
 				}
 				case FLOAT -> {
-					// Bit by bit, so that a NaN keeps its payload.
 					float[] values = new float[length];
-					this.read(input, length, (piece, from, count) -> {
-						for (int i = 0; i < count; i++) values[from + i] = Float.intBitsToFloat(piece.getInt(i * Float.BYTES));
-					});
+					for (int i = 0; i < length; i++) values[i] = Float.intBitsToFloat(input.readInt());
 					yield values;
 				}
 				case DOUBLE -> {
 					double[] values = new double[length];
-					this.read(input, length, (piece, from, count) -> {
-						for (int i = 0; i < count; i++) values[from + i] = Double.longBitsToDouble(piece.getLong(i * Double.BYTES));
-					});
+					for (int i = 0; i < length; i++) values[i] = Double.longBitsToDouble(input.readLong());
 					yield values;
 				}
 				case SHORT -> {
 					short[] values = new short[length];
-					this.read(input, length, (piece, from, count) -> piece.asShortBuffer().get(values, from, count));
+					for (int i = 0; i < length; i++) values[i] = input.readShort();
 					yield values;
 				}
 				case BYTE -> {
@@ -251,25 +214,10 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 				}
 				case LONG -> {
 					long[] values = new long[length];
-					this.read(input, length, (piece, from, count) -> piece.asLongBuffer().get(values, from, count));
+					for (int i = 0; i < length; i++) values[i] = input.readLong();
 					yield values;
 				}
 			};
-		}
-
-		@FunctionalInterface
-		private interface PieceReader {
-			void read(ByteBuffer piece, int from, int count);
-		}
-
-		private void read(DataInputStream input, int length, PieceReader reader) throws IOException {
-			int capacity = Math.min(length, PIECE_BYTES / this.elementBytes);
-			ByteBuffer piece = ByteBuffer.allocate(capacity * this.elementBytes);
-			for (int from = 0, count; from < length; from += count) {
-				count = Math.min(capacity, length - from);
-				input.readFully(piece.array(), 0, count * this.elementBytes);
-				reader.read(piece, from, count);
-			}
 		}
 	}
 }

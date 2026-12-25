@@ -22,20 +22,18 @@ import java.util.zip.ZipFile;
 
 import org.jetbrains.annotations.Nullable;
 
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactCompressionRegistry;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegion;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership;
@@ -47,13 +45,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLandFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipCodec;
-import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 public final class WorldFluvialBundleVerifier {
 	private static final String ZIP_PREFIX = WorldFluvialBinding.BUNDLE_DIRECTORY + "/";
 	public static final long MAXIMUM_BUNDLE_BYTES = 4L << 30;
 	public static final long MAXIMUM_DECODED_BYTES = 8L << 30;
-	private static final int MAXIMUM_FILES = 2 + 1 + 3 * WorldFluvialManifestV4.MAXIMUM_ISLANDS
+	private static final int MAXIMUM_FILES = 2 + 1 + 2 * WorldFluvialManifestV4.MAXIMUM_ISLANDS
 		+ CanonicalLandmassFile.MAXIMUM_V4_GEOMETRY_REFERENCES;
 
 	private WorldFluvialBundleVerifier() {
@@ -125,12 +122,10 @@ public final class WorldFluvialBundleVerifier {
 	}
 
 	// The binding, its artifacts, and at most one identity file with the geometry it names.
-	private static void requireMinimalBundle(Set<String> actual, WorldFluvialBinding binding, WorldFluvialManifest.V3 manifest, Set<ArtifactKey> geometry)
-		throws IOException {
+	private static void requireMinimalBundle(Set<String> actual, WorldFluvialBinding binding, Set<ArtifactKey> geometry) throws IOException {
 		Set<String> expected = new HashSet<>();
 		expected.add(WorldFluvialBinding.FILE_NAME);
 		for (ArtifactKey key : binding.artifactKeys()) expected.add(key.fileName());
-		for (var island : manifest.islands()) if (island.rills() != null) expected.add(island.rills().fileName());
 		if (actual.contains(CanonicalLandmassFile.FILE_NAME)) {
 			if (actual.contains(CoarseLandFile.FILE_NAME)) throw new IOException("World fluvial bundle has two identity metadata files");
 			expected.add(CanonicalLandmassFile.FILE_NAME);
@@ -157,19 +152,18 @@ public final class WorldFluvialBundleVerifier {
 			}
 			geometry.requireAnchors();
 			for (var island : verified.manifest().islands()) {
-				verifyV4Headers(verified.manifest(), island, verified.canonical().prepared().get(island.domainId()).profile(),
-					source, codecs, limits);
+				verifyV4Headers(verified.manifest(), island, source, codecs, limits);
 			}
 			return;
 		}
+		if (!actual.contains(CanonicalLandmassFile.FILE_NAME)) requireMinimalBundle(actual, binding, Set.of());
 		WorldFluvialManifest.V3 manifest = verifyManifest(binding, source, codecs, limits);
-		if (!actual.contains(CanonicalLandmassFile.FILE_NAME)) requireMinimalBundle(actual, binding, manifest, Set.of());
 		if (actual.contains(CanonicalLandmassFile.FILE_NAME)) {
 			GeometryReferences geometry;
 			try (InputStream input = source.open(CanonicalLandmassFile.FILE_NAME)) {
 				geometry = new GeometryReferences(CanonicalLandmassFile.read(input, manifest));
 			}
-			requireMinimalBundle(actual, binding, manifest, geometry.keys());
+			requireMinimalBundle(actual, binding, geometry.keys());
 			for (ArtifactKey key : geometry.keys()) {
 				geometry.verify(readGeometry(source, key, manifest.worldSeed(), geometry.preset, codecs, limits));
 			}
@@ -182,7 +176,7 @@ public final class WorldFluvialBundleVerifier {
 		verifyStoredArtifacts(manifest, source, codecs, limits);
 	}
 
-	record VerifiedV4(WorldFluvialManifestV4 manifest, CanonicalLandmassFile.V4 canonical,
+	record VerifiedV4(WorldFluvialManifestV4 manifest, CanonicalLandmassFile.V4 canonical, long manifestBytes, long canonicalBytes,
 		@Nullable PreparationDispatchFile.Checked dispatch) {}
 
 	/** Bind the exact resource set and sum its declared lengths before opening any island payload. */
@@ -204,7 +198,6 @@ public final class WorldFluvialBundleVerifier {
 		expected.add(WorldFluvialBinding.FILE_NAME);
 		expected.add(CanonicalLandmassFile.FILE_NAME);
 		for (var key : binding.artifactKeys()) expected.add(key.fileName());
-		for (var island : manifest.islands()) if (island.rills() != null) expected.add(island.rills().key().fileName());
 		for (var key : canonical.geometry().keySet()) expected.add(key.fileName());
 		if (expected.size() > MAXIMUM_FILES) throw new IOException("World fluvial bundle has too many referenced resources");
 		boolean hasDispatch = actual != null && actual.contains(PreparationDispatchFile.FILE_NAME);
@@ -229,7 +222,6 @@ public final class WorldFluvialBundleVerifier {
 		for (var island : manifest.islands()) {
 			refs.add(island.raster());
 			refs.add(island.vectors());
-			if (island.rills() != null) refs.add(island.rills());
 		}
 		for (var ref : refs) {
 			bound(ref, limits);
@@ -242,12 +234,11 @@ public final class WorldFluvialBundleVerifier {
 		if (decodedBytes > MAXIMUM_DECODED_BYTES) {
 			throw new HydrologyDatapackExport.Refusal(ExportResult.Limit.DECODED_BYTES, decodedBytes, MAXIMUM_DECODED_BYTES);
 		}
-		return new VerifiedV4(manifest, canonical, dispatch);
+		return new VerifiedV4(manifest, canonical, manifestBytes, metadataBytes, dispatch);
 	}
 
 	static ArtifactLimits bound(WorldFluvialManifestV4.EnvelopeRef ref, ArtifactLimits limits) throws IOException {
-		if (ref.encodedBytes() > limits.maximumEncodedBytes()
-			|| ref.decodedBytes() > limits.forArtifact(ref.key(), ref.codec()).maximumUncompressedBytes()) {
+		if (ref.encodedBytes() > limits.maximumEncodedBytes() || ref.decodedBytes() > limits.maximumUncompressedBytes()) {
 			throw new IOException("World fluvial artifact exceeds its size limit: " + ref.key().fileName());
 		}
 		return new ArtifactLimits(Math.max(1, ref.encodedBytes()), Math.max(1, ref.decodedBytes()));
@@ -259,46 +250,24 @@ public final class WorldFluvialBundleVerifier {
 		}
 	}
 
-	private static void verifyV4Headers(WorldFluvialManifestV4 manifest, WorldFluvialManifestV4.Island island, ComputationProfile profile,
-		ArtifactSource source, ArtifactCompressionRegistry codecs, ArtifactLimits limits) throws IOException {
+	private static void verifyV4Headers(WorldFluvialManifestV4 manifest, WorldFluvialManifestV4.Island island, ArtifactSource source,
+		ArtifactCompressionRegistry codecs, ArtifactLimits limits) throws IOException {
 		var rasterPayload = new PayloadPrefix(RasterContainer.MAXIMUM_HEADER_BYTES);
 		requireEnvelope(island.raster(), verifyArtifact(source, island.raster().key(), codecs, bound(island.raster(), limits), rasterPayload));
 		var raster = RasterContainer.readHeader(rasterPayload.input());
-		raster.profile().requireSupported("World fluvial raster of island " + island.domainId());
 		var lattice = island.lattice();
-		StoredFormFiles.requireReadableProducer("World fluvial raster of island " + island.domainId(),
-			raster.storedFormVersion(), raster.prodAlgorithmVersion());
 		if (!raster.domainId().equals(island.domainId()) || !raster.storedFormHash().equals(island.storedFormHash())
 			|| raster.originX() != lattice.originX() || raster.originZ() != lattice.originZ() || raster.width() != lattice.width()
 			|| raster.height() != lattice.height() || raster.spacing() != lattice.spacing()
-			|| raster.unitsPerNormalized() != manifest.identity().unitsPerNormalized() || raster.seaLevel() != manifest.identity().seaLevel()) {
+			|| raster.unitsPerNormalized() != manifest.identity().unitsPerNormalized() || raster.seaLevel() != manifest.identity().seaLevel()
+			|| raster.prodAlgorithmVersion() != StoredFormFiles.PROD_ALGORITHM_VERSION || raster.storedFormVersion() != StoredFormFiles.STORED_FORM_VERSION) {
 			throw new IOException("World fluvial raster differs from the advertised coverage: " + island.domainId());
-		}
-		if (!profile.equals(raster.profile())) {
-			throw new IOException("World fluvial raster differs from the advertised computation profile: " + island.domainId());
-		}
-		var identity = manifest.identity();
-		var rasterFingerprint = StoredFormFiles.rasterFingerprint(identity.seed(), identity.terrain(), identity.shaping(), raster);
-		if (!rasterFingerprint.equals(island.raster().key().fingerprint())) {
-			throw new IOException("World fluvial raster key differs from its computation profile or stored form: " + island.domainId());
 		}
 		var vectorsPayload = new PayloadPrefix(VectorsArtifactSerializer.MAXIMUM_HEADER_BYTES);
 		requireEnvelope(island.vectors(), verifyArtifact(source, island.vectors().key(), codecs, bound(island.vectors(), limits), vectorsPayload));
 		var vectors = VectorsArtifactSerializer.readHeader(vectorsPayload.input());
-		if (!vectors.domainId().equals(island.domainId()) || !vectors.rasterFingerprint().equals(rasterFingerprint)
-			|| !island.vectors().key().fingerprint().equals(HydrologyArtifactFingerprints.vectors(rasterFingerprint, island.storedFormHash()))) {
+		if (!vectors.domainId().equals(island.domainId()) || !vectors.rasterFingerprint().equals(island.raster().key().fingerprint())) {
 			throw new IOException("World fluvial vectors differ from their advertised raster: " + island.domainId());
-		}
-		readRills(source, island, codecs, limits);
-	}
-
-	static RillPlan readRills(ArtifactSource source, WorldFluvialManifestV4.Island island, ArtifactCompressionRegistry codecs, ArtifactLimits limits)
-		throws IOException {
-		var ref = island.rills();
-		if (ref == null) return RillPlan.EMPTY;
-		try (var input = source.open(ref.key().fileName())) {
-			return ArtifactStreams.readVerified(input, ref.key(), codecs, bound(ref, limits),
-				new RillPlanArtifact(ref.key(), island.domainId(), island.storedFormHash()), header -> requireEnvelope(ref, header));
 		}
 	}
 
@@ -359,15 +328,6 @@ public final class WorldFluvialBundleVerifier {
 			if (!vectors.domainId().equals(island.domainId()) || !vectors.rasterFingerprint().equals(island.rasterFingerprint())
 				|| !island.vectorsFingerprint().equals(expectedVectors)) {
 				throw new IOException("World fluvial vectors do not match the raster for island " + island.domainId());
-			}
-			ArtifactKey rills = island.rills();
-			if (rills != null) {
-				try (var input = source.open(rills.fileName())) {
-					ArtifactStreams.readVerified(input, rills, codecs, limits, new RillPlanArtifact(rills, island.domainId(), island.storedFormHash()),
-						header -> {
-							if (header.codec() != CompressionCodec.NONE) throw new IOException("World fluvial rill envelope must use NONE");
-						});
-				}
 			}
 		}
 	}
@@ -430,15 +390,18 @@ public final class WorldFluvialBundleVerifier {
 	private static void requireRaster(WorldFluvialManifest.V3 manifest, WorldFluvialManifest.IslandEntryV3 island,
 		RasterContainer.Header raster) throws IOException {
 		String format = "World fluvial raster of island " + island.domainId();
-		raster.profile().requireSupported(format);
-		StoredFormFiles.requireReadableProducer(format, raster.storedFormVersion(), raster.prodAlgorithmVersion());
+		if (raster.storedFormVersion() != StoredFormFiles.STORED_FORM_VERSION) {
+			throw new UnsupportedArtifactVersionException(format, "stored form", raster.storedFormVersion(), StoredFormFiles.STORED_FORM_VERSION);
+		}
+		if (raster.prodAlgorithmVersion() != StoredFormFiles.PROD_ALGORITHM_VERSION) {
+			throw new UnsupportedArtifactVersionException(format, "algorithm", raster.prodAlgorithmVersion(), StoredFormFiles.PROD_ALGORITHM_VERSION);
+		}
 		ArtifactFingerprint expectedRaster = HydrologyArtifactFingerprints.raster(manifest.worldSeed(), manifest.inputFingerprint(),
 			manifest.settingsFingerprint(), raster.domainId(), raster.prodAlgorithmVersion(), raster.storedFormVersion(), raster.originX(),
 			raster.originZ(), raster.spacing(), raster.width(), raster.height(), raster.storedFormHash());
 		if (!raster.domainId().equals(island.domainId()) || !raster.storedFormHash().equals(island.storedFormHash())
 			|| raster.originX() != island.originX() || raster.originZ() != island.originZ() || raster.spacing() != island.spacing()
-			|| raster.width() != island.width() || raster.height() != island.height() || !raster.profile().equals(ComputationProfile.STANDARD)
-			|| !island.rasterFingerprint().equals(expectedRaster)) {
+			|| raster.width() != island.width() || raster.height() != island.height() || !island.rasterFingerprint().equals(expectedRaster)) {
 			throw new IOException("World fluvial raster does not match the manifest for island " + island.domainId());
 		}
 	}

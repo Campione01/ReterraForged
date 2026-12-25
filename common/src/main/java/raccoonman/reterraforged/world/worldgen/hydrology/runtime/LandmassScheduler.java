@@ -15,15 +15,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Function;
-import java.util.function.LongSupplier;
-import java.util.function.Predicate;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 
 /**
@@ -32,7 +25,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWork
  * <li>At most {@code concurrency} computations run at a time. With a limit of one, two small exact arrivals can share
  * its waiting worker allowance while the worker and heap limits permit a pair.</li>
  * <li>Of the queued jobs the most urgent {@link LandmassPriority} runs first, and among equals the one submitted first. A job's
- * priority rises when a waiter joins. An arrival promotion lasts only while its request is live.</li>
+ * priority can only rise ({@link #promote}): a background job someone starts to wait for moves ahead of all background work.</li>
  * <li>Legacy jobs stop and restart for waiting work or a pause. Resumable jobs instead yield to any strictly higher priority
  * and suspend their existing body at a drained checkpoint. Only BLOCKING is immune to a pause in that mode.</li>
  * <li>A requested suspension still holds its running slot until the computation's coordinator acknowledges it. Suspended
@@ -43,19 +36,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWork
  * <li>A memory-preflight refusal of a legacy (restartable) job can wait once for a natural GC without holding a computation
  * slot. Only a completed collection can requeue it; the deadline can only deliver the refusal. While a job someone waits for
  * is parked this way, background work neither starts nor keeps the slots it would need. The JVM-wide GC listener is attached
- * by the first refusal and detached when no refusal waits. Resumable jobs never use this wait.</li>
- * <li>A body that ends with {@link Parked} is run again, from its start, once its {@link Room} opens. It has unwound: until then the job
- * holds no thread, slot, lock or memory, and only close or its owner ends the wait. It counts as a parked job above whatever
- * its priority is, because somebody waits for it: a player can ask for a landmass by hand.</li>
- * <li>A background job that holds memory a player waits for can be told to give way ({@link HeapReservations.Holder}). It stops
- * at its next checkpoint, gives its memory back and keeps its place in the queue. A job someone waits for is never stopped this way,
- * and one that is committing always finishes; if a pause holds the first, it runs on until it is done.</li>
+ * by the first refusal and detached when no refusal waits. Production canonical jobs are resumable and never use this wait:
+ * their preflights take the shared admission collection inside the preparation
+ * ({@link raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector}).</li>
  * </ul>
- * Each computation runs on a thread of its own, so nothing here depends on a pool's size. Closing cancels running and
- * suspended bodies, wakes their checkpoints and fails the queued ones; {@link #endWork} before it leaves out those that are nearly done.
+ * Each computation runs on a thread of its own, so nothing here depends on a pool's size. Closing cancels running and suspended
+ * bodies, wakes their checkpoints and fails the queued ones.
  */
 final class LandmassScheduler {
-	private static final Logger LOGGER = LogManager.getLogger("ReTerraForged");
 	private static final AtomicInteger FOREGROUND_SCHEDULERS = new AtomicInteger();
 	private static final AtomicReference<Object> SPECULATIVE_OWNER = new AtomicReference<>();
 	private static final int MAX_IDLE_JOBS = 64;
@@ -66,29 +54,7 @@ final class LandmassScheduler {
 			super("Speculative landmass gave its workspace to foreground work");
 		}
 	}
-
-	/** What a parked job waits for. */
-	@FunctionalInterface
-	interface Room {
-		/** Asked about twice a second on a thread of the scheduler's own, without its lock, until it says to run the body again. */
-		boolean open();
-	}
-
-	/** Thrown by a body that has unwound and wants to run again once there is room. It never reaches the job's owner. */
-	static final class Parked extends RuntimeException {
-		private static final long serialVersionUID = 1L;
-		private final transient Room room;
-
-		Parked(Room room, Throwable refusal) {
-			super("The landmass computation waits for room", refusal, false, false);
-			this.room = Objects.requireNonNull(room);
-		}
-	}
-
-	/**
-	 * The work of a job. A legacy body starts over whenever it was stopped. A resumable body is suspended in place instead and only
-	 * starts over after it was {@link Parked} or gave its memory to a player's landmass.
-	 */
+	/** The work of a job. Legacy submissions may restart; resumable submissions enter their body only once. */
 	@FunctionalInterface
 	interface Body {
 		/**
@@ -100,16 +66,11 @@ final class LandmassScheduler {
 
 	/** What a running body may ask and tell. */
 	interface Run {
-		LandmassPriority priority();
-
-		/** True on close, at the end of all work, or when a legacy run must restart. A resumable pause is not a cancellation. */
+		/** True on close, or when a legacy run must restart. A resumable pause is not a cancellation. */
 		boolean cancelled();
 
 		/** The workers this run may use now. */
 		int workers();
-
-		/** Progress clock. Only time spent suspended at a drained checkpoint is excluded. */
-		long activeNanos();
 
 		/**
 		 * With {@code await == false}, polls without parking: zero asks workers to finish their current task and drain. Only the
@@ -129,8 +90,6 @@ final class LandmassScheduler {
 
 	enum State { QUEUED, RUNNING, SUSPENDING, SUSPENDED, WAITING_FOR_GC, DONE }
 
-	private enum Floor { WAITING, DUE }
-
 	final class Job implements Run {
 		private final Body body;
 		private final Consumer<Throwable> failed;
@@ -146,20 +105,10 @@ final class LandmassScheduler {
 		private volatile String stage = "";
 		private volatile double fraction;
 		private volatile long runningSince;
-		private long suspendedSince, suspendedNanos;
-		private volatile Thread coordinator;
-
-		private Thread coordinatorFor(LandmassScheduler scheduler) {
-			return scheduler == LandmassScheduler.this && this.priority == LandmassPriority.IDLE ? this.coordinator : null;
-		}
+		private Thread coordinator;
 		private boolean gcRetryUsed;
 		private boolean committing;
 		private boolean evicted;
-		/** Stopped to give its memory back; it is queued again. */
-		private boolean displaced;
-		/** A player waits for the memory of this paused job, which another player waits for: the pause does not hold it. */
-		private boolean pauseExempt;
-		private Floor floor;
 
 		private Job(LandmassPriority priority, int threadPriority, boolean resumable, boolean smallArrival, Body body,
 			Consumer<Throwable> failed, long sequence) {
@@ -180,14 +129,6 @@ final class LandmassScheduler {
 		@Override
 		public int workers() {
 			return this.workers;
-		}
-
-		@Override
-		public long activeNanos() {
-			synchronized (LandmassScheduler.this.lock) {
-				long now = this.state == State.SUSPENDED ? this.suspendedSince : wallNanos();
-				return now - this.suspendedNanos;
-			}
 		}
 
 		@Override
@@ -216,8 +157,7 @@ final class LandmassScheduler {
 			this.fraction = Math.clamp(fraction, 0.0, 1.0);
 		}
 
-		@Override
-		public LandmassPriority priority() {
+		LandmassPriority priority() {
 			return this.priority;
 		}
 
@@ -238,50 +178,31 @@ final class LandmassScheduler {
 			return this.fraction;
 		}
 
-		/** Start of the current run on the wall clock, including any later suspension. */
+		/** System.nanoTime() of the start of the current run. */
 		long runningSince() {
 			return this.runningSince;
 		}
 	}
 
 	private static final long GC_WAIT_MILLIS = 5_000L;
-	private static final long ROOM_CHECK_MILLIS = 500L;
-	/** Schedulers in which a job someone waits for is parked: no scheduler may give what it waits for to background work. */
-	private static final AtomicInteger PARKED_SCHEDULERS = new AtomicInteger();
 
 	private static final class MemoryWait {
 		final Job job;
 		final Throwable refusal;
 		final Map<String, Long> collectionsAtRefusal;
 		final long deadlineNanos;
-		/** Set for a {@link Parked} job, which has neither a collection to wait for nor a deadline. */
-		final Room room;
 		ScheduledFuture<?> expiration;
-
-		MemoryWait(Job job, Parked parked) {
-			this.job = job;
-			this.refusal = parked;
-			this.collectionsAtRefusal = Map.of();
-			this.deadlineNanos = Long.MAX_VALUE;
-			this.room = parked.room;
-		}
 
 		MemoryWait(Job job, Throwable refusal, Map<String, Long> collectionsAtRefusal, long waitMillis) {
 			this.job = job;
 			this.refusal = refusal;
 			this.collectionsAtRefusal = collectionsAtRefusal;
 			this.deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
-			this.room = null;
-		}
-
-		void cancelExpiration() {
-			if (this.expiration != null) this.expiration.cancel(false);
 		}
 	}
 
 	private final Object lock = new Object();
 	private final String name;
-	private final LongSupplier wallClock;
 	private final AtomicInteger threads = new AtomicInteger();
 	private final List<Job> queue = new ArrayList<>();
 	private final List<Job> running = new ArrayList<>();
@@ -295,16 +216,14 @@ final class LandmassScheduler {
 	private NaturalGcNotifications.Subscription gcSubscription;
 	private int gcRefusals;
 	private final long gcWaitMillis;
-	private boolean gcWakeQueued, roomCheckQueued;
+	private boolean gcWakeQueued;
 	private long sequence;
 	private int concurrency;
 	private int waitingWorkers, busyWorkers, idleWorkers;
 	private final int smallArrivalWorkerLimit;
 	private boolean sharingSmallArrivalSlot;
 	private boolean paused, idle, closed;
-	/** Nothing starts any more; true once closed. */
-	private boolean ended;
-	private boolean countedForeground, countedParked, backgroundHeld;
+	private boolean countedForeground;
 	private int locatingForeground, admittedIdleWorkers;
 	private volatile IntSupplier idleAllowance = () -> 0;
 	private BooleanSupplier heapPressure = () -> false;
@@ -316,27 +235,22 @@ final class LandmassScheduler {
 	 * @param idleWorkers workers of a background job while the game is idle
 	 */
 	LandmassScheduler(String name, int concurrency, int waitingWorkers, int busyWorkers, int idleWorkers) {
-		this(name, concurrency, waitingWorkers, busyWorkers, idleWorkers, System::nanoTime);
-	}
-
-	LandmassScheduler(String name, int concurrency, int waitingWorkers, int busyWorkers, int idleWorkers, LongSupplier wallClock) {
-		this(name, concurrency, waitingWorkers, busyWorkers, idleWorkers,
-			NaturalGcNotifications::watch, GC_WAIT_MILLIS, HydrologyWorkers.capacity(), wallClock);
+		this(name, concurrency, waitingWorkers, busyWorkers, idleWorkers, HydrologyWorkers.capacity());
 	}
 
 	LandmassScheduler(String name, int concurrency, int waitingWorkers, int busyWorkers, int idleWorkers, int processWorkerCapacity) {
 		this(name, concurrency, waitingWorkers, busyWorkers, idleWorkers,
-			NaturalGcNotifications::watch, GC_WAIT_MILLIS, processWorkerCapacity, System::nanoTime);
+			NaturalGcNotifications::watch, GC_WAIT_MILLIS, processWorkerCapacity);
 	}
 
 	LandmassScheduler(String name, int concurrency, int waitingWorkers, int busyWorkers, int idleWorkers,
 		Function<Consumer<NaturalGcNotifications.Completion>, NaturalGcNotifications.Subscription> watch, long gcWaitMillis) {
-		this(name, concurrency, waitingWorkers, busyWorkers, idleWorkers, watch, gcWaitMillis, HydrologyWorkers.capacity(), System::nanoTime);
+		this(name, concurrency, waitingWorkers, busyWorkers, idleWorkers, watch, gcWaitMillis, HydrologyWorkers.capacity());
 	}
 
 	private LandmassScheduler(String name, int concurrency, int waitingWorkers, int busyWorkers, int idleWorkers,
 		Function<Consumer<NaturalGcNotifications.Completion>, NaturalGcNotifications.Subscription> watch, long gcWaitMillis,
-		int processWorkerCapacity, LongSupplier wallClock) {
+		int processWorkerCapacity) {
 		if (concurrency < 1 || waitingWorkers < 1 || busyWorkers < 1 || idleWorkers < 1 || processWorkerCapacity < 1) {
 			throw new IllegalArgumentException("At least one landmass is computed at a time, by at least one worker");
 		}
@@ -344,7 +258,6 @@ final class LandmassScheduler {
 			throw new IllegalArgumentException("A memory retry must have a positive GC deadline");
 		}
 		this.name = Objects.requireNonNull(name);
-		this.wallClock = Objects.requireNonNull(wallClock);
 		this.concurrency = concurrency;
 		this.waitingWorkers = waitingWorkers;
 		this.busyWorkers = busyWorkers;
@@ -361,16 +274,11 @@ final class LandmassScheduler {
 		this.watch = Objects.requireNonNull(watch);
 	}
 
-	/** Monotonic wall time for progress and displayed elapsed time. Deadlines use the system clock directly. */
-	long wallNanos() {
-		return this.wallClock.getAsLong();
-	}
-
 	/**
 	 * Queues a job and starts it as soon as its turn comes.
 	 *
-	 * @param failed told once, on some thread, when the job ends without its body having completed: the body threw, all work was ended,
-	 *        or the scheduler was closed
+	 * @param failed told once, on some thread, when the job ends without its body having completed: the body threw, or the
+	 *        scheduler was closed
 	 */
 	Job submit(LandmassPriority priority, Body body, Consumer<Throwable> failed) {
 		return this.submit(priority, DEFAULT_THREAD_PRIORITY, body, failed);
@@ -400,19 +308,17 @@ final class LandmassScheduler {
 			throw new IllegalArgumentException("Not a Java thread priority: " + threadPriority);
 		}
 		Job job;
-		RuntimeException refusal;
 		synchronized (this.lock) {
 			job = new Job(Objects.requireNonNull(priority), threadPriority, resumable, smallArrival,
 				Objects.requireNonNull(body), Objects.requireNonNull(failed), this.sequence++);
-			if (!this.ended && (priority != LandmassPriority.IDLE || !this.idleQueueFull())) {
+			if (!this.closed && (priority != LandmassPriority.IDLE || !this.idleQueueFull())) {
 				this.queue.add(job);
 				this.dispatch();
 				return job;
 			}
 			job.state = State.DONE;
-			refusal = this.ended ? this.endedFailure() : new CancellationException("The idle landmass queue is full");
 		}
-		failed.accept(refusal);
+		failed.accept(this.closed ? closedFailure() : new CancellationException("The idle landmass queue is full"));
 		return job;
 	}
 
@@ -426,11 +332,6 @@ final class LandmassScheduler {
 
 	static boolean foregroundPending() {
 		return FOREGROUND_SCHEDULERS.get() > 0;
-	}
-
-	// Refresh can run on a tick or a worker thread, not just on the owner itself.
-	Thread idleCoordinator() {
-		return SPECULATIVE_OWNER.get() instanceof Job job ? job.coordinatorFor(this) : null;
 	}
 
 	static boolean idleWorkRunning() {
@@ -457,25 +358,11 @@ final class LandmassScheduler {
 
 	void refreshIdle() {
 		synchronized (this.lock) {
-			if (this.closed) return;
-			if (this.reclaimSuspendedIdle() || this.currentIdleAllowance() != this.admittedIdleWorkers
-				|| this.backgroundHeld != (PARKED_SCHEDULERS.get() > 0)
-				|| foregroundPending() && this.idleCoordinator() != null && this.heapPressure.getAsBoolean()
-				|| this.admittedIdleWorkers > 0 && SPECULATIVE_OWNER.get() == null && !this.queue.isEmpty()) {
+			int allowance = this.currentIdleAllowance();
+			if (allowance != this.admittedIdleWorkers || allowance > 0 && SPECULATIVE_OWNER.get() == null && !this.queue.isEmpty()) {
 				this.dispatch();
 			}
 		}
-	}
-
-	// Under the lock. A promoted solve can lose its arrival while suspended. Its own
-	// reservation may keep every other observer's allowance at zero until it resumes.
-	private boolean reclaimSuspendedIdle() {
-		if (SPECULATIVE_OWNER.get() != null) return false;
-		Job oldest = null;
-		for (Job job : this.suspended) {
-			if (!job.stop && job.priority == LandmassPriority.IDLE && (oldest == null || before(job, oldest))) oldest = job;
-		}
-		return oldest != null && SPECULATIVE_OWNER.compareAndSet(null, oldest);
 	}
 
 	private int currentIdleAllowance() {
@@ -484,16 +371,12 @@ final class LandmassScheduler {
 
 	// Under lock. Locators count before they have a canonical plan or a scheduler job.
 	private void updateForeground() {
-		boolean parked = !this.closed && this.memoryWaits.stream().anyMatch(wait -> wait.room != null || wait.job.priority.waiting());
-		boolean present = parked || !this.closed && (this.locatingForeground > 0 || this.queue.stream().anyMatch(job -> job.priority.waiting())
-			|| this.running.stream().anyMatch(job -> job.priority.waiting()) || this.suspended.stream().anyMatch(job -> job.priority.waiting()));
+		boolean present = !this.closed && (this.locatingForeground > 0 || this.queue.stream().anyMatch(job -> job.priority.waiting())
+			|| this.running.stream().anyMatch(job -> job.priority.waiting()) || this.suspended.stream().anyMatch(job -> job.priority.waiting())
+			|| this.memoryWaits.stream().anyMatch(wait -> wait.job.priority.waiting()));
 		if (present != this.countedForeground) {
 			this.countedForeground = present;
 			FOREGROUND_SCHEDULERS.addAndGet(present ? 1 : -1);
-		}
-		if (parked != this.countedParked) {
-			this.countedParked = parked;
-			PARKED_SCHEDULERS.addAndGet(parked ? 1 : -1);
 		}
 	}
 
@@ -515,93 +398,6 @@ final class LandmassScheduler {
 				job.workers = this.workersFor(job);
 			}
 			this.dispatch();
-		}
-	}
-
-	// A manual request has been durably withdrawn. Never restart it on preemption or a later GC.
-	void cancelManual(Job job) {
-		NaturalGcNotifications.Subscription idle;
-		synchronized (this.lock) {
-			if (job.committing || job.state == State.DONE) return;
-			job.evicted = true;
-			job.stop = true;
-			if (job.state == State.WAITING_FOR_GC) {
-				this.memoryWaits.removeIf(wait -> {
-					if (wait.job != job) return false;
-					wait.cancelExpiration();
-					return true;
-				});
-			} else if (!this.queue.remove(job)) {
-				this.lock.notifyAll();
-				return;
-			}
-			job.state = State.DONE;
-			idle = this.detachIdleGcSubscription();
-			this.dispatch();
-		}
-		if (idle != null) idle.close();
-		job.failed.accept(new SpeculationEvicted());
-	}
-
-	/** How much work a call of {@link #endWork} ended, and how many started jobs go on. */
-	record WorkEnd(int ended, int goingOn) {}
-
-	/**
-	 * The server stops. A job whose result is being written goes on, and so does a started one that is {@code nearlyDone}; all others end, and
-	 * nothing starts afterwards. Called again, it ends those that are no longer nearly done. A job that waited for memory fails with the
-	 * refusal it waits with, every other one with {@link LandmassUnavailableException#serverStops}, a started one as soon as its body has returned.
-	 *
-	 * @param nearlyDone asked under the scheduler's lock
-	 */
-	WorkEnd endWork(Predicate<Job> nearlyDone) {
-		List<Job> dropped;
-		List<MemoryWait> waits;
-		NaturalGcNotifications.Subscription idle;
-		int stopped = 0, goingOn = 0;
-		synchronized (this.lock) {
-			if (this.closed) return new WorkEnd(0, 0);
-			this.ended = true;
-			for (var started : List.of(this.running, this.suspended)) {
-				for (Job job : started) {
-					if (job.stop) continue;
-					if (job.committing || nearlyDone.test(job)) {
-						goingOn++;
-					} else {
-						job.stop = true;
-						stopped++;
-					}
-				}
-			}
-			dropped = new ArrayList<>(this.queue);
-			this.queue.clear();
-			waits = new ArrayList<>(this.memoryWaits);
-			this.memoryWaits.clear();
-			for (Job job : dropped) job.state = State.DONE;
-			for (MemoryWait waiting : waits) {
-				waiting.cancelExpiration();
-				waiting.job.state = State.DONE;
-			}
-			idle = this.detachIdleGcSubscription();
-			// A job that goes on may have been asked to make room for one that has ended.
-			this.dispatch();
-			this.lock.notifyAll();
-		}
-		if (idle != null) idle.close();
-		for (Job job : dropped) job.failed.accept(LandmassUnavailableException.serverStops());
-		for (MemoryWait waiting : waits) waiting.job.failed.accept(waiting.room != null ? waiting.refusal.getCause() : waiting.refusal);
-		return new WorkEnd(stopped + dropped.size() + waits.size(), goingOn);
-	}
-
-	/** Withdraw just the temporary promotion. The flight retains its place and all other requests. */
-	void releaseArrival(Job job, LandmassPriority remaining) {
-		synchronized (this.lock) {
-			if (job.priority != LandmassPriority.ARRIVAL || remaining.waiting() || job.state == State.DONE) return;
-			job.priority = remaining;
-			if (remaining == LandmassPriority.IDLE && this.running.contains(job)) {
-				// Promotion relinquished ownership. If another island took it, drain before competing again.
-				SPECULATIVE_OWNER.compareAndSet(null, job);
-			}
-			this.changed();
 		}
 	}
 
@@ -660,12 +456,6 @@ final class LandmassScheduler {
 		}
 	}
 
-	int admittedIdleWorkers() {
-		synchronized (this.lock) {
-			return this.admittedIdleWorkers;
-		}
-	}
-
 	boolean hasRunningSolves() {
 		return this.runningSolves;
 	}
@@ -698,7 +488,7 @@ final class LandmassScheduler {
 			if (this.closed) {
 				return;
 			}
-			this.closed = this.ended = true;
+			this.closed = true;
 			this.updateForeground();
 			for (Job job : this.running) {
 				job.stop = true;
@@ -709,7 +499,7 @@ final class LandmassScheduler {
 			dropped = new ArrayList<>(this.queue);
 			this.queue.clear();
 			for (MemoryWait waiting : this.memoryWaits) {
-				waiting.cancelExpiration();
+				waiting.expiration.cancel(false);
 				dropped.add(waiting.job);
 			}
 			this.memoryWaits.clear();
@@ -759,21 +549,15 @@ final class LandmassScheduler {
 		return new LandmassUnavailableException("The REALISTIC overlay is closed");
 	}
 
-	// Under the lock, once ended.
-	private LandmassUnavailableException endedFailure() {
-		return this.closed ? closedFailure() : LandmassUnavailableException.serverStops();
-	}
-
 	private int workersFor(Job job) {
 		LandmassPriority priority = job.priority;
-		int allowance = priority == LandmassPriority.IDLE ? this.admittedIdleWorkers
-			: priority.waiting() ? this.waitingWorkers : this.idle ? this.idleWorkers : this.busyWorkers;
-		// Reserve the peer's share from the first arrival until the peer drains, even after both withdraw.
+		if (priority == LandmassPriority.IDLE) return this.admittedIdleWorkers;
+		// Grant the shared allowance on the first start, before its leaves could use the slot of a later arrival.
 		if (job.smallArrival && this.smallArrivalWorkerLimit >= 2
 			&& (priority == LandmassPriority.ARRIVAL || this.sharingSmallArrivalSlot && this.running.contains(job))) {
-			return Math.min(allowance, this.smallArrivalWorkerLimit / 2);
+			return this.smallArrivalWorkerLimit / 2;
 		}
-		return allowance;
+		return priority.waiting() ? this.waitingWorkers : this.idle ? this.idleWorkers : this.busyWorkers;
 	}
 
 	// A limit changed: running jobs get their new allowance, and the queue is looked at again.
@@ -789,18 +573,13 @@ final class LandmassScheduler {
 
 	// Whether a job may keep running under the pause.
 	private boolean permitted(Job job) {
-		// A retained reservation can itself close the idle gate. Let its coordinator finish
-		// the due collection and admission with zero workers, never grant a terrain batch.
-		if (job.priority == LandmassPriority.IDLE) {
-			if (this.running.contains(job) && SPECULATIVE_OWNER.get() != job) return false;
-			if (this.admittedIdleWorkers == 0 && job.floor != Floor.DUE) return false;
-		}
-		return !this.paused || job.pauseExempt || (job.resumable ? job.priority == LandmassPriority.BLOCKING : job.priority.waiting());
+		if (job.priority == LandmassPriority.IDLE && this.admittedIdleWorkers == 0) return false;
+		return !this.paused || (job.resumable ? job.priority == LandmassPriority.BLOCKING : job.priority.waiting());
 	}
 
 	// Under the lock. Whether a job may start or resume: background work also waits while a job someone waits for is parked.
 	private boolean startable(Job job, boolean backgroundHeld) {
-		return !job.stop && job.floor != Floor.WAITING && this.permitted(job) && (!backgroundHeld || job.priority.waiting());
+		return !job.stop && this.permitted(job) && (!backgroundHeld || job.priority.waiting());
 	}
 
 	private boolean canShareSmallArrivalSlot(Job next) {
@@ -851,10 +630,8 @@ final class LandmassScheduler {
 	// Under the lock, after anything changed.
 	private void dispatch() {
 		this.updateForeground();
-		// Once ended the queue stays empty: only a suspended job that is nearly done can still get a slot.
 		if (this.closed) return;
 		if (this.concurrency != 1 || this.running.size() < 2) this.sharingSmallArrivalSlot = false;
-		this.reclaimSuspendedIdle();
 		this.admittedIdleWorkers = this.currentIdleAllowance();
 		if (SPECULATIVE_OWNER.get() instanceof Job speculative && !speculative.committing && (this.running.contains(speculative) || this.suspended.contains(speculative))
 			&& foregroundPending() && this.heapPressure.getAsBoolean()) {
@@ -863,13 +640,13 @@ final class LandmassScheduler {
 			this.lock.notifyAll();
 		}
 		for (Job job : this.running) {
-			if (!job.committing && (job.priority == LandmassPriority.IDLE || job.smallArrival)) {
+			if (!job.committing && (job.priority == LandmassPriority.IDLE || job.smallArrival && job.priority == LandmassPriority.BLOCKING)) {
 				job.workers = this.workersFor(job);
 			}
 		}
 		// Background work started next to a parked job someone waits for would take what the awaited collection frees.
 		List<Job> parked = this.parkedWaiting();
-		boolean backgroundHeld = this.backgroundHeld = PARKED_SCHEDULERS.get() > 0;
+		boolean backgroundHeld = !parked.isEmpty();
 		List<Job> pending = this.pending(backgroundHeld);
 		// A job started or resumed by this pass is never asked to yield in the same pass, so a checkpoint's suspension can
 		// never be undone and redone inside one hold of the lock.
@@ -883,7 +660,6 @@ final class LandmassScheduler {
 			admitted.add(next);
 			if (this.suspended.remove(next)) {
 				next.workers = this.workersFor(next);
-				next.suspendedNanos += this.wallNanos() - next.suspendedSince;
 				next.state = State.RUNNING;
 				this.running.add(next);
 				this.runningSolves = true;
@@ -906,12 +682,6 @@ final class LandmassScheduler {
 			Job first = this.running.getFirst(), second = this.running.getLast();
 			if (canPreempt(first, second) && !yielding.contains(second)) yielding.add(second);
 			if (canPreempt(second, first) && !yielding.contains(first)) yielding.add(first);
-			// Two withdrawals can leave equal background priorities before either body drains.
-			if (!first.priority.waiting() && !second.priority.waiting() && yielding.isEmpty()) {
-				Job later = before(first, second) ? second : first;
-				if (later.committing) later = later == first ? second : first;
-				if (!later.committing) yielding.add(later);
-			}
 		}
 		int slots = this.concurrency - this.running.size() + yielding.size();
 		for (Job next : this.pending(backgroundHeld)) {
@@ -991,7 +761,12 @@ final class LandmassScheduler {
 					return job.workers;
 				}
 				if (job.state == State.SUSPENDING) {
-					this.suspend(job);
+					this.running.remove(job);
+					this.runningSolves = !this.running.isEmpty();
+					this.suspended.add(job);
+					job.state = State.SUSPENDED;
+					this.dispatch();
+					this.lock.notifyAll();
 					continue;
 				}
 				try {
@@ -1004,146 +779,19 @@ final class LandmassScheduler {
 		}
 	}
 
-	// Under the lock, after the coordinator has drained the current batch.
-	private void suspend(Job job) {
-		this.running.remove(job);
-		this.runningSolves = !this.running.isEmpty();
-		this.suspended.add(job);
-		job.suspendedSince = this.wallNanos();
-		job.state = State.SUSPENDED;
-		this.dispatch();
-		this.lock.notifyAll();
-	}
-
-	// A restore holds no workspace after unwinding its lookup. Another solve may
-	// need this very slot in order to close a reservation named by the shortage.
-	static boolean awaitRestoreRoom(BooleanSupplier wait) {
-		return Thread.currentThread() instanceof Coordinator coordinator
-			? coordinator.admission.await(wait, false) : wait.getAsBoolean();
-	}
-
-	@FunctionalInterface
-	private interface AdmissionWait {
-		boolean await(BooleanSupplier wait, boolean collection);
-	}
-
-	private boolean awaitAdmission(Job job, BooleanSupplier wait, boolean collection) {
-		synchronized (this.lock) {
-			if (job.stop) throw new CancellationException("The landmass computation was stopped");
-			job.floor = Floor.WAITING;
-			job.workers = 0;
-			this.suspend(job);
-		}
-		// Keep polling cancellation and revocation on the original clock, outside both locks.
-		boolean resume = false;
-		try {
-			boolean result = wait.getAsBoolean();
-			// A timeout can still lead to a fallback solve. Resume it under the normal slot limit.
-			resume = true;
-			return result;
-		} finally {
-			synchronized (this.lock) {
-				// Only a graph holding its reservation needs the zero-worker collection exception.
-				job.floor = resume && collection ? Floor.DUE : null;
-				try {
-					this.dispatch();
-					if (resume) this.checkpoint(job, true);
-				} finally {
-					job.floor = null;
-					if (job.state == State.RUNNING && job.workers == 0) job.state = State.SUSPENDING;
-				}
-			}
-		}
-	}
-
-	/**
-	 * A player's landmass waits for memory that this job's reservations hold. Every such wait can end: background work is stopped and
-	 * queued again, a job someone waits for goes on even through a pause, and a commit never waits for memory of others.
-	 */
-	private void giveWay(Job job) {
-		synchronized (this.lock) {
-			if (this.closed || job.stop || job.committing || !this.running.contains(job) && !this.suspended.contains(job)) return;
-			if (job.priority.waiting()) {
-				if (this.permitted(job)) return;
-				job.pauseExempt = true;
-				this.dispatch();
-				return;
-			}
-			if (job.priority == LandmassPriority.IDLE) job.evicted = true;
-			else job.displaced = true;
-			job.stop = true;
-			this.lock.notifyAll();
-		}
-	}
-
-	/** Whether the job gives its memory back without the slot of another: it has one, it only has to stop, or it can be told to. */
-	private static boolean goesOn(Job job, boolean asked) {
-		State state = job.state;
-		return state == State.RUNNING || state == State.SUSPENDING || job.stop || asked && !job.priority.waiting();
-	}
-
-	// The capability belongs to this specific coordinator, never to a worker that
-	// borrows the graph callback. Drop the job reference when the thread exits.
-	private static final class Coordinator extends Thread implements AdmissionCollector.GraphCoordinator, HeapReservations.Holder {
-		private AdmissionWait admission;
-		private volatile HeapReservations.Holder holder;
-
-		Coordinator(Runnable body, String name, AdmissionWait admission, HeapReservations.Holder holder) {
-			super(body, name);
-			this.admission = admission;
-			this.holder = holder;
-		}
-
-		@Override public void giveWay() {
-			var holder = this.holder;
-			if (holder != null) holder.giveWay();
-		}
-
-		@Override public boolean goesOn(boolean asked) {
-			var holder = this.holder;
-			return holder == null || holder.goesOn(asked);
-		}
-
-		@Override public void awaitCollection(Runnable wait) {
-			if (Thread.currentThread() != this) throw new IllegalStateException("Not the solve coordinator");
-			this.admission.await(() -> {
-				wait.run();
-				return true;
-			}, true);
-		}
-
-		@Override public void run() {
-			try {
-				super.run();
-			} finally {
-				this.admission = null;
-				this.holder = null;
-			}
-		}
-	}
-
 	private void start(Job job) {
 		job.state = State.RUNNING;
 		job.stop = false;
-		job.displaced = false;
-		job.pauseExempt = false;
 		job.workers = this.workersFor(job);
 		job.committing = false;
 		job.runs++;
 		job.stage = "";
 		job.fraction = 0.0;
-		job.runningSince = this.wallNanos();
+		job.runningSince = System.nanoTime();
 		this.running.add(job);
 		this.runningSolves = true;
 		this.startedBodies++;
-		String threadName = this.name + "-" + this.threads.incrementAndGet();
-		Thread thread = job.resumable
-			? new Coordinator(() -> this.execute(job), threadName, (wait, collection) -> this.awaitAdmission(job, wait, collection),
-				new HeapReservations.Holder() {
-					@Override public void giveWay() { LandmassScheduler.this.giveWay(job); }
-					@Override public boolean goesOn(boolean asked) { return LandmassScheduler.goesOn(job, asked); }
-				})
-			: new Thread(() -> this.execute(job), threadName);
+		Thread thread = new Thread(() -> this.execute(job), this.name + "-" + this.threads.incrementAndGet());
 		job.coordinator = thread;
 		thread.setDaemon(true);
 		thread.setPriority(job.threadPriority);
@@ -1160,8 +808,8 @@ final class LandmassScheduler {
 			completed = true;
 		} catch (Throwable thrown) {
 			failure = thrown;
-			// The refusal of a resumable body may come from inside the run. Only the body itself can ask for another run.
-			if (!job.resumable && !job.gcRetryUsed && !(thrown instanceof Parked) && memoryRefusal(thrown)) {
+			// A resumable body is entered only once, and its refusal may come from inside the run: it is never retried.
+			if (!job.resumable && !job.gcRetryUsed && memoryRefusal(thrown)) {
 				subscription = this.subscribeForRefusal();
 				if (subscription != null) {
 					// GC-stat times and RuntimeMXBean uptime can use different clock origins.
@@ -1182,27 +830,21 @@ final class LandmassScheduler {
 			if (subscription != null) {
 				this.gcRefusals--;
 			}
-			if (!completed && job.evicted && !this.ended) {
-				job.state = State.DONE;
-				failure = new SpeculationEvicted();
-			} else if (!completed && !this.ended && (!job.resumable || job.displaced) && job.stop && failure instanceof CancellationException) {
+			if (!completed && !this.closed && !job.resumable && job.stop && failure instanceof CancellationException) {
 				// Stopped for more urgent work or a pause: it keeps its place in the queue and starts over when its turn comes.
 				job.state = State.QUEUED;
 				job.stop = false;
 				this.queue.add(job);
 				failure = null;
-			} else if (!this.ended && failure instanceof Parked parked) {
-				job.state = State.WAITING_FOR_GC;
-				job.stop = false;
-				this.memoryWaits.add(new MemoryWait(job, parked));
-				this.queueRoomCheck();
-				failure = null;
-			} else if (!this.ended && !collectionsAtRefusal.isEmpty()) {
+			} else if (!this.closed && !collectionsAtRefusal.isEmpty()) {
 				this.waitForGc(job, failure, collectionsAtRefusal);
 				failure = null;
 			} else {
 				job.state = State.DONE;
-				if (!completed && this.ended && (failure instanceof CancellationException || failure instanceof Parked)) failure = this.endedFailure();
+				if (!completed && failure instanceof CancellationException) {
+					if (this.closed) failure = closedFailure();
+					else if (job.evicted) failure = new SpeculationEvicted();
+				}
 			}
 			idle = this.detachIdleGcSubscription();
 			this.dispatch();
@@ -1213,52 +855,6 @@ final class LandmassScheduler {
 		}
 		if (failure != null) {
 			job.failed.accept(failure);
-		}
-	}
-
-	// Under the lock.
-	private void queueRoomCheck() {
-		if (this.roomCheckQueued || this.memoryWaits.stream().noneMatch(waiting -> waiting.room != null)) return;
-		this.gcWorker.schedule(this::checkRooms, ROOM_CHECK_MILLIS, TimeUnit.MILLISECONDS);
-		this.roomCheckQueued = true;
-	}
-
-	// The most urgent job is asked first. One whose wait is over goes on at once: the answer for the next can take a round of collections.
-	private void checkRooms() {
-		try {
-			List<MemoryWait> parked = new ArrayList<>();
-			synchronized (this.lock) {
-				for (MemoryWait waiting : this.memoryWaits) if (waiting.room != null) parked.add(waiting);
-				parked.sort((a, b) -> before(a.job, b.job) ? -1 : 1);
-			}
-			for (MemoryWait waiting : parked) {
-				boolean again;
-				try {
-					again = waiting.room.open();
-				} catch (RuntimeException | Error failure) {
-					// The body meets the same failure with its own error handling. A job is never lost here.
-					LOGGER.warn("Could not check the memory a landmass computation waits for; it is tried again", failure);
-					again = true;
-				}
-				if (again) this.leaveRoom(waiting);
-			}
-		} catch (RuntimeException | Error failure) {
-			LOGGER.warn("Could not check the memory all landmass computations wait for; they are checked again", failure);
-		} finally {
-			synchronized (this.lock) {
-				this.roomCheckQueued = false;
-				if (!this.closed) this.queueRoomCheck();
-			}
-		}
-	}
-
-	private void leaveRoom(MemoryWait waiting) {
-		synchronized (this.lock) {
-			// Cancelled by its owner while its room was asked.
-			if (this.closed || !this.memoryWaits.remove(waiting)) return;
-			waiting.job.state = State.QUEUED;
-			this.queue.add(waiting.job);
-			this.dispatch();
 		}
 	}
 
@@ -1347,7 +943,7 @@ final class LandmassScheduler {
 				MemoryWait waiting = pending.next();
 				if (waiting.deadlineNanos - now > 0L && this.hasNewNaturalCollection(waiting.collectionsAtRefusal)) {
 					pending.remove();
-					waiting.cancelExpiration();
+					waiting.expiration.cancel(false);
 					waiting.job.state = State.QUEUED;
 					this.queue.add(waiting.job);
 				}

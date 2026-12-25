@@ -15,7 +15,6 @@ import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
@@ -32,7 +31,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -47,7 +45,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSetti
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
@@ -108,9 +105,9 @@ class FluvialPreparationServiceTest {
 		var closed = new AtomicInteger();
 		var progress = new ArrayList<FluvialPreparationProgress>();
 		Path first = directory.resolve("canonical-1"), second = directory.resolve("canonical-4");
-		var serial = CanonicalWorldFixture.service(store(first), 1, () -> 512L << 20, land, closed);
+		var serial = CanonicalWorldFixture.service(store(first), 1, () -> 256L << 20, land, closed);
 		var a = serial.prepare(request, () -> false, progress::add);
-		var b = CanonicalWorldFixture.service(store(second), 4, () -> 512L << 20, land, closed).prepare(request, () -> false, ignored -> {});
+		var b = CanonicalWorldFixture.service(store(second), 4, () -> 256L << 20, land, closed).prepare(request, () -> false, ignored -> {});
 		assertEquals(a.manifestKey(), b.manifestKey());
 		assertEquals(snapshot(first), snapshot(second));
 		assertEquals(1, a.canonicalLandmasses().size());
@@ -119,7 +116,7 @@ class FluvialPreparationServiceTest {
 		assertEquals(fineOnly ? LandmassKind.FINE_ONLY : LandmassKind.COARSE, prepared.descriptor().canonicalKind().orElseThrow());
 		assertEquals(FluvialQuality.DETAILED.nodeBudget(), prepared.nodeBudget());
 		assertThrows(UnsupportedOperationException.class, () -> a.canonicalLandmasses().clear());
-		var direct = CanonicalWorldFixture.preparation(preset, SEED, () -> 512L << 20, land, closed);
+		var direct = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20, land, closed);
 		BlockPos point = fineOnly ? new BlockPos(16, 0, 16) : BlockPos.ZERO;
 		var resolved = assertInstanceOf(LandmassPreparation.Resolved.class, direct.resolve(point, PreparationWork.fixed(1, 4, () -> false)));
 		assertEquals(prepared.descriptor().id(), resolved.descriptor().id());
@@ -169,39 +166,6 @@ class FluvialPreparationServiceTest {
 					request.inputFingerprint(), request.settingsFingerprint()));
 			}
 		}
-		assertNoRunThreads();
-	}
-
-	@Test
-	void fourWorkersFitCoverageAndRillsOnTheirLanesAndStoreTheFilesOfOne(@TempDir Path directory) throws Exception {
-		var preset = canonicalRequest(FluvialQuality.DRAFT, false).preset();
-		preset.rivers().rillsEnabled = true;
-		preset.fluvialErosion().densityTicks = FluvialErosionSettings.DENSITY_TICKS_MAX;
-		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
-		// Smaller islands keep the scalar coverage, because their graph lease and leaves do not pay for the lanes. Each of the
-		// three valleys collects enough water for a river, and its steep head holds a rill.
-		double radius = 1200, summit = 200;
-		float perBlock = 1.5F / preset.world().properties.worldHeight;
-		CanonicalWorldFixture.Surface island = (x, z, cell, water) -> {
-			double out = Math.hypot(x, z) / radius, ridge = Math.abs(Math.sin(1.5 * Math.atan2(z, x)));
-			double height = out < 1 ? summit * (1 - out) * (1 - out * (1 - ridge)) + 1 : -5;
-			cell.height = water + (float) (height * perBlock);
-			return height > 0;
-		};
-		Path first = directory.resolve("lanes-1"), second = directory.resolve("lanes-4");
-		var closed = new AtomicInteger();
-		long leaves = NativeCoverageProbes.workerLeaves(), routes = RillPreparation.laneRoutes();
-		var a = CanonicalWorldFixture.service(store(first), 1, () -> 1L << 30, island, closed).prepare(request, () -> false, ignored -> {});
-		assertEquals(leaves, NativeCoverageProbes.workerLeaves(), "one worker keeps the scalar coverage");
-		assertEquals(routes, RillPreparation.laneRoutes(), "one worker keeps the serial rill plan");
-		var store = store(second);
-		var b = CanonicalWorldFixture.service(store, 4, () -> 1L << 30, island, closed).prepare(request, () -> false, ignored -> {});
-		assertTrue(NativeCoverageProbes.workerLeaves() > leaves, "the coverage came from the sampling workers");
-		assertTrue(RillPreparation.laneRoutes() >= routes + 2, "at least two rill routes came from the lanes");
-		assertEquals(a.manifestKey(), b.manifestKey());
-		assertEquals(snapshot(first), snapshot(second));
-		var entry = b.manifest().island(0);
-		assertFalse(RillPlanArtifact.read(store, entry.rills(), entry.domainId(), entry.storedFormHash()).isEmpty());
 		assertNoRunThreads();
 	}
 
@@ -310,113 +274,6 @@ class FluvialPreparationServiceTest {
 	}
 
 	@Test
-	void editorStartConsumesThePostCollectionReadingFromTheMatchingEstimate(@TempDir Path directory) throws Exception {
-		var preset = canonicalRequest(FluvialQuality.BALANCED, false).preset();
-		preset.fluvialErosion().fastMode = false;
-		long max = 4L << 30, used = 371_925_832L, peak = 5_115_114_023L;
-		var free = new AtomicLong(max - (800L << 20));
-		var collector = new AdmissionCollector(System::nanoTime, () -> free.set(max - used));
-		var service = CanonicalWorldFixture.service(store(directory), 1, () -> HEAP,
-			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
-		service.forecastForTest(new HeapReservations(collector, System::nanoTime, max, free::get),
-			input -> new FullModeMemoryForecast.Peak(peak, 0L));
-		service.computeForTest((plan, ordinal) -> fail("refused before sampling"));
-		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
-		var estimate = service.estimateEditor(request, () -> false, null).orElseThrow();
-		var report = estimate.memory();
-		assertTrue(report.heap().collectionCompleted());
-		assertEquals(used, report.heap().usedBytes());
-		assertEquals(3_493_544_734L, report.selected().availableBytes());
-		assertEquals(6144, report.selected().displayedHeapMiB());
-		assertEquals(5, report.alternatives().size());
-		assertTrue(report.alternatives().getFirst().quick());
-		assertEquals(FluvialQuality.BALANCED, report.alternatives().getFirst().quality());
-		assertTrue(report.alternatives().getFirst().fits());
-		assertSame(report, estimate.advice().editorMemory());
-
-		// The UI freezes a new request for Start. A different amount of incidental
-		// garbage between the two must not shift the displayed half-GiB bucket.
-		free.set(max - (800L << 20));
-		var start = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
-		var failure = assertThrows(IOException.class, () -> service.prepare(start, () -> false, ignored -> {}));
-		var refusal = FluvialPreparationRefusedException.find(failure);
-		assertSame(report, refusal.editorMemory());
-		assertEquals(estimate.advice().forecast(), refusal.forecast());
-		assertEquals(1L, collector.collections());
-	}
-
-	@Test
-	void quickAdmissionListsEveryLowerPlanAgainstItsOwnReserve(@TempDir Path directory) throws Exception {
-		var preset = canonicalRequest(FluvialQuality.BALANCED, false).preset();
-		preset.fluvialErosion().fastMode = true;
-		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
-		long max = 4L << 30, free = (64L << 20) + FluvialPreparationRequest.Origin.OTHER.headroom(max);
-		var collector = new AdmissionCollector(System::nanoTime, () -> {});
-		var service = CanonicalWorldFixture.service(store(directory), 1, () -> HEAP,
-			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
-		service.forecastForTest(new HeapReservations(collector, System::nanoTime, max, () -> free), input -> {
-			var named = (LandmassPreparation.Named) input.quality();
-			long available = free - FluvialPreparationRequest.Origin.EDITOR.headroom(max);
-			return new FullModeMemoryForecast.Peak(available + (named.quality() == FluvialQuality.FAST ? 1 : 0), 0);
-		});
-		service.computeForTest((plan, ordinal) -> fail("QUICK must refuse at LATTICE"));
-		var estimate = service.estimateEditorAdmission(request, () -> false, null).orElseThrow();
-		assertNull(estimate.time());
-		var report = estimate.memory();
-		assertTrue(report.selected().quick());
-		assertFalse(report.selected().fits());
-		assertEquals(64L << 20, report.selected().availableBytes());
-		assertTrue(report.selected().requiredBytes() > report.selected().availableBytes());
-		var rows = report.alternatives();
-		assertEquals(List.of(FluvialQuality.FAST, FluvialQuality.FAST, FluvialQuality.DRAFT, FluvialQuality.DRAFT),
-			rows.stream().map(EditorMemory.Option::quality).toList());
-		assertEquals(List.of(false, true, false, true), rows.stream().map(EditorMemory.Option::quick).toList());
-		assertEquals(List.of(false, false, true, false), rows.stream().map(EditorMemory.Option::fits).toList());
-		for (var row : rows) {
-			assertTrue(row.requiredBytes() > 0);
-			assertEquals(report.heap().availableBytes(row.quick()), row.availableBytes());
-		}
-		assertEquals(rows.get(2).requiredBytes(), rows.get(2).availableBytes());
-		assertNull(report.recommendedQuality(), "no QUICK quality fits");
-		var failure = assertThrows(IOException.class, () -> service.prepare(request, () -> false, ignored -> {}));
-		var refusal = FluvialPreparationRefusedException.find(failure);
-		assertSame(report, refusal.editorMemory());
-		assertEquals(report.selected().displayedHeapMiB(), refusal.forecast().requiredMiB());
-		assertEquals(1L, collector.collections());
-	}
-
-	@Test
-	void editorAdviceAndStartRespectTheInjectedHeapBudget(@TempDir Path directory) throws Exception {
-		var preset = canonicalRequest(FluvialQuality.DRAFT, false).preset();
-		preset.fluvialErosion().fastMode = false;
-		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
-		long peak = 512L << 20, pending = 2L << 20;
-		var budget = new AtomicLong(peak + pending);
-		var service = CanonicalWorldFixture.service(store(directory), 1, budget::get,
-			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());
-		var account = new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {}), System::nanoTime, HEAP, () -> HEAP);
-		service.forecastForTest(account, input -> new FullModeMemoryForecast.Peak(peak, 0L));
-		service.computeForTest((plan, ordinal) -> {
-			throw new AssertionError("Start must refuse before solving");
-		});
-
-		var expected = new FluvialPreparationRefusedException.Forecast(6656, 6144, false);
-		try (var peer = account.open()) {
-			peer.admit(pending, pending, HEAP, account.snapshot());
-			assertNull(service.estimateEditor(request, () -> false, null).orElseThrow().advice());
-			budget.decrementAndGet();
-			var advice = service.estimateEditor(request, () -> false, null).orElseThrow().advice();
-			assertNotNull(advice);
-			assertEquals(expected, advice.forecast());
-		}
-		budget.set(peak - 1);
-		var failure = assertThrows(IOException.class, () -> service.prepare(request, () -> false, ignored -> {}));
-		var refusal = FluvialPreparationRefusedException.find(failure);
-		assertNotNull(refusal);
-		assertEquals(expected, refusal.forecast());
-	}
-
-	@Test
 	void preflightRefusesBeforeSamplingAndRecommendsTheHighestFittingQuality(@TempDir Path directory) throws Exception {
 		var preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
@@ -439,7 +296,7 @@ class FluvialPreparationServiceTest {
 			new HydrologyBounds(-2816, -5632, 39936, 31488), new long[0]);
 		var best = FluvialQuality.DETAILED;
 		var plans = List.of(domain.plan(best.nodeBudget()));
-		long required = (32L << 20) + 365L * plans.getFirst().nodes();
+		long required = (32L << 20) + 370L * plans.getFirst().nodes();
 		assertEquals(required, FluvialPreparationService.requiredHeap(plans.getFirst().nodes()));
 		assertDoesNotThrow(() -> FluvialPreparationService.preflight(List.of(domain), plans, best, required));
 		var under = assertThrows(FluvialPreparationRefusedException.class,

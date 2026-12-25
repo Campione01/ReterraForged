@@ -3,12 +3,10 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.world;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -68,18 +66,7 @@ class BindingV2Test {
 		assertEquals(382, encoded.length);
 		ByteBuffer header = ByteBuffer.wrap(encoded);
 		assertEquals(0x46574244, header.getInt());
-		String archivePath = "/fluvial/revision-2-landscape/" + PREFIX + WorldFluvialBinding.FILE_NAME;
-		try (var archive = BindingV2Test.class.getResourceAsStream(archivePath)) {
-			assertNotNull(archive, archivePath);
-			var archivedHeader = new DataInputStream(archive);
-			archivedHeader.skipNBytes(Integer.BYTES);
-			assertEquals(archivedHeader.readInt(), header.getInt());
-		}
-		for (int version : new int[] { HydrologyArtifactStore.STORE_VERSION, WorldFluvialManifest.V3.SEMANTIC_VERSION,
-			RasterContainer.SEMANTIC_VERSION, VectorsArtifactSerializer.SEMANTIC_VERSION, StoredFormFiles.STORED_FORM_VERSION,
-			StoredFormFiles.PROD_ALGORITHM_VERSION, WorldFluvialBinding.EXPRESSION_VERSION }) {
-			assertEquals(version, header.getInt());
-		}
+		for (int version : new int[] { 3, 2, 3, 1, 1, 5, 11, 1 }) assertEquals(version, header.getInt());
 		assertEquals(WorldFluvialBinding.EXPRESSION_VERSION, restored.expressionVersion());
 		assertEquals(SEED, header.getLong());
 		assertEquals(SEED, restored.worldSeed());
@@ -104,14 +91,10 @@ class BindingV2Test {
 	void rejectsVersionsSyntaxBoundsAndTrailingDataEvenWithFreshChecksums() throws Exception {
 		byte[] encoded = WorldFluvialBinding.from(manifest(0)).serialize();
 		byte[] body = Arrays.copyOf(encoded, encoded.length - SHA_BYTES);
-		for (int offset = Integer.BYTES; offset < 9 * Integer.BYTES; offset += Integer.BYTES) {
+		for (int offset = 4; offset <= 32; offset += 4) {
 			byte[] unsupported = body.clone();
-			ByteBuffer header = ByteBuffer.wrap(unsupported);
-			int supportedVersion = offset == Integer.BYTES ? WorldFluvialBinding.VERSION : header.getInt(offset);
-			int unsupportedVersion = supportedVersion + 1;
-			header.putInt(offset, unsupportedVersion);
-			assertTrue(assertThrows(IOException.class, () -> WorldFluvialBinding.deserialize(sign(unsupported)))
-				.getMessage().contains("unsupported version " + unsupportedVersion));
+			ByteBuffer.wrap(unsupported).putInt(offset, 99);
+			assertTrue(assertThrows(IOException.class, () -> WorldFluvialBinding.deserialize(sign(unsupported))).getMessage().contains("unsupported version 99"));
 		}
 		for (int length : new int[] { 0, 4, 40, FIRST_RASTER_POS, body.length - 1 }) {
 			assertThrows(IOException.class, () -> WorldFluvialBinding.deserialize(sign(Arrays.copyOf(body, length))), "truncation " + length);
@@ -128,7 +111,7 @@ class BindingV2Test {
 		wrongRasterKind[FIRST_RASTER_POS] = (byte) ArtifactKind.VECTORS.id();
 		assertThrows(IOException.class, () -> WorldFluvialBinding.deserialize(sign(wrongRasterKind)));
 		byte[] wrongVectorVersion = body.clone();
-		ByteBuffer.wrap(wrongVectorVersion).putInt(FIRST_VECTORS_POS + 1, VectorsArtifactSerializer.SEMANTIC_VERSION + 1);
+		ByteBuffer.wrap(wrongVectorVersion).putInt(FIRST_VECTORS_POS + 1, 2);
 		assertThrows(IOException.class, () -> WorldFluvialBinding.deserialize(sign(wrongVectorVersion)));
 		byte[] wrongDomain = body.clone();
 		wrongDomain[FIRST_ORDINAL_POS + 3] = 'g';

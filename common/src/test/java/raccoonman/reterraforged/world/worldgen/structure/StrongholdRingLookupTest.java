@@ -20,11 +20,9 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.DensityFunction;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -33,12 +31,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SpawnIsland;
 
 /**
- * The lookup a REALISTIC world's rings are placed from: inside a ring search it gives the cells of REALISTIC off (no overlay, no
- * tile), outside it gives the world's own cells with the overlay; the boundary holds per thread and through the cell the density
- * functions keep per thread; and only ring searches in a REALISTIC world are wrapped.
+ * The lookup a REALISTIC world's stronghold rings are placed from: inside a ring search it gives the cells of REALISTIC off (no
+ * overlay, no tile), outside it gives the world's own cells with the overlay; the boundary holds per thread and through the cell
+ * the density functions keep per thread; and only the strongholds' searches in a REALISTIC world are wrapped.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = TestDeadlines.WATCHDOG_MULTIPLIER * 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class StrongholdRingLookupTest {
 	static RealIslandFixture fixture;
 	static GeneratorContext withOverlay, off;
@@ -74,7 +71,7 @@ class StrongholdRingLookupTest {
 	}
 
 	static <T> T inRingSearch(StrongholdRingLookup lookup, Supplier<T> search) {
-		return StrongholdRingLookup.forRings(lookup, search).get();
+		return StrongholdRingLookup.forRings(lookup, true, search).get();
 	}
 
 	@Test
@@ -119,7 +116,7 @@ class StrongholdRingLookupTest {
 		Thread ring = new Thread(() -> searched.set(inRingSearch(lookup, () -> {
 			inside.countDown();
 			try {
-				TestDeadlines.await(release, 60, TimeUnit.SECONDS);
+				release.await(60, TimeUnit.SECONDS);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
@@ -127,25 +124,27 @@ class StrongholdRingLookupTest {
 			return cell(lookup, point[0], point[1]).height;
 		})), "ring-search");
 		ring.start();
-		assertTrue(TestDeadlines.await(inside, 60, TimeUnit.SECONDS));
+		assertTrue(inside.await(60, TimeUnit.SECONDS));
 		assertFalse(StrongholdRingLookup.placing(), "a ring search on another thread scoped this one");
 		assertEquals(cell(withOverlay.lookup, point[0], point[1]).height, cell(lookup, point[0], point[1]).height, 0.0F, "this thread lost the overlay");
 		release.countDown();
-		TestDeadlines.join(ring, 60, TimeUnit.SECONDS);
+		ring.join(60000L);
 		assertEquals(cell(off.lookup, point[0], point[1]).height, searched.get(), 0.0F);
 	}
 
 	@Test
-	void onlyTheRingSearchesOfARealisticWorldAreWrappedAndTheScopeEndsWithTheSearch() {
+	void onlyTheStrongholdsSearchesOfARealisticWorldAreWrappedAndTheScopeEndsWithTheSearch() {
 		Supplier<String> search = () -> "found";
 		StrongholdRingLookup lookup = new StrongholdRingLookup(withOverlay);
-		assertSame(search, StrongholdRingLookup.forRings(off.lookup, search), "REALISTIC off");
-		assertSame(search, StrongholdRingLookup.forRings(null, search), "a level without RTF's context");
-		assertNotSame(search, StrongholdRingLookup.forRings(lookup, search));
+		assertSame(search, StrongholdRingLookup.forRings(off.lookup, true, search), "REALISTIC off");
+		assertSame(search, StrongholdRingLookup.forRings(null, true, search), "a level without RTF's context");
+		assertSame(search, StrongholdRingLookup.forRings(lookup, false, search), "another ring structure");
+		Supplier<String> wrapped = StrongholdRingLookup.forRings(lookup, true, search);
+		assertNotSame(search, wrapped);
 		assertFalse(StrongholdRingLookup.placing());
-		assertEquals("found", StrongholdRingLookup.forRings(lookup, () -> StrongholdRingLookup.placing() ? "found" : "outside").get());
+		assertEquals("found", StrongholdRingLookup.forRings(lookup, true, () -> StrongholdRingLookup.placing() ? "found" : "outside").get());
 		assertFalse(StrongholdRingLookup.placing(), "the scope outlived the search");
-		assertThrows(IllegalStateException.class, () -> StrongholdRingLookup.forRings(lookup, () -> {
+		assertThrows(IllegalStateException.class, () -> StrongholdRingLookup.forRings(lookup, true, () -> {
 			throw new IllegalStateException("a failed search");
 		}).get());
 		assertFalse(StrongholdRingLookup.placing(), "the scope outlived a failed search");

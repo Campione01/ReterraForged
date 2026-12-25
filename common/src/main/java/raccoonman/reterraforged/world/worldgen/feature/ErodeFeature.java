@@ -23,22 +23,23 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
-import raccoonman.reterraforged.data.worldgen.preset.settings.SurfaceSettings;
 import raccoonman.reterraforged.tags.RTFBlockTags;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SurfaceSettings;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.rivermap.RiverBankProtection;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.feature.ErodeFeature.Config;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
-import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
 
 public class ErodeFeature extends Feature<Config> {
+    static final int SCREE_CLEARANCE = 2;
 
 	public ErodeFeature(Codec<Config> codec) {
 		super(codec);
@@ -48,10 +49,8 @@ public class ErodeFeature extends Feature<Config> {
 	public boolean place(FeaturePlaceContext<Config> placeContext) {
 		WorldGenLevel level = placeContext.level();
 		RandomState randomState = level.getLevel().getChunkSource().randomState();
-		
-		@Nullable
-		GeneratorContext generatorContext;
-		if((Object) randomState instanceof RTFRandomState rtfRandomState && (generatorContext = rtfRandomState.generatorContext()) != null) {
+		GeneratorContext generatorContext = generatorContext(randomState);
+		if(generatorContext != null && generatorContext.cache != null) {
 			ChunkPos chunkPos = new ChunkPos(placeContext.origin());
 			int chunkX = chunkPos.x;
 			int chunkZ = chunkPos.z;
@@ -60,33 +59,32 @@ public class ErodeFeature extends Feature<Config> {
 			Tile.Chunk tileChunk = generatorContext.cache.provideAtChunk(chunkX, chunkZ).getChunkReader(chunkX, chunkZ);
 			raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap heightmap = generatorContext.generator.getHeightmap();
 			Levels levels = heightmap.levels();
-			Noise rand = Noises.white(heightmap.climate().randomSeed(), 1);
+			ScreeMaterials rand = ScreeMaterials.seeded(heightmap.climate().randomSeed());
 			Noise desertErosionVariance = makeDesertErosionVariance(levels);
 			BlockPos.MutableBlockPos pos = new MutableBlockPos();
 			Config config = placeContext.config();
 			@Nullable
 			GeneratorContext fluvial = fluvialContext(generatorContext, chunkPos);
-			Cell cell = new Cell();
+			Cell scratch = fluvial != null ? new Cell() : null;
 			for(int x = 0; x < 16; x++) {
 				for(int z = 0; z < 16; z++) {
 					int worldX = chunkPos.getBlockX(x);
 					int worldZ = chunkPos.getBlockZ(z);
 					
-					tileChunk.read(x, z, cell);
+					Cell cell = tileChunk.getCell(x, z);
 					int scaledY = levels.scale(cell.height);
-					if (fluvial != null && hasDressedSurface(cell, scaledY, chunk)) continue;
 					int surfaceY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
 					Holder<Biome> biome = level.getBiome(pos.set(worldX, surfaceY, worldZ));
 					
 					pos.set(worldX, surfaceY, worldZ);
 					
 					if(biome.is(Biomes.DESERT)) {
-						erodeDesert(fluvial, desertErosionVariance, levels, chunk, cell, pos, surfaceY);
+						erodeDesert(fluvial, scratch, desertErosionVariance, levels, chunk, cell, pos, surfaceY);
 						continue;
 					}
 					
 			        if(surfaceY <= scaledY && surfaceY >= generator.getSeaLevel() - 1 && !biome.is(Biomes.WOODED_BADLANDS) && !biome.is(Biomes.BADLANDS)) {
-						erodeColumn(config, rand, generator, chunk, cell, pos, surfaceY);
+						erodeColumn(fluvial, scratch, config, rand, generator, chunk, cell, pos, surfaceY);
 						//remove any foliage that may have generated above
 						pos.setY(surfaceY);
 						while(!level.getBlockState(pos.setY(pos.getY() + 1)).canSurvive(level, pos)) {
@@ -96,22 +94,17 @@ public class ErodeFeature extends Feature<Config> {
 				}
 			}
 			return true;
-		} else {
-			throw new IllegalStateException();
 		}
+		// This feature may appear in a biome shared with non-RTF generators or in a world whose
+		// RTF state has not been initialized yet. It has no meaningful work without RTF terrain data.
+		return true;
+	}
+
+	@Nullable
+	static GeneratorContext generatorContext(@Nullable Object randomState) {
+		return randomState instanceof RTFRandomState rtfRandomState ? rtfRandomState.generatorContext() : null;
 	}
 	
-	static boolean hasDressedSurface(Cell cell, int floorY, ChunkAccess chunk) {
-		return hasDressedSurface(cell, floorY, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight());
-	}
-
-	static boolean hasDressedSurface(Cell cell, int floorY, int minY, int maxYExclusive) {
-		var exact = cell.fluvialBlock;
-		return exact != null && exact.solidTopY() == floorY
-			&& (exact.materialDepth() > 0 || exact.bareBedrock() || !exact.layers().isEmpty() || !exact.faces().isEmpty())
-			&& FluvialReader.materialFits(exact, minY, maxYExclusive);
-	}
-
 	// TODO expose this to config
 	@Deprecated(forRemoval = true)
 	private static Noise makeDesertErosionVariance(Levels levels) {
@@ -126,17 +119,17 @@ public class ErodeFeature extends Feature<Config> {
 	@Nullable
 	public static GeneratorContext fluvialContext(GeneratorContext context, ChunkPos chunkPos) {
 		FluvialOverlay overlay = context.fluvialOverlay();
-		return overlay != null && overlay.intersects(chunkPos.getMinBlockX(), chunkPos.getMinBlockZ(), chunkPos.getMaxBlockX(), chunkPos.getMaxBlockZ()) ? context : null;
+		int minX = chunkPos.getMinBlockX() - SCREE_CLEARANCE;
+		int minZ = chunkPos.getMinBlockZ() - SCREE_CLEARANCE;
+		int maxX = chunkPos.getMaxBlockX() + SCREE_CLEARANCE;
+		int maxZ = chunkPos.getMaxBlockZ() + SCREE_CLEARANCE;
+		return overlay != null && overlay.intersects(minX, minZ, maxX, maxZ) ? context : null;
 	}
 
-	// The chunk still owns the filtered cell even if its tile has left the cache.
-	static boolean desertWetted(GeneratorContext fluvial, Cell cell) {
-		return WaterSurfaceResolver.surfaceY(cell, fluvial.levels) != WaterSurfaceResolver.NO_WATER;
-	}
-
+	// TODO ^
 	// surfaceY is WORLD_SURFACE_WG, the water top in a wetted column: the crust would cap or plug the overlay's water, so wetted
-	// columns are left alone. Check for water only once the crust would be written.
-	static void erodeDesert(@Nullable GeneratorContext fluvial, Noise variance, Levels levels, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
+	// columns are left alone. The lookup is asked only once the crust would be written.
+	static void erodeDesert(@Nullable GeneratorContext fluvial, Cell scratch, Noise variance, Levels levels, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
 		float min = levels.ground(10);
 		float threshold = levels.ground(40);
 
@@ -150,7 +143,8 @@ public class ErodeFeature extends Feature<Config> {
 
         float value = cell.height + variance.compute(pos.getX(), pos.getZ(), 0);
         if (cell.gradient > 0.3F || value > threshold) {
-            if (fluvial != null && desertWetted(fluvial, cell)) {
+            if (protectedByRealisticWater(fluvial, scratch, pos.getX(), pos.getZ())
+                    || protectedNearRealisticWater(fluvial, pos.getX(), pos.getZ())) {
                 return;
             }
             BlockState state = Blocks.SMOOTH_SANDSTONE.defaultBlockState();
@@ -173,8 +167,12 @@ public class ErodeFeature extends Feature<Config> {
         }
 	}
 	
-	private static void erodeColumn(Config config, Noise rand, ChunkGenerator generator, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
-        if (cell.terrain.isRiver() || cell.terrain.isWetland()) {
+    static void erodeColumn(@Nullable GeneratorContext fluvial, @Nullable Cell scratch, Config config, ScreeMaterials rand, @Nullable ChunkGenerator generator, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
+        if (RiverBankProtection.isLegacyWaterOrValley(cell)
+                || protectedByRealisticWater(fluvial, scratch, pos.getX(), pos.getZ())) {
+            return;
+        }
+        if (cell.terrain.isDeepOcean() || cell.terrain.isShallowOcean()) {
             return;
         }
 
@@ -183,26 +181,126 @@ public class ErodeFeature extends Feature<Config> {
         }
 		
         BlockState top = chunk.getBlockState(pos);
-        if(top.is(RTFBlockTags.ERODIBLE)) {
-            BlockState material = getMaterial(config, rand, cell, pos, top, generator instanceof NoiseBasedChunkGenerator noiseChunkGenerator ? noiseChunkGenerator.generatorSettings().value().defaultBlock() : Blocks.STONE.defaultBlockState());
-            if (material != top) {
-                if (material.is(RTFBlockTags.ROCK)) {
-                    SurfaceErosion.exposeRock(chunk, pos, surfaceY, null);
-                    return;
+        boolean exposedRock = isExposedRock(top);
+        if (exposedRock || top.is(RTFBlockTags.ERODIBLE) || top.is(BlockTags.DIRT) || top.is(Blocks.GRAVEL)) {
+            boolean bankClearanceChecked = false;
+            if (!exposedRock) {
+                BlockState material = getMaterial(config, rand, cell, pos, top, generator instanceof NoiseBasedChunkGenerator noiseChunkGenerator ? noiseChunkGenerator.generatorSettings().value().defaultBlock() : Blocks.STONE.defaultBlockState());
+                if (material != top) {
+                    if (protectedNearRealisticWater(fluvial, pos.getX(), pos.getZ())) {
+                        return;
+                    }
+                    bankClearanceChecked = fluvial != null;
+                    if (material.is(RTFBlockTags.ROCK)) {
+                        erodeRock(chunk, cell, pos, surfaceY);
+                    } else {
+                        fillSurface(chunk, pos, surfaceY, 4, material);
+                    }
                 }
-                SurfaceErosion.layDirt(chunk, pos, surfaceY, top);
             }
-            if (SurfaceErosion.scree(config, rand, cell, pos.getX(), pos.getZ())) {
-                SurfaceErosion.layScree(chunk, pos, surfaceY);
+            if (bankClearanceChecked) {
+                placeScree(config, rand, chunk, cell, pos, surfaceY);
+            } else {
+                placeScree(config, rand, chunk, cell, pos, surfaceY, fluvial);
             }
         }
 	}
 
-    static BlockState getMaterial(Config config, Noise rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
-        if (SurfaceErosion.rock(config, rand, cell, pos.getX(), pos.getZ())) {
+    private static boolean isExposedRock(BlockState state) {
+        return state.is(RTFBlockTags.ROCK) || state.is(BlockTags.BASE_STONE_OVERWORLD)
+            || state.is(Blocks.STONE) || state.is(Blocks.GRANITE)
+            || state.is(Blocks.DIORITE) || state.is(Blocks.ANDESITE);
+    }
+
+    private static void erodeRock(ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int y) {
+        int depth = 32;
+        BlockState material = Blocks.GRAVEL.defaultBlockState();
+        // find the uppermost layer of rock & record it's depth
+        for (int dy = 3; dy < 32; dy++) {
+            pos.setY(y - dy);
+            BlockState state = chunk.getBlockState(pos);
+            if (state.is(RTFBlockTags.ROCK)) {
+                material = state;
+                depth = dy + 1;
+                break;
+            }
+        }
+
+        // fill downwards to the first rock layer
+        fillSurface(chunk, pos, y, depth, material);
+    }
+	
+    static boolean protectedByRealisticWater(@Nullable GeneratorContext fluvial, @Nullable Cell scratch, int x, int z) {
+        return fluvial != null && scratch != null && FluvialFeatureGuard.wetted(fluvial, scratch, x, z);
+    }
+
+    static boolean protectedNearRealisticWater(@Nullable GeneratorContext fluvial, int x, int z) {
+        return fluvial != null && FluvialFeatureGuard.refusesNear(fluvial, x, z, SCREE_CLEARANCE);
+    }
+
+    static boolean screePasses(float gradient, float sediment, float slopeNoise, float depositNoise, Config config) {
+        float steepness = gradient + slopeNoise * config.slopeModifier();
+        if (steepness < config.screeSteepness()) {
+            return false;
+        }
+        // Phacelle exposes a signed normalized sediment signal [-1, 1]; deposits are positive and
+        // erosion is negative. Water columns carry -0.5 and therefore cannot pass a positive threshold.
+        float noise = depositNoise * config.sedimentNoise();
+        return sediment > 0.0F && sediment + noise > config.screeValue();
+    }
+
+    static boolean placeScree(Config config, ScreeMaterials rand, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
+        return placeScree(config, rand, chunk, cell, pos, surfaceY, null);
+    }
+
+    private static boolean placeScree(Config config, ScreeMaterials rand, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos,
+            int surfaceY, @Nullable GeneratorContext fluvial) {
+        int x = pos.getX();
+        int z = pos.getZ();
+        if (!screePasses(cell.gradient, cell.sediment, rand.random().compute(x, z, 1), rand.random().compute(x, z, 2), config)) {
+            return false;
+        }
+        if (protectedNearRealisticWater(fluvial, x, z) || RiverBankProtection.isLegacyWaterOrValley(cell)
+                || cell.terrain.isDeepOcean() || cell.terrain.isShallowOcean() || cell.terrain == TerrainType.VOLCANO_PIPE) {
+            return false;
+        }
+        return fillSurface(chunk, pos, surfaceY, 2, rand.scree(x, z));
+    }
+
+    private static boolean replaceableSurface(BlockState state) {
+        return state.getFluidState().isEmpty() && !state.hasBlockEntity() && !state.is(Blocks.BEDROCK)
+            && (isExposedRock(state) || state.is(RTFBlockTags.ERODIBLE) || state.is(BlockTags.DIRT)
+                || state.is(Blocks.GRAVEL) || state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK)
+                || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.MOSS_BLOCK) || state.is(Blocks.TUFF)
+                || state.is(Blocks.SMOOTH_SANDSTONE) || state.is(Blocks.SMOOTH_RED_SANDSTONE));
+    }
+
+    private static boolean fillSurface(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int y, int depth, BlockState material) {
+        for (int dy = 0; dy < depth; dy++) {
+            if (!replaceableSurface(chunk.getBlockState(pos.setY(y - dy)))) return dy > 0;
+            chunk.setBlockState(pos, material, false);
+        }
+        return true;
+    }
+	
+    static BlockState getMaterial(Config config, ScreeMaterials rand, Cell cell, BlockPos.MutableBlockPos pos, BlockState top, BlockState middle) {
+    	int x = pos.getX();
+    	int z = pos.getZ();
+        float height = cell.height
+                + rand.random().compute(x, z, 0) * (2.0F * config.heightModifier());
+        float steepness = cell.gradient + rand.random().compute(x, z, 1) * config.slopeModifier();
+        float rockHeight = ColumnDecorator.sampleNoise(x, z, config.rockVar(), config.rockMin());
+        float dirtHeight = ColumnDecorator.sampleNoise(x, z, config.dirtVar(), config.dirtMin());
+
+        if (steepness > config.rockSteepness() || height > rockHeight) {
             return rock(middle);
         }
-        return SurfaceErosion.dirt(config, rand, cell, pos.getX(), pos.getZ()) ? ground(top) : top;
+
+        if (steepness > config.dirtSteepness() && height > dirtHeight) {
+            return ground(top, rand, x, z);
+        }
+
+        return top;
     }
     
     private static BlockState rock(BlockState state) {
@@ -212,9 +310,9 @@ public class ErodeFeature extends Feature<Config> {
         return Blocks.STONE.defaultBlockState();
     }
 
-    static BlockState ground(BlockState state) {
+    private static BlockState ground(BlockState state, ScreeMaterials materials, int x, int z) {
         if (state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.MYCELIUM)) {
-        	return Blocks.COARSE_DIRT.defaultBlockState();
+        	return materials.soil(x, z);
         }
         if (state.is(BlockTags.BASE_STONE_OVERWORLD)) {
             return Blocks.GRAVEL.defaultBlockState();
@@ -228,10 +326,19 @@ public class ErodeFeature extends Feature<Config> {
         if (state.is(Blocks.RED_SAND)) {
         	return Blocks.SMOOTH_RED_SANDSTONE.defaultBlockState();
         }
-        return Blocks.COARSE_DIRT.defaultBlockState();
+        return materials.soil(x, z);
     }
 
-    public record Config(int rockVar, int rockMin, int dirtVar, int dirtMin, float rockSteepness, float dirtSteepness, float screeSteepness, float heightModifier, float slopeModifier, float sedimentModifier, float sedimentNoise, float screeValue) implements FeatureConfiguration {
+	public record Config(int rockVar, int rockMin, int dirtVar, int dirtMin, float rockSteepness, float dirtSteepness, float screeSteepness, float heightModifier, float slopeModifier, float sedimentNoise, float screeValue) implements FeatureConfiguration {
+        private static final float HEIGHT_NOISE = 6.0F / 255.0F;
+        private static final float TERRAIN_NOISE = 0.05F;
+
+		public static Config from(SurfaceSettings.Erosion settings) {
+			return new Config(settings.rockVariance, settings.rockMin, settings.dirtVariance, settings.dirtMin,
+				settings.rockSteepness, settings.dirtSteepness, settings.screeSteepness, HEIGHT_NOISE, TERRAIN_NOISE,
+				TERRAIN_NOISE, settings.screeValue);
+		}
+
 		public static final Codec<Config> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 			Codec.INT.fieldOf("rock_var").forGetter(Config::rockVar),
 			Codec.INT.fieldOf("rock_min").forGetter(Config::rockMin),
@@ -242,14 +349,8 @@ public class ErodeFeature extends Feature<Config> {
 			Codec.FLOAT.fieldOf("scree_steepness").forGetter(Config::screeSteepness),
 			Codec.FLOAT.fieldOf("height_modifier").forGetter(Config::heightModifier),
 			Codec.FLOAT.fieldOf("slope_modifier").forGetter(Config::slopeModifier),
-			Codec.FLOAT.fieldOf("sediment_modifier").forGetter(Config::sedimentModifier),
 			Codec.FLOAT.fieldOf("sediment_noise").forGetter(Config::sedimentNoise),
 			Codec.FLOAT.fieldOf("screeValue").forGetter(Config::screeValue)
 		).apply(instance, Config::new));
-
-		/** The values of a preset with the noise and the amount of sediment that TerraForged's erosion had. */
-		public static Config of(SurfaceSettings.Erosion erosion) {
-			return new Config(erosion.rockVariance, erosion.rockMin, erosion.dirtVariance, erosion.dirtMin, erosion.rockSteepness, erosion.dirtSteepness, erosion.screeSteepness, 6F / 255F, 3F / 255F, 256, 3F / 255F, 0.55F);
-		}
 	}
 }

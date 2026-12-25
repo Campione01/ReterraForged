@@ -4,7 +4,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 public final class PreviewSession implements AutoCloseable {
@@ -61,10 +60,11 @@ public final class PreviewSession implements AutoCloseable {
 
 	void reportFailure(long generation, Throwable error, Executor client, Consumer<Throwable> report) {
 		Throwable cause = error;
-		while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) cause = cause.getCause();
+		while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
 		if (cause instanceof CancellationException || !this.isCurrent(generation)) return;
+		Throwable failure = cause;
 		client.execute(() -> {
-			if (this.isCurrent(generation)) report.accept(error);
+			if (this.isCurrent(generation)) report.accept(failure);
 		});
 	}
 

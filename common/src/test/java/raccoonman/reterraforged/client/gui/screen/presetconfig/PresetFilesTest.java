@@ -1,25 +1,21 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.file.Path;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
-import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings.Terrain;
-import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /** A preset save writes a temporary file next to the preset and replaces the old file in one step; a failure keeps the old file. */
@@ -49,24 +45,6 @@ class PresetFilesTest {
 		assertTrue(PresetFiles.isTemporary(Path.of(temporary)), "the write goes to a temporary name: " + temporary);
 		assertEquals("replace " + temporary + " -> Mine.json", storage.operations.get(1));
 		assertFalse(entry.isDirty(), "a save makes the written preset the saved copy");
-	}
-
-	@Test
-	void aFileSystemWithoutAnAtomicReplaceFailsTheSaveInsteadOfMovingInTwoSteps() {
-		List<String> moves = new java.util.ArrayList<>();
-		IOException failure = assertThrows(IOException.class, () -> PresetFiles.replaceAtomically(Path.of("a.tmp"), TARGET, (source, target, options) -> {
-			moves.add(java.util.Arrays.toString(options));
-			if (java.util.Arrays.asList(options).contains(java.nio.file.StandardCopyOption.ATOMIC_MOVE)) {
-				throw new java.nio.file.AtomicMoveNotSupportedException(source.toString(), target.toString(), "other volume");
-			}
-		}));
-		assertEquals(List.of("[ATOMIC_MOVE, REPLACE_EXISTING]"), moves, "no second, non-atomic move");
-		assertTrue(failure.getCause() instanceof java.nio.file.AtomicMoveNotSupportedException);
-		assertTrue(failure.getMessage().contains("Mine.json"), failure.getMessage());
-
-		List<String> atomic = new java.util.ArrayList<>();
-		assertDoesNotThrow(() -> PresetFiles.replaceAtomically(Path.of("a.tmp"), TARGET, (source, target, options) -> atomic.add(target.toString())));
-		assertEquals(List.of(TARGET.toString()), atomic);
 	}
 
 	@Test
@@ -100,64 +78,32 @@ class PresetFilesTest {
 	}
 
 	@Test
-	void everyPresetInTheEditorIsForANewWorld() {
-		for (PresetEntry builtin : PresetEntry.builtins(null)) {
-			assertEquals(WorldRules.CURRENT, builtin.getPreset().rulesVersion(), builtin.getName().getString());
-			assertFalse(builtin.isDirty());
-		}
-		Preset file = TestContexts.preset();
-		PresetEntry entry = new PresetEntry(Component.literal("Mine"), file, false, (button) -> {});
-		assertEquals(WorldRules.ORIGINAL, file.rulesVersion(), "a file saved before the number");
-		assertEquals(WorldRules.CURRENT, entry.getPreset().rulesVersion());
-		assertFalse(entry.isDirty(), "a player who changes nothing is not asked to save");
-	}
-
-	@Test
-	void aFileFromBeforeTheTerrainScalesShowsTheLandItsPlayerKnows() throws IOException {
-		Preset preset = TestContexts.preset();
-		TerrainSettings terrain = preset.terrain();
-		for (Terrain landform : List.of(terrain.plains, terrain.hills, terrain.dales, terrain.plateau, terrain.badlands, terrain.torridonian,
-			terrain.mountains, terrain.volcano)) {
-			landform.baseScale = 1.25F;
-			landform.verticalScale = 3.0F;
-			landform.horizontalScale = 4.5F;
-		}
-		String chosen = PresetFiles.text(PresetEntry.encode(preset.forNewWorld()));
-		assertEquals(chosen, PresetFiles.text(PresetEntry.encode(read(chosen))), "a file with the number keeps what its player chose");
-
-		String old = PresetFiles.text(PresetEntry.encode(preset));
-		for (Terrain landform : List.of(terrain.hills, terrain.dales, terrain.plateau, terrain.badlands, terrain.torridonian, terrain.volcano)) {
-			landform.horizontalScale = 1.0F;
-		}
-		terrain.volcano.baseScale = 1.0F;
-		terrain.volcano.verticalScale = 1.0F;
-		assertEquals(PresetFiles.text(PresetEntry.encode(preset)), PresetFiles.text(PresetEntry.encode(read(old))), "only the eight scales go to 1.0");
-	}
-
-	@Test
-	void aFileFromBeforeTheSnowDecoratorsStartsWithBothOff() throws IOException {
-		Preset preset = TestContexts.preset();
-		preset.miscellaneous().naturalSnowDecorator = preset.miscellaneous().smoothLayerDecorator = true;
-		var old = read(PresetFiles.text(PresetEntry.encode(preset))).miscellaneous();
-		assertFalse(old.naturalSnowDecorator || old.smoothLayerDecorator, "they did nothing when this file was saved");
-		var chosen = read(PresetFiles.text(PresetEntry.encode(preset.forNewWorld()))).miscellaneous();
-		assertTrue(chosen.naturalSnowDecorator && chosen.smoothLayerDecorator, "a file with the number keeps what its player chose");
-		for (PresetEntry builtin : PresetEntry.builtins(null)) {
-			var miscellaneous = builtin.getPreset().miscellaneous();
-			assertFalse(miscellaneous.naturalSnowDecorator || miscellaneous.smoothLayerDecorator, builtin.getName().getString());
-		}
-	}
-
-	private static Preset read(String file) {
-		return PresetListPage.readFile(new StringReader(file)).getOrThrow();
-	}
-
-	@Test
 	void aBuiltInPresetHasNoFile() {
 		FakePresetStorage storage = new FakePresetStorage();
 		PresetEntry builtin = new PresetEntry(Component.literal("Default"), TestContexts.preset(), true, (button) -> {});
 		assertThrows(IOException.class, () -> new PresetFiles(() -> DIRECTORY, storage).save(builtin, builtin.getPreset()));
 		assertTrue(storage.files.isEmpty());
+	}
+
+	@Test
+	void renamingMovesWithoutReplacingAnExistingPreset(@TempDir Path directory) throws Exception {
+		PresetFiles files = new PresetFiles(() -> directory, PresetFiles.DISK);
+		PresetEntry entry = new PresetEntry(Component.literal("Mine"), TestContexts.preset(), false, (button) -> {});
+		files.save(entry, entry.getPreset());
+		Path existing = directory.resolve("Taken.json");
+		java.nio.file.Files.writeString(existing, "keep");
+
+		for (String invalid : List.of("  ", "../escape", "sub/path", "sub\\\\path", "NUL", "z".repeat(65))) {
+			assertThrows(IOException.class, () -> files.rename(entry, invalid));
+		}
+		assertTrue(PresetFiles.validName("世界 (1)"));
+		assertThrows(java.nio.file.FileAlreadyExistsException.class, () -> files.rename(entry, "Taken"));
+		assertTrue(java.nio.file.Files.exists(directory.resolve("Mine.json")));
+		assertEquals("keep", java.nio.file.Files.readString(existing));
+
+		files.rename(entry, "Renamed");
+		assertFalse(java.nio.file.Files.exists(directory.resolve("Mine.json")));
+		assertTrue(java.nio.file.Files.exists(directory.resolve("Renamed.json")));
 	}
 
 	@Test

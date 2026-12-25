@@ -24,7 +24,7 @@ class IdleSettingsCodecTest {
 
 	@Test
 	void preservesTheOptionalV2WireLayoutAndBounds() {
-		assertEquals("4", HydrologyTelemetryPayloads.PROTOCOL_VERSION);
+		assertEquals("2", HydrologyTelemetryPayloads.PROTOCOL_VERSION);
 		assertEquals("reterraforged:hydrology/idle_settings_v2", IdleSettingsV2.TYPE.id().toString());
 		assertEquals(IdleSettingsV2.TYPE, MINIMUM.type());
 

@@ -6,14 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,24 +20,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
@@ -57,162 +49,15 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCo
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainIntegrity;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.NearestCoarseLand;
-import raccoonman.reterraforged.world.worldgen.hydrology.domain.RefusedLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 
-@ExtendWith(TestDeadlines.class)
-@Timeout(120 * TestDeadlines.WATCHDOG_MULTIPLIER)
+@Timeout(120)
 class GeodesicOwnershipStoreTest {
 	private static final long SEED = 0x6000_0000_0000_002aL;
 	private static final IslandDomainFingerprint PRESET = new IslandDomainFingerprint(ArtifactFingerprint.hashUtf8("geodesic terrain fixture").value());
-	private static final ArtifactFingerprint WORLD = ArtifactFingerprint.hashUtf8("geodesic world rule 8");
+	private static final ArtifactFingerprint WORLD = ArtifactFingerprint.hashUtf8("geodesic world rule 6");
 	@TempDir Path temp;
 	final AtomicInteger samples = new AtomicInteger();
-
-	@Test
-	void geometryWorkspaceUsesFrozenTablesAndTheVerifiedEncodedTail() throws Exception {
-		var split = this.field(line(64, 96, 64), 64, 64, true);
-		var isolated = this.field(line(1, 3, 1), 1, 1, false);
-		var d = isolated.owner(0);
-		long[] mask = d.coarseLandMask(), faces = {pack(8, 16)}, outlets = {pack(0, 16)};
-		long hash = HydrologyDomainIntegrity.hash(SEED, PRESET.value(), d.algorithmVersion(), d.canonicalAnchorX(),
-			d.canonicalAnchorZ(), d.landBounds(), d.samplingBounds(), d.coarseSpacing(), 16, 2, mask, faces, outlets);
-		var coastal = new HydrologyDomainDescriptor(d.id(), SEED, PRESET, d.algorithmVersion(), d.canonicalAnchorX(),
-			d.canonicalAnchorZ(), d.landBounds(), d.samplingBounds(), d.coarseSpacing(), 16, 2, mask, faces, outlets, hash);
-		var island = GeodesicOwnership.restore(SEED, PRESET, isolated.region(), List.of(coastal), ignored -> 0, coastal,
-			isolated.coarseObservations(), ignored -> {});
-
-		// 33 fine nodes, three sources, two owners, one observation word. The closure queue and seen bits overlap.
-		long streams = 128L + 1_048_608 + 2 * 65_568 + 48 + 131_072;
-		assertEquals(streams + 1_072 + 3_104, GeodesicOwnershipStore.aprioriGeometryWorkspaceBytes(split));
-		// Source-free ownership has a three-node mask, an extra lookup allowance and four copies of both coastal words.
-		assertEquals(streams + (8L << 20) + 368 + 1_600, GeodesicOwnershipStore.actualGeometryWorkspaceBytes(isolated));
-		assertEquals(64, GeodesicOwnershipStore.actualGeometryWorkspaceBytes(island)
-			- GeodesicOwnershipStore.actualGeometryWorkspaceBytes(isolated));
-		var artifacts = HydrologyArtifactStore.at(this.temp.resolve("geometry-sizes"), LandmassStore.LIMITS,
-			HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE, HydrologyArtifactStore.Mode.PREVIEW);
-		for (var value : List.of(split, island)) {
-			long before = GeodesicOwnershipStore.aprioriGeometryWorkspaceBytes(value);
-			assertEquals(GeodesicOwnershipStore.geometryWorkspaceBytes(value), before);
-			assertEquals(before, GeodesicOwnershipStore.actualGeometryWorkspaceBytes(value));
-			var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
-			artifacts.write(value.key(), value, codec, CompressionCodec.DEFLATE);
-			var header = ArtifactStreams.verify(artifacts.directory().resolve(value.key().fileName()), value.key(),
-				HydrologyArtifactCodecs.production(), LandmassStore.LIMITS);
-			long read = GeodesicOwnershipStore.actualGeometryWorkspaceBytes(value, header);
-			assertEquals(before - 1_048_608 + 32 + ((header.encodedLength() + 15L) & ~15L), read);
-			assertTrue(read < before);
-			assertEquals(value.key(), artifacts.readRequired(value.key(), codec).key());
-			assertThrows(IllegalArgumentException.class, () -> GeodesicOwnershipStore.actualGeometryWorkspaceBytes(isolated, header));
-			var bad = new ArtifactStreams.Header(value.key(), header.codec(), header.uncompressedLength() + 1,
-				header.encodedLength(), header.payloadHash(), header.checksum());
-			assertThrows(IllegalArgumentException.class, () -> GeodesicOwnershipStore.actualGeometryWorkspaceBytes(value, bad));
-		}
-	}
-
-	@Test
-	void geometryAndDerivedFramesGrantBeforeCopiesAndKeepExactBytes() throws Exception {
-		// One page, three sources, owner masks of length one and two.
-		var value = this.field(line(64, 96, 64), 64, 64, true);
-		var plain = this.reader("plain");
-		var observed = this.reader("observed");
-		try (var store = GeodesicOwnershipStore.checkpointed(plain, WORLD, SEED, PRESET, () -> Long.MAX_VALUE)) {
-			store.publish(value);
-		}
-		var grants = new ArrayList<Long>();
-		try (var store = GeodesicOwnershipStore.checkpointed(observed, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, grants::add)) {
-			store.publish(value);
-			assertEquals(1, store.stats().geometryLoads());
-			assertEquals(0L, grants.getLast());
-			assertTrue(grants.contains(GeodesicOwnershipStore.geometryWorkspaceBytes(value)));
-			assertTrue(grants.contains(1_311_104L), "both page masks and all four fine arrays");
-			assertTrue(grants.contains(1_376L), "one 1306-byte page frame, including its checksum");
-			assertTrue(grants.contains(672L), "first owner frame, serializer copies and live mask counts");
-			assertTrue(grants.contains(688L), "second owner frame, serializer copies and live mask counts");
-			var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
-			var header = ArtifactStreams.verify(observed.directory().resolve(value.key().fileName()), value.key(),
-				HydrologyArtifactCodecs.production(), LandmassStore.LIMITS);
-			long required = codec.requiredReadHeapBytes(header, Arrays.copyOf(codec.serialize(value), 512));
-			assertTrue(grants.contains(required));
-			grants.clear();
-			assertThrows(CancellationException.class, () -> store.load(value.key(), bytes -> {
-				grants.add(bytes);
-				if (bytes != 0) throw new CancellationException();
-			}));
-			assertEquals(List.of(required, 0L), grants);
-			assertEquals(1, store.stats().geometryLoads(), "refused before typed decode");
-		}
-		assertEquals(tree(plain.directory()), tree(observed.directory()));
-		for (var owner : value.owners()) {
-			String id = owner.id().value();
-			var fingerprint = ArtifactFingerprint.hashUtf8("reterraforged-geodesic-owner:1:" + GeodesicOwnership.RULE_VERSION
-				+ ":" + WORLD.value() + ":" + id + ":" + Long.toUnsignedString(owner.contentHash()));
-			byte[] payload = new DomainArtifactSerializer().serialize(owner);
-			var legacy = new ByteArrayOutputStream();
-			try (var out = new DataOutputStream(legacy)) {
-				out.writeInt(0x47454F44); out.writeInt(1); out.writeInt(GeodesicOwnership.RULE_VERSION);
-				out.write(WORLD.bytes()); out.writeLong(SEED); out.writeUTF(PRESET.value());
-				out.write(fingerprint.bytes()); out.writeUTF(id); out.writeLong(owner.contentHash());
-				out.writeInt(payload.length); out.write(payload);
-				out.write(ArtifactFingerprint.hash(legacy.toByteArray()).bytes());
-			}
-			assertArrayEquals(legacy.toByteArray(), Files.readAllBytes(index(observed).resolve("owners").resolve(fingerprint.value() + ".owner")));
-		}
-	}
-
-	@Test
-	void wrappedMemoryRefusalNeverRebuildsAValidPageOrOwner() throws Exception {
-		var artifacts = this.reader("wrapped-refusal");
-		var value = this.field(line(64, 96, 64), 64, 64, false);
-		try (var store = this.store(artifacts)) { store.publish(value); }
-		var before = tree(artifacts.directory());
-		// Each resize of an already live frame covers the page masks, fine arrays or descriptor payload, in order.
-		for (int reject : new int[] {1, 2, 3}) {
-			var live = new AtomicLong();
-			var includes = new AtomicInteger();
-			var exhausted = new OutOfMemoryError("refused projection grant");
-			try (var store = GeodesicOwnershipStore.checkpointed(artifacts, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, bytes -> {
-				if (live.getAndSet(bytes) > 0 && bytes > 0 && includes.incrementAndGet() == reject) {
-					throw new IllegalArgumentException(exhausted);
-				}
-			})) {
-				assertSame(exhausted, assertThrows(OutOfMemoryError.class, () -> store.findPoint(1024, 1024)));
-				assertEquals(0, live.get());
-				assertEquals(1, store.stats().pageReads());
-				assertEquals(reject == 3 ? 1 : 0, store.stats().ownerReads());
-				assertEquals(0, store.stats().pageRebuilds());
-				assertEquals(0, store.stats().geometryLoads());
-				assertEquals(before, tree(artifacts.directory()));
-				assertPoint(value, store.findPoint(1024, 1024).orElseThrow(), 1024, 1024);
-			}
-		}
-	}
-
-	@Test
-	void refusalPublicationDiscardsStagedFrameWhenReleaseFails() throws Exception {
-		var artifacts = this.reader("release-failure");
-		var patch = RefusedLand.Patch.of(RefusedLand.Grid.COARSE, CanonicalLandmassResolver.Limits.PRODUCTION, null, new long[] {0});
-		var cancelled = new CancellationException("release refused");
-		var grants = new ArrayList<Long>();
-		try (var store = GeodesicOwnershipStore.checkpointed(artifacts, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, bytes -> {
-			grants.add(bytes);
-			if (bytes == 0) throw cancelled;
-		})) {
-			assertSame(cancelled, assertThrows(CancellationException.class, () -> store.publishRefusal(patch)));
-			assertEquals(2, grants.size());
-			assertTrue(grants.getFirst() > 0);
-			assertEquals(0L, grants.getLast());
-			assertTrue(tree(index(artifacts)).isEmpty(), "neither a staged nor a committed patch may remain");
-		}
-		var refused = new IllegalStateException("initial grant refused");
-		try (var store = GeodesicOwnershipStore.checkpointed(artifacts, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, bytes -> {
-			if (bytes == 0) throw cancelled;
-			throw refused;
-		})) {
-			assertSame(refused, assertThrows(IllegalStateException.class, () -> store.publishRefusal(patch)));
-			assertArrayEquals(new Throwable[] { cancelled }, refused.getSuppressed());
-		}
-	}
 
 	@Test
 	void codecRestoresTheFullCertificateAndRejectsAnotherWorldKeyRuleOrDistance() throws Exception {
@@ -230,63 +75,12 @@ class GeodesicOwnershipStoreTest {
 		}
 		assertThrows(IOException.class, () -> new GeodesicOwnershipCodec(SEED + 1, PRESET).deserialize(bytes));
 		assertThrows(IOException.class, () -> new GeodesicOwnershipCodec(SEED, new IslandDomainFingerprint("0".repeat(64))).deserialize(bytes));
-		assertEquals(GeodesicOwnershipCodec.SEMANTIC_VERSION, value.key().semanticVersion());
-		assertThrows(IOException.class, () -> new GeodesicOwnershipCodec(new ArtifactKey(ArtifactKind.DOMAIN, 7, ArtifactFingerprint.hashUtf8("other key")), SEED, PRESET).deserialize(bytes));
-		for (int version : new int[] {GeodesicOwnershipCodec.SEMANTIC_VERSION - 1, GeodesicOwnershipCodec.SEMANTIC_VERSION + 1}) {
-			byte[] otherRule = bytes.clone();
-			ByteBuffer.wrap(otherRule).putInt(8, version);
-			assertThrows(UnsupportedArtifactVersionException.class, () -> codec.deserialize(otherRule));
-		}
+		assertThrows(IOException.class, () -> new GeodesicOwnershipCodec(new ArtifactKey(ArtifactKind.DOMAIN, 6, ArtifactFingerprint.hashUtf8("other key")), SEED, PRESET).deserialize(bytes));
+		byte[] future = bytes.clone(); ByteBuffer.wrap(future).putInt(8, 7);
+		assertThrows(UnsupportedArtifactVersionException.class, () -> codec.deserialize(future));
 		byte[] wrongDistance = bytes.clone(); ByteBuffer.wrap(wrongDistance).putInt(wrongDistance.length - Integer.BYTES, 0);
 		assertThrows(IOException.class, () -> codec.deserialize(wrongDistance));
 		assertEquals(0, this.samples.get());
-	}
-
-	/** The node rows are read in blocks, but a block takes only what the stream has. The earlier defect stays the first. */
-	@Test
-	void aBadRowInFrontOfADamagedStreamIsTheFirstFailure() throws Exception {
-		LongOpenHashSet cross = line(-272, 272, -16);
-		for (int z = -272; z <= 272; z++) cross.add(pack(-16, z));
-		var value = this.field(cross, -16, -16, false);
-		var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
-		byte[] bytes = codec.serialize(value);
-		int nodes = value.region().nodeCount(), rows = bytes.length - 16 * nodes;
-		assertTrue(nodes > 1024, "more than two blocks of 8 KiB");
-		assertEquals(value.key(), codec.deserialize(bytes).key());
-		for (int row : new int[] {0, 511, 512, 700, nodes - 1}) {
-			byte[] bad = bytes.clone();
-			ByteBuffer.wrap(bad).putInt(rows + 16 * row + 12, nodes);
-			for (int end : new int[] {rows + 16 * row + 16, rows + 16 * row + 16 + 5}) {
-				if (end > bad.length) continue;
-				var damaged = assertThrows(IOException.class, () -> codec.readFrom(endingWithDamage(bad, end), bad.length));
-				assertEquals("Geodesic geometry failed full validation: Invalid geodesic region: invalid source ordinal or distance",
-					damaged.getMessage(), "row " + row);
-			}
-			int inside = rows + 16 * row + 9;
-			assertEquals("damaged stream", assertThrows(IOException.class,
-				() -> codec.readFrom(endingWithDamage(bytes, inside), bytes.length)).getMessage());
-		}
-	}
-
-	/** Gives the bytes in front of the end, however long the request is, and then fails. */
-	private static InputStream endingWithDamage(byte[] bytes, int end) {
-		return new InputStream() {
-			private int position;
-
-			@Override public int read() throws IOException {
-				if (this.position == end) throw new IOException("damaged stream");
-				return Byte.toUnsignedInt(bytes[this.position++]);
-			}
-
-			@Override public int read(byte[] target, int offset, int length) throws IOException {
-				if (length == 0) return 0;
-				if (this.position == end) throw new IOException("damaged stream");
-				int count = Math.min(length, end - this.position);
-				System.arraycopy(bytes, this.position, target, offset, count);
-				this.position += count;
-				return count;
-			}
-		};
 	}
 
 	@Test
@@ -344,13 +138,13 @@ class GeodesicOwnershipStoreTest {
 	}
 
 	@Test
-	void missingAndCorruptProjectionsRebuildWithoutTerrainOrHydrology() throws Exception {
+	void missingAndCorruptDerivedFilesRebuildWithoutTerrainOrHydrology() throws Exception {
 		GeodesicOwnership value = this.field(line(0, 32, 0), 0, 0, false);
 		assertTrue(value.key().fileName().endsWith(".domain.rtfh"), "the geometry fixture uses the current artifact name");
-		for (String damage : List.of("missing-page", "corrupt-page", "missing-owner", "corrupt-owner")) {
+		for (String damage : List.of("missing-page", "corrupt-page", "missing-owner", "corrupt-owner", "missing-catalog", "corrupt-catalog")) {
 			HydrologyArtifactStore artifacts = this.reader(damage);
 			try (var store = this.store(artifacts)) { store.publish(value); }
-			Path target = index(artifacts).resolve("pages/0_0.page");
+			Path target = damage.endsWith("page") ? index(artifacts).resolve("pages/0_0.page") : index(artifacts).resolve("catalog.bin");
 			if (damage.endsWith("owner")) try (var files = Files.list(index(artifacts).resolve("owners"))) { target = files.findFirst().orElseThrow(); }
 			ArtifactFingerprint geometry = ArtifactFingerprint.hash(Files.readAllBytes(artifacts.directory().resolve(value.key().fileName())));
 			if (damage.startsWith("missing")) Files.delete(target); else flipLast(target);
@@ -407,12 +201,7 @@ class GeodesicOwnershipStoreTest {
 		java.util.function.LongSupplier heap = () -> {
 			if (Thread.currentThread() == first.get() && decoding.getCount() > 0) {
 				decoding.countDown();
-				try {
-					assertTrue(TestDeadlines.await(decode, 60, TimeUnit.SECONDS), "test did not release the first reader");
-				} catch (InterruptedException interrupted) {
-					Thread.currentThread().interrupt();
-					throw new AssertionError("first reader was interrupted", interrupted);
-				}
+				try { decode.await(60, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 			}
 			return 1L << 40;
 		};
@@ -424,15 +213,15 @@ class GeodesicOwnershipStoreTest {
 			}, "first-reader");
 			first.set(a);
 			a.start();
-			assertTrue(TestDeadlines.await(decoding, 60, TimeUnit.SECONDS), "the first reader rebuilds its page");
+			assertTrue(decoding.await(60, java.util.concurrent.TimeUnit.SECONDS), "the first reader rebuilds its page");
 			Thread b = new Thread(() -> {
 				try { answers.put(16 * 590, reopened.findPoint(16 * 590, 0).orElseThrow()); } catch (Throwable thrown) { failures.add(thrown); }
 			}, "second-reader");
 			b.start();
 			awaitParkedIn(b, "ReentrantLock$Sync");
 			decode.countDown();
-			TestDeadlines.join(a, 60, TimeUnit.SECONDS);
-			TestDeadlines.join(b, 60, TimeUnit.SECONDS);
+			a.join(60_000);
+			b.join(60_000);
 			assertTrue(failures.isEmpty(), failures.toString());
 			assertPoint(wide, answers.get(16), 16, 0);
 			assertPoint(wide, answers.get(16 * 590), 16 * 590, 0);
@@ -443,82 +232,7 @@ class GeodesicOwnershipStoreTest {
 	}
 
 	@Test
-	void aMissingCorruptOrFutureCatalogIsRejectedWithoutWriting() throws Exception {
-		GeodesicOwnership value = this.field(line(0, 32, 0), 0, 0, false);
-		for (String damage : List.of("missing", "checksum", "future")) {
-			HydrologyArtifactStore artifacts = this.reader("catalog-" + damage);
-			try (var store = this.store(artifacts)) { store.publish(value); }
-			Path catalog = index(artifacts).resolve("catalog.bin");
-			switch (damage) {
-				case "missing" -> Files.delete(catalog);
-				case "checksum" -> flipLast(catalog);
-				case "future" -> {
-					byte[] changed = Files.readAllBytes(catalog);
-					ByteBuffer header = ByteBuffer.wrap(changed);
-					header.putInt(Integer.BYTES, header.getInt(Integer.BYTES) + 1);
-					rehash(changed);
-					Files.write(catalog, changed);
-				}
-				default -> throw new AssertionError(damage);
-			}
-			Map<String, String> before = tree(artifacts.directory());
-			try (var reopened = this.store(artifacts)) {
-				assertThrows(IOException.class, () -> reopened.findPoint(0, 0), damage);
-			}
-			assertEquals(before, tree(artifacts.directory()), damage);
-		}
-	}
-
-	@Test
-	void aTruncatedPendingGeometryIsRejectedWithoutDeletingTheIntent() throws Exception {
-		HydrologyArtifactStore artifacts = this.reader("truncated-pending");
-		var first = this.field(line(0, 32, 0), 0, 0, false);
-		var second = this.field(line(512, 544, 0), 512, 0, false);
-		try (var store = this.store(artifacts)) {
-			store.publish(first);
-			store.probe(stage -> {
-				if (stage == GeodesicOwnershipStore.Stage.GEOMETRY_VERIFIED) throw new CancellationException("test interruption");
-			});
-			assertThrows(CancellationException.class, () -> store.publish(second));
-		}
-		var geometry = artifacts.directory().resolve(second.key().fileName());
-		byte[] encoded = Files.readAllBytes(geometry);
-		Files.write(geometry, Arrays.copyOf(encoded, encoded.length - 1));
-		assertTrue(Files.isRegularFile(index(artifacts).resolve("publication.pending")));
-		Map<String, String> before = tree(artifacts.directory());
-		try (var reopened = this.store(artifacts)) {
-			assertThrows(IOException.class, () -> reopened.findPoint(0, 0));
-			assertThrows(IOException.class, () -> reopened.publish(second));
-		}
-		assertEquals(before, tree(artifacts.directory()));
-	}
-
-	@Test
-	void aWriterCanRetryItsExactUncommittedIntent() throws Exception {
-		HydrologyArtifactStore artifacts = this.reader("resume-matching-intent");
-		var value = this.field(line(0, 32, 0), 0, 0, false);
-		try (var store = this.store(artifacts)) {
-			store.probe(stage -> {
-				if (stage == GeodesicOwnershipStore.Stage.GEOMETRY_VERIFIED) throw new CancellationException("test interruption");
-			});
-			assertThrows(CancellationException.class, () -> store.publish(value));
-		}
-		Map<String, String> before = tree(artifacts.directory());
-		try (var reopened = this.store(artifacts)) {
-			assertThrows(IOException.class, () -> reopened.findPoint(0, 0));
-			var other = this.field(line(512, 544, 0), 512, 0, false);
-			assertThrows(IOException.class, () -> reopened.publish(other));
-			assertEquals(before, tree(artifacts.directory()));
-			assertEquals(value.key(), reopened.publish(value));
-		}
-		assertFalse(Files.exists(index(artifacts).resolve("publication.pending")));
-		try (var reopened = this.store(artifacts)) {
-			assertPoint(value, reopened.findPoint(0, 0).orElseThrow(), 0, 0);
-		}
-	}
-
-	@Test
-	void anInterruptedPublicationKeepsItsIntentAndExposesOnlyCommittedGeometry() throws Exception {
+	void interruptedPublicationRecoversCompleteGeometryAndRetiresOnlyAnEmptyIntent() throws Exception {
 		GeodesicOwnership value = this.field(line(0, 32, 0), 0, 0, false);
 		for (var stage : GeodesicOwnershipStore.Stage.values()) {
 			HydrologyArtifactStore artifacts = this.reader("interrupted-" + stage);
@@ -527,16 +241,18 @@ class GeodesicOwnershipStoreTest {
 				assertThrows(CancellationException.class, () -> store.publish(value));
 			}
 			Path pending = index(artifacts).resolve("publication.pending");
-			byte[] intent = Files.readAllBytes(pending);
+			assertTrue(Files.isRegularFile(pending));
 			this.samples.set(0);
 			try (var reopened = this.store(artifacts)) {
-				if (stage.ordinal() < GeodesicOwnershipStore.Stage.CATALOG_PUBLISHED.ordinal()) {
-					assertThrows(IOException.class, () -> reopened.findPoint(0, 0));
-				} else {
-					assertPoint(value, reopened.findPoint(0, 0).orElseThrow(), 0, 0);
+				if (stage == GeodesicOwnershipStore.Stage.INTENT_WRITTEN) {
+					assertTrue(reopened.findPoint(0, 0).isEmpty());
+					assertEquals(-1, reopened.coarseSample(0, 0));
+					assertFalse(Files.exists(pending));
+					reopened.publish(value);
 				}
+				assertPoint(value, reopened.findPoint(0, 0).orElseThrow(), 0, 0);
 			}
-			assertArrayEquals(intent, Files.readAllBytes(pending));
+			assertFalse(Files.exists(pending));
 			assertEquals(0, this.samples.get());
 		}
 	}
@@ -574,25 +290,21 @@ class GeodesicOwnershipStoreTest {
 			assertTrue(refusal.requiredBytes() > refusal.availableBytes());
 			assertEquals(0L, refusal.availableBytes());
 			assertEquals(0, limited.stats().geometryLoads());
-			assertThrows(IOException.class, () -> limited.findPoint(0, 0));
+			assertThrows(GeodesicOwnershipStore.MemoryRefusedException.class, () -> limited.findPoint(0, 0));
 			assertEquals(before, tree(artifacts.directory()));
 		}
-		try (var reopened = this.store(artifacts)) { assertThrows(IOException.class, () -> reopened.findPoint(0, 0)); }
+		try (var reopened = this.store(artifacts)) { assertPoint(value, reopened.findPoint(0, 0).orElseThrow(), 0, 0); }
 	}
 
 	@Test
-	void sourceFreeLandKeepsItsIndependentOwnerAndIsDistinctFromAnUnknownPoint() throws Exception {
+	void sourceFreeUnownedLandIsPresentAndDistinctFromAnUnknownPoint() throws Exception {
 		GeodesicOwnership value = this.field(new LongOpenHashSet(new long[] {pack(1, 1), pack(2, 1)}), 1, 1, false);
-		assertEquals(LandmassKind.FINE_ONLY, value.isolatedOwner().canonicalKind().orElseThrow());
-		HydrologyArtifactStore artifacts = this.reader("source-free");
+		assertNull(value.isolatedOwner());
+		HydrologyArtifactStore artifacts = this.reader("unowned");
 		try (var store = this.store(artifacts)) { store.publish(value); }
 		try (var reopened = this.store(artifacts)) {
 			var point = reopened.findPoint(16, 16).orElseThrow();
-			assertPoint(value, point, 16, 16);
-			assertNotNull(point.owner());
-			assertNull(point.coarseSite());
-			assertEquals(-1, point.distanceSteps());
-			assertPoint(value, reopened.findPoint(32, 16).orElseThrow(), 32, 16);
+			assertNull(point.owner()); assertNull(point.coarseSite()); assertEquals(-1, point.distanceSteps());
 			assertTrue(reopened.findPoint(16, 32).isEmpty());
 			assertEquals(0, reopened.coarseSample(0, 0));
 		}
@@ -650,7 +362,7 @@ class GeodesicOwnershipStoreTest {
 			}, "publishing");
 			writer.start();
 			try {
-				for (Object at = TestDeadlines.poll(reached, 60, TimeUnit.SECONDS); at != done; at = TestDeadlines.poll(reached, 60, TimeUnit.SECONDS)) {
+				for (Object at = reached.poll(60, java.util.concurrent.TimeUnit.SECONDS); at != done; at = reached.poll(60, java.util.concurrent.TimeUnit.SECONDS)) {
 					assertNotNull(at, "the publication reached its next stage");
 					var stage = (GeodesicOwnershipStore.Stage) at;
 					stages.add(stage);
@@ -669,7 +381,7 @@ class GeodesicOwnershipStoreTest {
 						return null;
 					});
 					try {
-						TestDeadlines.get(read, 60, TimeUnit.SECONDS);
+						read.get(60, java.util.concurrent.TimeUnit.SECONDS);
 					} catch (java.util.concurrent.ExecutionException failed) {
 						if (failed.getCause() instanceof AssertionError assertion) throw assertion;
 						throw failed;
@@ -678,7 +390,7 @@ class GeodesicOwnershipStoreTest {
 				}
 			} finally {
 				for (int i = 0; i < 16; i++) proceed.add(Boolean.TRUE);
-				TestDeadlines.join(writer, 60, TimeUnit.SECONDS);
+				writer.join(60_000);
 				readers.shutdownNow();
 			}
 			assertNull(failure.get());
@@ -743,13 +455,12 @@ class GeodesicOwnershipStoreTest {
 			assertEquals(1, store.coarseSample(0, 0));
 			long pageReads = store.stats().pageReads(), ownerReads = store.stats().ownerReads();
 			synchronized (store) {
-				var read = readers.submit(() -> {
+				readers.submit(() -> {
 					for (int x = 0; x <= 32; x++) assertPoint(field, store.findPoint(x * 16, 0).orElseThrow(), x * 16, 0);
 					assertEquals(1, store.coarseSample(0, 0));
 					assertTrue(store.findPoint(16, 16 * 40).isEmpty());
 					return null;
-				});
-				TestDeadlines.get(read, 60, TimeUnit.SECONDS);
+				}).get(60, java.util.concurrent.TimeUnit.SECONDS);
 			}
 			assertEquals(pageReads, store.stats().pageReads(), "the readers found their page cached");
 			assertEquals(ownerReads, store.stats().ownerReads());
@@ -784,7 +495,7 @@ class GeodesicOwnershipStoreTest {
 				assertNull(answer.get(), "the reader read a file while a rename was in flight");
 				assertNull(readFailure.get());
 			} finally { store.files.writeLock().unlock(); }
-			TestDeadlines.join(reader, 60, TimeUnit.SECONDS);
+			reader.join(60_000);
 			assertNull(readFailure.get());
 			assertPoint(first, answer.get().orElseThrow(), 16, 0);
 
@@ -801,20 +512,20 @@ class GeodesicOwnershipStoreTest {
 				awaitParkedIn(writer, "ReentrantReadWriteLock$WriteLock");
 				assertEquals(List.of(), stages, "a file was renamed while a read was in flight");
 			} finally { store.files.readLock().unlock(); }
-			TestDeadlines.join(writer, 60, TimeUnit.SECONDS);
+			writer.join(60_000);
 			assertNull(failure.get());
 			assertPoint(second, store.findPoint(16, 64 * 16).orElseThrow(), 16, 64 * 16);
 		}
 	}
 
 	/** Returns when the thread is parked inside the named lock class, or has ended: a state it stays in until the test acts. */
-	private static void awaitParkedIn(Thread thread, String lockClass) throws InterruptedException {
-		TestDeadlines.await(() -> {
-			if (!thread.isAlive()) return true;
+	private static void awaitParkedIn(Thread thread, String lockClass) {
+		while (thread.isAlive()) {
 			var state = thread.getState();
-			return (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING)
-				&& Arrays.stream(thread.getStackTrace()).anyMatch(frame -> frame.getClassName().endsWith(lockClass));
-		}, 60, TimeUnit.SECONDS, thread.getName() + " did not park in " + lockClass);
+			if ((state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING)
+				&& Arrays.stream(thread.getStackTrace()).anyMatch(frame -> frame.getClassName().endsWith(lockClass))) return;
+			Thread.onSpinWait();
+		}
 	}
 
 	/** Nine pages through a cache of eight: the page read longest ago is dropped, and one hit since keeps a page. */
@@ -910,18 +621,12 @@ class GeodesicOwnershipStoreTest {
 		GeodesicLandRegion region = new GeodesicLandRegions(sampler, () -> false).regionAt(seedX * 16, seedZ * 16).orElseThrow();
 		CoarseLandObservations observations = CoarseLandObservations.capture(region.bounds(), sampler, () -> false, ignored -> {});
 		List<HydrologyDomainDescriptor> owners = new ArrayList<>();
-		HydrologyDomainDescriptor isolated = null;
 		if (region.coarseSourceCount() > 0) {
 			long[] sources = new long[region.coarseSourceCount()]; for (int i = 0; i < sources.length; i++) sources[i] = region.coarseSource(i);
 			if (split && sources.length > 1) { owners.add(descriptor(LandmassKind.COARSE, Arrays.copyOf(sources, 1))); owners.add(descriptor(LandmassKind.COARSE, Arrays.copyOfRange(sources, 1, sources.length))); }
 			else owners.add(descriptor(LandmassKind.COARSE, sources));
-		} else {
-			long[] nodes = new long[region.nodeCount()];
-			for (int i = 0; i < nodes.length; i++) nodes[i] = region.node(i);
-			isolated = descriptor(LandmassKind.FINE_ONLY, nodes);
-			owners.add(isolated);
 		}
-		return GeodesicOwnership.restore(SEED, PRESET, region, owners, source -> split && source > 0 ? 1 : 0, isolated, observations, ignored -> {});
+		return GeodesicOwnership.restore(SEED, PRESET, region, owners, source -> split && source > 0 ? 1 : 0, null, observations, ignored -> {});
 	}
 	private static HydrologyDomainDescriptor descriptor(LandmassKind kind, long[] nodes) {
 		Arrays.sort(nodes);

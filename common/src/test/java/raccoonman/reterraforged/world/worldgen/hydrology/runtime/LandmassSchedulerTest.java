@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.List;
 import java.util.Map;
@@ -19,16 +20,12 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
-
-import raccoonman.reterraforged.test.TestDeadlines;
 
 /**
  * The scheduler alone, with bodies that only record: which job runs next, what a waiting job does to background work, what a
  * pause holds, how many workers a job gets, and what closing does.
  */
-@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LandmassSchedulerTest {
 	final List<String> order = new CopyOnWriteArrayList<>(), finished = new CopyOnWriteArrayList<>();
 	final Map<String, Throwable> failures = new ConcurrentHashMap<>();
@@ -40,7 +37,7 @@ class LandmassSchedulerTest {
 	void close() {
 		if (this.scheduler != null) {
 			this.scheduler.close();
-			assertTrue(this.scheduler.awaitQuiet(10000L * TestDeadlines.WATCHDOG_MULTIPLIER), "a job kept running after the scheduler was closed");
+			assertTrue(this.scheduler.awaitQuiet(10000L), "a job kept running after the scheduler was closed");
 		}
 	}
 
@@ -69,7 +66,13 @@ class LandmassSchedulerTest {
 	}
 
 	static void await(BooleanSupplier condition, String what) throws InterruptedException {
-		TestDeadlines.await(condition, 20, TimeUnit.SECONDS, what);
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (!condition.getAsBoolean()) {
+			if (System.nanoTime() > deadline) {
+				fail("timed out waiting until " + what);
+			}
+			Thread.sleep(2L);
+		}
 	}
 
 	@Test
@@ -125,8 +128,7 @@ class LandmassSchedulerTest {
 		assertEquals(2, ahead.runs());
 		assertFalse(this.finished.contains("ahead"));
 		gate.countDown();
-		await(() -> ahead.state() == LandmassScheduler.State.DONE, "the stopped job finishes");
-		assertTrue(this.finished.contains("ahead"));
+		await(() -> this.finished.contains("ahead"), "the stopped job finishes");
 		assertEquals(1, this.mostRunning.get(), "the blocking job ran beside the job it stopped");
 		assertTrue(this.failures.isEmpty(), "a job stopped for more urgent work was failed: " + this.failures);
 		assertSame(LandmassScheduler.State.DONE, ahead.state());
@@ -140,9 +142,8 @@ class LandmassSchedulerTest {
 		await(() -> this.order.size() == 1, "the first job runs");
 		this.submit("blocking", LandmassPriority.BLOCKING, null);
 		this.scheduler.limits(true, 4, 8);
+		Thread.sleep(60L);
 		assertFalse(arrival.cancelled());
-		assertEquals(1, this.scheduler.running());
-		assertEquals(1, this.scheduler.queued());
 		assertEquals(List.of("arrival"), this.order);
 		gate.countDown();
 		await(() -> this.finished.size() == 2, "both finished");
@@ -158,8 +159,8 @@ class LandmassSchedulerTest {
 		this.submit("far view", LandmassPriority.FAR_VIEW, null);
 		this.submit("blocking", LandmassPriority.BLOCKING, null);
 		this.submit("arrival", LandmassPriority.ARRIVAL, null);
-		await(() -> this.finished.size() >= 2, "the jobs someone waits for ran during the pause");
-		await(() -> this.scheduler.running() == 0, "the scheduler drains the permitted jobs and leaves the others queued");
+		await(() -> this.finished.size() == 2, "the jobs someone waits for ran during the pause");
+		Thread.sleep(60L);
 		assertEquals(List.of("blocking", "arrival"), this.order, "background work ran during a pause");
 		assertSame(LandmassScheduler.State.QUEUED, ahead.state());
 		// Someone starts to wait for the paused job: it runs at once.
@@ -175,7 +176,7 @@ class LandmassSchedulerTest {
 		await(() -> running.state() == LandmassScheduler.State.RUNNING, "the background job runs");
 		this.scheduler.limits(true, 4, 8);
 		await(() -> running.state() == LandmassScheduler.State.QUEUED, "the pause stopped the running background job");
-		assertEquals(0, this.scheduler.running());
+		Thread.sleep(60L);
 		assertEquals(1, running.runs(), "the job started again during the pause");
 		this.scheduler.limits(false, 4, 8);
 		await(() -> running.runs() == 2, "the job started over after the pause");
@@ -225,6 +226,7 @@ class LandmassSchedulerTest {
 			this.submit("job " + i, LandmassPriority.BLOCKING, gate);
 		}
 		await(() -> this.order.size() == 2, "two jobs run");
+		Thread.sleep(60L);
 		assertEquals(2, this.scheduler.running());
 		assertEquals(2, this.scheduler.queued());
 		this.scheduler.concurrency(3);
@@ -246,7 +248,7 @@ class LandmassSchedulerTest {
 		this.submit("queued", LandmassPriority.BLOCKING, null);
 		assertFalse(running.cancelled());
 		this.scheduler.close();
-		assertTrue(this.scheduler.awaitQuiet(10000L * TestDeadlines.WATCHDOG_MULTIPLIER), "the running job did not stop when the scheduler closed");
+		assertTrue(this.scheduler.awaitQuiet(10000L), "the running job did not stop when the scheduler closed");
 		await(() -> this.failures.size() == 2, "both jobs were failed");
 		assertTrue(running.cancelled());
 		assertInstanceOf(LandmassUnavailableException.class, this.failures.get("running"));

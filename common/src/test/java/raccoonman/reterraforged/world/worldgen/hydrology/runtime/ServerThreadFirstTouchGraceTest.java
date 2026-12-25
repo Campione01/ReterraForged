@@ -16,10 +16,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.server.LandmassWaitGrace;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
@@ -32,8 +30,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Explore
  * That time is a wait for land like the others: on a dedicated server the watchdog leaves it out of the tick, within the same
  * 5-minute bound, and a line says how long it took and for what. A chunk worker's first touch is not the server thread's.
  */
-@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ServerThreadFirstTouchGraceTest {
 	private static final long MAX_TICK = TimeUnit.SECONDS.toNanos(60);
 
@@ -135,7 +132,7 @@ class ServerThreadFirstTouchGraceTest {
 					try { discover(landscape.overlay(), 1, 1); } catch (Throwable thrown) { failure.set(thrown); }
 				}, "a-chunk-worker");
 				chunk.start();
-				try { TestDeadlines.join(chunk, 30, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+				try { chunk.join(TimeUnit.SECONDS.toMillis(30)); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				midTouch.set(graceAnHourOn(landscape, tick));
 			};
 			discover(landscape.overlay(), 0, 0);
@@ -158,7 +155,7 @@ class ServerThreadFirstTouchGraceTest {
 				try { discover(landscape.overlay(), 0, 0); } catch (Throwable thrown) { failure.set(thrown); }
 			}, "a-chunk-worker");
 			chunk.start();
-			TestDeadlines.join(chunk, 30, TimeUnit.SECONDS);
+			chunk.join(TimeUnit.SECONDS.toMillis(30));
 			assertFalse(chunk.isAlive());
 			assertEquals(null, failure.get());
 			assertEquals(0L, midTouch.get(), "a chunk worker's first touch was left out of the server's tick");

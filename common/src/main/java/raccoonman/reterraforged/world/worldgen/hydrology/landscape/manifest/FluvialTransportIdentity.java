@@ -27,12 +27,6 @@ public record FluvialTransportIdentity(long seed, String dimension, ArtifactFing
 		}
 	}
 
-	/** The same inputs with another settings identity. */
-	public FluvialTransportIdentity withShaping(ArtifactFingerprint shaping) {
-		return new FluvialTransportIdentity(this.seed, this.dimension, this.preset, this.terrain, shaping, this.noiseRegistry,
-			this.unitsPerNormalized, this.seaLevel, this.policy);
-	}
-
 	public void write(DataOutputStream output) throws IOException {
 		output.writeLong(this.seed);
 		output.writeShort(this.dimension.length());

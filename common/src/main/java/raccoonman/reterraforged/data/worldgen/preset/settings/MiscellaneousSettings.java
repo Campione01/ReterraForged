@@ -1,12 +1,10 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
 import com.mojang.serialization.Codec;
-import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 public class MiscellaneousSettings {
-	// Preserve the original field group and its JSON field order.
-	private static final MapCodec<MiscellaneousSettings> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
+	public static final Codec<MiscellaneousSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 		Codec.BOOL.fieldOf("smoothLayerDecorator").forGetter((s) -> s.smoothLayerDecorator),
 		Codec.INT.fieldOf("strataRegionSize").forGetter((s) -> s.strataRegionSize),
 		Codec.BOOL.fieldOf("strataDecorator").forGetter((s) -> s.strataDecorator),
@@ -21,14 +19,6 @@ public class MiscellaneousSettings {
 		Codec.FLOAT.fieldOf("mountainBiomeUsage").forGetter((s) -> s.mountainBiomeUsage),
 		Codec.FLOAT.fieldOf("volcanoBiomeUsage").forGetter((s) -> s.volcanoBiomeUsage)
 	).apply(instance, MiscellaneousSettings::new));
-
-	public static final Codec<MiscellaneousSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
-		BASE_CODEC.forGetter(settings -> settings),
-		SnowLayerSettings.FIELD.forGetter((s) -> s.snowLayers)
-	).apply(instance, (settings, snowLayers) -> {
-		settings.snowLayers = snowLayers;
-		return settings;
-	}));
 	
 	public boolean smoothLayerDecorator;
 	public int strataRegionSize;
@@ -43,7 +33,6 @@ public class MiscellaneousSettings {
 	public boolean vanillaLavaSprings;
     public float mountainBiomeUsage;
     public float volcanoBiomeUsage;
-	public SnowLayerSettings snowLayers = new SnowLayerSettings();
 	
 	public MiscellaneousSettings(
 		boolean smoothLayerDecorator,
@@ -76,8 +65,6 @@ public class MiscellaneousSettings {
 	}
 	
 	public MiscellaneousSettings copy() {
-		var copy = new MiscellaneousSettings(this.smoothLayerDecorator, this.strataRegionSize, this.strataDecorator, this.oreCompatibleStoneOnly, this.erosionDecorator, this.plainStoneErosion, this.naturalSnowDecorator, this.customBiomeFeatures, this.vanillaSprings, this.vanillaLavaLakes, this.vanillaLavaSprings, this.mountainBiomeUsage, this.volcanoBiomeUsage);
-		copy.snowLayers = this.snowLayers.copy();
-		return copy;
+		return new MiscellaneousSettings(this.smoothLayerDecorator, this.strataRegionSize, this.strataDecorator, this.oreCompatibleStoneOnly, this.erosionDecorator, this.plainStoneErosion, this.naturalSnowDecorator, this.customBiomeFeatures, this.vanillaSprings, this.vanillaLavaLakes, this.vanillaLavaSprings, this.mountainBiomeUsage, this.volcanoBiomeUsage);
 	}
 }

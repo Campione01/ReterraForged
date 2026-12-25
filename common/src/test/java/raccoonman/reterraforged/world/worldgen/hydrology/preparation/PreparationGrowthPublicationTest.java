@@ -100,7 +100,7 @@ class PreparationGrowthPublicationTest {
 		var after = new PreparationLattice(-512, 0, 8, 96, 32, true);
 		long retained = before.nodes() * 13L;
 		long nextPayload = after.nodes() * 13L;
-		long freshRequired = (32L << 20) + 365L * after.nodes();
+		long freshRequired = (32L << 20) + 370L * after.nodes();
 		long freeWhileOldIsLive = freshRequired - retained;
 		assertDoesNotThrow(() -> FluvialPreparationService.preflightGrowth(List.of(), FluvialQuality.DRAFT, after,
 			freeWhileOldIsLive, retained, nextPayload));

@@ -3,34 +3,13 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
-
-import org.jetbrains.annotations.Nullable;
 
 /** Caller-owned controls. Nonblocking probes may come from workers; only a quiescent coordinator may await admission. */
 public interface PreparationWork {
-	/**
-	 * Whether neither a chunk nor a player waits for the landmass and nobody has asked for it by hand. Such work begins only with room for what
-	 * it is expected to need ({@link MemoryNeed#forecast}).
-	 */
-	default boolean background() { return false; }
-
-	/**
-	 * Who waits for this work now. Work somebody waits for gives its place up early instead of waiting for memory in it, and it may ask
-	 * for the one explicit collection of a running game when nothing but garbage can still keep a step from fitting.
-	 */
-	default MemoryWaiter waiter() { return MemoryWaiter.NOBODY; }
-
 	boolean cancelled();
 	/** Zero means yield for a probe; an awaiting call returns a positive live worker allowance or throws on cancellation. */
 	int checkpoint(boolean await);
 	int threadPriority();
-
-	/** Optional preview-only handoff of the final routing array. The receiver may retain it read-only. */
-	default @Nullable Consumer<float[]> previewFlow() { return null; }
-
-	/** The editor tracks native bands and publication batches. Runtime telemetry keeps its existing stages. */
-	default boolean reportNativeProgress() { return false; }
 
 	static PreparationWork fixed(int workers, int priority, BooleanSupplier cancelled) {
 		if (workers < 1 || priority < Thread.MIN_PRIORITY || priority > Thread.MAX_PRIORITY) {

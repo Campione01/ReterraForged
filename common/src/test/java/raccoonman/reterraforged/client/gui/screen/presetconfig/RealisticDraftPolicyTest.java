@@ -54,7 +54,7 @@ class RealisticDraftPolicyTest {
 		FluvialDraft before = RealisticPreparation.draft(preset, 42);
 		assertEquals(from, before.policy());
 		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
-			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds()));
+			before.islands(), before.policy()));
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {
 			coordinator.updateDraft(true, before);
@@ -85,6 +85,46 @@ class RealisticDraftPolicyTest {
 
 	// A run's result is for the policy its frozen preset was prepared by, and a run refuses a draft of another policy.
 	@Test
+	void terrainFilterEditMakesReadyDraftStale() {
+		Preset preset = realistic(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
+		FluvialDraft before = RealisticPreparation.draft(preset, 42);
+		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
+			before.islands(), before.policy()));
+		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
+		try {
+			coordinator.updateDraft(true, before);
+			coordinator.start((draft, progress) -> new FluvialComputation.Job() {
+				@Override public CompletableFuture<FluvialResult> completion() { return CompletableFuture.completedFuture(held); }
+				@Override public void cancel() { }
+			});
+			coordinator.frameShown(false, "content");
+			coordinator.frameShown(true, "content");
+			assertEquals(FluvialPreviewState.READY, coordinator.state());
+
+			preset.surface().erosion().screeSteepness += 0.1F;
+			preset.miscellaneous().erosionDecorator = !preset.miscellaneous().erosionDecorator;
+			FluvialDraft material = RealisticPreparation.draft(preset, 42);
+			coordinator.updateDraft(true, material);
+			assertSame(held, coordinator.readyResult(material));
+
+			Preset erosion = preset.copy();
+			erosion.filters().erosion.scale += 0.1F;
+			Preset smoothing = preset.copy();
+			smoothing.filters().smoothing.iterations++;
+			for (Preset edited : List.of(erosion, smoothing)) {
+				FluvialDraft after = RealisticPreparation.draft(edited, 42);
+				coordinator.updateDraft(true, after);
+				assertEquals(FluvialPreviewState.STALE, coordinator.state());
+				assertNull(coordinator.readyResult(after));
+				coordinator.updateDraft(true, material);
+				assertSame(held, coordinator.readyResult(material));
+			}
+		} finally {
+			coordinator.close();
+		}
+	}
+
+	@Test
 	void aComputedResultIsForThePolicyItsFrozenPresetWasPreparedBy(@TempDir Path scratch) {
 		Preset preset = realistic(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY);
 		var entry = new WorldFluvialManifest.IslandEntryV3(0, "0".repeat(32), ArtifactFingerprint.hashUtf8("policy-raster"),
@@ -101,40 +141,6 @@ class RealisticDraftPolicyTest {
 			assertFalse(RealisticPreparation.draft(preset, 42).sameIdentity(result.identity()));
 		} finally {
 			preparation.close();
-		}
-	}
-
-	@Test
-	void fastRillsAndRequestBudgetEachMakeAReadyResultStale() {
-		var preset = realistic(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY);
-		var before = RealisticPreparation.draft(preset, 42);
-		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
-			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds()));
-		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
-		try {
-			coordinator.updateDraft(true, before);
-			coordinator.start((draft, progress) -> new FluvialComputation.Job() {
-				@Override public CompletableFuture<FluvialResult> completion() { return CompletableFuture.completedFuture(held); }
-				@Override public void cancel() { }
-			});
-			coordinator.frameShown(false, "content");
-			coordinator.frameShown(true, "content");
-			assertEquals(FluvialPreviewState.READY, coordinator.state());
-
-			var fast = preset.copy();
-			fast.fluvialErosion().fastMode = !before.fastMode();
-			var rills = preset.copy();
-			rills.rivers().rillsEnabled = !before.rillsEnabled();
-			for (var after : List.of(RealisticPreparation.draft(fast, 42), RealisticPreparation.draft(rills, 42),
-				RealisticPreparation.draft(preset, 42, new raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions(10)))) {
-				coordinator.updateDraft(true, after);
-				assertEquals(FluvialPreviewState.STALE, coordinator.state());
-				assertNull(coordinator.readyResult(after));
-				coordinator.updateDraft(true, before);
-				assertSame(held, coordinator.readyResult(before));
-			}
-		} finally {
-			coordinator.close();
 		}
 	}
 

@@ -1,15 +1,11 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
-import java.util.List;
-import java.util.Objects;
-import java.util.function.IntPredicate;
-import java.util.function.IntUnaryOperator;
 
 /**
  * The stored form of a result: everything the read layer needs and nothing else. A header, square tiles of lattice rasters
  * (each self-contained for sampling: it carries the apron the cubic B-spline and the water-distance search read) and the
- * channel and lake vectors and optional adaptive facts. Envelope, compression and files belong to the caller.
+ * channel and lake vectors. Envelope, compression and files belong to the caller.
  * <p>
  * Lattice node (i, j) sits at block (originX + i * spacing, originZ + j * spacing). Tile (tx, tz) owns the nodes
  * i in [tx * TILE, tx * TILE + TILE), j likewise; its arrays have EDGE x EDGE entries, row-major, entry (a, b) holding node
@@ -40,15 +36,7 @@ public final class StoredForm {
      * stands as a cliff), absent where it would be all 0. Revision 5b keeps version 5: a tile may carry two more optional
      * rasters, alluvium and flags2 (absent where all 0, so a form without sediment is a revision-5a form bit for bit, and its
      * reading is 5a's); where they are present the reader adds the deposit rules. An optional float raster carries surviving land deposits with their solver precision. */
-    public static final int LEGACY_VERSION = 5;
-    /** Delta 8 adds the optional certified adaptive facts. */
-    public static final int ADAPTIVE_VERSION = 7;
-    /** Delta 9 adds optional committed epoch history to the vectors product. */
-    public static final int EPOCH_HISTORY_VERSION = 8;
-    /** Delta 10 adds typed landform and point membership facts. */
-    public static final int PREVIOUS_VERSION = 9;
-    /** Delta 11 adds resolved exact-block column overrides. */
-    public static final int VERSION = 10;
+    public static final int VERSION = 5;
 
     /** Cell flag bits of the stored form (one byte per node). */
     public static final int OWNED = 1;
@@ -64,30 +52,8 @@ public final class StoredForm {
     /** OUTSIDE (given or excluded) and the frozen band around it. */
     public static final int OUTSIDE = 128;
 
-    /** The nodes that shape a block lie at most this many rows or columns from the one nearest to it. */
-    private static final int REACH_NODES = 2;
-
-    /**
-     * Whether a node is stored as {@link #FLOODPLAIN}. The reader fills the hollows of a floor, and beside the sea those are sea.
-     *
-     * @param solved the node's {@link NodeFlags}
-     * @param ocean the nodes that are stored as {@link #OCEAN}
-     */
-    public static boolean keepsFloor(int solved, Lattice lattice, IntPredicate ocean, int node) {
-        if ((solved & NodeFlags.FLOODPLAIN) == 0) return false;
-        int width = lattice.width, x = node % width, z = node / width;
-        for (int j = Math.max(0, z - REACH_NODES); j <= Math.min(lattice.height - 1, z + REACH_NODES); j++) {
-            for (int i = Math.max(0, x - REACH_NODES); i <= Math.min(width - 1, x + REACH_NODES); i++) {
-                if (ocean.test(j * width + i)) return false;
-            }
-        }
-        return true;
-    }
-
     /** Revision 5b, second flag raster: node raised by the sediment pass by at least one block (the reader's floor rule). */
     public static final int DEPOSIT = 4;
-    /** Land admitted by an epoch mask or its certified drainage exception. */
-    public static final int WRITE_SUPPORT = 16;
     /** Revision 5b, second flag raster: node raised by sediment at all (a land deposit, a lake bed fill or a sea shoal). */
     public static final int RAISED = 64;
     /** Revision 5e, second flag raster: node cut by a committed capture (the corridor). */
@@ -120,12 +86,6 @@ public final class StoredForm {
             this(originX, originZ, spacing, width, height, seaLevel, read, null);
         }
 
-        /** Reconstructs the version of a stored artifact, including the frozen legacy form. */
-        public Header(int version, double originX, double originZ, double spacing, int width, int height, double seaLevel,
-                      ReadParameters read) {
-            this(version, originX, originZ, spacing, width, height, seaLevel, read, null, null);
-        }
-
         Header(double originX, double originZ, double spacing, int width, int height, double seaLevel, ReadParameters read,
                TerraceDrainage terraceDrainage) {
             this(originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, null);
@@ -133,18 +93,9 @@ public final class StoredForm {
 
         Header(double originX, double originZ, double spacing, int width, int height, double seaLevel, ReadParameters read,
                TerraceDrainage terraceDrainage, DrainageJoins drainageJoins) {
-            this(LEGACY_VERSION, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, drainageJoins);
-        }
-
-        private Header(int version, double originX, double originZ, double spacing, int width, int height, double seaLevel,
-                       ReadParameters read, TerraceDrainage terraceDrainage, DrainageJoins drainageJoins) {
-            if (version != VERSION && version != PREVIOUS_VERSION && version != EPOCH_HISTORY_VERSION
-                && version != ADAPTIVE_VERSION && version != LEGACY_VERSION) {
-                throw new IllegalArgumentException("unsupported stored form " + version);
-            }
             this.terraceDrainage = terraceDrainage;
             this.drainageJoins = drainageJoins;
-            this.version = version;
+            this.version = VERSION;
             this.originX = originX;
             this.originZ = originZ;
             this.spacing = spacing;
@@ -154,27 +105,6 @@ public final class StoredForm {
             this.tilesX = (width + TILE - 1) / TILE;
             this.tilesZ = (height + TILE - 1) / TILE;
             this.read = read;
-        }
-
-        public Header withTerraceDrainage(TerraceDrainage drainage) {
-            return drainage == terraceDrainage ? this
-                : new Header(version, originX, originZ, spacing, width, height, seaLevel, read, drainage, drainageJoins);
-        }
-
-        Header withDrainageJoins(DrainageJoins joins) {
-            return joins == drainageJoins ? this
-                : new Header(version, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, joins);
-        }
-
-        private Header withRiverDeltas() {
-            var marked = read.copy();
-            marked.riverDeltas = true;
-            return new Header(version, originX, originZ, spacing, width, height, seaLevel, marked, terraceDrainage, drainageJoins);
-        }
-
-        private Header withCurrentVersion() {
-            return version == VERSION ? this
-                : new Header(VERSION, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, drainageJoins);
         }
     }
 
@@ -335,98 +265,16 @@ public final class StoredForm {
     public final ChannelVectors vectors;
     /** Revision 5e: the committed river captures, or null when there are none (then the form is a 5b form bit for bit). */
     public final CaptureTable captures;
-    private final AdaptiveFacts adaptiveFacts;
 
     public StoredForm(Header header, Tile[] tiles, ChannelVectors vectors) {
         this(header, tiles, vectors, null);
     }
 
     public StoredForm(Header header, Tile[] tiles, ChannelVectors vectors, CaptureTable captures) {
-        this(header, tiles, vectors, captures, AdaptiveFacts.EMPTY);
-    }
-
-    public StoredForm(Header header, Tile[] tiles, ChannelVectors vectors, CaptureTable captures, AdaptiveFacts adaptiveFacts) {
         this.header = header;
         this.tiles = tiles;
         this.vectors = vectors;
         this.captures = captures;
-        this.adaptiveFacts = Objects.requireNonNull(adaptiveFacts, "adaptive facts");
-        adaptiveFacts.requireCompatible(header, vectors);
-        if (header.read.riverDeltas != (vectors.deltas != null)) throw new IllegalArgumentException("river deltas without their columns or their mark");
-    }
-
-    public AdaptiveFacts adaptiveFacts() {
-        return adaptiveFacts;
-    }
-
-    /** Pair a separately decoded facts section with this exact core. Never upgrade the header here. */
-    public StoredForm withDecodedFacts(AdaptiveFacts decoded) {
-        return new StoredForm(header, tiles, vectors, captures, decoded);
-    }
-
-    public EpochHistoryFacts epochHistory() {
-        return adaptiveFacts.epochHistory();
-    }
-
-    public LandformFacts landformFacts() {
-        return adaptiveFacts.landformFacts();
-    }
-
-    public BlockFacts blockFacts() {
-        return adaptiveFacts.blockFacts();
-    }
-
-    /** Marks this form for the current production writer. The decoded terrain and optional facts are shared. */
-    public StoredForm withCurrentVersion() {
-        var latest = header.withCurrentVersion();
-        return latest == header ? this : new StoredForm(latest, tiles, vectors, captures, adaptiveFacts);
-    }
-
-    /** Attaches certified facts after terrain, vectors and water joins are committed. */
-    public StoredForm withAdaptiveFacts(LakeShoreRefinement shore, List<FineCorridor.Span> fineCorridors) {
-        return withAdaptiveFacts(shore, fineCorridors, null);
-    }
-
-    public StoredForm withAdaptiveFacts(LakeShoreRefinement shore, List<FineCorridor.Span> fineCorridors,
-                                        AdaptiveDrainage.Snapshot snapshot) {
-        return withAdaptiveFacts(shore, fineCorridors, snapshot, null);
-    }
-
-    StoredForm withAdaptiveFacts(LakeShoreRefinement shore, List<FineCorridor.Span> fineCorridors,
-                                 AdaptiveDrainage.Snapshot snapshot, CoverageProbes probes) {
-        var facts = AdaptiveFacts.of(shore, fineCorridors, snapshot, probes).withEpochHistory(epochHistory())
-            .withLandformFacts(landformFacts()).withBlockFacts(blockFacts());
-        var versioned = facts.isEmpty() ? header : header.withCurrentVersion();
-        return facts == adaptiveFacts ? this : new StoredForm(versioned, tiles, vectors, captures, facts);
-    }
-
-    /** Attaches immutable receipts and geometry after the last committed epoch. */
-    public StoredForm withEpochHistory(EpochHistoryFacts history) {
-        var facts = adaptiveFacts.withEpochHistory(history);
-        if (facts == adaptiveFacts) return this;
-        var versioned = history.isEmpty() ? header : header.withCurrentVersion();
-        return new StoredForm(versioned, tiles, vectors, captures, facts);
-    }
-
-    /** Attaches the compiled detailed landform and point descriptors. */
-    public StoredForm withLandformFacts(LandformFacts landforms) {
-        var facts = adaptiveFacts.withLandformFacts(landforms);
-        if (facts == adaptiveFacts) return this;
-        var versioned = landforms.isEmpty() ? header : header.withCurrentVersion();
-        return new StoredForm(versioned, tiles, vectors, captures, facts);
-    }
-
-    /** Attaches resolved integer block overrides and their material spans. */
-    public StoredForm withBlockFacts(BlockFacts blocks) {
-        var facts = adaptiveFacts.withBlockFacts(blocks);
-        if (facts == adaptiveFacts) return this;
-        var versioned = blocks.isEmpty() ? header : header.withCurrentVersion();
-        return new StoredForm(versioned, tiles, vectors, captures, facts);
-    }
-
-    /** The finished form with its river deltas. {@code tiles} are its own, with the sea below the deltas owned. */
-    StoredForm withDeltas(DeltaColumns deltas, Tile[] tiles) {
-        return new StoredForm(header.withRiverDeltas(), tiles, vectors.withDeltas(deltas), captures, adaptiveFacts);
     }
 
     /**
@@ -439,7 +287,7 @@ public final class StoredForm {
         for (int i = 0; i < next.length; i++) {
             if (next[i] != null) next[i] = next[i].sharing(like.tiles[i]);
         }
-        return new StoredForm(header, next, vectors, captures, adaptiveFacts);
+        return new StoredForm(header, next, vectors, captures);
     }
 
     /**
@@ -588,108 +436,84 @@ public final class StoredForm {
 
     /** As above, with the surviving land deposits from the solver. */
     static Tile[] buildTiles(Header h, float[] dz, float[] zFinal, byte[] flags, short[] lake, byte[] rock, byte[] alluvium, byte[] flags2,
-                             SparseColumn deposited) {
+                             float[] deposited) {
         return buildTiles(h, dz, zFinal, flags, lake, rock, alluvium, flags2, deposited, null);
     }
 
     static Tile[] buildTiles(Header h, float[] dz, float[] zFinal, byte[] flags, short[] lake, byte[] rock, byte[] alluvium, byte[] flags2,
-                             SparseColumn deposited, float[] beltDatum) {
-        var tiles = new Tile[h.tilesX * h.tilesZ];
-        IntUnaryOperator alluviumAt = alluvium == null ? null : n -> alluvium[n];
-        for (int t = 0; t < tiles.length; t++) {
-            tiles[t] = tile(h, t, dz, zFinal, flags, n -> lake[n], n -> rock[n], alluviumAt, flags2, deposited, beltDatum);
-        }
-        return tiles;
-    }
-
-    /**
-     * The same tiles on the workers of these rows, with the value of a node for lake, rock and alluvium instead of a column. Workers ask
-     * for it side by side. A value out of range is refused like in the overload above, for the first tile.
-     */
-    static Tile[] buildTiles(Header h, float[] dz, float[] zFinal, byte[] flags, IntUnaryOperator lake, IntUnaryOperator rock,
-                             IntUnaryOperator alluvium, byte[] flags2, SparseColumn deposited, float[] beltDatum, RowParallel rows) {
-        var tiles = new Tile[h.tilesX * h.tilesZ];
-        var refused = new RuntimeException[tiles.length];
-        rows.forTasks(tiles.length, t -> {
-            try {
-                tiles[t] = tile(h, t, dz, zFinal, flags, lake, rock, alluvium, flags2, deposited, beltDatum);
-            } catch (RuntimeException failure) {
-                refused[t] = failure;
-            }
-        });
-        for (var failure : refused) if (failure != null) throw failure;
-        return tiles;
-    }
-
-    /** Null when no interior node of the tile is owned. */
-    private static Tile tile(Header h, int index, float[] dz, float[] zFinal, byte[] flags, IntUnaryOperator lake, IntUnaryOperator rock,
-                             IntUnaryOperator alluvium, byte[] flags2, SparseColumn deposited, float[] beltDatum) {
-        int w = h.width, hh = h.height;
-        int tx = index % h.tilesX, tz = index / h.tilesX;
-        boolean owned = false;
-        for (int j = tz * TILE; j < Math.min(hh, tz * TILE + TILE) && !owned; j++) {
-            for (int i = tx * TILE; i < Math.min(w, tx * TILE + TILE); i++) {
-                if ((flags[j * w + i] & OWNED) != 0) {
-                    owned = true;
-                    break;
-                }
-            }
-        }
-        if (!owned) return null;
-        short[] tdz = new short[EDGE * EDGE];
-        byte[] tf = new byte[EDGE * EDGE];
-        short[] tzf = new short[EDGE * EDGE];
-        short[] tl = new short[EDGE * EDGE];
-        byte[] tr = new byte[EDGE * EDGE];
-        byte[] ta = alluvium == null ? null : new byte[EDGE * EDGE];
-        byte[] t2 = flags2 == null ? null : new byte[EDGE * EDGE];
-        float[] laid = null;
-        short[] belt = null;
-        boolean anyFloor = false;
-        boolean anyLake = false;
-        boolean anyRock = false;
-        boolean anyAlluvium = false;
-        boolean anyFlags2 = false;
-        for (int b = 0; b < EDGE; b++) {
-            int j = tz * TILE - APRON_LO + b;
-            if (j < 0 || j >= hh) continue;
-            for (int a = 0; a < EDGE; a++) {
-                int i = tx * TILE - APRON_LO + a;
-                if (i < 0 || i >= w) continue;
-                int n = j * w + i;
-                int e = b * EDGE + a;
-                tdz[e] = quantize(dz[n], DZ_QUANTUM);
-                if (beltDatum != null && (flags2[n] & ENTRENCHED) != 0) {
-                    int extra = quantize(zFinal[n] - beltDatum[n], DZ_QUANTUM) - tdz[e];
-                    if (extra > Short.MAX_VALUE || extra < Short.MIN_VALUE) throw new IllegalStateException("belt correction out of range");
-                    if (extra != 0) {
-                        if (belt == null) belt = new short[EDGE * EDGE];
-                        belt[e] = (short) extra;
+                             float[] deposited, float[] beltDatum) {
+        int w = h.width;
+        int hh = h.height;
+        Tile[] tiles = new Tile[h.tilesX * h.tilesZ];
+        for (int tz = 0; tz < h.tilesZ; tz++) {
+            for (int tx = 0; tx < h.tilesX; tx++) {
+                boolean owned = false;
+                for (int j = tz * TILE; j < Math.min(hh, tz * TILE + TILE) && !owned; j++) {
+                    for (int i = tx * TILE; i < Math.min(w, tx * TILE + TILE); i++) {
+                        if ((flags[j * w + i] & OWNED) != 0) {
+                            owned = true;
+                            break;
+                        }
                     }
                 }
-                tf[e] = flags[n];
-                tzf[e] = quantize(zFinal[n], Z_QUANTUM);
-                tl[e] = (short) lake.applyAsInt(n);
-                tr[e] = (byte) rock.applyAsInt(n);
-                if (tr[e] != 0) anyRock = true;
-                if (ta != null) {
-                    ta[e] = (byte) alluvium.applyAsInt(n);
-                    if (ta[e] != 0) anyAlluvium = true;
+                if (!owned) continue;
+                short[] tdz = new short[EDGE * EDGE];
+                byte[] tf = new byte[EDGE * EDGE];
+                short[] tzf = new short[EDGE * EDGE];
+                short[] tl = new short[EDGE * EDGE];
+                byte[] tr = new byte[EDGE * EDGE];
+                byte[] ta = alluvium == null ? null : new byte[EDGE * EDGE];
+                byte[] t2 = flags2 == null ? null : new byte[EDGE * EDGE];
+                float[] laid = null;
+                short[] belt = null;
+                boolean anyFloor = false;
+                boolean anyLake = false;
+                boolean anyRock = false;
+                boolean anyAlluvium = false;
+                boolean anyFlags2 = false;
+                for (int b = 0; b < EDGE; b++) {
+                    int j = tz * TILE - APRON_LO + b;
+                    if (j < 0 || j >= hh) continue;
+                    for (int a = 0; a < EDGE; a++) {
+                        int i = tx * TILE - APRON_LO + a;
+                        if (i < 0 || i >= w) continue;
+                        int n = j * w + i;
+                        int e = b * EDGE + a;
+                        tdz[e] = quantize(dz[n], DZ_QUANTUM);
+                        if (beltDatum != null && (flags2[n] & ENTRENCHED) != 0) {
+                            int extra = quantize(zFinal[n] - beltDatum[n], DZ_QUANTUM) - tdz[e];
+                            if (extra > Short.MAX_VALUE || extra < Short.MIN_VALUE) throw new IllegalStateException("belt correction out of range");
+                            if (extra != 0) {
+                                if (belt == null) belt = new short[EDGE * EDGE];
+                                belt[e] = (short) extra;
+                            }
+                        }
+                        tf[e] = flags[n];
+                        tzf[e] = quantize(zFinal[n], Z_QUANTUM);
+                        tl[e] = lake[n];
+                        tr[e] = rock[n];
+                        if (rock[n] != 0) anyRock = true;
+                        if (ta != null && alluvium[n] != 0) {
+                            ta[e] = alluvium[n];
+                            anyAlluvium = true;
+                        }
+                        if (t2 != null && flags2[n] != 0) {
+                            t2[e] = flags2[n];
+                            anyFlags2 = true;
+                            if ((flags2[n] & (DEPOSIT | TERRACE_MASK | ENTRENCHED)) != 0) anyFloor = true;
+                        }
+                        if (deposited != null && (tf[e] & (OCEAN | LAKE | OUTSIDE)) == 0 && deposited[n] > 0f) {
+                            if (laid == null) laid = new float[EDGE * EDGE];
+                            laid[e] = deposited[n];
+                        }
+                        if ((flags[n] & (FLOODPLAIN | FILLED | LAKE)) != 0) anyFloor = true;
+                        if ((flags[n] & LAKE) != 0) anyLake = true;
+                    }
                 }
-                if (t2 != null && flags2[n] != 0) {
-                    t2[e] = flags2[n];
-                    anyFlags2 = true;
-                    if ((flags2[n] & (DEPOSIT | TERRACE_MASK | ENTRENCHED)) != 0) anyFloor = true;
-                }
-                if (deposited != null && (tf[e] & (OCEAN | LAKE | OUTSIDE)) == 0 && deposited.get(n) > 0f) {
-                    if (laid == null) laid = new float[EDGE * EDGE];
-                    laid[e] = deposited.get(n);
-                }
-                if ((flags[n] & (FLOODPLAIN | FILLED | LAKE)) != 0) anyFloor = true;
-                if ((flags[n] & LAKE) != 0) anyLake = true;
+                tiles[tz * h.tilesX + tx] = new Tile(tx, tz, tdz, anyFloor ? tzf : null, tf, anyLake ? tl : null, anyRock ? tr : null,
+                    anyAlluvium ? ta : null, anyFlags2 ? t2 : null, laid, belt);
             }
         }
-        return new Tile(tx, tz, tdz, anyFloor ? tzf : null, tf, anyLake ? tl : null, anyRock ? tr : null,
-            anyAlluvium ? ta : null, anyFlags2 ? t2 : null, laid, belt);
+        return tiles;
     }
 }

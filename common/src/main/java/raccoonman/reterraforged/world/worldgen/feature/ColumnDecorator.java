@@ -17,9 +17,7 @@ public class ColumnDecorator {
     }
 
     public static void replaceSolid(ChunkAccess chunk, BlockPos pos, BlockState state) {
-        BlockState present = chunk.getBlockState(pos);
-        // Below the soil there may be a flooded cave.
-        if (present.isAir() || !present.getFluidState().isEmpty()) {
+        if (chunk.getBlockState(pos).isAir()) {
             return;
         }
         chunk.setBlockState(pos, state, false);

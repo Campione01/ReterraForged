@@ -40,7 +40,6 @@ public final class WorldFluvialBinding {
 	private static final int DOMAIN_HEX_LENGTH = 32;
 
 	private final long worldSeed;
-	private final int prodAlgorithmVersion;
 	private final int expressionVersion;
 	private final String dimensionId;
 	private final ArtifactFingerprint inputFingerprint;
@@ -52,13 +51,12 @@ public final class WorldFluvialBinding {
 	private final ArtifactFingerprint canonicalMetadataHash;
 
 	private WorldFluvialBinding(long worldSeed, String dimensionId, ArtifactFingerprint inputFingerprint, ArtifactFingerprint settingsFingerprint,
-		ArtifactKey manifestKey, long manifestContentHash, IslandArtifact[] islands, int prodAlgorithmVersion, int expressionVersion) {
-		this(worldSeed, dimensionId, inputFingerprint, settingsFingerprint, manifestKey, manifestContentHash, islands, prodAlgorithmVersion,
-			expressionVersion, null, null);
+		ArtifactKey manifestKey, long manifestContentHash, IslandArtifact[] islands, int expressionVersion) {
+		this(worldSeed, dimensionId, inputFingerprint, settingsFingerprint, manifestKey, manifestContentHash, islands, expressionVersion, null, null);
 	}
 
 	private WorldFluvialBinding(long worldSeed, String dimensionId, ArtifactFingerprint inputFingerprint, ArtifactFingerprint settingsFingerprint,
-		ArtifactKey manifestKey, long manifestContentHash, IslandArtifact[] islands, int prodAlgorithmVersion, int expressionVersion,
+		ArtifactKey manifestKey, long manifestContentHash, IslandArtifact[] islands, int expressionVersion,
 		FluvialTransportIdentity transportIdentity,
 		ArtifactFingerprint canonicalMetadataHash) {
 		int semantic = transportIdentity == null ? WorldFluvialManifest.V3.SEMANTIC_VERSION : WorldFluvialManifestV4.VERSION;
@@ -69,7 +67,6 @@ public final class WorldFluvialBinding {
 			throw new IllegalArgumentException("World fluvial binding identity is invalid");
 		}
 		this.worldSeed = worldSeed;
-		this.prodAlgorithmVersion = prodAlgorithmVersion;
 		this.expressionVersion = expressionVersion;
 		this.dimensionId = dimensionId;
 		this.inputFingerprint = inputFingerprint;
@@ -95,7 +92,7 @@ public final class WorldFluvialBinding {
 		IslandArtifact[] islands = new IslandArtifact[manifest.islandCount()];
 		for (int index = 0; index < islands.length; index++) islands[index] = IslandArtifact.from(manifest.island(index));
 		return new WorldFluvialBinding(manifest.worldSeed(), DIMENSION_ID, manifest.inputFingerprint(), manifest.settingsFingerprint(),
-			manifest.key(), manifest.contentHash(), islands, StoredFormFiles.PROD_ALGORITHM_VERSION, EXPRESSION_VERSION);
+			manifest.key(), manifest.contentHash(), islands, EXPRESSION_VERSION);
 	}
 
 	public static WorldFluvialBinding from(WorldFluvialManifestV4 manifest) {
@@ -106,7 +103,7 @@ public final class WorldFluvialBinding {
 			islands[index] = IslandArtifact.from(index, entries.get(index));
 		}
 		return new WorldFluvialBinding(identity.seed(), identity.dimension(), identity.terrain(), identity.shaping(), manifest.key(),
-			0L, islands, StoredFormFiles.PROD_ALGORITHM_VERSION, EXPRESSION_VERSION, identity, manifest.canonicalMetadataHash());
+			0L, islands, EXPRESSION_VERSION, identity, manifest.canonicalMetadataHash());
 	}
 
 	public byte[] serialize() throws IOException {
@@ -119,7 +116,7 @@ public final class WorldFluvialBinding {
 			output.writeInt(RasterContainer.SEMANTIC_VERSION);
 			output.writeInt(VectorsArtifactSerializer.SEMANTIC_VERSION);
 			output.writeInt(StoredFormFiles.STORED_FORM_VERSION);
-			output.writeInt(this.prodAlgorithmVersion);
+			output.writeInt(StoredFormFiles.PROD_ALGORITHM_VERSION);
 			output.writeInt(this.expressionVersion);
 			if (this.transportIdentity == null) {
 				output.writeLong(this.worldSeed);
@@ -152,20 +149,15 @@ public final class WorldFluvialBinding {
 	}
 
 	public static WorldFluvialBinding deserialize(byte[] encoded) throws IOException {
-		return deserialize(encoded, false, StoredFormFiles.PROD_ALGORITHM_VERSION);
+		return deserialize(encoded, false);
 	}
 
-	/** Production world intake requires the complete v4 transport identity and this build's producer. */
+	/** Production world intake requires the complete v4 transport identity. */
 	public static WorldFluvialBinding deserializeCurrent(byte[] encoded) throws IOException {
-		return deserialize(encoded, true, StoredFormFiles.PROD_ALGORITHM_VERSION);
+		return deserialize(encoded, true);
 	}
 
-	/** The binding a committed world was initialized from; {@code producer} is the one its world record names. */
-	static WorldFluvialBinding deserializeCommitted(byte[] encoded, int producer) throws IOException {
-		return deserialize(encoded, true, producer);
-	}
-
-	private static WorldFluvialBinding deserialize(byte[] encoded, boolean currentOnly, int producer) throws IOException {
+	private static WorldFluvialBinding deserialize(byte[] encoded, boolean currentOnly) throws IOException {
 		if (encoded == null || encoded.length <= ArtifactFingerprint.BYTE_LENGTH || encoded.length > MAXIMUM_BYTES) {
 			throw new IOException("World fluvial binding length is invalid");
 		}
@@ -185,7 +177,7 @@ public final class WorldFluvialBinding {
 			requireVersion(input, "raster", RasterContainer.SEMANTIC_VERSION);
 			requireVersion(input, "vectors", VectorsArtifactSerializer.SEMANTIC_VERSION);
 			requireVersion(input, "stored form", StoredFormFiles.STORED_FORM_VERSION);
-			requireVersion(input, "algorithm", producer);
+			requireVersion(input, "algorithm", StoredFormFiles.PROD_ALGORITHM_VERSION);
 			int expressionVersion = requireVersion(input, "expression", EXPRESSION_VERSION);
 			if (version == VERSION) {
 				var identity = FluvialTransportIdentity.read(input);
@@ -193,7 +185,7 @@ public final class WorldFluvialBinding {
 				ArtifactFingerprint canonical = readFingerprint(input);
 				var islands = readIslands(input, WorldFluvialManifestV4.MAXIMUM_ISLANDS);
 				return new WorldFluvialBinding(identity.seed(), identity.dimension(), identity.terrain(), identity.shaping(),
-					manifest, 0L, islands, producer, expressionVersion, identity, canonical);
+					manifest, 0L, islands, expressionVersion, identity, canonical);
 			}
 			long seed = input.readLong();
 			String dimension = readAscii(input, DIMENSION_ID.length());
@@ -204,7 +196,7 @@ public final class WorldFluvialBinding {
 			ArtifactKey manifest = readKey(input);
 			long contentHash = input.readLong();
 			var islands = readIslands(input, WorldFluvialManifest.V3.MAXIMUM_ISLANDS);
-			return new WorldFluvialBinding(seed, dimension, inputFingerprint, settings, manifest, contentHash, islands, producer, expressionVersion);
+			return new WorldFluvialBinding(seed, dimension, inputFingerprint, settings, manifest, contentHash, islands, expressionVersion);
 		} catch (EOFException exception) {
 			throw new IOException("World fluvial binding is truncated", exception);
 		} catch (IllegalArgumentException exception) {

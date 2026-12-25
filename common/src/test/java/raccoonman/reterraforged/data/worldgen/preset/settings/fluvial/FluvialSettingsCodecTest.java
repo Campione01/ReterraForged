@@ -3,13 +3,10 @@ package raccoonman.reterraforged.data.worldgen.preset.settings.fluvial;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtOps;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
@@ -35,51 +32,6 @@ class FluvialSettingsCodecTest {
 		Preset decoded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, realistic).getOrThrow();
 		assertEquals(HydrologyMode.REALISTIC, decoded.rivers().hydrologyMode);
 		assertEquals(realistic, encode(decoded));
-	}
-
-	@Test
-	void fastModeDefaultsOffAndOnlyTheEnabledPreferenceIsWritten() {
-		var preset = Presets.makeRTFDefault();
-		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
-		JsonObject original = encode(preset);
-		var field = FluvialSettingCatalog.descriptor(FluvialSettingCatalog.Key.FAST_MODE);
-		assertEquals("fluvialErosion.fastMode", field.path());
-		assertEquals(FluvialSettingCatalog.Home.PRESET, field.home());
-		assertEquals(FluvialSettingCatalog.Layer.NONE, field.firstLayer());
-
-		assertFalse(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, original).getOrThrow().fluvialErosion().fastMode);
-		var explicitOff = original.deepCopy();
-		explicitOff.add("fluvialErosion", JsonParser.parseString("{\"fastMode\":false}"));
-		assertEquals(original, encode(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, explicitOff).getOrThrow()));
-
-		preset.fluvialErosion().quality = FluvialQuality.DETAILED;
-		JsonObject customModule = encode(preset).getAsJsonObject("fluvialErosion");
-		assertFalse(customModule.has("fastMode"));
-		preset.fluvialErosion().fastMode = true;
-		JsonObject enabled = encode(preset);
-		assertTrue(enabled.getAsJsonObject("fluvialErosion").getAsJsonPrimitive("fastMode").isBoolean());
-		Preset decoded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, enabled).getOrThrow();
-		assertTrue(decoded.fluvialErosion().fastMode);
-		assertEquals(enabled, encode(decoded.copy()));
-		var disabled = decoded.copy();
-		disabled.fluvialErosion().fastMode = false;
-		assertEquals(customModule, encode(disabled).getAsJsonObject("fluvialErosion"));
-		assertTrue(decoded.fluvialErosion().fastMode);
-	}
-
-	@Test
-	void fastModeRejectsNonBooleanJsonAndRoundTripsNbt() {
-		for (String value : new String[] {"null", "0", "1", "\"true\"", "[]"}) {
-			var malformed = JsonParser.parseString("{\"fastMode\":" + value + "}");
-			assertTrue(FluvialErosionSettings.CODEC.parse(JsonOps.INSTANCE, malformed).error().isPresent(), value);
-		}
-		var settings = FluvialErosionSettings.makeDefault();
-		var omitted = assertInstanceOf(CompoundTag.class, FluvialErosionSettings.CODEC.encodeStart(NbtOps.INSTANCE, settings).getOrThrow());
-		assertFalse(omitted.contains("fastMode"));
-		settings.fastMode = true;
-		var enabled = assertInstanceOf(CompoundTag.class, FluvialErosionSettings.CODEC.encodeStart(NbtOps.INSTANCE, settings).getOrThrow());
-		assertTrue(enabled.getBoolean("fastMode"));
-		assertTrue(FluvialErosionSettings.CODEC.parse(NbtOps.INSTANCE, enabled).getOrThrow().fastMode);
 	}
 
 	@Test

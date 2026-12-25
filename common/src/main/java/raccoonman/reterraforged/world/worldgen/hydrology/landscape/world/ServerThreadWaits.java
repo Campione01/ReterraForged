@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.landscape.world;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.util.List;
 import java.util.function.Predicate;
 
@@ -64,10 +66,8 @@ final class ServerThreadWaits {
 
 	static boolean chunkBlocked(@Nullable Thread server) {
 		if (server == null || server.getState() != Thread.State.TIMED_WAITING) return false;
-		// ThreadMXBean.getThreadInfo with a stack requests a VM-wide ThreadDump.
-		// Sample only this thread and discard a park that ended during the walk.
-		StackTraceElement[] stack = server.getStackTrace();
-		return chunkBlocked(server.getState(), stack);
+		ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(server.threadId(), 32);
+		return info != null && chunkBlocked(info.getThreadState(), info.getStackTrace());
 	}
 
 	// The vanilla and C2ME cache-miss paths park through this chain.

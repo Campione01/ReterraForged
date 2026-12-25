@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,8 +22,6 @@ import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest.RequestKey;
@@ -34,7 +31,6 @@ import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Bounds;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.State;
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
@@ -79,74 +75,6 @@ class HydrologyMapContractTest {
 
 	@TempDir Path root;
 
-	@ParameterizedTest
-	@CsvSource({
-		"ADAPTIVE_SUPPORT_UNCERTIFIED, ADAPTIVE_SUPPORT_UNCERTIFIED",
-		"FULL_MODE_TOO_LARGE, FULL_MODE_TOO_LARGE",
-		"TOO_LARGE_FOR_BUDGET, OVER_NODE_BUDGET"
-	})
-	void storedNetworkRefusalKeepsItsSpecificMapReason(String kind, HydrologySnapshot.Reason expected) throws Exception {
-		var store = this.store();
-		var island = descriptor(0, 0);
-		store.commitRefusal(island.id().value(), BUDGET, mask(island),
-			new PreparedLandmass.Refusal(kind, false, "fixture refusal"), island);
-		var reopened = LandmassStore.open(this.root, storeIdentity(), ignored -> { });
-		try (var overlay = idleOverlay(); var index = new HydrologyViewIndex(reopened, overlay)) {
-			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
-			var stored = row(index, island);
-			assertEquals(HydrologySnapshot.Origin.COMMITTED_METADATA, stored.origin());
-			assertEquals(State.REFUSED, stored.state());
-			assertEquals(expected, stored.reason());
-			assertEquals(State.REFUSED, index.tile(ORIGIN, false).owners().getFirst().state());
-		}
-	}
-
-	// An islet whose basins never reach the coast keeps RTF's rivers: its row stays a refusal with its own reason, its map
-	// state is the neutral RTF rivers, and it counts apart from the real refusals.
-	@Test
-	void anIsletKeepsRtfRiversAndCountsApartFromTheRefusals() throws Exception {
-		var store = this.store();
-		var islet = descriptor(0, 0);
-		var refused = descriptor(256, 0);
-		store.commitRefusal(islet.id().value(), BUDGET, mask(islet), new PreparedLandmass.Refusal("NO_COASTAL_BASIN", false, "fixture islet"), islet);
-		store.commitRefusal(refused.id().value(), BUDGET, mask(refused),
-			new PreparedLandmass.Refusal("TOO_LARGE_FOR_BUDGET", false, "fixture refusal"), refused);
-		var reopened = LandmassStore.open(this.root, storeIdentity(), ignored -> { });
-		try (var overlay = idleOverlay(); var index = new HydrologyViewIndex(reopened, overlay)) {
-			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
-			var row = row(index, islet);
-			assertEquals(State.REFUSED, row.state(), "the row stays a refusal");
-			assertEquals(HydrologySnapshot.Reason.NO_COASTAL_BASIN, row.reason());
-			assertEquals(State.RTF_RIVERS, row.mapState());
-			assertEquals(State.REFUSED, row(index, refused).mapState());
-			assertEquals(new HydrologyViewIndex.Counts(2, 0, 1, 0, 1, 0), index.counts());
-			assertEquals(State.RTF_RIVERS, index.tile(ORIGIN, false).owners().stream()
-				.filter(owner -> owner.id().equals(islet.id().value())).findFirst().orElseThrow().state());
-		}
-	}
-
-	// An entry of a newer format than this build reads is unavailable for now, not damaged: its row says so, and the totals
-	// count it on its own, as the status tooltip shows it.
-	@Test
-	void anEntryOfANewerFormatCountsAsUnavailableForNow() throws Exception {
-		LandmassStore store = this.store();
-		var ready = descriptor(0, 0);
-		var newer = descriptor(256, 0);
-		byte[] future = ready(store, newer, StoredFormFiles.PROD_ALGORITHM_VERSION);
-		ByteBuffer.wrap(future).putInt(Integer.BYTES, 99);
-		int end = future.length - ArtifactFingerprint.BYTE_LENGTH;
-		byte[] checksum = MessageDigest.getInstance("SHA-256").digest(Arrays.copyOf(future, end));
-		System.arraycopy(checksum, 0, future, end, checksum.length);
-		this.write(ready, ready(store, ready, StoredFormFiles.PROD_ALGORITHM_VERSION));
-		this.write(newer, future);
-		try (var overlay = idleOverlay(); var index = new HydrologyViewIndex(store, overlay)) {
-			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
-			assertEquals(State.TEMPORARILY_UNAVAILABLE, row(index, newer).state());
-			assertEquals(HydrologySnapshot.Reason.NOT_AVAILABLE, row(index, newer).reason());
-			assertEquals(new HydrologyViewIndex.Counts(2, 1, 0, 0, 0, 1), index.counts());
-		}
-	}
-
 	@Test
 	void historicalStatusAndKnownIdLookupArePassiveEvenForStaleEntries() throws Exception {
 		LandmassStore store = this.store();
@@ -157,8 +85,7 @@ class HydrologyMapContractTest {
 		var lateDomain = descriptor(1024, 0);
 		int algorithm = StoredFormFiles.PROD_ALGORITHM_VERSION;
 		byte[] ready = ready(store, readyDomain, algorithm);
-		// Algorithm 18 is a readable producer of the current stored form. Algorithm 16 requires form 9.
-		byte[] stale = ready(store, staleDomain, StoredFormFiles.PREVIOUS_PROD_ALGORITHM_VERSION);
+		byte[] stale = ready(store, staleDomain, algorithm - 1);
 		byte[] oldFormat = ready(store, unsupportedFormat, algorithm);
 		ByteBuffer.wrap(oldFormat).putInt(Integer.BYTES, LandmassEntry.VERSION - 1);
 		int end = oldFormat.length - ArtifactFingerprint.BYTE_LENGTH;
@@ -178,7 +105,7 @@ class HydrologyMapContractTest {
 			assertNull(index.ownedPoint(unsupportedFormat.id().value()));
 			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
 			assertTrue(index.page(null, 64).complete());
-			assertEquals(new HydrologyViewIndex.Counts(4, 1, 0, 1, 0, 0), index.counts());
+			assertEquals(new HydrologyViewIndex.Counts(4, 1, 0, 1), index.counts());
 			var firstPage = index.page(null, 2);
 			assertNotNull(firstPage.nextAfter());
 			var rest = index.page(firstPage.nextAfter(), 100);
@@ -213,7 +140,7 @@ class HydrologyMapContractTest {
 			index.advance();
 			assertEquals(State.REFUSED, row(index, lateDomain).state());
 			assertEquals(HydrologySnapshot.Reason.OVER_NODE_BUDGET, row(index, lateDomain).reason());
-			assertEquals(new HydrologyViewIndex.Counts(5, 1, 1, 1, 0, 0), index.counts());
+			assertEquals(new HydrologyViewIndex.Counts(5, 1, 1, 1), index.counts());
 			assertEquals(0, overlay.bitmap().filledPages());
 			assertEquals(0, overlay.stats().cellsResolved());
 			assertTrue(overlay.stats().located().isEmpty());
@@ -366,7 +293,7 @@ class HydrologyMapContractTest {
 	@Test
 	void storedRiverDetailSettlesAfterIndexAndTransientColdAdmission() throws Exception {
 		var owner = descriptor(0, 0);
-		commitRiver(this.store(), owner, ComputationProfile.FAST);
+		commitRiver(this.store(), owner);
 		var store = LandmassStore.open(this.root, storeIdentity(), ignored -> {});
 		var admissions = new AtomicInteger();
 		Thread viewThread = Thread.currentThread();
@@ -378,15 +305,11 @@ class HydrologyMapContractTest {
 			for (int i = 0; i < 8 && !index.page(null, 64).complete(); i++) index.advance();
 			assertTrue(index.page(null, 64).complete());
 			assertEquals(State.READY, row(index, owner).state());
-			assertEquals(HydrologySnapshot.Reason.QUICK_HYDROLOGY, row(index, owner).reason());
-			var map = index.tile(ORIGIN, false);
-			assertEquals(State.QUICK_HYDROLOGY, map.owners().getFirst().state());
-			assertEquals(State.QUICK_HYDROLOGY, index.states(map).states().getFirst());
 			assertEquals(HydrologyRiverTile.Detail.NOT_RESIDENT, index.rivers(emptyKey).detail());
 			var pending = index.rivers(ORIGIN);
 			assertEquals(HydrologyRiverTile.Detail.PARTIAL, pending.detail());
 			assertTrue(pending.segments().isEmpty());
-			long deadline = System.nanoTime() + TestDeadlines.nanos(5, TimeUnit.SECONDS);
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 			HydrologyRiverTile settled = pending;
 			while (settled.detail() == HydrologyRiverTile.Detail.PARTIAL && System.nanoTime() - deadline < 0) {
 				Thread.sleep(5);
@@ -407,7 +330,7 @@ class HydrologyMapContractTest {
 		var remaining = descriptor(512, 0);
 		var domains = List.of(saved, evicted, remaining);
 		var store = this.store();
-		commitRiver(store, saved, ComputationProfile.STANDARD);
+		commitRiver(store, saved);
 		var bitmap = new CoarseLandBitmap((x, z) -> z == 0 && (x == 0 || x == 256 || x == 512));
 		var source = new LandmassSource() {
 			@Override public List<Plan> locate(int x, int z) {
@@ -437,7 +360,7 @@ class HydrologyMapContractTest {
 			index.advanceLive(loaded.reversed());
 			assertEquals(3, index.counts().known());
 			index.advanceLive(loaded.stream().filter(landmass -> landmass.id().equals(remaining.id().value())).toList());
-			assertEquals(new HydrologyViewIndex.Counts(2, 1, 0, 0, 0, 0), index.counts());
+			assertEquals(new HydrologyViewIndex.Counts(2, 1, 0, 0), index.counts());
 			assertEquals(HydrologySnapshot.Origin.LIVE, row(index, remaining).origin());
 			assertEquals(HydrologySnapshot.Origin.COMMITTED_METADATA, row(index, saved).origin());
 			assertEquals(new HydrologySnapshot.Point(0, 0), index.ownedPoint(saved.id().value()));
@@ -451,9 +374,9 @@ class HydrologyMapContractTest {
 		}
 	}
 
-	private static void commitRiver(LandmassStore store, HydrologyDomainDescriptor owner, ComputationProfile profile) throws Exception {
+	private static void commitRiver(LandmassStore store, HydrologyDomainDescriptor owner) throws Exception {
 		var details = new PreparedLandmass.Details(owner.id().value(), BUDGET, true, new long[0], mask(owner), owner);
-		var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 16, 2, 2, 62, new ReadParameters());
+		var header = new StoredForm.Header(0, 0, 16, 2, 2, 62, new ReadParameters());
 		var flags = new byte[StoredForm.EDGE * StoredForm.EDGE];
 		flags[StoredForm.APRON_LO * (StoredForm.EDGE + 1)] = (byte) StoredForm.OWNED;
 		var tile = new StoredForm.Tile(0, 0, new short[flags.length], null, flags, null);
@@ -461,7 +384,7 @@ class HydrologyMapContractTest {
 			new float[2], new int[] {3}, new int[] {-1}, new byte[] {ChannelVectors.END_OCEAN}, new float[0], new int[0],
 			0, 0, 2, 2, new int[] {0, 1, 1, 1, 1}, new int[] {0});
 		var form = new StoredForm(header, new StoredForm.Tile[] {tile}, channels);
-		store.commit(new PreparedLandmass(details, form, ArtifactFingerprint.parse(ContentHash.of(form)), ArtifactFingerprint.hashUtf8("river fixture"), null, profile));
+		store.commit(new PreparedLandmass(details, form, ArtifactFingerprint.parse(ContentHash.of(form)), ArtifactFingerprint.hashUtf8("river fixture")));
 	}
 
 	private static HydrologyMapTile project(HydrologyMapView map, HydrologyMapTile.Key key, boolean sample,

@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -107,6 +109,18 @@ class Preview3DResizeTest {
 		frames.close();
 		client.removeFirst().run();
 		assertNull(displayed.get());
+	}
+
+	@Test
+	void staleDeliveryReleasesItsFrameInsteadOfPresentingIt() {
+		var frames = new Preview3DFrames<String>();
+		var client = new ArrayDeque<Runnable>();
+		var requested = windowed(frames);
+		frames.close();
+		var rejected = new AtomicInteger();
+		frames.deliver(requested, client::add, () -> fail("a closed frame was presented"), rejected::incrementAndGet);
+		client.removeFirst().run();
+		assertEquals(1, rejected.get(), "the producer releases a frame that became stale before presentation");
 	}
 
 	private static Preview3DFrames.Request<String> windowed(Preview3DFrames<String> frames) {

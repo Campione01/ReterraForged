@@ -7,29 +7,6 @@ public interface HydrologyParallelism {
 
 	void forEach(int fromInclusive, int toExclusive, BooleanSupplier cancelled, RangeTask task);
 
-	/**
-	 * Hands one independent leaf to a worker without waiting for it. False means that it will never run: no worker is free, the
-	 * caller is a worker itself, or this has no workers. The leaf must not wait for other leaves and keeps its own failure.
-	 */
-	default boolean tryStart(Runnable leaf) {
-		return false;
-	}
-
-	/**
-	 * Polled by a leaf of tryStart between short steps, on its worker. False asks it to leave its work unfinished: the
-	 * computation is paused or may use fewer workers now, and the owner does that work itself later.
-	 */
-	default boolean mayGoOn() {
-		return true;
-	}
-
-	/**
-	 * Called by the owner of such leaves between two steps of its own, holding no lock. Waits as long as the computation is
-	 * paused, after every running leaf has left. Throws CancellationException if it is cancelled during the pause.
-	 */
-	default void pausePoint() {
-	}
-
 	static HydrologyParallelism direct() {
 		return Direct.INSTANCE;
 	}

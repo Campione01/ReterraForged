@@ -1,15 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
-import java.util.BitSet;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntToLongFunction;
 import java.util.function.LongConsumer;
-import java.util.function.Supplier;
-
-import org.jetbrains.annotations.Nullable;
 
 /** Complete raw 256-grid LAND observations over a region's outward-aligned bounding box plus 768 blocks. */
 public final class CoarseLandObservations {
@@ -17,8 +12,6 @@ public final class CoarseLandObservations {
 	private static final int RADIUS = FineLandComponents.ATTACHMENT_RADIUS;
 	private static final int MIN_GRID = Math.ceilDiv(Integer.MIN_VALUE, SPACING), MAX_GRID = Math.floorDiv(Integer.MAX_VALUE, SPACING);
 	private static final int MAX_SIDE = Math.ceilDiv(CanonicalLandmassResolver.Limits.PRODUCTION.maxExtentBlocks() + 2 * RADIUS, SPACING) + 3;
-	/** Rows one part of a shared capture covers. */
-	private static final int PART_ROWS = 4;
 	private final int minX, minZ, width, height;
 	private final long[] words;
 	private final int landCount;
@@ -67,36 +60,6 @@ public final class CoarseLandObservations {
 		}
 		check(cancelled);
 		return new CoarseLandObservations(window.minX, window.minZ, window.width, window.height, words);
-	}
-
-	/**
-	 * As above, with a pool's help. A supplier gives one part's reader of LAND at 256-grid coordinates: {@code own} is asked on the calling
-	 * thread, {@code helper} on any thread; both read the same terrain.
-	 */
-	static CoarseLandObservations capture(HydrologyBounds regionBounds, @Nullable Executor pool, Supplier<NearestCoarseLand.GridLand> own,
-		Supplier<NearestCoarseLand.GridLand> helper, BooleanSupplier cancelled, LongConsumer requireBytes) {
-		Window window = window(regionBounds);
-		int count = validate(window.minX, window.minZ, window.width, window.height);
-		requireBytes.accept(bytes(count));
-		long[] words = new long[count];
-		var parts = SharedParts.evaluate(pool, Math.ceilDiv(window.height, PART_ROWS), part -> {
-			check(cancelled);
-			return rows(window, part, own.get());
-		}, part -> rows(window, part, helper.get()));
-		for (int part = 0, first = 0; part < parts.count(); part++, first += PART_ROWS * window.width) {
-			var land = parts.get(part);
-			for (int bit = land.nextSetBit(0); bit >= 0; bit = land.nextSetBit(bit + 1)) words[first + bit >>> 6] |= 1L << (first + bit & 63);
-		}
-		check(cancelled);
-		return new CoarseLandObservations(window.minX, window.minZ, window.width, window.height, words);
-	}
-
-	private static BitSet rows(Window window, int part, NearestCoarseLand.GridLand land) {
-		var bits = new BitSet();
-		for (int z = part * PART_ROWS, at = 0; z < Math.min(window.height, (part + 1) * PART_ROWS); z++) {
-			for (int x = 0; x < window.width; x++, at++) if (land.land(window.minX + x, window.minZ + z)) bits.set(at);
-		}
-		return bits;
 	}
 
 	public static CoarseLandObservations restore(int minX, int minZ, int width, int height, long[] words) {

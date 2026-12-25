@@ -1,11 +1,11 @@
 package raccoonman.reterraforged.world.worldgen.densityfunction.tile;
 
 import java.lang.ref.SoftReference;
-import java.util.BitSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -13,19 +13,11 @@ import raccoonman.reterraforged.concurrent.cache.Cache;
 import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.cache.CacheManager;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
-import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 public class TileCache implements TileFactory {
-	// How far beyond itself a chunk's terrain reads tiles. Minecraft's Aquifer.NoiseBasedAquifer sets it: its centres lie up to one chunk away,
-	// and each asks for the surface 3 chunks west to 1 east and 1 north and south of it (SURFACE_SAMPLING_OFFSETS_IN_CHUNKS).
-	// Carvers ask for biomes up to 8 chunks away, and with Realistic Hydrology that reads a tile too. They are left out on purpose: tiles would
-	// stay for 576 chunks instead of 168. A reader that comes after its tile has left makes the same tile again.
-	static final int READS_WEST_CHUNKS = 4;
-	static final int READS_EAST_CHUNKS = 2;
-	static final int READS_NORTH_SOUTH_CHUNKS = 2;
 	private int tileSize;
 	private boolean queue;
 	private Cache<CacheEntry<Entry>> cache;
@@ -53,27 +45,14 @@ public class TileCache implements TileFactory {
 
 	@Nullable
 	public Tile provideIfPresent(int tileX, int tileZ) {
-		var reading = HydrologySearch.reading(this.generator.getFluvialOverlay());
-		if (reading == HydrologySearch.Reading.GENERATED) return this.provideIfFinished(tileX, tileZ);
-		boolean search = reading != null;
-		if (search) HydrologySearch.checkTime();
 		try (var scope = this.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
 			if (scope != null) FluvialQueryOrigin.checkInterrupted();
 			this.requireLiveOwner();
-			long key = PosUtil.pack(tileX, tileZ);
-			CacheEntry<Entry> entry = search ? this.cache.getIfAvailable(key, HydrologySearch::unavailable) : this.cache.get(key);
-			if (search && entry != null && !entry.isDone()) throw HydrologySearch.unavailable();
+			CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
 			Tile tile = entry != null && !failed(entry) ? this.read(entry).tile : null;
 			if (scope != null) FluvialQueryOrigin.checkInterrupted();
 			return tile;
 		}
-	}
-
-	/** As {@link #provideIfPresent}, but a tile that is still being made is not waited for: that one may wait for hydrology. */
-	@Nullable Tile provideIfFinished(int tileX, int tileZ) {
-		this.requireLiveOwner();
-		CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
-		return entry != null && entry.isDone() && !failed(entry) ? this.read(entry).tile : null;
 	}
 
 	@Nullable
@@ -81,20 +60,8 @@ public class TileCache implements TileFactory {
 		return this.provideIfPresent(this.chunkToTile(chunkX), this.chunkToTile(chunkZ));
 	}
 
-	/** How often a tile came or went so far: while it stays the same, {@link #provideIfPresent} finds the tiles that it found before. */
-	public int changes() {
-		return this.cache.changes();
-	}
-
 	@Override
 	public Tile provide(int tileX, int tileZ) {
-		var reading = HydrologySearch.reading(this.generator.getFluvialOverlay());
-		if (reading == HydrologySearch.Reading.GENERATED) return HydrologySearch.decidedTiles().provide(this, tileX, tileZ);
-		if (reading != null) {
-			Tile tile = this.provideIfPresent(tileX, tileZ);
-			if (tile == null) throw HydrologySearch.unavailable();
-			return tile;
-		}
 		try (var scope = this.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
 			if (scope != null) FluvialQueryOrigin.checkInterrupted();
 			this.requireLiveOwner();
@@ -104,9 +71,8 @@ public class TileCache implements TileFactory {
 
 	@Override
 	public void queue(int tileX, int tileZ) {
-		// Nobody waits for a queued tile, so a closed cache does not start one. Nor does a search: it may not wait for hydrology, so its
-		// tile could fail where generation, which would find it here, only has to wait.
-		if(this.queue && !this.closed && HydrologySearch.reading(this.generator.getFluvialOverlay()) == null) {
+		// Nobody waits for a queued tile, so a closed cache does not start one.
+		if(this.queue && !this.closed) {
 			this.requireLiveOwner();
 			this.computeEntry(tileX, tileZ);
 		}
@@ -114,23 +80,11 @@ public class TileCache implements TileFactory {
 
 	@Override
 	public void drop(int tileX, int tileZ) {
-		CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
-		if(entry != null && !failed(entry)) {
-			this.cache.removeEntry(entry);
-		}
-	}
-
-	@Override
-	public void dropAtChunk(int chunkX, int chunkZ) {
-		for(int tileZ = this.chunkToTile(chunkZ - READS_NORTH_SOUTH_CHUNKS); tileZ <= this.chunkToTile(chunkZ + READS_NORTH_SOUTH_CHUNKS); tileZ++) {
-			for(int tileX = this.chunkToTile(chunkX - READS_WEST_CHUNKS); tileX <= this.chunkToTile(chunkX + READS_EAST_CHUNKS); tileX++) {
-				// Not through read(): a chunk that is done does not wait for a tile that is still being made.
-				if(this.cache.get(PosUtil.pack(tileX, tileZ)) instanceof Pending entry && !failed(entry)
-						&& entry.lastReader(chunkX - (tileX << this.tileSize), chunkZ - (tileZ << this.tileSize), 1 << this.tileSize)) {
-					// Only this entry: the same coordinates may have been regenerated since it was looked up.
-					this.cache.removeEntry(entry);
-				}
-			}
+		long packedTilePos = PosUtil.pack(tileX, tileZ);
+		//TODO i dont think get should be able to return null here
+		CacheEntry<Entry> entry = this.cache.get(packedTilePos);
+		if(entry != null && !failed(entry) && this.read(entry).drop()) {
+			this.cache.remove(packedTilePos);
 		}
 	}
 
@@ -213,8 +167,6 @@ public class TileCache implements TileFactory {
 			Throwable cause = failure;
 			if(cause == null) {
 				try {
-					// In the parameter itself, so that a companion's hook at complete() gets the tile that readers get.
-					value = PackedTile.of(value);
 					Entry ready = new Entry(value);
 					entry.settled = System.currentTimeMillis();
 					entry.result.complete(ready);
@@ -262,7 +214,6 @@ public class TileCache implements TileFactory {
 		private final CompletableFuture<Entry> result;
 		private volatile long settled;
 		private volatile long retryAt;
-		private final BitSet readersDone = new BitSet();
 
 		private Pending() {
 			this(new CompletableFuture<>());
@@ -278,24 +229,23 @@ public class TileCache implements TileFactory {
 		public long getTimestamp() {
 			return this.isDone() ? Math.max(super.getTimestamp(), this.settled) : Long.MAX_VALUE;
 		}
-
-		/**
-		 * Notes that a chunk, given from the tile's first chunk, is done with this tile, and tells whether all its readers are.
-		 * A chunk whose features run again is still one reader.
-		 */
-		private synchronized boolean lastReader(int chunkX, int chunkZ, int tileChunks) {
-			int readersX = tileChunks + READS_WEST_CHUNKS + READS_EAST_CHUNKS;
-			int readersZ = tileChunks + 2 * READS_NORTH_SOUTH_CHUNKS;
-			this.readersDone.set((chunkZ + READS_NORTH_SOUTH_CHUNKS) * readersX + chunkX + READS_EAST_CHUNKS);
-			return this.readersDone.cardinality() == readersX * readersZ;
-		}
 	}
 
 	private class Entry {
+		private AtomicInteger refCount;
+		private int chunkCount;
 		private Tile tile;
 
 		public Entry(Tile tile) {
+			int tileSize = tile.getChunksSize().size();
+			this.refCount = new AtomicInteger();
+			this.chunkCount = tileSize * tileSize;
 			this.tile = tile;
+		}
+
+		// The tile is only forgotten here. Readers may still hold it, so its arrays are never reset or reused.
+		public boolean drop() {
+			return this.refCount.incrementAndGet() >= this.chunkCount;
 		}
 	}
 }

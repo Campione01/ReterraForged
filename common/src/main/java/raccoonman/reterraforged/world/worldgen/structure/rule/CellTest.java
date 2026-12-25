@@ -13,7 +13,6 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.RandomState;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
-import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
@@ -57,10 +56,6 @@ record CellTest(float cutoff, Set<Terrain> terrainTypeBlacklist) implements Stru
 		}
 		if(cell.riverMask < this.cutoff) {//FIXME this breaks ancient city generation || this.terrainTypeBlacklist.contains(cell.terrain)) {
 			return false;
-		}
-		// The land without rivers has no channel to keep clear of.
-		if (HydrologySearch.readsLand()) {
-			return true;
 		}
 		@Nullable
 		FluvialOverlay overlay = generatorContext.fluvialOverlay();

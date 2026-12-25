@@ -2,7 +2,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -80,9 +79,8 @@ public final class ArtifactStreams {
 
 	private static <T> T read(InputStream input, ArtifactKey key, ArtifactCompressionRegistry codecs, ArtifactLimits limits,
 		ArtifactSerializer<T> serializer, HeaderCheck check, BooleanSupplier cancelled) throws IOException {
-		int maximum = serializer.maximumPayloadBytes();
 		ArtifactLimits bounded = new ArtifactLimits(limits.maximumEncodedBytes(),
-			Math.min(limits.maximumUncompressedBytes(), maximum), Math.min(limits.maximumInflatedVectorBytes(), maximum));
+			Math.min(limits.maximumUncompressedBytes(), serializer.maximumPayloadBytes()));
 		return consume(input, key, codecs, bounded, null, cancelled, (header, payload) -> {
 			check.check(header);
 			BoundedInput data = new BoundedInput(new BufferedInputStream(payload, SERIALIZER_BUFFER_BYTES), header.uncompressedLength());
@@ -95,37 +93,10 @@ public final class ArtifactStreams {
 	/** Writes the envelope into an empty staging file. The caller owns the channel and durability. */
 	static <T> Header write(FileChannel channel, ArtifactKey key, T value, ArtifactSerializer<T> serializer,
 		ArtifactCompression compression, ArtifactLimits limits) throws IOException {
-		return write(channel, key, value, serializer, compression, limits, () -> true);
-	}
-
-	/** The same as a step that a worker does early: it throws GaveWay between two encoded blocks when the supplier says false. */
-	static <T> Header write(FileChannel channel, ArtifactKey key, T value, ArtifactSerializer<T> serializer,
-		ArtifactCompression compression, ArtifactLimits limits, BooleanSupplier goesOn) throws IOException {
 		channel.position(HEADER_BYTES);
-		Header header = writePayload(new EarlyJob.Watched(Channels.newOutputStream(channel), goesOn), key, value, serializer, compression,
-			limits.forArtifact(key, compression.codec()));
-		writeHeader(channel, header);
-		return header;
-	}
-
-	/** Builds the same envelope as the channel writer without first serializing the entire decoded payload to a byte array. */
-	static <T> byte[] encode(ArtifactKey key, T value, ArtifactSerializer<T> serializer,
-		ArtifactCompression compression, ArtifactLimits limits) throws IOException {
-		ArtifactLimits bounded = limits.forArtifact(key, compression.codec());
-		var frame = new ByteArrayOutputStream();
-		frame.write(new byte[HEADER_BYTES]);
-		Header header = writePayload(frame, key, value, serializer, compression,
-			new ArtifactLimits(Math.min(Integer.MAX_VALUE - HEADER_BYTES, bounded.maximumEncodedBytes()), bounded.maximumUncompressedBytes()));
-		byte[] envelope = frame.toByteArray();
-		System.arraycopy(headerBytes(header), 0, envelope, 0, HEADER_BYTES);
-		return envelope;
-	}
-
-	private static <T> Header writePayload(OutputStream output, ArtifactKey key, T value, ArtifactSerializer<T> serializer,
-		ArtifactCompression compression, ArtifactLimits limits) throws IOException {
 		CRC32C checksum = new CRC32C();
 		MessageDigest hash = ArtifactFingerprint.sha256();
-		BoundedOutput encoded = new BoundedOutput(new CheckedOutputStream(output, checksum),
+		BoundedOutput encoded = new BoundedOutput(new CheckedOutputStream(Channels.newOutputStream(channel), checksum),
 			Math.min(Integer.MAX_VALUE, limits.maximumEncodedBytes()));
 		Deflater deflater = null;
 		DeflaterOutputStream compressed = null;
@@ -145,8 +116,10 @@ public final class ArtifactStreams {
 		} finally {
 			if (deflater != null) deflater.end();
 		}
-		return new Header(key, compression.codec(), decoded.count, encoded.count,
+		Header header = new Header(key, compression.codec(), decoded.count, encoded.count,
 			ArtifactFingerprint.ofBytes(hash.digest()), (int) checksum.getValue());
+		writeHeader(channel, header);
+		return header;
 	}
 
 	static <T> void requireReadback(InputStream input, Header header, ArtifactCompressionRegistry codecs, ArtifactLimits limits,
@@ -269,8 +242,7 @@ public final class ArtifactStreams {
 		byte[] payloadHash = new byte[ArtifactFingerprint.BYTE_LENGTH];
 		fields.get(payloadHash);
 		Header header = new Header(expected, codec, uncompressedLength, encodedLength, ArtifactFingerprint.ofBytes(payloadHash), fields.getInt());
-		ArtifactEnvelope.validateHeader(expected, kind, semanticVersion, fingerprint, uncompressedLength, encodedLength,
-			limits.forArtifact(expected, codec));
+		ArtifactEnvelope.validateHeader(expected, kind, semanticVersion, fingerprint, uncompressedLength, encodedLength, limits);
 		return header;
 	}
 

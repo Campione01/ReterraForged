@@ -6,8 +6,6 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.jetbrains.annotations.Nullable;
-
 import com.google.gson.JsonElement;
 import com.google.gson.JsonPrimitive;
 import com.mojang.serialization.Codec;
@@ -19,21 +17,6 @@ import com.mojang.serialization.RecordBuilder;
 import com.mojang.serialization.codecs.PrimitiveCodec;
 
 final class FluvialSettingCodecs {
-	static final Codec<Boolean> BOOLEAN = new PrimitiveCodec<>() {
-		@Override
-		public <T> DataResult<Boolean> read(DynamicOps<T> ops, T input) {
-			if (input instanceof JsonElement && !(input instanceof JsonPrimitive primitive && primitive.isBoolean())) {
-				return DataResult.error(() -> "Expected a boolean fluvial setting, got " + input);
-			}
-			return ops.getBooleanValue(input);
-		}
-
-		@Override
-		public <T> T write(DynamicOps<T> ops, Boolean value) {
-			return ops.createBoolean(value);
-		}
-	};
-
 	static final Codec<Integer> EXACT_INT = new PrimitiveCodec<>() {
 		@Override
 		public <T> DataResult<Integer> read(DynamicOps<T> ops, T input) {
@@ -96,20 +79,14 @@ final class FluvialSettingCodecs {
 	}
 
 	static <A> Codec<A> strictMap(MapCodec<A> codec) {
-		return strictMap(codec, null);
-	}
-
-	static <A> Codec<A> strictMap(MapCodec<A> codec, @Nullable String decodeOnlyIgnoredField) {
 		return new MapCodec<A>() {
 			@Override
 			public <T> DataResult<A> decode(DynamicOps<T> ops, MapLike<T> input) {
 				var fields = codec.keys(ops).collect(Collectors.toCollection(LinkedHashSet::new));
-				T ignored = decodeOnlyIgnoredField == null ? null : ops.createString(decodeOnlyIgnoredField);
 				T empty = ops.empty();
 				// JsonOps map lookup treats a present null as absent. Inspect raw entries first.
 				for (var entries = input.entries().iterator(); entries.hasNext();) {
 					var entry = entries.next();
-					if (ignored != null && ignored.equals(entry.getFirst())) continue;
 					if (!fields.contains(entry.getFirst())) {
 						return DataResult.error(() -> "Unknown fluvial field " + entry.getFirst() + ", expected one of " + fields);
 					}

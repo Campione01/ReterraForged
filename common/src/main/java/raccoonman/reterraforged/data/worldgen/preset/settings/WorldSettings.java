@@ -2,9 +2,10 @@ package raccoonman.reterraforged.data.worldgen.preset.settings;
 
 import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-
+import net.minecraft.world.level.dimension.DimensionType;
 import raccoonman.reterraforged.world.worldgen.cell.continent.IslandPopulator;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 
@@ -70,15 +71,16 @@ public class WorldSettings {
     }
     
     public static class ControlPoints {
-    	public static final Codec<ControlPoints> CODEC = RecordCodecBuilder.create(instance -> instance.group(
-        	Codec.FLOAT.optionalFieldOf("islandInland", IslandPopulator.DEFAULT_INLAND_POINT).forGetter((o) -> o.islandInland),
-        	Codec.FLOAT.optionalFieldOf("islandCoast", IslandPopulator.DEFAULT_COAST_POINT).forGetter((o) -> o.islandCoast),
-    		Codec.FLOAT.fieldOf("deepOcean").forGetter((o) -> o.deepOcean),
-    		Codec.FLOAT.fieldOf("shallowOcean").forGetter((o) -> o.shallowOcean),
-    		Codec.FLOAT.fieldOf("beach").forGetter((o) -> o.beach),
-    		Codec.FLOAT.fieldOf("coast").forGetter((o) -> o.coast),
-    		Codec.FLOAT.fieldOf("inland").forGetter((o) -> o.inland)
+    	private static final Codec<ControlPoints> BASE_CODEC = RecordCodecBuilder.create(instance -> instance.group(
+        	Codec.FLOAT.optionalFieldOf("islandInland", IslandPopulator.DEFAULT_INLAND_POINT).forGetter((ControlPoints o) -> o.islandInland),
+        	Codec.FLOAT.optionalFieldOf("islandCoast", IslandPopulator.DEFAULT_COAST_POINT).forGetter((ControlPoints o) -> o.islandCoast),
+    		Codec.FLOAT.fieldOf("deepOcean").forGetter((ControlPoints o) -> o.deepOcean),
+    		Codec.FLOAT.fieldOf("shallowOcean").forGetter((ControlPoints o) -> o.shallowOcean),
+    		Codec.FLOAT.fieldOf("beach").forGetter((ControlPoints o) -> o.beach),
+    		Codec.FLOAT.fieldOf("coast").forGetter((ControlPoints o) -> o.coast),
+    		Codec.FLOAT.fieldOf("inland").forGetter((ControlPoints o) -> o.inland)
         ).apply(instance, ControlPoints::new));
+    	public static final Codec<ControlPoints> CODEC = BASE_CODEC.flatXmap(ControlPoints::validate, ControlPoints::validate);
 
     	public float islandInland;
     	public float islandCoast;
@@ -98,6 +100,28 @@ public class WorldSettings {
             this.inland = inland;
         }
         
+        private static DataResult<ControlPoints> validate(ControlPoints points) {
+            float[] values = { points.deepOcean, points.shallowOcean, points.beach, points.coast, points.inland };
+            for (float value : values) {
+                if (!Float.isFinite(value)) {
+                    return DataResult.error(() -> "world control points must be finite");
+                }
+            }
+            if (!Float.isFinite(points.islandInland) || !Float.isFinite(points.islandCoast)) {
+                return DataResult.error(() -> "island control points must be finite");
+            }
+            if (!(points.inland > points.deepOcean)) {
+                return DataResult.error(() -> "world control points must span a positive range from deepOcean through inland");
+            }
+            return DataResult.success(points);
+        }
+
+        public void requireValid() {
+            validate(this).error().ifPresent(error -> {
+                throw new IllegalArgumentException(error.message());
+            });
+        }
+
         public float coastMarker() {
         	return this.coast + (this.inland - this.coast) / 2.0F;
         }
@@ -128,7 +152,7 @@ public class WorldSettings {
     	);
         // Keep the original field order and preserve the depth value even while its profile is inactive.
         private static final MapCodec<Integer> SHORE = Codec.INT.optionalFieldOf("shoreDepth", 0);
-        private static final MapCodec<Properties> BASE_CODEC = Codec.mapPair(Codec.mapPair(FIELDS, SPAWN), SHORE).xmap((pair) -> {
+    	private static final MapCodec<Properties> BASE_CODEC = Codec.mapPair(Codec.mapPair(FIELDS, SPAWN), SHORE).xmap((pair) -> {
             Properties properties = pair.getFirst().getFirst();
             properties.spawnX = pair.getFirst().getSecond().getFirst();
             properties.spawnZ = pair.getFirst().getSecond().getSecond();
@@ -143,12 +167,13 @@ public class WorldSettings {
             ShoreProfileMode.CODEC.optionalFieldOf("shoreProfile", DEFAULT_SHORE_PROFILE),
             PresetCodecs.strictOptionalField(ShoreProfileMode.CODEC, "shoreProfile", DEFAULT_SHORE_PROFILE)
         );
-        public static final Codec<Properties> CODEC = Codec.mapPair(BASE_CODEC, Codec.mapPair(SEABED_MODE, SHORE_PROFILE)).xmap((pair) -> {
+        private static final MapCodec<Properties> CODEC_FIELDS = Codec.mapPair(BASE_CODEC, Codec.mapPair(SEABED_MODE, SHORE_PROFILE)).xmap((pair) -> {
             Properties properties = pair.getFirst();
             properties.seabedMode = pair.getSecond().getFirst();
             properties.shoreProfile = pair.getSecond().getSecond();
             return properties;
-        }, (properties) -> Pair.of(properties, Pair.of(properties.seabedMode, properties.shoreProfile))).codec();
+        }, (properties) -> Pair.of(properties, Pair.of(properties.seabedMode, properties.shoreProfile)));
+        public static final Codec<Properties> CODEC = CODEC_FIELDS.codec().flatXmap(Properties::validate, Properties::validate);
 
         public SpawnType spawnType;
         public int worldHeight;
@@ -185,6 +210,60 @@ public class WorldSettings {
         	this.spawnX = spawnX;
         	this.spawnZ = spawnZ;
         	this.shoreDepth = shoreDepth;
+        }
+
+        private static final int OCEAN_MARGIN = 10;
+
+        // In columns shorter than two margins, preserve the floor margin first.
+        public int minimumOceanDepth() {
+            return Math.min(OCEAN_MARGIN, maximumOceanDepth());
+        }
+
+        public int maximumOceanDepth() {
+            return maximumOceanDepth(this.worldDepth, this.seaLevel);
+        }
+
+        public int effectiveOceanDepth() {
+            return Math.clamp(this.oceanDepth, minimumOceanDepth(), maximumOceanDepth());
+        }
+
+        /** Ocean-only lava boundary, leaving five blocks below the configured bed. */
+        public int effectiveLavaLevel() {
+            long level = (long) this.seaLevel - this.effectiveOceanDepth() - 5L;
+            return Math.clamp(level, Integer.MIN_VALUE, this.lavaLevel);
+        }
+
+        public static int maximumOceanDepth(int worldDepth, int seaLevel) {
+            return Math.clamp((long) worldDepth + seaLevel - OCEAN_MARGIN, 0, Integer.MAX_VALUE);
+        }
+
+        private static DataResult<Properties> validate(Properties properties) {
+            long minY = -(long) properties.worldDepth;
+            long maxYExclusive = properties.worldHeight;
+            long dimensionHeight = (long) properties.worldDepth + properties.worldHeight;
+            if (properties.worldDepth < 0 || properties.worldHeight < DimensionType.MIN_HEIGHT
+                || minY < DimensionType.MIN_Y || maxYExclusive > (long) DimensionType.MAX_Y + 1L
+                || dimensionHeight < DimensionType.MIN_HEIGHT || dimensionHeight > DimensionType.Y_SIZE
+                || dimensionHeight % 16L != 0L || Math.floorMod(minY, 16L) != 0L
+                || properties.seaLevel < minY || properties.seaLevel > maxYExclusive) {
+                return DataResult.error(() -> "worldDepth, worldHeight, and seaLevel must describe a legal Minecraft dimension: "
+                    + "worldDepth=" + properties.worldDepth + ", worldHeight=" + properties.worldHeight
+                    + ", seaLevel=" + properties.seaLevel);
+            }
+            int maximum = properties.maximumOceanDepth();
+            if (properties.oceanDepth < 0 || properties.oceanDepth > maximum) {
+                return DataResult.error(() -> "oceanDepth must be between 0 and " + maximum
+                    + " for worldDepth=" + properties.worldDepth + " and seaLevel=" + properties.seaLevel
+                    + ", got " + properties.oceanDepth);
+            }
+            // The editor may still send a non-negative value below the surface margin.
+            // Canonicalize it on both encode and decode without mutating the caller's preset.
+            if (properties.oceanDepth < properties.minimumOceanDepth()) {
+                Properties bounded = properties.copy();
+                bounded.oceanDepth = properties.minimumOceanDepth();
+                return DataResult.success(bounded);
+            }
+            return DataResult.success(properties);
         }
 
         public Properties copy() {

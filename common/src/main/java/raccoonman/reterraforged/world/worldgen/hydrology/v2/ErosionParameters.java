@@ -36,14 +36,10 @@ public final class ErosionParameters {
 
     public final double dither;
     public final double areaStable;
-    /** The fixed epochs route with {@link #dither} too, by {@link FlowRouting#spread}. Off: always to the steepest neighbour. */
-    public final boolean naturalReceivers;
 
     /** K * T, the user-facing erosion strength times landscape age. */
     public final double strength;
     public final int steps;
-    /** Delta 6 epoch replay. Kept off in the preserved compatibility controls. */
-    public final boolean epochFlow;
     /** Stream power threshold ks in sqrt(A) * S units (blocks). */
     public final double streamPowerThreshold;
     /** Threshold scales as ks / kRock^e; allowed e: 0 (uniform, DESIGN), 0.5, 1. */
@@ -155,7 +151,6 @@ public final class ErosionParameters {
      * capture after step 20 runs at scale 0.9925 and verifies against the rescale to RTF that starts step 21. The same
      * steps under forcing A. */
     public final int captureFromStep;
-    private final int sedimentTicks, meanderTicks, historyTicks, densityTicks;
     /** 5e: per-step report (largest change, receivers changed, captures); statistics only, no effect on the result. */
     public final boolean stepReport;
     /** 5e: blocks of flow path over which the steepness of both sides of a capture is measured (D176). */
@@ -185,10 +180,8 @@ public final class ErosionParameters {
         lakeSettleRounds = b.lakeSettleRounds;
         dither = b.dither;
         areaStable = b.areaStable;
-        naturalReceivers = b.naturalReceivers;
         strength = b.strength;
         steps = b.steps;
-        epochFlow = b.epochFlow;
         streamPowerThreshold = b.streamPowerThreshold;
         thresholdRockExponent = b.thresholdRockExponent;
         channelHeadArea = b.channelHeadArea;
@@ -246,10 +239,6 @@ public final class ErosionParameters {
         captureVictimArea = b.captureVictimArea;
         captureHeadArea = b.captureHeadArea;
         captureFromStep = b.captureFromStep;
-        sedimentTicks = b.sedimentTicks;
-        meanderTicks = b.meanderTicks;
-        historyTicks = b.historyTicks;
-        densityTicks = b.densityTicks;
         stepReport = b.stepReport;
         captureReach = b.captureReach;
         terraces = b.terraces;
@@ -261,12 +250,6 @@ public final class ErosionParameters {
     public boolean alluvium() {
         return sediment || alluviumMax > 0.0;
     }
-
-    public Round6Contracts.Settings round6() {
-        return new Round6Contracts.Settings(steps, sedimentTicks, meanderTicks, historyTicks, densityTicks);
-    }
-
-    double settlementLength() { return sedimentTicks == 100 ? depositionLength : depositionLength * 100.0 / sedimentTicks; }
 
     /** Whether forcing B is on. */
     public boolean uplift() {
@@ -326,10 +309,8 @@ public final class ErosionParameters {
         m.put("lakeSettleRounds", lakeSettleRounds);
         m.put("dither", dither);
         m.put("areaStable", areaStable);
-        if (naturalReceivers) m.put("naturalReceivers", true);
         m.put("strength", strength);
         m.put("steps", steps);
-        if (epochFlow) m.put("epochFlow", true);
         m.put("streamPowerThreshold", streamPowerThreshold);
         m.put("thresholdRockExponent", thresholdRockExponent);
         m.put("channelHeadArea", channelHeadArea);
@@ -387,14 +368,10 @@ public final class ErosionParameters {
         m.put("captureVictimArea", captureVictimArea);
         m.put("captureHeadArea", captureHeadArea);
         m.put("captureFromStep", captureFromStep);
-        if (sedimentTicks != 100) m.put("sedimentTicks", sedimentTicks);
-        if (meanderTicks != 100) m.put("meanderTicks", meanderTicks);
-        if (historyTicks != 100) m.put("historyTicks", historyTicks);
-        if (densityTicks != 100) m.put("densityTicks", densityTicks);
         m.put("stepReport", stepReport);
         m.put("captureReach", captureReach);
         if (terraces) m.put("terraces", true);
-        if (epochFlow || climatePulse > 0.0) m.put("climatePulse", climatePulse);
+        if (climatePulse > 0.0) m.put("climatePulse", climatePulse);
         if (beltPlaneMax != 0) m.put("beltPlaneMax", beltPlaneMax);
         return m;
     }
@@ -427,10 +404,8 @@ public final class ErosionParameters {
         private int lakeSettleRounds = 32;
         private double dither = 0.9;
         private double areaStable = Double.POSITIVE_INFINITY;
-        private boolean naturalReceivers;
         private double strength = 3.0;
         private int steps = 30;
-        private boolean epochFlow;
         private double streamPowerThreshold = 15.0;
         private double thresholdRockExponent = 1.0;
         private double channelHeadArea = 3.0e4;
@@ -488,7 +463,6 @@ public final class ErosionParameters {
         private double captureVictimArea = 2.0e5;
         private double captureHeadArea = 3.0e4;
         private int captureFromStep = 20;
-        private int sedimentTicks = 100, meanderTicks = 100, historyTicks = 100, densityTicks = 100;
         private boolean stepReport = false;
         private double captureReach = 96.0;
         private boolean terraces;
@@ -515,10 +489,8 @@ public final class ErosionParameters {
                 case "lakeSettleRounds" -> lakeSettleRounds = Integer.parseInt(value);
                 case "dither" -> dither = Double.parseDouble(value);
                 case "areaStable" -> areaStable = Double.parseDouble(value);
-                case "naturalReceivers" -> naturalReceivers = Boolean.parseBoolean(value);
                 case "strength" -> strength = Double.parseDouble(value);
                 case "steps" -> steps = Integer.parseInt(value);
-                case "epochFlow" -> epochFlow = Boolean.parseBoolean(value);
                 case "streamPowerThreshold" -> streamPowerThreshold = Double.parseDouble(value);
                 case "thresholdRockExponent" -> thresholdRockExponent = Double.parseDouble(value);
                 case "channelHeadArea" -> channelHeadArea = Double.parseDouble(value);
@@ -576,10 +548,6 @@ public final class ErosionParameters {
                 case "captureVictimArea" -> captureVictimArea = Double.parseDouble(value);
                 case "captureHeadArea" -> captureHeadArea = Double.parseDouble(value);
                 case "captureFromStep" -> captureFromStep = Integer.parseInt(value);
-                case "sedimentTicks" -> sedimentTicks = Integer.parseInt(value);
-                case "meanderTicks" -> meanderTicks = Integer.parseInt(value);
-                case "historyTicks" -> historyTicks = Integer.parseInt(value);
-                case "densityTicks" -> densityTicks = Integer.parseInt(value);
                 case "stepReport" -> stepReport = Boolean.parseBoolean(value);
                 case "captureReach" -> captureReach = Double.parseDouble(value);
                 case "terraces" -> terraces = Boolean.parseBoolean(value);
@@ -592,19 +560,6 @@ public final class ErosionParameters {
 
         public ErosionParameters build() {
             if (steps < 1) throw new IllegalArgumentException("steps must be >= 1");
-            if (epochFlow && steps != 15 && steps != 30 && steps != 45 && steps != 60) {
-                throw new IllegalArgumentException("epoch landscape age must be 15, 30, 45 or 60");
-            }
-            if (epochFlow) new Round6Contracts.Settings(steps, sedimentTicks, meanderTicks, historyTicks, densityTicks);
-            else if (sedimentTicks != 100 || meanderTicks != 100 || historyTicks != 100 || densityTicks != 100) {
-                throw new IllegalArgumentException("Round 6 tuning requires fixed age epoch flow");
-            }
-            if (epochFlow && (stepSchedule == null || !stepSchedule.isEmpty() || climatePulse != 0.0)) {
-                throw new IllegalArgumentException("epoch replay takes one fixed-age schedule with dormant climate");
-            }
-            if (naturalReceivers && !(epochFlow && areaStable == Double.POSITIVE_INFINITY && dither > 0.0 && dither <= 1.0)) {
-                throw new IllegalArgumentException("naturalReceivers needs epochFlow, an infinite areaStable and dither in (0, 1]");
-            }
             if (lakeSettleRounds < 0) throw new IllegalArgumentException("lakeSettleRounds must be >= 0");
             if (!(epsilon > 0f)) throw new IllegalArgumentException("epsilon must be > 0");
             if (!(diffusion >= 0 && diffusion < 0.3)) throw new IllegalArgumentException("diffusion must be in [0, 0.3)");

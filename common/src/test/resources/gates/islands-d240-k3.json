@@ -1,12 +1,20 @@
 {
   "filters": {
     "erosion": {
-      "dropletVelocity": 0.1,
-      "erosionRate": 1.0,
-      "depositeRate": 0.0,
-      "dropletsPerChunk": 250,
-      "dropletLifetime": 32,
-      "dropletVolume": 0.20017183
+      "scale": 0.233,
+      "strengthMultiplier": 81.0,
+      "gullySharpness": 0.2,
+      "octaves": 8,
+      "lacunarity": 0.636,
+      "gain": 0.254,
+      "phacelleScale": 1.918,
+      "phacelleOffset": 0.5,
+      "phacelleNormalization": 0.0,
+      "slopeOnset": 0.529,
+      "slopeOnsetLength": 1.559,
+      "slopeOnsetPower": 0.760,
+      "roundingMin": 100.0,
+      "roundingMax": 50.0
     },
     "smoothing": {
       "iterations": 2,

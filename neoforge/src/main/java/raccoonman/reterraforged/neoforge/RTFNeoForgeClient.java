@@ -33,6 +33,7 @@ class RTFNeoForgeClient {
 	 * them, and the server's updates come back to the screen with the connection they arrived on.
 	 */
 	public static void bindHydrology() {
+		raccoonman.reterraforged.neoforge.current.CurrentClient.register();
 		HydrologyConnectionHook hook = HydrologyClient.bind(new HydrologyConnectionHook.Transport() {
 			@Override
 			public Object connection() {

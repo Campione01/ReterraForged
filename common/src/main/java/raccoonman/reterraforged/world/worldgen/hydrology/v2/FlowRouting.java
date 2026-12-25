@@ -16,9 +16,9 @@ public final class FlowRouting {
     private final Lattice lattice;
     public final int[] receiver;
     /** Direction index of the receiver link, -1 for base nodes. */
-    public byte[] direction;
+    public final byte[] direction;
     /** Nodes in downstream-to-upstream order: every node comes after its receiver. */
-    public int[] stack;
+    public final int[] stack;
     public int stackSize;
     public final float[] area;
     /** Stack range of chunk c is [chunkStart[c], chunkStart[c + 1]). */
@@ -26,180 +26,25 @@ public final class FlowRouting {
     public int chunkCount;
     /** Number of outlets (base nodes with donors); every other stack entry is an active node. */
     public int outletCount;
-    AdaptiveMaterialRouting materialPorts;
-    // Available only during fixed epochs. Projection reads a complete downstream-first
-    // forest before the next lake pass can reuse the same column.
-    int[] exitScratch;
-    /** Great basins of this stack in parts. Only an epoch drainage chooses cuts. */
-    final BasinCuts cuts = new BasinCuts();
 
+    private final byte[] outlet;
+    private int[] roots = new int[1024];
     /** Index bands in which the outlets are collected in parallel (any number gives the same order). */
     private static final int ROOT_BANDS = 64;
-    // Both stacks use the same pool. Links live in the page itself, outside its payload.
-    private static final int PAGE = 256, NEXT = PAGE, PREVIOUS = PAGE + 1;
-    private static final long PAGE_BYTES = AdaptiveLeaves.arrayBytes((PAGE + 2L) * Integer.BYTES);
-    private final Lease lease;
-    private final java.util.function.IntFunction<int[]> scratchArray;
-    private int[] bandLength, chunkLength;
-    // Filled during a build only. The paid ones that are missing are made again as the next build reaches them.
-    private int[][] pages;
-    private int allocatedPages, usedPages;
-
-    /** Callbacks are serialized per routing, including when a worker requests an overflow page. */
-    public interface Lease {
-        Lease NONE = new Lease() {};
-        default void reserveRequired(long bytes) {}
-        /** Return a grant that never became live. */
-        default void cancelReservation(long bytes) {}
-        default void allocated(long bytes) {}
-        default void retire(long bytes) {}
-    }
-
-    /** Private traversal buffers in addition to the receiver, direction, stack and area columns, as large as a build needs them. */
-    public long retainedStackScratchBytes() {
-        return pages == null ? 0 : bytes(chunkLength.length, pages.length, allocatedPages);
-    }
-
-    /** Owned primitive columns, including the actual stack pages. Borrowed exit
-     * scratch and separately leased material projections are excluded. */
-    public long bytes() { return Math.addExact(retainedStackScratchBytes(), columnBytes(lattice.size, HeapRegions.NONE)); }
-
-    /** The columns of a routing without its stack pages, with what these regions leave empty behind them. */
-    public static long columnBytes(int nodes, HeapRegions regions) {
-        return 3 * regions.array((long) Integer.BYTES * nodes) + regions.array(nodes) + regions.array(Integer.BYTES * (CHUNKS + 1L));
-    }
-
-    private static long bytes(int chunks, int slots, int allocated) {
-        long counts = Math.addExact(AdaptiveLeaves.arrayBytes((long) Integer.BYTES * ROOT_BANDS),
-            AdaptiveLeaves.arrayBytes((long) Integer.BYTES * chunks));
-        long directory = AdaptiveLeaves.arrayBytes(8L * slots);
-        return Math.addExact(Math.addExact(counts, directory), Math.multiplyExact(PAGE_BYTES, allocated));
-    }
-
-    // Every outlet has a distinct non-outlet donor. In each stack, the sum over chunks of the
-    // high-water marks is at most n: even the pending entries belong to disjoint forests.
-    // One entry starts each first page and each additional page needs PAGE more entries.
-    private static int pageSlots(int nodes, int chunks) {
-        long perStack = Math.addExact(chunks, ((long) nodes - chunks) / PAGE);
-        return Math.toIntExact(Math.multiplyExact(2L, perStack));
-    }
-
-    // The cuts that the page bound still has room for. Their nodes leave the walks of the chunks, but each starts two pages.
-    private int cutRoom(ErosionState st, int roots, int chunks) {
-        if (roots == 0) return 0;
-        long nodes = Math.min(lattice.size, (long) st.activeCount + roots);
-        return (int) Math.max(0, pages.length / 2 - nodes / PAGE - 1 - chunks);
-    }
-
-    /** Maximum live traversal storage, including the directory and a partial page per stack per chunk. */
-    public static long stackGrowthBytes(int nodes) { return stackGrowthBytes(nodes, nodes); }
-
-    /** The same when at most {@code reach} nodes of the lattice are ever on the stack. The directory has a slot for all of them. */
-    public static long stackGrowthBytes(int nodes, int reach) {
-        if (nodes < 0 || reach < 0) throw new IllegalArgumentException("negative node count");
-        int chunks = Math.min(CHUNKS, nodes / 2);
-        if (chunks == 0) return 0;
-        int slots = pageSlots(nodes, chunks);
-        // Each walk, of a chunk or of a cut basin, starts one page of either stack. PAGE more entries take the next one.
-        return bytes(chunks, slots, (int) Math.min(slots, 2L * (chunks + BasinCuts.LIMIT + reach / PAGE)));
-    }
-
-    private void openStackScratch() {
-        if (pages != null) return;
-        int chunks = Math.min(CHUNKS, lattice.size / 2);
-        int slots = pageSlots(lattice.size, chunks);
-        long bytes = bytes(chunks, slots, 0);
-        lease.reserveRequired(bytes);
-        try {
-            int[] bands = scratchArray.apply(ROOT_BANDS);
-            int[] lengths = scratchArray.apply(chunks);
-            int[][] directory = new int[slots][];
-            lease.allocated(bytes);
-            bandLength = bands;
-            chunkLength = lengths;
-            pages = directory;
-        } catch (RuntimeException | Error failure) {
-            cancelReservation(bytes, failure);
-            throw failure;
-        }
-    }
-
-    private void cancelReservation(long bytes, Throwable failure) {
-        try {
-            lease.cancelReservation(bytes);
-        } catch (RuntimeException | Error secondary) {
-            if (secondary != failure) failure.addSuppressed(secondary);
-        }
-    }
-
-    // Reassign the entire old prefix on every build, regardless of which chunk grew last time.
-    // The directory never moves and no old page needs to be copied during growth.
-    private void ensurePages(int from, int count) {
-        if (count > allocatedPages) payPages(count);
-        for (int i = from; i < count; i++) if (pages[i] == null) pages[i] = scratchArray.apply(PAGE + 2);
-    }
-
-    private void payPages(int count) {
-        if (count > pages.length) throw new IllegalStateException("routing page bound exceeded");
-        long bytes = Math.multiplyExact(PAGE_BYTES, count - allocatedPages);
-        lease.reserveRequired(bytes);
-        // Only a fully paid batch joins the prefix retired by releaseStackScratch().
-        try {
-            for (int i = allocatedPages; i < count; i++) pages[i] = scratchArray.apply(PAGE + 2);
-            lease.allocated(bytes);
-            allocatedPages = count;
-        } catch (RuntimeException | Error failure) {
-            java.util.Arrays.fill(pages, allocatedPages, count, null);
-            cancelReservation(bytes, failure);
-            throw failure;
-        }
-    }
-
-    private synchronized int overflowPage() {
-        ensurePages(usedPages, usedPages + 1);
-        return usedPages++;
-    }
-
-    private void trimPages() {
-        if (usedPages == allocatedPages) return;
-        long bytes = Math.multiplyExact(PAGE_BYTES, allocatedPages - usedPages);
-        java.util.Arrays.fill(pages, usedPages, allocatedPages, null);
-        allocatedPages = usedPages;
-        lease.retire(bytes);
-    }
-
-    public void releaseStackScratch() {
-        if (pages == null) return;
-        long bytes = retainedStackScratchBytes();
-        pages = null;
-        bandLength = chunkLength = null;
-        allocatedPages = usedPages = 0;
-        lease.retire(bytes);
-    }
-
-    /** Gives the traversal back. Receivers and areas stay, nothing can route or walk the stack from now on. */
-    void keepReceivers() {
-        direction = null;
-        stack = null;
-    }
+    private final int[][] bandRoots = new int[ROOT_BANDS][];
+    private final int[] bandLength = new int[ROOT_BANDS];
+    private final int[][] chunkNodes = new int[CHUNKS][];
+    private final int[] chunkLength = new int[CHUNKS];
+    private final int[][] chunkPending = new int[CHUNKS][];
 
     public FlowRouting(Lattice lattice) {
-        this(lattice, Lease.NONE);
-    }
-
-    public FlowRouting(Lattice lattice, Lease lease) {
-        this(lattice, lease, int[]::new);
-    }
-
-    FlowRouting(Lattice lattice, Lease lease, java.util.function.IntFunction<int[]> scratchArray) {
         this.lattice = lattice;
-        this.lease = java.util.Objects.requireNonNull(lease);
-        this.scratchArray = java.util.Objects.requireNonNull(scratchArray);
         int n = lattice.size;
         receiver = new int[n];
         direction = new byte[n];
         stack = new int[n];
         area = new float[n];
+        outlet = new byte[n];
     }
 
     /** Uniform hash in [0, 1) that depends only on (seed, node). */
@@ -211,39 +56,6 @@ public final class FlowRouting {
         h *= 0x846CA68B;
         h ^= h >>> 16;
         return (h >>> 8) * (1.0 / 16777216.0);
-    }
-
-    /**
-     * The direction in which a node drains, so that rivers do not run straight along the eight directions. {@code best} is the
-     * direction of its steepest link and {@code bestSlope} the fall per block there, {@code left} and {@code right} are the falls
-     * in the directions 45 degrees before and after it. Zero or less stands for a neighbour that may not take the node, in the
-     * epochs by {@link #sideFall}. The steeper of these two takes the node with probability dither * side / (bestSlope + side), by
-     * a hash that the node keeps for the whole solve.
-     * <p>
-     * This share is chosen for the look of the rivers, not for a true mean direction. On a plane the steepest link draws the course
-     * towards the nearest of the eight directions, and this one draws it away from it, by up to 20 degrees where the plane falls
-     * almost along one of them.
-     * <p>
-     * In the epochs the hash counts from the other end for a left neighbour. The right one of two links is then taken more surely
-     * the more of the fall it has, so a river that lowers the bed it has chosen keeps it. With the plain hash of FAST the lowered
-     * bed becomes the steepest link and the same hash points back to the other one.
-     */
-    static int spread(ErosionParameters p, int node, int best, double bestSlope, double left, double right) {
-        boolean onLeft = left >= right;
-        double side = onLeft ? left : right;
-        if (!(side > 0.0)) return best;
-        double hash = ditherHash(p.seed, node);
-        if (onLeft && p.naturalReceivers) hash = 1.0 - hash;
-        return hash < side / (bestSlope + side) * p.dither ? best + (onLeft ? 7 : 1) & 7 : best;
-    }
-
-    /**
-     * Fall per block to a legal neighbour beside the steepest link {@code best}, or zero where it may not take the node. A diagonal
-     * beside a straight steepest link has to end lower than that link. It then ends on the lowest corner of its lattice cell, as a
-     * steepest diagonal does, and two falling links never cross in a cell. Rounded slopes would not tell this, so the heights do.
-     */
-    static double sideFall(int best, float ground, float steepest, float side, double inverseDistance) {
-        return side < ground && ((best & 1) != 0 || side < steepest) ? ((double) ground - side) * inverseDistance : 0.0;
     }
 
     /**
@@ -275,13 +87,18 @@ public final class FlowRouting {
                     best = k;
                 }
             }
-            if (best < 0) throw new EpochDrainage.InvalidDrainage("node " + i + " has no lower neighbour (pit)");
+            if (best < 0) throw new IllegalStateException("node " + i + " has no lower neighbour (pit)");
             if (dither > 0.0 && (previousArea == null || previousArea[i] < areaStable)) {
                 int left = (best + 7) & 7;
                 int right = (best + 1) & 7;
                 double sl = (zi - z[i + off[left]]) * inv[left];
                 double sr = (zi - z[i + off[right]]) * inv[right];
-                best = spread(p, i, best, bestSlope, sl, sr);
+                int side = sl >= sr ? left : right;
+                double sideSlope = Math.max(sl, sr);
+                if (sideSlope > 0.0) {
+                    double pSide = sideSlope / (bestSlope + sideSlope);
+                    if (ditherHash(p.seed, i) < pSide * dither) best = side;
+                }
             }
             receiver[i] = i + off[best];
             direction[i] = (byte) best;
@@ -290,123 +107,81 @@ public final class FlowRouting {
 
     /** Builds the stack: outlets in index order, depth-first per outlet, chunks walked in parallel and concatenated in order. */
     public void buildStack(ErosionState st, RowParallel parallel) {
-        openStackScratch();
-        parallel.forTasks(ROOT_BANDS, this::collectRootBand);
-        int count = 0;
-        // Each band occupies at most its original span. Compacting left in band order
-        // never overwrites a later band. The final stack is written only after all walks join.
-        for (int b = 0; b < ROOT_BANDS; b++) {
-            int start = (int) ((long) lattice.size * b / ROOT_BANDS);
-            System.arraycopy(stack, start, stack, count, bandLength[b]);
-            count += bandLength[b];
+        int w = lattice.width;
+        int rows = lattice.height;
+        parallel.forRows(rows, (a, b) -> java.util.Arrays.fill(outlet, a * w, b * w, (byte) 0));
+        // Only the value 1 is ever written, so concurrent writes to one outlet are harmless.
+        parallel.forRows(rows, (a, b) -> {
+            for (int i = a * w, e = b * w; i < e; i++) {
+                int r = receiver[i];
+                if (r >= 0 && receiver[r] < 0) outlet[r] = 1;
+            }
+        });
+        int count;
+        if (parallel.threads() <= 1) {
+            count = 0;
+            for (int i = 0; i < lattice.size; i++) {
+                if (outlet[i] == 0) continue;
+                if (count == roots.length) roots = java.util.Arrays.copyOf(roots, count * 2);
+                roots[count++] = i;
+            }
+        } else {
+            parallel.forTasks(ROOT_BANDS, this::collectRootBand);
+            count = 0;
+            for (int b = 0; b < ROOT_BANDS; b++) count += bandLength[b];
+            if (count > roots.length) roots = java.util.Arrays.copyOf(roots, Math.max(count, roots.length * 2));
+            // Contiguous bands scanned upward concatenate in band order into the serial scan's index order.
+            int at = 0;
+            for (int b = 0; b < ROOT_BANDS; b++) {
+                System.arraycopy(bandRoots[b], 0, roots, at, bandLength[b]);
+                at += bandLength[b];
+            }
         }
         int rootCount = count;
         outletCount = count;
         int chunks = Math.max(1, Math.min(CHUNKS, rootCount));
         chunkCount = chunks;
-        int cut = cuts.detach(receiver, lattice, parallel.threads() <= 1 ? 0 : cutRoom(st, rootCount, chunks));
-        try {
-            // Each nonempty walk starts at two fixed slots. Workers only claim pages on overflow.
-            int firstPages = rootCount == 0 ? 0 : 2 * (chunks + cut);
-            ensurePages(0, firstPages);
-            usedPages = firstPages;
-            parallel.forTasks(cut + chunks, task -> {
-                int c = task - cut;
-                if (c < 0) cuts.walked(task, walk(chunks + task, 0, 1, cuts.node(task)));
-                else chunkLength[c] = walk(c, (int) ((long) rootCount * c / chunks), (int) ((long) rootCount * (c + 1) / chunks), -1);
-            });
-        } finally {
-            cuts.attach(receiver, lattice);
+        parallel.forTasks(chunks, c -> walkChunk(c, (int) ((long) rootCount * c / chunks), (int) ((long) rootCount * (c + 1) / chunks)));
+        int offset = 0;
+        for (int c = 0; c < chunks; c++) {
+            chunkStart[c] = offset;
+            offset += chunkLength[c];
         }
-        trimPages();
-        stackSize = cuts.place(chunks, chunkLength, chunkStart);
-        parallel.forTasks(cut + chunks, task -> {
-            int c = task - cut;
-            if (c < 0) copy(chunks + task, cuts.start(task), cuts.length(task));
-            else copy(c, chunkStart[c], chunkLength[c]);
-        });
-        java.util.Arrays.fill(pages, 0, allocatedPages, null);
-        if (rootCount == 0) releaseStackScratch();
-    }
-
-    /** Whether the link of a node in direction {@code k} stays on the lattice. */
-    static boolean inside(Lattice lattice, int node, int k) {
-        int x = node % lattice.width + Lattice.DX[k], z = node / lattice.width + Lattice.DZ[k];
-        return x >= 0 && z >= 0 && x < lattice.width && z < lattice.height;
-    }
-
-    private boolean hasDonor(int node, boolean border) {
-        for (int k = 0; k < 8; k++) {
-            if (border && !inside(lattice, node, k)) continue;
-            if (receiver[node + lattice.offset[k]] == node) return true;
-        }
-        return false;
+        chunkStart[chunks] = offset;
+        stackSize = offset;
+        parallel.forTasks(chunks, c -> System.arraycopy(chunkNodes[c], 0, stack, chunkStart[c], chunkLength[c]));
     }
 
     /** Outlets of the index band b of ROOT_BANDS equal bands, in index order. */
     private void collectRootBand(int b) {
         int from = (int) ((long) lattice.size * b / ROOT_BANDS);
         int to = (int) ((long) lattice.size * (b + 1) / ROOT_BANDS);
-        int len = 0, w = lattice.width, last = lattice.size - w;
-        for (int i = from, x = from % w; i < to; i++, x++) {
-            if (x == w) x = 0;
-            if (receiver[i] < 0 && hasDonor(i, x == 0 || x == w - 1 || i < w || i >= last)) stack[from + len++] = i;
+        int[] nodes = bandRoots[b] == null ? new int[64] : bandRoots[b];
+        int len = 0;
+        for (int i = from; i < to; i++) {
+            if (outlet[i] == 0) continue;
+            if (len == nodes.length) nodes = java.util.Arrays.copyOf(nodes, len * 2);
+            nodes[len++] = i;
         }
+        bandRoots[b] = nodes;
         bandLength[b] = len;
     }
 
-    // The subtree of a cut node stands right behind it, before the rest of the walk that met it.
-    private void copy(int walk, int start, int length) {
-        if (length == 0) return;
-        int[] out = pages[2 * walk];
-        for (int done = 0, link = cuts.first(walk); done < length; link++) {
-            boolean cut = cuts.met(link, walk);
-            for (int end = cut ? cuts.position(cuts.cut(link)) + 1 : length; done < end; ) {
-                int at = done % PAGE, count = Math.min(PAGE - at, end - done);
-                System.arraycopy(out, at, stack, start + done, count);
-                done += count;
-                if (at + count == PAGE && done < length) out = pages[out[NEXT]];
-            }
-            if (cut) start += cuts.size(cuts.cut(link));
-        }
-    }
-
-    /**
-     * Walks from the outlets of a chunk, or from the donors of the cut node {@code head}, which its own walk leaves out.
-     * Returns the number of nodes.
-     */
-    private int walk(int walk, int rootFrom, int rootTo, int head) {
-        if (rootFrom == rootTo) return 0;
-        int[] out = pages[2 * walk];
-        int pendingPage = 2 * walk + 1;
-        int[] pending = pages[pendingPage];
-        pending[PREVIOUS] = pending[NEXT] = -1;
-        int full = 0, len = 0;
+    private void walkChunk(int c, int rootFrom, int rootTo) {
+        int[] out = chunkNodes[c] == null ? new int[256] : chunkNodes[c];
+        int[] pending = chunkPending[c] == null ? new int[64] : chunkPending[c];
+        int len = 0;
         int[] off = lattice.offset;
         int w = lattice.width;
         int h = lattice.height;
         for (int q = rootFrom; q < rootTo; q++) {
             int top = 0;
-            pending[top++] = head < 0 ? stack[q] : head;
-            while (true) {
-                if (top == 0) {
-                    if (pending[PREVIOUS] < 0) break;
-                    pendingPage = pending[PREVIOUS];
-                    pending = pages[pendingPage];
-                    top = PAGE;
-                }
-                int node = pending[--top], donorOf = node;
-                if (node == head) donorOf = ~node;
-                else {
-                    if (len == PAGE) {
-                        out[NEXT] = overflowPage();
-                        out = pages[out[NEXT]];
-                        full += PAGE;
-                        len = 0;
-                    }
-                    out[len++] = node;
-                }
-                boolean hidden = false;
+            pending[top++] = roots[q];
+            while (top > 0) {
+                int node = pending[--top];
+                if (len == out.length) out = java.util.Arrays.copyOf(out, len * 2);
+                out[len++] = node;
+                if (top + 8 > pending.length) pending = java.util.Arrays.copyOf(pending, pending.length * 2);
                 boolean edge = receiver[node] < 0 && lattice.onBorder(node);
                 int x = node % w;
                 int zz = node / w;
@@ -417,48 +192,33 @@ public final class FlowRouting {
                         int nz = zz + Lattice.DZ[k];
                         if (nx < 0 || nz < 0 || nx >= w || nz >= h) continue;
                     }
-                    int j = node + off[k], r = receiver[j];
-                    if (r != donorOf) {
-                        hidden |= r == ~node;
-                        continue;
-                    }
-                    if (top == PAGE) {
-                        // A popped page stays attached to this stack until the chunk is done.
-                        if (pending[NEXT] < 0) {
-                            pending[NEXT] = overflowPage();
-                            int[] next = pages[pending[NEXT]];
-                            next[PREVIOUS] = pendingPage;
-                            next[NEXT] = -1;
-                        }
-                        pendingPage = pending[NEXT];
-                        pending = pages[pendingPage];
-                        top = 0;
-                    }
-                    pending[top++] = j;
+                    int j = node + off[k];
+                    if (receiver[j] == node) pending[top++] = j;
                 }
-                if (hidden) cuts.meet(walk, node, full + len - 1);
             }
         }
-        return full + len;
+        chunkNodes[c] = out;
+        chunkPending[c] = pending;
+        chunkLength[c] = len;
     }
 
-    /** Runoff-weighted drainage area in blocks^2, accumulated upstream-first within each chunk. */
+    /** Rain-weighted drainage area in blocks^2, accumulated upstream-first within each chunk. */
     public void accumulateArea(ErosionState st, RowParallel parallel) {
         accumulateArea(st, parallel, 1.0);
     }
 
     void accumulateArea(ErosionState st, RowParallel parallel, double rainMultiplier) {
         double cell = lattice.cellArea() * rainMultiplier;
-        float[] runoff = st.runoff;
+        float[] rain = st.rain;
         byte[] flags = st.flags;
         int w = lattice.width;
         parallel.forRows(lattice.height, (a, b) -> {
             for (int i = a * w, e = b * w; i < e; i++) {
-                area[i] = (flags[i] & NodeFlags.BASE) != 0 ? 0f : (float) (cell * runoff[i]);
+                area[i] = (flags[i] & NodeFlags.BASE) != 0 ? 0f : (float) (cell * rain[i]);
             }
         });
-        cuts.upstreamFirst(this, parallel, (c, from, to) -> {
-            for (int k = to - 1; k >= from; k--) {
+        parallel.forTasks(chunkCount, c -> {
+            for (int k = chunkStart[c + 1] - 1, e = chunkStart[c]; k >= e; k--) {
                 int i = stack[k];
                 int r = receiver[i];
                 if (r >= 0) area[r] += area[i];

@@ -2,23 +2,18 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.world;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
@@ -34,16 +29,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredFormReaders;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
- * The raster-level version checks behind the binding. An unsupported stored form or producer for that form
- * is refused by the stored-form reader, bundle export and world repository alike.
+ * The raster-level version checks behind the binding: a raster whose header names another stored form or algorithm than this build
+ * (revision 4 wrote 4 and 4, revision 3 wrote 3 and 3, revision 2 wrote 2 and 2) is refused by its version, by the stored-form reader, the bundle export and the world repository alike.
  */
 class StoredFormVersionRefusalTest {
 	private static final long SEED = 0x2345_6789_abcd_ef2aL;
@@ -57,35 +49,13 @@ class StoredFormVersionRefusalTest {
 	@TempDir
 	Path temp;
 
-	@Test
-	void publishedAndCurrentProducersRemainReadableAcrossTheGap() throws IOException, StoredLandmassException {
-		int form = StoredFormFiles.STORED_FORM_VERSION;
-		int delivery = StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
-		assertEquals(delivery, StoredFormFiles.PROD_ALGORITHM_VERSION);
-		var source = new StoredForm.Header(form, -32, 64, 16, 17, 17, SEA, new ReadParameters());
-		var current = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
-		assertEquals(delivery, current.prodAlgorithmVersion());
-		for (int producer : new int[]{StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, delivery}) {
-			assertTrue(StoredFormReaders.reads(form, producer));
-			assertTrue(StoredFormReaders.require(DOMAIN, form, producer).reads(producer));
-			var encoded = producer == delivery ? current : new RasterContainer.Header(form, producer, DOMAIN, -32, 64, 16, 17, 17, SEA,
-				current.readParameters(), UNITS, StoredForm.TILE, StoredForm.APRON_LO, StoredForm.APRON_HI, 1, 1, STORED, INPUT);
-			assertEquals(form, StoredFormFiles.readHeader(encoded).version);
-		}
-	}
-
 	@ParameterizedTest
-	@MethodSource("rasterVersions")
+	@CsvSource({ "4, 5, stored form, 4, 5, OLDER", "3, 3, stored form, 3, 5, OLDER", "2, 2, stored form, 2, 5, OLDER", "5, 5, algorithm, 5, 11, OLDER", "5, 6, algorithm, 6, 11, OLDER", "5, 7, algorithm, 7, 11, OLDER",
+		"5, 8, algorithm, 8, 11, OLDER", "5, 9, algorithm, 9, 11, OLDER", "6, 6, stored form, 6, 5, NEWER", "5, 10, algorithm, 10, 11, OLDER", "5, 12, algorithm, 12, 11, NEWER" })
 	void aRasterOfAnotherVersionIsRefusedByItsVersion(int storedForm, int algorithm, String layer, int found, int supported,
 		VersionDirection direction) throws IOException {
-		if (storedForm == StoredFormFiles.STORED_FORM_VERSION) {
-			assertFalse(StoredFormReaders.reads(storedForm, algorithm));
-			var refused = assertThrowsExactly(StoredLandmassException.class,
-				() -> StoredFormReaders.require(DOMAIN, storedForm, algorithm));
-			assertEquals(StoredLandmassException.Reason.UNSUPPORTED_VERSION, refused.reason());
-			assertEquals(direction, refused.versionDirection());
-		}
+		assertEquals(5, StoredFormFiles.STORED_FORM_VERSION);
+		assertEquals(11, StoredFormFiles.PROD_ALGORITHM_VERSION);
 		var header = header(storedForm, algorithm);
 		assertMismatch(assertThrowsExactly(UnsupportedArtifactVersionException.class, () -> StoredFormFiles.readHeader(header)),
 			"Fluvial raster", layer, found, supported);
@@ -107,51 +77,7 @@ class StoredFormVersionRefusalTest {
 		var failure = assertThrows(FluvialOverlayUnavailableException.class, () -> FluvialRepository.verify(this.temp.resolve("store"), manifest.key(), expected));
 		assertEquals(Reason.UNSUPPORTED_VERSION, failure.reason(), failure.getMessage());
 		assertEquals(direction, failure.versionDirection(), failure.getMessage());
-		assertTrue(failure.getMessage().contains("Fluvial raster " + layer + ": unsupported version " + found + " (this build reads " + supported + ")"),
-			failure.getMessage());
-	}
-
-	private static Stream<Arguments> rasterVersions() throws IOException {
-		int legacyForm = StoredForm.LEGACY_VERSION;
-		int legacyAlgorithm = StoredFormFiles.LEGACY_PROD_ALGORITHM_VERSION;
-		int currentForm = StoredFormFiles.STORED_FORM_VERSION;
-		int currentAlgorithm = StoredFormFiles.PROD_ALGORITHM_VERSION;
-		return Stream.of(
-			archivedStoredForm("revision-4-landscape"),
-			archivedStoredForm("revision-3-landscape"),
-			archivedStoredForm("revision-2-landscape"),
-			algorithmMismatch(legacyForm, legacyAlgorithm - 6, legacyAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(legacyForm, legacyAlgorithm - 5, legacyAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(legacyForm, legacyAlgorithm - 4, legacyAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(legacyForm, legacyAlgorithm - 3, legacyAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(legacyForm, legacyAlgorithm - 2, legacyAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(legacyForm, legacyAlgorithm - 1, legacyAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(legacyForm, legacyAlgorithm + 1, legacyAlgorithm, VersionDirection.NEWER),
-			storedFormMismatch(legacyForm + 1, legacyAlgorithm - 5, VersionDirection.OLDER),
-			storedFormMismatch(currentForm + 1, currentAlgorithm + 1, VersionDirection.NEWER),
-			algorithmMismatch(currentForm, StoredFormFiles.PREVIOUS_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(currentForm, StoredFormFiles.MATERIAL_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(currentForm, StoredFormFiles.RETREAT_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(currentForm, StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, currentAlgorithm, VersionDirection.OLDER),
-			algorithmMismatch(currentForm, currentAlgorithm + 1, currentAlgorithm, VersionDirection.NEWER));
-	}
-
-	private static Arguments archivedStoredForm(String fixture) throws IOException {
-		String path = "/fluvial/" + fixture + "/" + WorldFluvialBinding.BUNDLE_DIRECTORY + "/" + WorldFluvialBinding.FILE_NAME;
-		try (var archive = StoredFormVersionRefusalTest.class.getResourceAsStream(path)) {
-			assertNotNull(archive, path);
-			var header = new DataInputStream(archive);
-			header.skipNBytes(6L * Integer.BYTES);
-			return storedFormMismatch(header.readInt(), header.readInt(), VersionDirection.OLDER);
-		}
-	}
-
-	private static Arguments storedFormMismatch(int storedForm, int algorithm, VersionDirection direction) {
-		return Arguments.of(storedForm, algorithm, "stored form", storedForm, StoredFormFiles.STORED_FORM_VERSION, direction);
-	}
-
-	private static Arguments algorithmMismatch(int storedForm, int algorithm, int supported, VersionDirection direction) {
-		return Arguments.of(storedForm, algorithm, "algorithm", algorithm, supported, direction);
+		assertTrue(failure.getMessage().contains("holds stored form " + storedForm + " of algorithm " + algorithm + " (this build reads 5 of 11)"), failure.getMessage());
 	}
 
 	private static RasterContainer.Header header(int storedForm, int algorithm) {

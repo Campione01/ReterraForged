@@ -31,6 +31,18 @@ public class Slider extends AbstractSliderButton {
 		this.value = value;
 		this.updateMessage();
 	}
+
+	/** Updates the legal range while retaining the nearest legal actual value. */
+	public void setRange(double min, double max, double actualValue) {
+		if (!Double.isFinite(min) || !Double.isFinite(max) || max < min) {
+			throw new IllegalArgumentException("Invalid slider range: " + min + ".." + max);
+		}
+		this.min = min;
+		this.max = max;
+		double clamped = Math.clamp(actualValue, min, max);
+		this.value = this.getSliderValue((float) clamped);
+		this.updateMessage();
+	}
     
     public double getValue() {
     	return this.value;
@@ -45,7 +57,8 @@ public class Slider extends AbstractSliderButton {
 	}
     
     public double getSliderValue(float value) {
-    	return (Mth.clamp(value, this.min, this.max) - this.min) / (this.max - this.min);
+        if (this.max <= this.min) return 0.0D;
+    	return (Mth.clamp(value, (float) this.min, (float) this.max) - this.min) / (this.max - this.min);
     }
     
     public double getLerpedValue() {
@@ -53,7 +66,7 @@ public class Slider extends AbstractSliderButton {
     }
     
     public double lerpValue(double value) {
-    	return Mth.lerp(value, this.min, this.max);
+    	return this.max <= this.min ? this.min : Mth.lerp(value, this.min, this.max);
     }
     
     public double scaleValue(double value) {

@@ -7,6 +7,7 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,9 +22,8 @@ import com.google.gson.stream.JsonWriter;
 import com.mojang.serialization.JsonOps;
 
 import net.minecraft.util.GsonHelper;
-import raccoonman.reterraforged.test.TestJvm;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.test.HeavyJvmTestGuard;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /**
@@ -54,22 +54,20 @@ class PresetCodecGateTest {
 	@Test
 	void datapackFilesMatchTheReference() throws Exception {
 		Path result = Files.createTempFile("rtf-gate-datapack", ".txt");
-		Path output = result.resolveSibling(result.getFileName() + ".log");
 		try {
-			List<String> command = TestJvm.command("preset-datapack-gate", 3072);
+			List<String> command = new ArrayList<>();
+			command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+			command.add("-Xmx3g");
 			command.add("-cp");
 			command.add(System.getProperty("java.class.path"));
 			command.add(GateDatapackMain.class.getName());
 			command.add(result.toString());
 			// A Windows child inherits a below-normal priority class and the CPU affinity of this JVM.
-			Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start();
-			try {
-				if (!TestDeadlines.await(process, 10, TimeUnit.MINUTES) || process.exitValue() != 0) {
-					throw new AssertionError("Datapack gate JVM failed; " + TestDeadlines.processState(process)
-						+ "\n" + Files.readString(output));
-				}
-			} finally {
-				if (process.isAlive()) process.destroyForcibly().waitFor();
+			HeavyJvmTestGuard.await("preset-datapack-gate");
+			Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+			byte[] log = process.getInputStream().readAllBytes();
+			if (!process.waitFor(10, TimeUnit.MINUTES) || process.exitValue() != 0) {
+				throw new AssertionError("Datapack gate JVM failed:\n" + new String(log, StandardCharsets.UTF_8));
 			}
 			Map<String, String> entries = new LinkedHashMap<>();
 			for (String line : Files.readAllLines(result, StandardCharsets.UTF_8)) {
@@ -80,7 +78,6 @@ class PresetCodecGateTest {
 			}
 			GateGolden.check("g1-datapack-files", entries);
 		} finally {
-			Files.deleteIfExists(output);
 			Files.deleteIfExists(result);
 		}
 	}

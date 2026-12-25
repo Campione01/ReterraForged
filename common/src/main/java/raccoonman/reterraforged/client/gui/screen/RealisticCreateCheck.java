@@ -30,6 +30,10 @@ public final class RealisticCreateCheck {
 	 * binding that decides and the seed. Any change to them needs another check.
 	 */
 	public record Key(List<String> packs, List<String> files, ArtifactFingerprint binding, long seed) {
+		public Key {
+			packs = List.copyOf(packs);
+			files = List.copyOf(files);
+		}
 	}
 
 	@FunctionalInterface
@@ -93,7 +97,6 @@ public final class RealisticCreateCheck {
 		private volatile int landmasses;
 		private volatile int landmassesDone;
 		private volatile long payloadBytes;
-		private volatile long bytesVerified;
 		private volatile long bytesRead;
 
 		Job(Key key, long pressedNanos) {
@@ -124,12 +127,7 @@ public final class RealisticCreateCheck {
 		}
 
 		@Override
-		public void bytes(long verified) {
-			this.bytesVerified = verified;
-		}
-
-		@Override
-		public void bytesRead(long read) {
+		public void bytes(long read) {
 			this.bytesRead = read;
 		}
 
@@ -158,10 +156,10 @@ public final class RealisticCreateCheck {
 			return this.landmassesDone;
 		}
 
-		/** The share of the payload bytes verified so far, from 0 to 1; bytes the check reads again do not move it. */
+		/** The share of the payload bytes read so far, from 0 to 1. */
 		public float fraction() {
 			long total = this.payloadBytes;
-			return total <= 0 ? 0.0F : (float) Math.min(1.0, (double) this.bytesVerified / total);
+			return total <= 0 ? 0.0F : (float) Math.min(1.0, (double) this.bytesRead / total);
 		}
 
 		long elapsedMillis() {
@@ -170,7 +168,7 @@ public final class RealisticCreateCheck {
 
 		String summary() {
 			return "checks without payloads " + this.cheapMillis + " ms; " + this.outlineFilesDone + "/" + this.outlineFiles + " outline files, " + this.landmassesDone + "/" + this.landmasses
-				+ " landmasses, " + this.bytesVerified + " of " + this.payloadBytes + " payload bytes verified, " + this.bytesRead + " bytes read";
+				+ " landmasses, " + this.bytesRead + " of " + this.payloadBytes + " payload bytes";
 		}
 	}
 
@@ -195,14 +193,15 @@ public final class RealisticCreateCheck {
 	 * passed before. Otherwise the full check starts, unless one is on its way, and {@code resources} stay open until it ends.
 	 */
 	public static boolean proceed(State state, Key key, FullCheck check, AutoCloseable resources, Host host, long pressedNanos) {
-		if (key.equals(state.passed)) {
-			close(resources);
-			return true;
-		}
 		if (state.running != null) {
 			close(resources);
 			return false;
 		}
+		if (key.equals(state.passed)) {
+			close(resources);
+			return true;
+		}
+		state.passed = null;
 		Job job = new Job(key, pressedNanos);
 		state.running = job;
 		host.later(PROGRESS_DELAY_MILLIS, () -> {

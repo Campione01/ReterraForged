@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.widget;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -16,6 +17,10 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 	
     public WidgetList(Minecraft minecraft, int i, int j, int k, int l) {
         super(minecraft, i, j, k, l);
+    }
+
+    public void setEntries(Collection<Entry<T>> entries) {
+        super.replaceEntries(entries);
     }
 
     public void select(T widget) {

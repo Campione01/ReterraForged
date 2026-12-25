@@ -26,10 +26,6 @@ public final class BlockSample {
     public static final byte PALEOCHANNEL = 12;
     /** Revision 5d: a dry terrace tread. */
     public static final byte TERRACE = 13;
-    /** New land that a river has built in the sea before its mouth, see {@link RiverDeltas}. Absolute height, dry. */
-    public static final byte DELTA = 14;
-    /** Wetted cell of an arm between that land: absolute bed, water at sea level, {@link #channelWidth} set, no {@link #stream}. */
-    public static final byte DELTA_ARM = 15;
 
     /** False: the overlay does not decide this block (the rest of this sample is base height and no water). */
     public boolean owned;
@@ -59,7 +55,6 @@ public final class BlockSample {
     public int entrenched = -1;
     /** Whether the chosen valley side samples a hard bed of the banded profile. */
     public boolean cliffBand;
-    boolean softBankSupport;
     /** Dry height before the absolute floor (base + correction with floor damping and bank blend), NaN when wetted. */
     public double relative;
     /** Absolute floor applied to dry ground next to water (bank or shore), NaN when none. */
@@ -72,28 +67,12 @@ public final class BlockSample {
     public double sideCut;
     /** Revision 5b: alluvium thickness at the nearest lattice node, blocks (0 where the stored form has none). */
     public double alluvium;
-    /** Accepted world-column placement, or null for the ordinary reader path. */
-    public BlockFacts.Column exactColumn;
-
-    // Used only for the caller's detailed point query. Scalar placement keeps its existing outputs.
-    boolean pointDetail;
-    int geometrySegment;
-    double geometryParameter;
-    long depositSource;
-    double laidThickness;
-
-    // Untrusted insertion point only. Every read validates against the current packed keys.
-    int nextExact;
 
     /** Last sparse-join window for this caller's reused sample. */
     DrainageTile joinTile;
     int joinZ;
     int joinFrom;
     int joinTo;
-
-    /** The cell of the deltas that was asked for last, and its number there, -1 without one. */
-    Object deltaSource;
-    int deltaCellX, deltaCellZ, deltaCell;
 
     final double[] wu = new double[4];
     final double[] wv = new double[4];
@@ -106,9 +85,9 @@ public final class BlockSample {
     /** Scratch for a partially limited terrace floor that is absent in the reference. */
     BlockSample withoutTerraces;
     int candidateCount;
-    /** The segments around the squares read last, null before the first block near a channel. */
-    ChannelWindow[] windows;
-    /** Segment and parameter that wet this block or the neighbour asked for last, and those of the highest neighbour. */
+    /** Segment and parameter that gave the last wetted neighbour its level, and those of the highest one. */
+    int currentSegment;
+    double currentParameter;
     int waterSegment;
     double waterParameter;
     int ringSegment;
@@ -117,13 +96,6 @@ public final class BlockSample {
     double sideMost;
     double sideShare;
     double sideWide;
-    // SECTION keeps the two binding segments separately from the hydrologic winner.
-    int highSegment, lowSegment;
-    double highT, highEdge, highTop, highBound;
-    double lowT, lowEdge, lowTop, lowBound;
-
-    int supportCenter;
-    boolean completeSupport;
     StoredForm.Tile rockTile;
     int rockRow;
     double rockHard;
@@ -144,11 +116,4 @@ public final class BlockSample {
     double edgeLevel;
     double edgeDx;
     double edgeDz;
-    /** Handed from phase to phase of {@link ColumnComposer}: its marks of the column, the B-spline of zFinal in blocks (NaN
-     * without a floor or lake in the support), the share of a limited terrace, and the floor beside channels and lakes in
-     * blocks (-inf when none). The two in the middle are set only on shaped ground. */
-    int shape;
-    double plannedHeight;
-    double terraceStrength;
-    double bankFloor;
 }

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
@@ -21,11 +22,17 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 
 class EditorSpawnSelectionTest {
+	@BeforeAll
+	static void bootstrapMinecraft() {
+		TestContexts.bootstrapMinecraft();
+	}
+
 	@Test
 	void spawnLandUsesBothStrictTerrainThresholdsAtTheExactBlock() {
 		int x = 24668, z = 18354;
@@ -49,8 +56,7 @@ class EditorSpawnSelectionTest {
 		var preset = Presets.makeRTFDefault();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		var initial = RealisticPreparation.draft(preset, 42);
-		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", initial.seed(), initial.inputFingerprint(), initial.settingsFingerprint(),
-			initial.islands(), initial.policy(), initial.fastMode(), initial.rillsEnabled(), initial.timeBudgetSeconds()));
+		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", initial.seed(), initial.inputFingerprint(), initial.settingsFingerprint()));
 		var redraws = new AtomicInteger();
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {

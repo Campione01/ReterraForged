@@ -115,11 +115,6 @@ public final class HydrologyScheduler implements java.util.concurrent.Executor, 
 		}
 	}
 
-	@Override
-	public boolean tryStart(Runnable leaf) {
-		return !this.closed.get() && !HydrologyWorkers.isWorker() && this.workers.tryExecute(this.priority, leaf);
-	}
-
 	private void runRange(int from, int to, BooleanSupplier cancelled, RangeTask task) {
 		checkOpen(cancelled);
 		task.run(from, to);

@@ -44,7 +44,7 @@ class PreparationRepositoryTest {
 				check.close();
 			}
 			var solved = HydrologySolver.solve(input);
-			baseline.set(solved.withCurrentStoredFormVersion());
+			baseline.set(solved);
 			return solved;
 		});
 		var ready = service.prepare(request, () -> false, ignored -> {});

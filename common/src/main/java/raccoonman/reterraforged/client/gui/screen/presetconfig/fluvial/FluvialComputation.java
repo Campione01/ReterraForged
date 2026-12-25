@@ -5,9 +5,6 @@ import java.util.function.Consumer;
 
 /** The REALISTIC computation as the editor drives it; the preparation service is adapted to this. */
 public interface FluvialComputation {
-	/** Diagnostic label from the frozen preset, independent of later edits. */
-	default String quality() { return "UNKNOWN"; }
-
 	/** Starts one run for the frozen draft. Progress may be reported from any thread. */
 	Job start(FluvialDraft request, Consumer<FluvialProgressSnapshot> progress);
 

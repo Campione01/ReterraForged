@@ -44,7 +44,7 @@ public final class LakeAudit {
         java.util.Arrays.fill(maxZ, -1);
         java.util.Arrays.fill(pit, -1);
         for (int i = 0; i < n; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0) continue;
             count[id]++;
             sx[id] += i % w;
@@ -57,9 +57,9 @@ public final class LakeAudit {
         }
         int[] perimeterOf = new int[st.lakeCount];
         for (int i = 0; i < n; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0) continue;
-            for (int d = 0; d < 8; d += 2) if (st.lakeId.get(i + lat.offset[d]) != id) perimeterOf[id]++;
+            for (int d = 0; d < 8; d += 2) if (st.lakeId[i + lat.offset[d]] != id) perimeterOf[id]++;
         }
         int max = 1;
         for (int c : count) max = Math.max(max, c);
@@ -77,7 +77,7 @@ public final class LakeAudit {
             l.centerZ = originZ + sz[k] / count[k] * lat.spacing;
             int perimeter = perimeterOf[k];
             l.compactness = perimeter == 0 ? 0 : 4.0 * Math.PI * count[k] / ((double) perimeter * perimeter);
-            l.arms = LakeShape.measure(lat, node -> bed[node], pit[k], Float.POSITIVE_INFINITY, st.lakeId::get, k, scratch).arms;
+            l.arms = LakeShape.measure(lat, bed, pit[k], Float.POSITIVE_INFINITY, st.lakeId, k, scratch).arms;
             l.straightShare = straightShare(st, k, minX[k], maxX[k], minZ[k], maxZ[k]);
             out.add(l);
         }
@@ -99,7 +99,7 @@ public final class LakeAudit {
             maxD = Math.max(maxD, dist[c]);
             for (int k = 0; k < 8; k++) {
                 int j = c + off[k];
-                if (st.lakeId.get(j) != id || visited[j] == v1) continue;
+                if (st.lakeId[j] != id || visited[j] == v1) continue;
                 visited[j] = v1;
                 dist[j] = dist[c] + 1;
                 queue[tail++] = j;
@@ -121,7 +121,7 @@ public final class LakeAudit {
                 int c = queue[head++];
                 for (int k = 0; k < 8; k++) {
                     int j = c + off[k];
-                    if (st.lakeId.get(j) != id || visited[j] != v1 || dist[j] <= threshold) continue;
+                    if (st.lakeId[j] != id || visited[j] != v1 || dist[j] <= threshold) continue;
                     visited[j] = v2;
                     queue[tail++] = j;
                 }
@@ -144,7 +144,7 @@ public final class LakeAudit {
             for (int z = Math.max(1, minZ); z <= Math.min(h - 2, maxZ); z++) {
                 int run = 0;
                 for (int x = minX; x <= maxX + 1; x++) {
-                    boolean edge = x <= maxX && st.lakeId.get(z * w + x) == id && st.lakeId.get((z + side) * w + x) != id;
+                    boolean edge = x <= maxX && st.lakeId[z * w + x] == id && st.lakeId[(z + side) * w + x] != id;
                     if (edge) {
                         run++;
                         total++;
@@ -157,7 +157,7 @@ public final class LakeAudit {
             for (int x = Math.max(1, minX); x <= Math.min(w - 2, maxX); x++) {
                 int run = 0;
                 for (int z = minZ; z <= maxZ + 1; z++) {
-                    boolean edge = z <= maxZ && st.lakeId.get(z * w + x) == id && st.lakeId.get(z * w + x + side) != id;
+                    boolean edge = z <= maxZ && st.lakeId[z * w + x] == id && st.lakeId[z * w + x + side] != id;
                     if (edge) {
                         run++;
                         total++;

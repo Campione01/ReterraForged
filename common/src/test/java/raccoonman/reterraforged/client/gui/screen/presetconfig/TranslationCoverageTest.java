@@ -34,7 +34,6 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor;
-import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 
@@ -65,18 +64,11 @@ public class TranslationCoverageTest {
 		List<String> realistic = List.of(RTFTranslationKeys.GUI_REALISTIC_SETTINGS_TITLE, RTFTranslationKeys.GUI_BUTTON_HYDROLOGY_MODE, Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_HYDROLOGY_MODE),
 			RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND, Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND), RTFTranslationKeys.GUI_LABEL_REALISTIC,
 			RTFTranslationKeys.GUI_LABEL_REALISTIC_OFF, RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_ISLAND, RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_STAGE,
-			RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_OVERALL,
 			RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_TIME, RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_ESTIMATING, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OFF,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_NO_LAND, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_NO_BASIN, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY_LOWER, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_EXCLUDED, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_UNREADABLE,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_TERRAIN_TYPES, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_RIVER_MAPS, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OCEAN_GUARD,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OCEAN_GUARD_NO_COORDINATES, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_ISLAND_NOT_ENCLOSED,
-			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_FULL_MODE_TOO_LARGE,
-			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_ADAPTIVE_SUPPORT_UNCERTIFIED,
-			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_TEMPORARY_FILE_IO,
-			RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLAND, RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLANDS,
-			RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_KEPT_ISLAND, RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_KEPT_ISLANDS,
-			RTFTranslationKeys.GUI_HYDROLOGY_REASON_PREFIX + HydrologySnapshot.Reason.ADAPTIVE_SUPPORT_UNCERTIFIED.name(),
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_SPAWN_NOT_ON_LAND, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_SPAWN_NOT_ON_ISLAND,
 			RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_TITLE, RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_TITLE,
 			RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_USE_SEED, RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_TOAST, RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_PREVIOUS,
@@ -161,7 +153,7 @@ public class TranslationCoverageTest {
 		for (String key : List.of(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_NEWER,
 			RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_UNSUPPORTED, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED,
 			RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_MISMATCH, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_MEMORY)) {
-			assertTrue(chinese.get(key).getAsString().contains("\u8FD9\u4E2A\u4E16\u754C\u7684\u771F\u5B9E\u6C34\u6587\u5730\u8C8C"), "zh " + key + " names this world's landscape");
+			assertTrue(chinese.get(key).getAsString().contains("\u8FD9\u4E2A\u4E16\u754C\u7684 REALISTIC \u5730\u8C8C"), "zh " + key + " names this world's landscape");
 			assertTrue(english.get(key).getAsString().contains("this world's REALISTIC landscape") || english.get(key).getAsString().startsWith("This world's REALISTIC landscape"),
 				"en " + key);
 		}
@@ -175,7 +167,7 @@ public class TranslationCoverageTest {
 				|| english.get(key).getAsString().startsWith("The landscape in the selected datapack"), "en " + key);
 		}
 		// The coordinator's drafts, adjusted to the Create World labels Data Packs and Customize.
-		assertEquals("\u8FD9\u4E2A\u4E16\u754C\u7684\u771F\u5B9E\u6C34\u6587\u5730\u8C8C\u7531\u65E7\u7248\u672C\u751F\u6210\uFF0C\u5F53\u524D\u7248\u672C\u65E0\u6CD5\u8BFB\u53D6\u3002",
+		assertEquals("\u8FD9\u4E2A\u4E16\u754C\u7684 REALISTIC \u5730\u8C8C\u7531\u65E7\u7248\u672C\u751F\u6210\uFF0C\u5F53\u524D\u7248\u672C\u65E0\u6CD5\u8BFB\u53D6\u3002",
 			chinese.get(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER).getAsString());
 		assertEquals("\u4E16\u754C\u6CA1\u6709\u88AB\u6539\u52A8\u3002\u8BF7\u7528\u751F\u6210\u5B83\u7684\u7248\u672C\u6253\u5F00\uFF0C\u6216\u521B\u5EFA\u65B0\u4E16\u754C\u3002",
 			chinese.get(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER_REMEDY).getAsString());
@@ -217,45 +209,6 @@ public class TranslationCoverageTest {
 			assertFalse(chinese.get(key).getAsString().startsWith(" "), key);
 		}
 		assertDatagenMatches(output, english, keys);
-	}
-
-	// Below sea level the badlands option gives an ocean biome (FakeWaterBiomeResolver), so its name and help say ocean, not river.
-	@Test
-	void theBadlandsOptionNamesTheOceanItGives(@TempDir Path output) throws Exception {
-		String button = RTFTranslationKeys.GUI_BUTTON_BADLANDS_FAKE_OCEANS;
-		List<String> keys = List.of(button, Tooltips.translationKey(button));
-		JsonObject english = lang("en_us");
-		JsonObject chinese = lang("zh_cn");
-		assertEquals("Badlands Fake Oceans", english.get(button).getAsString());
-		assertEquals("恶地假海洋", chinese.get(button).getAsString());
-		for (String key : keys) {
-			String en = english.get(key).getAsString().toLowerCase(Locale.ROOT);
-			String zh = chinese.get(key).getAsString();
-			assertTrue(en.contains("ocean") && !en.contains("river"), "en " + key + ": " + en);
-			assertTrue(zh.contains("海洋") && !zh.contains("河流"), "zh " + key + ": " + zh);
-		}
-		assertDatagenMatches(output, english, keys);
-	}
-
-	// The Chinese continent help names each value as its button shows it, not by the English constant; the file has no BOM.
-	@Test
-	void theChineseContinentHelpNamesTheValuesAsTheButtonsDo() throws Exception {
-		JsonObject chinese = lang("zh_cn");
-		// The values each button cycles through (WorldSettingsPage).
-		List<List<? extends Enum<?>>> cycles = List.of(List.of(DistanceFunction.values()),
-			List.of(ContinentType.MULTI, ContinentType.SINGLE, ContinentType.MULTI_IMPROVED));
-		List<String> buttons = List.of(RTFTranslationKeys.GUI_BUTTON_CONTINENT_SHAPE, RTFTranslationKeys.GUI_BUTTON_CONTINENT_TYPE);
-		for (int i = 0; i < buttons.size(); i++) {
-			String help = chinese.get(Tooltips.translationKey(buttons.get(i))).getAsString();
-			assertFalse(help.matches("(?s).*[A-Z_]{4,}.*"), "no English constant in " + help);
-			for (Enum<?> value : cycles.get(i)) {
-				assertTrue(help.contains("\n" + chinese.get(RTFTranslationKeys.enumValue(value)).getAsString() + "："), value + " in " + help);
-			}
-		}
-		try (InputStream stream = TranslationCoverageTest.class.getResourceAsStream("/assets/reterraforged/lang/zh_cn.json")) {
-			byte[] head = stream.readNBytes(3);
-			assertFalse(head[0] == (byte) 0xEF && head[1] == (byte) 0xBB && head[2] == (byte) 0xBF, "zh_cn.json starts without a BOM");
-		}
 	}
 
 	private static void assertDatagenMatches(Path output, JsonObject english, List<String> keys) {

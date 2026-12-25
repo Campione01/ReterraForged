@@ -19,10 +19,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
@@ -33,8 +31,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReserva
  * every lock until it has ended, then floods), and requests that wait for a flood hold no heap, so they never get the running
  * flood refused.
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 180 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 180, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceFloodHeapTest {
 	private static final String FLOOD_A = "flood-A";
 
@@ -96,13 +93,13 @@ class CanonicalSourceFloodHeapTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.SEARCHED && Thread.currentThread().getName().equals(FLOOD_A)) {
 					searchedA.countDown();
-					try { TestDeadlines.await(bTried, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { bTried.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 				}
 				// B's retry at the end of its search, with its whole workspace reserved.
 				if (stage == FloodStage.SEARCHED && Thread.currentThread() == self && retrying.get()) ranksOfTheRetry.set(world.reservations.ranks());
 			});
 			var a = pool.submit(() -> world.source.discoverCell(0, 0, LocalSeaRules.PROVISIONAL.trigger()));
-			assertTrue(TestDeadlines.await(searchedA, 60, TimeUnit.SECONDS));
+			assertTrue(searchedA.await(60, TimeUnit.SECONDS));
 			long heldByA = world.reservations.reserved();
 			assertTrue(heldByA > HeapReservations.FLOOR_BYTES, "the first flood holds a reservation: " + heldByA);
 			// A heap that fits one flood with a mebibyte to spare: B reads what A's allocated workspace has left of it.
@@ -120,7 +117,7 @@ class CanonicalSourceFloodHeapTest {
 			assertEquals(1, world.source.retry(refused, () -> world.source.discoverCell(40_000 / 16, 0, LocalSeaRules.PROVISIONAL.trigger())).plans().size());
 			// Review 2, minor 2: the retry keeps the place of the lookup that was refused; a lookup begun since would not be its senior.
 			assertEquals(java.util.List.of(shortage.seniority()), ranksOfTheRetry.get(), "the retry's reservation took a new place");
-			assertEquals(1, TestDeadlines.get(a, 60, TimeUnit.SECONDS).plans().size());
+			assertEquals(1, a.get(60, TimeUnit.SECONDS).plans().size());
 			assertTrue(world.reservations.peakReserved() < 2 * workspace, "both workspaces were admitted together: " + world.reservations.peakReserved());
 			assertEquals(0, world.reservations.live());
 		} finally {
@@ -131,19 +128,19 @@ class CanonicalSourceFloodHeapTest {
 
 	private static final String FLOOD_B = "flood-B";
 	/**
-	 * The tile claim at which B's flood is held. Its island's body lies in 24 by 24 tiles of 32 nodes; the peninsula adds a tile
-	 * every 32 nodes, in order. At this claim the body is searched and more than 1,024 nodes of the peninsula are left.
+	 * The tile claim at which B's flood is held. Its island's body lies in 16 by 16 tiles of 32 nodes; the peninsula adds a tile
+	 * every 32 nodes, in order. At the 273rd claim the body is searched and more than 1,024 nodes of the peninsula are left.
 	 */
-	private static final int HOLD_AT_CLAIM = 24 * 24 + 17;
+	private static final int HOLD_AT_CLAIM = 273;
 
 	/**
-	 * Two islands 40,000 blocks apart, 6,000 blocks each way from their middles (about 560,000 grid nodes each; a flood's search
-	 * workspace is about 15 MB). The eastern one has a peninsula one node wide and 1,800 nodes long: a flood from its middle searches
+	 * Two islands 40,000 blocks apart, 4,000 blocks each way from their middles (about 250,000 grid nodes each; a flood's search
+	 * workspace is 9 MiB). The eastern one has a peninsula one node wide and 1,800 nodes long: a flood from its middle searches
 	 * the body and then walks the peninsula node by node, hardly growing, for more than a thousand nodes.
 	 */
 	static boolean landWithPeninsula(int x, int z) {
-		return Math.abs(x) <= 6000 && Math.abs(z) <= 6000 || Math.abs(x - 40_000) <= 6000 && Math.abs(z) <= 6000
-			|| z == 0 && x > 40_000 + 6000 && x <= 40_000 + 6000 + 16 * 1800;
+		return Math.abs(x) <= 4000 && Math.abs(z) <= 4000 || Math.abs(x - 40_000) <= 4000 && Math.abs(z) <= 4000
+			|| z == 0 && x > 40_000 + 4000 && x <= 40_000 + 4000 + 16 * 1800;
 	}
 
 	/**
@@ -171,7 +168,7 @@ class CanonicalSourceFloodHeapTest {
 					if (stage == FloodStage.SEARCHED && !b) heldByA.set(alone.reservations.reserved());
 					if (b && (stage == FloodStage.CLAIMED_FIRST || stage == FloodStage.CLAIMED) && claims.incrementAndGet() == HOLD_AT_CLAIM) {
 						holding.countDown();
-						try { TestDeadlines.await(release, 60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+						try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 					}
 				});
 				assertEquals(1, alone.discover(0, 0).plans().size());
@@ -180,15 +177,14 @@ class CanonicalSourceFloodHeapTest {
 				long fixed = alone.source.peakFloodRequirementForTest() - alone.reservations.peakReserved();
 				long searchOfA = fixed + heldByA.get();
 				var b = pool.submit(() -> alone.source.discoverCell(40_000 / 16, 0, LocalSeaRules.PROVISIONAL.trigger()));
-				assertTrue(TestDeadlines.await(holding, 60, TimeUnit.SECONDS), "B's flood claimed its " + HOLD_AT_CLAIM + "th tile (it claimed " + claims.get() + ")");
+				assertTrue(holding.await(60, TimeUnit.SECONDS), "B's flood claimed its " + HOLD_AT_CLAIM + "th tile (it claimed " + claims.get() + ")");
 				heldByB = alone.reservations.reserved();
 				release.countDown();
-				assertEquals(1, TestDeadlines.get(b, 60, TimeUnit.SECONDS).plans().size());
+				assertEquals(1, b.get(60, TimeUnit.SECONDS).plans().size());
 				assertTrue(claims.get() >= HOLD_AT_CLAIM + 32, "more than 1,024 nodes of the peninsula were left: " + claims.get() + " claims");
-				// A's search beside B, with one more workspace of A to spare. A flood is admitted with 32 MB for the coarse land before it, which
-				// is free again when it searches: on a small island that alone is room for both, and B has no reason to give way.
-				heapOfA = searchOfA + heldByA.get() + heldByB;
-				assertTrue(heapOfA > admittedWith.get() + (1L << 20), "the islands are too small: " + heapOfA + " bytes hold both floods, " + admittedWith.get() + " admit one");
+				// Enough to admit A at all (a flood is admitted with more than a small search needs), and to hold A's search beside B
+				// with one more workspace of A to spare.
+				heapOfA = Math.max(admittedWith.get() + (1L << 20), searchOfA + heldByA.get() + heldByB);
 			} finally {
 				release.countDown();
 				pool.shutdownNow();
@@ -217,14 +213,14 @@ class CanonicalSourceFloodHeapTest {
 				try {
 					if (stage == FloodStage.CLAIMED_FIRST && thread.equals(FLOOD_A)) {
 						aHolding.countDown();
-						TestDeadlines.await(releaseA, 60, TimeUnit.SECONDS);
+						releaseA.await(60, TimeUnit.SECONDS);
 					} else if (stage == FloodStage.SEARCHED && thread.equals(FLOOD_A)) {
 						// A's search is over: it has grown to its whole workspace, and still holds it.
 						aGrown.countDown();
-						TestDeadlines.await(finishA, 60, TimeUnit.SECONDS);
+						finishA.await(60, TimeUnit.SECONDS);
 					} else if (thread.equals(FLOOD_B) && (stage == FloodStage.CLAIMED_FIRST || stage == FloodStage.CLAIMED) && claims.incrementAndGet() == HOLD_AT_CLAIM) {
 						bHolding.countDown();
-						TestDeadlines.await(releaseB, 60, TimeUnit.SECONDS);
+						releaseB.await(60, TimeUnit.SECONDS);
 					} else if (stage == FloodStage.SEARCHED && thread.equals(FLOOD_B)) {
 						bSearched.set(true);
 					}
@@ -240,7 +236,7 @@ class CanonicalSourceFloodHeapTest {
 					throw refused;
 				}
 			});
-			assertTrue(TestDeadlines.await(aHolding, 60, TimeUnit.SECONDS), "A, the older flood, holds its first tile");
+			assertTrue(aHolding.await(60, TimeUnit.SECONDS), "A, the older flood, holds its first tile");
 			var b = floods.submit(() -> {
 				try {
 					world.source.discoverCell(40_000 / 16, 0, LocalSeaRules.PROVISIONAL.trigger());
@@ -249,19 +245,19 @@ class CanonicalSourceFloodHeapTest {
 					return refused;
 				}
 			});
-			assertTrue(TestDeadlines.await(bHolding, 60, TimeUnit.SECONDS), "B was admitted beside A and has searched the body of its island");
+			assertTrue(bHolding.await(60, TimeUnit.SECONDS), "B was admitted beside A and has searched the body of its island");
 			assertTrue(world.reservations.reserved() >= heldByB, "B holds its workspace: " + world.reservations.reserved());
 			releaseA.countDown();
-			assertTrue(TestDeadlines.await(aGrown, 60, TimeUnit.SECONDS), "A grew to the end of its search beside B");
+			assertTrue(aGrown.await(60, TimeUnit.SECONDS), "A grew to the end of its search beside B");
 			releaseB.countDown();
-			LandmassUnavailableException gaveWay = TestDeadlines.get(b, 60, TimeUnit.SECONDS);
+			LandmassUnavailableException gaveWay = b.get(60, TimeUnit.SECONDS);
 			assertTrue(gaveWay != null, "B went on although the older flood needs its heap");
 			assertTrue(gaveWay.memoryRefusal() && gaveWay.getMessage().contains("gives way to an older flood"), gaveWay.getMessage());
 			assertInstanceOf(HeapReservations.Shortage.class, gaveWay.getCause());
 			assertTrue(world.source.waitsForOtherFloods(gaveWay));
 			assertTrue(!bSearched.get(), "B searched to the end of its peninsula before it gave way: its cancellation checks did not see the older flood's need");
 			finishA.countDown();
-			assertEquals(1, TestDeadlines.get(a, 60, TimeUnit.SECONDS).plans().size());
+			assertEquals(1, a.get(60, TimeUnit.SECONDS).plans().size());
 			assertTrue(!aRefused.get(), "the older flood was refused");
 			assertTrue(world.source.admitAgain(gaveWay), "B waited for A");
 			assertEquals(1, world.source.discoverCell(40_000 / 16, 0, LocalSeaRules.PROVISIONAL.trigger()).plans().size());
@@ -375,7 +371,7 @@ class CanonicalSourceFloodHeapTest {
 			world.topology().probeFloods(stage -> {
 				if (stage == FloodStage.CLAIMED_FIRST && Thread.currentThread().getName().equals(FLOOD_A)) {
 					floodHolding.countDown();
-					try { if (!TestDeadlines.await(allWaiting, 60, TimeUnit.SECONDS)) gaveUp.set(true); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+					try { if (!allWaiting.await(60, TimeUnit.SECONDS)) gaveUp.set(true); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
 					reservedWhileAllWait.set(world.reservations.reserved());
 				}
 				if (stage == FloodStage.YIELDED && !Thread.currentThread().getName().equals(FLOOD_A)) allWaiting.countDown();
@@ -388,7 +384,7 @@ class CanonicalSourceFloodHeapTest {
 					throw refused;
 				}
 			});
-			assertTrue(TestDeadlines.await(floodHolding, 60, TimeUnit.SECONDS));
+			assertTrue(floodHolding.await(60, TimeUnit.SECONDS));
 			var others = new java.util.ArrayList<java.util.concurrent.Future<LandmassSource.CellDiscovery>>();
 			for (int i = 0; i < waiters; i++) {
 				// Other cells of the same island, each in another 32-node tile.
@@ -402,8 +398,8 @@ class CanonicalSourceFloodHeapTest {
 					}
 				}));
 			}
-			assertEquals(1, TestDeadlines.get(first, 120, TimeUnit.SECONDS).plans().size());
-			for (var other : others) assertEquals(1, TestDeadlines.get(other, 120, TimeUnit.SECONDS).plans().size());
+			assertEquals(1, first.get(120, TimeUnit.SECONDS).plans().size());
+			for (var other : others) assertEquals(1, other.get(120, TimeUnit.SECONDS).plans().size());
 			assertTrue(!gaveUp.get(), "every other request met the flood and waited for it");
 			assertEquals(0, refusals.get(), "nobody was refused");
 			assertTrue(reservedWhileAllWait.get() < HeapReservations.FLOOR_BYTES, "heap reserved while 24 requests only waited: " + reservedWhileAllWait.get());

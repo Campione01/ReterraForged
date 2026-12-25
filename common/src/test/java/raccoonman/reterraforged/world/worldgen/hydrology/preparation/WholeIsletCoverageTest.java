@@ -2,7 +2,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,74 +16,54 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 
 class WholeIsletCoverageTest {
 	private static final IslandDomainFingerprint FINGERPRINT = new IslandDomainFingerprint("7".repeat(64));
 
 	@Test
-	void detachedIsletsHaveSeparateCoverageFromBothCoarsePlans() {
+	void allAssignedIsletsEnlargeTheSameCoarsePlanFromAnIsletOrCoarseStart() {
 		var terrain = terrain((x, z) -> square(x, z, 0) || square(x, z, 512)
 			|| x >= 160 && x <= 384 && z == 32 || x == 1024 && z == -16);
 		var ownA = resolve(terrain, 0, 0);
 		var ownB = resolve(terrain, 512, 0);
 		var fromIslet = resolve(terrain, 160, 32);
-		var fromOtherEnd = resolve(terrain, 384, 32);
-		var other = resolve(terrain, 1024, -16);
-		assertEquals(fromIslet.id(), fromOtherEnd.id());
-		assertEquals(4L, java.util.stream.Stream.of(ownA, ownB, fromIslet, other).map(HydrologyDomainDescriptor::id).distinct().count());
-		assertEquals(LandmassKind.FINE_ONLY, fromIslet.canonicalKind().orElseThrow());
-		assertEquals(LandmassKind.FINE_ONLY, other.canonicalKind().orElseThrow());
+		assertEquals(ownB.id(), fromIslet.id());
+		assertEquals(ownB.id(), resolve(terrain, 1024, -16).id());
 		for (boolean reverse : new boolean[] {false, true}) {
 			var first = prepared(reverse ? ownB : ownA, terrain);
 			var second = prepared(reverse ? ownA : ownB, terrain);
 			var a = reverse ? second : first;
 			var b = reverse ? first : second;
 			assertEquals(new HydrologyBounds(-16, -16, 16, 16), a.seedBounds());
-			assertEquals(new HydrologyBounds(496, -16, 528, 16), b.seedBounds());
+			assertEquals(new HydrologyBounds(160, -16, 1024, 32), b.seedBounds());
 			var preparedFromIslet = prepared(fromIslet, terrain);
-			var preparedFromOtherEnd = prepared(fromOtherEnd, terrain);
-			var preparedOther = prepared(other, terrain);
-			assertEquals(new HydrologyBounds(160, 32, 384, 32), preparedFromIslet.seedBounds());
-			assertEquals(preparedFromIslet.seedBounds(), preparedFromOtherEnd.seedBounds());
-			assertEquals(new HydrologyBounds(1024, -16, 1024, -16), preparedOther.seedBounds());
+			assertEquals(b.seedBounds(), preparedFromIslet.seedBounds());
 			assertEquals(1, a.geometryArtifacts().size());
-			assertEquals(1, b.geometryArtifacts().size());
-			assertEquals(1, preparedFromIslet.geometryArtifacts().size());
-			assertEquals(preparedFromIslet.geometryArtifacts().getFirst().key(), preparedFromOtherEnd.geometryArtifacts().getFirst().key());
+			assertEquals(3, b.geometryArtifacts().size());
+			assertEquals(b.geometryArtifacts().stream().map(binding -> binding.key()).toList(),
+				preparedFromIslet.geometryArtifacts().stream().map(binding -> binding.key()).toList());
 			for (int x = 160; x <= 384; x += 16) {
 				assertFalse(a.land(x, 32));
-				assertFalse(b.land(x, 32));
-				assertTrue(preparedFromIslet.land(x, 32));
+				assertTrue(b.land(x, 32), "entire islet belongs to B, including the end closer pointwise to A");
 			}
-			assertFalse(b.land(1024, -16));
-			assertFalse(preparedFromIslet.land(1024, -16));
-			assertTrue(preparedOther.land(1024, -16));
+			assertTrue(b.land(1024, -16));
 		}
 	}
 
 	@Test
-	void followsWholeIsletPast768AndKeepsOtherLandAndCoarseSeaDisjoint() {
+	void followsWholeIsletPast768ButRejectsADifferentIsletBeyondReach() {
 		var terrain = terrain((x, z) -> square(x, z, 0) || x >= 752 && x <= 1024 && z == 16 || x == 768 && z == -16);
 		var d = resolve(terrain, 0, 0);
 		var owner = prepared(d, terrain);
-		var islet = resolve(terrain, 752, 16);
-		var fine = prepared(islet, terrain);
-		assertEquals(islet.id(), resolve(terrain, 1024, 16).id());
-		assertNotEquals(d.id(), islet.id());
-		assertNotEquals(islet.id(), resolve(terrain, 768, -16).id());
-		assertEquals(new HydrologyBounds(-16, -16, 16, 16), owner.seedBounds());
-		assertEquals(new HydrologyBounds(752, 16, 1024, 16), fine.seedBounds());
-		assertEquals(1, owner.geometryArtifacts().size());
-		assertEquals(1, fine.geometryArtifacts().size());
-		assertFalse(owner.land(752, 16));
-		assertFalse(owner.land(1024, 16));
+		assertEquals(d.id(), resolve(terrain, 1024, 16).id());
+		assertEquals(new HydrologyBounds(-16, -16, 1024, 16), owner.seedBounds());
+		assertEquals(2, owner.geometryArtifacts().size());
+		assertTrue(owner.land(752, 16));
+		assertTrue(owner.land(1024, 16));
 		assertFalse(owner.land(768, -16));
-		assertTrue(fine.land(752, 16));
-		assertTrue(fine.land(1024, 16));
-		assertFalse(fine.land(768, -16));
 		assertTrue(owner.sea(768, 0));
-		assertFalse(fine.sea(768, 0));
 		assertFalse(owner.sea(776, 0));
 	}
 
@@ -122,44 +101,34 @@ class WholeIsletCoverageTest {
 	}
 
 	@Test
-	void cachedGeometryPreflightChecksLocalBudgetBeforeSamplingAndPublishesNothingOnRefusal() {
+	void preflightSeesTheUnionBeforeTileSamplingAndFailurePublishesNothing() {
 		var terrain = terrain((x, z) -> square(x, z, 0));
 		var d = resolve(terrain, 0, 0);
 		var cache = new CanonicalLandmassResolver.SharedCache(d.seed(), d.presetFingerprint());
-		var warm = new LandmassOwnership(d, terrain, () -> false, null, cache);
-		warm.prepare();
-		// A second preparation admits its local workspace without charging the completed shared field twice.
-		var cached = new LandmassOwnership(d, terrain, () -> false, null, cache);
-		cached.prepare();
-		long baseline = cached.estimatedRetainedBytes();
+		new LandmassOwnership(d, terrain, () -> false, null, cache).prepare();
 		var samples = new AtomicInteger();
 		var rejected = new AtomicBoolean();
 		var owner = new LandmassOwnership(d, (x, z, s) -> { samples.incrementAndGet(); terrain.sample(x, z, s); }, () -> false, null, cache);
+		long baseline = owner.estimatedRetainedBytes();
 		assertThrows(IllegalStateException.class, () -> owner.prepare(required -> {
-			assertEquals(baseline, required);
-			rejected.set(true);
-			throw new IllegalStateException("synthetic heap refusal");
+			if (required > baseline) {
+				rejected.set(true);
+				throw new IllegalStateException("synthetic heap refusal");
+			}
 		}));
 		assertTrue(rejected.get());
 		assertEquals(0, samples.get());
 		assertThrows(IllegalStateException.class, owner::seedBounds);
 		owner.prepare();
 		assertEquals(new HydrologyBounds(-16, -16, 16, 16), owner.seedBounds());
-		assertEquals(0, samples.get());
 	}
 
 	@Test
-	void independentlyClosedIsletDoesNotMakeTheCoarseCoverageTooLarge() {
+	void anIndividuallyClosedIsletCanProveCombinedOwnerTooLarge() {
 		var terrain = terrain((x, z) -> square(x, z, 0) || x >= 752 && x <= 161264 && z == 16);
 		var d = resolve(terrain, 0, 0);
-		var owner = prepared(d, terrain);
-		var islet = resolve(terrain, 752, 16);
-		var fine = prepared(islet, terrain);
-		assertEquals(new HydrologyBounds(-16, -16, 16, 16), owner.seedBounds());
-		assertEquals(new HydrologyBounds(752, 16, 161264, 16), fine.seedBounds());
-		assertEquals(islet.id(), resolve(terrain, 161264, 16).id());
-		assertFalse(owner.land(752, 16));
-		assertTrue(fine.land(161264, 16));
+		var owner = new LandmassOwnership(d, terrain, () -> false);
+		assertThrows(LandmassLimitException.class, owner::prepare);
 	}
 
 	private static boolean square(int x, int z, int centerX) { return Math.abs(x - centerX) <= 16 && Math.abs(z) <= 16; }

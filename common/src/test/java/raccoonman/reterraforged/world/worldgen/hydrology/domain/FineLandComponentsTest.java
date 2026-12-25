@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents.ClosedIslet;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents.CoarseMatch;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents.ConnectedToCoarse;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents.Disposition;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents.LimitReached;
@@ -23,7 +24,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponen
 
 class FineLandComponentsTest {
 	@Test
-	void bothSidesOfTheRetiredAreaThresholdCloseFromSeveralStarts() {
+	void areaThresholdUsesCompleteSignedComponentFromSeveralStarts() {
 		for (int count : new int[] {1562, 1563}) {
 			int first = -8000, last = first + (count - 1) * 16;
 			var terrain = terrain((x, z) -> x == 16 && z >= first && z <= last || x == 1024 && z == 0);
@@ -32,7 +33,7 @@ class FineLandComponentsTest {
 			var c = closed(components(terrain).discover(16, 0));
 			assertEquals(count, a.nodeCount());
 			assertEquals(count == 1562 ? 399_872 : 400_128, a.areaBlocksSquared());
-			assertEquals(Disposition.FINE_ONLY, a.disposition());
+			assertEquals(count == 1562 ? Disposition.UNOWNED : Disposition.FINE_ONLY, a.disposition());
 			assertTrue(a.nearestMatch().isEmpty());
 			assertEquals(new HydrologyBounds(16, first, 16, last), a.bounds());
 			assertEquals(16, a.canonicalAnchorX());
@@ -57,39 +58,34 @@ class FineLandComponentsTest {
 	}
 
 	@Test
-	void wholeIsletIsIndependentAcrossTheNearestCoarseSiteBoundary() {
+	void wholeIsletUsesClosestApproachNotQueryPointOrFirstSite() {
 		var terrain = terrain((x, z) -> z == 0 && (x == 0 || x == 512) || z == 16 && x >= 160 && x <= 384);
 		var a = closed(components(terrain).discover(160, 16));
 		var b = closed(components(terrain).discover(384, 16));
 		assertArrayEquals(a.nodes(), b.nodes());
-		assertEquals(15, a.nodeCount());
-		assertEquals(Disposition.FINE_ONLY, a.disposition());
-		assertTrue(a.nearestMatch().isEmpty());
+		assertEquals(Disposition.ATTACHED, a.disposition());
+		assertEquals(new CoarseMatch(pack(2, 0), 128L * 128 + 16L * 16), a.nearestMatch().orElseThrow());
 		assertEquals(a.nearestMatch(), b.nearestMatch());
 	}
 
 	@Test
-	void tiedCoarseSitesLeaveAClosedIsletIndependent() {
+	void tiedCoarseSitesUseSignedCoordinates() {
 		var terrain = terrain((x, z) -> x == 16 && z == 0 || x == 0 && Math.abs(z) == 256);
 		var islet = closed(components(terrain).discover(16, 0));
-		assertEquals(Disposition.FINE_ONLY, islet.disposition());
-		assertArrayEquals(new long[] {pack(1, 0)}, islet.nodes());
-		assertTrue(islet.nearestMatch().isEmpty());
+		assertEquals(new CoarseMatch(pack(0, -1), 16L * 16 + 256L * 256), islet.nearestMatch().orElseThrow());
 	}
 
 	@Test
-	void closedIsletsOnBothSidesOfTheRetired768AttachmentRadiusAreIndependent() {
+	void attachmentUsesExactSquared768Radius() {
 		// An axis-aligned 768-block endpoint is itself a coarse-grid sample, not an islet.
 		var nearTerrain = terrain((x, z) -> x == 0 && z == 0 || x == 752 && z == 16);
 		var farTerrain = terrain((x, z) -> x == 0 && z == 0 || x == 768 && z == 16);
 		var near = closed(components(nearTerrain).discover(752, 16));
 		var far = closed(components(farTerrain).discover(768, 16));
-		assertTrue(near.nearestMatch().isEmpty());
-		assertEquals(Disposition.FINE_ONLY, near.disposition());
-		assertArrayEquals(new long[] {pack(47, 1)}, near.nodes());
+		assertEquals(new CoarseMatch(pack(0, 0), 752L * 752 + 16L * 16), near.nearestMatch().orElseThrow());
+		assertEquals(Disposition.ATTACHED, near.disposition());
 		assertTrue(far.nearestMatch().isEmpty());
-		assertEquals(Disposition.FINE_ONLY, far.disposition());
-		assertArrayEquals(new long[] {pack(48, 1)}, far.nodes());
+		assertEquals(Disposition.UNOWNED, far.disposition());
 	}
 
 	@Test
@@ -117,8 +113,7 @@ class FineLandComponentsTest {
 		var terrain = terrain((x, z) -> x == 0 && z == 0 || x == 16 && z == 16);
 		var islet = closed(components(terrain).discover(16, 16));
 		assertEquals(1, islet.nodeCount());
-		assertEquals(Disposition.FINE_ONLY, islet.disposition());
-		assertTrue(islet.nearestMatch().isEmpty());
+		assertEquals(new CoarseMatch(pack(0, 0), 512), islet.nearestMatch().orElseThrow());
 	}
 
 	@Test
@@ -165,11 +160,11 @@ class FineLandComponentsTest {
 		for (int count : new int[] {1562, 1563}) {
 			int first = -8000, last = first + (count - 1) * 16;
 			var terrain = terrain((x, z) -> x == 16 && z >= first && z <= last || x == 1024 && z == 0);
-			assertTrue(components(terrain).hasOwner(16, first), count + " detached nodes");
-			assertTrue(components(terrain).hasOwner(16, last), count + " detached nodes, other end");
+			assertEquals(count == 1563, components(terrain).hasOwner(16, first), count + " unattached nodes");
+			assertEquals(count == 1563, components(terrain).hasOwner(16, last), count + " unattached nodes, other end");
 		}
-		var detached = terrain((x, z) -> x == 16 && z == 16 || x == 256 && z == 0);
-		assertTrue(components(detached).hasOwner(16, 16), "even a single detached LAND sample has an owner");
+		var attached = terrain((x, z) -> x == 16 && z == 16 || x == 256 && z == 0);
+		assertTrue(components(attached).hasOwner(16, 16), "a small islet within 768 blocks of coarse LAND is attached");
 		var connected = terrain((x, z) -> z == 0 && x >= 0 && x <= 64);
 		assertTrue(components(connected).hasOwner(32, 0), "land reaching a coarse-grid node is owned by its region");
 		assertFalse(components(connected).hasOwner(32, 16), "sea");

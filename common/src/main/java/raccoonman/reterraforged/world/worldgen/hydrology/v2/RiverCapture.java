@@ -5,8 +5,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BooleanSupplier;
-import java.util.function.Predicate;
 
 /**
  * Revision 5e: river capture at a lake-update step (SPEC-V2-REV5E-DESIGN.md). Catchment labels and the links to the nearest
@@ -32,7 +30,7 @@ public final class RiverCapture {
         public int head;
         public int passVictim;
         public int passAggressor;
-        /** Area moved in blocks squared. Revision 5e reports the former weighted area at the capture point. */
+        /** The capture point's area before the capture, blocks^2. */
         public double areaMoved;
         public int oldOutlet;
         public int newOutlet;
@@ -48,7 +46,6 @@ public final class RiverCapture {
         /** The capture point's receiver before the cut (the head of the beheaded reach). */
         public int oldReceiver;
         public int[] corridor;
-        EpochEvidence epochEvidence;
         /** At the end of the run (D179): the outlet the capture point drains to, its area, the old receiver's area, the final
          * height of the pass nodes and their RTF base, and the deepest final lowering below RTF on the corridor. */
         public int endOutlet = -1;
@@ -87,30 +84,6 @@ public final class RiverCapture {
         public int skippedShared;
         public int committed;
         public double seconds;
-        boolean epochTransaction;
-        double cutCap;
-        int reverted;
-        int exactChecks;
-        int rollbackChecks;
-        int rejectedMouth;
-        int rejectedOutletArea;
-        int rejectedMaterial;
-
-        /** Adds what another part of the same step saw while it ranked its saddles. */
-        void addRanking(StepCount part) {
-            candidates += part.candidates;
-            rejectedPath += part.rejectedPath;
-            rejectedSteepness += part.rejectedSteepness;
-            rejectedIncision += part.rejectedIncision;
-            floorVictims += part.floorVictims;
-            rejectedDrop += part.rejectedDrop;
-            gatesPassed += part.gatesPassed;
-            rejectedLength += part.rejectedLength;
-            rejectedCut += part.rejectedCut;
-            feasible += part.feasible;
-            rejectedOutlet += part.rejectedOutlet;
-            rejectedMouth += part.rejectedMouth;
-        }
     }
 
     public static final class Report {
@@ -119,34 +92,13 @@ public final class RiverCapture {
         public double seconds;
     }
 
-    record EpochEvidence(float oldMouthBed, float newMouthBed, double totalGeometric, double totalWeighted,
-                         double outletMovedGeometric, double outletMovedWeighted) {}
-
-    record EpochResult(StepCount count, Event event, CaptureTerrainTrial.Receipt receipt) {
-        void publish(Report report) {
-            report.steps.add(count);
-            report.seconds += count.seconds;
-            if (event != null) report.events.add(event);
-        }
-    }
-
     private final Lattice lattice;
     private int[] label;
     private byte[] hopVictim;
     private byte[] hopHead;
 
-    long heldBytes(HeapRegions regions) { return regions.bytes(label) + regions.bytes(hopVictim) + regions.bytes(hopHead); }
-
     public RiverCapture(Lattice lattice) {
         this.lattice = lattice;
-    }
-
-    /** Revision 6 uses the exact epoch Flow and keeps the accepted event private until the enclosing epoch commits. */
-    EpochResult applyEpoch(ErosionState state, FlowRouting routing, EpochDrainage topology, ErosionParameters parameters,
-                           double scale, boolean[] touched, RowParallel workers, SolveControl control, StageTimer timer,
-                           BooleanSupplier recordAttempt, Predicate<CaptureTerrainTrial.Receipt> reserveEvent) {
-        return CaptureEpoch.apply(state, routing, topology, parameters, scale, touched, workers, control, timer,
-            recordAttempt, reserveEvent);
     }
 
     /** The surface a node has when a rescale to {@code next} follows (ErosionSolver.rescale's formula); null view = z. */
@@ -183,8 +135,8 @@ public final class RiverCapture {
     }
 
     /**
-     * The receiver that {@link FlowRouting#computeReceivers} gives one node next, on z or on the surface a rescale makes, -1 in a pit.
-     * The fixed outlet rule (base: none) is the caller's.
+     * FlowRouting.computeReceivers for one node (steepest link, then the dither toward the steeper 45-degree neighbour with
+     * the node's fixed hash), on z or on the surface a rescale makes. The fixed outlet rule (base: none) is the caller's.
      */
     static int receiverOf(Lattice lat, ErosionParameters p, float[] z, Rescaled view, int i) {
         int[] off = lat.offset;
@@ -207,7 +159,14 @@ public final class RiverCapture {
             int right = (best + 1) & 7;
             float zl = view == null ? z[i + off[left]] : view.at(i + off[left]);
             float zr = view == null ? z[i + off[right]] : view.at(i + off[right]);
-            best = FlowRouting.spread(p, i, best, bestSlope, (zi - zl) * inv[left], (zi - zr) * inv[right]);
+            double sl = (zi - zl) * inv[left];
+            double sr = (zi - zr) * inv[right];
+            int side = sl >= sr ? left : right;
+            double sideSlope = Math.max(sl, sr);
+            if (sideSlope > 0.0) {
+                double pSide = sideSlope / (bestSlope + sideSlope);
+                if (FlowRouting.ditherHash(p.seed, i) < pSide * p.dither) best = side;
+            }
         }
         return i + off[best];
     }
@@ -318,7 +277,7 @@ public final class RiverCapture {
                 deepest = Math.max(deepest, lowered);
                 st.corridor[u] = 1;
                 if (touched != null) touched[u] = true;
-                if (st.supply != null && lowered > 0.0) st.supply.add(u, (float) lowered);
+                if (st.supply != null && lowered > 0.0) st.supply[u] += (float) lowered;
                 st.takeAlluvium(u, lowered);
             }
             Event e = new Event();
@@ -414,7 +373,7 @@ public final class RiverCapture {
     }
 
     private boolean bandLabel(ErosionState st, int l) {
-        return st.inBand(l);
+        return st.bandBase != null && st.bandBase[l];
     }
 
     /** Lowest pass per pair of sea-draining catchments; rows scanned in parallel, reduced by a total order. */
@@ -482,12 +441,12 @@ public final class RiverCapture {
     private static boolean forbidden(ErosionState st, int u) {
         byte f = st.flags[u];
         if ((f & (NodeFlags.BASE | NodeFlags.LAKE | NodeFlags.LAKE_OUTLET)) != 0) return true;
-        if (st.minElevation != null && st.minElevation.get(u) != Float.NEGATIVE_INFINITY) return true;
+        if (st.minElevation != null && st.minElevation[u] != Float.NEGATIVE_INFINITY) return true;
         int[] off = st.lattice.offset;
         for (int k = 0; k < 8; k++) {
             int j = u + off[k];
             if ((st.flags[j] & NodeFlags.LAKE) != 0) return true;
-            if (st.inBand(j)) return true;
+            if (st.bandBase != null && st.bandBase[j]) return true;
         }
         return false;
     }
@@ -678,14 +637,6 @@ public final class RiverCapture {
             x.put("basePassVictim", e.basePassVictim);
             x.put("endPassAggressor", e.endPassAggressor);
             x.put("endDeepestBelowBase", e.endDeepestBelowBase);
-            if (e.epochEvidence != null) {
-                x.put("oldMouthBed", e.epochEvidence.oldMouthBed());
-                x.put("newMouthBed", e.epochEvidence.newMouthBed());
-                x.put("totalOutletGeometricArea", e.epochEvidence.totalGeometric());
-                x.put("totalOutletWeightedArea", e.epochEvidence.totalWeighted());
-                x.put("transferredOutletGeometricArea", e.epochEvidence.outletMovedGeometric());
-                x.put("transferredOutletWeightedArea", e.epochEvidence.outletMovedWeighted());
-            }
             ev.add(x);
         }
         m.put("table", ev);
@@ -713,15 +664,6 @@ public final class RiverCapture {
             x.put("skippedShared", c.skippedShared);
             x.put("committed", c.committed);
             x.put("seconds", c.seconds);
-            if (c.epochTransaction) {
-                x.put("cutCap", c.cutCap);
-                x.put("reverted", c.reverted);
-                x.put("exactChecks", c.exactChecks);
-                x.put("rollbackChecks", c.rollbackChecks);
-                x.put("rejectedMouth", c.rejectedMouth);
-                x.put("rejectedOutletArea", c.rejectedOutletArea);
-                x.put("rejectedMaterial", c.rejectedMaterial);
-            }
             st.add(x);
         }
         m.put("perStep", st);

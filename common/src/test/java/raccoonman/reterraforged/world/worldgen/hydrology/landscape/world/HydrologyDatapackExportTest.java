@@ -105,33 +105,6 @@ class HydrologyDatapackExportTest {
 	}
 
 	@Test
-	void acceptsExplicitBaseIdsAndStillRequiresAnExactExploredSelection() throws Exception {
-		Preset preset = TestContexts.preset();
-		var base = snapshot(preset, false);
-		var expanded = snapshot(preset, true);
-		var live = new AtomicReference<>(base);
-		String imported = base.islands().get(0).domainId();
-		String explored = expanded.islands().get(1).domainId();
-		var baseOnly = ExportSelection.explored(Set.of(imported));
-		try (var service = new HydrologyDatapackExport(this.root, preset, selection -> live.get(), Runnable::run, new FakePacks())) {
-			var first = service.export(baseOnly, RegistryAccess.EMPTY).toCompletableFuture().join();
-			assertEquals(1, assertInstanceOf(Published.class, first).readyIslands());
-
-			live.set(expanded);
-			var mixed = ExportSelection.explored(Set.of(imported, explored));
-			var second = service.export(mixed, RegistryAccess.EMPTY).toCompletableFuture().join();
-			assertEquals(2, assertInstanceOf(Published.class, second).readyIslands());
-			assertEquals(ExportFailure.SNAPSHOT_INVALID, refusal(service.export(baseOnly, RegistryAccess.EMPTY)).reason());
-			String unknown = "f".repeat(LandmassEntry.DOMAIN_ID_LENGTH);
-			var missing = ExportSelection.explored(Set.of(imported, explored, unknown));
-			var refused = refusal(service.export(missing, RegistryAccess.EMPTY));
-			assertEquals(ExportFailure.UNKNOWN_OR_UNREADY_ISLAND, refused.reason());
-			assertTrue(refused.detail().contains(unknown));
-			assertEquals(2, this.outputs().size());
-		}
-	}
-
-	@Test
 	void closedWorldRefusesQueuedAndVerifiedButUnpublishedWork() throws Exception {
 		Preset preset = TestContexts.preset();
 		var snapshot = snapshot(preset, false);

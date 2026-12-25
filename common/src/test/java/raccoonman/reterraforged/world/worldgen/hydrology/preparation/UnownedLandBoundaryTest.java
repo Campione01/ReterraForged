@@ -64,7 +64,7 @@ class UnownedLandBoundaryTest {
 
 		var input = input(sampled);
 		var result = HydrologySolver.solveDetailed(input, false);
-		assertFalse(result.frozen.get(mouth), "the river mouth must not be frozen by unowned land");
+		assertFalse(result.frozen[mouth], "the river mouth must not be frozen by unowned land");
 		assertTrue(result.state.active(mouth));
 		assertEquals(0, result.partition.foreignLandNodes());
 		assertEquals(1, result.partition.unownedLandNodes());
@@ -85,7 +85,7 @@ class UnownedLandBoundaryTest {
 		byte[] foreign = input.nodeKind.clone();
 		foreign[islet] = HydrologyInput.FOREIGN_LAND;
 		var divide = HydrologySolver.solveDetailed(withKinds(input, foreign), false);
-		assertFalse(divide.frozen.get(mouth));
+		assertFalse(divide.frozen[mouth]);
 		assertTrue(divide.partition.foreignBandAcrossWaterNodes() > 0);
 		assertTrue(divide.partition.foreignEndingChannels().isEmpty());
 	}

@@ -3,7 +3,6 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -33,15 +32,11 @@ class GeodesicAdmissionRetryTest {
 
 	@Test
 	void resolveIsAdmittedWhenTheCollectionFreesEnough() {
-		var collectionsAtRead = new ArrayList<Long>();
+		var calls = new AtomicInteger();
 		var watch = new AdmissionWatch();
-		var preparation = preparation(() -> {
-			long collections = watch.collections();
-			collectionsAtRead.add(collections);
-			return collections == 0 ? SHORT : AMPLE;
-		}, watch);
+		var preparation = preparation(() -> calls.getAndIncrement() == 0 ? SHORT : AMPLE, watch);
 		assertInstanceOf(LandmassPreparation.Resolved.class, resolve(preparation));
-		assertEquals(List.of(0L, 1L), collectionsAtRead, "the original geometry allowance and one fresh reading after collection");
+		assertEquals(2, calls.get(), "the free heap is read once more, after the collection");
 		assertEquals(1, watch.collections());
 		assertEquals(List.of(), watch.violations(), "the collection waits until the region build lock is released");
 	}
@@ -75,14 +70,16 @@ class GeodesicAdmissionRetryTest {
 		var watch = new AdmissionWatch();
 		var preparation = preparation(() -> {
 			reads.incrementAndGet();
-			return watch.collections() > 0 ? AMPLE : heap.get();
+			long value = heap.get();
+			heap.set(AMPLE);
+			return value;
 		}, watch);
 		var plan = plan(preparation);
-		// Garbage fills the heap until the collection.
+		// The computation's first reading sees garbage only; the reading after the collection sees ample heap.
 		heap.set(SHORT);
 		reads.set(0);
 		assertInstanceOf(LandmassPreparation.Computed.class, preparation.compute(plan, PreparationWork.fixed(1, 4, () -> false)));
-		assertEquals(3, reads.get(), "the first reading, the one after the refusal and the one after the collection");
+		assertEquals(2, reads.get());
 		assertEquals(1, watch.collections());
 		assertEquals(List.of(), watch.violations());
 	}

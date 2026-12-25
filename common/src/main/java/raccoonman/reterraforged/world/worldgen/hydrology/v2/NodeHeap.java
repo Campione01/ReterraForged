@@ -19,23 +19,6 @@ final class NodeHeap {
         return size;
     }
 
-    void reportFloodWorkspace(SolveControl control, byte[] closed, float[] level) {
-        control.liveWorkspace(nodes, keys, closed, level);
-    }
-
-    float firstKey() {
-        return keys[0];
-    }
-
-    void clear() {
-        size = 0;
-    }
-
-    /** Heap bytes of both columns, used or not. */
-    long heldBytes(HeapRegions regions) {
-        return regions.bytes(keys) + regions.bytes(nodes);
-    }
-
     private boolean less(float ka, int na, float kb, int nb) {
         return ka < kb || (ka == kb && na < nb);
     }

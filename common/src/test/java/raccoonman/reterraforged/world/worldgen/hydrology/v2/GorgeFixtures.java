@@ -118,9 +118,9 @@ public final class GorgeFixtures {
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
         st.flags[lake] |= NodeFlags.LAKE;
         st.alluvium = new float[v.grid.size];
-        st.deposited = new SparseColumn(v.grid.size, 0f);
+        st.deposited = new float[v.grid.size];
         st.alluvium[cut] = 2f;
-        st.deposited.set(cut, 1.5f);
+        st.deposited[cut] = 1.5f;
         // The network has already pinned this exposed point of its bed.
         st.z[stream] += 2f;
         float[] prior = st.z.clone();
@@ -135,9 +135,9 @@ public final class GorgeFixtures {
         check("belt protects outlet lake and lake neighbours", st.z[outlet] == prior[outlet]
             && st.z[lake] == prior[lake] && st.z[lakeMargin] == prior[lakeMargin], "");
         check("planing books cut and exported cover and lay", close(r.cut, 4) && close(r.exported, 4) && close(r.cover, 2)
-            && close(r.bed, 2) && close(r.laid, 1.5) && st.alluvium[cut] == 0 && st.deposited.get(cut) == 0, "");
+            && close(r.bed, 2) && close(r.laid, 1.5) && st.alluvium[cut] == 0 && st.deposited[cut] == 0, "");
         check("new planed floor carries the present river and step", st.floorRecord.step(cut) == 31
-            && st.floorRecord.source(cut) == v.network.streams.get(0).nodes[0], "");
+            && st.floorRecord.floorSource[cut] == v.network.streams.get(0).nodes[0], "");
         ChannelNetwork.Stream line = new ChannelNetwork.Stream();
         line.x = new double[]{0, 80}; line.z = new double[]{0, 0}; line.water = new double[]{99, 99}; line.baseWidth = new double[]{15, 15};
         check("planation grade continues beyond the wetted band", close(BeltPlaning.target(line, 40, 20, 1, .01), 100.125), "");
@@ -228,15 +228,15 @@ public final class GorgeFixtures {
         st.z[lake] -= 3;
         st.z[outside] -= 5;
         st.alluvium = new float[v.grid.size];
-        st.deposited = new SparseColumn(v.grid.size, 0f);
+        st.deposited = new float[v.grid.size];
         st.alluvium[node] = 2f;
-        st.deposited.set(node, 1f);
+        st.deposited[node] = 1f;
         float prior = st.z[node];
         BeltRestoration b = BeltRestoration.apply(v.input(), st, v.result, net);
         check("catchment restoration takes selected ground back to the RTF surface", b != null
             && b.changed[node] == BeltRestoration.RESTORED && close(b.surface[node], st.z0[node]), b == null ? "absent" : "surface " + b.surface[node]);
         check("catchment restoration keeps the hydraulic grade and layer thickness", b != null
-            && st.z[node] == prior && st.alluvium[node] == 2f && st.deposited.get(node) == 1f, "");
+            && st.z[node] == prior && st.alluvium[node] == 2f && st.deposited[node] == 1f, "");
         check("catchment restoration leaves outlets and other drainage alone", b != null
             && b.changed[lake] == 0 && b.changed[outside] == 0, "");
         check("restoration reports positive booked ground with zero residual", b != null && b.restored > 0

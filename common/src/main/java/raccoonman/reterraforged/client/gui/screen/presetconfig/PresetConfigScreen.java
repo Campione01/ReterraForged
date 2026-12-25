@@ -2,7 +2,6 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
 import java.net.URI;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -30,7 +29,6 @@ import net.minecraft.client.gui.components.TabButton;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.components.tabs.TabNavigationBar;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
-import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
@@ -45,26 +43,19 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
-import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraftSource;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 import raccoonman.reterraforged.data.worldgen.Datapacks;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyPreviewCache;
 
 //FIXME pressing the create world screen before the pack is copied will fuck the game up (surprisingly noone seems to have run into this?)
 public class PresetConfigScreen extends LinkedPageScreen {
-	// The estimate takes about 14 seconds, so it waits until the seed, preset and options have stopped changing.
-	private static final long ESTIMATE_DEBOUNCE_MILLIS = 800L;
 	private CreateWorldScreen parent;
 	private int[] previewPixels;
 	private int[] preview3DPixels;
@@ -72,33 +63,19 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	private int preview3DHeight;
 	private final FluvialPreviewCoordinator fluvialCoordinator;
 	private final RealisticPublication realisticPublication;
-	private final DatapackExport datapackExport;
 	private FluvialDraftSource draftSource = RealisticPreparation::draft;
-	private FluvialPreparationOptions fluvialPreparationOptions = FluvialPreparationOptions.DEFAULT;
 	private RealisticPreparation realisticPreparation;
 	private PreviewCacheClearing previewCacheClearing;
-	private FluvialEstimateSession estimateSession;
-	// For a screen without a session, which owns its coordinator and so its failures.
 	private Object lastAnnouncedFluvialFailure;
-	private EditorNoticeScope notices = new EditorNoticeScope();
-	// Why Done could not save the preset, under the editor until Done is pressed again or the page changes.
-	@Nullable
-	private Component saveFailure;
 	private boolean resourcesClosed;
 	private boolean resizing;
 	private final PresetFiles presetFiles;
-	// The Create World screen's editor state, which outlives this screen; null for a screen that owns its own (tests).
-	@Nullable
-	private final PresetEditorSession session;
 
 	public PresetConfigScreen(CreateWorldScreen parent) {
-		this(((DatapackApplicationBridge) parent).reterraforged$editorSession(), Util.backgroundExecutor(), (task) -> Minecraft.getInstance().execute(task));
+		this(new FluvialPreviewCoordinator((task) -> Minecraft.getInstance().execute(task), Util::getMillis),
+			Util.backgroundExecutor(), (task) -> Minecraft.getInstance().execute(task), null);
 		this.parent = parent;
 		this.currentPage = new PresetListPage(this);
-	}
-
-	private PresetConfigScreen(PresetEditorSession session, Executor background, Executor client) {
-		this(session.coordinator(), background, client, null, new PresetFiles(PresetListPage::presetDirectory, PresetFiles.DISK), session);
 	}
 
 	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page) {
@@ -106,18 +83,10 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	}
 
 	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles) {
-		this(fluvialCoordinator, background, client, page, presetFiles, null);
-	}
-
-	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles,
-		@Nullable PresetEditorSession session) {
 		this.fluvialCoordinator = fluvialCoordinator;
-		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision,
-			() -> FluvialStartLabel.of(fluvialCoordinator.state(), fluvialCoordinator.hasResult())));
-		this.datapackExport = new DatapackExport(background, client);
+		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision));
 		this.currentPage = page;
 		this.presetFiles = presetFiles;
-		this.session = session;
 	}
 
 	@Override
@@ -138,33 +107,23 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	// Escape, Cancel and every other close. Done closes through closeAfterDone.
 	@Override
 	public void onClose() {
-		if (this.writing()) {
+		if (this.realisticPublication.busy()) {
 			return;
 		}
 		this.leave(PresetExitGuard.Exit.CLOSE, this::closeNow);
 	}
 
 	private void closeNow() {
-		if (this.writing()) {
+		if (this.realisticPublication.busy()) {
 			return;
 		}
 		this.realisticPublication.transaction().clearFailure();
-		this.saveFailure = null;
-		this.notices.end();
 		super.onClose();
-		if (this.estimateSession != null) {
-			this.estimateSession.close();
-		}
 		if (!this.resourcesClosed) {
 			this.resourcesClosed = true;
-			if (this.session != null) {
-				// The result stays with Create World for the next editor and for Export on the preset list.
-				this.session.editorClosed();
-			} else {
-				this.fluvialCoordinator.close();
-				if (this.realisticPreparation != null) {
-					this.realisticPreparation.close();
-				}
+			this.fluvialCoordinator.close();
+			if (this.realisticPreparation != null) {
+				this.realisticPreparation.close();
 			}
 		}
 
@@ -177,18 +136,14 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.commitAndClose(entry, entry == null ? null : entry.getPreset());
 	}
 
-	// Done saves the preset it applied or published without asking. A failed save keeps the editor open under the reason: Done tries
-	// again, and Cancel asks whether to leave without saving.
+	// Done saves the preset it applied or published without asking; the editor closes as it did before, even when the save failed.
 	void commitAndClose(@Nullable PresetEntry entry, @Nullable Preset preset) {
-		if (this.writing()) {
+		if (this.realisticPublication.busy()) {
 			return;
 		}
 		if (entry != null && preset != null
-			&& PresetExitGuard.decide(PresetExitGuard.Exit.DONE, true, entry.differsFromSaved(preset), entry.isBuiltin()) == PresetExitGuard.Outcome.COMMIT
-			&& !this.save(entry, preset)) {
-			// A publication may have shown the game's datapack screens in the meantime.
-			if (this.minecraft == null || this.minecraft.screen != this) this.reshow();
-			return;
+			&& PresetExitGuard.decide(PresetExitGuard.Exit.DONE, true, entry.differsFromSaved(preset), entry.isBuiltin()) == PresetExitGuard.Outcome.COMMIT) {
+			this.save(entry, preset);
 		}
 		this.closeNow();
 	}
@@ -202,21 +157,10 @@ public class PresetConfigScreen extends LinkedPageScreen {
 
 	private void turnPage(Page page) {
 		if (page != this.currentPage) {
+			this.preparePreviewPage(page);
 			this.realisticPublication.transaction().clearFailure();
-			this.saveFailure = null;
-		}
-		boolean inEditor = this.currentPage instanceof PresetEditorPage;
-		if (inEditor && !(page instanceof PresetEditorPage)) {
-			this.notices.end();
-		} else if (!inEditor && page instanceof PresetEditorPage) {
-			this.notices = new EditorNoticeScope();
 		}
 		super.setPage(page);
-	}
-
-	/** The editor visit a notice queued from the current page belongs to. */
-	EditorNoticeScope notices() {
-		return this.notices;
 	}
 
 	@Nullable
@@ -251,35 +195,17 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	boolean save(PresetEntry entry, Preset preset) {
 		try {
 			this.presetFiles.save(entry, preset);
-			this.saveFailure = null;
 			return true;
 		} catch (IOException | RuntimeException failure) {
 			RTFCommon.LOGGER.error("Failed to save preset {}", entry.getName().getString(), failure);
-			this.saveFailure = Component.translatable(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED_STAY, entry.getName().getString(), saveReason(failure));
 			this.reportSaveFailure(entry, failure);
 			return false;
 		}
 	}
 
 	void reportSaveFailure(PresetEntry entry, Exception failure) {
-		Toasts.notify(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED, Component.literal(entry.getName().getString() + ": " + saveReason(failure).getString()),
-			SystemToastId.PACK_LOAD_FAILURE, StatusTone.FAILED);
-	}
-
-	// A read-only or locked file names only its path; the player is told what that means.
-	static Component saveReason(Exception failure) {
-		return failure instanceof AccessDeniedException ? Component.translatable(RTFTranslationKeys.GUI_PRESET_SAVE_READ_ONLY) : Component.literal(reason(failure));
-	}
-
-	// A legacy Done whose datapack could not be written or applied: the editor stays open and nothing is saved.
-	void reportApplyFailure(PresetEntry entry, Exception failure) {
-		RTFCommon.LOGGER.error("Failed to apply preset {}", entry.getName().getString(), failure);
-		Toasts.notify(RTFTranslationKeys.GUI_PRESET_APPLY_FAILED, Component.literal(entry.getName().getString() + ": " + reason(failure)), SystemToastId.PACK_LOAD_FAILURE,
-			StatusTone.FAILED);
-	}
-
-	private static String reason(Exception failure) {
-		return failure.getMessage() == null || failure.getMessage().isBlank() ? failure.toString() : failure.getMessage();
+		String reason = failure.getMessage() == null || failure.getMessage().isBlank() ? failure.toString() : failure.getMessage();
+		Toasts.notify(RTFTranslationKeys.GUI_PRESET_SAVE_FAILED, Component.literal(entry.getName().getString() + ": " + reason), SystemToastId.PACK_LOAD_FAILURE);
 	}
 
 	void openExitDialog(PresetExitScreen.Request request) {
@@ -304,22 +230,12 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	@Override
 	public boolean onDone() {
 		this.realisticPublication.transaction().clearFailure();
-		this.saveFailure = null;
 		return super.onDone();
 	}
 
 	@Override
 	protected boolean interactionLocked() {
-		return this.writing();
-	}
-
-	// Done's publication or the Export button's zip is being written off the client thread from this screen's result.
-	private boolean writing() {
-		return this.realisticPublication.busy() || this.datapackExport.busy();
-	}
-
-	DatapackExport datapackExport() {
-		return this.datapackExport;
+		return this.realisticPublication.busy();
 	}
 
 	RealisticPublication publication() {
@@ -329,7 +245,6 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	@Override
 	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		this.fluvialCoordinator.tick();
-		this.tickEstimate();
 		if (this.currentPage instanceof PresetEditorPage editor) {
 			editor.beginRenderPass();
 		}
@@ -338,51 +253,28 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		if (cancellation != null) {
 			Component description = cancellation.previousResultShown() && this.currentPage instanceof PresetEditorPage
 				? Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_PREVIOUS) : null;
-			Toasts.notify(RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_TOAST, description, SystemToastId.WORLD_BACKUP, StatusTone.IDLE);
+			Toasts.notify(RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_TOAST, description, SystemToastId.WORLD_BACKUP);
 		}
 		DatapackPublicationTransaction transaction = this.realisticPublication.transaction();
 		Component status = this.publicationStatus();
 		if (status != null) {
-			StatusTone tone = transaction.busy() ? StatusTone.COMPUTING : StatusTone.FAILED;
-			PublicationStatusLine.draw(guiGraphics, this.font, status.getString(), RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected()),
-				this.width, this.height, tone);
+			int color = transaction.state() == DatapackPublicationTransaction.State.FAILED ? 0xFF5555 : 0xFFFFFF;
+			guiGraphics.drawCenteredString(this.font, status, this.width / 2, this.height - 38, color);
 		}
 	}
 
-	/** The line under the editor: the publication's state or failure, else a save that failed. */
 	@Nullable Component publicationStatus() {
 		DatapackPublicationTransaction transaction = this.realisticPublication.transaction();
 		transaction.clearFailureAfterPreviewChange();
-		Component status = transaction.status();
-		return status != null ? status : this.saveFailure;
+		return transaction.status();
 	}
 
 	public FluvialPreviewCoordinator fluvialCoordinator() {
 		return this.fluvialCoordinator;
 	}
 
-	// The full-mode forecast of this editor; closing the editor cancels a run in progress.
-	FluvialEstimateSession estimateSession() {
-		if (this.estimateSession == null) {
-			this.estimateSession = new FluvialEstimateSession(Util::getMillis, ESTIMATE_DEBOUNCE_MILLIS,
-				failure -> RTFCommon.LOGGER.debug("The full-mode estimate failed", failure));
-		}
-		return this.estimateSession;
-	}
-
-	// Spawn changes on the world page also need the primary decision before Done can reuse a result.
-	private void tickEstimate() {
-		if (this.estimateSession != null) {
-			boolean visible = this.currentPage instanceof RealisticHydrologySettingsPage;
-			this.estimateSession.tick(this.fluvialCoordinator.state().busy() || !visible && !this.fluvialCoordinator.needsSpawnConfirmation());
-		}
-	}
-
 	// One preview store, service and executor for the editor, made when REALISTIC is first started.
 	RealisticPreparation realisticPreparation() {
-		if (this.session != null) {
-			return this.session.preparation();
-		}
 		if (this.realisticPreparation == null) {
 			this.realisticPreparation = new RealisticPreparation(RealisticPreparation.previewRoot(Minecraft.getInstance().gameDirectory.toPath()));
 		}
@@ -400,16 +292,12 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		return this.previewCacheClearing;
 	}
 
-	/** Whether this failure has not been announced yet; it is then recorded as announced. */
-	boolean announce(Object failure) {
-		if (this.session != null) {
-			return this.session.announce(failure);
-		}
-		if (failure == this.lastAnnouncedFluvialFailure) {
-			return false;
-		}
+	Object lastAnnouncedFluvialFailure() {
+		return this.lastAnnouncedFluvialFailure;
+	}
+
+	void setLastAnnouncedFluvialFailure(Object failure) {
 		this.lastAnnouncedFluvialFailure = failure;
-		return true;
 	}
 
 	// The fingerprints and anchor of a preset come with the REALISTIC settings; until then there is no draft and REALISTIC Done is refused.
@@ -417,27 +305,19 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.draftSource = draftSource;
 	}
 
-	/** Request-only options shared by draft updates, Start and Done. */
-	public FluvialPreparationOptions fluvialPreparationOptions() {
-		return this.session == null ? this.fluvialPreparationOptions : this.session.preparationOptions;
-	}
-
-	public void setFluvialPreparationOptions(FluvialPreparationOptions options) {
-		java.util.Objects.requireNonNull(options);
-		if (this.session == null) this.fluvialPreparationOptions = options;
-		else this.session.preparationOptions = options;
-		if (this.currentPage instanceof PresetEditorPage editor) editor.updateFluvialDraft();
-	}
-
-	@Nullable
-	FluvialDraft fluvialDraft(Preset preset, long seed) {
-		var draft = this.draftSource.draft(preset, seed);
-		return draft == null ? null : draft.withTimeBudgetSeconds(this.fluvialPreparationOptions().timeBudgetSeconds());
-	}
-
 	/** Done of the editor: whether the screen closes now. REALISTIC presets publish and close the screen themselves. */
 	public boolean done(PresetEntry preset) {
-		return DoneRouting.done(preset.getPreset(), () -> this.applyPreset(preset), failure -> this.reportApplyFailure(preset, failure), () -> {
+		if (this.currentPage instanceof PresetEditorPage editor && !editor.isSeedInputCurrent()) {
+			Toasts.notify(RTFTranslationKeys.GUI_WORLD_SEED_INVALID, Component.empty(), SystemToastId.PACK_LOAD_FAILURE);
+			return false;
+		}
+		try {
+			preset.getPreset().world().controlPoints.requireValid();
+		} catch (IllegalArgumentException invalid) {
+			Toasts.notify(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_FAILED, Component.literal(invalid.getMessage()), SystemToastId.PACK_LOAD_FAILURE);
+			return false;
+		}
+		return DoneRouting.done(preset.getPreset(), () -> this.applyPreset(preset), () -> {
 			this.publishRealistic(preset);
 			return false;
 		});
@@ -447,11 +327,21 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		long seed = this.getSettings().options().seed();
 		Preset frozen = entry.getPreset().copy();
 		PublicationHost host = new PublicationHost(entry, frozen, entry.getName().getString(), this.getSettings().worldgenLoadContext());
-		this.publication().publish(host, this.fluvialCoordinator.readyResult(this.fluvialDraft(frozen, seed)), seed);
+		this.publication().publish(host, this.fluvialCoordinator.readyResult(this.draftSource.draft(frozen, seed)), seed);
 	}
 	
 	public <T extends GuiEventListener & Renderable & NarratableEntry> T addWidgetToScreen(T widget) {
 		return this.addRenderableWidget(widget);
+	}
+
+	// Keep only the last painted images of this editor, never a different preset's terrain or live tiles.
+	private void preparePreviewPage(Page page) {
+		if (this.currentPage instanceof PresetEditorPage current && page instanceof PresetEditorPage next && current.preset == next.preset) {
+			next.viewport = current.viewport;
+			return;
+		}
+		this.previewPixels = null;
+		this.preview3DPixels = null;
 	}
 
 	public int[] getPreviewPixels(int size) {
@@ -463,9 +353,17 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	}
 
 	public int[] getPreview3DPixels(int width, int height) {
-		return this.preview3DPixels != null && this.preview3DWidth == width && this.preview3DHeight == height
-			? this.preview3DPixels.clone()
-			: null;
+		if (this.preview3DPixels == null || width <= 0 || height <= 0 || this.preview3DWidth <= 0 || this.preview3DHeight <= 0) return null;
+		if (this.preview3DWidth == width && this.preview3DHeight == height) return this.preview3DPixels.clone();
+		// Temporary background only; picking waits for a new tile and projection.
+		int[] scaled = new int[width * height];
+		for (int y = 0; y < height; y++) {
+			int row = y * this.preview3DHeight / height * this.preview3DWidth;
+			for (int x = 0; x < width; x++) {
+				scaled[y * width + x] = this.preview3DPixels[row + x * this.preview3DWidth / width];
+			}
+		}
+		return scaled;
 	}
 
 	public void setPreview3DPixels(int width, int height, int[] pixels) {
@@ -477,9 +375,17 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.preview3DPixels = pixels.clone();
 	}
 	
-	// The editor's random seed reaches Create World's seed box too, so the world is made with the seed the previews show.
-	public void setSeed(long seed) {
+	void writeEditorSeed(long seed) {
 		writePublishedSeed(this.parent.getUiState(), this.parent.children(), seed);
+	}
+
+	public void setSeed(long seed) {
+		long previousSeed = this.getSettings().options().seed();
+		this.writeEditorSeed(seed);
+		if (this.currentPage instanceof PresetEditorPage editor) {
+			editor.syncSeedInput(seed);
+			if (previousSeed != seed) editor.worldSeedChanged();
+		}
 	}
 	
 	public WorldCreationContext getSettings() {
@@ -493,71 +399,34 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		PackRepository repository = path.getSecond();
 		repository.reload();
 		if(repository.addPack("file/" + exportPath.getFileName())) {
-			DatapackApplicationBridge bridge = (DatapackApplicationBridge) this.parent;
-			bridge.reterraforged$setDatapackApplicationListener(this::legacyApplied);
-			try {
-				this.parent.tryApplyNewDataPacks(repository, false, (data) -> {
-				});
-			} catch (RuntimeException failure) {
-				bridge.reterraforged$clearDatapackApplicationListener();
-				throw failure;
-			}
-		}
-	}
-
-	// Create World shows itself once it has applied the packs of a legacy Done, after Done has tried to save; a save that failed
-	// brings the editor back over it, with the reason, so Done can try again.
-	void legacyApplied(@Nullable Throwable failure) {
-		if (failure == null && this.saveFailure != null && !this.resourcesClosed && (this.minecraft == null || this.minecraft.screen != this)) {
-			this.reshow();
+			this.parent.tryApplyNewDataPacks(repository, false, (data) -> {
+			});
 		}
 	}
 	
-	// applyPreset: the datapack written now, on the client thread, before Create World applies it.
+	// The Export button and applyPreset; with REALISTIC on the zip carries the current result's bundle, or nothing is written.
 	public void exportAsDatapack(Path outputPath, PresetEntry presetEntry) throws IOException {
-		this.datapackWriter(outputPath, presetEntry).write();
+		if (presetEntry.getPreset().rivers().hydrologyMode == HydrologyMode.REALISTIC) {
+			this.exportRealistic(outputPath, presetEntry);
+			return;
+		}
+		this.exportPresetDatapack(outputPath, presetEntry);
 	}
 
-	/**
-	 * The Export button: the same datapack, written off the client thread under one toast whose text changes when it is written
-	 * (DatapackExport); the screen cannot be left meanwhile. A REALISTIC preset without its result fails here, before anything starts.
-	 */
-	void exportInBackground(Path outputPath, PresetEntry presetEntry, Runnable written) throws IOException {
-		// The lock gives the footer and Export back before the list is read again, so what the list then sets for no selection stays.
-		this.datapackExport.start(outputPath, this.datapackWriter(outputPath, presetEntry), this.exportNotice(), () -> {
-			this.updateFooter();
-			written.run();
-		});
-	}
-
-	DatapackExport.Notice exportNotice() {
-		ToastComponent toasts = this.minecraft.getToasts();
-		return ExportToast.notice(toasts);
-	}
-
-	// Writes the preset's datapack to the path, with all it needs from this screen taken now. With REALISTIC on, the zip carries the
-	// current result's bundle; without one nothing is written.
-	DatapackExport.Writer datapackWriter(Path outputPath, PresetEntry presetEntry) throws IOException {
+	private void exportRealistic(Path outputPath, PresetEntry presetEntry) throws IOException {
+		if (this.currentPage instanceof PresetEditorPage editor && !editor.isSeedInputCurrent()) {
+			throw new IOException(Component.translatable(RTFTranslationKeys.GUI_WORLD_SEED_INVALID).getString());
+		}
+		long seed = this.getSettings().options().seed();
 		Preset frozen = presetEntry.getPreset().copy();
-		String name = presetEntry.getName().getString();
-		RegistryAccess registryAccess = this.getSettings().worldgenLoadContext();
-		if (frozen.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
-			return () -> writePresetDatapack(outputPath, frozen, name, registryAccess);
-		}
-		FluvialResult result = this.exportableResult(frozen, this.seed());
+		FluvialResult result = this.fluvialCoordinator.readyResult(this.draftSource.draft(frozen, seed));
 		if (result == null) {
-			throw new IOException(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT,
-				FluvialStartLabel.of(this.fluvialCoordinator.state(), this.fluvialCoordinator.hasResult())).getString());
+			throw new IOException(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT).getString());
 		}
-		PublicationHost host = new PublicationHost(presetEntry, frozen, name, registryAccess);
-		FluvialBundle bundle = result.bundle();
-		return () -> writeRealistic(host, bundle, outputPath);
-	}
-
-	private static void writeRealistic(RealisticPublication.Host host, FluvialBundle bundle, Path outputPath) throws IOException {
+		PublicationHost host = new PublicationHost(presetEntry, frozen, presetEntry.getName().getString(), this.getSettings().worldgenLoadContext());
 		Path staged = DatapackZipPublication.stagedPath(outputPath);
 		try {
-			RealisticPublication.writeZip(host, bundle, staged);
+			RealisticPublication.writeZip(host, result.bundle(), staged);
 			DatapackZipPublication.commit(DatapackZipPublication.install(staged, outputPath));
 		} finally {
 			DatapackZipPublication.deleteIfExists(staged);
@@ -565,37 +434,20 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		RTFCommon.LOGGER.info("Exported REALISTIC datapack to {}", outputPath);
 	}
 
-	/**
-	 * The result Export writes for this preset: the one computed for exactly it, whether the editor was left by Escape, Cancel,
-	 * Done or "<<" since, and whatever the editor drew last. Null once Create World closed, or for settings never computed.
-	 */
-	@Nullable
-	FluvialResult exportableResult(Preset preset, long seed) {
-		return this.fluvialCoordinator.resultFor(this.fluvialDraft(preset, seed));
-	}
-
-	long seed() {
-		return this.getSettings().options().seed();
-	}
-
-	// The zip is built under a staged name and installed in one step, so a failure leaves the previous datapack in place.
-	private static void writePresetDatapack(Path outputPath, Preset preset, String presetName, RegistryAccess registryAccess) throws IOException {
+	private void exportPresetDatapack(Path outputPath, PresetEntry presetEntry) throws IOException {
 		Path datagenPath = Files.createTempDirectory("datagen-target-");
-		Path staged = DatapackZipPublication.stagedPath(outputPath);
-		try {
-			Path datagenOutputPath = datagenPath.resolve("output");
-			DataGenerator dataGenerator = Datapacks.makePreset(preset, registryAccess, datagenPath, datagenOutputPath, presetName);
-			dataGenerator.run();
-			copyToZip(datagenOutputPath, staged);
-			DatapackZipPublication.commit(DatapackZipPublication.install(staged, outputPath));
-		} finally {
-			DatapackZipPublication.deleteIfExists(staged);
-			try {
-				PathUtils.deleteDirectory(datagenPath);
-			} catch (IOException cleanup) {
-				RTFCommon.LOGGER.warn("Failed to delete temporary datagen directory {}", datagenPath, cleanup);
-			}
-		}
+		Path datagenOutputPath = datagenPath.resolve("output");
+		
+		RegistryAccess registryAccess = this.getSettings().worldgenLoadContext();
+
+		Preset preset = presetEntry.getPreset();
+		Component presetName = presetEntry.getName();
+		
+		DataGenerator dataGenerator = Datapacks.makePreset(preset, registryAccess, datagenPath, datagenOutputPath, presetName.getString());
+		dataGenerator.run();
+		copyToZip(datagenOutputPath, outputPath);
+		PathUtils.deleteDirectory(datagenPath);
+		
 		RTFCommon.LOGGER.info("Exported datapack to {}", outputPath);
 	}
 	
@@ -619,6 +471,14 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		// Vanilla's box normally updates the model through its responder; the model also works without the widget.
 		if (!text.equals(state.getSeed()) || state.getSettings().options().seed() != seed) {
 			state.setSeed(text);
+		}
+	}
+
+	// Reload success alone is not enough: a higher priority pack can supply a different preset.
+	static void requireAppliedPreset(Preset frozen, @Nullable Preset applied) throws IOException {
+		if (applied == null || applied.rivers().hydrologyMode != HydrologyMode.REALISTIC
+			|| !PresetEntry.encode(frozen).equals(PresetEntry.encode(applied))) {
+			throw new IOException("The active world preset after reload does not match the published REALISTIC preset");
 		}
 	}
 
@@ -685,6 +545,16 @@ public class PresetConfigScreen extends LinkedPageScreen {
 			AtomicBoolean reported = new AtomicBoolean();
 			Consumer<Throwable> once = (failure) -> {
 				if (reported.compareAndSet(false, true)) {
+					if (failure == null) {
+						try {
+							var loaded = PresetConfigScreen.this.getSettings().worldgenLoadContext();
+							Preset active = loaded.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY))
+								.map(holder -> holder.value()).orElse(null);
+							requireAppliedPreset(this.preset, active);
+						} catch (IOException | RuntimeException mismatch) {
+							failure = mismatch;
+						}
+					}
 					completion.accept(failure);
 				}
 			};
@@ -719,7 +589,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 				PresetConfigScreen.this.minecraft.setScreen(PresetConfigScreen.this);
 			}
 			Component description = PresetConfigScreen.this.realisticPublication.transaction().status();
-			Toasts.notify(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_FAILED, description, SystemToastId.PACK_LOAD_FAILURE, StatusTone.FAILED);
+			Toasts.notify(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_FAILED, description, SystemToastId.PACK_LOAD_FAILURE);
 		}
 
 		@Override
@@ -728,11 +598,13 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		}
 	}
 
-	private static void copyToZip(Path input, Path output) throws IOException {
+	private static void copyToZip(Path input, Path output) {
 		Map<String, String> env = ImmutableMap.of("create", "true");
 	    URI uri = URI.create("jar:" + output.toUri());
 	    try (FileSystem fs = FileSystems.newFileSystem(uri, env)) {
 	        PathUtils.copyDirectory(input, fs.getPath("/"), StandardCopyOption.REPLACE_EXISTING);
+	    } catch (IOException e) {
+	        e.printStackTrace();
 	    }
 	}
 }

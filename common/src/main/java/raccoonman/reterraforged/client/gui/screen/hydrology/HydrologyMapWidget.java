@@ -2,13 +2,10 @@ package raccoonman.reterraforged.client.gui.screen.hydrology;
 
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
-import java.util.function.ToIntFunction;
 
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
@@ -27,34 +24,15 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiSprites;
-import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
-import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 
 /**
  * The landmass map: the visible tiles' pictures, panned by dragging or the arrow keys and zoomed by scrolling or +/-. A click
  * without a drag, or Enter on the keyboard cross, picks the block under it. The screen notices a moved view on its next tick.
  */
 final class HydrologyMapWidget extends AbstractWidget {
-	/** The note strip's offset from the map's corner, clear of the frame's brass mark. */
-	static final int NOTE_INSET = 6;
-	/** A narrow map's note wraps rather than hiding its end; a 134 px map needs two lines. */
-	static final int NOTE_LINES = 3;
-	/** The note's text starts right of its brass bar, and leaves this much to its right edge. */
-	static final int NOTE_TEXT_X = 7;
-	static final int NOTE_TEXT_RIGHT = 6;
-	static final int NOTE_TEXT_TOP = 3;
-	/**
-	 * The mark's least side: the frame's three lines and a pixel of ground on each side of the state's swatch, so the mark still
-	 * shows at the widest zoom, where a map cell is a few pixels across.
-	 */
-	static final int MARK_MIN = HydrologyLegend.SWATCH + 8;
-
 	interface Listener {
 		/** A block was picked by a click or by Enter on the keyboard cross. */
 		void picked(int blockX, int blockZ);
@@ -65,16 +43,7 @@ final class HydrologyMapWidget extends AbstractWidget {
 	// A press that moves less than this many GUI pixels is a click, not a drag.
 	private static final double DRAG_SLOP = 2.0D;
 
-	// The neighbours' versions count only while the tile holds the selection, whose ring runs on across the seams.
-	private record TileTexture(DynamicTexture texture, ResourceLocation id, int version, @Nullable String selection, List<Integer> seams) {
-	}
-
-	/** Where the selected landmass lies, in blocks, and the state the map gives it, if any. */
-	record Spot(String id, HydrologySnapshot.Bounds bounds, @Nullable HydrologySnapshot.State state) {
-	}
-
-	/** The mark on screen: its frame, and where the swatch of the landmass's state sits, at the landmass itself. */
-	record Mark(HydrologyLayout.Rect frame, int swatchX, int swatchY, @Nullable HydrologySnapshot.State state) {
+	private record TileTexture(DynamicTexture texture, ResourceLocation id, int version, @Nullable String selection) {
 	}
 
 	private final HydrologyScreenModel model;
@@ -84,8 +53,6 @@ final class HydrologyMapWidget extends AbstractWidget {
 	private BooleanSupplier keyboardInput = () -> Minecraft.getInstance().getLastInputType().isKeyboard();
 	@Nullable
 	private String selectedId;
-	@Nullable
-	private Spot spot;
 	@Nullable
 	private int[] point;
 	private boolean pressed;
@@ -100,10 +67,8 @@ final class HydrologyMapWidget extends AbstractWidget {
 		this.listener = listener;
 	}
 
-	/** @param spot where the selection lies, for a mark where the map's samples cannot ring it */
-	void select(@Nullable String id, @Nullable Spot spot) {
+	void select(@Nullable String id) {
 		this.selectedId = id;
-		this.spot = spot;
 	}
 
 	/** Where the last input came from, for tests without a game. */
@@ -143,7 +108,7 @@ final class HydrologyMapWidget extends AbstractWidget {
 				continue;
 			}
 			anyTile = true;
-			TileTexture texture = this.texture(key, tile, visible);
+			TileTexture texture = this.texture(key, tile);
 			double left = x + this.view.shareX(key.originX()) * this.width;
 			double top = y + this.view.shareZ(key.originZ()) * this.height;
 			float scale = (float) (HydrologyLimits.TILE_BLOCKS / (double) this.view.span() * this.width / HydrologyMapRaster.SIZE);
@@ -155,10 +120,6 @@ final class HydrologyMapWidget extends AbstractWidget {
 			pose.popPose();
 		}
 		this.releaseTexturesOutside(visible);
-		Mark mark = this.mark();
-		if (mark != null) {
-			drawMark(graphics, mark);
-		}
 		if (this.point != null) {
 			this.cross(graphics, this.screenX(this.point[0] + 0.5D), this.screenY(this.point[1] + 0.5D), 4, HydrologyPalette.TEXT_NOTE);
 		}
@@ -168,50 +129,16 @@ final class HydrologyMapWidget extends AbstractWidget {
 		}
 		graphics.disableScissor();
 		Font font = Minecraft.getInstance().font;
-		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
 		if (!anyTile) {
-			FluvialText.drawCentered(canvas, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_LOADING).getString(), x + this.width / 2,
-				y + this.height / 2 - 4, this.width - 8, HydrologyPalette.TEXT_DIM);
-		}
-		// The map's frame is the previews' own: brass corners on the slate edge; keyboard focus still shows as the white outline.
-		canvas.sprite(FluvialUiSprites.PANEL_FRAME, x - 1, y - 1, this.width + 2, this.height + 2);
-		if (keyboard) {
-			graphics.renderOutline(x - 1, y - 1, this.width + 2, this.height + 2, HydrologyPalette.CURSOR);
+			graphics.drawCenteredString(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_LOADING), x + this.width / 2, y + this.height / 2 - 4, HydrologyPalette.TEXT_DIM);
 		}
 		Component badge = this.badge(visible);
 		if (badge != null) {
-			// Detail still to come: a quiet strip with a brass bar inside the frame's corner, without an icon that would read as a box to tick.
-			Locale locale = RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
-			List<String> lines = noteLines(font::width, badge.getString(), this.width, locale);
-			int w = noteWidth(font::width, lines, this.width);
-			int left = x + NOTE_INSET, top = y + NOTE_INSET, height = noteHeight(lines.size());
-			canvas.fill(left, top, left + w, top + height, HydrologyPalette.EDGE);
-			canvas.fill(left + 1, top + 1, left + w - 1, top + height - 1, HydrologyPalette.MAP_NOTE);
-			canvas.fill(left + 1, top + 1, left + 3, top + height - 1, HydrologyPalette.BRASS);
-			for (int i = 0; i < lines.size(); i++) {
-				canvas.text(lines.get(i), left + NOTE_TEXT_X, top + NOTE_TEXT_TOP + i * HydrologyLayout.LINE, HydrologyPalette.MAP_NOTE_TEXT);
-			}
+			int w = font.width(badge) + 6;
+			graphics.fill(x + 2, y + 2, x + 2 + Math.min(w, this.width - 4), y + 13, HydrologyPalette.PANEL);
+			graphics.drawString(font, badge, x + 5, y + 4, HydrologyPalette.TEXT_NOTE);
 		}
-	}
-
-	/** The note's height for this many lines: a line of text with three pixels above and below, eleven more for each further line. */
-	static int noteHeight(int lines) {
-		return 2 * NOTE_TEXT_TOP + 9 + (Math.max(1, lines) - 1) * HydrologyLayout.LINE;
-	}
-
-	/** The note's lines on a map this wide: wrapped at the language's breaks, the last cut only when even three do not hold it. */
-	static List<String> noteLines(ToIntFunction<String> width, String text, int mapWidth, Locale locale) {
-		return FluvialText.wrap(width, text, noteTextWidth(mapWidth), NOTE_LINES, locale).lines();
-	}
-
-	/** The strip's width: its widest line with the strip's margins, never past the frame's inset. */
-	static int noteWidth(ToIntFunction<String> width, List<String> lines, int mapWidth) {
-		int widest = lines.stream().mapToInt(width).max().orElse(0);
-		return Math.min(mapWidth - 2 * NOTE_INSET, NOTE_TEXT_X + widest + NOTE_TEXT_RIGHT);
-	}
-
-	static int noteTextWidth(int mapWidth) {
-		return mapWidth - 2 * NOTE_INSET - NOTE_TEXT_X - NOTE_TEXT_RIGHT;
+		graphics.renderOutline(x - 1, y - 1, this.width + 2, this.height + 2, keyboard ? HydrologyPalette.CURSOR : HydrologyPalette.PANEL_EDGE);
 	}
 
 	// One line about missing detail in view: river detail still loading or not resident, or owners not yet known.
@@ -239,88 +166,18 @@ final class HydrologyMapWidget extends AbstractWidget {
 		return (int) Math.floor(this.getY() + this.view.shareZ(blockZ) * this.height);
 	}
 
-	/**
-	 * The mark for a selection that holds none of the map's samples in view, so no ring can show it: most islets are smaller than
-	 * one sample. Its frame closes the cells the landmass's bounds touch, at least {@link #MARK_MIN} across, and its state's swatch
-	 * sits at the landmass. Null while the ring shows the selection, or the mark would be outside the map.
-	 */
-	@Nullable
-	Mark mark() {
-		Spot spot = this.spot;
-		if (spot == null || !spot.id().equals(this.selectedId)) {
-			return null;
-		}
-		for (HydrologyMapTile.Key key : this.view.visibleTiles()) {
-			HydrologyMapTile tile = this.model.tile(key);
-			if (tile != null && tile.owners().stream().anyMatch(owner -> owner.id().equals(spot.id()))) {
-				return null;
-			}
-		}
-		HydrologySnapshot.Bounds bounds = spot.bounds();
-		double cell = HydrologyLimits.GRID_SPACING;
-		int left = this.screenX(Math.floorDiv(bounds.minX(), HydrologyLimits.GRID_SPACING) * cell);
-		int right = this.screenX((Math.floorDiv(bounds.maxX(), HydrologyLimits.GRID_SPACING) + 1) * cell);
-		int top = this.screenY(Math.floorDiv(bounds.minZ(), HydrologyLimits.GRID_SPACING) * cell);
-		int bottom = this.screenY((Math.floorDiv(bounds.maxZ(), HydrologyLimits.GRID_SPACING) + 1) * cell);
-		if (right - left < MARK_MIN) {
-			left = Math.floorDiv(left + right - MARK_MIN, 2);
-			right = left + MARK_MIN;
-		}
-		if (bottom - top < MARK_MIN) {
-			top = Math.floorDiv(top + bottom - MARK_MIN, 2);
-			bottom = top + MARK_MIN;
-		}
-		if (right <= this.getX() || left >= this.getRight() || bottom <= this.getY() || top >= this.getBottom()) {
-			return null;
-		}
-		int half = HydrologyLegend.SWATCH / 2;
-		int swatchX = Math.clamp(this.screenX((bounds.minX() + bounds.maxX() + 1) / 2.0D) - half, left + 4, right - 4 - HydrologyLegend.SWATCH);
-		int swatchZ = Math.clamp(this.screenY((bounds.minZ() + bounds.maxZ() + 1) / 2.0D) - half, top + 4, bottom - 4 - HydrologyLegend.SWATCH);
-		return new Mark(new HydrologyLayout.Rect(left, top, right - left, bottom - top), swatchX, swatchZ, spot.state());
-	}
-
-	// Ink, brass, ink, so the frame reads on sea and land alike; the swatch is the legend's own, so the two read together.
-	private static void drawMark(GuiGraphics graphics, Mark mark) {
-		HydrologyLayout.Rect frame = mark.frame();
-		graphics.renderOutline(frame.x(), frame.y(), frame.width(), frame.height(), HydrologyPalette.EDGE);
-		graphics.renderOutline(frame.x() + 1, frame.y() + 1, frame.width() - 2, frame.height() - 2, HydrologyPalette.BRASS);
-		graphics.renderOutline(frame.x() + 2, frame.y() + 2, frame.width() - 4, frame.height() - 4, HydrologyPalette.EDGE);
-		if (mark.state() != null) {
-			HydrologyLegend.swatch(graphics, mark.swatchX(), mark.swatchY(), mark.state());
-		}
-	}
-
 	private void cross(GuiGraphics graphics, int cx, int cy, int arm, int color) {
 		graphics.fill(cx - arm, cy, cx + arm + 1, cy + 1, color);
 		graphics.fill(cx, cy - arm, cx + 1, cy + arm + 1, color);
 	}
 
-	private TileTexture texture(HydrologyMapTile.Key key, HydrologyMapTile tile, Set<HydrologyMapTile.Key> visible) {
+	private TileTexture texture(HydrologyMapTile.Key key, HydrologyMapTile tile) {
 		int version = this.model.tileVersion(key);
-		boolean ringed = this.selectedId != null && tile.owners().stream().anyMatch(owner -> owner.id().equals(this.selectedId));
-		HydrologyMapTile[] beside = new HydrologyMapTile[4];
-		Integer[] seams = { -1, -1, -1, -1 };
-		if (ringed) {
-			// West, east, north, south: only the visible tiles are kept loaded, and at most four are.
-			for (HydrologyMapTile.Key other : visible) {
-				int dx = other.x() - key.x(), dz = other.z() - key.z();
-				if (Math.abs(dx) + Math.abs(dz) != 1) {
-					continue;
-				}
-				int side = dx < 0 ? 0 : dx > 0 ? 1 : dz < 0 ? 2 : 3;
-				beside[side] = this.model.tile(other);
-				if (beside[side] != null) {
-					seams[side] = this.model.tileVersion(other);
-				}
-			}
-		}
-		List<Integer> seamVersions = ringed ? List.of(seams) : List.of();
 		TileTexture current = this.textures.get(key);
-		if (current != null && current.version() == version && Objects.equals(current.selection(), this.selectedId) && current.seams().equals(seamVersions)) {
+		if (current != null && current.version() == version && Objects.equals(current.selection(), this.selectedId)) {
 			return current;
 		}
-		int[] argb = HydrologyMapRaster.paint(tile, this.model.river(key), this.selectedId,
-			new HydrologyMapRaster.Around(beside[0], beside[1], beside[2], beside[3]));
+		int[] argb = HydrologyMapRaster.paint(tile, this.model.river(key), this.selectedId);
 		DynamicTexture texture = current != null ? current.texture() : new DynamicTexture(new NativeImage(HydrologyMapRaster.SIZE, HydrologyMapRaster.SIZE, false));
 		NativeImage pixels = texture.getPixels();
 		for (int i = 0; i < argb.length; i++) {
@@ -329,7 +186,7 @@ final class HydrologyMapWidget extends AbstractWidget {
 		texture.upload();
 		ResourceLocation id = current != null ? current.id()
 			: Minecraft.getInstance().getTextureManager().register(RTFCommon.MOD_ID + "-hydrology-" + key.x() + "_" + key.z() + "-" + Integer.toUnsignedString(System.identityHashCode(this)), texture);
-		TileTexture updated = new TileTexture(texture, id, version, this.selectedId, seamVersions);
+		TileTexture updated = new TileTexture(texture, id, version, this.selectedId);
 		this.textures.put(key, updated);
 		return updated;
 	}

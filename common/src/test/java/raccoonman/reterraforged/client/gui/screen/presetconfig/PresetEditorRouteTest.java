@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -12,11 +11,12 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 
-/** The editor pages form one chain that reads the same in both directions and steps over the pages of HiddenSettings. */
+/** The editor pages form one chain that reads the same in both directions. */
 class PresetEditorRouteTest {
 	private static final List<Class<?>> CHAIN = List.of(
 		WorldSettingsPage.class,
 		SurfaceSettingsPage.class,
+		FilterSettingsPage.class,
 		CaveSettingsPage.class,
 		ClimateSettingsPage.class,
 		TerrainSettingsPage.class,
@@ -25,18 +25,16 @@ class PresetEditorRouteTest {
 		RiverSettingsPage.class,
 		RealisticHydrologySettingsPage.class,
 		RealisticAdvancedSettingsPage.class,
-		FilterSettingsPage.class,
 		MiscellaneousPage.class
 	);
 
 	@Test
-	void shownRoutesStepOneAtATime() {
+	void routesStepOneAtATime() {
 		PresetEditorRoute[] routes = PresetEditorRoute.values();
-		List<PresetEditorRoute> shown = Arrays.stream(routes).filter((route) -> !HiddenSettings.hides(route)).toList();
-		assertEquals(CHAIN.size(), shown.size());
+		assertEquals(CHAIN.size(), routes.length);
 		assertFalse(routes[0].previous().isPresent());
 		assertFalse(routes[routes.length - 1].next().isPresent());
-		for (PresetEditorRoute route : shown) {
+		for (PresetEditorRoute route : routes) {
 			route.next().ifPresent((next) -> assertEquals(Optional.of(route), next.previous()));
 		}
 	}

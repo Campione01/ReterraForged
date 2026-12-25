@@ -7,10 +7,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
@@ -18,7 +16,6 @@ import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.ReadLease;
-import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOverlay.ArrivalCoordinator;
 
 /** Prepares arrival read leases off-thread and hands them to the owning server tick for a single transfer. */
 public final class ArrivalReadiness<A, K> implements AutoCloseable {
@@ -45,63 +42,22 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 
 	public ArrivalReadiness(LongSupplier nanoTime) {
 		this.nanoTime = Objects.requireNonNull(nanoTime);
-		var ids = new AtomicInteger();
 		this.coordinators = new ThreadPoolExecutor(MAX_COORDINATORS, MAX_COORDINATORS, 30L, TimeUnit.SECONDS,
-			new ArrayBlockingQueue<>(MAX_PENDING_REQUESTS), task -> new Coordinator(task, ids.incrementAndGet()));
+			new ArrayBlockingQueue<>(MAX_PENDING_REQUESTS), Thread.ofPlatform().daemon().name("RTF arrival readiness ", 1).factory());
 		this.coordinators.allowCoreThreadTimeOut(true);
-	}
-
-	// A cancellation can race discovery or a progress callback. Revoke the active requests before the
-	// interrupt, without waiting for the preparer to unwind or interrupting any shared computation.
-	private static final class Coordinator extends Thread implements ArrivalCoordinator {
-		private final List<Runnable> withdrawals = new ArrayList<>();
-		private boolean cancelled;
-
-		Coordinator(Runnable task, int id) {
-			super(task, "RTF arrival readiness " + id);
-			this.setDaemon(true);
-		}
-
-		void beginArrival() {
-			synchronized (this.withdrawals) {
-				this.cancelled = false;
-			}
-		}
-
-		@Override
-		public ReadLease onArrivalCancellation(Runnable withdraw) {
-			synchronized (this.withdrawals) {
-				if (this.cancelled) throw new CancellationException("Arrival cancelled");
-				this.withdrawals.add(withdraw);
-			}
-			return () -> {
-				synchronized (this.withdrawals) {
-					this.withdrawals.remove(withdraw);
-				}
-			};
-		}
-
-		void cancelArrival() {
-			synchronized (this.withdrawals) {
-				this.cancelled = true;
-				this.withdrawals.forEach(Runnable::run);
-				this.withdrawals.clear();
-			}
-		}
 	}
 
 	/**
 	 * Coalesces an equal live target without extending its deadline. A different target replaces the actor's old request.
 	 * The target key must be immutable and include any identity needed to invalidate an old transfer. A successful preparer
 	 * returns a lease that already covers the exact target footprint. A null result or an exception leaves the target unready.
-	 * A zero lifetime leaves cancellation to the owning session and actor lifecycle.
 	 */
 	public boolean admit(A actor, K target, long ttlNanos, Callable<ReadLease> prepare) {
 		Objects.requireNonNull(actor);
 		Objects.requireNonNull(target);
 		Objects.requireNonNull(prepare);
-		if (ttlNanos < 0) {
-			throw new IllegalArgumentException("Arrival readiness requires a nonnegative lifetime");
+		if (ttlNanos <= 0) {
+			throw new IllegalArgumentException("Arrival readiness requires a positive lifetime");
 		}
 		List<ReadLease> releases = new ArrayList<>();
 		try {
@@ -122,7 +78,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 				if (this.pending.size() >= MAX_PENDING_REQUESTS) {
 					return false;
 				}
-				Request request = new Request(actor, target, now, ttlNanos, prepare);
+				Request request = new Request(actor, target, now + ttlNanos, prepare);
 				this.terminal.remove(actor);
 				this.pending.put(actor, request);
 				this.coordinators.execute(request);
@@ -239,7 +195,6 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 			this.terminal.pollFirstEntry();
 		}
 		if (request.runner != null) {
-			request.runner.cancelArrival();
 			request.runner.interrupt();
 		} else if (request.state == State.QUEUED) {
 			this.coordinators.remove(request);
@@ -283,18 +238,16 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 	private final class Request implements Runnable {
 		private final A actor;
 		private final K target;
-		private final long started;
-		private final long ttlNanos;
+		private final long deadline;
 		private final Callable<ReadLease> prepare;
 		private State state = State.QUEUED;
-		private @Nullable Coordinator runner;
+		private @Nullable Thread runner;
 		private @Nullable ReadLease lease;
 
-		private Request(A actor, K target, long started, long ttlNanos, Callable<ReadLease> prepare) {
+		private Request(A actor, K target, long deadline, Callable<ReadLease> prepare) {
 			this.actor = actor;
 			this.target = target;
-			this.started = started;
-			this.ttlNanos = ttlNanos;
+			this.deadline = deadline;
 			this.prepare = prepare;
 		}
 
@@ -309,8 +262,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 					ArrivalReadiness.this.retireLocked(this, State.CANCELLED);
 					return;
 				}
-				this.runner = (Coordinator) Thread.currentThread();
-				this.runner.beginArrival();
+				this.runner = Thread.currentThread();
 				this.state = State.WARMING;
 			}
 			ReadLease result = null;
@@ -328,7 +280,7 @@ public final class ArrivalReadiness<A, K> implements AutoCloseable {
 		}
 
 		private boolean expired(long now) {
-			return this.ttlNanos != 0 && now - this.started >= this.ttlNanos;
+			return now - this.deadline >= 0;
 		}
 	}
 }

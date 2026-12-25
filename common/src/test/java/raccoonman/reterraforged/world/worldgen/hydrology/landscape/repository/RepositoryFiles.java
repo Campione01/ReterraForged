@@ -42,7 +42,7 @@ public final class RepositoryFiles {
 		FluvialRepository.Identity identity = FluvialRepository.Identity.of(f.preset, RealIslandFixture.SEED);
 		HydrologyArtifactStore store = new HydrologyArtifactStore(storeRoot, FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
 		StoredFormFiles.Written written = StoredFormFiles.write(store, RealIslandFixture.SEED, identity.inputFingerprint(), identity.settingsFingerprint(), DOMAIN,
-			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + f.islandX + "," + f.islandZ), stored.withCurrentVersion());
+			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + f.islandX + "," + f.islandZ), stored);
 		WorldFluvialManifest.IslandEntryV3 island = new WorldFluvialManifest.IslandEntryV3(0, DOMAIN, written.raster().fingerprint(),
 			written.vectors().fingerprint(), written.storedFormHash(), f.originX, f.originZ, f.width, f.height, f.spacing, f.box[0], f.box[1], f.box[2], f.box[3],
 			true, f.riverContinents);

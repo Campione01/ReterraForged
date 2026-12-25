@@ -162,22 +162,40 @@ class RealisticCreateCheckTest {
 	}
 
 	@Test
+	void keyFreezesTheFileAndPackListsAndDistinguishesTheUpperSeedBits() {
+		var packs = new ArrayList<>(KEY.packs());
+		var files = new ArrayList<>(KEY.files());
+		var snapshot = key(packs, files, KEY.seed());
+		packs.clear();
+		files.clear();
+		assertEquals(KEY, snapshot);
+		var host = new FakeHost();
+		var state = new RealisticCreateCheck.State();
+		pass(state, snapshot, progress -> {}, host);
+		var changed = key(KEY.packs(), KEY.files(), KEY.seed() ^ (1L << 45));
+		assertFalse(RealisticCreateCheck.proceed(state, changed, progress -> {}, new Resources(), host, System.nanoTime()));
+		assertFalse(RealisticCreateCheck.proceed(state, KEY, progress -> {}, new Resources(), host, System.nanoTime()),
+			"the previous pass cannot bypass a running check");
+		state.cancel();
+		host.runChecks();
+		host.runClient();
+		assertFalse(RealisticCreateCheck.proceed(state, KEY, progress -> {}, new Resources(), host, System.nanoTime()),
+			"cancelling the new check must not resurrect the previous pass");
+	}
+
+	@Test
 	void theProgressScreenFollowsTheCheck() {
 		var job = new RealisticCreateCheck.Job(KEY, System.nanoTime());
 		job.started(new BundleHeader(ArtifactFingerprint.hashUtf8("binding"), 6, 6, 1000));
 		job.outlineFiles(3);
 		job.landmasses(2);
 		job.bytes(250);
-		job.bytesRead(250);
 		assertEquals(3, job.outlineFilesDone());
 		assertEquals(6, job.outlineFilesTotal());
 		assertEquals(2, job.landmassesDone());
 		assertEquals(0.25F, job.fraction());
-		job.bytesRead(4000);
-		assertEquals(0.25F, job.fraction(), "bytes read again do not move the bar");
-		job.bytes(1000);
-		assertEquals(1.0F, job.fraction(), "every payload byte verified fills it");
-		assertTrue(job.summary().endsWith("1000 of 1000 payload bytes verified, 4000 bytes read"), job.summary());
+		job.bytes(5000);
+		assertEquals(1.0F, job.fraction(), "re-read pages never fill the bar past its end");
 	}
 
 	private static void pass(RealisticCreateCheck.State state, RealisticCreateCheck.Key key, RealisticCreateCheck.FullCheck check, FakeHost host) {

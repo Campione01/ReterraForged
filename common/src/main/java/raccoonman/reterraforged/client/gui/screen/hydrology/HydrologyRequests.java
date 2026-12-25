@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -36,7 +37,7 @@ final class HydrologyRequests {
 	}
 
 	private final Supplier<Object> connection;
-	private final Toaster toast;
+	private final BiConsumer<Component, Component> toast;
 	private final LongSupplier clock;
 	private final Map<Long, Queued> queued = new LinkedHashMap<>();
 	// The connection the ledger belongs to, compared by identity.
@@ -49,22 +50,15 @@ final class HydrologyRequests {
 
 	/** A screen's own ledger, for a screen that has no play connection to keep it on; it never toasts. */
 	HydrologyRequests() {
-		this(() -> null, (where, outcome, tone) -> {
+		this(() -> null, (where, outcome) -> {
 		}, () -> 0L);
-	}
-
-	/** Shows an outcome no screen took: where the request was asked for, what became of it, and its tone. */
-	@FunctionalInterface
-	interface Toaster {
-		void toast(Component where, Component outcome, HydrologyControls.Tone tone);
 	}
 
 	/**
 	 * @param connection the current play connection, or null outside a world
-	 * @param toast shows an outcome that no screen took, on the game thread: where the request was asked for, then what became of it,
-	 * in the tone the screen would have given it
+	 * @param toast shows an outcome that no screen took, on the game thread: where the request was asked for, then what became of it
 	 */
-	HydrologyRequests(Supplier<Object> connection, Toaster toast, LongSupplier clock) {
+	HydrologyRequests(Supplier<Object> connection, BiConsumer<Component, Component> toast, LongSupplier clock) {
 		this.connection = connection;
 		this.toast = toast;
 		this.clock = clock;
@@ -122,7 +116,7 @@ final class HydrologyRequests {
 		Answer answer = this.answer(result, update.sessionId(), this.clock.getAsLong());
 		if (answer != null && answer.ended()) {
 			this.unseen = answer.feedback();
-			this.toast.toast(answer.where(), answer.body(), answer.feedback().tone());
+			this.toast.accept(answer.where(), answer.body());
 		}
 	}
 

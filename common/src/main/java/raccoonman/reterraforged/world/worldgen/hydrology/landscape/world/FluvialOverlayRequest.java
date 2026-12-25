@@ -20,8 +20,7 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
  * @param noises the world's noise registry, which a landscape that follows exploration computes its landmasses with; null for a
  *        request that only reads what the store has ({@link FluvialOverlaySource#open})
  */
-public record FluvialOverlayRequest(Path worldRoot, ResourceManager resources, String dimension, long seed, Preset preset,
-	@Nullable HolderGetter<Noise> noises) {
+public record FluvialOverlayRequest(Path worldRoot, ResourceManager resources, String dimension, long seed, Preset preset, @Nullable HolderGetter<Noise> noises) {
 	/** A request without the noise registry: the landscape is read, never computed. */
 	public FluvialOverlayRequest(Path worldRoot, ResourceManager resources, String dimension, long seed, Preset preset) {
 		this(worldRoot, resources, dimension, seed, preset, null);

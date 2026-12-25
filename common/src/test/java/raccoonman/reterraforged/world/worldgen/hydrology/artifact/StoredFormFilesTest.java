@@ -30,7 +30,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
@@ -42,7 +41,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseL
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
-import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
@@ -71,7 +69,7 @@ class StoredFormFilesTest {
 		for (var entry : new ReadParameters().asMap().entrySet()) {
 			read.set(entry.getKey(), Double.toString(((Number) entry.getValue()).doubleValue() * 1.5 + 0.125));
 		}
-		var header = new StoredForm.Header(StoredForm.VERSION, -512.0, 256.0, 8.0, 300, 200, 62.0, read);
+		var header = new StoredForm.Header(-512.0, 256.0, 8.0, 300, 200, 62.0, read);
 		var raster = StoredFormFiles.rasterHeader("0123456789abcdef0123456789abcdef", 384, ArtifactFingerprint.hashUtf8("input"), header,
 			ArtifactFingerprint.hashUtf8("stored form"));
 		var restored = StoredFormFiles.readHeader(raster);
@@ -260,8 +258,7 @@ class StoredFormFilesTest {
 		var store = codecStore(directory);
 		var keys = writeFixture(store, original);
 		Path vectorsPath = store.directory().resolve(keys.vectors().fileName());
-		byte[] published = StoredFormFiles.vectorsFile(keys, "1".repeat(32), original, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW,
-			HydrologyParallelism.direct());
+		byte[] published = StoredFormFiles.vectorsFile(keys, "1".repeat(32), original, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW);
 		assertArrayEquals(Files.readAllBytes(vectorsPath), published, "world publisher and preview writer encode the same captures");
 		var decoded = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, keys.raster(), keys.vectors());
 		assertNotNull(decoded.captures);
@@ -338,82 +335,6 @@ class StoredFormFilesTest {
 		}
 	}
 
-	@Test
-	void publicationChecksEveryLogicalPageAndUnreferencedApron(@TempDir Path directory) throws Exception {
-		var store = codecStore(directory);
-		var original = tileForm(true, true).withBlockFacts(
-			raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts.EMPTY.withUnattachedRuns(1, sink -> sink.add(0, 0, 1)));
-		var keys = writeFixture(store, original);
-		try (var raster = store.openRaster(keys.raster())) {
-			var eager = StoredFormFiles.read(store, raster, keys.raster(), keys.vectors(), () -> false);
-			var grants = new java.util.ArrayList<Long>();
-			var view = StoredFormFiles.verificationView(store, raster, keys, original, () -> false, grants::add);
-			assertSame(original.adaptiveFacts(), view.adaptiveFacts());
-			assertSame(original.tiles, view.tiles);
-			assertNotSame(original.vectors, view.vectors);
-			assertEquals(ContentHash.of(eager), ContentHash.of(view));
-			assertTrue(grants.stream().anyMatch(bytes -> bytes > AdaptiveSegments.pageBytes(original.adaptiveFacts().encodedBytes(), true)));
-		}
-		var changed = tileForm(true, true).withBlockFacts(
-			raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts.EMPTY.withUnattachedRuns(1, sink -> sink.add(0, 0, 2)));
-		for (var altered : List.of(changed, tileForm(true, true).withBlockFacts(original.blockFacts()))) {
-			if (altered != changed) altered.tiles[1].dz[0] ^= 1;
-			var sameKeys = StoredFormFiles.write(store, 42L, ArtifactFingerprint.hashUtf8("fixture input"),
-				ArtifactFingerprint.hashUtf8("fixture settings"), "1".repeat(32), 256, ArtifactFingerprint.hashUtf8("fixture provenance"),
-				altered, keys.storedFormHash(), raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism.direct(), () -> false);
-			assertEquals(keys, sameKeys);
-			try (var raster = store.openRaster(keys.raster())) {
-				var old = assertThrows(RequiredArtifactException.class,
-					() -> StoredFormFiles.read(store, raster, keys.raster(), keys.vectors(), () -> false));
-				var error = assertThrows(RequiredArtifactException.class, () ->
-					StoredFormFiles.verificationView(store, raster, keys, original, () -> false, StoredFormFiles.GrantObserver.NONE));
-				assertEquals("Stored fluvial form content hash does not match", old.getMessage());
-				assertEquals(old.getMessage(), error.getMessage());
-			}
-		}
-	}
-
-	@Test
-	void envelopeBoundIncludesOverlappingInputAndVerificationBuffers() {
-		long fixed = StoredFormFiles.arrayBytes(ArtifactStreams.HEADER_BYTES) + 2 * StoredFormFiles.arrayBytes(1)
-			+ 6 * StoredFormFiles.arrayBytes(ArtifactFingerprint.BYTE_LENGTH);
-		long block = StoredFormFiles.arrayBytes(1L << 20);
-		assertEquals(fixed + 2 * block, StoredFormFiles.aprioriEnvelopeBytes(ArtifactLimits.PREVIEW));
-		assertEquals(fixed + 2 * StoredFormFiles.arrayBytes(65536), StoredFormFiles.actualEnvelopeBytes(0, 0));
-		assertEquals(fixed + block + StoredFormFiles.arrayBytes(90001), StoredFormFiles.actualEnvelopeBytes(90001, 1 << 22));
-		long length = ArtifactStreams.HEADER_BYTES + 101L;
-		assertEquals(StoredFormFiles.arrayBytes(2 * length) + StoredFormFiles.arrayBytes(length),
-			StoredFormFiles.actualMaterializedBytes(101));
-		assertTrue(StoredFormFiles.aprioriMaterializedBytes(ArtifactLimits.TEST) >= StoredFormFiles.actualMaterializedBytes(101));
-		assertThrows(IllegalArgumentException.class, () -> StoredFormFiles.actualEnvelopeBytes(-1, 1024));
-		assertThrows(ArithmeticException.class, () -> StoredFormFiles.actualMaterializedBytes(Integer.MAX_VALUE));
-	}
-
-	@Test
-	void verificationUpgradeCoversBothCaptureTablesAndEveryPageGrant(@TempDir Path directory) throws IOException {
-		var form = captureForm().withBlockFacts(
-			raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts.EMPTY.withUnattachedRuns(1, sink -> sink.add(0, 0, 1)));
-		var store = codecStore(directory);
-		var limits = ArtifactLimits.PREVIEW;
-		var h = form.header;
-		long columns = StoredFormFiles.actualVectorReadbackBytes(form);
-		assertEquals(16 * StoredFormFiles.arrayBytes(4L * form.captures.size()),
-			columns - StoredFormFiles.actualVectorReadbackBytes(new StoredForm(h, form.tiles, form.vectors)));
-		assertTrue(StoredFormFiles.aprioriVectorReadbackBytes(limits) >= columns);
-		long actual = StoredFormFiles.actualVerificationBytes(form, limits);
-		long intermediate = StoredFormFiles.actualVerificationBytes(form, limits, false);
-		assertTrue(intermediate > actual);
-		assertTrue(StoredFormFiles.aprioriVerificationBytes(h.width, h.height, h.spacing, limits) >= intermediate);
-		var files = writeFixture(store, form);
-		try (var raster = store.openRaster(files.raster())) {
-			var grants = new java.util.ArrayList<Long>();
-			var view = StoredFormFiles.verificationView(store, raster, files, form, () -> false, grants::add);
-			assertEquals(columns, grants.getLast());
-			assertTrue(actual >= java.util.Collections.max(grants) + RasterContainer.actualRetainedIndexBytes(form));
-			assertEquals(ContentHash.of(form), ContentHash.of(view));
-		}
-	}
-
 	private static HydrologyArtifactStore codecStore(Path directory) throws IOException {
 		return new HydrologyArtifactStore(directory, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
 	}
@@ -470,7 +391,7 @@ class StoredFormFilesTest {
 			}
 			tiles[tx] = new StoredForm.Tile(tx, 0, dz, top, flags, null, null, alluvium, flags2, laid);
 		}
-		return new StoredForm(h, tiles, vectors).withCurrentVersion();
+		return new StoredForm(h, tiles, vectors);
 	}
 
 	private static int apronIndex(int tx, int x, int z) {
@@ -497,12 +418,11 @@ class StoredFormFilesTest {
 		};
 
 		var store = new HydrologyArtifactStore(directory, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
-		var current = result.withCurrentStoredFormVersion();
 		var written = StoredFormFiles.write(store, 42L, ArtifactFingerprint.hashUtf8("fixture input"),
 			ArtifactFingerprint.hashUtf8("fixture settings"), "1".repeat(32), 256, ArtifactFingerprint.hashUtf8("fixture provenance"),
-			current.stored);
-		assertEquals(current.contentHash, written.storedFormHash().value());
-		assertEquals(current.contentHash, ContentHash.of(StoredFormFiles.read(store, ArtifactLimits.PREVIEW, written.raster(), written.vectors())));
+			result.stored);
+		assertEquals(pinned, written.storedFormHash().value());
+		assertEquals(pinned, ContentHash.of(StoredFormFiles.read(store, ArtifactLimits.PREVIEW, written.raster(), written.vectors())));
 
 		Path rasterFile = store.directory().resolve(written.raster().fileName());
 		Path vectorsFile = store.directory().resolve(written.vectors().fileName());
@@ -591,29 +511,20 @@ class StoredFormFilesTest {
 			for (Path file : sources) {
 				String name = file.getFileName().toString();
 				String java = Files.readString(file).replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("(?m)//.*$", "");
-				// The frozen lab archive reads CLM1 by path. The solver receives decoded climate controls.
-				if (name.equals("ClimateRunoffArchive.java")) {
-					java = java.replace("import java.nio.file.Files;", "").replace("import java.nio.file.Path;", "");
-				} else {
-					assertFalse(java.contains("ClimateRunoffArchive"), name);
-				}
 				assertFalse(java.contains("java.io.File") || java.contains("java.nio.file"), name);
 				if (name.equals("RowParallel.java")) {
-					// Both legacy and controlled batches now use the same tracked executor.
-					assertEquals(0, count(java, "Executors."), name);
-					assertFalse(java.contains("ForkJoinPool"), name);
-					assertEquals(1, count(java, "new ThreadPoolExecutor("), name);
-					assertTrue(java.contains("new ThreadPoolExecutor(allowance, allowance,") && java.contains("controlledPool(threads)"), name);
-					assertTrue(java.contains("factory != null ? factory") && java.contains("this.factory = f;"), name);
-					assertEquals(1, count(java, "factory.newThread(task)"), name);
-					assertTrue(java.contains("controlledThreads.add(thread)") && java.contains("thread.join()"), name);
-					assertTrue(java.contains("executor.shutdownNow()") && java.contains("executor.awaitTermination("), name);
-					assertEquals(1, count(java, "new Thread("), name);
+					assertEquals(1, count(java, "Executors."));
+					assertTrue(java.contains("factory != null ? factory") && java.contains("newFixedThreadPool(threads, f)"), name);
+					assertEquals(1, count(java, "new Thread("));
 				} else {
-					assertFalse(java.contains("Executors.") || java.contains("new Thread(")
-						|| java.contains("new ThreadPoolExecutor(") || java.contains("ForkJoinPool"), name);
+					assertFalse(java.contains("Executors.") || java.contains("new Thread(") || java.contains("ForkJoinPool"), name);
 				}
-				assertFalse(java.contains("ThreadLocal"), name);
+				if (name.equals("LateralPlanation.java")) {
+					assertTrue(java.contains("private final ThreadLocal<Workspace> workspace"), name);
+					assertEquals(2, count(java, "ThreadLocal"));
+				} else {
+					assertFalse(java.contains("ThreadLocal"), name);
+				}
 			}
 		}
 	}
@@ -627,32 +538,9 @@ class StoredFormFilesTest {
 			// Revision 5c: relict kind names, read only by the lab fixtures.
 			"Planform.java:KIND_NAMES",
 			// Delta 3: private neighbour offsets, iterated only by the outlet route walk.
-			"StitchedRaiseCaps.java:DX", "StitchedRaiseCaps.java:DZ",
-			// Round six: fixed grid kernels, offsets, and enum decoding tables.
-			"ClimateRunoffControls.java:SHADOW_DISTANCES", "ClimateRunoffControls.java:LOAD_KERNEL",
-			"ClimateRunoffControls.java:RELIEF_KERNEL", "ClimateRunoffControls.java:BY_ID",
-			"EpochDrainage.java:FORWARD", "LakeShoreRefinement.java:DX", "LakeShoreRefinement.java:DZ",
-			"LandformFacts.java:TRACE_KINDS", "LandformFacts.java:MEMBERSHIPS", "LandformFacts.java:VALLEYS",
-			"LandformFacts.java:RELICT_KINDS", "ValleyPointAssembly.java:CLASSES", "BlockFacts.java:MATERIALS",
-			"BlockFacts.java:WET_KINDS", "BlockCompositionAssembly.java:X4", "BlockCompositionAssembly.java:Z4",
-			"BlockCompositionAssembly.java:RING_X", "BlockCompositionAssembly.java:RING_Z",
-			"ExactProfileAssembly.java:DX", "ExactProfileAssembly.java:DZ",
-			// Foundation wave: the backed-up columns of an epoch, an enum decoding table and the four sides of a column.
-			"EpochTransaction.java:BACKED", "MergeLanes.java:KINDS", "SurfaceMaterial.java:SIDE_X", "SurfaceMaterial.java:SIDE_Z",
-			// River deltas: fixed steps, shares and weights that are only read.
-			"DeltaMouths.java:STEPS", "DeltaMouths.java:STEP_NODES", "DeltaToday.java:ROUGH_WAVES", "DeltaToday.java:ROUGH_WEIGHTS",
-			"RiverDeltas.java:ARM_SHARES",
-			// The empty list of a mask without regained shore: it has no element to change.
-			"EpochWriteMask.java:NO_SHORE");
-		Set<String> orderings = Set.of("ActiveChannelSelection.java:ORDER", "AdaptiveLeafContacts.java:ORDER",
-			"BlockFacts.java:ORDER", "CaptureEpoch.java:ORDER", "EpochHistoryFacts.java:PHASE_ORDER",
-			"JointBlockComposition.java:GROUP_ORDER", "JointBlockComposition.java:LIFT_ORDER", "LakeShoreRefinement.java:COLUMN_ORDER",
-			"LandformFacts.java:CAPTURE_ORDER", "LandformFacts.java:VALLEY_ORDER", "LandformFacts.java:ENTRY_ORDER",
-			"LandformFacts.java:ACTIVE_ORDER", "LandformFacts.java:RELICT_ORDER", "LandformFacts.java:TREAD_ORDER",
-			"PointMembershipIndex.java:ORDER", "Q4PlacementGate.java:ROW_ORDER");
-		// The shared sentinels below are records consisting only of primitives.
-		Set<String> valueRecords = Set.of("StitchedRaiseCaps.java:Point", "SedimentTransport.java:RefundIntake",
-			"AdaptiveDrainage.java:IndexCost");
+			"StitchedRaiseCaps.java:DX", "StitchedRaiseCaps.java:DZ");
+		// Delta 3: a private record of primitives only, so its shared outside point cannot change.
+		Set<String> valueRecords = Set.of("StitchedRaiseCaps.java:Point");
 		Set<String> checkedRecords = new java.util.HashSet<>();
 		var compiler = ToolProvider.getSystemJavaCompiler();
 		try (var files = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
@@ -665,18 +553,10 @@ class StoredFormFilesTest {
 					public Void visitClass(ClassTree type, Void unused) {
 						if (valueRecords.contains(file + ":" + type.getSimpleName())) {
 							assertEquals(Tree.Kind.RECORD, type.getKind(), file);
-							boolean indexCost = file.equals("AdaptiveDrainage.java") && type.getSimpleName().contentEquals("IndexCost");
-							assertEquals(indexCost, type.getModifiers().getFlags().contains(Modifier.PUBLIC), file);
-							if (file.equals("StitchedRaiseCaps.java")) {
-								assertTrue(type.getModifiers().getFlags().contains(Modifier.PRIVATE), file);
-							}
+							assertTrue(type.getModifiers().getFlags().contains(Modifier.PRIVATE), file);
 							var components = type.getMembers().stream().filter(member -> member instanceof VariableTree variable
 								&& !variable.getModifiers().getFlags().contains(Modifier.STATIC)).map(VariableTree.class::cast).toList();
 							assertFalse(components.isEmpty(), file + ":" + type.getSimpleName());
-							if (indexCost) {
-								assertEquals(List.of("long reserved", "long residentTail"), components.stream()
-									.map(c -> c.getType() + " " + c.getName()).toList());
-							}
 							for (var component : components) {
 								assertEquals(Tree.Kind.PRIMITIVE_TYPE, component.getType().getKind(), file + ":" + component.getName());
 							}
@@ -698,72 +578,14 @@ class StoredFormFilesTest {
 								case "TerraceDrainage.java:UNCHECKED" -> flags.contains(Modifier.PRIVATE)
 									&& declaredType.toString().equals("TerraceDrainage") && initializer.equals("new TerraceDrainage(null, null)");
 								case "RegionalSpill.java:NONE" -> type.getKind() == Tree.Kind.RECORD && type.getSimpleName().contentEquals("Plate")
-									&& !type.getModifiers().getFlags().contains(Modifier.PUBLIC) && declaredType.toString().equals("Plate")
+									&& type.getModifiers().getFlags().contains(Modifier.PRIVATE) && declaredType.toString().equals("Plate")
 									&& initializer.equals("new Plate(null, null, null, null, null, null)");
 								case "StitchedRaiseCaps.java:OUTSIDE" -> flags.contains(Modifier.PRIVATE) && declaredType.toString().equals("Point");
-								case "SedimentTransport.java:NONE" -> type.getSimpleName().contentEquals("RefundIntake")
-									&& declaredType.toString().equals("RefundIntake") && initializer.equals("new RefundIntake(0, 0, 0)");
-								case "AdaptiveFacts.java:EMPTY" -> declaredType.toString().equals("AdaptiveFacts") && initializer.equals(
-									"new AdaptiveFacts(null, List.of(), null, EpochHistoryFacts.EMPTY, LandformFacts.EMPTY, BlockFacts.EMPTY)");
-								case "BlockFacts.java:EMPTY" -> initializer.equals("new BlockFacts(List.of())");
-								case "EpochHistoryFacts.java:EMPTY" -> initializer.equals("new EpochHistoryFacts(List.of())");
-								case "LandformFacts.java:EMPTY" -> initializer.equals("new LandformFacts(List.of(), List.of(), List.of(), List.of(), List.of(), List.of())");
-								// Room for no floor: its arrays are empty and with() returns another table.
-								case "TerraceFloors.java:NONE" -> declaredType.toString().equals("TerraceFloors")
-									&& initializer.equals("new TerraceFloors(0)");
-								case "HeapRegions.java:NONE" -> declaredType.toString().equals("HeapRegions") && initializer.equals("new HeapRegions(0L)");
-								case "AdaptiveDrainage.java:NONE" -> type.getSimpleName().contentEquals("IndexCost")
-									&& declaredType.toString().equals("IndexCost") && initializer.equals("new IndexCost(0, 0)");
-								case "AdaptiveMaterialRouting.java:NONE", "FlowRouting.java:NONE", "EpochDrainage.java:NONE" -> {
-									boolean saddle = file.equals("EpochDrainage.java");
-									String lease = saddle ? "SaddleLease" : "Lease";
-									yield type.getKind() == Tree.Kind.INTERFACE && type.getSimpleName().contentEquals(lease)
-										&& declaredType.toString().equals(lease) && variable.getInitializer() instanceof NewClassTree init
-										&& init.getIdentifier().toString().equals(lease) && init.getArguments().isEmpty()
-										&& init.getClassBody() != null && init.getClassBody().getMembers().size() == (saddle ? 2 : 0)
-										&& init.getClassBody().getMembers().stream().allMatch(memberTree ->
-											memberTree instanceof com.sun.source.tree.MethodTree method
-												&& Set.of("reserve", "release").contains(method.getName().toString())
-												&& method.getBody() != null && method.getBody().getStatements().isEmpty());
-								}
-								case "AdaptiveDrainage.java:BASE_SURFACE" -> flags.contains(Modifier.PRIVATE)
-									&& declaredType.toString().equals("Surface") && variable.getInitializer() instanceof NewClassTree surface
-									&& surface.getClassBody() != null
-									&& surface.getClassBody().getMembers().stream().allMatch(memberTree -> memberTree.getKind() == Tree.Kind.METHOD);
-								// Fixed enum selections, never a clock, a registry or a per-solve account.
-								case "DryBankCut.java:MODE" -> declaredType.toString().equals("DryBankCut")
-									&& initializer.equals("parse(System.getProperty(\"rtf.fluvial.sideCut\", \"section\"))");
-								case "StreamPowerIncision.java:CUT_TIME" -> declaredType.toString().equals("CutTime")
-									&& initializer.equals("CutTime.parse(System.getProperty(\"rtf.fluvial.cutTime\", \"euler\"))");
-								case "RegularGrid.java:TYPES" -> flags.contains(Modifier.PRIVATE)
-									&& declaredType.toString().equals("Terminal[]") && initializer.equals("Terminal.values()");
-								case "NativeStrata.java:GROUPS" -> flags.contains(Modifier.PRIVATE)
-									&& declaredType.toString().equals("Group[]") && variable.getInitializer() instanceof com.sun.source.tree.NewArrayTree groups
-									&& groups.getInitializers().size() == 4 && groups.getInitializers().stream().allMatch(group ->
-										group instanceof NewClassTree init && init.getIdentifier().toString().equals("Group") && init.getClassBody() == null);
-								case "NativeStrata.java:DEFAULT_TAGS" -> flags.contains(Modifier.PRIVATE)
-									&& declaredType.toString().equals("List<List<String>>")
-									&& initializer.equals("Arrays.stream(GROUPS).map((group)->Arrays.stream(group.blocks)"
-										+ ".map((m)->\"minecraft:\" + m.name().toLowerCase(Locale.ROOT)).toList()).toList()");
-								case "ClimateRunoffControls.java:PROFILE" -> flags.contains(Modifier.PRIVATE)
-									&& declaredType.toString().equals("RunoffProfile") && initializer.equals("RunoffProfile.CLIMATE_REDISTRIBUTED_V1");
 								default -> false;
 							};
-							boolean ordering = orderings.contains(field) && declaredType.toString().startsWith("Comparator<")
-								&& initializer.startsWith("Comparator.comparing");
-							// These unbound descriptors take the target array at each access and hold no solver data.
-							boolean arrayAccess = flags.contains(Modifier.PRIVATE) && declaredType.toString().equals("VarHandle")
-								&& switch (field) {
-									case "AdaptiveFlatRanks.java:INT", "FloorRecord.java:PAGE_AT", "SparseWords.java:PAGE_AT" -> initializer.equals(
-										"MethodHandles.arrayElementVarHandle(int[].class)");
-									case "AdaptivePackedArcWindow.java:WORD" -> initializer.equals(
-										"MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN)");
-									default -> false;
-								};
 							assertTrue(declaredType.getKind() == Tree.Kind.PRIMITIVE_TYPE || declaredType.toString().equals("String")
 								|| (declaredType.getKind() == Tree.Kind.ARRAY_TYPE && frozenTables.contains(field))
-								|| ordering || sentinel || arrayAccess
-								|| (field.equals("SolveControl.java:NONE") && declaredType.toString().equals("SolveControl")), field);
+								|| sentinel || (field.equals("SolveControl.java:NONE") && declaredType.toString().equals("SolveControl")), field);
 						}
 						return super.visitClass(type, unused);
 					}

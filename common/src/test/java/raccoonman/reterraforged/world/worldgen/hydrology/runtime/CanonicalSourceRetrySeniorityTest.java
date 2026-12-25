@@ -12,10 +12,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
 
 /**
@@ -23,8 +21,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Geodesi
  * takes it; a later lookup of the same call, and any lookup after the call, takes a place of its own, also when the retry asked
  * the source nothing (the overlay's retry finds the cell another thread has discovered meanwhile).
  */
-@ExtendWith(TestDeadlines.class)
-@Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CanonicalSourceRetrySeniorityTest {
 	/** Four small islands 40,000 blocks apart: each first lookup of one floods it, entering the topology. */
 	static boolean land(int x, int z) {

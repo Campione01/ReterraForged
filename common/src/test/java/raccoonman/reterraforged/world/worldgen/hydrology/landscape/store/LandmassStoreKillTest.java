@@ -22,15 +22,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeMap;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.test.TestJvm;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.State;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.Step;
@@ -120,41 +117,28 @@ class LandmassStoreKillTest {
 	/** A running writer and what it has said so far. */
 	static final class Writer {
 		final Process process;
-		private record Output(String line, IOException failure) {}
-		private final LinkedBlockingQueue<Output> output = new LinkedBlockingQueue<>();
-		private boolean outputEnded;
+		final BufferedReader output;
 		final List<String> lines = new ArrayList<>();
 
-		Writer(Path root, int count, boolean adopt, String... target) throws IOException, InterruptedException {
+		Writer(Path root, int count, boolean adopt, String... target) throws IOException {
 			this(root, count, adopt ? "adopt" : "commit", target);
 		}
 
-		Writer(Path root, int count, String mode, String... target) throws IOException, InterruptedException {
-			List<String> command = TestJvm.command("landmass-store-writer", 256, "-XX:TieredStopAtLevel=1",
+		Writer(Path root, int count, String mode, String... target) throws IOException {
+			List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx256m", "-XX:TieredStopAtLevel=1",
 				"-cp", System.getProperty("java.class.path"), LandmassStoreKillChild.class.getName(), root.toString(), source.toString(), Integer.toString(count),
-				mode);
+				mode));
 			command.addAll(List.of(target));
 			// A Windows child inherits the below-normal priority class and the CPU affinity of this JVM.
 			this.process = new ProcessBuilder(command).redirectErrorStream(true).start();
 			// No writer outlives the test by much, whatever goes wrong with it or with the test.
-			this.process.onExit().orTimeout(TestDeadlines.nanos(180, TimeUnit.SECONDS), TimeUnit.NANOSECONDS)
-				.exceptionally(late -> {
-					System.err.println(TestDeadlines.processState(this.process));
-					return this.process.destroyForcibly();
-				});
-			Thread.startVirtualThread(() -> {
-				try (var input = new BufferedReader(new InputStreamReader(this.process.getInputStream(), StandardCharsets.UTF_8))) {
-					for (String line; (line = input.readLine()) != null;) this.output.add(new Output(line, null));
-					this.output.add(new Output(null, null));
-				} catch (IOException failed) {
-					this.output.add(new Output(null, failed));
-				}
-			});
+			this.process.onExit().orTimeout(180, TimeUnit.SECONDS).exceptionally(late -> this.process.destroyForcibly());
+			this.output = new BufferedReader(new InputStreamReader(this.process.getInputStream(), StandardCharsets.UTF_8));
 		}
 
 		/** Reads the writer's lines up to one that starts with {@code prefix}; null when the writer ended first. */
-		String until(String prefix) throws IOException, InterruptedException {
-			for (String line; (line = this.nextLine()) != null;) {
+		String until(String prefix) throws IOException {
+			for (String line; (line = this.output.readLine()) != null;) {
 				this.lines.add(line);
 				if (line.startsWith(prefix)) {
 					return line;
@@ -165,28 +149,15 @@ class LandmassStoreKillTest {
 
 		void kill() throws Exception {
 			this.process.destroyForcibly();
-			assertTrue(TestDeadlines.await(this.process, 60, TimeUnit.SECONDS), "the killed writer did not end");
-			for (String line; (line = this.nextLine()) != null;) {
+			assertTrue(this.process.waitFor(60, TimeUnit.SECONDS), "the killed writer did not end");
+			for (String line; (line = this.output.readLine()) != null;) {
 				this.lines.add(line);
 			}
 		}
 
-		private String nextLine() throws IOException, InterruptedException {
-			if (this.outputEnded) return null;
-			Output event = TestDeadlines.poll(this.output, 45, TimeUnit.SECONDS);
-			if (event == null) {
-				String load = TestDeadlines.processState(this.process);
-				this.process.destroyForcibly().waitFor();
-				throw new AssertionError("Writer stopped reporting progress; " + load + "\n" + String.join("\n", this.lines));
-			}
-			if (event.failure() != null) throw event.failure();
-			this.outputEnded = event.line() == null;
-			return event.line();
-		}
-
 		void finish() throws Exception {
 			String done = this.until("DONE");
-			assertTrue(TestDeadlines.await(this.process, 120, TimeUnit.SECONDS), "the writer did not end");
+			assertTrue(this.process.waitFor(120, TimeUnit.SECONDS), "the writer did not end");
 			assertTrue(done != null && this.process.exitValue() == 0, "the restarted writer failed:\n" + String.join("\n", this.lines));
 		}
 

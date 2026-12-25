@@ -15,54 +15,20 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.mojang.serialization.JsonOps;
 
-import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
-import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
-import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
 final class PresetFingerprinting {
 	private PresetFingerprinting() {
 	}
 
 	static JsonObject encode(Preset preset) {
-		JsonObject encoded = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset)
+		return Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset)
 			.result()
 			.orElseThrow(() -> new IllegalStateException("Failed to encode preset for fingerprint"))
 			.getAsJsonObject();
-		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.
-		encoded.getAsJsonObject("miscellaneous").remove(SnowLayerSettings.KEY);
-		// The biome management changes the climate a landscape is computed from, by its size and nothing else.
-		encoded.remove(BiomeSettings.KEY);
-		if (preset.managesBiomes()) {
-			var climate = new JsonObject();
-			climate.addProperty(BiomeSettings.SIZE_PERCENT.key(), preset.biomes().sizePercent);
-			encoded.add(BiomeSettings.KEY, climate);
-		}
-		// Keep the previous identity field convention independently of the preset's new omitted default.
-		var profile = preset.fluvialErosion().runoffProfile;
-		var settings = encoded.getAsJsonObject("fluvialErosion");
-		if (profile == FluvialRunoffProfile.LEGACY) {
-			if (settings != null) {
-				settings.remove("runoffProfile");
-				if (settings.equals(defaultFluvialFields())) encoded.remove("fluvialErosion");
-			}
-		} else {
-			if (settings == null) {
-				settings = defaultFluvialFields();
-				encoded.add("fluvialErosion", settings);
-			}
-			settings.addProperty("runoffProfile", profile.getSerializedName());
-		}
-		return encoded;
-	}
-
-	private static JsonObject defaultFluvialFields() {
-		return FluvialErosionSettings.CODEC.encodeStart(JsonOps.INSTANCE, FluvialErosionSettings.makeDefault())
-			.getOrThrow().getAsJsonObject();
 	}
 
 	static JsonObject domainWorld(JsonObject encoded) {
@@ -78,12 +44,20 @@ final class PresetFingerprinting {
 		return world;
 	}
 
-	// Only the active legacy distance ramp can contribute its numeric field to a terrain projection.
+	// Both land classification and solver samples use the filtered field, including its coastal neighbours.
 	static JsonObject currentWorld(JsonObject encoded, Preset preset) {
 		JsonObject world = domainWorld(encoded);
-		if (preset.world().properties.shoreProfile != ShoreProfileMode.LEGACY_DEPTH
-			|| preset.world().properties.shoreDepth <= 0) {
-			world.getAsJsonObject("properties").remove("shoreDepth");
+		var properties = preset.world().properties;
+		JsonObject identity = world.getAsJsonObject("properties");
+		identity.addProperty("seabedMode", properties.seabedMode.getSerializedName());
+		identity.addProperty("shoreProfile", properties.shoreProfile.getSerializedName());
+		if (properties.seabedMode == SeabedMode.UNCLAMPED) {
+			identity.addProperty("worldDepth", Math.max(0, properties.worldDepth));
+		}
+		if (properties.shoreProfile == ShoreProfileMode.LEGACY_DEPTH && properties.shoreDepth > 0) {
+			identity.addProperty("shoreDepth", properties.shoreDepth);
+		} else {
+			identity.remove("shoreDepth");
 		}
 		return world;
 	}
@@ -104,9 +78,9 @@ final class PresetFingerprinting {
 		target.add("island", island);
 	}
 
-	/** The rules decide what the terrain settings do. A world with the original rules has no such field, here as in its preset. */
-	static void copyRules(JsonObject source, JsonObject target) {
-		if (source.has(WorldRules.KEY)) copy(source, target, WorldRules.KEY);
+	static void copyFilterIdentity(JsonObject source, JsonObject target) {
+		target.addProperty("filterAlgorithmVersion", PresetFingerprints.FILTER_ALGORITHM_VERSION);
+		copy(source, target, "filters");
 	}
 
 	static void copy(JsonObject source, JsonObject target, String name) {

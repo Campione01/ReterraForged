@@ -31,7 +31,6 @@ import net.minecraft.core.Holder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.registries.RTFBuiltInRegistries;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
@@ -206,17 +205,17 @@ class ErosionInputCacheTest {
                     futures.add(pool.submit(() -> {
                         ready.countDown();
                         // Outwaits the main thread's own 10 s bound for the slowest worker, after which it always opens start.
-                        assertTrue(TestDeadlines.await(start, 60, TimeUnit.SECONDS));
+                        assertTrue(start.await(60, TimeUnit.SECONDS));
                         for (int i = 0; i < 100; i++) query(cached, new Query(8.25F, -3.5F, 19));
                         return null;
                     }));
                 }
                 try {
-                    assertTrue(TestDeadlines.await(ready, 10, TimeUnit.SECONDS));
+                    assertTrue(ready.await(10, TimeUnit.SECONDS));
                 } finally {
                     start.countDown();
                 }
-                for (Future<?> future : futures) TestDeadlines.get(future, 20, TimeUnit.SECONDS);
+                for (Future<?> future : futures) future.get(20, TimeUnit.SECONDS);
             }
             assertEquals(workers, source.calls.get());
         }

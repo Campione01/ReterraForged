@@ -57,7 +57,7 @@ final class HydrologyTelemetryCodecs {
 	// Stage tags are one-based in this format; zero represents unknown. Their order is fixed on the wire.
 	private static final List<Stage> STAGES = List.of(Stage.ANCHOR, Stage.DOMAIN, Stage.LATTICE, Stage.SAMPLING, Stage.EXCLUSION,
 		Stage.CONDITIONING, Stage.EVOLUTION, Stage.NETWORK, Stage.STORED_FORM, Stage.SERIALIZING, Stage.VERIFYING, Stage.MANIFEST,
-		Stage.COMMITTING, Stage.READY, Stage.CENSUS, Stage.RECALCULATING);
+		Stage.COMMITTING, Stage.READY);
 
 	static final StreamCodec<RegistryFriendlyByteBuf, RuntimeStatusV2> RUNTIME = bounded(MAX_RUNTIME_BYTES,
 		HydrologyTelemetryCodecs::writeRuntime, HydrologyTelemetryCodecs::readRuntime);

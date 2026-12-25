@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -16,9 +17,7 @@ import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
@@ -27,8 +26,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 
-@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class SharedRowBatchesTest {
 	private static final ThreadFactory UNEXPECTED_PRIVATE_WORKER = task -> {
 		throw new AssertionError("The shared factory requested a private worker");
@@ -97,11 +95,7 @@ class SharedRowBatchesTest {
 
 			control.pause();
 			await(control.withdrawalObserved);
-			TestDeadlines.await(() -> coordinator.getState() == Thread.State.TIMED_WAITING
-				|| control.parked.getCount() == 0 || computation.isDone(),
-				10, TimeUnit.SECONDS, "the coordinator waits for active work to drain");
-			if (computation.isDone()) TestDeadlines.get(computation, 10, TimeUnit.SECONDS);
-			assertEquals(1L, control.parked.getCount(), "The coordinator acknowledged pause with a running task");
+			assertFalse(control.parked.tryAcquire(50, TimeUnit.MILLISECONDS), "The coordinator acknowledged pause with a running task");
 			release.countDown();
 			control.awaitPark();
 			assertEquals(1, visits.get(0));
@@ -115,14 +109,14 @@ class SharedRowBatchesTest {
 			assertEquals(0, visits.get(4));
 			control.resume();
 
-			TestDeadlines.get(computation, 10, TimeUnit.SECONDS);
+			computation.get(10, TimeUnit.SECONDS);
 			for (int index = 0; index < visits.length(); index++) assertEquals(1, visits.get(index));
 		} finally {
 			release.countDown();
 			nextBatch.countDown();
 			control.resume();
 			if (!computation.isDone()) coordinator.interrupt();
-			TestDeadlines.join(coordinator, 10, TimeUnit.SECONDS);
+			coordinator.join(TimeUnit.SECONDS.toMillis(10));
 			assertFalse(coordinator.isAlive(), "The batch coordinator survived cleanup");
 		}
 	}
@@ -152,7 +146,7 @@ class SharedRowBatchesTest {
 
 	private static void await(CountDownLatch latch) {
 		try {
-			assertTrue(TestDeadlines.await(latch, 10, TimeUnit.SECONDS), "Timed out at the test boundary");
+			assertTrue(latch.await(10, TimeUnit.SECONDS), "Timed out at the test boundary");
 		} catch (InterruptedException interrupted) {
 			Thread.currentThread().interrupt();
 			throw new CancellationException("Test boundary interrupted");
@@ -183,7 +177,7 @@ class SharedRowBatchesTest {
 
 	private static final class BatchPause implements LiveSolveControl {
 		private final AtomicInteger active = new AtomicInteger();
-		private volatile CountDownLatch parked = new CountDownLatch(1);
+		private final Semaphore parked = new Semaphore(0);
 		private final CountDownLatch withdrawalObserved = new CountDownLatch(1);
 		private Thread coordinator;
 		private volatile boolean paused = true;
@@ -200,7 +194,7 @@ class SharedRowBatchesTest {
 			assertSame(this.coordinator, Thread.currentThread(), "Only the coordinator may park");
 			assertEquals(0, this.active.get(), "The coordinator parked with active bodies");
 			synchronized (this) {
-				if (this.paused) this.parked.countDown();
+				if (this.paused) this.parked.release();
 				while (this.paused) {
 					try {
 						this.wait();
@@ -214,11 +208,10 @@ class SharedRowBatchesTest {
 		}
 
 		void awaitPark() throws InterruptedException {
-			assertTrue(TestDeadlines.await(this.parked, 10, TimeUnit.SECONDS), "The coordinator did not acknowledge the pause");
+			assertTrue(this.parked.tryAcquire(10, TimeUnit.SECONDS), "The coordinator did not acknowledge the pause");
 		}
 
 		synchronized void pause() {
-			this.parked = new CountDownLatch(1);
 			this.paused = true;
 		}
 

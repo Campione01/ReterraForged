@@ -580,8 +580,27 @@ class FluvialWorldPreflightTest {
 		Path root = saves.resolve("New World");
 		Preset terrain = RealIslandFixture.get().preset.copy();
 		terrain.climate().moisture.seedOffset += 1;
+		Preset phacelle = RealIslandFixture.get().preset.copy();
+		phacelle.filters().erosion.phacelleScale += 0.1F;
+		Preset material = RealIslandFixture.get().preset.copy();
+		material.surface().erosion().screeValue += 0.01F;
+		Preset decorator = RealIslandFixture.get().preset.copy();
+		decorator.miscellaneous().erosionDecorator = !decorator.miscellaneous().erosionDecorator;
+		Preset plainStone = RealIslandFixture.get().preset.copy();
+		plainStone.miscellaneous().plainStoneErosion = !plainStone.miscellaneous().plainStoneErosion;
+		Preset strata = RealIslandFixture.get().preset.copy();
+		strata.miscellaneous().strataRegionSize++;
+		Preset oreStone = RealIslandFixture.get().preset.copy();
+		oreStone.miscellaneous().oreCompatibleStoneOnly = !oreStone.miscellaneous().oreCompatibleStoneOnly;
 		try (var resources = new Resources(pack); var presetOnly = new Resources(this.presetPack())) {
 			assertEquals(new RealisticCreatePreflight.Proceed(), RealisticCreatePreflight.decide(false, RealIslandFixture.SEED, bundle(root, resources, RealIslandFixture.get().preset)));
+			for (Preset materialOnly : List.of(material, decorator, plainStone, strata, oreStone)) {
+				assertEquals(new RealisticCreatePreflight.Proceed(), RealisticCreatePreflight.decide(false, RealIslandFixture.SEED, bundle(root, resources, materialOnly)),
+					"pure surface-material edits do not invalidate a prepared bundle");
+			}
+			var staleFilter = assertInstanceOf(RealisticCreatePreflight.Refuse.class,
+				RealisticCreatePreflight.decide(false, RealIslandFixture.SEED, bundle(root, resources, phacelle))).refusal();
+			assertDetail(staleFilter, RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_PRESET, RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_MISMATCH_REMEDY);
 			assertEquals(new RealisticCreatePreflight.AdoptSeed(RealIslandFixture.SEED), RealisticCreatePreflight.decide(true, WRONG_SEED, bundle(root, resources, RealIslandFixture.get().preset)));
 			var seed = assertInstanceOf(RealisticCreatePreflight.Refuse.class,
 				RealisticCreatePreflight.decide(false, WRONG_SEED, bundle(root, resources, RealIslandFixture.get().preset))).refusal();
@@ -907,10 +926,9 @@ class FluvialWorldPreflightTest {
 		String domainId = descriptor.id().value();
 		var identity = FluvialRepository.Identity.of(fixture.preset, RealIslandFixture.SEED);
 		var store = new HydrologyArtifactStore(this.scratch.resolve("prepared"), FluvialRepository.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE);
-		// Stage the existing solved terrain in the current writer's stored form for this preflight fixture.
+		// Only the transport identity changes here; the preflight still reads the existing solved payload.
 		var written = StoredFormFiles.write(store, RealIslandFixture.SEED, identity.inputFingerprint(), identity.settingsFingerprint(), domainId,
-			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ),
-			fixture.result.stored.withCurrentVersion());
+			identity.unitsPerNormalized(), ArtifactFingerprint.hashUtf8("real island fixture " + fixture.islandX + "," + fixture.islandZ), fixture.result.stored);
 		var island = new WorldFluvialManifest.IslandEntryV3(0, domainId, written.raster().fingerprint(), written.vectors().fingerprint(), written.storedFormHash(),
 			fixture.originX, fixture.originZ, fixture.width, fixture.height, fixture.spacing, fixture.box[0], fixture.box[1], fixture.box[2], fixture.box[3],
 			true, fixture.riverContinents);

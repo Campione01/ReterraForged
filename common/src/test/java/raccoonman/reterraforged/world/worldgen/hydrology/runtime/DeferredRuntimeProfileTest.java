@@ -23,8 +23,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Landmas
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.ExploredLandscape;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialTransportTestBootstrap;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CanonicalWorldFixture;
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch.StopReason;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest;
+import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 class DeferredRuntimeProfileTest {
 	@Test
@@ -33,43 +33,49 @@ class DeferredRuntimeProfileTest {
 		long seed = 42L;
 		var preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
-		preset.rivers().rillsEnabled = false;
 		preset.world().continent.continentType = ContinentType.MULTI;
+		preset.world().continent.continentScale = 600;
 		preset.world().properties.spawnType = SpawnType.USER_SELECTED;
 		preset.world().properties.spawnX = 0;
 		preset.world().properties.spawnZ = 0;
 		preset.fluvialErosion().quality = FluvialQuality.DRAFT;
 		preset.fluvialErosion().maximumComputedIslands = 2;
 		var noises = TestContexts.noise(preset);
-		// Independent coastal islands inside the bounded neighbor search, as in M2PreparationFixtureTest.
-		CanonicalWorldFixture.Land terrain = (x, z) -> Math.abs(z) <= 96
-			&& (Math.abs(x) <= 128 || Math.abs(x - 512) <= 96);
-		var artifacts = new HydrologyArtifactStore(directory.resolve("preview"), ArtifactLimits.PREVIEW,
-			HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
-		var editor = CanonicalWorldFixture.service(artifacts, 1, () -> 2L << 30, terrain, new AtomicInteger());
-		var eager = editor.prepare(new FluvialPreparationRequest(preset, noises, seed, null), () -> false, ignored -> {});
-		assertEquals(2, eager.manifest().islandCount());
-		var prepared = editor.prepare(new FluvialPreparationRequest(preset, noises, seed), () -> false, ignored -> {});
-		assertEquals(StopReason.DEFERRED_TO_EXPLORATION, prepared.dispatch().stopReason());
-		var delayed = prepared.dispatch().deferredIslands().getFirst();
-		assertEquals(eager.manifest().island(1).domainId(), delayed.domainId());
+		var centers = CanonicalWorldFixture.context(preset, seed, (x, z) -> false, new AtomicInteger());
+		try {
+			var continent = centers.generator.getHeightmap().continent();
+			CanonicalWorldFixture.Land terrain = (x, z) -> {
+				if (Math.abs(x) <= 160 && Math.abs(z) <= 160) return true;
+				long center = continent.getNearestCenter(x, z);
+				return Math.abs(x - PosUtil.unpackLeft(center)) <= 128 && Math.abs(z - PosUtil.unpackRight(center)) <= 128;
+			};
+			var artifacts = new HydrologyArtifactStore(directory.resolve("preview"), ArtifactLimits.PREVIEW,
+				HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+			var editor = CanonicalWorldFixture.service(artifacts, 1, () -> 2L << 30, terrain, new AtomicInteger());
+			var eager = editor.prepare(new FluvialPreparationRequest(preset, noises, seed, null), () -> false, ignored -> {});
+			var prepared = editor.prepare(new FluvialPreparationRequest(preset, noises, seed), () -> false, ignored -> {});
+			var delayed = prepared.dispatch().deferredIslands().getFirst();
+			assertEquals(eager.manifest().island(1).domainId(), delayed.domainId());
 
-		var identity = FluvialRepository.Identity.of(preset, seed);
-		Path save = directory.resolve("test-landscape");
-		LandmassStore.create(save, identity, FluvialQuality.DRAFT.nodeBudget()).finish();
-		var store = LandmassStore.open(save, identity, ignored -> {});
-		var probe = CanonicalWorldFixture.context(preset, seed, terrain, new AtomicInteger());
-		var source = new CanonicalLandmassSource(preset, seed, probe, CanonicalWorldFixture.preparation(
-			preset, seed, () -> 2L << 30, terrain, new AtomicInteger()), () -> 2L << 30);
-		try (var live = new ExploredLandscape(store, source, source.bitmap(), identity.unitsPerNormalized(),
-			FluvialQuality.DRAFT, 4, ignored -> {}, ignored -> {})) {
-			live.overlay().installPreparationDispatch(prepared.dispatch());
-			live.saveSettings(store.settings().withQuality(FluvialQuality.BALANCED));
-			assertTrue(live.overlay().owns(delayed.anchorX(), delayed.anchorZ()));
-			var entry = store.lookup(delayed.domainId()).entry();
-			assertTrue(entry.ready());
-			assertEquals(FluvialQuality.DRAFT.nodeBudget(), entry.nodeBudget());
-			assertEquals(eager.manifest().island(1).storedFormHash(), entry.storedForm().storedFormHash());
+			var identity = FluvialRepository.Identity.of(preset, seed);
+			Path save = directory.resolve("test-landscape");
+			LandmassStore.create(save, identity, FluvialQuality.DRAFT.nodeBudget()).finish();
+			var store = LandmassStore.open(save, identity, ignored -> {});
+			var probe = CanonicalWorldFixture.context(preset, seed, terrain, new AtomicInteger());
+			var source = new CanonicalLandmassSource(preset, seed, probe, CanonicalWorldFixture.preparation(
+				preset, seed, () -> 2L << 30, terrain, new AtomicInteger()), () -> 2L << 30);
+			try (var live = new ExploredLandscape(store, source, source.bitmap(), identity.unitsPerNormalized(),
+				FluvialQuality.DRAFT, 4, ignored -> {}, ignored -> {})) {
+				live.overlay().installPreparationDispatch(prepared.dispatch());
+				live.saveSettings(store.settings().withQuality(FluvialQuality.BALANCED));
+				assertTrue(live.overlay().owns(delayed.anchorX(), delayed.anchorZ()));
+				var entry = store.lookup(delayed.domainId()).entry();
+				assertTrue(entry.ready());
+				assertEquals(FluvialQuality.DRAFT.nodeBudget(), entry.nodeBudget());
+				assertEquals(eager.manifest().island(1).storedFormHash(), entry.storedForm().storedFormHash());
+			}
+		} finally {
+			centers.close();
 		}
 	}
 }

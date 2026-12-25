@@ -7,7 +7,6 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 import java.util.function.LongFunction;
-import java.util.function.Supplier;
 
 import raccoonman.reterraforged.concurrent.cache.map.LongMap;
 
@@ -40,15 +39,6 @@ public class Cache<V extends ExpiringEntry> implements AutoCloseable {
 
     public V get(long key) {
         return this.map.get(key);
-    }
-
-    public V getIfAvailable(long key, Supplier<? extends RuntimeException> unavailable) {
-        return this.map.getIfAvailable(key, unavailable);
-    }
-
-    /** {@link LongMap#changes} of the entries. */
-    public int changes() {
-        return this.map.changes();
     }
 
     public V computeIfAbsent(long key, LongFunction<V> func) {

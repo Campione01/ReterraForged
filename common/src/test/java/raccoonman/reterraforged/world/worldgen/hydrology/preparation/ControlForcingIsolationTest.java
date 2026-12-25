@@ -29,21 +29,16 @@ import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
-import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.FluvialTransportIdentity;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.BindingMismatch;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialTransportTestBootstrap;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBundleExporter;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
@@ -61,7 +56,7 @@ class ControlForcingIsolationTest {
 
 	@BeforeAll
 	static void bootstrap() {
-		FluvialTransportTestBootstrap.bootstrap();
+		TestContexts.bootstrapMinecraft();
 	}
 
 	private static FluvialPreparationResult prepare(Path store, FluvialPreparationRequest request) throws IOException {
@@ -118,13 +113,13 @@ class ControlForcingIsolationTest {
 			if (event.stage() == FluvialPreparationProgress.Stage.SAMPLING && started.compareAndSet(false, true)) {
 				other.start();
 				try {
-					assertTrue(TestDeadlines.await(controlSolving, 120, TimeUnit.SECONDS), "the control run reached its solve while production sampled");
+					assertTrue(controlSolving.await(120, TimeUnit.SECONDS), "the control run reached its solve while production sampled");
 				} catch (InterruptedException interrupted) {
 					throw new IllegalStateException(interrupted);
 				}
 			}
 		});
-		TestDeadlines.join(other, 120, TimeUnit.SECONDS);
+		other.join(120_000);
 		assertTrue(started.get());
 		var computed = assertInstanceOf(LandmassPreparation.Computed.class, raced);
 		assertEquals(0.85, productionInput.get().erosion.upliftFactor);
@@ -151,30 +146,27 @@ class ControlForcingIsolationTest {
 		var request = FluvialPreparationServiceTest.canonicalRequest(FluvialQuality.DRAFT, false);
 		var preset = request.preset();
 		var control = FluvialPreparationRequest.control(preset, request.noises(), request.worldSeed(), request.spawnSearchCenter(), ErosionForcing.A);
-		var preview = FluvialPreparationServiceTest.store(directory.resolve("preview"));
-		var service = CanonicalWorldFixture.service(preview, 1, () -> 256L << 20, LAND, new AtomicInteger());
+		var service = CanonicalWorldFixture.service(FluvialPreparationServiceTest.store(directory.resolve("preview")), 1, () -> 256L << 20, LAND,
+			new AtomicInteger());
 		var result = service.prepare(control, () -> false, ignored -> {});
 		var identity = FluvialRepository.Identity.of(preset, request.worldSeed());
 		assertNotEquals(identity.settingsFingerprint(), result.manifest().settingsFingerprint());
 		assertThrows(FluvialOverlayUnavailableException.class, () -> FluvialRepository.verify(result.storeRoot(), result.manifestKey(), identity));
 
-		Path world = Files.createDirectory(directory.resolve("world"));
-		var worldRequest = new FluvialOverlayRequest(world, null, WorldFluvialBinding.DIMENSION_ID, request.worldSeed(), preset);
-		var production = FluvialTransportIdentities.active(worldRequest);
-		var controlIdentity = new FluvialTransportIdentity(production.seed(), production.dimension(), production.preset(), production.terrain(),
-			result.settingsFingerprint(), production.noiseRegistry(), production.unitsPerNormalized(), production.seaLevel(), production.policy());
-		// A control pack must reach the settings check in current transport, with all other identities matching.
 		Path pack = directory.resolve("pack");
-		WorldFluvialBundleExporter.exportPreparedV4(pack, preview, result.manifest(), result.canonicalLandmasses(), controlIdentity);
+		service.exportBundle(pack, result);
 		Path bundle = pack.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
+		Path world = Files.createDirectory(directory.resolve("world"));
 		List<String> info = new ArrayList<>();
 		var loader = new WorldFluvialRepositoryLoader(overlay -> name -> open(bundle.resolve(name)), 8, info::add, message -> {});
 		var failure = assertThrows(FluvialOverlayUnavailableException.class,
-			() -> loader.load(worldRequest));
+			() -> loader.load(new FluvialOverlayRequest(world, null, WorldFluvialBinding.DIMENSION_ID, request.worldSeed(), preset)));
 		assertEquals(FluvialOverlayUnavailableException.Reason.BOUND_ELSEWHERE, failure.reason(), failure::getMessage);
-		assertEquals(BindingMismatch.Field.SETTINGS, failure.bindingMismatch());
-		assertFalse(Files.exists(WorldFluvialRepositoryLoader.storeRoot(world, WorldFluvialBinding.DIMENSION_ID)),
-			"refusing a control run must leave the production world without a hydrology store");
+		assertTrue(failure.getMessage().contains("other REALISTIC hydrology settings"), failure.getMessage());
+		Path store = WorldFluvialRepositoryLoader.storeRoot(world, WorldFluvialBinding.DIMENSION_ID);
+		if (Files.exists(store)) {
+			assertTrue(LandmassStore.open(store, identity, message -> {}).seeded().isEmpty(), "a production world holds a seed of a control run");
+		}
 	}
 
 	// The review's m-a: the legacy reference path builds its own request from the one it is given, and a control request keeps

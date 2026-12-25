@@ -72,7 +72,7 @@ public final class ClimatePulseFixtures {
             if (level == 0) continue;
             counts[level - 1]++;
             int age = s.floorRecord.step(i);
-            if (age >= 16 && age <= 22 && s.floorRecord.height(i) > s.z0[i] && s.deposited.get(i) > 0.01f) counts[2]++;
+            if (age >= 16 && age <= 22 && s.floorRecord.floorZ[i] > s.z0[i] && s.deposited[i] > 0.01f) counts[2]++;
         }
         return counts;
     }

@@ -20,7 +20,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainD
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
-import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -29,9 +28,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * heads them, and the entry or seed that build would have written for them.
  */
 public final class OlderBuildFiles {
-	/** The previous-form producer, paired with the current form to exercise Decision 19 on an unreadable combination. */
-	public static final int UNREADABLE_OLDER_ALGORITHM = StoredFormFiles.PREVIOUS_PROD_ALGORITHM_VERSION;
-
 	private OlderBuildFiles() {
 	}
 
@@ -69,7 +65,7 @@ public final class OlderBuildFiles {
 			HydrologyArtifactStore.Mode.PREVIEW);
 		artifacts.writeRaster(keys.raster(), header, StoredFormFiles.rasterTiles(form));
 		Files.write(storeDirectory.resolve(keys.vectors().fileName()), StoredFormFiles.vectorsFile(keys, domainId, form, HydrologyArtifactCodecs.production(),
-			LandmassStore.LIMITS, HydrologyParallelism.direct()));
+			LandmassStore.LIMITS));
 		var index = RasterContainer.openIndex(storeDirectory.resolve(keys.raster().fileName()), keys.raster(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS);
 		return new Written(keys, form, algorithm, index);
 	}

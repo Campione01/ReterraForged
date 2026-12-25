@@ -23,12 +23,8 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
-
-@Timeout(value = 60 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LocatorCloseLoggingTest {
 	private static final String MESSAGE = "A REALISTIC landmass could not be asked for ahead of its use: ";
 	private static final String LOOKUP_FAILED = "Geodesic lookup is unavailable: null";
@@ -48,14 +44,6 @@ class LocatorCloseLoggingTest {
 		for (var priority : PRIORITIES) {
 			// An ordinary I/O failure with the same message reaches an already-interrupted locator during close.
 			assertCloseLog(priority, stopped -> new LandmassUnavailableException(LOOKUP_FAILED, new IOException()), Level.WARN, LOOKUP_FAILED);
-		}
-	}
-
-	@Test
-	void aPassingShortageOfMemoryIsNoWarningOnBothLocatorThreads() throws Exception {
-		String shortage = "Geodesic discovery needs 107497472 heap bytes; 0 available";
-		for (var priority : PRIORITIES) {
-			assertCloseLog(priority, stopped -> LandmassUnavailableException.memory(shortage, 107_497_472L, null), Level.DEBUG, shortage);
 		}
 	}
 
@@ -100,7 +88,7 @@ class LocatorCloseLoggingTest {
 				};
 				try (var overlay = new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false), source, new LocalSeaRules(768, 512), 256, 1)) {
 					overlay.request(0, 0, 0, 0, priority);
-					assertTrue(TestDeadlines.await(entered, 10, TimeUnit.SECONDS), "The " + priority + " locator did not start");
+					assertTrue(entered.await(10, TimeUnit.SECONDS), "The " + priority + " locator did not start");
 				}
 			}
 		} finally {

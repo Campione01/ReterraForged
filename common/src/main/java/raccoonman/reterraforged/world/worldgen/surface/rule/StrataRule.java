@@ -22,8 +22,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import net.minecraft.world.level.levelgen.SurfaceRules.Context;
-import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -44,15 +42,9 @@ public record StrataRule(ResourceLocation name, Holder<Noise> selector, List<Str
 		strata = ImmutableList.copyOf(strata);
 	}
 	
-	/** Whether the ground of a world with this preset, never null, has layers. Only a new world can be without them. */
-	public static boolean isOn(Preset preset) {
-		return preset.miscellaneous().strataDecorator || preset.rulesVersion() < WorldRules.SURFACE_SETTINGS;
-	}
-
 	@Override
 	public SurfaceRules.SurfaceRule apply(Context ctx) {
-		if(ctx.system instanceof RTFSurfaceSystem rtfSurfaceSystem && (Object) ctx.randomState instanceof RTFRandomState rtfRandomState
-				&& rtfRandomState.generatorContext() != null && isOn(rtfRandomState.generatorContext().preset)) {
+		if(ctx.system instanceof RTFSurfaceSystem rtfSurfaceSystem && (Object) ctx.randomState instanceof RTFRandomState rtfRandomState && rtfRandomState.generatorContext() != null) {
 			var exclusions = (Object) ctx instanceof StrataBiomeContext biomes ? biomes.reterraforged$strataExclusions() : StrataBiomeExclusions.EXACT;
 			return new Source(ctx, rtfRandomState.seed(this.selector.value()), rtfSurfaceSystem.getOrCreateStrata(this.name, this::generateStrata), exclusions);
 		} else {
@@ -143,11 +135,11 @@ public record StrataRule(ResourceLocation name, Holder<Noise> selector, List<Str
         @Nullable
 		@Override
 		public BlockState tryApply(int x, int y, int z) {
-        	if(this.lastUpdateXZ != this.surfaceContext.lastUpdateXZ) {
-        		this.initBuffer(x, z);
-        		this.lastUpdateXZ = this.surfaceContext.lastUpdateXZ;
+         	if(this.lastUpdateXZ != this.surfaceContext.lastUpdateXZ) {
+         		this.initBuffer(x, z);
+				this.lastUpdateXZ = this.surfaceContext.lastUpdateXZ;
 				if (this.exclusions != null) this.exclusionQuartY = Integer.MIN_VALUE;
-        	}
+         	}
 			if (this.exclusions != null && y <= StrataBiomeExclusions.MAX_YIELD_Y) {
 				int quartY = StrataBiomeExclusions.quart(y);
 				if (this.exclusionQuartY != quartY) {

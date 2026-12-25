@@ -7,7 +7,6 @@ import java.util.Locale;
 
 import org.jetbrains.annotations.Nullable;
 
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
@@ -60,29 +59,6 @@ final class HydrologyText {
 		return quality(mode);
 	}
 
-	static Component neighborState(HydrologySnapshot.NeighborState state) {
-		return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_NEIGHBOR_STATE_PREFIX + state.name());
-	}
-
-	static Component neighborReason(HydrologySnapshot.NeighborReason reason) {
-		if (reason == HydrologySnapshot.NeighborReason.ADAPTIVE_SUPPORT_UNCERTIFIED) {
-			return reason(HydrologySnapshot.Reason.ADAPTIVE_SUPPORT_UNCERTIFIED);
-		}
-		return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_NEIGHBOR_REASON_PREFIX + reason.name());
-	}
-
-	/** The world's FAST selector as on or off, naming what the preset resolves to. */
-	static Component fastMode(HydrologySnapshot.FastMode mode, HydrologySnapshot.FastMode effective) {
-		return switch (mode) {
-			case PRESET -> Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PRESET_OF, onOff(effective));
-			case STANDARD, FAST -> onOff(mode);
-		};
-	}
-
-	private static Component onOff(HydrologySnapshot.FastMode mode) {
-		return mode == HydrologySnapshot.FastMode.FAST ? CommonComponents.OPTION_ON : CommonComponents.OPTION_OFF;
-	}
-
 	/** The first eight digits of a landmass id: enough to tell rows apart, short enough for the list. */
 	static String shortId(String id) {
 		return id.substring(0, 8);
@@ -100,19 +76,6 @@ final class HydrologyText {
 		long seconds = millis / 1000;
 		long hours = seconds / 3600;
 		return hours > 0 ? "%d:%02d:%02d".formatted(hours, seconds / 60 % 60, seconds % 60) : "%d:%02d".formatted(seconds / 60, seconds % 60);
-	}
-
-	/** A running landmass still has work left even in the last fraction of a second. */
-	@Nullable
-	static Component remaining(long millis) {
-		return millis < 0 ? null : Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT,
-			duration(Math.max(1_000L, millis)));
-	}
-
-	static Component compactRemaining(long millis) {
-		long minutes = millis / 60_000L;
-		return Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT,
-			Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_ESTIMATE_HOURS_MINUTES, minutes / 60, minutes % 60));
 	}
 
 	/** A wall-clock time of the session in the player's zone, or a dash when unknown. */

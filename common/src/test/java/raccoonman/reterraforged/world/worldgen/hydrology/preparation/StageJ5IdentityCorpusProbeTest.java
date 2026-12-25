@@ -85,7 +85,7 @@ class StageJ5IdentityCorpusProbeTest {
 		TerrainSurfaceSampler terrain = (x, z, sample) -> sample.set(1, x == 16 && z >= 0 && z <= 1562 * 16 ? 1 : 0, 0.25F, 0.5F, 0, 0);
 		var fine = new CanonicalLandmassResolver().resolveContaining(IslandDomainResolver.Request.create(42, FINGERPRINT, 16, 0, terrain)).orElseThrow();
 		assertEquals(LandmassKind.FINE_ONLY, fine.canonicalKind().orElseThrow());
-		assertEquals(LandmassKind.FINE_ONLY.identityVersion(), fine.algorithmVersion());
+		assertEquals(4, fine.algorithmVersion());
 		assertTrue(assertThrows(IllegalArgumentException.class, () -> StageJ5IdentityCorpusProbe.requireCoarseDescriptor(fine)).getMessage().contains("COARSE_ONLY"));
 		assertThrows(IllegalArgumentException.class, () -> StageJ5IdentityCorpusProbe.exactConnections(fine, terrain));
 		var placeholder = StageJ5IdentityCorpusProbe.graph(new long[] {pack(1, 0)}, (a, b) -> true);

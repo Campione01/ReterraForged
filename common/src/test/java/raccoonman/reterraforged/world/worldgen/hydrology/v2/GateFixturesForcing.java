@@ -78,8 +78,9 @@ final class GateFixturesForcing {
         int l1 = st.addLake(120f, baseAbove);
         int l2 = st.addLake(70f, sea);
         int floorNode = 2 * w + 8;
-        st.minElevation = new SparseColumn(lat.size, Float.NEGATIVE_INFINITY);
-        st.minElevation.set(floorNode, 140f);
+        st.minElevation = new float[lat.size];
+        Arrays.fill(st.minElevation, Float.NEGATIVE_INFINITY);
+        st.minElevation[floorNode] = 140f;
         boolean[] touched = new boolean[lat.size];
         ErosionSolver.rescale(st, p, rtf, outletRtf, touched, from, to, new ErosionSolver.Result());
         float want0 = (float) (150.0 + ((double) ErosionSolver.baseAt(rtf[landOutlet], 63.0, to) - ErosionSolver.baseAt(rtf[landOutlet], 63.0, from)));
@@ -91,7 +92,7 @@ final class GateFixturesForcing {
             "land outlet " + st.lakeLevel[l0] + " (want " + want0 + "), base outlet " + st.lakeLevel[l1] + " (want " + want1 + "), sea outlet "
                 + st.lakeLevel[l2] + " (want 70)");
         report("forcing B rescale by hand: an incision floor rises by its node's base rise",
-            st.minElevation.get(floorNode) == wantFloor && wantFloor > 140f, st.minElevation.get(floorNode) + " (want " + wantFloor + ")");
+            st.minElevation[floorNode] == wantFloor && wantFloor > 140f, st.minElevation[floorNode] + " (want " + wantFloor + ")");
         report("forcing B rescale by hand: a base outlet above sea moves to its RTF height scaled to the new relief",
             st.z[baseAbove] == wantBase && st.z[sea] == 63f, st.z[baseAbove] + " (want " + wantBase + "), sea outlet " + st.z[sea]);
     }
@@ -242,7 +243,7 @@ final class GateFixturesForcing {
         for (int x = 1; x < w - 1; x++) {
             int i = w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = 110f - x;
         }
         ErosionSolver.Result r = new ErosionSolver.Result();
@@ -284,7 +285,7 @@ final class GateFixturesForcing {
         for (int x = 2; x <= 5; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, a);
+            st.lakeId[i] = a;
             st.z0[i] = 150f;
             st.z[i] = 170f + 1e-4f * x;
         }
@@ -292,7 +293,7 @@ final class GateFixturesForcing {
         for (int x = 6; x <= 9; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, b);
+            st.lakeId[i] = b;
             st.z0[i] = 150f;
             st.z[i] = x == 6 ? 170.4f : 171.5f;
         }
@@ -311,15 +312,6 @@ final class GateFixturesForcing {
      * and a second relevel changes nothing (no re-levelling with nothing to repair).
      */
     static void lakeNodeAboveLevel() {
-        lakeNodeAboveLevel(GateFixturesForcing::report);
-    }
-
-    @FunctionalInterface
-    interface CheckReport {
-        void report(String name, boolean ok, String detail);
-    }
-
-    static void lakeNodeAboveLevel(CheckReport check) {
         int w = 12;
         Lattice lat = new Lattice(w, 5, 12.0);
         float[] z0 = new float[lat.size];
@@ -341,7 +333,7 @@ final class GateFixturesForcing {
         for (int x = 2; x < 8; x++) {
             int i = 2 * w + x;
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = Math.max(st.z0[i], 170f + 1e-4f * (8 - x));
         }
         st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -354,8 +346,8 @@ final class GateFixturesForcing {
         r.state = st;
         Map<String, Object> gate = Checks.lakeBeds(r);
         int second = lakes.relevel(st);
-        boolean out = (st.flags[high] & NodeFlags.LAKE) == 0 && st.lakeId.get(high) == -1 && st.z[high] == 170.3f;
-        check.report("forcing B: a lake node whose bed a rescale lifted above its level leaves the lake at re-levelling; gate 14 (no lake node above its level) passes; no re-levelling with nothing to repair",
+        boolean out = (st.flags[high] & NodeFlags.LAKE) == 0 && st.lakeId[high] == -1 && st.z[high] == 170.3f;
+        report("forcing B: a lake node whose bed a rescale lifted above its level leaves the lake at re-levelling; gate 14 (no lake node above its level) passes; no re-levelling with nothing to repair",
             dropped == 1 && out && Boolean.TRUE.equals(gate.get("pass")) && second == 0 && lakes.lastNoOps == 0,
             "dropped " + dropped + ", out of the lake " + out + ", gate " + gate + ", re-levelled " + first + " then " + second + " (no-ops " + lakes.lastNoOps + ")");
         // A bed a hair above the level: the node leaves the lake below its lake neighbours' surface (a pit), and the solver's
@@ -366,7 +358,7 @@ final class GateFixturesForcing {
         for (int x = 2; x < 8; x++) {
             int i = 2 * w + x;
             hair.flags[i] |= NodeFlags.LAKE;
-            hair.lakeId.set(i, hid);
+            hair.lakeId[i] = hid;
             hair.z[i] = Math.max(hair.z0[i], 170f + 1e-4f * (8 - x));
         }
         hair.flags[outlet] |= NodeFlags.LAKE_OUTLET;
@@ -382,7 +374,7 @@ final class GateFixturesForcing {
         } catch (IllegalStateException e) {
             routes = false;
         }
-        check.report("forcing B: a lake node leaving its lake below its neighbours' surface is given a lower neighbour by the rounding-pit fill (every node drains)",
+        report("forcing B: a lake node leaving its lake below its neighbours' surface is given a lower neighbour by the rounding-pit fill (every node drains)",
             hr.upliftLakeNodesDropped == 1 && hr.upliftPitFixes > 0 && routes,
             "dropped " + hr.upliftLakeNodesDropped + ", pit raises " + hr.upliftPitFixes + ", routes " + routes);
         // Gate 14 itself: the same lake with the node kept above its water fails it.
@@ -390,12 +382,12 @@ final class GateFixturesForcing {
         int bid = bad.addLake(170f, outlet);
         for (int x = 2; x < 8; x++) {
             bad.flags[2 * w + x] |= NodeFlags.LAKE;
-            bad.lakeId.set(2 * w + x, bid);
+            bad.lakeId[2 * w + x] = bid;
         }
         ErosionSolver.Result rb = new ErosionSolver.Result();
         rb.state = bad;
         Map<String, Object> gb = Checks.lakeBeds(rb);
-        check.report("gate 14 finds a lake node above its level (bed 0.3 above the water)",
+        report("gate 14 finds a lake node above its level (bed 0.3 above the water)",
             Long.valueOf(1).equals(gb.get("lakeNodesAbove")) && Boolean.FALSE.equals(gb.get("pass")), String.valueOf(gb));
     }
 
@@ -582,7 +574,7 @@ final class GateFixturesForcing {
             int i = 2 * w + x;
             v = Math.nextUp(v);
             st.flags[i] |= NodeFlags.LAKE;
-            st.lakeId.set(i, id);
+            st.lakeId[i] = id;
             st.z[i] = v;
         }
         float[] before = st.z.clone();
@@ -620,13 +612,13 @@ final class GateFixturesForcing {
                 if (c == 0 && (x == 4 || x == 5)) continue;
                 if (c == 1) continue;
                 st.flags[2 * w + x] |= NodeFlags.LAKE;
-                st.lakeId.set(2 * w + x, id);
+                st.lakeId[2 * w + x] = id;
             }
             if (c == 1) {
                 int other = st.addLake(150f, 2 * w + 9);
                 for (int x = 2; x <= 7; x++) {
                     st.flags[2 * w + x] |= NodeFlags.LAKE;
-                    st.lakeId.set(2 * w + x, other);
+                    st.lakeId[2 * w + x] = other;
                 }
             }
             ErosionSolver.Result r = new ErosionSolver.Result();

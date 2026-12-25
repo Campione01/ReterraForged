@@ -100,8 +100,12 @@ class RealisticSpawnTest {
 			BlockPos center = preset.world().properties.spawnType.getSearchCenter(world);
 			var island = SpawnIsland.of(world, WITNESS, center);
 			BlockPos origin = SpawnFinderFix.penaltyOrigin(preset, center);
-			var spawn = new SpawnFinderFix(center, origin, climate(world), island).result.location();
+			// Scope the whole climate invocation, including samplers with wrapped density functions;
+			// the sampler itself does not need a SpawnLand attached to get the cheap path.
+			BlockPos found = StrongholdRingLookup.fromTerrain(world.lookup,
+				() -> new SpawnFinderFix(center, origin, climate(world)).result.location());
 			assertEquals(0, computed.get(), "the spawn search asked for a landmass on the server thread");
+			BlockPos spawn = island.settle(found);
 			assertEquals(island.settle(new SpawnFinderFix(center, origin, climate(plain)).result.location()), spawn, "the spawn of RTF's own terrain");
 		} finally {
 			world.close();

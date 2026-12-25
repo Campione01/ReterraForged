@@ -41,12 +41,11 @@ class FluvialStageKeysTest {
 	@Test
 	void activeRound6FieldsInvalidateFromTheirFirstLayer() {
 		var defaults = FluvialErosionSettings.makeDefault();
-		assertEquals(ALL_ROUND6, EffectiveFluvialSettings.resolve(defaults, NODE_BUDGET).effective().activeRound6Fields());
-		var baseline = productionKeys(defaults);
+		var baseline = keys(EffectiveFluvialSettings.resolve(defaults, NODE_BUDGET, ALL_ROUND6).effective(), BALANCED);
 		for (Edit edit : ROUND6_EDITS) {
 			var changed = defaults.copy();
 			edit.change().accept(changed);
-			var actual = productionKeys(changed);
+			var actual = keys(EffectiveFluvialSettings.resolve(changed, NODE_BUDGET, ALL_ROUND6).effective(), BALANCED);
 			assertInvalidatesFrom(edit.firstStage(), baseline, actual, edit.key().name());
 		}
 	}
@@ -54,7 +53,7 @@ class FluvialStageKeysTest {
 	@Test
 	void activatingDefaultsStartsAtTheFirstConsumingLayer() {
 		var defaults = FluvialErosionSettings.makeDefault();
-		var baseline = keys(EffectiveFluvialSettings.resolve(defaults, NODE_BUDGET, Set.of()).effective(), BALANCED);
+		var baseline = productionKeys(defaults);
 		for (Edit edit : ROUND6_EDITS) {
 			var effective = EffectiveFluvialSettings.resolve(defaults, NODE_BUDGET, Set.of(edit.key())).effective();
 			assertInvalidatesFrom(edit.firstStage(), baseline, keys(effective, BALANCED), edit.key().name());
@@ -62,14 +61,13 @@ class FluvialStageKeysTest {
 	}
 
 	@Test
-	void pendingRound6EditsKeepKeysReusableForProducersWithoutThoseConsumers() {
+	void pendingRound6EditsKeepProductionKeysReusable() {
 		var defaults = FluvialErosionSettings.makeDefault();
-		var baseline = keys(EffectiveFluvialSettings.resolve(defaults, NODE_BUDGET, Set.of()).effective(), BALANCED);
+		var baseline = productionKeys(defaults);
 		for (Edit edit : ROUND6_EDITS) {
 			var changed = defaults.copy();
 			edit.change().accept(changed);
-			var effective = EffectiveFluvialSettings.resolve(changed, NODE_BUDGET, Set.of()).effective();
-			assertEquals(baseline, keys(effective, BALANCED), edit.key().name());
+			assertEquals(baseline, productionKeys(changed), edit.key().name());
 		}
 	}
 

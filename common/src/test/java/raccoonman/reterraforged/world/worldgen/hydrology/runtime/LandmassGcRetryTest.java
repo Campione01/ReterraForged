@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -24,14 +25,11 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.K9HeapAdmissionFixture;
 
 /** Scheduler integration with typed production preflight refusals and synthetic completion notifications, not JMX. */
-@Timeout(value = 45 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-@ExtendWith(TestDeadlines.class)
+@Timeout(value = 45, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LandmassGcRetryTest {
     private static final long GC_WAIT_MILLIS = 20_000L;
     private static final String YOUNG = "test-young", OLD = "test-old";
@@ -41,7 +39,7 @@ class LandmassGcRetryTest {
     void close() {
         if (scheduler != null) {
             scheduler.close();
-            assertTrue(scheduler.awaitQuiet(10_000L * TestDeadlines.WATCHDOG_MULTIPLIER), "a test body remained active after close");
+            assertTrue(scheduler.awaitQuiet(10_000L), "a test body remained active after close");
         }
     }
 
@@ -52,7 +50,7 @@ class LandmassGcRetryTest {
         create(gc, 3_000L);
         Failure arrivalFailure = new Failure(), blockingFailure = new Failure();
         CountDownLatch entered = new CountDownLatch(1);
-        AtomicInteger suspends = new AtomicInteger(), checkpoints = new AtomicInteger();
+        AtomicInteger suspends = new AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean finish = new java.util.concurrent.atomic.AtomicBoolean();
         LandmassScheduler.Job arrival = scheduler.submitResumable(LandmassPriority.ARRIVAL, run -> {
             entered.countDown();
@@ -61,7 +59,6 @@ class LandmassGcRetryTest {
                     suspends.incrementAndGet();
                     run.checkpoint(true);
                 }
-                checkpoints.incrementAndGet();
                 Thread.sleep(1L);
             }
         }, arrivalFailure::accept);
@@ -81,10 +78,8 @@ class LandmassGcRetryTest {
                 scheduler.idle(false);
                 return scheduler.queued();
             });
-            assertEquals(1, TestDeadlines.get(answer, 5L, TimeUnit.SECONDS), "the parked refusal is counted and the lock answers");
-            int afterDispatch = checkpoints.get();
-            await(() -> checkpoints.get() > afterDispatch || suspends.get() > beforeParkedDispatches,
-                "the arrival observes the worker allowance after dispatch");
+            assertEquals(1, answer.get(5L, TimeUnit.SECONDS), "the parked refusal is counted and the lock answers");
+            Thread.sleep(20L);
         }
         assertEquals(beforeParkedDispatches, suspends.get(), "a parked refusal never pre-empts");
         assertSame(LandmassScheduler.State.RUNNING, arrival.state());
@@ -502,7 +497,7 @@ class LandmassGcRetryTest {
         assertInstanceOf(LandmassUnavailableException.class, failure.first.get());
         assertSame(LandmassScheduler.State.DONE, job.state());
         assertEquals(1, gc.detachments.get());
-        assertTrue(scheduler.awaitQuiet(1000L * TestDeadlines.WATCHDOG_MULTIPLIER));
+        assertTrue(scheduler.awaitQuiet(1000L));
         alreadyCapturedCallback.accept(new NaturalGcNotifications.Completion(YOUNG, 1001L));
         alreadyCapturedCallback.accept(new NaturalGcNotifications.Completion(OLD, 8L));
         scheduler.close();
@@ -626,19 +621,23 @@ class LandmassGcRetryTest {
     }
 
     private static void await(BooleanSupplier condition, String description) throws InterruptedException {
-        TestDeadlines.await(condition, 10, TimeUnit.SECONDS, description);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) fail("timed out waiting for " + description);
+            Thread.sleep(2L);
+        }
     }
 
     private static void await(CountDownLatch latch, String description) throws InterruptedException {
-        assertTrue(TestDeadlines.await(latch, 10L, TimeUnit.SECONDS), description);
+        assertTrue(latch.await(10L, TimeUnit.SECONDS), description);
     }
 
     private static void awaitGate(LandmassScheduler.Run run, CountDownLatch gate) throws InterruptedException {
-        TestDeadlines.await(() -> {
-            if (gate.getCount() == 0) return true;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
+        while (!gate.await(2L, TimeUnit.MILLISECONDS)) {
             if (run.cancelled()) throw new CancellationException("test gate cancelled");
-            return false;
-        }, 10, TimeUnit.SECONDS, "the test body gate was released");
+            if (System.nanoTime() >= deadline) throw new AssertionError("test body gate timed out");
+        }
     }
 
     private static final class Failure {

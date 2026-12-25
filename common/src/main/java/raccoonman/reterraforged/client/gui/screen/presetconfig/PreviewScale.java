@@ -18,21 +18,34 @@ public final class PreviewScale {
     }
 
     public static float isometricSampleScale(double zoom, int viewportWidth) {
-        int visibleSamples = isometricVisibleSamples(viewportWidth, ISOMETRIC_SAMPLE_RESOLUTION);
+        return isometricSampleScale(zoom, viewportWidth, viewportWidth);
+    }
+
+    static float isometricSampleScale(double zoom, int width, int height) {
+        int visibleSamples = isometricVisibleSamples(width, height, ISOMETRIC_SAMPLE_RESOLUTION);
         return worldSpan(zoom) / (float) visibleSamples;
     }
 
     public static int isometricVisibleSamples(int viewportWidth, int tileSize) {
-        return Math.min(tileSize, Math.max(1, viewportWidth / isometricHalfWidth(viewportWidth, tileSize)));
+        return isometricVisibleSamples(viewportWidth, viewportWidth, tileSize);
+    }
+
+    private static int isometricVisibleSamples(int width, int height, int tileSize) {
+        return Math.min(tileSize, Math.max(1, width / projection(width, height, tileSize).halfWidth()));
+    }
+
+    static FitIslandView.Projection projection(int width, int height, int tileSize) {
+        float blockWidth = Math.max(width, 2.0F * height) / tileSize;
+        int halfWidth = Math.max(1, (int) (blockWidth / 2.0F));
+        return new FitIslandView.Projection(width, height, halfWidth, Math.max(1, halfWidth / 2));
     }
 
     public static int isometricHalfWidth(int viewportWidth, int tileSize) {
-        float rawBlockWidth = (float) viewportWidth / tileSize * 0.85F;
-        return Math.max(1, (int) (rawBlockWidth / 2.0F));
+        return projection(viewportWidth, viewportWidth, tileSize).halfWidth();
     }
 
     public static int isometricHalfHeight(int viewportWidth, int tileSize) {
-        return Math.max(1, isometricHalfWidth(viewportWidth, tileSize) / 2);
+        return projection(viewportWidth, viewportWidth, tileSize).halfHeight();
     }
 
     public static int worldSpan(double zoom) {

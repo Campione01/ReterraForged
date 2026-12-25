@@ -7,6 +7,7 @@ import java.lang.invoke.MethodHandles;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.DrainageTile;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
 
@@ -15,6 +16,7 @@ final class StoredFormCoreAccess {
 	private static final MethodHandle TERRACE_KEYS;
 	private static final MethodHandle TERRACE_STRENGTHS;
 	private static final MethodHandle TERRACE;
+	private static final MethodHandle HEADER;
 	private static final MethodHandle SHOULDER_VECTORS;
 	private static final MethodHandle JOIN_KEYS;
 	private static final MethodHandle JOIN_HEIGHTS;
@@ -27,6 +29,9 @@ final class StoredFormCoreAccess {
 			TERRACE_KEYS = terrace.findGetter(TerraceDrainage.class, "columns", long[].class);
 			TERRACE_STRENGTHS = terrace.findGetter(TerraceDrainage.class, "keep", byte[].class);
 			TERRACE = terrace.findConstructor(TerraceDrainage.class, methodType(void.class, long[].class, byte[].class));
+			HEADER = MethodHandles.privateLookupIn(StoredForm.Header.class, lookup).findConstructor(StoredForm.Header.class,
+				methodType(void.class, double.class, double.class, double.class, int.class, int.class, double.class, ReadParameters.class,
+					TerraceDrainage.class));
 			SHOULDER_VECTORS = MethodHandles.privateLookupIn(ChannelVectors.class, lookup).findConstructor(ChannelVectors.class,
 				methodType(void.class, int[].class, float[].class, float[].class, float[].class, float[].class, float[].class,
 					int[].class, int[].class, byte[].class, byte[].class, int[].class, float[].class, float[].class, int[].class,
@@ -69,7 +74,13 @@ final class StoredFormCoreAccess {
 	}
 
 	static StoredForm.Header withTerrace(StoredForm.Header header, TerraceDrainage drainage) {
-		return drainage == null ? header : header.withTerraceDrainage(drainage);
+		if (drainage == null) return header;
+		try {
+			return (StoredForm.Header) HEADER.invokeExact(header.originX, header.originZ, header.spacing, header.width, header.height,
+				header.seaLevel, header.read, drainage);
+		} catch (Throwable failure) {
+			throw accessFailure(failure);
+		}
 	}
 
 	/** The public factory already checked the stream, vertex and index columns. */

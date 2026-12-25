@@ -4,7 +4,6 @@ import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -25,7 +24,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 
 /** Immutable world binding of a complete geodesic region. It holds no sampler, context, cancellation token or clock. */
 public final class GeodesicOwnership {
-	public static final int RULE_VERSION = 7;
+	public static final int RULE_VERSION = 6;
+	private static final long NEAREST_WORKSPACE_BYTES = 8L << 20;
 	private final long seed;
 	private final IslandDomainFingerprint presetFingerprint;
 	private final GeodesicLandRegion region;
@@ -76,29 +76,29 @@ public final class GeodesicOwnership {
 	public static GeodesicOwnership restore(long seed, IslandDomainFingerprint fingerprint, GeodesicLandRegion region,
 		List<HydrologyDomainDescriptor> owners, IntUnaryOperator sourceOwnerOrdinal, @Nullable HydrologyDomainDescriptor isolatedOwner,
 		CoarseLandObservations observations, LongConsumer requireBytes) {
-		return make(seed, fingerprint, region, owners, sourceOwnerOrdinal, isolatedOwner, observations, () -> false, requireBytes);
+		return make(seed, fingerprint, region, owners, sourceOwnerOrdinal, isolatedOwner, observations, null, true, () -> false, requireBytes);
 	}
 
 	static GeodesicOwnership completed(long seed, IslandDomainFingerprint fingerprint, GeodesicLandRegion region,
 		List<HydrologyDomainDescriptor> owners, int[] sourceOwners, @Nullable HydrologyDomainDescriptor isolatedOwner,
-		CoarseLandObservations observations, BooleanSupplier cancelled, LongConsumer requireBytes) {
+		CoarseLandObservations observations, @Nullable FineLandComponents.CoarseMatch match, BooleanSupplier cancelled, LongConsumer requireBytes) {
 		if (sourceOwners.length != region.coarseSourceCount()) throw malformed("wrong source table length");
-		return make(seed, fingerprint, region, owners, i -> sourceOwners[i], isolatedOwner, observations, cancelled, requireBytes);
+		return make(seed, fingerprint, region, owners, i -> sourceOwners[i], isolatedOwner, observations, match, false, cancelled, requireBytes);
 	}
 
 	private static GeodesicOwnership make(long seed, IslandDomainFingerprint fingerprint, GeodesicLandRegion region,
 		List<HydrologyDomainDescriptor> supplied, IntUnaryOperator sourceAt, @Nullable HydrologyDomainDescriptor isolated,
-		CoarseLandObservations observations, BooleanSupplier cancelled, LongConsumer requireBytes) {
+		CoarseLandObservations observations, @Nullable FineLandComponents.CoarseMatch knownMatch, boolean restored,
+		BooleanSupplier cancelled, LongConsumer requireBytes) {
 		Objects.requireNonNull(fingerprint); Objects.requireNonNull(region); Objects.requireNonNull(supplied);
 		Objects.requireNonNull(sourceAt); Objects.requireNonNull(observations); Objects.requireNonNull(requireBytes);
 		observations.requireCoverage(region.bounds());
 		int sources = region.coarseSourceCount();
-		if (sources == 0 ? supplied.size() != 1 || isolated == null : supplied.isEmpty() || supplied.size() > sources || isolated != null) throw malformed("invalid owner count or isolated owner");
-		long maskBound = sources > 0 ? sources : region.nodeCount();
-		long coastalBytes = 0;
-		for (var descriptor : supplied) coastalBytes += descriptor.coastalBytes();
+		if (sources == 0 ? supplied.size() > 1 : supplied.isEmpty() || supplied.size() > sources || isolated != null) throw malformed("invalid owner count or isolated owner");
+		long maskBound = sources > 0 ? sources : isolated != null && isolated.canonicalKind().orElse(null) == LandmassKind.COARSE
+			? CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes() : region.nodeCount();
 		long workspace = region.retainedBytes() + observations.retainedBytes() + 65_792L + 4L * sources + 512L * supplied.size() + 16L * maskBound;
-		requireBytes.accept(workspace + 2 * coastalBytes);
+		requireBytes.accept(workspace + (sources == 0 ? NEAREST_WORKSPACE_BYTES : 0));
 		var owners = List.copyOf(supplied);
 		int[] sourceOwners = new int[sources];
 		for (int i = 0; i < sources; i++) {
@@ -116,8 +116,7 @@ public final class GeodesicOwnership {
 			HydrologyDomainDescriptor descriptor = owners.get(owner);
 			long[] mask = requireDescriptor(seed, fingerprint, descriptor);
 			masks.add(mask);
-			bindingBytes += 512L + 8L * mask.length + descriptor.coastalBytes();
-			validateCoast(region, descriptor, owner, sourceOwners, cancelled);
+			bindingBytes += 512L + 8L * mask.length;
 			if (owner > 0 && compareAnchors(owners.get(owner - 1), descriptor) >= 0) throw malformed("owner order is not signed canonical order");
 			if (sources > 0) {
 				if (descriptor.canonicalKind().orElseThrow() != LandmassKind.COARSE) throw malformed("a sourced region has a fine-only owner");
@@ -132,43 +131,52 @@ public final class GeodesicOwnership {
 		FineLandComponents.ClosedIslet islet = null;
 		HydrologyDomainDescriptor isolatedOwner = null;
 		if (sources == 0) {
-			islet = FineLandComponents.ClosedIslet.fromRegion(region, null);
-			isolatedOwner = owners.getFirst();
-			if (!isolated.id().equals(isolatedOwner.id()) || isolated.contentHash() != isolatedOwner.contentHash()
-				|| isolatedOwner.canonicalKind().orElseThrow() != LandmassKind.FINE_ONLY || masks.getFirst().length != region.nodeCount()) {
-				throw malformed("fine-only owner does not cover the complete region");
-			}
-			for (int i = 0; i < region.nodeCount(); i++) {
-				if ((i & 1023) == 0) check(cancelled);
-				if (masks.getFirst()[i] != region.node(i)) throw malformed("fine-only owner mask differs");
+			var match = restored ? nearestIsletSource(region, observations, cancelled) : knownMatch;
+			islet = FineLandComponents.ClosedIslet.fromRegion(region, match);
+			if (islet.disposition() == FineLandComponents.Disposition.UNOWNED) {
+				if (isolated != null || !owners.isEmpty()) throw malformed("unowned islet names an owner");
+			} else {
+				if (isolated == null || owners.size() != 1 || !isolated.id().equals(owners.getFirst().id())
+					|| isolated.contentHash() != owners.getFirst().contentHash()) throw malformed("isolated owner is not the singleton owner");
+				isolatedOwner = owners.getFirst();
+				if (match != null) {
+					if (isolatedOwner.canonicalKind().orElseThrow() != LandmassKind.COARSE
+						|| !isolatedOwner.containsCoarseLand(x(match.site()) * CoarseLandObservations.SPACING, z(match.site()) * CoarseLandObservations.SPACING)) {
+						throw malformed("attached owner does not contain the component-nearest coarse site");
+					}
+				} else {
+					if (isolatedOwner.canonicalKind().orElseThrow() != LandmassKind.FINE_ONLY || masks.getFirst().length != region.nodeCount()) {
+						throw malformed("fine-only owner does not cover the complete region");
+					}
+					for (int i = 0; i < region.nodeCount(); i++) if (masks.getFirst()[i] != region.node(i)) throw malformed("fine-only owner mask differs");
+				}
 			}
 		}
 		check(cancelled);
-		ArtifactKey key = key(seed, fingerprint, region, owners, masks, sourceOwners, isolatedOwner, observations, cancelled);
+		ArtifactKey key = key(seed, fingerprint, region, owners, masks, sourceOwners, isolatedOwner, islet, observations, cancelled);
 		return new GeodesicOwnership(seed, fingerprint, region, owners, sourceOwners, isolatedOwner, islet, observations, key, bindingBytes);
 	}
 
-	private static void validateCoast(GeodesicLandRegion region, HydrologyDomainDescriptor descriptor, int owner,
-		int[] sourceOwners, BooleanSupplier cancelled) {
-		long[] faces = descriptor.coastline();
-		for (int i = 0; i < faces.length; i++) {
+	static FineLandComponents.CoarseMatch nearestIsletSource(GeodesicLandRegion region, CoarseLandObservations observations, BooleanSupplier cancelled) {
+		if (observations.landCount() == 0) return null;
+		TerrainSurfaceSampler observed = (bx, bz, sample) -> {
+			int value = observations.sample(bx / CoarseLandObservations.SPACING, bz / CoarseLandObservations.SPACING);
+			if (value < 0) throw malformed("nearest-source query left complete observations");
+			sample.set(value, value, .25F, .5F, 0, 0);
+		};
+		var nearest = new NearestCoarseLand(CoarseLandObservations.SPACING, observed, cancelled);
+		FineLandComponents.CoarseMatch best = null;
+		for (int i = 0; i < region.nodeCount(); i++) {
 			if ((i & 1023) == 0) check(cancelled);
-			long face = faces[i];
-			int land = CanonicalCoast.isFace(face) ? CanonicalCoast.landIndex(region, face) : -1;
-			if (land < 0 || sourceOwners.length != 0 && sourceOwners[region.sourceOrdinalAtNode(land)] != owner
-				|| i > 0 && faces[i - 1] == face) throw malformed("coast face is not a unique boundary of its owner");
+			long node = region.node(i);
+			int bx = x(node) * GeodesicLandRegion.FINE_SPACING, bz = z(node) * GeodesicLandRegion.FINE_SPACING;
+			var candidate = nearest.nearestWithin(bx, bz, FineLandComponents.ATTACHMENT_RADIUS);
+			if (candidate.isEmpty()) continue;
+			long source = candidate.getAsLong(), dx = (long) x(source) * CoarseLandObservations.SPACING - bx, dz = (long) z(source) * CoarseLandObservations.SPACING - bz;
+			long square = dx * dx + dz * dz;
+			if (FineLandComponents.nearer(source, square, best)) best = new FineLandComponents.CoarseMatch(source, square);
 		}
-		long[] outlets = descriptor.outletBoundary();
-		for (int i = 0; i < outlets.length; i++) {
-			if ((i & 1023) == 0) check(cancelled);
-			long wet = outlets[i];
-			int x = CanonicalCoast.x(wet), z = CanonicalCoast.z(wet);
-			if (x % CanonicalCoast.SPACING != 0 || z % CanonicalCoast.SPACING != 0
-				|| region.indexOfFine(x / CanonicalCoast.SPACING, z / CanonicalCoast.SPACING) >= 0
-				|| !CanonicalCoast.borders(wet, faces) || i > 0 && outlets[i - 1] == wet) {
-				throw malformed("outlet is not a unique wet-side coast sample");
-			}
-		}
+		return best;
 	}
 
 	static int sourceIndex(GeodesicLandRegion region, long source) {
@@ -188,7 +196,7 @@ public final class GeodesicOwnership {
 			|| !d.id().equals(HydrologyDomainId.create(seed, fingerprint, d.canonicalAnchorX(), d.canonicalAnchorZ(), d.algorithmVersion()))) throw malformed("descriptor world or identity mismatch");
 		long[] mask = d.coarseLandMask(), coast = d.coastline(), outlets = d.outletBoundary();
 		if (mask.length == 0 || mask.length > (kind == LandmassKind.FINE_ONLY ? CanonicalLandmassResolver.Limits.PRODUCTION.maxFineRegionNodes()
-			: CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes()) ) throw malformed("invalid canonical mask");
+			: CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes()) || coast.length != 0 || outlets.length != 0) throw malformed("invalid canonical mask");
 		long canonical = mask[0];
 		int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 		for (int i = 0; i < mask.length; i++) {
@@ -218,25 +226,18 @@ public final class GeodesicOwnership {
 	}
 
 	private static ArtifactKey key(long seed, IslandDomainFingerprint fingerprint, GeodesicLandRegion region, List<HydrologyDomainDescriptor> owners,
-		List<long[]> masks, int[] sourceOwners, @Nullable HydrologyDomainDescriptor isolated,
+		List<long[]> masks, int[] sourceOwners, @Nullable HydrologyDomainDescriptor isolated, @Nullable FineLandComponents.ClosedIslet islet,
 		CoarseLandObservations observations, BooleanSupplier cancelled) {
 		try {
 			MessageDigest digest = MessageDigest.getInstance("SHA-256");
-			// Together the 64 KiB that make() reports for this hash.
-			var rows = ByteBuffer.allocate(8 << 10);
-			try (var out = new DataOutputStream(new BufferedOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest), (64 << 10) - rows.capacity()))) {
+			try (var out = new DataOutputStream(new BufferedOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest), 64 * 1024))) {
 				out.writeInt(RULE_VERSION); out.writeLong(seed); out.writeUTF(fingerprint.value());
 				out.writeInt(region.nodeCount()); out.writeInt(region.coarseSourceCount());
 				for (int i = 0; i < region.coarseSourceCount(); i++) { out.writeLong(region.coarseSource(i)); out.writeInt(sourceOwners[i]); }
 				for (int i = 0; i < region.nodeCount(); i++) {
 					if ((i & 1023) == 0) check(cancelled);
-					rows.putLong(region.node(i)).putInt(region.sourceOrdinalAtNode(i)).putInt(region.distanceStepsAtNode(i));
-					if (!rows.hasRemaining()) {
-						out.write(rows.array());
-						rows.clear();
-					}
+					out.writeLong(region.node(i)); out.writeInt(region.sourceOrdinalAtNode(i)); out.writeInt(region.distanceStepsAtNode(i));
 				}
-				out.write(rows.array(), 0, rows.position());
 				out.writeInt(owners.size());
 				for (int i = 0; i < owners.size(); i++) {
 					var d = owners.get(i);
@@ -244,23 +245,16 @@ public final class GeodesicOwnership {
 					out.writeInt(d.canonicalAnchorX()); out.writeInt(d.canonicalAnchorZ()); writeBounds(out, d.landBounds()); writeBounds(out, d.samplingBounds());
 					out.writeInt(d.coarseSpacing()); out.writeInt(d.refinementSpacing()); out.writeInt(d.oceanGuardCells());
 					out.writeInt(masks.get(i).length); for (long node : masks.get(i)) out.writeLong(node);
-					writeCoast(out, d.coastline(), cancelled);
-					writeCoast(out, d.outletBoundary(), cancelled);
-					out.writeLong(d.contentHash());
+					out.writeInt(0); out.writeInt(0); out.writeLong(d.contentHash());
 				}
 				out.writeBoolean(isolated != null); if (isolated != null) out.writeUTF(isolated.id().value());
+				var nearest = islet == null ? null : islet.nearestMatch().orElse(null);
+				out.writeBoolean(nearest != null); if (nearest != null) { out.writeLong(nearest.site()); out.writeLong(nearest.distanceSquared()); }
 				out.writeInt(observations.minX()); out.writeInt(observations.minZ()); out.writeInt(observations.width()); out.writeInt(observations.height());
 				out.writeInt(observations.wordCount()); for (int i = 0; i < observations.wordCount(); i++) out.writeLong(observations.word(i));
 			}
 			return new ArtifactKey(ArtifactKind.DOMAIN, RULE_VERSION, ArtifactFingerprint.ofBytes(digest.digest()));
 		} catch (IOException | NoSuchAlgorithmException impossible) { throw new IllegalStateException("Cannot hash geodesic ownership", impossible); }
-	}
-	private static void writeCoast(DataOutputStream out, long[] points, BooleanSupplier cancelled) throws IOException {
-		out.writeInt(points.length);
-		for (int i = 0; i < points.length; i++) {
-			if ((i & 1023) == 0) check(cancelled);
-			out.writeLong(points[i]);
-		}
 	}
 	private static void writeBounds(DataOutputStream out, HydrologyBounds b) throws IOException { out.writeInt(b.minX()); out.writeInt(b.minZ()); out.writeInt(b.maxX()); out.writeInt(b.maxZ()); }
 	private static int compareAnchors(HydrologyDomainDescriptor a, HydrologyDomainDescriptor b) {

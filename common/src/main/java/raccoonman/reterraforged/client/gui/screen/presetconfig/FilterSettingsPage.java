@@ -1,29 +1,20 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import java.util.List;
 import java.util.Optional;
 
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEstimateSession.Placement;
 import raccoonman.reterraforged.client.gui.widget.Slider;
-import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
-import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings.Erosion;
 import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings.Smoothing;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 
 class FilterSettingsPage extends PresetEditorPage {
-	private Slider erosionDropletsPerChunk;
-	private Slider erosionDropletLifetime;
-	private Slider erosionDropletVolume;
-	private Slider erosionDropletVelocity;
-	private Slider erosionRate;
-	private Slider depositeRate;
-	
-	private Slider smoothingIterations;
-	private Slider smoothingRadius;
-	private Slider smoothingRate;
+	private List<Slider> erosionControls;
+	private List<Slider> smoothingControls;
 
 	public FilterSettingsPage(PresetConfigScreen screen, PresetEntry preset) {
 		super(screen, preset);
@@ -32,68 +23,58 @@ class FilterSettingsPage extends PresetEditorPage {
 	@Override
 	public void init() {
 		super.init();
-		
+
 		Preset preset = this.preset.getPreset();
-		FilterSettings filters = preset.filters();
-		
-		Erosion erosion = filters.erosion;
-		this.erosionDropletsPerChunk = PresetWidgets.createIntSlider(erosion.dropletsPerChunk, 10, 250, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLETS_PER_CHUNK, (slider, value) -> {
-			var previous = Placement.of(erosion);
-			erosion.dropletsPerChunk = (int) slider.scaleValue(value);
-			if (!previous.equals(Placement.of(erosion))) this.updateFluvialDraft();
-			return value;
-		});
-		this.erosionDropletLifetime = PresetWidgets.createIntSlider(erosion.dropletLifetime, 1, 32, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_LIFETIME, (slider, value) -> {
-			var previous = Placement.of(erosion);
-			erosion.dropletLifetime = (int) slider.scaleValue(value);
-			if (!previous.equals(Placement.of(erosion))) this.updateFluvialDraft();
-			return value;
-		});
-		this.erosionDropletVolume = PresetWidgets.createFloatSlider(erosion.dropletVolume, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_VOLUME, (slider, value) -> {
-			erosion.dropletVolume = (float) slider.scaleValue(value);
-			return value;
-		});
-		this.erosionDropletVelocity = PresetWidgets.createFloatSlider(erosion.dropletVelocity, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_VELOCITY, (slider, value) -> {
-			erosion.dropletVelocity = (float) slider.scaleValue(value);
-			return value;
-		});
-		this.erosionRate = PresetWidgets.createFloatSlider(erosion.erosionRate, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_RATE, (slider, value) -> {
-			erosion.erosionRate =  (float) slider.scaleValue(value);
-			return value;
-		});
-		this.depositeRate = PresetWidgets.createFloatSlider(erosion.depositeRate, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_DEPOSITE_RATE, (slider, value) -> {
-			erosion.depositeRate = (float) slider.scaleValue(value);
-			return value;
-		});
-		
-		Smoothing smoothing = filters.smoothing;
-		this.smoothingIterations = PresetWidgets.createIntSlider(smoothing.iterations, 0, 5, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_ITERATIONS, (slider, value) -> {
-			smoothing.iterations = (int) slider.scaleValue(value);
-			return value;
-		});
-		this.smoothingRadius = PresetWidgets.createFloatSlider(smoothing.smoothingRadius, 0, 5, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RADIUS, (slider, value) -> {
-			smoothing.smoothingRadius = (float) slider.scaleValue(value);
-			return value;
-		});
-		this.smoothingRate = PresetWidgets.createFloatSlider(smoothing.smoothingRate, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RATE, (slider, value) -> {
-			smoothing.smoothingRate = (float) slider.scaleValue(value);
-			return value;
-		});
-		
+		this.erosionControls = createErosionControls(preset.filters().erosion);
+		this.smoothingControls = createSmoothingControls(preset.filters().smoothing);
+
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_EROSION));
-		this.left.addWidget(this.erosionDropletsPerChunk);
-		this.left.addWidget(this.erosionDropletLifetime);
-		this.left.addWidget(this.erosionDropletVolume);
-		this.left.addWidget(this.erosionDropletVelocity);
-		this.left.addWidget(this.erosionRate);
-		this.left.addWidget(this.depositeRate);
-		
+		this.erosionControls.forEach(this.left::addWidget);
 		this.left.addWidget(PresetWidgets.createLabel(RTFTranslationKeys.GUI_LABEL_SMOOTHING));
-		this.left.addWidget(this.smoothingIterations);
-		this.left.addWidget(this.smoothingRadius);
-		this.left.addWidget(this.smoothingRate);
+		this.smoothingControls.forEach(this.left::addWidget);
 	}
-		
+
+	static List<Slider> createErosionControls(Erosion erosion) {
+		return List.of(
+			floatSlider(erosion.scale, 0.01F, 4.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_SCALE, value -> erosion.scale = value),
+			floatSlider(erosion.strengthMultiplier, 0.001F, 200.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_STRENGTH_MULTIPLIER, value -> erosion.strengthMultiplier = value),
+			floatSlider(erosion.gullySharpness, 0.001F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_GULLY_SHARPNESS, value -> erosion.gullySharpness = value),
+			intSlider(erosion.octaves, 1, 8, RTFTranslationKeys.GUI_SLIDER_EROSION_OCTAVES, value -> erosion.octaves = value),
+			floatSlider(erosion.lacunarity, 0.01F, 5.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_LACUNARITY, value -> erosion.lacunarity = value),
+			floatSlider(erosion.gain, 0.01F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_GAIN, value -> erosion.gain = value),
+			floatSlider(erosion.phacelleScale, 0.01F, 5.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_PHACELLE_SCALE, value -> erosion.phacelleScale = value),
+			floatSlider(erosion.phacelleOffset, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_PHACELLE_OFFSET, value -> erosion.phacelleOffset = value),
+			floatSlider(erosion.phacelleNormalization, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_PHACELLE_NORMALIZATION, value -> erosion.phacelleNormalization = value),
+			floatSlider(erosion.slopeOnset, 0.1F, 5.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_SLOPE_ONSET, value -> erosion.slopeOnset = value),
+			floatSlider(erosion.slopeOnsetLength, 0.0F, 5.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_SLOPE_ONSET_LENGTH, value -> erosion.slopeOnsetLength = value),
+			floatSlider(erosion.slopeOnsetPower, 0.01F, 5.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_SLOPE_ONSET_POWER, value -> erosion.slopeOnsetPower = value),
+			floatSlider(erosion.roundingMin, 0.01F, 200.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_ROUNDING_MIN, value -> erosion.roundingMin = value),
+			floatSlider(erosion.roundingMax, 0.01F, 200.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_ROUNDING_MAX, value -> erosion.roundingMax = value)
+		);
+	}
+
+	static List<Slider> createSmoothingControls(Smoothing smoothing) {
+		return List.of(
+			intSlider(smoothing.iterations, 0, 5, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_ITERATIONS, value -> smoothing.iterations = value),
+			floatSlider(smoothing.smoothingRadius, 0.0F, 5.0F, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RADIUS, value -> smoothing.smoothingRadius = value),
+			floatSlider(smoothing.smoothingRate, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RATE, value -> smoothing.smoothingRate = value)
+		);
+	}
+
+	private static Slider floatSlider(float initial, float min, float max, String key, java.util.function.Consumer<Float> update) {
+		return PresetWidgets.createFloatSlider(initial, min, max, key, (slider, value) -> {
+			update.accept((float) slider.scaleValue(value));
+			return value;
+		});
+	}
+
+	private static Slider intSlider(int initial, int min, int max, String key, java.util.function.IntConsumer update) {
+		return PresetWidgets.createIntSlider(initial, min, max, key, (slider, value) -> {
+			update.accept((int) slider.scaleValue(value));
+			return value;
+		});
+	}
+
 	@Override
 	public Component title() {
 		return Component.translatable(RTFTranslationKeys.GUI_FILTER_SETTINGS_TITLE);
@@ -108,5 +89,4 @@ class FilterSettingsPage extends PresetEditorPage {
 	public Optional<Page> next() {
 		return this.next(PresetEditorRoute.FILTER);
 	}
-
 }

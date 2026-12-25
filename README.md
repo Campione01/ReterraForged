@@ -2,45 +2,7 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.11 is neither built nor tested for Fabric.
-
-## 0.0.11
-
-- Realistic Hydrology: some rivers build deltas into the sea (up to four mouths, with swamp or mangrove swamp on the new land), in both full mode and Quick Hydrology.
-- New worlds only: the "Surface Settings" page is back. The settings on it and on the "Miscellaneous Settings" page work: bare rock, coarse dirt and scree on steep ground, stone layers, and RTF's own trees, bushes and forest grass. Snowy mountains keep all their snow. Two options, both off by default, change that: "Natural Snow Decorator" exposes bare rock and scree on their steep slopes, and "Smooth Layer Decorator" shapes snow to the ground. "Variable Snow Depth" is on the "Surface Settings" page.
-- New worlds only: horizontal scale works for hills, dales, plateaus, badlands and torridonian terrain, along with all three volcano scales. In presets from older versions, these eight sliders start at 1.0.
-- Existing worlds keep their land. Landmasses that are already computed keep their rivers and coasts; landmasses computed in 0.0.11 can have deltas. Structures from other mods that are placed in rings can move by up to 13 chunks.
-- Back up your world first, since there is no way back to 0.0.10. Do not put a preset exported from 0.0.11 into an existing world.
-- Saved landmasses open much faster, and leaving a world stops a running computation. Leaving can still take minutes while a new world is being created.
-- Full mode and Quick Hydrology need no more CPU time or memory than in 0.0.10.
-
-## 0.0.10
-
-- Realistic Hydrology: rivers run in natural bends, tributaries join at an angle, riverbeds match the biome down to the sea, and lake shores follow the terrain. Larger rivers have flat valley floors with Quick Hydrology too, though it produces narrower valleys and fewer lakes than full mode.
-- Worlds with Realistic Hydrology from 0.0.9 and 0.0.9.1 can be opened. Landmasses that are already computed keep their rivers and lakes; landmasses computed in 0.0.10 get the new ones. Once the first new landmass is computed, those older versions cannot open the world, so back it up first. 0.0.10 cannot export rivers from these older worlds, and river datapacks from older versions cannot be used for new worlds.
-- Worlds without Realistic Hydrology from 0.0.9.1 keep their terrain, in new chunks too.
-- Computing a landmass needs much less memory, and extremely compressed terrain is computed in minutes. The terrain data kept in memory while you explore takes about 0.1 GB.
-- New option: "Variable Snow Depth" on the "Miscellaneous Settings" page of the preset editor (new worlds only, off by default). Monsters and animals do not spawn on snow 2 to 7 layers deep.
-- The preset editor hides settings that have no effect. Presets keep their values.
-
-## 0.0.9.1
-
-- RTF's support for TerraBlender and C2ME works on NeoForge.
-
-## 0.0.9
-
-- Realistic Hydrology, off by default and for new worlds only: a simulation of erosion cuts the valleys of a whole landmass, rivers run in them and lakes fill the basins. Choose it on the "Realistic Hydrology" page of the preset editor. Quick Hydrology skips the simulation and suits slower computers.
-- Other landmasses are computed in the background while you explore. The in-game hydrology screen (Mods > ReTerraForged > Config) shows the map, the progress and the queue. Operators can also use `/rtf hydrology`.
-- In worlds with Realistic Hydrology, `/locate`, explorer maps and dolphin treasure search in the background.
-- The preset editor has a 3D preview, lets you pick the spawn point, and warns you before you leave with unsaved changes.
-- Buried treasure generates on RTF's coasts. With archipelagos enabled, the seed decides where the islands are.
-- The sea floor is no longer cut off at Y=0. Existing worlds get the new sea floor in new chunks; their land, coastlines, rivers and lakes are generated as before, unless archipelagos are enabled: then islands, and the coasts and rivers around them, change too.
-
-## 0.0.8
-
-- A skipped continent (ocean only) no longer gets rivers, lakes or wetlands carved into its sea floor, and river biome no longer appears there. Continents that are not skipped are unchanged.
-- Worley edge noise no longer returns NaN where the two nearest feature points coincide with the sample; every finite value is unchanged.
-- The island beach width slider tops out at 0.45, the value generation already clamps to.
+Terrain generation for Minecraft 1.21.1 on NeoForge and Fabric.
 
 ## 0.0.7
 

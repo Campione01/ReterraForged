@@ -1,7 +1,5 @@
 package raccoonman.reterraforged.world.worldgen.cell.terrain.region;
 
-import java.util.function.ToLongFunction;
-
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
@@ -11,11 +9,7 @@ import raccoonman.reterraforged.world.worldgen.noise.domain.Domain;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domains;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 import raccoonman.reterraforged.world.worldgen.noise.function.EdgeFunction;
-import raccoonman.reterraforged.world.worldgen.noise.module.LaneCells;
-import raccoonman.reterraforged.world.worldgen.noise.module.LaneMath;
-import raccoonman.reterraforged.world.worldgen.noise.module.NearestSites;
-import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
-import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noises;	
 
 public class RegionModule implements CellPopulator {
     private int seed;
@@ -34,12 +28,6 @@ public class RegionModule implements CellPopulator {
         this.warp = Domains.domain(regionConfig.warpX(), regionConfig.warpZ(), Noises.constant(regionConfig.warpStrength()));
     }
     
-    public Domain censusWarp() { return this.warp; }
-    public float censusFrequency() { return this.frequency; }
-    public int censusSeed() { return this.seed; }
-    public float censusEdge(float closest, float second) { return this.edgeValue(closest, second); }
-    public float censusIdentity(int x, int z) { return this.cellValue(this.seed, x, z); }
-
     @Override
     public void apply(Cell cell, float x, float z) {
         this.apply(cell, x, z, null);
@@ -52,13 +40,13 @@ public class RegionModule implements CellPopulator {
         float py = z + oz;
         px *= this.frequency;
         py *= this.frequency;
+        int xi = NoiseUtil.floor(px);
+        int yi = NoiseUtil.floor(py);
         if (sample != null) {
-            this.locateForBlend(cell, px, py, sample);
+            this.locateForBlend(cell, px, py, xi, yi, sample);
             return;
         }
 
-        int xi = NoiseUtil.floor(px);
-        int yi = NoiseUtil.floor(py);
         int cellX = 0;
         int cellY = 0;
         float edgeDistance = Float.MAX_VALUE;
@@ -83,62 +71,7 @@ public class RegionModule implements CellPopulator {
         cell.terrainRegionEdge = this.edgeValue(edgeDistance, edgeDistance2);
     }
 
-    /**
-     * What apply writes, for the lanes of a batch whose positions the warp has already moved. Lane i belongs to
-     * cells[index[i]]. The positions are scaled in place. False, without a cell written, when the lanes lie too far apart.
-     */
-    public boolean applyWarped(Cell[] cells, int[] index, float[] x, float[] z, int n, NearestSites sites) {
-        LaneMath.scale(x, n, this.frequency, x);
-        LaneMath.scale(z, n, this.frequency, z);
-        if (!sites.group(x, z, n)) return false;
-        LaneCells lanes = sites.cells();
-        for (int group = 0; group < lanes.groups(); ++group) {
-            int xi = lanes.cellX(group);
-            int yi = lanes.cellZ(group);
-            for (int site = 0; site < 9; ++site) {
-                int cx = xi + NearestSites.column(site);
-                int cy = yi + NearestSites.row(site);
-                Vec2f vec = NoiseUtil.cell(this.seed, cx, cy);
-                sites.place(site, cx + vec.x() * 0.7F, cy + vec.y() * 0.7F);
-            }
-            sites.measure(group, true);
-            int winner = -1;
-            float id = 0.0F;
-            float centerX = 0.0F;
-            float centerZ = 0.0F;
-            for (int place = lanes.from(group); place < lanes.to(group); ++place) {
-                int nearest = sites.winner(place, winner);
-                if (nearest != winner) {
-                    winner = nearest;
-                    id = this.cellValue(this.seed, xi + NearestSites.column(winner), yi + NearestSites.row(winner));
-                    centerX = sites.siteX(winner) / this.frequency;
-                    centerZ = sites.siteZ(winner) / this.frequency;
-                }
-                Cell cell = cells[index[lanes.lane(place)]];
-                cell.terrainRegionId = id;
-                cell.terrainRegionCenterX = centerX;
-                cell.terrainRegionCenterZ = centerZ;
-                cell.terrainRegionEdge = this.edgeValue(sites.lowest(place), sites.second(place));
-            }
-        }
-        return true;
-    }
-
-    private void locateForBlend(Cell cell, float px, float pz, RegionCrossFade.Sample sample) {
-        this.measure(px, pz, sample);
-        if (sample.nearestIndex < 0) {
-            this.applySite(cell, 0, 0);
-        } else {
-            sample.applySite(cell, sample.nearestIndex);
-        }
-        cell.terrainRegionEdge = this.edgeValue(sample.distance, sample.secondDistance);
-        sample.cell = cell;
-    }
-
-    /** Fills the central 3x3 of the sample for a position that is already warped and scaled. */
-    void measure(float px, float pz, RegionCrossFade.Sample sample) {
-        int xi = NoiseUtil.floor(px);
-        int zi = NoiseUtil.floor(pz);
+    private void locateForBlend(Cell cell, float px, float pz, int xi, int zi, RegionCrossFade.Sample sample) {
         if (!sample.innerSitesReady || sample.xi != xi || sample.zi != zi) {
             sample.xi = xi;
             sample.zi = zi;
@@ -169,7 +102,13 @@ public class RegionModule implements CellPopulator {
             }
         }
 
-        sample.set(px, pz, nearest, closest, second);
+        if (nearest < 0) {
+            this.applySite(cell, 0, 0);
+        } else {
+            sample.applySite(cell, nearest);
+        }
+        cell.terrainRegionEdge = this.edgeValue(closest, second);
+        sample.set(cell, px, pz, nearest, closest, second);
     }
 
     void prepareOuterSites(RegionCrossFade.Sample sample) {
@@ -204,86 +143,6 @@ public class RegionModule implements CellPopulator {
         return DistanceFunction.NATURAL.apply(vecX - px, vecY - py);
     }
 
-    /** The answer of {@link #heightBounds}, two {@link NoiseRange}s. Belongs to the caller, who can reuse it. */
-    public static final class Heights {
-        private final float[] nearest = new float[9];
-        private long selected, edge;
-
-        public long selected() { return this.selected; }
-        public long edge() { return this.edge; }
-
-        void set(long selected, long edge) {
-            this.selected = selected;
-            this.edge = edge;
-        }
-    }
-
-    /**
-     * Enclose both nearest-site order statistics and retain each site that can actually win. False, with nothing of use
-     * in out, when they have no bound. The heights are asked for a site's recipe and answer with a {@link NoiseRange}.
-     */
-    public boolean heightBounds(long blocksX, long blocksZ, RegionSelector selector, ToLongFunction<CellPopulator> heights, Heights out) {
-        long warpedX = Domains.warpedX(this.warp, blocksX, blocksZ, 0), warpedZ = Domains.warpedZ(this.warp, blocksX, blocksZ, 0);
-        if (!NoiseRange.finite(warpedX) || !NoiseRange.finite(warpedZ)) return false;
-        long boxX = NoiseRange.scale(warpedX, this.frequency), boxZ = NoiseRange.scale(warpedZ, this.frequency);
-        if (!NoiseRange.within(boxX, 1 << 20) || !NoiseRange.within(boxZ, 1 << 20)) return false;
-        int x0 = NoiseUtil.floor(NoiseRange.lo(boxX)), x1 = NoiseUtil.floor(NoiseRange.hi(boxX));
-        int z0 = NoiseUtil.floor(NoiseRange.lo(boxZ)), z1 = NoiseUtil.floor(NoiseRange.hi(boxZ));
-        if (x0 == x1 && z0 == z1) return this.heightBounds(boxX, boxZ, x0, z0, selector, heights, out);
-        if (x1 - x0 > 2 || z1 - z0 > 2) return false;
-        long selected = 0, edge = 0;
-        for (int z = z0; z <= z1; z++) {
-            for (int x = x0; x <= x1; x++) {
-                long pieceX = NoiseRange.intersect(boxX, NoiseRange.of(x, x + 1)), pieceZ = NoiseRange.intersect(boxZ, NoiseRange.of(z, z + 1));
-                if (!this.heightBounds(pieceX, pieceZ, x, z, selector, heights, out)) return false;
-                boolean first = x == x0 && z == z0;
-                selected = first ? out.selected : NoiseRange.hull(selected, out.selected);
-                edge = first ? out.edge : NoiseRange.hull(edge, out.edge);
-            }
-        }
-        out.selected = selected;
-        out.edge = edge;
-        return true;
-    }
-
-    private boolean heightBounds(long boxX, long boxZ, int x0, int z0, RegionSelector selector, ToLongFunction<CellPopulator> heights, Heights out) {
-        float firstLow = Float.MAX_VALUE, secondLow = Float.MAX_VALUE;
-        float firstHigh = Float.MAX_VALUE, secondHigh = Float.MAX_VALUE;
-        float[] nearest = out.nearest;
-        for (int i = 0; i < nearest.length; i++) {
-            int x = x0 - 1 + i % 3, z = z0 - 1 + i / 3;
-            Vec2f v = NoiseUtil.cell(this.seed, x, z);
-            long dx = NoiseRange.minus(NoiseRange.point(x + v.x() * 0.7F), boxX);
-            long dz = NoiseRange.minus(NoiseRange.point(z + v.y() * 0.7F), boxZ);
-            long distance = NoiseRange.plus(NoiseRange.plus(absolute(dx), absolute(dz)),
-                NoiseRange.plus(NoiseRange.square(dx), NoiseRange.square(dz)));
-            float low = NoiseRange.lo(distance), high = NoiseRange.hi(distance);
-            nearest[i] = low;
-            secondLow = Math.min(secondLow, Math.max(firstLow, low));
-            firstLow = Math.min(firstLow, low);
-            secondHigh = Math.min(secondHigh, Math.max(firstHigh, high));
-            firstHigh = Math.min(firstHigh, high);
-        }
-        if (!(secondLow > 0)) return false;
-        boolean found = false;
-        long selected = 0;
-        for (int i = 0; i < nearest.length; i++) {
-            if (nearest[i] > firstHigh) continue;
-            float id = this.cellValue(this.seed, x0 - 1 + i % 3, z0 - 1 + i / 3);
-            long site = heights.applyAsLong(selector.get(id));
-            selected = found ? NoiseRange.hull(selected, site) : site;
-            found = true;
-        }
-        out.selected = selected;
-        out.edge = NoiseRange.of(this.edgeValue(firstHigh, secondLow), this.edgeValue(firstLow, secondHigh));
-        return true;
-    }
-
-    private static long absolute(long a) {
-        float lo = NoiseRange.lo(a), hi = NoiseRange.hi(a);
-        return NoiseRange.of(lo <= 0 && hi >= 0 ? 0 : Math.min(Math.abs(lo), Math.abs(hi)), Math.max(Math.abs(lo), Math.abs(hi)));
-    }
-
     void applySite(Cell cell, int cellX, int cellY) {
         cell.terrainRegionId = this.cellValue(this.seed, cellX, cellY);
         Vec2f winningVec = NoiseUtil.cell(this.seed, cellX, cellY);
@@ -300,7 +159,7 @@ public class RegionModule implements CellPopulator {
         EdgeFunction edge = EdgeFunction.DISTANCE_2_DIV;
         float value = edge.apply(distance, distance2);
         float edgeValue = 1.0F - NoiseUtil.map(value, edge.min(), edge.max(), edge.range());
-        edgeValue = power3Over2(edgeValue);
+        edgeValue = NoiseUtil.pow(edgeValue, 1.5F);
         if (edgeValue < this.edgeMin) {
             return 0.0F;
         }
@@ -308,15 +167,5 @@ public class RegionModule implements CellPopulator {
             return 1.0F;
         }
         return (edgeValue - this.edgeMin) / this.edgeRange;
-    }
-
-    /**
-     * NoiseUtil.pow(value, 1.5F). Math.pow answers within one ulp of the exact power and value * sqrt(value) within two, so both
-     * round to the same float unless a boundary between two floats lies within the margin.
-     */
-    static float power3Over2(float value) {
-        double power = value * Math.sqrt(value);
-        float low = (float) (power * (1.0 - 0x1p-49));
-        return low == (float) (power * (1.0 + 0x1p-49)) ? low : NoiseUtil.pow(value, 1.5F);
     }
 }

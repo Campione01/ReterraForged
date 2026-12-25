@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
-import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
@@ -129,7 +128,7 @@ final class StoredFloodWorld implements AutoCloseable {
 
 	/** Until the source's publisher has nothing left to try. */
 	void awaitPublications() throws InterruptedException {
-		if (!this.source.awaitPublications(TestDeadlines.nanos(60, java.util.concurrent.TimeUnit.SECONDS))) throw new AssertionError("the publisher did not settle; " + TestDeadlines.load());
+		if (!this.source.awaitPublications(java.util.concurrent.TimeUnit.SECONDS.toNanos(60))) throw new AssertionError("the publisher did not settle within a minute");
 	}
 
 	static boolean onPublisher() { return Thread.currentThread().getName().equals(CanonicalLandmassSource.PUBLISHER_THREAD); }

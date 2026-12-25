@@ -8,35 +8,33 @@ import java.util.function.ToIntFunction;
 
 import org.jetbrains.annotations.Nullable;
 
-import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.CommonColors;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialPanel;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.BalancedWrap;
 
 /**
- * A refused REALISTIC world on a card ({@link RealisticCard}): the refusal band with its title, what happened, and what to do in a
- * well below it, both left-aligned, then the ways back under the card. Each paragraph is wrapped at the language's own line breaks
- * into a column of at most 60% of the screen, balanced so that no line is left with a single word. Escape takes the last choice,
- * which is always the way back.
+ * A refused REALISTIC world: its title, what happened in white, what to do in vanilla's lighter secondary grey, and the ways back.
+ * Each paragraph is wrapped at the language's own line breaks into a column of at most 60% of the screen, balanced so that no
+ * line is left with a single word. Escape takes the last choice, which is always the way back.
  */
 public final class RealisticRefusalScreen extends Screen {
 	private static final int LINE_SPACING = 1;
+	private static final int TITLE_GAP = 12;
 	private static final int PARAGRAPH_GAP = 8;
+	private static final int BUTTON_GAP = 16;
+	private static final int BUTTON_HEIGHT = 20;
 
 	private final Component problem;
 	private final Component remedy;
 	private final List<Choice> choices;
 	private List<String> problemLines = List.of();
 	private List<String> remedyLines = List.of();
-	private RealisticCard.Box card = new RealisticCard.Box(0, 0, 0, 0, 0);
+	private int top;
 
 	public record Choice(Component label, Runnable action) {
 	}
@@ -93,55 +91,40 @@ public final class RealisticRefusalScreen extends Screen {
 		Locale locale = locale(this.minecraft.getLanguageManager().getSelected());
 		int cap = columnCap(this.width);
 		this.problemLines = paragraph(this.problem.getString(), this.font::width, cap, locale);
-		this.remedyLines = paragraph(this.remedy.getString(), this.font::width, cap - 2 * RealisticCard.WELL_INSET, locale);
-		int widest = 0;
-		for (String line : this.problemLines) widest = Math.max(widest, this.font.width(line));
-		for (String line : this.remedyLines) widest = Math.max(widest, this.font.width(line) + 2 * RealisticCard.WELL_INSET);
-		int column = RealisticCard.column(widest, this.font.width(this.title), cap);
-		this.card = RealisticCard.place(this.width, this.height, column, bodyHeight(this.problemLines.size(), this.remedyLines.size(), this.font.lineHeight));
-		int buttons = this.card.buttonsY();
-		int buttonHeight = RealisticCard.BUTTON_HEIGHT;
+		this.remedyLines = paragraph(this.remedy.getString(), this.font::width, cap, locale);
+		int lineHeight = this.font.lineHeight + LINE_SPACING;
+		int height = this.font.lineHeight + TITLE_GAP + (this.problemLines.size() + this.remedyLines.size()) * lineHeight + PARAGRAPH_GAP
+			+ BUTTON_GAP + BUTTON_HEIGHT;
+		this.top = Math.max(8, (this.height - height) / 2);
+		int buttons = this.top + height - BUTTON_HEIGHT;
 		if (this.choices.size() == 1) {
 			Choice only = this.choices.getFirst();
-			this.addRenderableWidget(Button.builder(only.label(), (button) -> only.action().run()).bounds(this.width / 2 - 100, buttons, 200, buttonHeight).build());
+			this.addRenderableWidget(Button.builder(only.label(), (button) -> only.action().run()).bounds(this.width / 2 - 100, buttons, 200, BUTTON_HEIGHT).build());
 		} else {
 			int width = 150;
 			int gap = 8;
 			int left = this.width / 2 - (this.choices.size() * width + (this.choices.size() - 1) * gap) / 2;
 			for (Choice choice : this.choices) {
-				this.addRenderableWidget(Button.builder(choice.label(), (button) -> choice.action().run()).bounds(left, buttons, width, buttonHeight).build());
+				this.addRenderableWidget(Button.builder(choice.label(), (button) -> choice.action().run()).bounds(left, buttons, width, BUTTON_HEIGHT).build());
 				left += width + gap;
 			}
 		}
 	}
 
-	/** The lines on the card: the problem, a gap, then the remedy in its well. */
-	static int bodyHeight(int problemLines, int remedyLines, int fontLineHeight) {
-		int lineHeight = fontLineHeight + LINE_SPACING;
-		return problemLines * lineHeight + PARAGRAPH_GAP + remedyLines * lineHeight + 2 * RealisticCard.WELL_INSET - LINE_SPACING;
-	}
-
 	@Override
 	public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 		super.render(graphics, mouseX, mouseY, partialTick);
-		this.draw(FluvialCanvas.of(graphics, this.font), Util.getMillis());
-	}
-
-	void draw(FluvialCanvas canvas, long nowMillis) {
-		RealisticCard.draw(canvas, this.card, StatusTone.REFUSED, this.title.getString(), nowMillis);
-		int x = this.card.bodyLeft();
-		int y = this.card.bodyTop();
+		int y = this.top;
+		graphics.drawCenteredString(this.font, this.title, this.width / 2, y, CommonColors.WHITE);
+		y += this.font.lineHeight + TITLE_GAP;
 		int lineHeight = this.font.lineHeight + LINE_SPACING;
 		for (String line : this.problemLines) {
-			canvas.text(line, x, y, FluvialUiPalette.TEXT_PRIMARY);
+			graphics.drawCenteredString(this.font, line, this.width / 2, y, CommonColors.WHITE);
 			y += lineHeight;
 		}
 		y += PARAGRAPH_GAP;
-		int wellHeight = this.remedyLines.size() * lineHeight + 2 * RealisticCard.WELL_INSET - LINE_SPACING;
-		FluvialPanel.drawWell(canvas, x, y, this.card.width() - 2 * RealisticCard.PAD, wellHeight);
-		y += RealisticCard.WELL_INSET;
 		for (String line : this.remedyLines) {
-			canvas.text(line, x + RealisticCard.WELL_INSET, y, FluvialUiPalette.TEXT_SECONDARY);
+			graphics.drawCenteredString(this.font, line, this.width / 2, y, CommonColors.LIGHT_GRAY);
 			y += lineHeight;
 		}
 	}

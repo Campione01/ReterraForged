@@ -1,74 +1,39 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 
-import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryNeed;
-
-/** A transient failure. Confirmed demand can answer a certain shortage of memory and an arc storage failure with FAST. */
+/**
+ * A landmass could not be computed here and now: not enough heap, a terrain table that differs in this session, an I/O failure,
+ * a closed overlay. It says nothing about the world, so nothing is remembered: the request fails, and the next request for the
+ * landmass computes again. Terrain is never generated as if the landmass had RTF's own rivers.
+ */
 public final class LandmassUnavailableException extends RuntimeException {
 	private static final long serialVersionUID = 1L;
 	private final long requiredHeapBytes;
-	private final transient MemoryNeed need;
-	private enum Kind { OTHER, ARC_STORAGE, MEMORY, SERVER_STOPS }
-	private final Kind kind;
 
 	public LandmassUnavailableException(String message) {
-		this(message, null);
+		this(message, null, -1);
 	}
 
 	public LandmassUnavailableException(String message, Throwable cause) {
-		this(message, cause, -1L, MemoryNeed.UNKNOWN, Kind.OTHER);
+		this(message, cause, -1);
 	}
 
-	private LandmassUnavailableException(String message, Throwable cause, long requiredHeapBytes, MemoryNeed need, Kind kind) {
+	private LandmassUnavailableException(String message, Throwable cause, long requiredHeapBytes) {
 		super(message, cause);
 		this.requiredHeapBytes = requiredHeapBytes;
-		this.need = need;
-		this.kind = kind;
-	}
-
-	static LandmassUnavailableException arcStorage(String message) {
-		return new LandmassUnavailableException(message, null, -1L, MemoryNeed.UNKNOWN, Kind.ARC_STORAGE);
-	}
-
-	boolean arcStorageFailure() {
-		return this.kind == Kind.ARC_STORAGE;
-	}
-
-	/** The computation or lookup was ended because the server stops ({@link ServerStop}). Nothing is known about the landmass. */
-	static LandmassUnavailableException serverStops() {
-		return new LandmassUnavailableException("The server stops", null, -1L, MemoryNeed.UNKNOWN, Kind.SERVER_STOPS);
-	}
-
-	boolean endedByServerStop() {
-		return this.kind == Kind.SERVER_STOPS;
 	}
 
 	/** A memory preflight refused: the request may be tried once more when free heap, read again, covers requiredHeapBytes. */
 	public static LandmassUnavailableException memory(String message, long requiredHeapBytes, Throwable cause) {
-		return memory(message, requiredHeapBytes, new MemoryNeed(requiredHeapBytes, false, false), cause);
-	}
-
-	/** As above, for a step whose whole need differs from the heap that has to be free before it is tried again. */
-	public static LandmassUnavailableException memory(String message, long requiredHeapBytes, MemoryNeed need, Throwable cause) {
 		if (requiredHeapBytes < 0) throw new IllegalArgumentException("Negative heap requirement");
-		return new LandmassUnavailableException(message, cause, requiredHeapBytes, need, Kind.MEMORY);
-	}
-
-	/** A typed refusal without an allocation size cannot be used as a free-heap threshold. */
-	public static LandmassUnavailableException memory(String message, Throwable cause) {
-		return new LandmassUnavailableException(message, cause, -1L, MemoryNeed.UNKNOWN, Kind.MEMORY);
+		return new LandmassUnavailableException(message, cause, requiredHeapBytes);
 	}
 
 	public boolean memoryRefusal() {
-		return this.kind == Kind.MEMORY;
+		return this.requiredHeapBytes >= 0;
 	}
 
-	/** -1 when no byte threshold is known, including for a heap forecast. */
+	/** -1 unless this is a {@link #memoryRefusal()}. */
 	public long requiredHeapBytes() {
 		return this.requiredHeapBytes;
-	}
-
-	/** What the refused step needs in all; {@link MemoryNeed#UNKNOWN} when the refusal names no amount or is not one of memory. */
-	public MemoryNeed memoryNeed() {
-		return this.need == null ? MemoryNeed.UNKNOWN : this.need;
 	}
 }

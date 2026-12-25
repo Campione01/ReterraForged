@@ -101,8 +101,6 @@ class FluvialBindingHookShapeTest {
 			call.owner.equals("net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator")
 			&& call.name.equals("generatorSettings") && call.desc.equals("()Lnet/minecraft/core/Holder;")),
 			"mirror detection starts from the level's actual noise settings holder");
-		assertTrue(calls(initialize).stream().anyMatch(call -> call.name.equals("reterraforged$builtBiomeSource")),
-			"the lakes' land climate starts from the biome source the generator was built with");
 		MethodNode binding = method(state, "bindFluvialOverlay", "(");
 		assertTrue(calls(binding).stream().anyMatch(call -> call.owner.equals(BINDING) && call.name.equals("bind")
 			&& call.desc.contains("Lnet/minecraft/core/Holder;")), "the real level path must provide that holder");
@@ -223,17 +221,17 @@ class FluvialBindingHookShapeTest {
 	}
 
 	@Test
-	void theRingSearchAndTheWatchdogAskOnlyTheirOwnSeamAndTheRingLookupIsTheRealisticContextsAlone() throws Exception {
+	void theStrongholdRingsAndTheWatchdogAskOnlyTheirOwnSeamAndTheRingLookupIsTheRealisticContextsAlone() throws Exception {
 		ClassNode rings = read("MixinChunkGeneratorStructureState");
-		MethodNode wrap = method(rings, "reterraforged$placeRingsFromOwnTerrain", "(");
+		MethodNode wrap = method(rings, "reterraforged$placeStrongholdsFromOwnTerrain", "(");
 		String injector = annotations(wrap);
 		assertTrue(injector.contains("WrapOperation") && injector.contains("generateRingPositions")
 			&& injector.contains("Ljava/util/concurrent/CompletableFuture;supplyAsync(Ljava/util/function/Supplier;Ljava/util/concurrent/Executor;)"), injector);
 		List<String> ours = calls(wrap).stream().filter(c -> c.owner.startsWith("raccoonman/")).map(c -> c.owner + "." + c.name).toList();
 		assertTrue(ours.contains("raccoonman/reterraforged/world/worldgen/structure/StrongholdRingLookup.forRings"), ours.toString());
 		assertTrue(ours.stream().allMatch(c -> c.endsWith(".forRings") || c.endsWith(".generatorContext")), "the ring search asks more of the mod: " + ours);
-		assertTrue(!wrap.desc.contains("Lnet/minecraft/") && calls(wrap).stream().noneMatch(c -> c.owner.startsWith("net/minecraft/")),
-			"it does not ask which structure set is placed, so a set of any mod takes the terrain");
+		assertTrue(java.util.Arrays.stream(wrap.instructions.toArray()).anyMatch(node -> node instanceof FieldInsnNode field
+			&& field.owner.equals("net/minecraft/world/level/levelgen/structure/BuiltinStructureSets") && field.name.equals("STRONGHOLDS")), "the strongholds alone");
 
 		ClassNode watchdog = read("MixinServerWatchdog");
 		MethodNode grace = method(watchdog, "reterraforged$landmassWaitsAreNoHang", "(JJ)J");

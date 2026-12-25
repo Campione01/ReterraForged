@@ -5,10 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -22,12 +20,8 @@ import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,14 +29,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
-import raccoonman.reterraforged.test.TestDeadlines;
-import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.ReadStep;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
@@ -53,8 +41,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFile
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.State;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore.Step;
-import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
-import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -170,7 +156,7 @@ class LandmassStoreTest {
 		assertEquals(-1, entry.seededOrdinal());
 		assertEquals(StoreLandmasses.NODE_BUDGET, entry.nodeBudget());
 		assertEquals(first.storedFormHash(), entry.storedForm().storedFormHash());
-		assertEquals(StoredFormFiles.STORED_FORM_VERSION, entry.storedForm().storedFormVersion());
+		assertEquals(5, entry.storedForm().storedFormVersion());
 		assertEquals(first.details().coarseLand(), entry.coarseLand());
 		int[] box = RealisticFluvialOverlay.ownedBox(first.stored());
 		assertEquals(new LandmassEntry.OwnedBox(box[0], box[1], box[2], box[3]), entry.ownedBox());
@@ -180,35 +166,6 @@ class LandmassStoreTest {
 		assertEquals(State.COMMITTED, store.lookup(id).state());
 		assertEquals(entry, open(root).lookup(id).entry(), "a later session reads the same entry");
 		System.out.println("[store] commit steps as another reader sees them: " + seen);
-	}
-
-	@ParameterizedTest
-	@EnumSource(value = StoredLandmassException.Part.class, names = {"RASTER", "VECTORS"})
-	void readerPartRefusalIsNotEvidenceOfDamage(StoredLandmassException.Part part) throws Exception {
-		var store = open(newStore());
-		var entry = store.commit(first).entry();
-		var stored = entry.storedForm();
-		var path = store.directory().resolve(stored.raster().fileName());
-		var artifacts = HydrologyArtifactStore.at(store.directory(), LandmassStore.LIMITS,
-			HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
-		var index = RasterContainer.openIndexOnly(path, stored.raster(), LandmassStore.LIMITS, stored.rasterLeadBytes(), stored.rasterLeadHash());
-		var before = tree(store.directory());
-		for (boolean wrapped : new boolean[] {false, true}) {
-			var refusal = StoreMemoryFaults.refused();
-			var thrown = assertThrows(LandmassStore.MemoryRefusedException.class, () -> StoredFormReaders.readPart(entry, part, () -> {
-				var header = StoredFormFiles.readHeader(index.header());
-				if (part == StoredLandmassException.Part.VECTORS) {
-					StoredFormFiles.readReaderData(artifacts, stored.raster(), stored.vectors(), index.header(), header);
-				}
-				if (wrapped) throw StoreMemoryFaults.wrapped(refusal);
-				throw refusal;
-			}));
-			assertSame(refusal, thrown);
-			assertEquals(before, tree(store.directory()));
-		}
-		try (var opened = store.open(entry, 1)) {
-			assertEquals(entry, opened.entry());
-		}
 	}
 
 	@Test
@@ -294,8 +251,7 @@ class LandmassStoreTest {
 		LandmassStore store = open(root);
 		LandmassStore.Lookup found = store.lookup(id);
 		assertEquals(State.ORPHANED, found.state(), "orphan discovery reads the .rtfh raster");
-		assertEquals(List.of(new LandmassStore.Orphan(id, committed.storedForm().raster(), StoredFormFiles.STORED_FORM_VERSION,
-			StoredFormFiles.PROD_ALGORITHM_VERSION)), found.orphans());
+		assertEquals(List.of(new LandmassStore.Orphan(id, committed.storedForm().raster(), 5, 11)), found.orphans());
 		assertEquals(found.orphans(), store.orphans());
 		// Another computation of the landmass must not replace what may already be terrain.
 		PreparedLandmass other = new PreparedLandmass(first.details(), second.stored(), second.storedFormHash(), second.inputContentHash());
@@ -323,143 +279,8 @@ class LandmassStoreTest {
 		assertEquals(StoredLandmassException.Reason.CONFLICT, assertThrows(StoredLandmassException.class, () -> store.adopt(second.details())).reason());
 	}
 
-	@ParameterizedTest
-	@EnumSource(ReadStep.class)
-	void aMemoryRefusalCannotAuthorizeAStoreMutation(ReadStep point) throws Exception {
-		Path root = newStore();
-		var entry = open(root).commit(first).entry();
-		var directory = LandmassStore.directory(root);
-		var entryPath = directory.resolve(entry.fileName());
-		if (point == ReadStep.COMMIT || point == ReadStep.ADOPT || point == ReadStep.ORPHAN_SCAN) {
-			// An interrupted publication left both valid files but no entry.
-			Files.move(entryPath, root.resolve(entry.fileName()));
-		} else if (point == ReadStep.REPAIR_SCAN) {
-			var bytes = Files.readAllBytes(entryPath);
-			bytes[bytes.length / 2] ^= 1;
-			Files.write(entryPath, bytes);
-		}
-		String id = entry.domainId();
-		var observed = new StoredLandmassException(id, StoredLandmassException.Reason.CORRUPT,
-			StoredLandmassException.Part.RASTER, "reported damage", null);
-		var alternate = new PreparedLandmass(first.details(), first.stored(), first.storedFormHash(),
-			first.inputContentHash(), ComputationProfile.FAST);
-		var before = tree(directory);
-		for (boolean wrapped : new boolean[] {false, true}) {
-			var store = open(root);
-			var refusal = StoreMemoryFaults.shortage();
-			var writes = new ArrayList<Step>();
-			var repairs = new ArrayList<LandmassStore.RepairStep>();
-			store.repairProbe((step, ignored) -> repairs.add(step));
-			store.probe(new LandmassStore.Probe() {
-				@Override public void at(Step step, String domain) {
-					if (step != Step.BEGIN) writes.add(step);
-				}
-				@Override public void beforeRead(ReadStep step) throws IOException {
-					if (step != point) return;
-					if (wrapped) throw StoreMemoryFaults.wrapped(refusal);
-					throw refusal;
-				}
-			});
-			try {
-				var thrown = assertThrows(RuntimeException.class, () -> {
-					switch (point) {
-						case COMMIT -> store.commit(first);
-						case ADOPT -> store.adopt(first.details());
-						case READY -> store.commit(alternate);
-						case INDEX -> store.open(entry, 1).close();
-						case ORPHAN_SCAN -> store.orphans();
-						case REPAIR, REPAIR_HEADER, REPAIR_VECTORS, REPAIR_SCAN -> store.prepareRecompute(id, observed);
-					}
-				});
-				assertSame(refusal, thrown);
-			} finally {
-				assertEquals(before, tree(directory), "file set and every SHA-256");
-				assertEquals(List.of(), writes, "even a byte-identical rewrite is forbidden");
-				assertEquals(List.of(), repairs, "must not reach destructive repair");
-			}
-		}
-	}
-
 	@Test
-	void cancelledRecheckOfHealthyEntryCannotAuthorizeRepair() throws Exception {
-		var store = open(newStore());
-		var entry = store.commit(first).entry();
-		assertNull(entry.rills());
-		var before = tree(store.directory());
-		var id = entry.domainId();
-		var observed = new StoredLandmassException(id, StoredLandmassException.Reason.CORRUPT,
-			StoredLandmassException.Part.RASTER, "stale damage report", null);
-		var repairs = new ArrayList<LandmassStore.RepairStep>();
-		store.repairProbe((step, ignored) -> repairs.add(step));
-		for (boolean wrapped : new boolean[]{false, true}) {
-			var cancel = new CancellationException("one cancelled reread");
-			store.probe(new LandmassStore.Probe() {
-				boolean fired;
-				@Override public void at(Step step, String domain) {}
-				@Override public void beforeRead(ReadStep step) throws IOException {
-					if (fired || step != ReadStep.REPAIR) return;
-					fired = true;
-					if (wrapped) throw StoreMemoryFaults.wrapped(cancel);
-					throw cancel;
-				}
-			});
-			try {
-				assertSame(cancel, assertThrows(CancellationException.class, () -> store.prepareRecompute(id, observed)));
-			} finally {
-				assertEquals(before, tree(store.directory()));
-				assertTrue(repairs.isEmpty());
-			}
-			assertEquals(State.COMMITTED, store.prepareRecompute(id, observed).state());
-		}
-	}
-
-	@Test
-	void cancelledPublicationCannotCommitCompleteOrphans() throws Exception {
-		Path root = newStore();
-		var entry = open(root).commit(first).entry();
-		var directory = LandmassStore.directory(root);
-		Files.move(directory.resolve(entry.fileName()), root.resolve(entry.fileName()));
-		var store = open(root);
-		assertEquals(State.ORPHANED, store.lookup(entry.domainId()).state());
-		var before = tree(directory);
-		assertThrows(CancellationException.class, () -> store.commit(first, HydrologyParallelism.direct(), () -> true));
-		assertEquals(before, tree(directory));
-		assertEquals(State.ORPHANED, store.lookup(entry.domainId()).state());
-	}
-
-	@Test
-	void aWrappedRefusalCannotAuthorizeRepairOfAnAlreadyDamagedEntry() throws Exception {
-		Path root = newStore();
-		var store = open(root);
-		var entry = store.commit(first).entry();
-		var path = store.directory().resolve(entry.fileName());
-		byte[] bytes = Files.readAllBytes(path);
-		bytes[bytes.length / 2] ^= 1;
-		Files.write(path, bytes);
-		var before = tree(store.directory());
-		var memory = StoreMemoryFaults.refused();
-		var observed = new StoredLandmassException(entry.domainId(), StoredLandmassException.Reason.CORRUPT,
-			StoredLandmassException.Part.ENTRY, "reported damage", StoreMemoryFaults.wrapped(memory));
-		assertSame(memory, assertThrows(LandmassStore.MemoryRefusedException.class,
-			() -> store.prepareRecompute(entry.domainId(), observed)));
-		assertEquals(before, tree(store.directory()));
-		var fresh = open(root).lookup(entry.domainId());
-		assertEquals(State.DAMAGED, fresh.state());
-		assertEquals(StoredLandmassException.Reason.CORRUPT, fresh.failure().reason());
-	}
-
-	@ParameterizedTest
-	@ValueSource(ints = {1, 4})
-	void aDamagedFileOfAnInterruptedWriteIsWrittenAgainByTheSameComputation(int workers) throws Exception {
-		var scheduler = new HydrologyScheduler(new HydrologyScheduler.Config("store test", 1, workers, 4, Thread.NORM_PRIORITY));
-		try {
-			writtenAgain(scheduler);
-		} finally {
-			scheduler.closeAndAwait();
-		}
-	}
-
-	private static void writtenAgain(HydrologyParallelism workers) throws Exception {
+	void aDamagedFileOfAnInterruptedWriteIsWrittenAgainByTheSameComputation() throws Exception {
 		Path reference = newStore();
 		LandmassEntry committed = open(reference).commit(first).entry();
 		for (String damagedName : List.of(committed.storedForm().raster().fileName(), committed.storedForm().vectors().fileName())) {
@@ -477,67 +298,11 @@ class LandmassStoreTest {
 			StoredLandmassException unusable = assertThrows(StoredLandmassException.class, () -> store.adopt(first.details()));
 			assertEquals(StoredLandmassException.Reason.CORRUPT, unusable.reason());
 			assertFalse(Files.exists(directory.resolve(committed.fileName())), "a damaged orphan got an entry");
-			LandmassStore.Committed again = store.commit(first, workers, () -> false);
+			LandmassStore.Committed again = store.commit(first);
 			// The failed read-back does not say which of the two files was the damaged one: both are written again.
 			assertTrue(again.rasterWritten() && again.vectorsWritten() && again.entryWritten());
 			assertEquals(1, warnings.size(), warnings.toString());
 			assertEquals(tree(LandmassStore.directory(reference)), tree(directory), "the store after the repair is the committed store");
-		}
-	}
-
-	@Test
-	void aSeparateStandardReaderFollowsTheEntryRename() throws Exception {
-		Path root = newStore();
-		LandmassStore writer = open(root);
-		LandmassStore reader = open(root);
-		String id = first.details().domainId();
-		CountDownLatch staged = new CountDownLatch(1), allowRename = new CountDownLatch(1);
-		CountDownLatch renamed = new CountDownLatch(1), allowFinish = new CountDownLatch(1);
-		writer.probe((step, domainId) -> {
-			switch (step) {
-				case ENTRY_STAGED -> pausePublication(staged, allowRename);
-				case ENTRY_RENAMED -> pausePublication(renamed, allowFinish);
-				default -> {}
-			}
-		});
-		try (var threads = Executors.newFixedThreadPool(2)) {
-			var commit = threads.submit(() -> writer.commit(first));
-			LandmassEntry observed;
-			try {
-				assertTrue(TestDeadlines.await(staged, 30, TimeUnit.SECONDS), "writer did not stage its entry");
-				LandmassStore.Lookup before;
-				try {
-					before = TestDeadlines.get(threads.submit(() -> reader.lookup(id)), 10, TimeUnit.SECONDS);
-				} catch (TimeoutException timeout) {
-					fail("independent STANDARD lookup waited for the writer", timeout);
-					return;
-				}
-				assertTrue(before.state() == State.ABSENT || before.state() == State.ORPHANED, before.state().toString());
-				assertNull(before.entry());
-				allowRename.countDown();
-				assertTrue(TestDeadlines.await(renamed, 30, TimeUnit.SECONDS), "writer did not rename its entry");
-				var after = TestDeadlines.get(threads.submit(() -> reader.lookup(id)), 10, TimeUnit.SECONDS);
-				assertEquals(State.COMMITTED, after.state());
-				observed = after.entry();
-				try (var opened = reader.open(observed, 2)) {
-					assertTrue(assertReadsAs(first, opened.island()) > 0);
-				}
-			} finally {
-				allowRename.countDown();
-				allowFinish.countDown();
-			}
-			assertEquals(observed, TestDeadlines.get(commit, 30, TimeUnit.SECONDS).entry());
-		}
-		System.out.println("PASS independent STANDARD reader observes absence before the rename and complete data after it");
-	}
-
-	private static void pausePublication(CountDownLatch reached, CountDownLatch resume) {
-		reached.countDown();
-		try {
-			assertTrue(TestDeadlines.await(resume, 30, TimeUnit.SECONDS), "test did not release the parked writer");
-		} catch (InterruptedException interrupted) {
-			Thread.currentThread().interrupt();
-			throw new AssertionError("parked writer was interrupted", interrupted);
 		}
 	}
 
@@ -614,7 +379,8 @@ class LandmassStoreTest {
 		threads.forEach(Thread::start);
 		start.countDown();
 		for (Thread thread : threads) {
-			TestDeadlines.join(thread, 300, TimeUnit.SECONDS);
+			thread.join(300_000);
+			assertFalse(thread.isAlive(), "a thread did not finish");
 		}
 		if (failure.get() != null) {
 			throw new AssertionError("a writer or a reader failed", failure.get());

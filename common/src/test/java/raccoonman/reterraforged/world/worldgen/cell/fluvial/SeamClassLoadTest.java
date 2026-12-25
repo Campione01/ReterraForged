@@ -10,10 +10,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-import raccoonman.reterraforged.test.TestJvm;
-import raccoonman.reterraforged.test.TestDeadlines;
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.test.HeavyJvmTestGuard;
 
 /**
  * Gate G3(3): with REALISTIC off the mod's start and the generator load no hydrology class, no surface water class and no fluvial
@@ -32,7 +31,9 @@ class SeamClassLoadTest {
 		Path dir = Files.createTempDirectory("rtf-seam-classload");
 		Path log = dir.resolve("classload.txt");
 		try {
-			List<String> command = TestJvm.command("fluvial-seam-class-load", 2048);
+			List<String> command = new ArrayList<>();
+			command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+			command.add("-Xmx2g");
 			// A relative file name: a drive letter's colon would end the -Xlog option.
 			command.add("-Xlog:class+load=info:file=classload.txt");
 			command.add("-cp");
@@ -40,15 +41,11 @@ class SeamClassLoadTest {
 			command.add(SeamClassLoadProbe.class.getName());
 			command.addAll(List.of(probeArgs));
 			// A Windows child inherits a below-normal priority class and the CPU affinity of this JVM.
-			Path console = dir.resolve("probe.log");
-			Process process = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true)
-				.redirectOutput(console.toFile()).start();
-			try {
-				assertTrue(TestDeadlines.await(process, 10, TimeUnit.MINUTES), () -> TestDeadlines.processState(process));
-			} finally {
-				if (process.isAlive()) process.destroyForcibly().waitFor();
-			}
-			assertEquals(0, process.exitValue(), "probe JVM failed:\n" + Files.readString(console));
+			HeavyJvmTestGuard.await("fluvial-seam-class-load");
+			Process process = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
+			byte[] output = process.getInputStream().readAllBytes();
+			assertTrue(process.waitFor(10, TimeUnit.MINUTES), "probe JVM timed out");
+			assertEquals(0, process.exitValue(), "probe JVM failed:\n" + new String(output, StandardCharsets.UTF_8));
 			List<String> loaded = new ArrayList<>();
 			for (String line : Files.readAllLines(log, StandardCharsets.UTF_8)) {
 				int start = line.indexOf("] ");

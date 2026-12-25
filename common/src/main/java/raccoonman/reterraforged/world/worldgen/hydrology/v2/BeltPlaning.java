@@ -42,12 +42,10 @@ final class BeltPlaning {
         if (drawing == null) return report;
         Lattice grid = st.lattice;
         FlowRouting routing = solved.routing;
-        var writeMask = st.epochWriteMask;
         // In downstream-first order, each cut retains a descent on its pre-existing receiver.
         for (int at = 0; at < routing.stackSize; at++) {
             int i = routing.stack[at];
             if (drawing.swept[i] == 0 || net.nodeOrder[i] != 0 || !movable(st, i)) continue;
-            if (writeMask != null && !writeMask.containsCommittedLand(i)) continue;
             if (net.terraces != null && net.terraces.leftFloors != null && net.terraces.leftFloors.get(i)) continue;
             int river = drawing.owner[i];
             if (river < 0) continue;
@@ -94,7 +92,7 @@ final class BeltPlaning {
 
     private static void bookCut(ErosionState st, int i, double drop, Report book) {
         double cover = st.alluvium == null ? 0 : st.alluvium[i];
-        double laid = st.deposited == null ? 0 : st.deposited.get(i);
+        double laid = st.deposited == null ? 0 : st.deposited[i];
         st.takeAlluvium(i, drop);
         book.cut += drop;
         double coverRemoved = st.alluvium == null ? 0 : cover - st.alluvium[i];
@@ -102,7 +100,7 @@ final class BeltPlaning {
         book.cover += coverRemoved;
         book.bed += bedRemoved;
         book.exported += coverRemoved + bedRemoved;
-        if (st.deposited != null) book.laid += laid - st.deposited.get(i);
+        if (st.deposited != null) book.laid += laid - st.deposited[i];
     }
 
     static double target(ChannelNetwork.Stream stream, double x, double z, double freeboard, double rise) {

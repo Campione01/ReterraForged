@@ -11,16 +11,6 @@ public interface SolveControl {
     /** Fraction in [0, 1] of the named stage. */
     void progress(String stage, double fraction);
 
-    /** Coordinator only. Replace the currently borrowed primitive columns, or clear with null.
-     * Report only arrays allocated since the last material admission, never existing inputs. */
-    default void liveWorkspace(int[] workspace, Object... columns) {}
-
-    /** The corridor grant is separate from the coarse bank. Only one report is live at a time. */
-    default void liveIndex(int[] workspace, Object... columns) { liveWorkspace(workspace, columns); }
-
-    /** The epoch is complete. Borrow immutable counts before replacing the published form. */
-    default void publicationShape(ChannelNetwork network, int lakes, java.util.List<?> receipts) {}
-
     SolveControl NONE = new SolveControl() {
         @Override
         public boolean cancelled() {
@@ -44,7 +34,4 @@ public interface SolveControl {
     default void check() {
         if (cancelled()) throw new java.util.concurrent.CancellationException("hydrology solve cancelled");
     }
-
-    /** Marks the exceptions with which the owner of a solve refuses it memory. */
-    interface MemoryRefusal {}
 }

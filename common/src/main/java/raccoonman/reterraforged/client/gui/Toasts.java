@@ -7,32 +7,30 @@ import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 
 public final class Toasts {
 	private static final int SYSTEM_TOAST_MIN_WIDTH = 160;
 	private static final int SYSTEM_TOAST_TEXT_INSETS = 30;
+	private static final String FLUVIAL_FAILURE = RTFTranslationKeys.fluvialStatus(FluvialPreviewState.FAILED);
 
 	public static void notify(String message, Component description, SystemToastId id) {
 		Minecraft mc = Minecraft.getInstance();
 		Component title = Component.translatable(message);
-		int screenWidth = mc.getWindow().getGuiScaledWidth();
-		if (shouldWrap(title, description, screenWidth, mc.font::width)) {
-			mc.getToasts().addToast(WrappedToast.of(mc.font, id, title, description, screenWidth));
+		if (shouldWrap(message, title, description, mc.getWindow().getGuiScaledWidth(), mc.font::width)) {
+			mc.getToasts().addToast(SystemToast.multiline(mc, id, title, description));
 		} else {
 			SystemToast.add(mc.getToasts(), id, title, description);
 		}
 	}
 
-	/** A notice of the hydrology line: the slate notice in the state's colour, its message wrapped to the screen. */
-	public static void notify(String message, Component description, SystemToastId id, StatusTone tone) {
-		Minecraft mc = Minecraft.getInstance();
-		mc.getToasts().addToast(WrappedToast.of(mc.font, id, Component.translatable(message), description, mc.getWindow().getGuiScaledWidth(), tone));
+	static boolean shouldWrap(String message, Component title, Component description, int screenWidth, ToIntFunction<Component> width) {
+		return description != null && isRealisticRefusal(message) && exceedsSingleLineWidth(title, description, screenWidth, width);
 	}
 
-	/** Any message too wide for one line on this screen wraps, so a long reason such as a file path shows whole with its title. */
-	public static boolean shouldWrap(Component title, Component description, int screenWidth, ToIntFunction<Component> width) {
-		return description != null && exceedsSingleLineWidth(title, description, screenWidth, width);
+	private static boolean isRealisticRefusal(String message) {
+		return FLUVIAL_FAILURE.equals(message) || RTFTranslationKeys.GUI_FLUVIAL_SEED_CHANGED.equals(message)
+			|| RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_FAILED.equals(message);
 	}
 
 	static boolean exceedsSingleLineWidth(Component title, Component description, int screenWidth, ToIntFunction<Component> width) {

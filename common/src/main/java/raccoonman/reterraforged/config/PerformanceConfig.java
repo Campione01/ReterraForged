@@ -4,7 +4,6 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Properties;
 
@@ -16,7 +15,6 @@ import raccoonman.reterraforged.platform.ConfigUtil;
 
 public record PerformanceConfig(int tileSize, int batchCount, int threadCount) {
 	public static final Path DEFAULT_FILE_PATH = ConfigUtil.rtf("performance.conf");
-	public static final String PREFETCH_EXACT_HEIGHTS_KEY = "prefetchExactHeights";
 	
     public static final int MAX_TILE_SIZE = 8;
     public static final int MAX_BATCH_COUNT = 20;
@@ -29,8 +27,9 @@ public record PerformanceConfig(int tileSize, int batchCount, int threadCount) {
     		apply(defaults);
     		return DataResult.success(defaults);
     	}
-		try {
-			Properties props = properties(path);
+    	try(BufferedReader reader = Files.newBufferedReader(path)) {
+    		Properties props = new Properties();
+    		props.load(reader);
     		int tileSize = clamp(parseInt(props, "tileSize", 3), 1, MAX_TILE_SIZE);
     		int batchCount = clamp(parseInt(props, "batchCount", 6), 1, MAX_BATCH_COUNT);
     		int threadCount = clamp(parseInt(props, "threadCount", ThreadPools.defaultWorkerThreads()), 1, MAX_THREAD_COUNT);
@@ -45,28 +44,8 @@ public record PerformanceConfig(int tileSize, int batchCount, int threadCount) {
     	}
     }
 
-	/** Read the installation's hydrology option without applying any thread-pool settings. */
-	public static boolean readPrefetchExactHeights() {
-		try {
-			String value = properties(DEFAULT_FILE_PATH).getProperty(PREFETCH_EXACT_HEIGHTS_KEY, "false");
-			return Boolean.parseBoolean(value.trim());
-		} catch (NoSuchFileException missing) {
-			return false;
-		} catch (IOException | IllegalArgumentException | SecurityException invalid) {
-			return false;
-		}
-	}
-
-	private static Properties properties(Path path) throws IOException {
-		try (BufferedReader reader = Files.newBufferedReader(path)) {
-			Properties props = new Properties();
-			props.load(reader);
-			return props;
-		}
-	}
-
     private static void writeDefaults(Path path, PerformanceConfig cfg) {
-		try {
+    	try {
     		Path parent = path.getParent();
     		if(parent != null) {
     			Files.createDirectories(parent);
@@ -79,12 +58,10 @@ public record PerformanceConfig(int tileSize, int batchCount, int threadCount) {
     			writer.write("# batchCount: parallel batches per tile axis (1-" + MAX_BATCH_COUNT + ")\n");
     			writer.write("# threadCount: terrain generation worker threads (1-" + MAX_THREAD_COUNT + ")\n");
     			writer.write("# Default threadCount keeps two CPU cores free for the main/render threads.\n");
-				writer.write("# prefetchExactHeights: optionally prefill REALISTIC preparation's local frame cache.\n");
     			writer.write("#\n");
     			writer.write("tileSize=" + cfg.tileSize() + "\n");
     			writer.write("batchCount=" + cfg.batchCount() + "\n");
     			writer.write("threadCount=" + cfg.threadCount() + "\n");
-				writer.write(PREFETCH_EXACT_HEIGHTS_KEY + "=false\n");
     		}
     	} catch(IOException e) {
     		RTFCommon.LOGGER.error("Failed to write default performance config", e);
@@ -100,7 +77,7 @@ public record PerformanceConfig(int tileSize, int batchCount, int threadCount) {
     	if(value == null) {
     		return fallback;
     	}
-		try {
+    	try {
     		return Integer.parseInt(value.trim());
     	} catch(NumberFormatException e) {
     		return fallback;

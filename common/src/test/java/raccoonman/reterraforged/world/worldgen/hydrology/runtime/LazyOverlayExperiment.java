@@ -565,7 +565,7 @@ public final class LazyOverlayExperiment {
 				this.rules.ownClip(), this.rules.suppression(), this.rules.trigger(), this.concurrency, this.workers, Runtime.getRuntime().maxMemory() >> 20,
 				Runtime.getRuntime().availableProcessors());
 			this.say("items: %d world tiles, %d add-on tiles, %d points", this.tiles.length, this.addonTiles.length, this.points.length);
-			this.border = Math.min(2, Math.max(1, this.preset.filters().erosion.dropletLifetime / 16)) << 4;
+			this.border = (raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosion.requiredRadius(this.preset.filters()) + 15) / 16 << 4;
 
 			// Eager: every landmass the window needs first, then the items in their natural order on one thread.
 			Lazy eagerLazy = this.lazyOverlay("eager");
@@ -938,8 +938,12 @@ public final class LazyOverlayExperiment {
 					cells.set(z * size.total() + x, backing[size.indexOf(x, z)], lastIndex);
 				}
 			}
-			// As in a world when the last reader of a tile is done: the cache forgets the tile.
-			context.cache.drop(position[0], position[1]);
+			// As the chunk generator does when the last chunk of a tile is done: the cache forgets the tile.
+			for (int dz = 0; dz < 1 << this.tileSize; dz++) {
+				for (int dx = 0; dx < 1 << this.tileSize; dx++) {
+					context.cache.dropAtChunk(chunkX + dx, chunkZ + dz);
+				}
+			}
 			return cells;
 		}
 

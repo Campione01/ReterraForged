@@ -6,45 +6,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import jdk.jfr.consumer.RecordingStream;
 
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.commands.LocateCommand;
-import net.minecraft.server.dedicated.DedicatedServer;
-import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.world.level.chunk.ProtoChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.server.ExplorationHooks;
-import raccoonman.reterraforged.test.TestDeadlines;
-import raccoonman.reterraforged.world.worldgen.TestContexts;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegistry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseLandBitmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSource;
-import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavailableException;
-import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.StartAhead;
-import sun.misc.Unsafe;
 
 /**
  * The parts of the game's hints that do not need a running server: players' velocities from their positions a second apart, why
@@ -93,46 +75,6 @@ class ExplorationHintsTest {
 		assertEquals("no caller outside ReTerraForged", ServerThreadWaits.reason(List.of(ours, jdk)));
 		// From a real stack: this test is ReTerraForged's, so JUnit names the caller.
 		assertTrue(ServerThreadWaits.reason().startsWith("org.junit."), ServerThreadWaits.reason());
-	}
-
-	@Test
-	void samplingAParkedServerDoesNotRequestAVmWideThreadDump() throws Exception {
-		long watchdog = Thread.currentThread().threadId();
-		var dumps = new AtomicInteger();
-		var parks = new AtomicInteger();
-		var release = new CountDownLatch(1);
-		try (var recording = new RecordingStream()) {
-			recording.enable("jdk.ExecuteVMOperation").withoutThreshold();
-			recording.enable("jdk.ThreadPark").withoutThreshold();
-			recording.onEvent("jdk.ExecuteVMOperation", event -> {
-				var caller = event.getThread("caller");
-				if (caller != null && caller.getJavaThreadId() == watchdog && event.getString("operation").equals("ThreadDump")) {
-					dumps.incrementAndGet();
-				}
-			});
-			var server = Thread.ofPlatform().daemon().unstarted(() -> {
-				try {
-					release.await(30, TimeUnit.SECONDS);
-				} catch (InterruptedException interrupted) {
-					Thread.currentThread().interrupt();
-				}
-			});
-			recording.onEvent("jdk.ThreadPark", event -> {
-				if (event.getThread().getJavaThreadId() == server.threadId()) parks.incrementAndGet();
-			});
-			recording.startAsync();
-			server.start();
-			try {
-				TestDeadlines.await(() -> server.getState() == Thread.State.TIMED_WAITING, 5, TimeUnit.SECONDS, "server parked");
-				assertFalse(ServerThreadWaits.chunkBlocked(server), "ordinary inter-tick waits receive no chunk credit");
-			} finally {
-				release.countDown();
-				server.join();
-			}
-			recording.stop();
-		}
-		assertTrue(parks.get() > 0, "JFR must cover the sampled park");
-		assertEquals(0, dumps.get(), "watchdog sampling must not bring all Java threads to a safepoint");
 	}
 
 	@Test
@@ -206,92 +148,6 @@ class ExplorationHintsTest {
 		} finally {
 			landscape.close();
 		}
-	}
-
-	@Test
-	void aChunkMadeWithoutItsLandmassWhileTheServerStopsIsGeneratedAgainInsteadOfStored(@TempDir Path temp) throws Exception {
-		TestContexts.bootstrapMinecraft();
-		StoreLandmasses.createEmptyStore(temp);
-		LandmassStore store = LandmassStore.open(temp, StoreLandmasses.identity(), message -> {
-		});
-		LandmassSource full = new LandmassSource() {
-			@Override
-			public boolean supportsCellDiscovery() {
-				return true;
-			}
-
-			@Override
-			public CellDiscovery discoverCell(int cellX, int cellZ, int reachBlocks) {
-				throw LandmassUnavailableException.memory("The heap is full", 1L, null);
-			}
-
-			@Override
-			public List<Plan> locate(int gridX, int gridZ) {
-				throw new AssertionError("discovery goes by cells");
-			}
-
-			@Override
-			public Outcome compute(Plan plan, Work work) {
-				throw new AssertionError("a landmass was computed");
-			}
-		};
-		MinecraftServer server = allocate(DedicatedServer.class);
-		ServerLevel overworld = level(server, Level.OVERWORLD), nether = level(server, Level.NETHER);
-		ChunkAccess terrain = chunk(ChunkStatus.SURFACE), carved = chunk(ChunkStatus.CARVERS);
-		var levels = FluvialOverlayRegistry.global();
-		try (var landscape = new ExploredLandscape(store, full, new CoarseLandBitmap((x, z) -> false), StoreLandmasses.UNITS, FluvialQuality.BALANCED, 8,
-				message -> {
-				}, message -> {
-				})) {
-			var overlay = landscape.overlay();
-			var registration = levels.register(overlay, 1L, FluvialOverlayRegistry.OVERWORLD, TestContexts.preset(), server);
-			landscape.attach(server);
-			try {
-				ExplorationHooks.serverStopping(server);
-				var step = CompletableFuture.supplyAsync(() -> overlay.ownerStart(0, 0));
-				for (int pass = 0; pass < 19; pass++) ExplorationHooks.serverStopPass(server);
-				assertTrue(ExplorationHooks.mayStore(overworld, terrain));
-				assertFalse(step.isDone(), "steps that are still scheduled could build on the answer");
-				ExplorationHooks.serverStopPass(server);
-				assertEquals(LazyFluvialOverlay.NO_OWNER, TestDeadlines.get(step, 30, TimeUnit.SECONDS).longValue());
-				assertFalse(ExplorationHooks.mayStore(overworld, terrain));
-				assertTrue(ExplorationHooks.mayStore(overworld, carved), "its neighbours can have written into it");
-				assertTrue(ExplorationHooks.mayStore(nether, terrain), "that level has other terrain");
-			} finally {
-				levels.unregister(registration);
-				ExplorationHooks.install(null);
-			}
-		}
-	}
-
-	/** As far as the hooks look: a level of this server, with a generator that is not ReTerraForged's. */
-	private static ServerLevel level(MinecraftServer server, ResourceKey<Level> dimension) throws Exception {
-		var level = allocate(ServerLevel.class);
-		var cache = allocate(ServerChunkCache.class);
-		set(ServerChunkCache.class, cache, "chunkMap", allocate(ChunkMap.class));
-		set(ServerLevel.class, level, "chunkSource", cache);
-		set(ServerLevel.class, level, "server", server);
-		set(Level.class, level, "dimension", dimension);
-		return level;
-	}
-
-	private static ChunkAccess chunk(ChunkStatus status) throws Exception {
-		var chunk = allocate(ProtoChunk.class);
-		set(ChunkAccess.class, chunk, "chunkPos", new ChunkPos(3, -4));
-		chunk.setPersistedStatus(status);
-		return chunk;
-	}
-
-	static <T> T allocate(Class<T> type) throws Exception {
-		var access = Unsafe.class.getDeclaredField("theUnsafe");
-		access.setAccessible(true);
-		return type.cast(((Unsafe) access.get(null)).allocateInstance(type));
-	}
-
-	static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
-		var field = owner.getDeclaredField(name);
-		field.setAccessible(true);
-		field.set(target, value);
 	}
 
 	@Test

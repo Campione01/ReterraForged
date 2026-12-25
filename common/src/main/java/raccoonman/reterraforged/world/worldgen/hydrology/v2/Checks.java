@@ -93,15 +93,15 @@ public final class Checks {
         java.util.Arrays.fill(excess, Double.NEGATIVE_INFINITY);
         long exits = 0;
         for (int i = 0; i < n; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0 || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             int e = rec[i];
-            if (e < 0 || st.lakeId.get(e) == id) continue;
+            if (e < 0 || st.lakeId[e] == id) continue;
             float level = st.lakeLevel[id];
             double top = Double.NEGATIVE_INFINITY;
             boolean back = false;
             for (int c = e; c >= 0; c = rec[c]) {
-                int cid = st.lakeId.get(c);
+                int cid = st.lakeId[c];
                 if (cid >= 0 && (st.flags[c] & NodeFlags.LAKE) != 0) {
                     if (cid == id) back = true;
                     else top = Math.max(top, st.lakeLevel[cid]);
@@ -151,7 +151,7 @@ public final class Checks {
         double worst = 0.0;
         int worstNode = -1;
         for (int i = 0; i < st.lattice.size; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0 || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             double ex = (double) zf[i] - st.lakeLevel[id];
             if (ex > 0.0) {
@@ -188,7 +188,7 @@ public final class Checks {
         boolean[] seen = new boolean[n];
         int[] queue = new int[64];
         for (int i = 0; i < n; i++) {
-            int id = st.lakeId.get(i);
+            int id = st.lakeId[i];
             if (id < 0 || id >= lakes || (st.flags[i] & NodeFlags.LAKE) == 0) continue;
             nodes[id]++;
             if (seen[i]) continue;
@@ -206,7 +206,7 @@ public final class Checks {
                     int zz = cz + Lattice.DZ[k];
                     if (xx < 0 || zz < 0 || xx >= lat.width || zz >= lat.height) continue;
                     int j = zz * lat.width + xx;
-                    if (seen[j] || st.lakeId.get(j) != id || (st.flags[j] & NodeFlags.LAKE) == 0) continue;
+                    if (seen[j] || st.lakeId[j] != id || (st.flags[j] & NodeFlags.LAKE) == 0) continue;
                     seen[j] = true;
                     if (tail == queue.length) queue = java.util.Arrays.copyOf(queue, tail * 2);
                     queue[tail++] = j;
