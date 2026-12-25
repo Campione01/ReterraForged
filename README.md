@@ -12,7 +12,7 @@ Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a 
 - Existing worlds keep their land. Landmasses that are already computed keep their rivers and coasts; landmasses computed in 0.0.11 can have deltas. Structures from other mods that are placed in rings can move by up to 13 chunks.
 - Back up your world first, since there is no way back to 0.0.10. Do not put a preset exported from 0.0.11 into an existing world.
 - Saved landmasses open much faster, and leaving a world stops a running computation. Leaving can still take minutes while a new world is being created.
-- Full mode needs no more CPU time or memory than in 0.0.10, and Quick Hydrology needs less CPU time.
+- Full mode and Quick Hydrology need no more CPU time or memory than in 0.0.10.
 
 ## 0.0.10
 
