@@ -326,5 +326,12 @@ final class RealisticPublication {
 		boolean add(String id);
 
 		void select(Collection<String> ids);
+
+		/** Selects a pack whose file was just written. True when it was selected before: Create World then sees no change and loads the new file only when told to. */
+		default boolean selectWritten(String id) throws IOException {
+			if (this.add(id)) return false;
+			if (!this.selected().contains(id)) throw new IOException("Generated ReTerraForged datapack could not be selected: " + id);
+			return true;
+		}
 	}
 }

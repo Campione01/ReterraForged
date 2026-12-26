@@ -204,6 +204,16 @@ class RealisticPublicationTest {
 	}
 
 	@Test
+	void aPackWrittenASecondTimeIsKnownToNeedAReload() throws IOException {
+		var packs = this.host.packs();
+		assertFalse(packs.selectWritten(RealisticPublication.PACK_ID), "a new pack changes the selection");
+		assertTrue(packs.selectWritten(RealisticPublication.PACK_ID), "the same selection holds another file");
+		this.host.selected.clear();
+		this.host.rejectPack = true;
+		assertThrows(IOException.class, () -> packs.selectWritten(RealisticPublication.PACK_ID));
+	}
+
+	@Test
 	void anUnsupportedAtomicInstallLeavesThePreviousPackIntact() throws IOException {
 		Files.writeString(this.output(), "previous");
 		try (var archive = FileSystems.newFileSystem(this.directory.resolve("staging.zip"), Map.of("create", "true"))) {

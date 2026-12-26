@@ -2,7 +2,11 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.11 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.11.1 is neither built nor tested for Fabric.
+
+## 0.0.11.1
+
+- Changing the world settings a second time on the Create New World screen works: the world uses the latest settings.
 
 ## 0.0.11
 

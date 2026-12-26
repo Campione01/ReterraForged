@@ -491,18 +491,47 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		Path exportPath = path.getFirst().resolve("reterraforged-preset.zip");
 		this.exportAsDatapack(exportPath, preset);
 		PackRepository repository = path.getSecond();
-		repository.reload();
-		if(repository.addPack("file/" + exportPath.getFileName())) {
-			DatapackApplicationBridge bridge = (DatapackApplicationBridge) this.parent;
-			bridge.reterraforged$setDatapackApplicationListener(this::legacyApplied);
-			try {
+		RealisticPublication.PackSelection packs = packs(repository);
+		packs.reload();
+		boolean selectedBefore = packs.selectWritten("file/" + exportPath.getFileName());
+		DatapackApplicationBridge bridge = (DatapackApplicationBridge) this.parent;
+		bridge.reterraforged$setDatapackApplicationListener(this::legacyApplied);
+		try {
+			if (selectedBefore) {
+				bridge.reterraforged$reloadSelectedDataPacks(repository, (data) -> {
+				});
+			} else {
 				this.parent.tryApplyNewDataPacks(repository, false, (data) -> {
 				});
-			} catch (RuntimeException failure) {
-				bridge.reterraforged$clearDatapackApplicationListener();
-				throw failure;
 			}
+		} catch (RuntimeException failure) {
+			bridge.reterraforged$clearDatapackApplicationListener();
+			throw failure;
 		}
+	}
+
+	private static RealisticPublication.PackSelection packs(PackRepository repository) {
+		return new RealisticPublication.PackSelection() {
+			@Override
+			public void reload() {
+				repository.reload();
+			}
+
+			@Override
+			public Collection<String> selected() {
+				return repository.getSelectedIds();
+			}
+
+			@Override
+			public boolean add(String id) {
+				return repository.addPack(id);
+			}
+
+			@Override
+			public void select(Collection<String> ids) {
+				repository.setSelected(ids);
+			}
+		};
 	}
 
 	// Create World shows itself once it has applied the packs of a legacy Done, after Done has tried to save; a save that failed
@@ -650,28 +679,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 
 		@Override
 		public RealisticPublication.PackSelection packs() {
-			PackRepository repository = this.selection().getSecond();
-			return new RealisticPublication.PackSelection() {
-				@Override
-				public void reload() {
-					repository.reload();
-				}
-
-				@Override
-				public Collection<String> selected() {
-					return repository.getSelectedIds();
-				}
-
-				@Override
-				public boolean add(String id) {
-					return repository.addPack(id);
-				}
-
-				@Override
-				public void select(Collection<String> ids) {
-					repository.setSelected(ids);
-				}
-			};
+			return PresetConfigScreen.packs(this.selection().getSecond());
 		}
 
 		@Override
