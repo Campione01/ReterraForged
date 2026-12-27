@@ -44,6 +44,11 @@ public interface FluvialOverlay {
 		return true;
 	}
 
+	/** Can any river or creek wet a column of this inclusive block rectangle? Unknown is true. */
+	default boolean mayWetRiver(int minX, int minZ, int maxX, int maxZ) {
+		return true;
+	}
+
 	/** Whether (x, z) belongs to a computed land mass. Legacy rivers are not applied on owned nodes. */
 	boolean owns(float x, float z);
 
@@ -76,8 +81,7 @@ public interface FluvialOverlay {
 
 	/**
 	 * Scratch an overlay needs for {@link #mark(Cell, float, float, Object)} and {@link #compose(Cell, float, float, Object)}, or
-	 * null. The generator asks once per tile batch (and once per uncached cell) and passes it to calls on that one thread only,
-	 * so an overlay keeps no per-call allocation and no ThreadLocal.
+	 * null. Tile batches and single-column callers may reuse it across calls on the same thread.
 	 */
 	default Object newScratch() {
 		return null;
@@ -116,9 +120,37 @@ public interface FluvialOverlay {
 		return null;
 	}
 
+	/**
+	 * Where the river of the delta at a place left its old coast. Null where no delta is and for a landmass that does not name it, whose
+	 * deltas keep the climate of their wetland everywhere.
+	 */
+	@Nullable
+	default DeltaShore deltaShore(float x, float z) {
+		return null;
+	}
+
 	/** Whether the river bed at a block column takes the bed material of its biome where the overlay has no exact material for it. */
 	default boolean biomeRiverBeds(int x, int z) {
 		return false;
+	}
+
+	/** Whether this position uses the new surface of its stored landmass. */
+	default boolean riverSurface(int x, int z) { return false; }
+
+	/** Whether an estuary, delta or near-shore sediment plume covers this position on a new surface. */
+	default boolean nearMouth(int x, int z) { return false; }
+
+	/**
+	 * Which way and how strongly the river flows that wets a block column, packed by ChunkCurrent, or 0 where the water stands. Asked once
+	 * for each open water column of a channel, after the water of its chunk is planned, with one scratch for the chunk.
+	 */
+	default byte riverFlow(int x, int z, Object scratch) {
+		return 0;
+	}
+
+	/** Current of a planned open channel. Water Y is the planned top block, place the column's reach. Same scratch as riverFlow. */
+	default byte plannedRiverFlow(int x, int z, int waterY, int place, Object scratch) {
+		return this.riverFlow(x, z, scratch);
 	}
 
 	/**

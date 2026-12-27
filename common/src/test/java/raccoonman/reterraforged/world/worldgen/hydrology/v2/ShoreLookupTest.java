@@ -4,6 +4,8 @@ import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm.*;
 
@@ -94,9 +96,46 @@ class ShoreLookupTest {
         Shore s = new Shore();
         var form = s.form(0, 8);
         try (var reference = new FluvialReader(form); var reader = stored(form)) {
-            long perSlot = 64 + AdaptiveLeaves.arrayBytes(48L * 8) + AdaptiveLeaves.arrayBytes(256L * 4);
-            assertEquals(AdaptiveLeaves.arrayBytes(8L * 64) + 64 * perSlot, reader.bytes() - reference.bytes());
+            long referenceBytes = 8L;
+            assertEquals(64, reader.shorePatches.length);
+            long slots = AdaptiveLeaves.arrayBytes(referenceBytes * reader.shorePatches.length);
+            for (var patch : reader.shorePatches) {
+                slots += 64L + AdaptiveLeaves.arrayBytes((long) patch.wet.length * Long.BYTES)
+                    + AdaptiveLeaves.arrayBytes((long) patch.nearest.length * Integer.BYTES);
+            }
+            var surface = new LakeBasin.Surface(0, 0, RillPlan.EMPTY);
+            // Joined divides add one array reference to the surface and one 32-bit mask per core row.
+            long basin = 160L + referenceBytes
+                + AdaptiveLeaves.arrayBytes((long) surface.joined.length * Integer.BYTES)
+                + AdaptiveLeaves.arrayBytes((long) surface.raster.length * Short.BYTES)
+                + AdaptiveLeaves.arrayBytes((long) surface.lake.length * Short.BYTES)
+                + AdaptiveLeaves.arrayBytes((long) surface.owner.length * Short.BYTES)
+                + AdaptiveLeaves.arrayBytes((long) surface.depth.length * Double.BYTES)
+                + AdaptiveLeaves.arrayBytes((long) surface.floor.length * Double.BYTES)
+                + AdaptiveLeaves.arrayBytes((long) surface.outlet.length * Integer.BYTES);
+            assertEquals(slots + 4 * basin, reader.bytes() - reference.bytes());
             assertEquals(reader.bytes(), FluvialReader.actualReaderBytes(form.vectors, s.rp, false));
+        }
+    }
+
+    @Test void placementReusesJustTheCurrentChunkOfTheMaterializedReader() {
+        Shore s = new Shore();
+        s.wet(7, 7, 0);
+        s.wet(9, 7, 1);
+        var form = s.form(0, 8);
+        try (var scalar = new FluvialReader(form); var lane = scalar.placementLane()) {
+            assertEquals(1, lane.shorePatches.length);
+            var a = new BlockSample();
+            var b = new BlockSample();
+            for (int x = 5 * 8; x < 11 * 8; x++) {
+                assertEquals(LakeColumns.shoreCut(scalar, x, 56, 170, form.tiles[0]),
+                    LakeColumns.shoreCut(lane, x, 56, 170, form.tiles[0]));
+                scalar.sampleBeforeShore(x, 7 * 8, 170, a);
+                lane.sampleBeforeShore(x, 7 * 8, 170, b);
+                assertEquals(a.height, b.height);
+                assertEquals(a.sideCut, b.sideCut);
+                assertEquals(a.absolute, b.absolute);
+            }
         }
     }
 

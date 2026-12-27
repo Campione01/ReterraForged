@@ -21,6 +21,9 @@ public interface SolveControl {
     /** The epoch is complete. Borrow immutable counts before replacing the published form. */
     default void publicationShape(ChannelNetwork network, int lakes, java.util.List<?> receipts) {}
 
+    /** Coordinator's account for stored river rows and temporary ground work, in bytes. */
+    default BlockCompositionAssembly.Lease riverLease() { return BlockCompositionAssembly.Lease.none(); }
+
     SolveControl NONE = new SolveControl() {
         @Override
         public boolean cancelled() {

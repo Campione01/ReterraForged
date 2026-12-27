@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
@@ -28,15 +30,101 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase.CoarseGrid;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase.CoarsePoint;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase.Viewport;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBandTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterPlan;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
 final class ReadyPreviewStoredTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void aDryGullyHasOnlyGroundInTheFootprintPlacementAndBothPreviewReads() throws Exception {
+		var dry = new RillPlan.Column(140, 220, 80, 80, RillPlan.Role.DRY_GULLY);
+		var gully = RillPlan.Column.fromStep(dry.x(), dry.z(), dry.bedY(), dry.stepTag());
+		assertEquals(dry, gully);
+		var rills = RillPlan.readOrdered(1, true, true, index -> gully);
+		var preset = TestContexts.preset();
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+		try (var reader = new FluvialReader(RiverBandTest.table(RiverBandTest.straight(16)))) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 256, 256).withRills(rills);
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			var cell = new Cell();
+			overlay.mark(cell, gully.x(), gully.z());
+			assertEquals(FluvialLandform.NONE, cell.fluvialLandform, "heightless structure mark");
+			assertEquals(0.0F, cell.fluvialWaterLevel);
+			cell.height = terrain.levels.scale(82);
+			overlay.compose(cell, gully.x(), gully.z());
+			assertEquals(FluvialLandform.NONE, cell.fluvialLandform);
+			assertEquals(0.0F, cell.fluvialWaterLevel);
+			assertEquals(gully.bedY(), WaterSurfaceResolver.floorY(cell, terrain.levels));
+			assertEquals(WaterSurfaceResolver.NO_WATER, WaterSurfaceResolver.surfaceY(cell, terrain.levels));
+			var plan = FluvialWaterPlanner.plan(terrain.levels, (x, z) -> {
+				cell.reset().height = terrain.levels.scale(82);
+				overlay.compose(cell, x, z);
+				return cell;
+			}, 128, 208);
+			assertFalse(plan.hasWater(WaterPlan.column(12, 12)));
+			try (var preview = new ReadyPreviewBase(terrain, overlay, () -> true)) {
+				var point = new CoarsePoint();
+				assertTrue(preview.sampleFlow(140, 200, islandIndex -> null, point));
+				assertEquals(WetKind.RIVER, point.wet());
+				for (boolean coarse : new boolean[]{false, true}) {
+					assertTrue(coarse ? preview.sampleCoarse(gully.x(), gully.z(), point)
+						: preview.sampleFlow(gully.x(), gully.z(), islandIndex -> null, point));
+					assertEquals(WetKind.DRY, point.wet());
+					assertTrue(Double.isNaN(point.water()));
+					assertEquals(Round6Contracts.NO_Y, point.waterTopY());
+					assertEquals(gully.bedY(), point.solidTopY());
+					assertEquals((double) gully.bedY(), point.height());
+				}
+			}
+		} finally {
+			terrain.close();
+		}
+	}
+
+	@Test
+	void aStoredRiverIslandIsDryInThePreview(@TempDir Path directory) throws Exception {
+		var plain = RiverBandTest.straight(16);
+		java.util.Arrays.fill(plain.vectors.width, 20);
+		var h = plain.header;
+		var header = new StoredForm.Header(StoredForm.VERSION, h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, h.read);
+		var stored = RiverBandTest.table(new StoredForm(header, plain.tiles, plain.vectors));
+		java.util.Arrays.fill(stored.vectors.table.islandHalf, (byte) 8);
+		java.util.Arrays.fill(stored.vectors.table.islandTop, (byte) 16);
+		var preset = TestContexts.preset();
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+		var codecs = HydrologyArtifactCodecs.production();
+		var store = new HydrologyArtifactStore(directory, ArtifactLimits.PREVIEW, codecs, CompressionCodec.DEFLATE);
+		var identity = ArtifactFingerprint.hashUtf8("river section");
+		int units = terrain.generator.getHeightmap().levels().worldHeight;
+		var files = StoredFormFiles.write(store, 42, identity, identity, "1".repeat(32), units, identity, stored);
+		try (var raster = RasterContainer.open(store.directory().resolve(files.raster().fileName()), files.raster(), codecs, ArtifactLimits.PREVIEW);
+			var preview = preview(terrain, store, raster, files, stored.header, units)) {
+			var point = new CoarsePoint();
+			assertTrue(preview.sampleCoarse(140, 200, point));
+			assertEquals(92.0, point.height());
+			assertEquals(WetKind.DRY, point.wet());
+			assertTrue(Double.isNaN(point.water()));
+			assertEquals(ColumnClass.PLACE_BAR, ColumnClass.place(point.columnClass()));
+			assertTrue(preview.sampleFlow(140, 205, island -> null, point));
+			assertEquals(WetKind.RIVER, point.wet());
+			assertEquals(90.0, point.water());
+		} finally {
+			terrain.close();
+		}
 	}
 
 	@Test

@@ -180,6 +180,20 @@ public final class ContentHash {
             ints(md, v.deltas.cells());
             shorts(md, v.deltas.columns());
             md.update(v.deltas.widths());
+            if (v.deltas.mouths() != null) {
+                md.update((byte) 'M');
+                ints(md, v.deltas.mouths());
+                shorts(md, v.deltas.cellMouths());
+            }
+        }
+        if (v.table != null) {
+            md.update((byte) 'T');
+            // Their number tells a landmass with second islands from one without.
+            md.update((byte) v.table.columns().length);
+            for (byte[] column : v.table.columns()) md.update(column);
+            ints(md, v.table.types.firstRow());
+            md.update(v.table.types.type());
+            md.update(v.table.types.strength());
         }
         floats(md, v.lakeLevel);
         ints(md, v.lakeNodes);

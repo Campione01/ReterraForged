@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -45,7 +46,7 @@ public class TranslationCoverageTest {
 	void everyCycleValueAndFluvialTextIsTranslated() throws Exception {
 		List<String> keys = new ArrayList<>();
 		for (Class<? extends Enum<?>> type : List.<Class<? extends Enum<?>>>of(ContinentType.class, DistanceFunction.class, SpawnType.class, ClimateSettings.BiomeNoise.EdgeType.class, RenderMode.class,
-			FluvialQuality.class, HydrologyMode.class, FluvialOverlayUnavailableException.Reason.class)) {
+			FluvialQuality.class, HydrologyMode.class, FluvialOverlayUnavailableException.Reason.class, FluvialOverlayUnavailableException.DamagedMark.Damage.class)) {
 			for (Enum<?> value : type.getEnumConstants()) {
 				keys.add(RTFTranslationKeys.enumValue(value));
 			}
@@ -64,9 +65,8 @@ public class TranslationCoverageTest {
 		}
 		List<String> realistic = List.of(RTFTranslationKeys.GUI_REALISTIC_SETTINGS_TITLE, RTFTranslationKeys.GUI_BUTTON_HYDROLOGY_MODE, Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_HYDROLOGY_MODE),
 			RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND, Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND), RTFTranslationKeys.GUI_LABEL_REALISTIC,
-			RTFTranslationKeys.GUI_LABEL_REALISTIC_OFF, RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_ISLAND, RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_STAGE,
-			RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_OVERALL,
-			RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_TIME, RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_ESTIMATING, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OFF,
+			RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_OVERALL, RTFTranslationKeys.GUI_FLUVIAL_PANEL_ISLAND_COUNT, RTFTranslationKeys.GUI_FLUVIAL_PANEL_REMAINING_SHORT,
+			RTFTranslationKeys.GUI_FLUVIAL_PROGRESS_ESTIMATING, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OFF,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_NO_LAND, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_NO_BASIN, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_MEMORY_LOWER, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_EXCLUDED, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_UNREADABLE,
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_TERRAIN_TYPES, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_RIVER_MAPS, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_OCEAN_GUARD,
@@ -79,7 +79,7 @@ public class TranslationCoverageTest {
 			RTFTranslationKeys.GUI_HYDROLOGY_REASON_PREFIX + HydrologySnapshot.Reason.ADAPTIVE_SUPPORT_UNCERTIFIED.name(),
 			RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_SPAWN_NOT_ON_LAND, RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_SPAWN_NOT_ON_ISLAND,
 			RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_TITLE, RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_TITLE,
-			RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_USE_SEED, RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_TOAST, RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_PREVIOUS,
+			RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_USE_SEED,
 			RTFTranslationKeys.GUI_FLUVIAL_CACHE_CLEAR, Tooltips.translationKey(RTFTranslationKeys.GUI_FLUVIAL_CACHE_CLEAR), RTFTranslationKeys.GUI_FLUVIAL_CACHE_CLEARED,
 			RTFTranslationKeys.GUI_FLUVIAL_CACHE_KEPT, RTFTranslationKeys.GUI_FLUVIAL_CACHE_NOT_REMOVED, RTFTranslationKeys.GUI_FLUVIAL_CACHE_EMPTY,
 			RTFTranslationKeys.GUI_FLUVIAL_CACHE_FAILED);
@@ -112,6 +112,19 @@ public class TranslationCoverageTest {
 		assertFalse(edges.matches("(?s).*[A-Za-z]{4,}.*"), "the Chinese edge-type tooltip names the noise types in Chinese: " + edges);
 		assertTrue(english.get(RTFTranslationKeys.GUI_FLUVIAL_SEED_CHANGED_DETAIL).getAsString().contains("%s"));
 		assertTrue(chinese.get(RTFTranslationKeys.GUI_BUTTON_SPAWN_TYPE + ".tooltip").getAsString().contains("\u624B\u52A8\u9009\u5B9A"), "the Chinese spawn tooltip names the selected position");
+	}
+
+	@Test
+	void theEnglishTextsOfTheEditorAreThoseOfTheirDatagen(@TempDir Path output) throws Exception {
+		JsonObject english = lang("en_us");
+		JsonObject chinese = lang("zh_cn");
+		var keys = english.keySet().stream().filter(key -> key.matches("reterraforged\\.gui\\.(tab|section|terrain|unsavedChanges|fluvial\\.(panel|progress))\\..*"))
+			.collect(Collectors.toCollection(ArrayList::new));
+		assertTrue(keys.contains(RTFTranslationKeys.GUI_TERRAIN_DEEP_LAGOON) && keys.contains(RTFTranslationKeys.GUI_FLUVIAL_PANEL_ISLAND_COUNT), keys::toString);
+		for (String button : List.of(RTFTranslationKeys.GUI_BUTTON_HYDROLOGY_MODE, RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND)) keys.add(Tooltips.translationKey(button));
+		keys.addAll(List.of(RTFTranslationKeys.GUI_LABEL_PREVIEW_HEIGHT, RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, RTFTranslationKeys.GUI_FLUVIAL_EXPORT_NEEDS_RESULT));
+		for (String key : keys) assertTrue(chinese.has(key), "zh_cn " + key);
+		assertDatagenMatches(output, english, keys);
 	}
 
 	@Test
@@ -195,6 +208,7 @@ public class TranslationCoverageTest {
 	public static final List<String> SAVED_REFUSALS = List.of(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER_REMEDY,
 		RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_NEWER, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_NEWER_REMEDY, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_UNSUPPORTED,
 		RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_UNSUPPORTED_REMEDY, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_MISMATCH,
+		RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED_MARK, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED_MARK_REMEDY,
 		RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_RESTORE, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_MEMORY, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_MEMORY_REMEDY,
 		RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DATAPACK_MISSING, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DATAPACK_MISSING_REMEDY);
 	public static final List<String> CREATE_REFUSALS = List.of(RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_OLDER, RTFTranslationKeys.GUI_FLUVIAL_CREATE_REFUSED_UNSUPPORTED,
@@ -241,7 +255,7 @@ public class TranslationCoverageTest {
 	@Test
 	void theChineseContinentHelpNamesTheValuesAsTheButtonsDo() throws Exception {
 		JsonObject chinese = lang("zh_cn");
-		// The values each button cycles through (WorldSettingsPage).
+		// The values each button cycles through (WorldGroup).
 		List<List<? extends Enum<?>>> cycles = List.of(List.of(DistanceFunction.values()),
 			List.of(ContinentType.MULTI, ContinentType.SINGLE, ContinentType.MULTI_IMPROVED));
 		List<String> buttons = List.of(RTFTranslationKeys.GUI_BUTTON_CONTINENT_SHAPE, RTFTranslationKeys.GUI_BUTTON_CONTINENT_TYPE);

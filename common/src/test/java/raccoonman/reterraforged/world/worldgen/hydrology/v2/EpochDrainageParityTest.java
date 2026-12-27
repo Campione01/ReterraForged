@@ -70,6 +70,35 @@ class EpochDrainageParityTest {
 
     @Test void naturalReceiversFoundAgainAreThoseOfAWholeSecondPass() { compareRebuilds(EpochReceiversTest.natural(14)); }
 
+    @Test void theFinalRerouteOverwritesEveryLentRankAndHandsItsColumnBack() {
+        var rule = ErosionParameters.builder().build();
+        var ordinary = new Island(rule);
+        var state = terrain();
+        var flow = new FlowRouting(GRID);
+        state.packColumns = new PackColumns(GRID.size);
+        int[] lookup = state.packColumns.streams();
+        Arrays.fill(lookup, Integer.MIN_VALUE);
+        String name = "rtf.fluvial.fans";
+        String previous = System.setProperty(name, "true");
+        EpochDrainage topology;
+        try {
+            topology = new EpochDrainage(state, flow, EpochDrainage.SaddleLease.NONE, rule);
+        } finally {
+            if (previous == null) System.clearProperty(name);
+            else System.setProperty(name, previous);
+        }
+        try (var rows = new RowParallel(1)) {
+            ordinary.rebuild(0, rows);
+            topology.rebuild(new EpochKey("parity", 30, 0), rows, SolveControl.NONE, new StageTimer(), 1);
+        }
+        assertArrayEquals(ordinary.flow.receiver, flow.receiver);
+        assertArrayEquals(ordinary.flow.area, flow.area);
+        assertTrue(Arrays.stream(lookup).noneMatch(v -> v == Integer.MIN_VALUE));
+        PackColumns.routed(state, topology);
+        assertSame(lookup, state.packColumns.streams());
+        assertThrows(IllegalStateException.class, () -> topology.geometricArea(0));
+    }
+
     private static void compareRebuilds(ErosionParameters rule) {
         var alone = new Island(rule);
         var shared = new Island(rule);

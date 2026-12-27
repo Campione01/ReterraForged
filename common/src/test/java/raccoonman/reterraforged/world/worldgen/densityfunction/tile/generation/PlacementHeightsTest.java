@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -130,6 +131,44 @@ class PlacementHeightsTest {
 		for (int i = 0; i < wanted.length; i++) {
 			assertEquals(floatToRawIntBits(wanted[i]), floatToRawIntBits(actual[i]),
 				"tile " + tiles.get(index)[0] + "," + tiles.get(index)[1] + " at " + i % SIDE + "," + i / SIDE);
+		}
+	}
+
+	@Test
+	void phacelleMatchesTheTileAcrossCutsAndTheCoast() {
+		var preset = TestContexts.preset().copy();
+		preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
+		preset.filters().smoothing.iterations = 2;
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, CHUNKS, BORDER, 1, null);
+		var overlay = new Marks() {
+			@Override public void mark(Cell cell, float x, float z) {
+				super.mark(cell, x, z);
+				if (Math.floorMod((int) x, 17) == 0) FluvialMarks.wall(cell);
+			}
+		};
+		try {
+			var map = terrain.generator.getHeightmap();
+			var lane = new PlacementHeights(terrain, new PlacementChunks(map, overlay, 24), CHUNKS, BORDER);
+			float[] core = new float[SIDE * SIDE];
+			int walls = 0;
+			for (int[] at : tiles) {
+				assertTrue(lane.render(at[0], at[1], core, () -> {}));
+				try (var tile = terrain.generator.generatePlacementBase(at[0], at[1], overlay, () -> {})) {
+					int border = tile.getBlockSize().border();
+					for (int i = 0; i < core.length; i++) {
+						var c = tile.getCellRaw(border + i % SIDE, border + i / SIDE);
+						assertEquals(floatToRawIntBits(c.height), floatToRawIntBits(core[i]));
+						if (c.fluvialLandform == raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform.WALL) {
+							walls++;
+							assertTrue(c.erosionMask);
+							assertEquals(-0.5F, c.sediment);
+						}
+					}
+				}
+			}
+			assertTrue(walls > 0);
+		} finally {
+			terrain.close();
 		}
 	}
 

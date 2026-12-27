@@ -7,11 +7,9 @@ import java.util.function.ToIntFunction;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
 import raccoonman.reterraforged.client.gui.screen.LineBreaking;
 
+/** How the small texts over a preview are sized, wrapped and cut. */
 final class PreviewLegendLayout {
 	static final int LINE_HEIGHT = 10;
-	// The text's inset from the sides of its well, and the well's padding above the first line and below the last glyph.
-	static final int INSET = 4;
-	static final int WELL_PAD = 3;
 	// How tall a line's glyphs are in GUI pixels, in either font.
 	static final int GLYPH_HEIGHT = 8;
 	private static final String ELLIPSIS = "\u2026";
@@ -39,33 +37,7 @@ final class PreviewLegendLayout {
 		return List.of(first, shorten(text.substring(first.length()).strip(), maxWidth, width));
 	}
 
-	static int textWidth(int columnWidth, float scale) {
-		return Math.max(0, (int) ((columnWidth - INSET * 2) / scale));
-	}
-
-	static float topOffset(int reservedHeight, int lines, float scale) {
-		return (reservedHeight - LINE_HEIGHT * lines * scale) / 2;
-	}
-
-	static int labelWidth(List<String> labels, int availableWidth, ToIntFunction<String> width) {
-		int widest = labels.stream().mapToInt(width).max().orElse(0);
-		int ellipsisWidth = width.applyAsInt(ELLIPSIS);
-		return Math.min(widest, availableWidth >= ellipsisWidth ? availableWidth - ellipsisWidth : availableWidth);
-	}
-
-	static RightLine fitRight(String label, String value, int availableWidth, ToIntFunction<String> width) {
-		String name = label.stripTrailing();
-		if (name.endsWith(":") || name.endsWith("\uFF1A")) name = name.substring(0, name.length() - 1);
-		String suffix = (value.isEmpty() ? "" : " ") + "(" + name + ")";
-		if (width.applyAsInt(value) + width.applyAsInt(suffix) > availableWidth) {
-			int suffixLimit = availableWidth - (value.isEmpty() ? 0 : width.applyAsInt(ELLIPSIS));
-			suffix = shorten(suffix, suffixLimit, width);
-			value = shorten(value, availableWidth - width.applyAsInt(suffix), width);
-		}
-		int suffixX = availableWidth - width.applyAsInt(suffix);
-		return new RightLine(value, suffix, suffixX - width.applyAsInt(value), suffixX);
-	}
-
+	/** The text, or as much of its beginning as fits with an ellipsis. */
 	static String shorten(String text, int availableWidth, ToIntFunction<String> width) {
 		if (text.isEmpty() || width.applyAsInt(text) <= availableWidth) return text;
 		if (width.applyAsInt(ELLIPSIS) > availableWidth) return "";
@@ -75,8 +47,5 @@ final class PreviewLegendLayout {
 			if (width.applyAsInt(shortened) <= availableWidth) return shortened;
 		}
 		return ELLIPSIS;
-	}
-
-	record RightLine(String value, String suffix, int valueX, int suffixX) {
 	}
 }

@@ -34,7 +34,11 @@ public final class CanonicalLandmassResolver {
 	public static final int CONNECTION_SPACING = 16;
 	public static final int OCEAN_GUARD_CELLS = 2;
 	private static final int WINDOW_RADIUS = 768;
-	/** A scope's allowance for its terrain memo and search caches, part of every requirement it reports and of no workspace. */
+	/**
+	 * A scope's allowance, included in every requirement it reports. With 262,144 entries, the six-word
+	 * terrain snapshots and the primitive tables even through rehash fit in 16 MiB, the coarse memo in 7.
+	 * The last MiB covers the subgrid search and one caller's {@link FloodSamples} batch.
+	 */
 	public static final long SCOPE_MEMO_BYTES = 24L << 20;
 	private static final int[][] COARSE_NEIGHBORS = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
 	private static final int[][] FINE_NEIGHBORS = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}};
@@ -57,6 +61,14 @@ public final class CanonicalLandmassResolver {
 	}
 
 	public CanonicalLandmassResolver() { this(Limits.PRODUCTION); }
+
+	/** The player lookup's sampling checkpoint travels with the terrain, including in a flood without helpers. */
+	public record CheckedTerrain(TerrainSurfaceSampler terrain, Runnable beforeSample) implements TerrainSurfaceSampler {
+		@Override public void sample(int x, int z, Sample output) {
+			this.beforeSample.run();
+			this.terrain.sample(x, z, output);
+		}
+	}
 
 	public CanonicalLandmassResolver(Limits limits) {
 		this.limits = Objects.requireNonNull(limits);
@@ -498,7 +510,9 @@ public final class CanonicalLandmassResolver {
 						return running.get(25, TimeUnit.MILLISECONDS);
 					} catch (java.util.concurrent.TimeoutException waiting) {
 						// Check cancellation again.
-					} catch (java.util.concurrent.ExecutionException failed) {
+					} catch (java.util.concurrent.ExecutionException | CancellationException failed) {
+						// A cancelled builder lost its own admission. Only this request can cancel the retry.
+						check(this.request);
 						return null;
 					}
 				}

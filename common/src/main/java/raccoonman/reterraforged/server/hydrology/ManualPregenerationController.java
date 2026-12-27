@@ -18,6 +18,7 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest.RequestKey;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Landmass;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Reason;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.RequestState;
@@ -54,9 +55,22 @@ public final class ManualPregenerationController {
 	}
 
 	/** The status is passive. An offer joins or starts the same flight used by exploration. */
-	public record Target(Supplier<Landmass> status, Runnable offer, Runnable cancel) {
+	public record Target(Supplier<Landmass> status, Runnable offer, BooleanSupplier withdraw) {
 		public Target(Supplier<Landmass> status, Runnable offer) {
-			this(status, offer, () -> {});
+			this(status, offer, () -> status.get().state() == State.COMPUTING);
+		}
+
+		@Deprecated
+		public Target(Supplier<Landmass> status, Runnable offer, Runnable cancel) {
+			this(status, offer, () -> {
+				cancel.run();
+				return status.get().state() == State.COMPUTING;
+			});
+		}
+
+		@Deprecated
+		public Runnable cancel() {
+			return this.withdraw::getAsBoolean;
 		}
 	}
 
@@ -86,13 +100,23 @@ public final class ManualPregenerationController {
 	}
 
 	public Outcome enqueue(RequestKey key, Consumer<Outcome> terminal) {
+		return this.enqueue(key, FastMode.PRESET, terminal);
+	}
+
+	public Outcome enqueue(RequestKey key, FastMode mode, Consumer<Outcome> terminal) {
 		if (key.radius() > HydrologyLimits.MAX_RADIUS) {
 			return new Outcome(Result.INVALID, key, 0);
 		}
 		this.ensureLoaded();
 		Entry existing = this.requests.get(key);
 		if (existing != null) {
-			if (existing.retryReason == Reason.NONE) {
+			if (mode != FastMode.PRESET && existing.mode != mode) {
+				if (!this.save(this.saved.with(stored(key, mode)))) {
+					return new Outcome(Result.PERSISTENCE_FAILED, key, 0);
+				}
+				existing.mode = mode;
+				this.publish();
+			} else if (existing.retryReason == Reason.NONE) {
 				return new Outcome(Result.ALREADY_QUEUED, key, 0);
 			}
 			existing.failures = 0;
@@ -105,10 +129,10 @@ public final class ManualPregenerationController {
 			|| this.saved.requests().size() >= PregenerationRequests.MAXIMUM_REQUESTS) {
 			return new Outcome(Result.CAPACITY, key, 0);
 		}
-		if (!this.save(this.saved.with(stored(key)))) {
+		if (!this.save(this.saved.with(stored(key, mode)))) {
 			return new Outcome(Result.PERSISTENCE_FAILED, key, 0);
 		}
-		Entry added = new Entry(key);
+		Entry added = new Entry(key, mode);
 		added.terminal = terminal;
 		this.requests.put(key, added);
 		this.publish();
@@ -121,16 +145,15 @@ public final class ManualPregenerationController {
 		if (entry == null) {
 			return new Outcome(Result.NOT_FOUND, key, 0);
 		}
-		if (!this.save(this.saved.without(stored(key)))) {
+		if (!this.save(this.saved.without(stored(key, entry.mode)))) {
 			return new Outcome(Result.PERSISTENCE_FAILED, key, 0);
 		}
 		int admitted = 0;
 		if (this.active == entry) {
 			Target target = entry.nextTarget();
 			if (hasFlight(target)) {
-				target.cancel().run();
+				if (target.withdraw().getAsBoolean()) admitted = 1;
 				this.draining = target;
-				admitted = 1;
 			}
 			this.active = null;
 		}
@@ -175,7 +198,7 @@ public final class ManualPregenerationController {
 		return this.pending;
 	}
 
-	private void ensureLoaded() {
+	void ensureLoaded() {
 		if (this.saved != null) {
 			return;
 		}
@@ -183,7 +206,7 @@ public final class ManualPregenerationController {
 		for (Request request : new LinkedHashSet<>(loaded.requests())) {
 			if (withinWorld(request.x()) && withinWorld(request.z())) {
 				RequestKey key = new RequestKey(request.x(), request.z(), request.radiusBlocks());
-				this.requests.put(key, new Entry(key));
+				this.requests.put(key, new Entry(key, request.mode()));
 			} else {
 				// These legacy rows cannot be represented on the wire. Retain them in the file and in the count.
 				this.unrepresentable++;
@@ -238,7 +261,7 @@ public final class ManualPregenerationController {
 				return stalled;
 			}
 		}
-		if (!this.save(this.saved.without(stored(entry.key)))) {
+		if (!this.save(this.saved.without(stored(entry.key, entry.mode)))) {
 			return this.defer(entry, Reason.IO_ERROR, Result.PERSISTENCE_FAILED, SAVE_RETRY_NANOS);
 		}
 		this.requests.remove(entry.key);
@@ -330,8 +353,8 @@ public final class ManualPregenerationController {
 		return block >= -HydrologyLimits.WORLD_LIMIT && block <= HydrologyLimits.WORLD_LIMIT;
 	}
 
-	private static Request stored(RequestKey key) {
-		return new Request(key.x(), key.z(), key.radius());
+	private static Request stored(RequestKey key, FastMode mode) {
+		return new Request(key.x(), key.z(), key.radius(), mode);
 	}
 
 	private static boolean hasFlight(Target target) {
@@ -355,6 +378,7 @@ public final class ManualPregenerationController {
 
 	private static final class Entry {
 		final RequestKey key;
+		FastMode mode;
 		Consumer<Outcome> terminal;
 		Scan scan;
 		List<Target> targets;
@@ -366,8 +390,9 @@ public final class ManualPregenerationController {
 		long retryAt;
 		Result reported;
 
-		Entry(RequestKey key) {
+		Entry(RequestKey key, FastMode mode) {
 			this.key = key;
+			this.mode = mode;
 		}
 
 		boolean eligible(long now) {
@@ -407,7 +432,7 @@ public final class ManualPregenerationController {
 			RequestState state = reason != Reason.NONE ? RequestState.RETRY_PENDING : this.targets != null ? RequestState.ACTIVE
 				: this.scan != null ? RequestState.DISCOVERING : RequestState.QUEUED;
 			int matched = this.targets == null ? 0 : this.targets.size();
-			return new HydrologySnapshot.Pending(this.key, state, reason, matched, this.settled);
+			return new HydrologySnapshot.Pending(this.key, state, reason, matched, this.settled, this.mode);
 		}
 
 		void deliver(Outcome outcome) {

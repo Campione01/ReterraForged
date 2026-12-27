@@ -14,7 +14,7 @@ final class SectionRays implements AutoCloseable {
     static final int BLOCK = 8192;
     /** Stations of one task. The longest rows of a wide valley stay within a few milliseconds each. */
     private static final int ROWS = 16;
-    private static final byte ORDERED = 0, PENDING = 1, PLAIN = 2, VALLEY = 3;
+    private static final byte ORDERED = 0, FIRST = 1, PENDING = 2, TRACED = 3, PLAIN = 4, VALLEY = 5;
 
     @FunctionalInterface
     interface Columns {
@@ -30,7 +30,7 @@ final class SectionRays implements AutoCloseable {
     /** Block coordinates of the station and, after a walk, the two extents in blocks to its left and right. */
     static final class Row {
         LandformFacts.ActivePiece piece;
-        int segment, x, z;
+        int segment, x, z, leftLimit, rightLimit;
         double left, right;
     }
 
@@ -91,7 +91,7 @@ final class SectionRays implements AutoCloseable {
         count = 0;
         if (!evidence.ready()) return;
         count = size;
-        Arrays.fill(state, 0, size, PENDING);
+        Arrays.fill(state, 0, size, FIRST);
         measure();
         evidence.settle();
         for (int i = 0; i < size; i++) {
@@ -111,7 +111,13 @@ final class SectionRays implements AutoCloseable {
             return state[at] == VALLEY;
         }
         ordered++;
-        return stations.load(station, row) && walk(row, index.detail, columns, control::check);
+        if (!stations.load(station, row)) return false;
+        if (at >= 0 && at < count && (state[at] == TRACED || state[at] == PENDING)) {
+            // An ordered read can withdraw both arrays. Copy both stops before the first one.
+            replay(row, columns, control::check, (int) left[at], (int) right[at]);
+            return true;
+        }
+        return walk(row, index.detail, columns, control::check);
     }
 
     double left() { return row.left; }
@@ -121,7 +127,7 @@ final class SectionRays implements AutoCloseable {
         int size = count;
         evidence.rows().forLanes(lanes.length, Math.ceilDiv(size, ROWS), (lane, task) -> {
             int from = task * ROWS, to = Math.min(size, from + ROWS);
-            for (int at = from; at < to; at++) if (state[at] == PENDING) lanes[lane].measure(at);
+            for (int at = from; at < to; at++) if (state[at] == FIRST || state[at] == PENDING) lanes[lane].measure(at);
         });
     }
 
@@ -132,7 +138,7 @@ final class SectionRays implements AutoCloseable {
         else if (Thread.currentThread() == coordinator) control.check();
     }
 
-    /** Until a column needs its ordered read, an undecided one counts as finite: the ray then registers its whole length. */
+    /** Trace the immutable outline once. After an unproven column, finish the outline without asking for more evidence. */
     private final class Lane implements Columns {
         private final int id;
         private final Row row = new Row();
@@ -142,18 +148,23 @@ final class SectionRays implements AutoCloseable {
         Lane(int id) { this.id = id; }
 
         @Override public boolean finite(int x, int z) {
-            if (refused) return false;
+            if (refused) return true;
             var known = evidence.probe(id, x, z);
             if (known == PublicationSurvey.Finite.UNKNOWN) pending = true;
             refused = known == PublicationSurvey.Finite.UNPROVEN;
-            return !refused;
+            return true;
         }
 
         void measure(int at) {
             refused = pending = false;
             boolean found = false;
             try {
-                found = stations.load(first + at, row) && walk(row, detail, this, SectionRays.this::checkTask);
+                if (stations.load(first + at, row)) {
+                    if (state[at] == PENDING) {
+                        replay(row, this, SectionRays.this::checkTask, (int) left[at], (int) right[at]);
+                        found = true;
+                    } else found = walk(row, detail, this, SectionRays.this::checkTask);
+                }
             } catch (CancellationException cancelled) {
                 throw cancelled;
             } catch (RuntimeException repeated) {
@@ -161,9 +172,16 @@ final class SectionRays implements AutoCloseable {
                 refused = true;
             }
             evidence.row(id, !refused && !pending);
-            left[at] = row.left;
-            right[at] = row.right;
-            state[at] = refused ? ORDERED : pending ? PENDING : found ? VALLEY : PLAIN;
+            if (found && (refused || pending)) {
+                // The existing extent slots hold exact integer limits until the evidence has settled.
+                left[at] = row.leftLimit;
+                right[at] = row.rightLimit;
+                state[at] = refused ? TRACED : PENDING;
+            } else {
+                left[at] = row.left;
+                right[at] = row.right;
+                state[at] = refused ? ORDERED : found ? VALLEY : PLAIN;
+            }
         }
     }
 
@@ -182,27 +200,40 @@ final class SectionRays implements AutoCloseable {
         if (valleyId < 0 || !(radius > 0) || !Double.isFinite(radius)) return false;
         var transverse = ExactProfileAssembly.Axis.at(vectors, row.segment);
         int limit = (int) Math.ceil(2 * radius + 2);
-        row.left = side(row, detail, columns, check, transverse, valleyId, limit, 1);
-        row.right = side(row, detail, columns, check, transverse, valleyId, limit, -1);
+        row.left = side(row, columns, check, transverse, valleyId, limit, 1);
+        row.right = side(row, columns, check, transverse, valleyId, limit, -1);
         return true;
     }
 
-    private double side(Row row, PointMembershipIndex.Detail detail, Columns columns, Runnable check,
+    // Only the immutable geometry is settled. Query finiteness again in exactly the original order.
+    private void replay(Row row, Columns columns, Runnable check, int leftLimit, int rightLimit) {
+        var transverse = ExactProfileAssembly.Axis.at(vectors, row.segment);
+        row.left = side(row, columns, check, transverse, -1, leftLimit, 1);
+        row.right = side(row, columns, check, transverse, -1, rightLimit, -1);
+    }
+
+    private double side(Row row, Columns columns, Runnable check,
                         ExactProfileAssembly.Axis transverse, long valleyId, int limit, int side) {
         double extent = Math.max(0, side * transverse.offset(row.x, row.z));
         double nx = transverse.nx(), nz = transverse.nz();
         double step = side / Math.max(Math.abs(nx), Math.abs(nz));
-        for (int distance = 1; distance < limit; distance++) {
+        int cell = -1, piece = -1, distance = 1;
+        for (; distance < limit; distance++) {
             if ((distance & 63) == 0) check.run();
             int x = (int) Math.round(row.x + distance * step * nx);
             int z = (int) Math.round(row.z + distance * step * nz);
-            if (!reader.owned(x, z)) break;
-            index.index.collect(x, z, detail);
-            boolean inside = false;
-            for (int i = 0; i < detail.count(); i++) inside |= detail.id(i) == valleyId;
-            if (!inside || !columns.finite(x, z)) break;
+            if (valleyId >= 0) {
+                if (!reader.owned(x, z)) break;
+                cell = index.cell(x, z, cell);
+                if (cell < 0) break;
+                piece = index.covering(cell, valleyId, x, z, piece);
+                if (piece < 0) break;
+            }
+            if (!columns.finite(x, z)) break;
             extent = Math.max(extent, side * transverse.offset(x, z));
         }
+        if (side > 0) row.leftLimit = distance;
+        else row.rightLimit = distance;
         return extent;
     }
 

@@ -20,7 +20,7 @@ final class ShoreFilters extends WorldFilters implements TileGenerator.Placement
 	}
 
 	private ShoreFilters(GeneratorContext context, RowCheck check) {
-		super(context, PackedErosion.factory(context, check));
+		super(context, PackedErosion.factory(context, check), check);
 		this.rowCheck = check;
 	}
 

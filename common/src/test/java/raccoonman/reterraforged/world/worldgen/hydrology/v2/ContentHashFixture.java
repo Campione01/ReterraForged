@@ -8,7 +8,7 @@ public final class ContentHashFixture {
     private static final String EXPECTED = "675b2028d8b6e549efdbfe23e6c30404c24be54a411b6709d133ac59c249ccf4";
 
     public static void main(String[] args) {
-        ReadParameters read = new ReadParameters()
+        ReadParameters read = ReadParameters.stored()
             .set("bendAsymmetry", "1").set("lakeStrip", "2")
             .set("riserWidth", "5.5").set("cliffBands", "1")
             .set("layerThickness", "5").set("cliffSlope", "4.5").set("talusSlope", "0.8");

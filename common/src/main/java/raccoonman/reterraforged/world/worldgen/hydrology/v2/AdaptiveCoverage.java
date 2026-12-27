@@ -40,7 +40,8 @@ public final class AdaptiveCoverage {
     private final Bounds bounds;
     private final Profile profile;
     private final Coverage coverage;
-    private final int sampledNodes;
+    private final int sampledNodes, size;
+    // One of the three holds the leaves, or none after withoutLeaves().
     private final FactsInput.Ints leaves;
     private final AdaptiveLeaves.FrozenView frozen;
     private final Supports supports;
@@ -49,6 +50,7 @@ public final class AdaptiveCoverage {
         this.bounds = bounds;
         this.profile = profile;
         this.sampledNodes = sampledNodes;
+        this.size = leaves.length / STRIDE;
         this.leaves = leaves;
         this.frozen = null;
         this.supports = null;
@@ -82,9 +84,21 @@ public final class AdaptiveCoverage {
         this.bounds = bounds;
         this.profile = profile;
         this.sampledNodes = sampledNodes;
+        this.size = frozen.size();
         this.coverage = coverage;
         this.frozen = frozen;
         this.leaves = null;
+        this.supports = null;
+    }
+
+    private AdaptiveCoverage(AdaptiveCoverage whole) {
+        this.bounds = whole.bounds;
+        this.profile = whole.profile;
+        this.sampledNodes = whole.sampledNodes;
+        this.size = whole.size;
+        this.coverage = whole.coverage;
+        this.leaves = null;
+        this.frozen = null;
         this.supports = null;
     }
 
@@ -92,6 +106,7 @@ public final class AdaptiveCoverage {
         this.bounds = supports.columns.bounds();
         this.profile = profile;
         this.sampledNodes = sampledNodes;
+        this.size = supports.count;
         this.coverage = supports.columns.coverage(bounds);
         this.leaves = null;
         this.frozen = null;
@@ -107,6 +122,7 @@ public final class AdaptiveCoverage {
     public long bytes() {
         if (supports != null) return supports.bytes();
         if (frozen != null) return frozen.bytes();
+        if (leaves == null) return 0;
         // FactsInput.Ints decodes into 16K-int pages.
         int pages = Math.ceilDiv(leaves.length, 16384);
         return 32 + AdaptiveLeaves.arrayBytes(8L * pages)
@@ -152,9 +168,17 @@ public final class AdaptiveCoverage {
     public Profile profile() { return profile; }
     public Coverage coverage() { return coverage; }
     public int sampledNodeCount() { return sampledNodes; }
-    public int size() {
-        if (supports != null) return supports.count;
-        return frozen != null ? frozen.size() : leaves.length / STRIDE;
+    public int size() { return size; }
+
+    /**
+     * The same coverage without its leaves, for a landmass that has been read and checked. Asking it for a leaf fails. Published exact
+     * columns stay, because readers ask them.
+     */
+    AdaptiveCoverage withoutLeaves() { return supports != null ? this : new AdaptiveCoverage(this); }
+
+    private FactsInput.Ints leaves() {
+        if (leaves == null) throw new IllegalStateException("The leaves of an open landmass are not kept");
+        return leaves;
     }
 
     public ExactColumns exactColumns() { return supports == null ? null : supports.columns; }
@@ -163,6 +187,7 @@ public final class AdaptiveCoverage {
         java.util.Objects.checkIndex(key, size());
         if (supports != null) return supports.leaf(key);
         if (frozen != null) return frozen.leaf(key);
+        var leaves = leaves();
         int i = key * STRIDE;
         return new Leaf(new Bounds(leaves.get(i), leaves.get(i + 1), leaves.get(i + 2), leaves.get(i + 3)), leaves.get(i + 4),
             new Coverage(leaves.get(i + 5), leaves.get(i + 6), leaves.get(i + 7), leaves.get(i + 8)), leaves.get(i + 9), leaves.get(i + 10));
@@ -175,6 +200,7 @@ public final class AdaptiveCoverage {
             return leaf.x == x && leaf.z == z ? Math.toIntExact(leaf.coverage.owned()) : -1;
         }
         if (frozen != null) return frozen.ownedAtAnchor((int) key, x, z);
+        var leaves = leaves();
         int i = (int) key * STRIDE;
         return leaves.get(i + 9) == x && leaves.get(i + 10) == z ? leaves.get(i + 5) : -1;
     }
@@ -201,7 +227,7 @@ public final class AdaptiveCoverage {
         int first = (int) (range.first(total) / leafBytes), last = (int) Math.ceilDiv(range.last(total), leafBytes);
         range.skip(first * leafBytes);
         if (frozen != null) frozen.write(output, first, last);
-        else leaves.write(output, first * STRIDE, last * STRIDE);
+        else leaves().write(output, first * STRIDE, last * STRIDE);
         range.skip((size() - last) * leafBytes);
     }
 

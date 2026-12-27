@@ -174,6 +174,21 @@ public final class SurfaceMaterial {
         }
     }
 
+    /** The winning dry landform, using the same priority as the layered surface. */
+    static Material deposit(ErosionState state, int x, int z, Round6Contracts.PointFacts point, FluvialReader.PointDetail detail) {
+        var sample = detail.materialSample();
+        boolean plain = (sample.landform == BlockSample.FLOODPLAIN || sample.landform == BlockSample.DEPOSIT)
+            && detail.depositSource >= 0 && covers(point.solidTopY, point.retainedDeposit);
+        var slope = state.retainedSlopeMaterial(x, z);
+        if (slope != null && (!plain || rank(slope.material()) < rank(Material.ALLUVIAL_PLAIN))
+                && covers(point.solidTopY, Math.min(point.alluvium, slope.thickness()))) return slope.material();
+        return plain ? Material.ALLUVIAL_PLAIN : Material.BASE;
+    }
+
+    private static boolean covers(int top, double depth) {
+        return depth >= 1.0 && (long) top - (long) Math.floor(depth) + 1 > NO_Y;
+    }
+
     /** The deposits on a dry column. Reads only its own point, so any worker may ask with its own detail. */
     static List<Layer> dryLayers(ErosionState state, int x, int z, Round6Contracts.PointFacts point, FluvialReader.PointDetail detail) {
         var layers = new ArrayList<Layer>(2);
@@ -232,9 +247,9 @@ public final class SurfaceMaterial {
     }
 
     private static void addTop(List<Layer> layers, Material material, long source, int top, double depth) {
-        if (material == Material.BASE || source < 0 || !(depth >= 1.0)) return;
+        if (material == Material.BASE || source < 0 || !covers(top, depth)) return;
         long bottom = (long) top - (long) Math.floor(depth) + 1;
-        if (bottom > NO_Y) layers.add(new Layer(material, source, Math.toIntExact(bottom), top));
+        layers.add(new Layer(material, source, Math.toIntExact(bottom), top));
     }
 
     /**

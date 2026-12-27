@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.function.BiFunction;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseData;
 import raccoonman.reterraforged.data.worldgen.preset.PresetTerrainTypeNoise;
@@ -16,6 +18,8 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator.Region;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -28,8 +32,9 @@ public class TerrainProvider {
 	 * The recipes of the terrain regions: the landforms, the mixtures of two of them, and those that mix with nothing.
 	 *
 	 * @param scaledMixtures whether base and vertical scale of the landforms act in their mixtures too, {@code WorldRules.MIXTURE_SCALES}
+	 * @param volcanoes where the volcanoes stand, {@code WorldRules.CENTRED_VOLCANOES}, or null in a world without that rule
 	 */
-    public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels, HolderGetter<Noise> noiseLookup, boolean scaledMixtures) {
+    public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels, HolderGetter<Noise> noiseLookup, boolean scaledMixtures, @Nullable VolcanoPopulator.Placement volcanoes) {
     	TerrainSettings.General general = settings.general;
     	float verticalScale = general.globalVerticalScale;
     	boolean fancyMountains = general.fancyMountains;
@@ -53,10 +58,9 @@ public class TerrainProvider {
         
         List<CellPopulator> unmixable = new ArrayList<>();
         unmixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands));
-        unmixable.add(Populators.makeMountains(terrainSeed, ground, settings.mountains, 1.0F, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(Populators.makeMountains2(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(Populators.makeMountains3(terrainSeed, ground, settings.mountains, verticalScale, fancyMountains, legacyMountainScaling));
-        unmixable.add(new VolcanoPopulator(terrainSeed, config, levels, settings.volcano));
+		Collections.addAll(unmixable, Populators.mountainProfiles(terrainSeed, ground, settings.mountains, verticalScale,
+			fancyMountains, legacyMountainScaling, 0.65F));
+        unmixable.add(new VolcanoPopulator(terrainSeed, config, levels, settings.volcano, volcanoes));
 
         List<TerrainPopulator> mixed = combine(mixable, (t1, t2) -> {
 			return combine(t1, t2, terrainSeed, levels, config.scale() / 2, scaledMixtures);
@@ -69,6 +73,27 @@ public class TerrainProvider {
         return result;
     }
     
+	/** Additional profiles use an independent seed. The original recipes still set weights and shuffle order. */
+	public static List<Region> mountainRegions(List<CellPopulator> recipes, Seed seed, TerrainSettings settings, Noise ground) {
+		var general = settings.general;
+		float variation = Math.clamp(general.regionalMountainVariation, 0.0F, 1.0F);
+		if (!general.extendedRelief || variation == 0.0F) return List.of();
+		var extra = seed.offset(general.terrainSeedOffset + 713);
+		var low = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, -variation),
+			general.globalVerticalScale, general.fancyMountains, general.legacyMountainScaling, 0.65F + 0.20F * variation);
+		var high = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, variation),
+			general.globalVerticalScale, general.fancyMountains, general.legacyMountainScaling, 0.65F - 0.25F * variation);
+		var regions = new ArrayList<Region>(low.length);
+		for (var node : recipes) {
+			if (node instanceof TerrainPopulator center) {
+				for (int i = 0; i < low.length; i++) {
+					if (center.type() == low[i].type()) regions.add(new Region(low[i], center, high[i]));
+				}
+			}
+		}
+		return regions;
+	}
+
     private static TerrainPopulator combine(TerrainPopulator tp1, TerrainPopulator tp2, Seed seed, Levels levels, int scale, boolean scaled) {
         Terrain type = TerrainType.registerComposite(tp1.type(), tp2.type());
         Noise selector = Noises.perlin(seed.next(), scale, 1);

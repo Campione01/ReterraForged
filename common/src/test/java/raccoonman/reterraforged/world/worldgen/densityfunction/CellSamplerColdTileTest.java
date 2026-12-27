@@ -6,23 +6,111 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
+import com.mojang.datafixers.util.Pair;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.OverworldBiomeBuilder;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
+import net.minecraft.world.level.levelgen.RandomState;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlacement;
 
 /** The cold-search regression from SamplerBlockMatrixTest, without an external island or report directory. */
 class CellSamplerColdTileTest {
+	@Test
+	void debugLineReadsColdLandWithoutStartingOrCachingAnything() {
+		TestContexts.bootstrapMinecraft();
+		var preset = TestContexts.preset();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		class Cold implements FluvialOverlay, FluvialOverlay.Lazy {
+			int questions;
+			boolean generating;
+
+			@Override public boolean ready(int x, int z, int x1, int z1) { this.questions++; return false; }
+			@Override public void request(int x, int z, int x1, int z1, Priority priority) { throw new AssertionError("requested"); }
+			@Override public boolean intersects(float x, float z, float x1, float z1) {
+				if (!this.generating) throw new AssertionError("started a tile");
+				return false;
+			}
+			@Override public boolean owns(float x, float z) {
+				if (!this.generating) throw new AssertionError("waited for ownership");
+				return false;
+			}
+			@Override public void mark(Cell cell, float x, float z) { throw new AssertionError("marked"); }
+			@Override public boolean compose(Cell cell, float x, float z) { throw new AssertionError("composed"); }
+		}
+		var overlay = new Cold();
+		var context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42,
+			TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		long previous = CellSampler.renderThread;
+		try {
+			var lookup = new WorldLookup(context) {
+				int threadChecks;
+
+				@Override public Cell debugCell(int x, int z) {
+					this.threadChecks++;
+					return super.debugCell(x, z);
+				}
+			};
+			var sample = new CellSampler(() -> lookup, CellSampler.Field.HEIGHT);
+			var zero = DensityFunctions.zero();
+			var router = new NoiseRouter(zero, zero, zero, zero, sample, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero);
+			var dummy = NoiseGeneratorSettings.dummy();
+			var settings = new NoiseGeneratorSettings(dummy.noiseSettings(), dummy.defaultBlock(), dummy.defaultFluid(), router,
+				dummy.surfaceRule(), dummy.spawnTarget(), 63, false, false, false, false);
+			var registries = VanillaRegistries.createLookup();
+			var state = RandomState.create(settings, registries.lookupOrThrow(Registries.NOISE), 42);
+			var biomes = MultiNoiseBiomeSource.createFromList(new Climate.ParameterList<>(List.of(
+				Pair.of(Climate.parameters(0, 0, 0, 0, 0, 0, 0), registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS)))));
+			var generator = new NoiseBasedChunkGenerator(biomes, Holder.direct(settings));
+			var lines = new ArrayList<String>();
+			CellSampler.renderFrame();
+			generator.addDebugScreenInfo(lines, state, BlockPos.ZERO);
+			assertFalse(lines.isEmpty());
+			assertTrue(overlay.questions > 0);
+			int first = overlay.questions;
+			biomes.addDebugInfo(lines, BlockPos.ZERO, state.sampler());
+			assertTrue(overlay.questions > first, "the climate line also sampled the cold column");
+			sample.at(0, 0);
+			assertNull(context.cache.provideAtChunkIfPresent(0, 0));
+			CellSampler.renderThread = previous;
+			overlay.generating = true;
+			sample.compute(new DensityFunction.SinglePointContext(0, 0, 0));
+			assertNotNull(context.cache.provideAtChunkIfPresent(0, 0), "generation still needs the real tile");
+			int checks = lookup.threadChecks;
+			assertTrue(checks > 0, "a cold sample checked the render thread");
+			CellSampler.renderFrame();
+			generator.addDebugScreenInfo(lines, state, BlockPos.ZERO);
+			biomes.addDebugInfo(lines, BlockPos.ZERO, state.sampler());
+			assertEquals(checks, lookup.threadChecks, "a resident column must not check the render thread");
+		} finally {
+			CellSampler.renderThread = previous;
+			context.close();
+		}
+	}
+
 	@Test
 	void neighbouringChunksAgreeAtAnOffGridAquiferCentre() {
 		TestContexts.bootstrapMinecraft();

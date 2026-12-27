@@ -89,6 +89,16 @@ public final class ErosionState {
     Round6Contracts.DriverFields epochDrivers;
     EpochWriteMask epochWriteMask;
     ChannelNetwork.Parameters placedChannelParameters;
+    /** Gives the valley floors sides of their own. Null when they have the solver's own width on both sides. */
+    public FloorShape.Rule floorRule;
+    /** Fans of the final routing, held through the packs, null without a raised node. */
+    public RiverFans.Report fans;
+    LeveeMarks levees;
+    /** Final channel mask, after all erosion and rerouting. */
+    public ChannelStarts starts;
+    public it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap retreatedDischarge;
+    /** Sparse profiles from the gorge pass through the last course drawing. */
+    GorgeTrace gorges;
     boolean joinWetFringe;
     boolean fringeChanged;
     /** Beds of nodes that a lake took in later, in blocks. NaN, which is no bed, stands for the datum. Null before the first. */
@@ -425,6 +435,7 @@ public final class ErosionState {
             bytes += SolverColumns.bytes(layer);
         }
         if (floorRecord != null) bytes += floorRecord.retainedBytes();
+        if (starts != null) bytes += starts.heldBytes(regions);
         if (epochWriteMask != null) bytes += epochWriteMask.heldBytes();
         return epochDrivers == null ? bytes : bytes + epochDrivers.heldBytes();
     }

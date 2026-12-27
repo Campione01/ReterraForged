@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import static java.lang.Double.doubleToRawLongBits;
 import static org.junit.jupiter.api.Assertions.*;
+import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles.arrayBytes;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -28,6 +30,8 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.PlacementChunks;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.PlacementHeights;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.*;
@@ -77,6 +81,34 @@ class PlacementLanesTest {
 
 	@BeforeAll
 	static void bootstrap() { TestContexts.bootstrapMinecraft(); }
+
+	@Test
+	void sharedChunksFitBesideThePhacellePlanesAndSparseCore() {
+		var preset = TestContexts.preset();
+		preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
+		preset.filters().smoothing.iterations = 0;
+		var layout = new NativeAdaptivePlacementBase.Layout(6, 1, 1, 5);
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42,
+			layout.tileSize(), layout.borderChunks(), layout.batchCount(), null);
+		try {
+			var lane = NativePublicationSurvey.nativeLane(context, layout);
+			assertEquals(245_067_776L, lane.totalBytes());
+			long worker = PlacementHeights.laneBytes(1056, true) + arrayBytes(4L << 20);
+			// A five-by-five square touches 322 by 322 distinct chunks including the outer border.
+			for (long bytes : new long[]{lane.totalBytes(), lane.totalBytes() - lane.cacheBytes()}) {
+				int capacity = layout.sharedChunks(context, bytes, 25);
+				assertTrue(capacity > 0 && capacity < 322 * 322);
+				long used = worker + (long) capacity * PlacementChunks.CHUNK_BYTES;
+				assertTrue(used <= bytes && used + PlacementChunks.CHUNK_BYTES > bytes);
+				assertEquals(capacity, layout.sharedChunks(context, bytes, Integer.MAX_VALUE));
+			}
+			assertEquals(66 * 66, layout.sharedChunks(context, lane.totalBytes(), 1));
+			assertEquals(0, layout.sharedChunks(context, lane.totalBytes(), 0));
+			assertEquals(0, layout.sharedChunks(context, 0, 25));
+		} finally {
+			context.close();
+		}
+	}
 
 	@ParameterizedTest
 	@EnumSource(Pool.class)

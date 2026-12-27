@@ -499,7 +499,10 @@ class LakeFillReturnTest {
                 if (lake < 0) continue;
                 leaving++;
                 assertEquals(solved.terrain().lakeLevel[lake], river.water[0], 1e-6, "seed " + seed + " lake " + lake);
-                for (int i = 1; i < river.water.length; i++) assertTrue(river.water[i] <= river.water[i - 1], "the river of lake " + lake + " rises");
+                for (int i = 1; i < river.water.length; i++) {
+                    assertTrue(river.water[i] <= river.water[i - 1], "seed " + seed + " lake " + lake + " rises at " + i
+                        + " from " + river.water[i - 1] + " to " + river.water[i]);
+                }
             }
         }
         assertTrue(leaving > 10, leaving + " rivers out of lakes");

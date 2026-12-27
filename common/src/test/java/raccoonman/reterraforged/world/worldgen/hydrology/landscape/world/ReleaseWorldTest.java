@@ -24,6 +24,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.RegistryAccess;
@@ -131,12 +133,13 @@ class ReleaseWorldTest {
 			Map.of(ReleaseWorldFixture.OWNER, identity(ReleaseWorldFixture.OWNER, ReleaseWorldFixture.ownersPreset(file))), REFUSED);
 	}
 
-	@Test
-	void theNextLandmassIsComputedByThisBuildAndBothAreThereAfterReopening() throws Exception {
+	@ParameterizedTest
+	@ValueSource(ints = { RELEASED, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION })
+	void theNextLandmassIsComputedByThisBuildAndBothAreThereAfterReopening(int producer) throws Exception {
 		Path scratch = this.temp.toAbsolutePath(), log = scratch.resolve("release-world-child.log");
 		// Its own memory, so that no other test of the shared JVM decides whether the landmass can be computed.
 		Process child = new ProcessBuilder(TestJvm.fixedBudget("release-world", 1024, "-Djava.awt.headless=true", "-Djava.io.tmpdir=" + scratch, "-XX:-UsePerfData",
-			"-cp", System.getProperty("java.class.path"), Player.class.getName(), scratch.toString()))
+			"-cp", System.getProperty("java.class.path"), Player.class.getName(), scratch.toString(), Integer.toString(producer)))
 			.directory(scratch.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
 		boolean exited;
 		try {
@@ -156,9 +159,12 @@ class ReleaseWorldTest {
 	/** Goes on in the world of the release: to a landmass nobody had reached, out of the world, and in again. */
 	public static final class Player {
 		public static void main(String[] args) throws Exception {
-			Path scratch = Path.of(args[0]), world = unpacked(scratch);
+			int producer = Integer.parseInt(args[1]);
+			String root = producer == RELEASED ? ReleaseWorldFixture.ROOT : ReleaseWorldFixture.COMPACT;
+			Path scratch = Path.of(args[0]), world = Files.createDirectory(scratch.resolve("world"));
+			ReleaseWorldFixture.unpack(world, root);
 			ReleaseWorldFixture.bootstrap();
-			Preset preset = preset();
+			Preset preset = ReleaseWorldFixture.decode(JsonParser.parseString(ReleaseWorldFixture.resource(root + ReleaseWorldFixture.PRESET)));
 			var noises = ReleaseWorldFixture.noises(preset);
 			var before = WorldFluvialRepositoryLoaderTest.tree(world);
 			Set<String> released;
@@ -178,20 +184,22 @@ class ReleaseWorldTest {
 			assertReleasedFilesUntouched(before, WorldFluvialRepositoryLoaderTest.tree(world));
 
 			try (var session = ReleaseWorldFixture.open(world, preset, noises, System.out::println)) {
-				assertEquals(RELEASED, session.store().world().prodAlgorithmVersion(), "the record of the world is never rewritten");
+				assertEquals(producer, session.store().world().prodAlgorithmVersion(), "the record of the world is never rewritten");
 				assertTrue(Files.isRegularFile(session.store().directory().resolve(MARK)), "the release must refuse this world when it opens it");
 				var entries = entries(session.store());
 				assertEquals(3, entries.size());
 				assertTrue(entries.keySet().containsAll(released));
 				for (var entry : entries.values()) {
 					boolean old = released.contains(entry.domainId());
-					assertEquals(old ? RELEASED : StoredFormFiles.PROD_ALGORITHM_VERSION, entry.storedForm().prodAlgorithmVersion());
+					assertEquals(old ? producer : StoredFormFiles.PROD_ALGORITHM_VERSION, entry.storedForm().prodAlgorithmVersion());
 					try (var opened = session.store().open(entry, 4)) {
-						assertEquals(!old, opened.island().reader().header().read.heldBetweenRivers, "the river rules a landmass was computed with stay in its header");
+						var read = opened.island().reader().header().read;
+						assertEquals(!old || producer != RELEASED, read.heldBetweenRivers);
+						assertEquals(!old, read.riverTable);
 					}
 				}
 				assertEquals(added, ReleaseWorldFixture.addedColumns(session.overlay(), preset, noises), "the new landmass reads as when it was computed");
-				assertRead(session, preset, noises);
+				assertRead(session, preset, noises, producer, root);
 				assertTrue(session.overlay().stats().flights().stream().allMatch(flight -> flight.result().equals("RECALLED")), "nothing is computed twice");
 			}
 			Files.createFile(scratch.resolve(COMPLETE));
@@ -200,9 +208,13 @@ class ReleaseWorldTest {
 
 	/** The two landmasses of the release, whose fixture has what the comparison is there for, and their columns. */
 	private static void assertRead(ExploredLandscape session, Preset preset, HolderGetter<Noise> noises) throws Exception {
+		assertRead(session, preset, noises, RELEASED, ReleaseWorldFixture.ROOT);
+	}
+
+	private static void assertRead(ExploredLandscape session, Preset preset, HolderGetter<Noise> noises, int producer, String root) throws Exception {
 		int streams = 0, joins = 0, lakes = 0;
 		for (var entry : entries(session.store()).values()) {
-			if (entry.storedForm().prodAlgorithmVersion() != RELEASED) continue;
+			if (entry.storedForm().prodAlgorithmVersion() != producer) continue;
 			try (var opened = session.store().open(entry, 4)) {
 				var vectors = opened.island().reader().vectors();
 				streams += vectors.streamCount;
@@ -211,7 +223,7 @@ class ReleaseWorldTest {
 			}
 		}
 		assertEquals(List.of(2, 1, 1), List.of(streams, joins, lakes), "rivers, joins and lakes of the release");
-		assertSame(lines(ReleaseWorldFixture.COLUMNS), numbered(ReleaseWorldFixture.columns(session.overlay(), preset, noises)), READS_DIFFERENTLY);
+		assertSame(lines(root + ReleaseWorldFixture.COLUMNS), numbered(ReleaseWorldFixture.columns(session.overlay(), preset, noises)), READS_DIFFERENTLY);
 	}
 
 	/** Everything the release wrote stays byte for byte. Only the index of the coarse land, which is rebuilt from it, takes in the new landmass. */

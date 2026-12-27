@@ -112,7 +112,9 @@ final class ActiveChannelSelection {
 
     private static Selection select(Drainage flow, double threshold, SolveControl control) {
         // Compare source distances to half the linear scale of the active drainage threshold.
-        double spacing = Math.sqrt(threshold) * .5;
+        LatticeDrainage lattice = flow instanceof LatticeDrainage d ? d : null;
+        ChannelStarts starts = lattice == null ? null : lattice.state.starts;
+        double spacing = Math.sqrt(starts == null ? threshold : starts.trunk()) * .5;
         BitSet drawable = new BitSet(flow.nodeCount());
         BitSet lawful = new BitSet(flow.nodeCount());
         BitSet notHead = new BitSet(flow.nodeCount());
@@ -125,7 +127,7 @@ final class ActiveChannelSelection {
                 continue;
             }
             if (!lawful.get(receiver)) continue;
-            if (flow.weightedArea(q) >= threshold && flow.canDraw(q)) {
+            if ((starts == null ? flow.weightedArea(q) >= threshold : starts.drawn(q)) && flow.canDraw(q)) {
                 drawable.set(q);
                 lawful.set(q);
                 if (drawable.get(receiver)) notHead.set(receiver);
@@ -154,7 +156,8 @@ final class ActiveChannelSelection {
         for (Head head : heads) {
             control.check();
             Cell cell = new Cell((long) Math.floor(head.x / spacing), (long) Math.floor(head.z / spacing));
-            if (tooClose(head, cell, byCell, spacing * spacing)) {
+            double separation = starts == null ? spacing * spacing : 0.25 * starts.threshold(lattice.state, head.node);
+            if (tooClose(head, cell, byCell, separation)) {
                 rejected++;
                 continue;
             }

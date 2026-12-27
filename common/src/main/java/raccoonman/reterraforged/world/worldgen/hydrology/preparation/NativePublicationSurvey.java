@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
+import java.util.function.IntBinaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -253,7 +254,8 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	static long grant(long shortage) { return Math.max(1L << 20, shortage); }
 
 	static long boundedBytes(NativeAdaptivePlacementBase.Layout layout, long tileBytes, boolean hybrid) {
-		return workingBytes(layout.blocks(), nativeLane(tileBytes, layout), true, hybrid);
+		return workingBytes(layout.blocks(), nativeLane(tileBytes, layout), true, hybrid)
+			+ (hybrid ? HybridPublication.extraBytes(layout) : 0);
 	}
 
 	private static long plannedPage(int words, boolean light) {
@@ -302,7 +304,8 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		long dry = batch == 0 ? 0 : dryBuffer + pageBytes(0) + (3 * batch + 1) * page
 			+ Float.BYTES * (5 * batch + (long) side * side);
 		// The final grant may have up to one chunk of unused credit.
-		return pages + replay + dry + firstLane(side, nativeLane(tileBytes, layout), hybrid) + grant(1) - 1;
+		return pages + replay + dry + firstLane(side, nativeLane(tileBytes, layout), hybrid) + grant(1) - 1
+			+ (hybrid ? HybridPublication.extraBytes(layout) : 0);
 	}
 
 	@FunctionalInterface
@@ -1062,7 +1065,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		int area = this.size.size() * this.size.size();
 		long tile = pageBytes(Math.ceilDiv(area, Long.SIZE)) + heightBytes(area);
 		long wall = this.diagnostics ? System.nanoTime() : 0;
-		var ahead = new ShoreLookahead(this.pages, this.size.size(), this.units, this::certified, sharing(this.factory, Integer.MAX_VALUE),
+		var ahead = new ShoreLookahead(this.pages, this.size.size(), this.units, this::certified, this.sharing(Integer.MAX_VALUE, working),
 			lanes, (int) Math.min(Integer.MAX_VALUE, working / tile));
 		this.spare -= working * (lanes + 1);
 		try {
@@ -1081,6 +1084,10 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	@Override public boolean hybrid() { return this.hybrid != null; }
+
+	@Override public void publishEdge(int x, int z, int mask, boolean edit) {
+		this.hybrid.publishEdge(this, x, z, mask, edit);
+	}
 	@Override public boolean levelBanks() { return this.levelBanks; }
 
 	BlockFacts descriptions(BlockFacts facts, NativeQ4Placement quantizer) {
@@ -1527,13 +1534,17 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	@Override public void request(int x, int z) {
+		this.request(x, z, HybridPublication.STENCIL);
+	}
+
+	private void request(int x, int z, int mask) {
 		if (this.materialPages == null && (this.control instanceof PublicationProgress || this.live != null)) this.plannedCandidates++;
 		if (this.diagnostics) this.counters.phase.candidates++;
-		this.mark(x, z);
-		this.mark(x, z - 1);
-		this.mark(x - 1, z);
-		this.mark(x + 1, z);
-		this.mark(x, z + 1);
+		if ((mask & HybridPublication.CENTRE) != 0) this.mark(x, z);
+		if ((mask & HybridPublication.NORTH) != 0) this.mark(x, z - 1);
+		if ((mask & HybridPublication.WEST) != 0) this.mark(x - 1, z);
+		if ((mask & HybridPublication.EAST) != 0) this.mark(x + 1, z);
+		if ((mask & HybridPublication.SOUTH) != 0) this.mark(x, z + 1);
 	}
 
 	private void mark(int x, int z) {
@@ -1574,7 +1585,16 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		}
 	}
 
+	@Override public void profileBatch(int[] coordinates, int used, Runnable read) {
+		this.batch(coordinates, used, (x, z) -> HybridPublication.STENCIL, read);
+	}
+
 	@Override public void materialBatch(int[] coordinates, int used, Runnable read) {
+		if (this.hybrid != null && this.hybrid.geometryOnly()) this.batch(coordinates, used, this.hybrid::dryMask, read);
+		else this.profileBatch(coordinates, used, read);
+	}
+
+	void batch(int[] coordinates, int used, IntBinaryOperator mask, Runnable read) {
 		if (this.lastMaterial != null && !this.reachesLastMaterial(coordinates, used)) this.releaseMaterial();
 		if (used == 0) {
 			read.run();
@@ -1589,7 +1609,10 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			this.require(768L);
 			this.materialPages = new Long2ObjectLinkedOpenHashMap<>();
 			this.recent = null;
-			for (int i = 0; i < used; i += 2) this.request(coordinates[i], coordinates[i + 1]);
+			for (int i = 0; i < used; i += 2) {
+				int x = coordinates[i], z = coordinates[i + 1];
+				this.request(x, z, mask.applyAsInt(x, z));
+			}
 			int side = this.size.size();
 			int tx = Math.floorDiv(coordinates[used - 2], side);
 			int tz = Math.floorDiv(coordinates[used - 1], side);
@@ -1700,7 +1723,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		try {
 			int fullTiles = 0;
 			for (Page page : jobs) if (page.lightBits == null) fullTiles++;
-			var full = sharing(this.factory, fullTiles);
+			var full = this.sharing(fullTiles, working);
 			for (int lane = 0; lane < lanes; lane++) {
 				this.control.check();
 				workers[lane] = this.hybrid == null ? full.get() : this.hybrid.worker(full);
@@ -2101,8 +2124,8 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 
 	/** The renderers of one drained run, which sample a chunk that several of its tiles need only once. Nothing outlives the run, so
 	 * no value of a SHORE view can reach a FINAL one. */
-	private static Supplier<Renderer> sharing(Supplier<Renderer> factory, int tiles) {
-		return factory instanceof HeightWorkers workers ? workers.sharing(tiles) : factory;
+	private Supplier<Renderer> sharing(int tiles, long laneBytes) {
+		return this.factory instanceof HeightWorkers workers ? workers.sharing(tiles, laneBytes) : this.factory;
 	}
 
 	private record HeightWorkers(GeneratorContext context, FluvialOverlay overlay, NativeAdaptivePlacementBase.Layout layout)
@@ -2112,11 +2135,8 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			return new HeightWorker(this, this.chunks(0));
 		}
 
-		/** The chunks take the place of the cells that the first lane is granted and never allocates. */
-		Supplier<Renderer> sharing(int tiles) {
-			int columns = this.layout.blocks().arraySize();
-			var chunks = this.chunks((int) Math.min((long) columns * NativeAdaptivePlacementBase.CELL_BYTES / PlacementChunks.CHUNK_BYTES,
-				(long) tiles * (columns >> 8)));
+		Supplier<Renderer> sharing(int tiles, long laneBytes) {
+			var chunks = this.chunks(this.layout.sharedChunks(this.context, laneBytes, tiles));
 			return () -> new HeightWorker(this, chunks);
 		}
 

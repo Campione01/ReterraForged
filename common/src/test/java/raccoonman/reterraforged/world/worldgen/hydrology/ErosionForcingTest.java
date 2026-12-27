@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
@@ -110,19 +111,24 @@ class ErosionForcingTest {
 	@Test
 	void productionIdentityIncludesRound6SettingsAndAControlForcingHasItsOwn() {
 		FluvialErosionSettings settings = FluvialErosionSettings.makeDefault();
-		// Pin the wire order independently of the fingerprint builder. Only production
-		// extends the Round 6 settings and runoff profile with the layered bank model and the river rules.
-		byte[] settingsSuffix = ("round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1"
-			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\",\"naturalCourses\":true,\"naturalReceivers\":true,\"riverDeltas\":true}")
-			.getBytes(StandardCharsets.UTF_8);
-		var bytes = ByteBuffer.allocate(40 + settingsSuffix.length);
-		bytes.putInt(0x52544653).putInt(CanonicalSettingsFingerprint.VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
-		bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed);
-		bytes.put(settingsSuffix);
-		assertEquals(ArtifactFingerprint.hash(bytes.array()), CanonicalSettingsFingerprint.of(settings));
+		// Producer 28 ends at deltas. Producer 29 also seals each enabled river piece in declaration order.
+		String rules = "round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1"
+			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\",\"naturalCourses\":true,\"naturalReceivers\":true,\"riverDeltas\":true";
+		assertEquals(identity(settings, rules + "}"), CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION));
+		String pieces = ",\"widths\":true,\"dryPath\":true,\"floors\":true,\"fans\":true,\"starts\":true,\"types\":true,\"bends\":true"
+			+ ",\"levees\":true,\"creeks\":true,\"lakes\":true,\"mouths\":true,\"surface\":true,\"gorges\":true,\"sides\":true,\"plants\":true}";
+		assertEquals(identity(settings, rules + pieces), CanonicalSettingsFingerprint.of(settings));
 		assertEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION));
 		assertNotEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.A));
 		assertEquals(FluvialInputFingerprint.settings(settings), FluvialInputFingerprint.settings(settings, ErosionForcing.PRODUCTION));
 		assertNotEquals(FluvialInputFingerprint.settings(settings), FluvialInputFingerprint.settings(settings, ErosionForcing.A));
+	}
+
+	private static ArtifactFingerprint identity(FluvialErosionSettings settings, String suffix) {
+		byte[] settingsSuffix = suffix.getBytes(StandardCharsets.UTF_8);
+		var bytes = ByteBuffer.allocate(40 + settingsSuffix.length);
+		bytes.putInt(0x52544653).putInt(CanonicalSettingsFingerprint.VERSION).putInt(FluvialInputFingerprint.PUBLIC_PARAMETERS_VERSION);
+		bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount).putInt(settings.evolutionSeed);
+		return ArtifactFingerprint.hash(bytes.put(settingsSuffix).array());
 	}
 }

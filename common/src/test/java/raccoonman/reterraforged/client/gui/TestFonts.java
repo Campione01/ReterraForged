@@ -33,6 +33,17 @@ public final class TestFonts {
 			}
 
 			@Override
+			public String plainSubstrByWidth(String text, int maxWidth) {
+				return this.plainSubstrByWidth(text, maxWidth, false);
+			}
+
+			@Override
+			public String plainSubstrByWidth(String text, int maxWidth, boolean fromEnd) {
+				int fits = Math.clamp(maxWidth / CHAR, 0, text.length());
+				return fromEnd ? text.substring(text.length() - fits) : text.substring(0, fits);
+			}
+
+			@Override
 			public List<FormattedCharSequence> split(FormattedText text, int maxWidth) {
 				String all = text.getString();
 				int each = Math.max(1, maxWidth / CHAR);

@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.core.SectionPos;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 
@@ -20,6 +21,11 @@ public final class StructureProbe {
 	private static final AtomicBoolean LOOKUP_FAILED = new AtomicBoolean();
 
 	private StructureProbe() {
+	}
+
+	/** Both searches ask about a possible start. Only the chunk system needs the final footprint. */
+	public static boolean searching() {
+		return HydrologySearch.active() || DEPTH.get() != null;
 	}
 
 	public static void enter() {

@@ -27,6 +27,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyScreenHook;
 import raccoonman.reterraforged.network.hydrology.HydrologyStatusRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.FrameTimingV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
+import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 
 /** Where the client opens the hydrology screen from: the mod list's entry, in the menus or in game. */
 public final class HydrologyClient {
@@ -102,6 +103,7 @@ public final class HydrologyClient {
 
 	/** Called by the client's frame loop at the start of every frame, on the render thread. */
 	public static void frame(long nanos) {
+		CellSampler.renderFrame();
 		FrameTimingReporter reporter = frames;
 		if (reporter != null) {
 			reporter.frame(nanos);

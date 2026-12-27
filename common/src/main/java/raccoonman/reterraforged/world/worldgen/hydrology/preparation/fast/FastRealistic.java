@@ -9,7 +9,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControl
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FloorShape;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GorgeRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeOutletSill;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologicalConditioner;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
@@ -17,7 +20,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeEvolution;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeFillReturn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickRiverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverKinds;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPools;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLevees;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLoad;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverWork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StreamPowerIncision;
@@ -71,6 +81,7 @@ public final class FastRealistic {
 	}
 
 	private static Routed solve(HydrologyInput input, Profile profile, boolean retainRouting) {
+		RiverPieces.check();
 		var control = input.control;
 		control.check();
 		long start = System.nanoTime();
@@ -96,11 +107,21 @@ public final class FastRealistic {
 		control.progress("conditioning", 1.0);
 		long conditioned = System.nanoTime();
 
+		var channels = new ChannelNetwork.Parameters();
+		input.network.asMap().forEach((key, value) -> channels.set(key, value.toString()));
+		// The existing C4 draw uses slope, width and valley room to place bends.
+		channels.planform = null;
+		channels.entrenched = false;
+		channels.naturalCourses = CourseRules.enabled();
+		channels.widthLaw = RiverPieces.WIDTHS.on();
+		if (RiverPieces.FLOORS.on()) terrain.floorRule = new FloorShape.Rule(channels, input.originX, input.originZ);
+
 		var workspace = new StackWorkspace(input, terrain);
 		var flow = workspace.flow();
 		var incision = new StreamPowerIncision.Report();
 		long routed, incised;
 		byte[] rock = new byte[lattice.size];
+		QuickRiverColumns shared = null;
 		var basins = LakeRouting.Basins.EMPTY;
 		LakeDeltas.Report deltas;
 		try (workspace; var rows = new RowParallel(erosion.threads, input.threadFactory, control)) {
@@ -112,20 +133,30 @@ public final class FastRealistic {
 				flow.accumulateArea(terrain, rows);
 			} else {
 				// Keep dry tributaries on their original links. Only the lake's overflow crosses its sill.
-				var initial = LakeRouting.connect(terrain, flow, control, false);
-				workspace.initial(terrain, initial);
+				basins = LakeRouting.connect(terrain, flow, control, false);
+				workspace.initial(terrain, basins);
 				flow.buildStack(terrain, rows);
-				workspace.beforeIncision(terrain, initial);
-				LakeWaterBalance.accumulateForIncision(terrain, flow, initial, rows, control);
+				workspace.beforeIncision(terrain, basins);
+				LakeWaterBalance.accumulateForIncision(terrain, flow, basins, rows, control);
 			}
+			if (RiverPieces.GORGES.on() && GorgeRouting.quick(terrain, flow, erosion, rows, control,
+					ValleyFloors.ofOneStep(input.erosion, profile))) {
+				if (terrain.lakeCount == 0) {
+					workspace.finishTraversal();
+					flow.accumulateArea(terrain, rows);
+				} else LakeWaterBalance.accumulateForIncision(terrain, flow, basins, rows, control);
+			}
+			basins = LakeRouting.Basins.EMPTY;
 			control.check();
 			routed = System.nanoTime();
 
 			control.progress("erosion", 0.0);
 			StreamPowerIncision.apply(terrain, flow, erosion, incision, rows);
+			if (RiverPieces.TYPES.on()) shared = new QuickRiverColumns(terrain, rock);
+			boolean rerouteLoad = terrain.lakeCount > 0 && erosion.sediment;
 			if (terrain.lakeCount > 0) {
 				workspace.beforeUpdate(terrain, conditioning.lakeNodes);
-				var lakes = new LakeEvolution(lattice);
+				var lakes = shared == null ? new LakeEvolution(lattice) : shared.lakes();
 				// Connect each incised basin before testing its sill. A cut can expose new internal sills.
 				workspace.rebuilding(terrain, lakes.update(terrain, erosion) != 0);
 				basins = LakeRouting.rebuild(terrain, flow, erosion, rows, control);
@@ -160,15 +191,17 @@ public final class FastRealistic {
 					basins = after[0];
 				}
 				// Only the final routing feeds sediment. Without a surviving lake the final budget is a no-op.
-				if (erosion.sediment || basins.nodes().length == 0) flow.accumulateArea(terrain, rows);
+				if (!erosion.sediment && basins.nodes().length == 0) flow.accumulateArea(terrain, rows);
 			}
 			workspace.beforeDeposit(terrain, basins, input.erosion.sediment);
 			var discharge = input.erosion.sediment ? LakeWaterBalance.prepareBaseline(terrain, flow, basins, control) : null;
-			deltas = LakeDeltas.deposit(terrain, flow, input.erosion, rows, control, discharge);
+			deltas = LakeDeltas.deposit(terrain, flow, input.erosion, rows, control, discharge, shared, rerouteLoad);
 			workspace.settling(terrain, basins, discharge);
-			LakeWaterBalance.apply(terrain, flow, basins, rows, input.network.areaChannel, control, discharge);
+			LakeWaterBalance.apply(terrain, flow, basins, rows, input.network.areaChannel, control, discharge, workspace);
+			deltas.finish(flow, basins, input.erosion);
 			workspace.finishTraversal();
-			ValleyFloors.plane(terrain, flow, basins, input.erosion, profile, rows, workspace);
+			ValleyFloors.plane(terrain, flow, basins, input.erosion, profile, rows, workspace, shared);
+			if (RiverPieces.FANS.on()) FanRouting.apply(input, terrain, flow, channels, erosion, basins, rows, workspace);
 			control.progress("erosion", 1.0);
 			incised = System.nanoTime();
 
@@ -178,65 +211,79 @@ public final class FastRealistic {
 						lattice.width, lattice.height, lattice.spacing, i);
 				}
 			});
+			LakeWaterBalance.channels(input, terrain, flow, workspace);
 		}
 
-		var channels = new ChannelNetwork.Parameters();
-		input.network.asMap().forEach((key, value) -> channels.set(key, value.toString()));
-		// The existing C4 draw uses slope, width and valley room to place bends.
-		channels.planform = null;
-		channels.entrenched = false;
-		channels.naturalCourses = CourseRules.enabled();
+		if (shared != null) shared.toNetwork(terrain);
 		control.progress("network", 0.0);
 		var network = ChannelNetwork.extract(terrain, flow, channels, input.originX, input.originZ,
 			erosion.threads, input.threadFactory);
-		float[] surface = terrain.finalElevation();
-		for (int i = 0; i < lattice.size; i++) if (!terrain.active(i)) surface[i] = input.baseElevation[i];
-		if (channels.naturalCourses) {
-			LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
-			try (var rows = new RowParallel(erosion.threads, input.threadFactory, control)) {
-				network.drawCourses(terrain, surface, input.owned, input.originX, input.originZ, rows, control,
-					StackWorkspace.courses(input, terrain, network));
-			}
-			LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
-		} else {
-			LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
-			LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
-		}
-		control.progress("network", 1.0);
-		long networkBuilt = System.nanoTime();
-
-		FlowRouting routing = retainRouting ? flow : null;
-		float[] correction = new float[lattice.size];
-		byte[] flags = new byte[lattice.size];
-		short[] lakes = new short[lattice.size];
-		if (terrain.lakeCount > Short.MAX_VALUE) throw new IllegalStateException("Fast lake IDs exceed stored-form range");
-		IntPredicate ocean = node -> boundary.kind[node] == HydrologyInput.OCEAN;
-		for (int i = 0; i < lattice.size; i++) {
-			if ((i & 0xffff) == 0) control.check();
-			byte kind = boundary.kind[i];
-			byte f = 0;
-			if (input.owned[i] != 0 && (kind == HydrologyInput.LAND || kind == HydrologyInput.OCEAN)) f |= StoredForm.OWNED;
-			if (ocean.test(i)) f |= StoredForm.OCEAN;
-			else if (!terrain.active(i)) f |= (byte) StoredForm.OUTSIDE;
-			if (terrain.active(i)) {
-				correction[i] = surface[i] - input.baseElevation[i];
-				if (terrain.lakeId.get(i) >= 0) {
-					f |= StoredForm.LAKE;
-					lakes[i] = (short) (terrain.lakeId.get(i) + 1);
+		float[] surface = shared == null ? terrain.finalElevation() : shared.surface(terrain);
+		long networkBuilt;
+		float[] correction;
+		byte[] flags;
+		short[] lakes;
+		RiverDeltas.Rivers rivers = null;
+		try (var rows = new RowParallel(erosion.threads, input.threadFactory, control)) {
+			RiverWork.rows(rows, lattice.height, (from, to) -> {
+				for (int i = from * lattice.width, end = to * lattice.width; i < end; i++) {
+					if (!terrain.active(i)) surface[i] = input.baseElevation[i];
 				}
-				if ((terrain.flags[i] & NodeFlags.FILLED) != 0) f |= StoredForm.FILLED;
-				if (StoredForm.keepsFloor(terrain.flags[i], lattice, ocean, i)) f |= StoredForm.FLOODPLAIN;
-				if (network.nodeOrder[i] != 0) f |= StoredForm.CHANNEL;
+			});
+			if (channels.naturalCourses) {
+				LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
+				var land = shared == null && !RiverPieces.LEVEES.on() ? null
+					: new RiverKinds.Land(flow, rock, input.climateRunoff, input.paleRock, shared == null ? null : shared.changes());
+				network.drawCourses(terrain, surface, input.owned, input.originX, input.originZ, rows, control,
+					StackWorkspace.courses(input, terrain, network), flow, input.erosion, land);
+				LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
+			} else {
+				LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
+				LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
 			}
-			flags[i] = f;
+			if (RiverPieces.LAKES.on()) LakeOutletSill.shape(network, true);
+			if (RiverPieces.BENDS.on() || RiverPieces.LEVEES.on()) RiverLevees.quick(input, terrain, flow, network, surface, rows);
+			else RiverPools.apply(input, terrain, network);
+			GorgeRouting.release(terrain, control);
+			control.progress("network", 1.0);
+			networkBuilt = System.nanoTime();
+			correction = shared == null ? new float[lattice.size] : shared.changes();
+			flags = new byte[lattice.size];
+			lakes = new short[lattice.size];
+			if (terrain.lakeCount > Short.MAX_VALUE) throw new IllegalStateException("Fast lake IDs exceed stored-form range");
+			IntPredicate ocean = node -> boundary.kind[node] == HydrologyInput.OCEAN;
+			float[] load = channels.naturalCourses && RiverDeltas.enabled() ? new float[lattice.size] : null;
+			RiverWork.rows(rows, lattice.height, (from, to) -> {
+				for (int i = from * lattice.width, end = to * lattice.width; i < end; i++) {
+					byte kind = boundary.kind[i];
+					byte f = 0;
+					if (input.owned[i] != 0 && (kind == HydrologyInput.LAND || kind == HydrologyInput.OCEAN)) f |= StoredForm.OWNED;
+					if (ocean.test(i)) f |= StoredForm.OCEAN;
+					else if (!terrain.active(i)) f |= (byte) StoredForm.OUTSIDE;
+					if (terrain.active(i)) {
+						correction[i] = surface[i] - input.baseElevation[i];
+						if (terrain.lakeId.get(i) >= 0) {
+							f |= StoredForm.LAKE;
+							lakes[i] = (short) (terrain.lakeId.get(i) + 1);
+						}
+						if ((terrain.flags[i] & NodeFlags.FILLED) != 0) f |= StoredForm.FILLED;
+						if (StoredForm.keepsFloor(terrain.flags[i], lattice, ocean, i)) f |= StoredForm.FLOODPLAIN;
+						if (network.nodeOrder[i] != 0) f |= StoredForm.CHANNEL;
+					} else correction[i] = 0;
+					flags[i] = f;
+					if (load != null) load[i] = RiverLoad.lost(terrain, correction[i], i);
+				}
+			});
+			if (load != null) {
+				RiverLoad.passOn(flow, load, rows);
+				rivers = RiverDeltas.outlets(terrain, network, flow, load);
+			}
 		}
+		FlowRouting routing = retainRouting ? flow : null;
 		var result = new Result(terrain, network, surface, correction, flags, lakes, rock, conditioning, incision,
 			initialReshaped, initialDrained, deltas.nodes, deltas.volume, 0,
 			deltas.inletVolume,
 			conditioned - start, routed - conditioned, incised - routed, networkBuilt - incised);
-		// The columns of the river network have gone. The one that this takes fits in their place.
-		var rivers = channels.naturalCourses && RiverDeltas.enabled()
-			? RiverDeltas.rivers(input, terrain, network, flow, correction, new float[lattice.size]) : null;
 		return new Routed(result, routing, runoff == null ? null : runoff.receipt(), rivers);
 	}
 

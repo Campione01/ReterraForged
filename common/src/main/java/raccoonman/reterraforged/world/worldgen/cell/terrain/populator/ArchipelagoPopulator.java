@@ -45,6 +45,11 @@ public class ArchipelagoPopulator implements CellPopulator {
 	private Noise baseTerrainDetail;
 	private Noise mountainGullies;
 	private Noise mushroomSelector;
+	private Noise geometryMushrooms;
+	private final boolean extendedRelief;
+	private Noise oceanFloorRidge;
+	private Noise oceanFloorVariance;
+	private Noise summitPerturb;
 
 	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints) {
 		this(settings, levels, controlPoints, 0);
@@ -52,10 +57,20 @@ public class ArchipelagoPopulator implements CellPopulator {
 
 	/** ENHANCED salts every noise with the world seed, so the islands move with it; LEGACY ignores the seed. */
 	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints, int worldSeed) {
+		this(settings, levels, controlPoints, worldSeed, false);
+	}
+
+	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints, int worldSeed, boolean outline) {
+		this(settings, levels, controlPoints, worldSeed, outline, false);
+	}
+
+	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints, int worldSeed,
+			boolean outline, boolean extendedRelief) {
 		this.settings = settings;
 		this.levels = levels;
 		this.controlPoints = controlPoints;
 		this.enhanced = settings.generationMode == IslandGenerationMode.ENHANCED;
+		this.extendedRelief = extendedRelief && this.enhanced;
 		this.coastalJoinEnd = Math.max(controlPoints.coast, NoiseUtil.lerp(controlPoints.shallowOcean, controlPoints.inland, 0.5F));
 		int salt = IslandGenerationPolicy.seedSalt(settings.generationMode, worldSeed);
 
@@ -65,6 +80,9 @@ public class ArchipelagoPopulator implements CellPopulator {
 		Noise sizeN = Noises.simplex(1273 + salt, Math.max(1, Math.round(size * 3.5F / hScale)), 3);
 		sizeN = Noises.warpPerlin(sizeN, 1273 + salt, Math.max(1, Math.round(size * 2.0F / hScale)), 2, size * 0.5F / hScale);
 		sizeN = Noises.warpPerlin(sizeN, 4830 + salt, Math.max(1, Math.round(size * 0.5F / hScale)), 1, size * 0.3F / hScale);
+		if (this.enhanced && outline) {
+			sizeN = Noises.warpPerlin(sizeN, 8932 + salt, Math.max(1, Math.round(size * 0.08F / hScale)), 2, size * 0.15F / hScale);
+		}
 		sizeN = Noises.clamp(sizeN, 0.0F, 1.0F);
 		this.sizeNoise = sizeN;
 		
@@ -90,11 +108,23 @@ public class ArchipelagoPopulator implements CellPopulator {
 		
 		this.mountainSelector = Noises.clamp(Noises.simplex(11867 + salt, Math.max(1, Math.round(size * 1.25F / hScale)), 2), 0.0F, 1.0F);
 		this.volcanoSelector = Noises.clamp(Noises.simplex(22193 + salt, Math.max(1, Math.round(size * 1.75F / hScale)), 2), 0.0F, 1.0F);
+		if (this.extendedRelief) {
+			this.oceanFloorRidge = Noises.perlinRidge(2718 + salt, Math.max(1, Math.round(size * 0.10F * hScale)), 3, 2.0F, 0.85F);
+			this.oceanFloorVariance = Noises.simplex(3141 + salt, Math.max(1, Math.round(size * 2.2F)), 2);
+			this.summitPerturb = Noises.simplex(5107 + salt, Math.max(1, Math.round(size * 0.4F * hScale)), 2);
+		}
 		if (this.enhanced) {
 			this.beachVariance = Noises.simplex(5541 + salt, Math.max(1, Math.round(size * 0.15F / hScale)), 2);
 			this.baseTerrainDetail = Noises.simplex(7712 + salt, Math.max(1, Math.round(size * 0.1F / hScale)), 3);
 			this.mountainGullies = Noises.perlinRidge(9912 + salt, Math.max(1, Math.round(size * 0.06F / hScale)), 3, 2.2F, 0.8F);
 			this.mushroomSelector = Noises.worley(31627 + salt, IslandGenerationPolicy.mushroomSelectorScale(settings.islandSize, settings.islandHorizontalScale));
+			this.geometryMushrooms = this.mushroomSelector;
+			if (outline) {
+				Noise wide = Noises.warpPerlin(this.mushroomSelector, 31637 + salt,
+					Math.max(1, Math.round(size * 2.0F / hScale)), 2, size * 0.5F / hScale);
+				this.mushroomSelector = Noises.warpPerlin(wide, 31649 + salt,
+					Math.max(1, Math.round(size * 0.08F / hScale)), 2, size * 0.15F / hScale);
+			}
 		}
 
 		this.islandErosion = Erosion.LEVEL_4.source();
@@ -102,6 +132,10 @@ public class ArchipelagoPopulator implements CellPopulator {
 		this.beachErosion = Erosion.LEVEL_4.source();
 		this.beachWeirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.source();
 		this.finiteMasks = Suppliers.memoize(() -> this.finiteMasks(MASK_AXIS, MASK_AXIS));
+	}
+
+	public boolean extendedRelief() {
+		return this.extendedRelief;
 	}
 
 	public boolean isEnhanced() {
@@ -137,6 +171,8 @@ public class ArchipelagoPopulator implements CellPopulator {
 			&& finite(this.hillHeight, boxX, boxZ)
 			&& finite(this.ridgeHeight, boxX, boxZ)
 			&& finite(this.volcanoHeight, boxX, boxZ)
+			&& (!this.extendedRelief || (finite(this.oceanFloorRidge, boxX, boxZ)
+				&& finite(this.oceanFloorVariance, boxX, boxZ) && finite(this.summitPerturb, boxX, boxZ)))
 			&& (!this.enhanced || (finite(this.mountainGullies, boxX, boxZ) && finite(this.baseTerrainDetail, boxX, boxZ)));
 	}
 
@@ -164,6 +200,7 @@ public class ArchipelagoPopulator implements CellPopulator {
 		if (NoiseRange.hi(density) <= threshold) return true;
 		long size = NoiseRange.bound(this.sizeNoise, boxX, boxZ, 0);
 		if (NoiseRange.hi(size) <= 0.5F) return true;
+		if (this.extendedRelief) return false;
 		if (!NoiseRange.finite(density) || !NoiseRange.finite(size)) return false;
 		float fade = NoiseUtil.clamp((1.0F - threshold) * 0.5F, 0.04F, 0.12F);
 		float alpha = smoothUpper(0.5F, 1, NoiseRange.hi(size)) * smoothUpper(threshold, threshold + fade, NoiseRange.hi(density));
@@ -238,7 +275,7 @@ public class ArchipelagoPopulator implements CellPopulator {
 			return;
 		}
 		
-		float beachWidth = NoiseUtil.clamp(Math.max(0.05F, this.settings.beachWidth), 0.05F, 0.45F);
+		float beachWidth = NoiseUtil.clamp(Math.max(0.05F, this.settings.beachWidth), 0.05F, this.extendedRelief ? 0.50F : 0.45F);
 		float beachCoverage = NoiseUtil.clamp(this.settings.beachCoverage, 0.0F, 1.0F);
 		float shelfEnd = NoiseUtil.clamp(beachWidth * 0.65F, 0.04F, 0.35F);
 		float beachEnd = NoiseUtil.clamp(shelfEnd + beachWidth * (0.5F + beachCoverage * 1.5F), shelfEnd + 0.05F, 0.85F);
@@ -253,6 +290,13 @@ public class ArchipelagoPopulator implements CellPopulator {
 		float shelfAlpha = smoothStep(0.0F, shelfEnd, islandAlpha);
 		float shelfHeight = NoiseUtil.lerp(oceanHeight, shelfTarget, shelfAlpha);
 		
+		if (this.extendedRelief && islandAlpha < shelfEnd && shelfHeight < this.levels.water) {
+			float fade = smoothStep(0.0F, shelfEnd * 0.3F, islandAlpha)
+				* (1.0F - smoothStep(shelfEnd * 0.8F, shelfEnd, islandAlpha));
+			float strength = NoiseUtil.lerp(1.5F, 6.0F, this.oceanFloorVariance.compute(x, z, 0));
+			float ridge = NoiseUtil.clamp(this.oceanFloorRidge.compute(x, z, 0), 0.0F, 1.0F);
+			shelfHeight = Math.min(this.levels.water, shelfHeight + ridge * strength * fade * this.levels.unit);
+		}
 		float beachAlpha = smoothStep(shelfEnd, beachEnd, islandAlpha);
 		float beachHeight = NoiseUtil.lerp(shelfHeight, this.levels.ground, beachAlpha);
 		
@@ -281,6 +325,12 @@ public class ArchipelagoPopulator implements CellPopulator {
 				targetHeight += this.baseTerrainDetail.compute(x, z, 0) * this.settings.islandHeight * 0.08F;
 			}
 			float landAlpha = smoothStep(beachEnd, 1.0F, islandAlpha);
+			if (this.extendedRelief && landAlpha > 0.0F) {
+				float summit = smoothStep(0.5F, 0.95F, landAlpha);
+				float drift = (this.summitPerturb.compute(x, z, 0) - 0.5F) * 0.42F * summit;
+				float dome = NoiseUtil.lerp(0.30F, landAlpha * landAlpha, landAlpha);
+				targetHeight += reliefHeight * (dome - 1.0F + drift) * mountainGate;
+			}
 			islandHeight = NoiseUtil.lerp(beachHeight, targetHeight, landAlpha);
 		}
 		if (coastalWeight < 1.0F) {
@@ -304,11 +354,17 @@ public class ArchipelagoPopulator implements CellPopulator {
 		} else {
 			cell.terrain = TerrainType.ISLAND;
 		}
-		if (this.enhanced && IslandGenerationPolicy.isMushroomIsland(this.settings.generationMode, cell.terrain, this.mushroomSelector.compute(x, z, 0), this.settings.mushroomIslandChance)) {
-			cell.terrain = TerrainType.MUSHROOM_FIELDS;
+		if (this.enhanced && IslandGenerationPolicy.isMushroomEligible(cell.terrain)) {
+			// CoastalProfile reads the mountain flag. Keep its original rock mask when the biome border moves.
+			Noise selector = geometry ? this.geometryMushrooms : this.mushroomSelector;
+			if (IslandGenerationPolicy.isMushroomIsland(this.settings.generationMode, cell.terrain,
+					selector.compute(x, z, 0), this.settings.mushroomIslandChance)) {
+				cell.terrain = TerrainType.MUSHROOM_FIELDS;
+			}
 		}
 
-		if (!geometry && islandAlpha >= shelfEnd) {
+		if (this.extendedRelief) IslandGenerationPolicy.classifyShore(cell, this.levels, this.controlPoints);
+		if (!geometry && (this.extendedRelief ? cell.height > this.levels.water : islandAlpha >= shelfEnd)) {
 			if (cell.terrain == TerrainType.ISLAND_BEACH) {
 				cell.erosion = this.beachErosion.compute(x, z, 0);
 				cell.weirdness = this.beachWeirdness.compute(x, z, 0);

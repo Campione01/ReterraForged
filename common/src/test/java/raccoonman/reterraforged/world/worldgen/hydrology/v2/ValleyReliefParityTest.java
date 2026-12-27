@@ -378,11 +378,13 @@ class ValleyReliefParityTest {
         var section = new ValleySection(hollows.state, hollows.ox, hollows.oz, in.dz(), in.floor(), in.flags(), in.extra(), hollows.read, 0);
         var panel = new ReliefPanel(in, section, 8 * hollows.h, 0, false, ReliefPanel.TRIALS, SolveControl.NONE);
         var row = new ReliefRow(panel.edge, 128, section, hollows.h, SolveControl.NONE);
+        float[] levels = panel.level;
         var crew = new ReliefCrew(hollows.base, SolveControl.NONE, new ValleyGradeProjection.Counts());
         int most = 0;
         for (int site = 0; site < in.dz().length; site++) {
             if (in.dz()[site] > -4 || !ValleyGradeProjection.dryBasis(in, site)) continue;
             select(panel, site, false, section, crew);
+            assertSame(levels, panel.level);
             for (int low = 0; low < panel.lows(); low++) {
                 row.open(panel, low);
                 for (boolean ended = false; !ended; ) {

@@ -5,10 +5,15 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
+import org.jetbrains.annotations.Nullable;
+
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverCoverPreview;
 
 /**
  * What the progressive READY layer reads of one READY result, open for as long as that result is shown. The point reads may run on
@@ -51,6 +56,12 @@ interface ReadyPreviewSource extends AutoCloseable {
 		final FluvialReader.PointDetail detail = new FluvialReader.PointDetail();
 		final FlowPoint flow = new FlowPoint();
 		final Provisional provisional = new Provisional();
+		RiverCoverPreview cover;
+		boolean snowy;
+
+		void climate(@Nullable CellLookup frame, int column, int row) {
+			this.snowy = frame != null && SideSteps.snowy(frame.lookup(column, row));
+		}
 	}
 
 	/** The provisional raw height of the point being read, as a base for the reader. */

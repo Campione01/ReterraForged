@@ -1,5 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+
 /** Caller-provided, reusable result of one block sample (no allocation per call). One instance per thread. */
 public final class BlockSample {
     public static final byte NONE = 0;
@@ -31,6 +34,8 @@ public final class BlockSample {
     /** Wetted cell of an arm between that land: absolute bed, water at sea level, {@link #channelWidth} set, no {@link #stream}. */
     public static final byte DELTA_ARM = 15;
 
+    /** Neighbour heights for a direct question about one bank or bluff. */
+    public Heightmap terrainSource;
     /** False: the overlay does not decide this block (the rest of this sample is base height and no water). */
     public boolean owned;
     /** Final height in blocks: the bed under water, the ground elsewhere. */
@@ -72,6 +77,8 @@ public final class BlockSample {
     public double sideCut;
     /** Revision 5b: alluvium thickness at the nearest lattice node, blocks (0 where the stored form has none). */
     public double alluvium;
+    /** {@link ColumnClass} of the column, 0 where nothing is known, as everywhere in a landmass without a river table. */
+    public short columnClass;
     /** Accepted world-column placement, or null for the ordinary reader path. */
     public BlockFacts.Column exactColumn;
 
@@ -108,8 +115,33 @@ public final class BlockSample {
     int candidateCount;
     /** The segments around the squares read last, null before the first block near a channel. */
     ChannelWindow[] windows;
+    RiverSill sill;
+    SideField sides;
+    SideSteps steps;
+    BankContacts contacts;
+    CreekSides rillBanks;
+
+    public boolean creekSide() {
+        return (shape & ColumnComposer.CREEK_SIDE) != 0;
+    }
+
+    /** A prepared rill owns its floor even where an approximate height says sea. Core channels and lakes take priority. */
+    public RillPlan.Column placedRill(RillPlan plan, int x, int z) {
+        if (!owned || !plan.isRiverColumnPlan()) return null;
+        if (landform == CHANNEL || landform == OPEN_BRANCH || landform == DELTA_ARM
+                || landform == LAKE || landform == OXBOW || landform == WETLAND && Double.isFinite(water)) return null;
+        return rillAt(plan, x, z);
+    }
+
+    /** A placement read already visited the plan in this row, including the exact centre column. */
+    public RillPlan.Column rillAt(RillPlan plan, int x, int z) {
+        return rillBanks != null && rillBanks.contains(plan, x, z) ? rillBanks.at(x) : plan.at(x, z);
+    }
+
     /** Segment and parameter that wet this block or the neighbour asked for last, and those of the highest neighbour. */
     int waterSegment;
+    /** On a dressed bank, its selected channel before the final land guard. */
+    int bankSegment;
     double waterParameter;
     int ringSegment;
     double ringParameter;
@@ -117,6 +149,11 @@ public final class BlockSample {
     double sideMost;
     double sideShare;
     double sideWide;
+    // Upper limit of a shoulder lift after the ordinary confined cut and toe.
+    double sideRoof = Double.POSITIVE_INFINITY;
+    // Whole blocks from the water, zero inside the bank or outside a shaped valley.
+    int shoulderDistance;
+    BlockSample bankStrip;
     // SECTION keeps the two binding segments separately from the hydrologic winner.
     int highSegment, lowSegment;
     double highT, highEdge, highTop, highBound;
@@ -151,4 +188,6 @@ public final class BlockSample {
     double plannedHeight;
     double terraceStrength;
     double bankFloor;
+    LakeBasin basin;
+    int basinCell;
 }

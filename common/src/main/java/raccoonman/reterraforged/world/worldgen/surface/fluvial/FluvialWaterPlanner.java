@@ -31,7 +31,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan.Role;
  * rule converts what it converts, and an exposed source top freezes where the game freezes it (the caller's {@link Freezer}).
  *
  * Sealing: every dry column next to water is solid from the lowest neighbouring water block to the highest neighbouring settled
- * water block, plus one block of freeboard beside an authored rill. At a tagged plunge the dry bank bounds the pool,
+ * water block. Older rills retain one extra block of freeboard. At a tagged plunge the dry bank bounds the pool,
  * leaving the descending sheet open above its bank. A water column is sealed from the lowest
  * neighbouring water block up to its own bed (which includes plugging its bed). Placement fills air in these ranges.
  *
@@ -210,8 +210,7 @@ public final class FluvialWaterPlanner {
 		// again: its bed block becomes water the pool's source under the ice feeds, so a shallow steep reach stays liquid where the
 		// game freezes the pool above it.
 		// The original CREEK companion promises a liquid path. Tarn reaches use the supplied freezer.
-		Freezer settlement = !hasRills || freezer == Freezer.NEVER ? freezer
-			: (x, y, z) -> !columns.at(x, z).legacyRill() && freezer.freezes(x, y, z);
+		Freezer settlement = FluvialFreezePolicy.settlement(columns, freezer);
 		FluvialWaterSettler.Freezer freezes = settlement::freezes;
 		FluvialWaterSettler settler;
 		if (trial) {
@@ -262,11 +261,11 @@ public final class FluvialWaterPlanner {
 					int top = settledTop(settler, columns, landform, neighbour, originX, originZ, sizeX);
 					if (top != Integer.MIN_VALUE) {
 						lowestBottom = Math.min(lowestBottom, bed[neighbour] + 1);
-						boolean rillRim = surface[index] == WaterSurfaceResolver.NO_WATER && landform[neighbour] == FluvialLandform.RILL;
-						if (rillRim && columns.at(originX + neighbour % sizeX, originZ + neighbour / sizeX).role == Role.PLUNGE) {
-							top = surface[neighbour];
+						if (surface[index] == WaterSurfaceResolver.NO_WATER && landform[neighbour] == FluvialLandform.RILL) {
+							Column side = columns.at(originX + neighbour % sizeX, originZ + neighbour / sizeX);
+							if (side.landform == FluvialLandform.RILL) top = (side.role == Role.PLUNGE ? side.top : top) + 1;
 						}
-						highestTop = Math.max(highestTop, rillRim ? top + 1 : top);
+						highestTop = Math.max(highestTop, top);
 					}
 				}
 				int top = surface[index] == WaterSurfaceResolver.NO_WATER ? Integer.MIN_VALUE : settledTop(settler, columns, landform, index, originX, originZ, sizeX);
@@ -287,10 +286,12 @@ public final class FluvialWaterPlanner {
 					// Flowing water can later become a source, so keep the same weather decision at its generated top.
 					boolean iceCap = profile[profile.length - 1] == WaterPlan.ICE;
 					int blockX = minBlockX + x, blockZ = minBlockZ + z;
-					if (rill && columns.at(blockX, blockZ).legacyRill()) {
+					Column sampled = columns.at(blockX, blockZ);
+					boolean openChannel = sampled.riverSurface() && !iceCap;
+					if (rill && sampled.legacyRill()) {
 						plan.keepLiquid(column);
-					} else if (!rill && (iceCap || freezer.freezes(blockX, top, blockZ)) && !freezer.keepsIce(blockX, top, blockZ, landform[index],
-							columns.at(blockX, blockZ).lakeLandBiome())) {
+					} else if (!rill && (sampled.mouthWater() || (iceCap || freezer.freezes(blockX, top, blockZ))
+							&& (openChannel || !freezer.keepsIce(blockX, top, blockZ, landform[index], sampled.lakeLandBiome())))) {
 						plan.keepLiquid(column);
 						if (iceCap) {
 							profile[profile.length - 1] = profile.length == 1 ? WaterPlan.SOURCE_OVER_UNCHANGED_BED : WaterPlan.SOURCE;
@@ -979,11 +980,12 @@ public final class FluvialWaterPlanner {
 		return ((long) (x - minBlockX + 1024) << 42) | ((long) (z - minBlockZ + 1024) << 21) | (y + 1024);
 	}
 
-	private record Column(int top, int bed, byte landform, @Nullable Biome lakeLandBiome, Role role) {
-		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null, Role.CREEK);
+	record Column(int top, int bed, byte landform, @Nullable Biome lakeLandBiome, Role role, boolean mouthWater,
+			boolean riverSurface, boolean smallPool) {
+		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null, Role.CREEK, false, false, false);
 
 		boolean legacyRill() {
-			return this.landform == FluvialLandform.RILL && this.role == Role.CREEK;
+			return FluvialLandform.isRill(this.landform) && this.role == Role.CREEK;
 		}
 	}
 
@@ -1023,12 +1025,14 @@ public final class FluvialWaterPlanner {
 		private Column read(int x, int z) {
 			Cell cell = this.sampler.sample(x, z);
 			int top = WaterSurfaceResolver.surfaceY(cell, this.levels);
-			return top == WaterSurfaceResolver.NO_WATER ? Column.DRY
-				: new Column(top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform, cell.fluvialLakeLandBiome,
-					cell.fluvialRill == null ? Role.CREEK : cell.fluvialRill.role());
+			if (top == WaterSurfaceResolver.NO_WATER) return Column.DRY;
+			boolean riverSurface = cell.fluvialSurface() && cell.fluvialLandform == FluvialLandform.CHANNEL;
+			return new Column(top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform, cell.fluvialLakeLandBiome,
+				cell.fluvialRill == null ? Role.CREEK : cell.fluvialRill.role(), cell.fluvialMouthWater(),
+				riverSurface, riverSurface && FluvialFreezePolicy.smallPool(cell));
 		}
 
-		private Column at(int x, int z) {
+		Column at(int x, int z) {
 			int lx = x - this.originX, lz = z - this.originZ;
 			if (lx >= 0 && lz >= 0 && lx < this.size && lz < this.size) {
 				return this.halo[lx + lz * this.size];
@@ -1053,12 +1057,14 @@ public final class FluvialWaterPlanner {
 		}
 
 		byte landform(int x, int z) {
-			return this.at(x, z).landform();
+			// Settlement and placement share the rill rules. Only a side seal reads the original creek mark.
+			byte mark = this.at(x, z).landform();
+			return mark == FluvialLandform.CREEK ? FluvialLandform.RILL : mark;
 		}
 
 		boolean lakeFeedsRill(int x, int z) {
 			Column rill = this.at(x, z);
-			if (rill.landform() != FluvialLandform.RILL) {
+			if (!FluvialLandform.isRill(rill.landform())) {
 				return false;
 			}
 			for (int k = 0; k < 4; k++) {

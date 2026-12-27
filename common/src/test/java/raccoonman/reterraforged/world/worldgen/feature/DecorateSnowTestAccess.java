@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.feature;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
@@ -16,5 +17,9 @@ public final class DecorateSnowTestAccess {
 
 	public static void erodeSnow(ChunkAccess chunk, BlockPos.MutableBlockPos pos) {
 		DecorateSnowFeature.erodeSnow(chunk, pos);
+	}
+
+	public static void raise(GeneratorContext context, ChunkAccess chunk) {
+		SnowLayers.raise(context, null, chunk);
 	}
 }

@@ -7,6 +7,7 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.densityfunction.AirProof;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 public interface RTFRandomState {
@@ -35,6 +36,12 @@ public interface RTFRandomState {
 	 */
 	@Nullable
 	default net.minecraft.world.level.biome.BiomeSource biomeSource() {
+		return null;
+	}
+
+	/** Shows where the chunks of this state hold only air; null before initialize or when its noise router cannot be read. */
+	@Nullable
+	default AirProof airProof() {
 		return null;
 	}
 

@@ -27,6 +27,8 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGlance;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
@@ -99,7 +101,11 @@ public final class HydrologySearch {
 		final Set<Request> requests = new HashSet<>(MAX_REQUESTS);
 		/** Whether it asks for the hydrology it misses. A search far beyond the player only reads what is decided already. */
 		boolean asksForHydrology = true;
+		boolean debug;
 		Reading reading = Reading.UNFILTERED;
+		@Nullable BiomeGlance glance;
+		@Nullable WorldLookup bankOwner;
+		@Nullable BiomePatches.Search banks;
 		/** For {@link Reading#GENERATED}: the tiles that only this search has. */
 		@Nullable DecidedTiles tiles;
 		/** What a structure search has read of the land: the height probes of a structure look at the same places over and over. */
@@ -250,6 +256,24 @@ public final class HydrologySearch {
 		return enter(query);
 	}
 
+	/** A single diagnostic sample, isolated from generation and from any search on the caller. */
+	public static Cell debugCell(FluvialOverlay overlay, WorldLookup lookup, int x, int z) {
+		try (var scope = openBiomeLocate(null, overlay, () -> false)) {
+			current().debug = true;
+			try {
+				return columnCell(lookup, x, z);
+			} catch (Unavailable cold) {
+				try (var land = readLand()) {
+					return columnCell(lookup, x, z);
+				}
+			}
+		}
+	}
+
+	public static boolean debug() {
+		return current().debug;
+	}
+
 	/**
 	 * A search for structures under the same rules as {@link #openBiomeLocate}. It reads what chunk generation will read
 	 * ({@link Reading#GENERATED}), or {@link #readLand}.
@@ -290,6 +314,33 @@ public final class HydrologySearch {
 			query.reading = before;
 			query.column.lookup = null;
 		};
+	}
+
+	/** A biome search can reject a column only after trying all the outcomes of its ground vote. */
+	static Scope glance() {
+		Query query = current();
+		if (query == null) return NO_SCOPE;
+		if (query.glance == null) query.glance = new BiomeGlance();
+		return query.glance.active() ? NO_SCOPE : query.glance.begin();
+	}
+
+	public static @Nullable BiomeGlance alternatives() {
+		Query query = current();
+		return query != null && query.glance != null && query.glance.active() ? query.glance : null;
+	}
+
+	public static boolean glances() {
+		return alternatives() != null;
+	}
+
+	/** One unfiltered bank window for this search only. A different lookup has a different source. */
+	public static BiomePatches.Window banks(WorldLookup lookup, int x, int z) {
+		Query query = current();
+		if (query.banks == null || query.bankOwner != lookup) {
+			query.banks = lookup.searchBanks(query.glance != null);
+			query.bankOwner = lookup;
+		}
+		return query.banks.at(x, z);
 	}
 
 	/** Gives the land read last within {@link #readLand} the climate of water in the same place, for the reads that follow there. */

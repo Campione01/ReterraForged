@@ -35,7 +35,7 @@ final class ReliefPanel {
     private final int h, width, reach, trials;
     /** Native and composed heights, and the levels of the composed ones. */
     final float[] raw, ground;
-    float[] level;
+    final float[] level;
     /** Native depths. Infinite where a cell was severe before the first row, for it may stay so. */
     final float[] natural;
     // Labels the composed layer and knows its crests. The rows do not need it.
@@ -101,6 +101,7 @@ final class ReliefPanel {
         raw = new float[edge * edge];
         ground = new float[raw.length];
         natural = new float[raw.length];
+        level = new float[raw.length];
         cut = new float[knots * knots];
         bed = new float[cut.length];
         touched = new BitSet(cut.length);
@@ -168,8 +169,7 @@ final class ReliefPanel {
             System.arraycopy(in.floor(), r * width + from, bed, q, to - from);
         }
         section.window(cut, bed, column, row, knots);
-        flood = ValleyFlood.withoutEnds(edge, control);
-        level = flood.level;
+        if (flood == null) flood = ValleyFlood.overLevels(edge, control, level);
         touched.clear();
         selected.clear();
         count = stalled = eventCount = changes = attempted = floods = useful = 0;
@@ -209,9 +209,11 @@ final class ReliefPanel {
     /** Selects the lows. Afterwards there are some to try, or the {@link #outcome} is there. */
     void select() {
         int result = selected();
-        flood = null;
         if (result < 2) finish(result);
     }
+
+    /** The row phase can reclaim the two integer planes after selection. */
+    void lendFlood() { flood = null; }
 
     Outcome outcome() { return outcome; }
 

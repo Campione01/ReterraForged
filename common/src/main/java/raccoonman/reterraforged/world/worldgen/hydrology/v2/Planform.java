@@ -674,7 +674,7 @@ public final class Planform {
         if (key.epoch() < 1 || key.age() != settings.landscapeAge()) throw new IllegalArgumentException("Invalid migration epoch");
         int start = (int) ((long) p.iterations * (key.epoch() - 1) / key.age());
         int end = (int) ((long) p.iterations * key.epoch() / key.age());
-        return PlanformStream.migrateEpoch(key, reach, p, settings.meander(), end - start, corridor);
+        return EpochPlanformMotion.migrateEpoch(key, reach, p, settings.meander(), end - start, corridor);
     }
 
     static java.util.List<EpochReach> orderedEligible(java.util.List<EpochReach> eligible) {

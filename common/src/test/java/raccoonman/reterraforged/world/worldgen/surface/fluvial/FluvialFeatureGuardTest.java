@@ -31,6 +31,7 @@ import net.minecraft.world.level.levelgen.feature.configurations.UnderwaterMagma
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
@@ -153,6 +154,108 @@ class FluvialFeatureGuardTest {
 		assertTrue(FluvialFeatureGuard.refuses(context, Feature.TREE, null, at(wet)), "the game's tree in a wetted column");
 		assertTrue(FluvialFeatureGuard.refuses(context, Feature.HUGE_RED_MUSHROOM, null, at(wet)), "a huge mushroom in a wetted column");
 		assertFalse(FluvialFeatureGuard.refuses(context, Feature.TREE, null, at(dry)));
+	}
+
+	@Test
+	void aLagoonKeepsTrunksAndIceOutEvenWithNoRiverWaterToPlace() {
+		var levels = FluvialWaterPlacementTest.levels;
+		var context = FluvialWaterPlacementTest.context(new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return z == 15 && x >= -16 && x <= 0; }
+
+			@Override
+			public void mark(Cell cell, float x, float z) {
+				FluvialMarks.dry(cell, FluvialLandform.SEA);
+				cell.fluvialFlags = x != -2 ? Cell.RIVER_SURFACE : 0;
+				if (x >= -1) cell.fluvialFlags |= Cell.MOUTH_WATER;
+				if (cell.fluvialMouthWater()) FluvialMarks.mouthWater(cell);
+			}
+
+			@Override
+			public boolean compose(Cell cell, float x, float z) {
+				cell.height = levels.scale(levels.waterY - 2);
+				return true;
+			}
+		});
+		BlockPos lagoon = new BlockPos(-1, levels.waterY, 15);
+		assertTrue(FluvialFeatureGuard.refuses(context, Feature.TREE, null, lagoon));
+		assertFalse(FluvialFeatureGuard.refuses(context, Feature.TREE, null, lagoon.west()), "old sea");
+		assertFalse(FluvialFeatureGuard.refuses(context, Feature.TREE, null, lagoon.west(2)), "ordinary new sea");
+		assertTrue(TemplateFeature.standsInRiver(context, lagoon.west(), new long[] { TRUNK[0], ChunkPos.asLong(1, 0) }));
+		assertTrue(FluvialFeatureGuard.refuses(context, Feature.ICEBERG, null, lagoon.west(11)));
+		assertFalse(FluvialFeatureGuard.refuses(context, Feature.ICEBERG, null, lagoon.west(12)));
+		assertFalse(FluvialFeatureGuard.refusesRock(context, lagoon.getX(), lagoon.getZ()), "rock clearance is unchanged");
+		assertTrue(FluvialFeatureGuard.keepsPillarOut(context, -1, 15));
+		assertFalse(FluvialFeatureGuard.keepsPillarOut(context, -2, 15));
+		var chunk = new FreezeTestChunk(new ChunkPos(-1, 0), FluvialWaterPlacementTest.plains.getBiome(lagoon));
+		for (BlockPos pos : List.of(lagoon, lagoon.below(), lagoon.west(), lagoon.west(2), lagoon.west(15))) {
+			chunk.setBlockState(pos, Blocks.WATER.defaultBlockState(), false);
+		}
+		assertFalse(FluvialWaterPlacement.place(chunk, FluvialWaterPlacementTest.snowy, context, FluvialWaterPlacementTest.STONE));
+		var reader = chunk.reader();
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(reader, lagoon));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(reader, lagoon.below()));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(reader, lagoon.west()));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(reader, lagoon.west(2)));
+		assertTrue(FluvialFreezePolicy.allowsVanillaFreeze(reader, lagoon.west(15)), "the halo at x = 0 cannot mark x = -16");
+	}
+
+	@Test
+	void iceSpikesSkipOnlyOriginsInWideMouthsAndLagoons() {
+		var levels = FluvialWaterPlacementTest.levels;
+		var context = FluvialWaterPlacementTest.context(new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return z == 8 && x >= 6 && x <= 9; }
+
+			@Override
+			public void mark(Cell cell, float x, float z) {
+				if (x < 8) FluvialMarks.dry(cell, FluvialLandform.SEA);
+				else FluvialMarks.channel(cell, 24);
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				if (x == 7 || x == 8) cell.fluvialFlags |= Cell.MOUTH_WATER;
+			}
+
+			@Override
+			public boolean compose(Cell cell, float x, float z) {
+				cell.height = levels.scale(levels.waterY - 2);
+				if (x >= 8) cell.fluvialWaterLevel = levels.water;
+				return true;
+			}
+		});
+		BlockPos lagoon = new BlockPos(7, levels.waterY, 8);
+		BlockPos mouth = lagoon.east();
+		assertTrue(FluvialFeatureGuard.refuses(context, Feature.ICE_SPIKE, NoneFeatureConfiguration.INSTANCE, lagoon));
+		assertTrue(FluvialFeatureGuard.refuses(context, Feature.ICE_SPIKE, NoneFeatureConfiguration.INSTANCE, mouth));
+		assertFalse(FluvialFeatureGuard.refuses(context, Feature.ICE_SPIKE, NoneFeatureConfiguration.INSTANCE, lagoon.west()), "open sea");
+		assertFalse(FluvialFeatureGuard.refuses(context, Feature.ICE_SPIKE, NoneFeatureConfiguration.INSTANCE, mouth.east()), "ordinary channel");
+		assertFalse(FluvialFeatureGuard.refuses(FluvialWaterPlacementTest.context(null), Feature.ICE_SPIKE, NoneFeatureConfiguration.INSTANCE, mouth));
+	}
+
+	@Test
+	void aWideMouthStaysOpenBesideASnowyRiver() {
+		var levels = FluvialWaterPlacementTest.levels;
+		Cell cell = new Cell();
+		var snowy = FluvialWaterPlacementTest.snowy;
+		WaterPlan plan = FluvialWaterPlanner.plan(levels, (x, z) -> {
+			// Both test columns face dry land. Only the non-mouth rim may keep its ice.
+			if (z < 8) {
+				cell.reset();
+				cell.height = levels.scale(levels.waterY + 1);
+				return cell;
+			}
+			FluvialMarks.channel(cell.reset(), 24);
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			if (x < 8) cell.fluvialFlags |= Cell.MOUTH_WATER;
+			cell.height = levels.scale(levels.waterY - 2);
+			cell.fluvialWaterLevel = levels.water;
+			return cell;
+		}, 0, 0, FluvialWaterPlacement.freezer(snowy));
+		BlockPos mouth = new BlockPos(7, levels.waterY, 8);
+		var chunk = new FreezeTestChunk(new ChunkPos(0, 0), FluvialWaterPlacementTest.plains.getBiome(mouth));
+		FluvialWaterPlacement.apply(chunk, snowy, plan, FluvialWaterPlacementTest.STONE);
+		assertSame(Blocks.WATER, chunk.getBlockState(mouth).getBlock());
+		assertSame(Blocks.ICE, chunk.getBlockState(mouth.east()).getBlock());
+		assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(chunk.reader(), mouth));
+		assertEquals(plan.bed(WaterPlan.column(8, 8)), plan.bed(WaterPlan.column(7, 8)));
+		assertEquals(plan.waterTop(WaterPlan.column(8, 8)), plan.waterTop(WaterPlan.column(7, 8)));
 	}
 
 	@Test

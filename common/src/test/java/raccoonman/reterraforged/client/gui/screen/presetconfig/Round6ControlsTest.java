@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,15 +25,14 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Active;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Choice;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Inactive;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.InactiveReason;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Key;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Page;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Pending;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Section;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 class Round6ControlsTest {
 	@BeforeAll
@@ -42,13 +40,12 @@ class Round6ControlsTest {
 		TestContexts.bootstrapMinecraft();
 	}
 
-	// The contract's map: Landscape Age is the one new shaping control of the main page, the four multipliers are advanced; the
-	// world policy sits under World creation on the main page and the neighbour budget under Preparation on the advanced one.
+	// The contract's map: Landscape Age is the one new shaping control of the main page, the four multipliers are advanced and the
+	// neighbour budget sits under Preparation beside them.
 	@Test
 	void eachFieldIsInThePageSectionItsDescriptorNames() {
 		var settings = FluvialErosionSettings.makeDefault();
 		assertEquals(List.of(Key.LANDSCAPE_AGE), keys(Round6Controls.page(Page.MAIN, Section.NONE, settings, () -> {})));
-		assertEquals(List.of(Key.WORLD_POLICY), keys(Round6Controls.page(Page.MAIN, Section.WORLD_CREATION, settings, () -> {})));
 		assertEquals(List.of(Key.SEDIMENT, Key.MEANDER_ACTIVITY, Key.HISTORY, Key.DENSITY),
 			keys(Round6Controls.page(Page.ADVANCED, Section.NONE, settings, () -> {})));
 		assertEquals(List.of(Key.TIME_BUDGET_SECONDS), keys(Round6Controls.page(Page.ADVANCED, Section.PREPARATION, settings, () -> {})));
@@ -59,13 +56,13 @@ class Round6ControlsTest {
 	void aPendingFieldIsInactiveAndSaysWhatItsValueDoesMeanwhile() throws Exception {
 		var settings = FluvialErosionSettings.makeDefault();
 		List<Round6Controls.Round6Control> controls = all(settings, () -> {}, Set.of());
-		assertEquals(7, controls.size());
+		assertEquals(6, controls.size());
 		Map<Key, Integer> deltas = Map.of(Key.LANDSCAPE_AGE, 12, Key.SEDIMENT, 12, Key.MEANDER_ACTIVITY, 12, Key.HISTORY, 12,
 			Key.DENSITY, 12);
 		assertEquals(deltas.keySet(), controls.stream().filter(Round6Controls.Round6Control::pending).map(Round6Controls.Round6Control::key)
-			.collect(java.util.stream.Collectors.toSet()), "every F2 field but the world policy and the neighbour budget is pending");
+			.collect(java.util.stream.Collectors.toSet()), "every F2 field but the neighbour budget is pending");
 		for (var control : controls) {
-			if (control.key() == Key.WORLD_POLICY || control.key() == Key.TIME_BUDGET_SECONDS) {
+			if (control.key() == Key.TIME_BUDGET_SECONDS) {
 				continue;
 			}
 			var descriptor = FluvialSettingCatalog.descriptor(control.key()).control().orElseThrow();
@@ -122,42 +119,6 @@ class Round6ControlsTest {
 		}
 	}
 
-	// The policy shows the preset's own value under the catalog's option keys, whose tokens are the policies' serialized names.
-	@Test
-	void theWorldPolicyShowsThePresetsPolicy() {
-		var settings = FluvialErosionSettings.makeDefault();
-		settings.worldPolicy = FluvialWorldPolicy.PRECOMPUTED_SET_ONLY;
-		var control = FluvialSettingCatalog.descriptor(Key.WORLD_POLICY).control().orElseThrow();
-		var choice = (Choice<?>) control.parameter();
-		assertEquals(Arrays.stream(FluvialWorldPolicy.values()).map(FluvialWorldPolicy::getSerializedName).toList(), choice.values());
-		var policy = Round6Controls.page(Page.MAIN, Section.WORLD_CREATION, settings, () -> {}).get(0);
-		assertEquals(CommonComponents.optionNameValue(Component.translatable(control.labelKey()),
-			Component.translatable("reterraforged.gui.fluvial.world_policy.precomputed_set_only")), policy.widget().getMessage());
-		assertEquals(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY, settings.worldPolicy, "showing the policy leaves it as saved");
-	}
-
-	// Start reads the policy (spawn-first for exploration worlds), so the control is live: it says no "not active yet", its help is
-	// the attribution line alone, and a step stores the next policy in the preset and reports the change.
-	@Test
-	void theWorldPolicyIsActiveAndEditsThePreset() throws Exception {
-		var settings = FluvialErosionSettings.makeDefault();
-		AtomicInteger changes = new AtomicInteger();
-		var policy = Round6Controls.page(Page.MAIN, Section.WORLD_CREATION, settings, changes::incrementAndGet).get(0);
-		var control = FluvialSettingCatalog.descriptor(Key.WORLD_POLICY).control().orElseThrow();
-		assertEquals(new Active(), policy.status());
-		assertFalse(policy.pending());
-		assertTrue(policy.widget().active, "the policy can be changed");
-		assertEquals(CommonComponents.optionNameValue(Component.translatable(control.labelKey()),
-			Component.translatable("reterraforged.gui.fluvial.world_policy.follows_exploration")), policy.widget().getMessage(),
-			"the policy shows without the not-active-yet mark");
-		assertEquals(Set.of(control.helpKey()), RealisticControlsTest.keys(RealisticControlsTest.message(policy.widget().getTooltip())),
-			"the help is the attribution line without a pending note");
-		FluvialWorldPolicy before = settings.worldPolicy;
-		((CycleButton<?>) policy.widget()).mouseScrolled(0.0D, 0.0D, 0.0D, -1.0D);
-		assertNotEquals(before, settings.worldPolicy, "a step stores the next policy in the preset");
-		assertEquals(1, changes.get(), "the edit is reported once");
-	}
-
 	// Outside a fixed set of several islands Start does not read the budget: the control shows the session's value, stays inactive
 	// and its help says when it is used.
 	@Test
@@ -175,9 +136,36 @@ class Round6ControlsTest {
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_TIME_BUDGET_SECONDS, "90"), Round6Controls.seconds(90));
 	}
 
-	// FAST skips the five shaping fields: they grey out with the reason in their help, keep their values and labels, and come back
-	// when FAST is turned off, without the page being built again.
 	@Test
+	void quickChannelStartsUseOnlyTheDensitySliderOfTheShapingFields() {
+		String property = "rtf.fluvial." + RiverPieces.STARTS.key();
+		String old = System.setProperty(property, "true");
+		try {
+			var settings = FluvialErosionSettings.makeDefault();
+			settings.fastMode = true;
+			var fields = FluvialSettingCatalog.ROUND6_FIELDS;
+			for (Key key : fields) {
+				var status = Round6Controls.status(key, settings, fields, Round6Controls.RequestOptions.NONE);
+				assertEquals(key == Key.DENSITY ? new Active() : new Inactive(InactiveReason.BYPASSED_IN_FAST), status, key.name());
+			}
+			assertTrue(Round6Controls.status(Key.DENSITY, settings, Set.of(), Round6Controls.RequestOptions.NONE) instanceof Pending);
+			var density = Round6Controls.page(Page.ADVANCED, Section.NONE, settings, () -> {}).stream()
+				.filter(control -> control.key() == Key.DENSITY).findFirst().orElseThrow();
+			assertTrue(density.widget().active);
+			var slider = (Round6Controls.FactorSlider) density.widget();
+			slider.setX(0);
+			slider.setWidth(208);
+			slider.onClick(208.0D, 0.0D);
+			assertEquals(FluvialErosionSettings.DENSITY_TICKS_MAX, settings.densityTicks);
+		} finally {
+			if (old == null) System.clearProperty(property);
+			else System.setProperty(property, old);
+		}
+	}
+
+	// Without channel starts FAST greys all five fields. Turning it off restores them without rebuilding the page.
+	@Test
+	@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 	void fastGreysTheShapingFieldsAndTheyFollowTheToggle() throws Exception {
 		var settings = FluvialErosionSettings.makeDefault();
 		settings.fastMode = true;
@@ -195,8 +183,6 @@ class Round6ControlsTest {
 			assertEquals(Set.of(help, RTFTranslationKeys.GUI_FLUVIAL_INACTIVE_FAST), RealisticControlsTest.keys(RealisticControlsTest.message(control.widget().getTooltip())));
 			labels.put(control.key(), control.widget().getMessage());
 		}
-		var policy = Round6Controls.page(Page.MAIN, Section.WORLD_CREATION, settings, () -> {}, active).get(0);
-		assertTrue(policy.usable(), "FAST does not touch the world policy");
 
 		settings.fastMode = false;
 		for (var control : shaping) {
@@ -265,9 +251,6 @@ class Round6ControlsTest {
 		JsonObject chinese = TranslationCoverageTest.lang("zh_cn");
 		Map<String, String[]> exact = Map.of(
 			"reterraforged.gui.slider.fluvial.landscapeAge", new String[] { "Landscape Age", "地貌年龄" },
-			"reterraforged.gui.fluvial.world_policy", new String[] { "World Hydrology Policy", "世界水文策略" },
-			"reterraforged.gui.fluvial.world_policy.follows_exploration", new String[] { "Follow Exploration", "随探索计算" },
-			"reterraforged.gui.fluvial.world_policy.precomputed_set_only", new String[] { "Precomputed Set Only", "仅使用预计算岛屿" },
 			"reterraforged.gui.fluvial.prepare.time_budget", new String[] { "Neighbor Time Limit", "邻岛预计算时限" });
 		for (var text : exact.entrySet()) {
 			assertEquals(text.getValue()[0], english.get(text.getKey()).getAsString(), "en_us " + text.getKey());

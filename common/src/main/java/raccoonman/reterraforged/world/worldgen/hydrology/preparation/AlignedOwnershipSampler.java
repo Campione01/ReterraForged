@@ -7,6 +7,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.InlandTerrainBounds;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.SubgridLandSearch;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 
@@ -25,7 +26,8 @@ final class AlignedOwnershipSampler {
 	private final TerrainBatch terrain;
 	private final BooleanSupplier cancelled;
 	private final boolean[] wet = new boolean[256];
-	private final byte[] labels = new byte[256];
+	private final byte[] endpoints = new byte[256];
+	private final GeodesicLandRegions.LandBits gridLand;
 	private final SubgridLandSearch search = new SubgridLandSearch();
 	private OwnershipRequestBatch requests;
 	private int outside;
@@ -33,7 +35,8 @@ final class AlignedOwnershipSampler {
 	AlignedOwnershipSampler(Heightmap map, LandmassOwnership geometry, TerrainBatch terrain, BooleanSupplier cancelled) {
 		this.map = map;
 		this.geometry = geometry;
-		this.surface = new LandBlocks(map, terrain);
+		this.gridLand = geometry.landBits();
+		this.surface = new LandBlocks(map, terrain, this.gridLand);
 		this.terrain = terrain;
 		this.cancelled = cancelled;
 	}
@@ -71,26 +74,34 @@ final class AlignedOwnershipSampler {
 					int x = grid.blockX(site % width), z = grid.blockZ(site / width);
 					int sx = aligned(x), sz = aligned(z);
 					byte label = this.geometry.label(sx, sz);
-					this.labels[lane] = label;
 					candidates[site] = label > 0 ? DIRECT : 0;
 					if (dry || (sx == x && sz == z)) continue;
-					if (this.requests == null) this.requests = new OwnershipRequestBatch(this.map, this.terrain);
-					this.requests.path(lane, x, z, sx, sz, true, label != 0);
+					int step = CanonicalLandmassResolver.CONNECTION_SPACING;
+					byte endpoint = label != 0 ? 1 : (byte) this.gridLand.peek(sx / step, sz / step);
+					this.endpoints[lane] = endpoint;
 					queued = true;
+					// A submerged endpoint defeats both cardinal paths. The full search
+					// still has to decide the nearest owned site and all equal-distance ties.
+					if (endpoint == 0) {
+						this.wet[lane] = true;
+						continue;
+					}
+					if (this.requests == null) this.requests = new OwnershipRequestBatch(this.map, this.terrain);
+					this.requests.path(lane, x, z, sx, sz, true, endpoint == 1);
 				}
 			}
 		}
 		if (!queued) return;
-		this.requests.resolve(this.wet, this.cancelled);
+		if (this.requests != null) this.requests.resolve(this.wet, this.cancelled);
 		for (int i = 0; i < n; i++) {
-			if (!this.wet[i]) continue;
+			if (!this.wet[i] || this.endpoints[i] == 0) continue;
 			int x = grid.blockX(sites[i] % width), z = grid.blockZ(sites[i] / width);
 			int sx = aligned(x), sz = aligned(z);
 			if (sx == x || sz == z) continue;
 			this.wet[i] = false;
-			this.requests.path(i, x, z, sx, sz, false, this.labels[i] != 0);
+			this.requests.path(i, x, z, sx, sz, false, this.endpoints[i] == 1);
 		}
-		this.requests.resolve(this.wet, this.cancelled);
+		if (this.requests != null) this.requests.resolve(this.wet, this.cancelled);
 		for (int i = 0; i < n; i++) {
 			if (this.wet[i]) {
 				int site = sites[i];

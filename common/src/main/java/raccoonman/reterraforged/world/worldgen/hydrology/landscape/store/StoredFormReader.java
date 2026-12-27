@@ -29,6 +29,10 @@ public interface StoredFormReader {
 	record Content(RasterContainer.VerifiedIndex raster, @Nullable LandmassEntry.OwnedBox ownedBox) {
 	}
 
+	/** What {@link #verifyWritten} found, and what the block rows take when the same workers {@link #open} the files. */
+	record WrittenContent(Content content, StoredFormFiles.RowsRoom rows) {
+	}
+
 	/**
 	 * Verifies the raster and the vectors in full (envelopes, every tile, the vectors' schema), decodes them and requires the content
 	 * hash the raster header names.
@@ -42,8 +46,8 @@ public interface StoredFormReader {
 	 * @param files the keys of the two files; the raster may still lie at a place of its own
 	 * @throws IOException a file is damaged or holds something else than the form
 	 */
-	Content verifyWritten(HydrologyArtifactStore artifacts, Path raster, StoredFormFiles.Written files, StoredForm form, HydrologyParallelism workers)
-		throws IOException;
+	WrittenContent verifyWritten(HydrologyArtifactStore artifacts, Path raster, StoredFormFiles.Written files, StoredForm form,
+		HydrologyParallelism workers) throws IOException;
 
 	/**
 	 * Builds the read layer of one landmass over a raster index that was already verified: its tiles load on demand through a cache

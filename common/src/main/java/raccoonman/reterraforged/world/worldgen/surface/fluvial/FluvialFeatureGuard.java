@@ -31,7 +31,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
  * radius of the origin: our ice is in place before features run, so the OCEAN_FLOOR_WG heightmap stands on the ice and the water
  * under it passes the feature's "two blocks below the floor" test, which in the game only underground water does. The game's
  * iceberg is refused when a wetted column lies within {@link #ICEBERG_REACH} blocks of its origin: it builds its ice there from
- * the sea's level down, over a river mouth too, and would fill the channel's bed. The game's
+ * the sea's level down, over a river mouth too, and would fill the channel's bed. Trunks, icebergs and the game's ice spikes
+ * also stay out of the water of wide mouths and lagoons. The game's
  * seagrass, tall seagrass and kelp do not see flowing water in a wetted column as water ({@link #hidesFlowingWater}), so they grow
  * in still (source) water only and never turn a planned flowing block into a source; nor still water with flowing or falling water
  * within one block, so no plant stands in a pocket beside a cascade. A rill's narrow source is also kept clear. Everything else is left alone (disks, lily
@@ -59,7 +60,17 @@ public final class FluvialFeatureGuard {
 			return refusesRock(context, origin.getX(), origin.getZ());
 		}
 		if (feature instanceof IcebergFeature) {
-			return refusesNear(context, origin.getX(), origin.getZ(), ICEBERG_REACH);
+			return refusesNear(context, origin.getX(), origin.getZ(), ICEBERG_REACH, true);
+		}
+		if (feature == Feature.ICE_SPIKE) {
+			FluvialOverlay overlay = context.fluvialOverlay();
+			int x = origin.getX(), z = origin.getZ();
+			if (overlay == null || !overlay.intersects(x, z, x, z)) {
+				return false;
+			}
+			Cell cell = new Cell();
+			context.lookup.applyCell(cell, x, z, false, false);
+			return cell.fluvialSurface() && cell.fluvialMouthWater();
 		}
 		if (feature instanceof UnderwaterMagmaFeature) {
 			int radius = config instanceof UnderwaterMagmaConfiguration magma ? magma.placementRadiusAroundFloor : 1;
@@ -85,7 +96,7 @@ public final class FluvialFeatureGuard {
 		if (state.getFluidState().isSource() && !flowsNear(level, pos)) {
 			int x = pos.getX(), z = pos.getZ();
 			if (overlay.owns(x, z)) overlay.mark(cell, x, z);
-			return cell.fluvialLandform == FluvialLandform.RILL ? Blocks.AIR.defaultBlockState() : state;
+			return FluvialLandform.isRill(cell.fluvialLandform) ? Blocks.AIR.defaultBlockState() : state;
 		}
 		return wetted(context, cell, pos.getX(), pos.getZ()) ? Blocks.AIR.defaultBlockState() : state;
 	}
@@ -103,7 +114,7 @@ public final class FluvialFeatureGuard {
 		}
 		Cell cell = new Cell();
 		context.lookup.applyCell(cell, x, z, true, false);
-		return FluvialLandform.holdsWater(cell.fluvialLandform);
+		return cell.fluvialMouthWater() || FluvialLandform.holdsWater(cell.fluvialLandform);
 	}
 
 	/** Whether one of the 26 blocks around pos holds flowing or falling water. */
@@ -147,7 +158,7 @@ public final class FluvialFeatureGuard {
 		}
 		Cell cell = new Cell();
 		for (long column : baseColumns) {
-			if (wetted(context, cell, x + ChunkPos.getX(column), z + ChunkPos.getZ(column))) {
+			if (wetted(context, cell, x + ChunkPos.getX(column), z + ChunkPos.getZ(column), true)) {
 				return true;
 			}
 		}
@@ -161,6 +172,10 @@ public final class FluvialFeatureGuard {
 
 	/** Whether a wetted column lies within radius blocks (Chebyshev) of (x, z). */
 	public static boolean refusesNear(GeneratorContext context, int x, int z, int radius) {
+		return refusesNear(context, x, z, radius, false);
+	}
+
+	private static boolean refusesNear(GeneratorContext context, int x, int z, int radius, boolean includeMouth) {
 		FluvialOverlay overlay = context.fluvialOverlay();
 		if (overlay == null || !overlay.intersects(x - radius, z - radius, x + radius, z + radius)) {
 			return false;
@@ -168,7 +183,7 @@ public final class FluvialFeatureGuard {
 		Cell cell = new Cell();
 		for (int dz = -radius; dz <= radius; dz++) {
 			for (int dx = -radius; dx <= radius; dx++) {
-				if (wetted(context, cell, x + dx, z + dz)) {
+				if (wetted(context, cell, x + dx, z + dz, includeMouth)) {
 					return true;
 				}
 			}
@@ -178,7 +193,11 @@ public final class FluvialFeatureGuard {
 
 	/** Whether the placement puts the overlay's water in column (x, z): the same lookup as FluvialWaterPlacement's. */
 	public static boolean wetted(GeneratorContext context, Cell cell, int x, int z) {
+		return wetted(context, cell, x, z, false);
+	}
+
+	private static boolean wetted(GeneratorContext context, Cell cell, int x, int z, boolean includeMouth) {
 		context.lookup.applyCell(cell.reset(), x, z, false, false);
-		return WaterSurfaceResolver.surfaceY(cell, context.levels) != WaterSurfaceResolver.NO_WATER;
+		return includeMouth && cell.fluvialMouthWater() || WaterSurfaceResolver.surfaceY(cell, context.levels) != WaterSurfaceResolver.NO_WATER;
 	}
 }

@@ -26,6 +26,7 @@ import raccoonman.reterraforged.world.worldgen.structure.locate.LevelStructureLo
 import raccoonman.reterraforged.world.worldgen.structure.locate.LocateChunkPresence;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LocateTickAccounting;
 import raccoonman.reterraforged.world.worldgen.structure.locate.StructureLocateService;
+import raccoonman.reterraforged.world.worldgen.util.WorldGenTracker;
 
 @Mixin(ServerLevel.class)
 class MixinServerLevel implements StructureLocateService.Host, LocateChunkPresence.Host {
@@ -46,6 +47,12 @@ class MixinServerLevel implements StructureLocateService.Host, LocateChunkPresen
 					storage.getDimensionPath(level.dimension()).resolve("region"), Util.ioPool());
 			}
 		}
+	}
+
+	@Inject(method = "addNewPlayer", at = @At("RETURN"), require = 0)
+	private void reterraforged$playerJoined(CallbackInfo callback) {
+		var server = ((ServerLevel) (Object) this).getServer();
+		((WorldGenTracker.Host) server).reterraforged$generation().playerJoined();
 	}
 
 	@Override

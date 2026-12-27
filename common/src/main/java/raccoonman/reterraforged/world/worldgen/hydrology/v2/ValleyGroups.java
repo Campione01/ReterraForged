@@ -192,7 +192,9 @@ class ValleyGroups {
         long lenses = lanes.length * ValleyGroup.Lens.bytes(widest, h);
         long room = Math.min(stats.groupRoom - borrowed, ValleyRelief.laneRoom(h, crew.lanes) - stats.workspace.used());
         free = Math.clamp(room - lenses, 0, all);
+        long reused = stats.workspace.take(idle, free);
         borrow(lenses + free);
+        free -= reused;
         for (int lane = 0; lane < lanes.length; lane++) lanes[lane] = new Lane(lane);
         while (!waiting.isEmpty() || !begun.isEmpty()) {
             borrow(loan);

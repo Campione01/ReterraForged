@@ -180,6 +180,8 @@ class CellTileGateTest {
 
 			StringBuilder fields = new StringBuilder();
 			for (CellSampler.Field field : CellSampler.Field.values()) {
+				// The reference commit does not have the fields of the biome management.
+				if (field.ordinal() >= CellSampler.Field.TERRITORY.ordinal()) continue;
 				CellSampler sampler = new CellSampler(() -> lookup, field);
 				long hash = CellHashes.FNV_OFFSET;
 				for (int z = 0; z < 16; z++) {

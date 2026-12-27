@@ -19,6 +19,18 @@ final class FluvialRillPlacement {
 		LOGGER.warn("REALISTIC rill water at {}, {}, {} encounters bedrock", x, y, z);
 	}
 
+	static void openGully(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int x, int z, int bed, int ground, BlockState stone) {
+		int top = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
+		// Preserve raised foundations and any column with other blocks in the cut.
+		if (top <= bed || top > ground || chunk.isOutsideBuildHeight(bed)) return;
+		for (int y = top; y > bed; y--) {
+			if (chunk.getBlockState(pos.set(x, y, z)) != stone) return;
+		}
+		for (int y = top; y > bed; y--) {
+			chunk.setBlockState(pos.set(x, y, z), Blocks.AIR.defaultBlockState(), false);
+		}
+	}
+
 	static boolean open(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int x, int z, int bed, int top, BlockState stone) {
 		if (chunk.isOutsideBuildHeight(bed) || chunk.isOutsideBuildHeight(top)) {
 			LOGGER.warn("REALISTIC rill at {}, {} extends outside build height from {} to {}", x, z, bed, top);

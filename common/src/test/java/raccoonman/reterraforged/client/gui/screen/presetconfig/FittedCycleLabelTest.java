@@ -51,7 +51,7 @@ class FittedCycleLabelTest {
 	@Test
 	void theRenderModeButtonFitsAndKeepsItsFullLabelOnHover() throws Exception {
 		for (String code : List.of("zh_cn", "en_us")) {
-			FluvialCalcPanelTest.use(code);
+			GameLanguage.use(code);
 			Component name = Component.translatable(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE);
 			Component help = Component.translatable(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_RENDER_MODE));
 			CycleButton<RenderMode> button = PresetWidgets.createEnumCycle(List.of(RenderMode.values()), RenderMode.HYPSOMETRIC,

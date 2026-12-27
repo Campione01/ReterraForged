@@ -67,7 +67,7 @@ final class ReaderFootprint {
                 for (int k = v.cellStart[c], e = v.cellStart[c + 1]; k < e; k++) {
                     int q = v.cellSegment[k];
                     if (dryAt != null && dryAt[q]) continue;
-                    double hw = Math.max(0.5 * Math.max(v.width[q], v.width[q + 1]), r.rp.minHalfWidth);
+                    double hw = RiverSection.halfWidth(RiverSection.widest(v, q), r.rp.minHalfWidth);
                     if (segmentToBox(v.x[q], v.z[q], v.x[q + 1], v.z[q + 1], minX, minZ, maxX, maxZ) >= hw) continue;
                     out.channel = true;
                     double ex = v.x[q + 1] - v.x[q];
@@ -78,7 +78,7 @@ final class ReaderFootprint {
                     double px = v.x[q] + tt * ex - cx;
                     double pz = v.z[q] + tt * ez - cz;
                     double d = px * px + pz * pz;
-                    double w = v.width[q] + tt * (v.width[q + 1] - v.width[q]);
+                    double w = RiverSection.width(v, q, tt);
                     if (Double.isNaN(out.width) || w > out.width) out.width = w;
                     if (d < bestCentre) {
                         bestCentre = d;

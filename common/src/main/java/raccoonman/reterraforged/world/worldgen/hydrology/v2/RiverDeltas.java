@@ -41,8 +41,7 @@ public final class RiverDeltas {
     private static final double GOOD = 0.97, LEAST_GOOD = 0.4;
     /** Deltas that lie as near to each other as this share of their reach and these blocks are made one after the other. */
     private static final double NEAR_REACHES = 1.3, NEAR_BLOCKS = 64.0;
-    /** Deltas that are made side by side. In the first landmass of a game more would run the same uncompiled code at the same time. */
-    private static final int LANES = 4;
+
     /** Arms of a river that divides {@link #DIVISIONS} times, itself included, and so many lines when all are led on. */
     private static final int MOST_ARMS = (2 << DIVISIONS) - 1;
     /** Sets the draws of the deltas apart from those of the rivers. */
@@ -111,20 +110,15 @@ public final class RiverDeltas {
      */
     public static Rivers rivers(HydrologyInput in, ErosionState state, ChannelNetwork network, FlowRouting routing, float[] change,
                                 float[] scratch) {
-        int width = state.lattice.width, count = network.streams.size();
-        int[] stack = routing.stack, receiver = routing.receiver;
         try (var rows = new RowParallel(in.erosion.threads, in.threadFactory, in.control)) {
-            rows.forRows(state.lattice.height, (from, to) -> {
-                for (int i = from * width, end = to * width; i < end; i++) scratch[i] = lost(state, change[i], i);
-            });
-            // A lake or a plain that has kept more than came to it passes nothing on.
-            routing.cuts.upstreamFirst(routing, rows, (chunk, from, to) -> {
-                for (int k = to - 1; k >= from; k--) {
-                    int i = stack[k];
-                    if (receiver[i] >= 0 && scratch[i] > 0f) scratch[receiver[i]] += scratch[i];
-                }
-            });
+            RiverLoad.sum(state, routing, node -> change[node], scratch, rows);
         }
+        return outlets(state, network, routing, scratch);
+    }
+
+    /** Read the finished upstream sums after the last ground band has been written. */
+    public static Rivers outlets(ErosionState state, ChannelNetwork network, FlowRouting routing, float[] scratch) {
+        int count = network.streams.size();
         var rivers = new Rivers(new int[count], new double[count], new double[count], new double[count], new double[count]);
         for (int s = 0; s < count; s++) {
             var stream = network.streams.get(s);
@@ -139,13 +133,19 @@ public final class RiverDeltas {
         return rivers;
     }
 
-    /** Blocks by which a node has been lowered. Filling a hollow is no sediment, but what rivers and lakes have kept is. */
-    private static float lost(ErosionState state, float change, int node) {
-        if (!state.active(node)) return 0f;
-        if (change <= 0f || (state.flags[node] & NodeFlags.LAKE) != 0) return -change;
-        // Quick keeps no book of its deposits. What it raises without filling a hollow is one.
-        if (state.deposited == null) return (state.flags[node] & NodeFlags.FILLED) != 0 ? 0f : -change;
-        return -Math.min(change, state.deposited.get(node));
+    /** Terrain at a mouth's sea nodes before the delta adds them to the owned raster. */
+    public interface SeaFloor {
+        float seaHeight(int x, int z);
+    }
+
+    /** A private sampler for each lane of a mouth survey. */
+    public interface ParallelSeaFloor extends SeaFloor, TerraceDrainage.ParallelHeightSource {
+        @Override ShoreColumns pointSampler();
+    }
+
+    public interface ShoreColumns extends HeightColumns {
+        /** Same heights as SeaFloor.seaHeight before the landmass takes ownership. */
+        void seaHeights(int[] x, int[] z, int count, float[] heights);
     }
 
     /** Who pays for the heap that the deltas take beside the landmass. Asked by the thread that solves only. */
@@ -217,14 +217,16 @@ public final class RiverDeltas {
         long started = System.nanoTime();
         in.control.check();
         var mouths = new DeltaMouths(in, form);
+        if (form.header.read.lakeEnds && Boolean.getBoolean("rtf.fluvial.memoryMetrics")) LakeEnds.report(form);
+        rivers = DryRivers.outlets(form.vectors, rivers);
         var found = mouths.find(rivers);
         var report = new LinkedHashMap<String, Object>();
         for (var verdict : DeltaMouths.Verdict.values()) report.put(verdict.name(), mouths.verdicts[verdict.ordinal()]);
         StoredForm result = form;
-        if (!found.isEmpty()) {
+        if (!found.isEmpty() || RiverPieces.MOUTHS.on()) {
             try (var reader = FluvialReader.open(form, lease)) {
                 var kept = Q4PlacementGate.RillIndex.withLakes(lakeHeads, account::take);
-                result = new RiverDeltas(in, form, reader, mouths, found, kept).build(account, report);
+                result = new RiverDeltas(in, form, reader, mouths, found, kept).build(account, report, rivers);
             } finally {
                 account.take(0L);
             }
@@ -235,13 +237,13 @@ public final class RiverDeltas {
         return result;
     }
 
-    private StoredForm build(Account account, Map<String, Object> report) {
+    private StoredForm build(Account account, Map<String, Object> report, Rivers rivers) {
         int count = found.size();
         int[] group = groups();
         var members = new LinkedHashMap<Integer, List<Integer>>();
         for (int d = 0; d < count; d++) members.computeIfAbsent(group[d], g -> new ArrayList<>()).add(d);
         var groups = new ArrayList<>(members.values());
-        int lanes = lanes(account, Math.min(groups.size(), Math.max(1, Math.min(LANES, in.erosion.threads))));
+        int lanes = count == 0 ? 0 : lanes(account, Math.min(groups.size(), Math.max(1, in.erosion.threads)));
         report.put("sideBySide", lanes);
         // Whose the sea is can be asked on this thread only.
         var seas = new DeltaSea[count];
@@ -257,21 +259,39 @@ public final class RiverDeltas {
             for (int round = 0; round < longest; round++) {
                 int member = round;
                 int[] left = IntStream.range(0, groups.size()).filter(g -> groups.get(g).size() > member).toArray();
-                rows.forLanes(lanes, left.length, (lane, task) -> {
+                RiverWork.longest(rows, lanes, left.length, task -> (int) Math.ceil(found.get(groups.get(left[task]).get(member)).reach()), (lane, task) -> {
                     int g = left[task], d = groups.get(g).get(member);
                     made[d] = make(planes[lane], found.get(d), seas[d], earlier[g]);
                     seas[d] = null;
                     if (made[d].columns != null) earlier[g].lay(made[d].columns);
                 });
             }
+            Arrays.fill(planes, null);
+            Arrays.fill(earlier, null);
+            var all = join(group, made);
+            in.control.check();
+            report(report, made);
+            long cells = RiverPieces.MOUTHS.on() ? MouthPlan.maxCells(rivers) : 0;
+            if (cells > 0) {
+                long builtBytes = all.bytes() + cells * (AdaptiveLeaves.arrayBytes(2L * DeltaColumns.COLUMNS) + 96L);
+                long work = MouthPlan.workBytes(rows.threads(), rivers.outlet().length, ErosionSolver.regions(in.control));
+                account.take(bytes(kept.bytes(), builtBytes, work));
+                var built = new BitSet(rivers.outlet().length);
+                for (int d = 0; d < count; d++) if (made[d].columns != null) built.set(found.get(d).stream());
+                MouthPlan.lay(in, form, reader, rivers, all, mouths, kept, built, rows,
+                    batch -> account.take(bytes(kept.bytes(), builtBytes, work + batch)));
+                MouthFloor.finish(in, reader, all, mouths, kept, account, rows);
+            }
+            // The builder, packed columns and both lattice masks overlap until
+            // ownedBelow hands the updated tiles to the stored form.
+            if (!all.isEmpty()) {
+                long mask = 32L + AdaptiveLeaves.arrayBytes(8L * Math.ceilDiv(in.owned.length, Long.SIZE));
+                account.take(kept.bytes() + 2 * all.bytes() + 2 * mask);
+            }
+            if (RiverPieces.TYPES.on()) report.put("sealedBanks", all.sealBanks(reader));
+            var columns = all.build(form.vectors.table != null);
+            return columns == null ? form : form.withDeltas(columns, ownedBelow(columns));
         }
-        Arrays.fill(planes, null);
-        Arrays.fill(earlier, null);
-        var all = join(group, made);
-        in.control.check();
-        report(report, made);
-        var columns = all.build();
-        return columns == null ? form : form.withDeltas(columns, ownedBelow(columns));
     }
 
     /** Side by side as many as the owner of the memory gives room for. */
@@ -288,7 +308,7 @@ public final class RiverDeltas {
         for (int lanes = most; ; lanes--) {
             long working = 0L;
             for (int k = 0; k < lanes; k++) working += work[work.length - 1 - k];
-            long bytes = bytes(nodes, columns, working);
+            long bytes = bytes(nodes, columns, working + RiverWork.bytes(found.size()));
             if (lanes == 1) account.take(bytes);
             else if (!account.takeIfFree(bytes)) continue;
             return lanes;
@@ -476,7 +496,7 @@ public final class RiverDeltas {
             plans += land.plans - counted;
             passes += land.passes;
             if (laid.columns() != null) {
-                return new Made(laid.columns(), laid.failure(), laid.laid(), laid.land(), laid.mouths(), course.share, course.quality,
+                return new Made(laid.columns().from((int) Math.rint(x[coast]), (int) Math.rint(z[coast])), laid.failure(), laid.laid(), laid.land(), laid.mouths(), course.share, course.quality,
                     plans, passes);
             }
             failure = laid.failure();
@@ -519,7 +539,7 @@ public final class RiverDeltas {
 
     /** The tiles of the form with every sea node owned that decides a column of a delta, and one node around those. */
     private StoredForm.Tile[] ownedBelow(DeltaColumns columns) {
-        var owned = new BitSet();
+        var owned = new BitSet(in.owned.length);
         int[] cells = columns.cells();
         short[] stored = columns.columns();
         for (int c = 0; c < columns.cellCount(); c++) {
@@ -530,7 +550,8 @@ public final class RiverDeltas {
                 owned.set(j * in.width + i);
             }
         }
-        var around = (BitSet) owned.clone();
+        var around = new BitSet(in.owned.length);
+        around.or(owned);
         for (int node = owned.nextSetBit(0); node >= 0; node = owned.nextSetBit(node + 1)) {
             int i = node % in.width, j = node / in.width;
             for (int z = Math.max(0, j - 1); z <= Math.min(in.height - 1, j + 1); z++) {

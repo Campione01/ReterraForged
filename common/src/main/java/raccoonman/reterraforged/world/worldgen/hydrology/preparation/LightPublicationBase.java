@@ -23,16 +23,19 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 	/** Normalized heights. Rounding in both passes loses less than 2^-13 below the lowest input of a stencil that
 	 * stays under the ceiling, so an input clear of the water by this much never reaches the shore profile. */
 	static final float CLEARANCE = 0x1p-12F, CEILING = 32.0F;
-	private static final int BATCH = 4 * Long.SIZE;
+	/** Words of a page whose wet columns are finished together, and the columns of one batch. */
+	private static final int GROUP = 2, BATCH = GROUP * Long.SIZE;
+	/** One half for the ground of a batch, the other for its wet columns. */
+	private static final int CELLS = 2 * BATCH;
 	private static final byte SUPPORT = 1, MIDDLE = 2, LOCKED = 4;
 	private final Heightmap heightmap;
 	private final TerrainBatch terrain;
-	private final Cell[] wet = new Cell[BATCH];
+	private final Cell[] ground = new Cell[BATCH], wet = new Cell[BATCH];
+	/** Of the ground, then of the wet columns, which are never more. */
 	private final float[] xs = new float[BATCH], zs = new float[BATCH];
 	private final int[] slots = new int[BATCH];
 	private final FluvialOverlay overlay;
 	private final Object scratch;
-	private final Cell geometry = new Cell.GeometrySample();
 	private final Cell cell = new Cell();
 	private final Smoothing smoothing;
 	private final float[] weights = new float[9];
@@ -45,10 +48,11 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 	private boolean lastLight;
 
 	static long workspaceBytes(int side) {
-		// Same kernel and Cell (including reference) bounds as CensusProofLane.
-		long batch = TerrainBatch.MAX_BYTES + Lease.array(320L * BATCH)
-			+ 2 * Lease.array(Float.BYTES * BATCH) + Lease.array(Integer.BYTES * BATCH);
-		// Renderer, two cells, overlay scratch, smoothing, nine weights and array headers.
+		// Same kernel and Cell (including reference) bounds as CensusProofLane. Both halves share their positions, so those take
+		// half of what is counted.
+		long batch = TerrainBatch.MAX_BYTES + Lease.array(320L * CELLS)
+			+ 2 * Lease.array(Float.BYTES * CELLS) + Lease.array(Integer.BYTES * CELLS);
+		// Renderer, one cell, overlay scratch, smoothing, nine weights and array headers.
 		return batch + 4096L + (2L * Float.BYTES + 1) * cells(side);
 	}
 
@@ -62,7 +66,10 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 		this.side = side;
 		this.heightmap = context.generator.getHeightmap();
 		this.terrain = this.heightmap.terrainBatch(BATCH);
-		for (int i = 0; i < BATCH; i++) this.wet[i] = new Cell();
+		for (int i = 0; i < BATCH; i++) {
+			this.ground[i] = new Cell.GeometrySample();
+			this.wet[i] = new Cell();
+		}
 		this.units = this.heightmap.levels().worldHeight;
 		this.water = this.heightmap.levels().water;
 		this.overlay = overlay;
@@ -118,7 +125,7 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 				}
 			}
 			// Complete this group before the next cancellation check, including a short tail.
-			if (pending != 0 && ((word & 3) == 3 || word + 1 == page.bits.length)) {
+			if (pending != 0 && (word % GROUP == GROUP - 1 || word + 1 == page.bits.length)) {
 				this.filters(pending);
 				for (int i = 0; i < pending; i++) {
 					int slot = this.slots[i];
@@ -194,13 +201,25 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 	}
 
 	private void prepareBlock(int x0, int z0, int stride, int start, int end) {
-		int pending = 0;
+		int asked = 0;
 		for (int i = start; i < end; i++) {
 			if (this.state[i] == 0) continue;
-			int x = x0 + i % stride, z = z0 + i / stride;
-			this.heightmap.applyLatticeTerrain(this.geometry.reset(), x, z);
+			this.ground[asked].reset();
+			this.slots[asked] = i;
+			this.xs[asked] = x0 + i % stride;
+			this.zs[asked++] = z0 + i / stride;
+		}
+		if (asked == 0) return;
+		try {
+			this.terrain.lattice(this.ground, this.xs, this.zs, asked);
+		} finally {
+			this.terrain.reset();
+		}
+		int pending = 0;
+		for (int j = 0; j < asked; j++) {
+			int i = this.slots[j], x = x0 + i % stride, z = z0 + i / stride;
 			// Match the native frame's float block height, then return to normalized units.
-			float height = (float) (this.geometry.height * (double) this.units) / this.units;
+			float height = (float) (this.ground[j].height * (double) this.units) / this.units;
 			this.raw[i] = height;
 			if (height < this.water) this.queue(pending++, i, x, z);
 			else if (pending == 0 && (this.state[i] & MIDDLE) != 0) this.markDry(i, x, z);

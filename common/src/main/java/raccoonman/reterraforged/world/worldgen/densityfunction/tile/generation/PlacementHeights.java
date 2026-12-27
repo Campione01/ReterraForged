@@ -6,6 +6,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.HeightErosion;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.PhacelleErosion;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Smoothing;
 
 /**
@@ -18,6 +19,7 @@ public final class PlacementHeights {
 	private final Heightmap heightmap;
 	private final Size blocks, padded;
 	private final HeightErosion erosion;
+	private final PhacelleErosion phacelle;
 	private final Smoothing smoothing;
 	private final float erosionStart, water;
 	private final int dropsPerChunk, smoothingIterations;
@@ -30,11 +32,17 @@ public final class PlacementHeights {
 
 	/**
 	 * Upper bound of the heap bytes of one instance without the shared chunks: its planes and those of {@link HeightErosion},
-	 * with room for the brushes, the cells of the sampler and its terrain batch.
+	 * with room for the brushes, the cells of the sampler and its terrain batch. The fixed allowance includes
+	 * 4 KiB for the placement view and its one chunk of shore offsets. All raster and vector tables are shared.
 	 * @param side columns along one side of the padded tile
 	 */
 	public static long laneBytes(int side) {
-		return 15L * side * side + (256L << 10);
+		return laneBytes(side, false);
+	}
+
+	/** Padded lane budget in bytes. Phacelle needs six scratch floats plus height, strength, mask and chunk indices. */
+	public static long laneBytes(int side, boolean phacelle) {
+		return (phacelle ? 34L : 15L) * side * side + (256L << 10);
 	}
 
 	/**
@@ -48,7 +56,8 @@ public final class PlacementHeights {
 		this.heightmap = context.generator.getHeightmap();
 		this.blocks = Size.blocks(tileChunks, tileBorder);
 		this.padded = Size.chunks(tileChunks, tileBorder);
-		this.erosion = new HeightErosion(context, this.blocks.total());
+		this.phacelle = filters.erosion.isPhacelle() ? PhacelleErosion.factory(context, null).apply(this.blocks.total()) : null;
+		this.erosion = this.phacelle == null ? new HeightErosion(context, this.blocks.total()) : null;
 		this.smoothing = Smoothing.make(filters.smoothing, context.levels);
 		this.erosionStart = context.levels.ground;
 		this.water = this.heightmap.levels().water;
@@ -72,11 +81,16 @@ public final class PlacementHeights {
 		try {
 			this.gather(chunkX, chunkZ, check);
 			check.run();
-			if (this.dropsPerChunk > 0 && this.erodes()) {
-				this.erosion.apply(this.height, this.strength, this.masked, chunkX, chunkZ, this.dropsPerChunk, check);
+			if (this.phacelle != null) {
+				this.phacelle.applyHeights(chunkX << 4, chunkZ << 4, this.height, this.strength, this.masked,
+					this.smoothing, this.smoothingIterations, check);
+			} else {
+				if (this.dropsPerChunk > 0 && this.erodes()) {
+					this.erosion.apply(this.height, this.strength, this.masked, chunkX, chunkZ, this.dropsPerChunk, check);
+				}
+				check.run();
+				this.smoothing.apply(this.height, this.strength, this.masked, side, this.smoothingIterations);
 			}
-			check.run();
-			this.smoothing.apply(this.height, this.strength, this.masked, side, this.smoothingIterations);
 			check.run();
 			for (int z = 0; z < size; z++) {
 				System.arraycopy(this.height, (border + z) * side + border, core, z * size, size);

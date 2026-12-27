@@ -55,7 +55,6 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 	private final ExecutorService mutationWorker;
 	private final HydrologyService service;
 	private long commandId;
-	private volatile boolean restoreRequests = true;
 
 	public WorldHydrology(MinecraftServer server, ExploredLandscape landscape) {
 		this.server = server;
@@ -65,14 +64,19 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 		this.pregeneration = new ManualPregenerationController(new ManualPregenerationController.Store() {
 			@Override
 			public PregenerationRequests load() {
-				return landscape.store().pregenerationRequests();
+				var requests = landscape.store().pregenerationRequests();
+				overlay.installManualRequests(requests);
+				return requests;
 			}
 
 			@Override
 			public void save(PregenerationRequests requests) throws IOException {
 				landscape.store().savePregenerationRequests(requests);
+				overlay.installManualRequests(requests);
 			}
 		}, this::scan, System::nanoTime);
+		// A player can reach requested land before the first tick of the controls worker.
+		this.pregeneration.ensureLoaded();
 		this.viewWorker = worker("RTF-Hydrology-View");
 		this.mutationWorker = worker("RTF-Hydrology-Controls");
 		this.service = new HydrologyService(this, server::execute, this.viewWorker, this.mutationWorker, System::nanoTime);
@@ -244,11 +248,11 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 				return this.pregeneration.cancel(cancel.key());
 			}
 			case HydrologyControlRequest.Pregenerate pregenerate -> {
-				return this.request(pregenerate.key(), border, terminal);
+				return this.request(pregenerate.key(), pregenerate.mode(), border, terminal);
 			}
 			case HydrologyControlRequest.PregenerateLandmass byId -> {
 				HydrologySnapshot.Point point = this.index.ownedPoint(byId.id());
-				return point == null ? new Outcome(Result.NOT_FOUND, null, 0) : this.request(new RequestKey(point.x(), point.z(), 0), border, terminal);
+				return point == null ? new Outcome(Result.NOT_FOUND, null, 0) : this.request(new RequestKey(point.x(), point.z(), 0), byId.mode(), border, terminal);
 			}
 			default -> {
 				LandmassWorldSettings current = this.landscape.store().settings();
@@ -279,19 +283,18 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 		};
 	}
 
-	private Outcome request(RequestKey key, Border border, Consumer<Outcome> terminal) {
-		return border.contains(key) ? this.pregeneration.enqueue(key, terminal) : new Outcome(Result.INVALID, key, 0);
+	private Outcome request(RequestKey key, HydrologySnapshot.FastMode mode, Border border, Consumer<Outcome> terminal) {
+		return border.contains(key) ? this.pregeneration.enqueue(key, mode, terminal) : new Outcome(Result.INVALID, key, 0);
 	}
 
 	@Override
 	public boolean hasPregenerationWork() {
-		return this.restoreRequests || this.pregeneration.pending().count() > 0;
+		return this.pregeneration.pending().count() > 0;
 	}
 
 	@Override
 	public void advancePregeneration(BooleanSupplier mayContinue) {
 		this.pregeneration.tick(this.landscape.store().settings().paused(), mayContinue);
-		this.restoreRequests = false;
 	}
 
 	private ManualPregenerationController.Scan scan(RequestKey key) {
@@ -306,8 +309,8 @@ public final class WorldHydrology implements HydrologyService.World, AutoCloseab
 			public List<ManualPregenerationController.Target> targets() {
 				return scan.targets().stream().map(landmass -> new ManualPregenerationController.Target(
 					() -> WorldHydrology.this.overlay.screenStatus(landmass),
-					() -> WorldHydrology.this.overlay.offerManual(landmass),
-					() -> WorldHydrology.this.overlay.cancelManual(landmass))).toList();
+					() -> WorldHydrology.this.overlay.offerManual(landmass, key),
+					() -> WorldHydrology.this.overlay.withdrawManual(landmass))).toList();
 			}
 		};
 	}

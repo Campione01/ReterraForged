@@ -38,9 +38,9 @@ class PresetTranslationCoverageTest {
 	// Keys only ever completed with a suffix ("<prefix>" + value).
 	private static final Set<String> PREFIXES = Set.of("GUI_LABEL_FLUVIAL_GROUP_PREFIX", "GUI_FLUVIAL_QUALITY_PREFIX", "GUI_VALUE_CAVE_COMPATIBILITY_MODE");
 	// Love's list of buttons that act on the list or are values, not preset settings, so they carry no help.
-	private static final Set<String> NOT_SETTINGS = Set.of("GUI_BUTTON_TRUE", "GUI_BUTTON_FALSE", "GUI_BUTTON_CREATE", "GUI_BUTTON_COPY", "GUI_BUTTON_DELETE",
+	private static final Set<String> NOT_SETTINGS = Set.of("GUI_BUTTON_TRUE", "GUI_BUTTON_FALSE", "GUI_BUTTON_CREATE", "GUI_BUTTON_COPY", "GUI_BUTTON_RENAME", "GUI_BUTTON_DELETE",
 		"GUI_BUTTON_OPEN_PRESET_FOLDER", "GUI_BUTTON_OPEN_EXPORT_FOLDER", "GUI_BUTTON_EXPORT_AS_DATAPACK", "GUI_BUTTON_EXPORT_SUCCESS",
-		"GUI_BUTTON_EXPORT_PROGRESS");
+		"GUI_BUTTON_EXPORT_PROGRESS", "GUI_BUTTON_VIEW_2D", "GUI_BUTTON_VIEW_3D");
 
 	@Test
 	void everyDeclaredEditorKeyIsInEnglishAndChinese() throws Exception {
@@ -127,6 +127,7 @@ class PresetTranslationCoverageTest {
 		exact.put(RTFTranslationKeys.GUI_SURFACE_SETTINGS_TITLE, new String[] { "Surface Settings", "地表设置" });
 		exact.put(RTFTranslationKeys.GUI_CAVE_SETTINGS_TITLE, new String[] { "Cave Settings", "洞穴设置" });
 		exact.put(RTFTranslationKeys.GUI_CLIMATE_SETTINGS_TITLE, new String[] { "Climate Settings", "气候设置" });
+		exact.put(RTFTranslationKeys.GUI_BIOME_SETTINGS_TITLE, new String[] { "Biome Settings", "生物群系设置" });
 		exact.put(RTFTranslationKeys.GUI_TERRAIN_SETTINGS_TITLE, new String[] { "Terrain Settings", "地形设置" });
 		exact.put(RTFTranslationKeys.GUI_RIVER_SETTINGS_TITLE, new String[] { "River Settings", "河流设置" });
 		exact.put(RTFTranslationKeys.GUI_FILTER_SETTINGS_TITLE, new String[] { "Filter Settings", "滤镜设置" });

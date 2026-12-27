@@ -21,7 +21,9 @@ import java.util.Map;
  */
 public final class ChannelNetwork {
     public static final class Parameters {
-        static final double C4_MAX_DEPTH = 12.0;
+        ChannelStarts.Environment sources;
+        CourseTerrain.Climate courseClimate;
+        List<RiverFans.Fan> courseFans = List.of();
         public double areaChannel = 4.0e5;
         /** Drawn (wetted) width w = clamp(widthCoefficient sqrt(A), minWidth, maxWidth); the solver sizes the planed floor with
          * its own channelWidthCoefficient. */
@@ -74,30 +76,24 @@ public final class ChannelNetwork {
         /** Draws natural courses over the finished network, see {@link RiverCourses}. With {@link #c4Hydraulics} they follow the approaches
          * of the epochs. Without it the network keeps to the links of its lattice until its caller calls {@link ChannelNetwork#drawCourses}. */
         public boolean naturalCourses;
+        /** Hydraulic dimensions for a network without {@link #c4Hydraulics}, whose geometry stays that of its lattice. */
+        public boolean widthLaw;
+
+        /** Whether width and depth follow the hydraulic law of {@link WidthLaw} and not the coefficients. */
+        boolean hydraulicLaw() { return c4Hydraulics || widthLaw; }
 
         double baseWidth(double weightedArea) {
-            return c4Hydraulics ? hydraulicWidth(weightedArea) : legacyWidth(weightedArea);
+            return hydraulicLaw() ? WidthLaw.hydraulicWidth(weightedArea) : WidthLaw.coefficientWidth(this, weightedArea);
         }
 
         /** Width in blocks of a river with the native hydraulic dimensions, from its catchment in blocks^2. */
-        static double hydraulicWidth(double weightedArea) {
-            return Math.clamp(6.0 * Math.sqrt(weightedArea / 400_000.0), 3.0, 96.0);
-        }
+        static double hydraulicWidth(double weightedArea) { return WidthLaw.hydraulicWidth(weightedArea); }
 
         double baseDepth(double weightedArea, double width) {
-            if (c4Hydraulics) return Math.clamp(2.3 * Math.pow(weightedArea / 400_000.0, 0.32), 1.5, C4_MAX_DEPTH);
-            return legacyDepth(width);
+            return hydraulicLaw() ? WidthLaw.hydraulicDepth(weightedArea) : WidthLaw.coefficientDepth(this, width);
         }
 
-        private double legacyWidth(double weightedArea) {
-            return Math.max(minWidth, Math.min(maxWidth, widthCoefficient * Math.sqrt(weightedArea)));
-        }
-
-        private double legacyDepth(double width) {
-            return Math.max(1.0, Math.min(maxDepth, depthBase + depthCoefficient * Math.sqrt(width)));
-        }
-
-        double baseWidthLimit() { return c4Hydraulics ? 96.0 : maxWidth; }
+        double baseWidthLimit() { return hydraulicLaw() ? WidthLaw.MAX_WIDTH_BLOCKS : maxWidth; }
 
         public java.util.Map<String, Object> asMap() {
             java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
@@ -129,6 +125,7 @@ public final class ChannelNetwork {
             if (oldReliefShare != 0.25) m.put("oldReliefShare", oldReliefShare);
             if (c4Hydraulics) m.put("c4Hydraulics", 1);
             if (naturalCourses) m.put("naturalCourses", 1);
+            if (widthLaw) m.put("widthLaw", 1);
             if (planform != null) {
                 for (java.util.Map.Entry<String, Object> e : planform.asMap().entrySet()) m.put("planform." + e.getKey(), e.getValue());
             }
@@ -183,6 +180,10 @@ public final class ChannelNetwork {
                     if (!(v == 0 || v == 1)) throw new IllegalArgumentException("naturalCourses must be 0 or 1");
                     naturalCourses = v == 1;
                 }
+                case "widthLaw" -> {
+                    if (!(v == 0 || v == 1)) throw new IllegalArgumentException("widthLaw must be 0 or 1");
+                    widthLaw = v == 1;
+                }
                 default -> throw new IllegalArgumentException("unknown network parameter " + name);
             }
             return this;
@@ -220,6 +221,10 @@ public final class ChannelNetwork {
         public double joinWater = Double.NaN;
         /** Vertex of the receiving stream at which this one ends, -1 without one. */
         public int joinStation = -1;
+        /** Vertex of the main river at which a side channel starts, or -1 for an independent source. */
+        public int forkStation = -1;
+        /** Local drainage threshold at this head in blocks squared. */
+        public double sourceArea;
         boolean approachRepaired, approachRefused, approachCapped;
         /** No way into the receiver is certified on the line of the lattice. With natural courses a bend still may be one. */
         boolean approachOpen;
@@ -244,6 +249,9 @@ public final class ChannelNetwork {
         final BitSet junctions = new BitSet();
         public double length;
         public double slope;
+        /** Which kind of river it is, piece by piece. Null where nobody asked, and for a river without nodes. */
+        public RiverKinds kinds;
+        BitSet snowPools;
     }
 
     // Keep clipped profiles for diagnostics, separate from every consumer of the active graph.
@@ -269,6 +277,7 @@ public final class ChannelNetwork {
 
     public final List<Reach> reaches = new ArrayList<>();
     public final List<Stream> streams = new ArrayList<>();
+    LeveeGaps leveeGaps;
     /** Strahler order per lattice node, 0 off the network. */
     public final byte[] nodeOrder;
     public final Parameters params;
@@ -279,6 +288,8 @@ public final class ChannelNetwork {
     public TerraceClasses terraces;
     public final List<Planform.Relict> relicts = new ArrayList<>();
     public final List<Planform.Cutoff> cutoffs = new ArrayList<>();
+    /** Lattice nodes swept by each finished course, in stream order. No entry for a held river. */
+    int[][] sweptNodes;
     int committedFineSpans;
     List<FineCorridor.Span> usedFineCorridors = List.of();
     private double[][] nodeWater;
@@ -302,6 +313,10 @@ public final class ChannelNetwork {
         this.params = params;
         this.sameStoredPlaneJoin = sameStoredPlaneJoin;
         this.epochAxes = epochAxes;
+    }
+
+    static ChannelNetwork loopGeometry(Parameters parameters) {
+        return new ChannelNetwork(0, parameters, false, false);
     }
 
     public static ChannelNetwork extract(ErosionState st, FlowRouting routing, Parameters p, double originX, double originZ) {
@@ -423,6 +438,8 @@ public final class ChannelNetwork {
         for (Stream stream : network.streams) {
             held = Math.addExact(held, AdaptiveLeaves.arrayBytes(4L * stream.reaches.length));
             held = Math.addExact(held, AdaptiveLeaves.arrayBytes(4L * stream.nodes.length));
+            if (stream.kinds != null) held += stream.kinds.bytes();
+            if (stream.snowPools != null) held += 32 + AdaptiveLeaves.arrayBytes(stream.snowPools.size() / 8L);
         }
         return held;
     }
@@ -592,7 +609,17 @@ public final class ChannelNetwork {
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
                                   AdaptiveLakeShore.OwnedBase exactBase, SolveControl control) {
         return extract(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
-            selected, committedFine, adaptive, exactBase, control, workspace(control));
+            selected, committedFine, adaptive, exactBase, control, (RiverKinds.Land) null);
+    }
+
+    /** With {@code land}, null for none, the rivers get their kinds before their courses are drawn. */
+    static ChannelNetwork extract(ErosionState st, FlowRouting routing, Parameters p, double originX, double originZ,
+                                  int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
+                                  boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
+                                  List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
+                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, RiverKinds.Land land) {
+        return extract(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
+            selected, committedFine, adaptive, exactBase, control, workspace(control), land);
     }
 
     /** The native coarse bank takes deltas. Each extraction owns only its own window,
@@ -620,10 +647,20 @@ public final class ChannelNetwork {
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
                                   AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, java.util.function.LongConsumer grant) {
+        return extract(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
+            selected, committedFine, adaptive, exactBase, control, grant, null);
+    }
+
+    private static ChannelNetwork extract(ErosionState st, FlowRouting routing, Parameters p, double originX, double originZ,
+                                  int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
+                                  boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
+                                  List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
+                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, java.util.function.LongConsumer grant,
+                                  RiverKinds.Land land) {
         try (var skeleton = new Skeleton(st.lattice.size, grant); var workers = new RowParallel(threads, factory, control)) {
             skeleton.initialize();
             return build(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
-                selected, committedFine, adaptive, exactBase, control, skeleton, workers);
+                selected, committedFine, adaptive, exactBase, control, skeleton, workers, land);
         }
     }
 
@@ -632,7 +669,7 @@ public final class ChannelNetwork {
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
                                   AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, Skeleton channelDonors,
-                                  RowParallel workers) {
+                                  RowParallel workers, RiverKinds.Land land) {
         Lattice lat = st.lattice;
         int n = lat.size;
         boolean epochAxes = p.c4Hydraulics;
@@ -644,8 +681,8 @@ public final class ChannelNetwork {
         float[] area = routing.area;
         int[] recv = routing.receiver;
         byte[] flags = st.flags;
-        channelDonors.select(i -> (flags[i] & NodeFlags.FIXED) == 0
-            && (selected == null ? area[i] >= p.areaChannel : selected.drawn(i)), workers);
+        channelDonors.select(i -> selected == null ? ChannelStarts.eligible(st, routing, i, p.areaChannel)
+            : !NodeFlags.fixed(flags[i]) && selected.drawn(i), workers);
         for (int i = channelDonors.next(0); i >= 0; i = channelDonors.next(i + 1)) {
             int to = recv[i];
             if (selected != null && (to < 0 || !selected.connected(to)
@@ -658,23 +695,14 @@ public final class ChannelNetwork {
         // The node a lake actually drains into: the largest non-lake receiver of its nodes.
         int[] lakeExit = new int[st.lakeCount];
         java.util.Arrays.fill(lakeExit, -1);
-        // Lake nodes whose receiver lies outside their own lake: the few that can name an exit or spill into it.
-        int[] spills = st.lakeCount == 0 ? new int[0] : LatticePasses.matching(n, workers, i -> {
-            int id = st.lakeId.get(i);
-            return id >= 0 && recv[i] >= 0 && st.lakeId.get(recv[i]) != id;
-        });
-        for (int i : spills) {
-            int id = st.lakeId.get(i), rcv = recv[i];
-            if (lakeExit[id] < 0 || area[rcv] > area[lakeExit[id]]) lakeExit[id] = rcv;
-        }
+        net.lakeExitFrom = LatticePasses.outlets(st.lakeId, n, recv, area, lakeExit);
         if (selected != null) {
             for (int exit : lakeExit) if (exit >= 0 && channelDonors.active(exit)) channelDonors.lakeExit(exit);
         }
         // Heads in stack order (downstream first): a reach's downstream reach always has a smaller index.
-        int[] heads = LatticePasses.matching(routing.stackSize, workers,
-            q -> channelDonors.active(routing.stack[q]) && !channelDonors.interior(routing.stack[q]));
-        for (int q : heads) {
+        for (int q = 0; q < routing.stackSize; q++) {
             int h = routing.stack[q];
+            if (!channelDonors.active(h) || channelDonors.interior(h)) continue;
             Reach r = new Reach();
             int length = 0;
             int c = h;
@@ -700,15 +728,6 @@ public final class ChannelNetwork {
             r.partitionMouth = selected != null && st.terminal(r.endNode) == Round6Contracts.Terminal.AUTHORIZED_PARTITION;
             channelDonors.head(h, net.reaches.size());
             net.reaches.add(r);
-        }
-        net.lakeExitFrom = new int[st.lakeCount];
-        java.util.Arrays.fill(net.lakeExitFrom, -1);
-        // The lake node that spills into the exit (largest area among them): an outlet stream starts there, at the lake level.
-        for (int i : spills) {
-            int id = st.lakeId.get(i);
-            if (recv[i] != lakeExit[id]) continue;
-            int f = net.lakeExitFrom[id];
-            if (f < 0 || area[i] > area[f]) net.lakeExitFrom[id] = i;
         }
         for (int id = 0; id < st.lakeCount; id++) {
             if (lakeExit[id] >= 0 && net.lakeExitFrom[id] >= 0 && channelDonors.head(lakeExit[id]) >= 0) {
@@ -739,6 +758,7 @@ public final class ChannelNetwork {
         int[] indexOfNode = LatticePasses.fill(columns.places(), lat, 0, workers);
         for (int k = 0; k < net.streams.size(); k++) {
             Stream s = net.streams.get(k);
+            s.sourceArea = st.starts == null ? p.areaChannel : st.starts.threshold(st, s.nodes[0]);
             for (int q = 0; q < s.nodes.length; q++) {
                 streamOfNode[s.nodes[q]] = k;
                 indexOfNode[s.nodes[q]] = q;
@@ -820,7 +840,7 @@ public final class ChannelNetwork {
             if (coarse != null) {
                 var retired = net.finishEpochApproaches(coarse, streamOfNode, indexOfNode, routing);
                 if (retired != null) net.retireDisconnected(retired, streamOfNode, indexOfNode, channelDonors);
-                if (p.naturalCourses) net.drawCourses(streamOfNode, indexOfNode, channelDonors, workers);
+                if (p.naturalCourses) net.drawCourses(streamOfNode, indexOfNode, channelDonors, workers, CourseTerrain.full(st, routing), land);
                 else net.smoothUnbound(streamOfNode);
             }
         }
@@ -1042,7 +1062,7 @@ public final class ChannelNetwork {
     private double nodeX(int node) { return gridX + (node % state.lattice.width) * state.lattice.spacing; }
     private double nodeZ(int node) { return gridZ + (node / state.lattice.width) * state.lattice.spacing; }
 
-    private int nearestNode(double x, double z) {
+    int nearestNode(double x, double z) {
         Lattice lat = state.lattice;
         int col = (int) Math.round((x - gridX) / lat.spacing), row = (int) Math.round((z - gridZ) / lat.spacing);
         return col <= 0 || col >= lat.width - 1 || row <= 0 || row >= lat.height - 1 ? -1 : row * lat.width + col;
@@ -1178,7 +1198,7 @@ public final class ChannelNetwork {
         for (int k = 0; k < planformRun.results.length; k++) {
             Planform.StreamResult stream = planformRun.results[k];
             if (stream == null) continue;
-            PlanformStream.finishRelicts(planformRun, k, stream);
+            PlanformRelicts.finishRelicts(planformRun, k, stream);
             relicts.addAll(stream.relicts);
         }
     }
@@ -1319,6 +1339,7 @@ public final class ChannelNetwork {
                 int node = rr.nodes[t];
                 v[0][q] = originX + (node % lat.width) * s;
                 v[1][q] = originZ + (node / lat.width) * s;
+                if (st.gorges != null) st.gorges.place(node, v, q, originX, originZ);
                 v[2][q] = nodeWater[r][t];
                 v[3][q] = routing.area[node];
                 v[4][q] = (st.flags[node] & NodeFlags.FLOODPLAIN) != 0 ? 1.0 : 0.0;
@@ -1358,7 +1379,7 @@ public final class ChannelNetwork {
             else if (entrenched != null) v = entrenched.handOn(k, sm.nodes[0], axis, v, planformRun);
             else if (planformRun != null) v = planformRun.evolve(k, sm.nodes[0], axis, v);
         }
-        boolean naturalHead = (p.c4Hydraulics || p.naturalCourses) && fromLake < 0 && !heldDry(sm.nodes[0]);
+        boolean naturalHead = (p.c4Hydraulics || p.naturalCourses) && fromLake < 0 && (st.starts != null || !heldDry(sm.nodes[0]));
         if (naturalHead) v = headStations(v, sm);
         int mouthVertex = v[0].length - 1;
         if (mouth) v = extendMouth(v, lake);
@@ -1391,7 +1412,7 @@ public final class ChannelNetwork {
         sm.length = length;
         if (epochAxes) limitToFineWidths(sm, committed);
         if (naturalHead) taperHead(sm);
-        if (p.c4Hydraulics && fromLake >= 0) keepOutletProfile(v, sm);
+        if (p.hydraulicLaw() && fromLake >= 0) keepOutletProfile(v, sm);
         if (!epochAxes && verifyApproaches && sm.receivingStream >= 0) finishApproach(k, sm, streamOfNode, coarse, fromLake);
         if (entrenched != null) entrenched.shoulders(k, sm, p.freeboard);
         return coarse;
@@ -1400,16 +1421,17 @@ public final class ChannelNetwork {
     private void keepOutletProfile(double[][] v, Stream stream) {
         for (int q = 0; q < stream.param.length && stream.param[q] < 1; q++) {
             double blend = Planform.smooth(Math.max(0.0, stream.param[q]));
-            double width = params.legacyWidth(v[3][q]);
+            double width = WidthLaw.coefficientWidth(params, v[3][q]);
             double depth = stream.water[q] - stream.bed[q];
             stream.width[q] = Math.min(stream.width[q], EpochPlanformCorridor.lerp(width, stream.width[q], blend));
-            stream.bed[q] = stream.water[q] - Math.min(depth, EpochPlanformCorridor.lerp(params.legacyDepth(width), depth, blend));
+            stream.bed[q] = stream.water[q] - Math.min(depth, EpochPlanformCorridor.lerp(WidthLaw.coefficientDepth(params, width), depth, blend));
         }
     }
 
     private double[][] headStations(double[][] v, Stream stream) {
         double[] arc = arc(v);
-        double limit = Math.min(arc[arc.length - 1], Math.min(16.0, 2 * params.baseWidth(v[3][0])));
+        double limit = state.starts == null ? Math.min(arc[arc.length - 1], Math.min(16.0, 2 * params.baseWidth(v[3][0])))
+            : ChannelStarts.headLength(v, arc, stream, params.baseWidth(v[3][0]));
         if (!(limit > 0)) return v;
         stream.headTaperEnd = valueAt(v[5], arc, limit);
         var stations = new java.util.TreeSet<Double>();
@@ -1426,16 +1448,18 @@ public final class ChannelNetwork {
         return result;
     }
 
-    private static void taperHead(Stream stream) {
+    private void taperHead(Stream stream) {
         if (!Double.isFinite(stream.headTaperEnd)) return;
         double[] distance = arc(new double[][] {stream.x, stream.z});
         double length = valueAt(distance, stream.param, stream.headTaperEnd);
         for (int i = 0; i < distance.length && distance[i] < length; i++) {
             double t = distance[i] / length;
             double blend = t * t * (3 - 2 * t);
-            stream.width[i] *= 0.6 + 0.4 * blend;
+            if (state.starts != null) stream.width[i] = 1.5 + (stream.width[i] - 1.5) * blend;
+            else stream.width[i] *= 0.6 + 0.4 * blend;
             double depth = stream.water[i] - stream.bed[i];
-            stream.bed[i] = stream.water[i] - (1.25 + (depth - 1.25) * blend);
+            double shallow = state.starts == null ? 1.25 : 1.0;
+            stream.bed[i] = stream.water[i] - (shallow + (depth - shallow) * blend);
         }
     }
 
@@ -1554,12 +1578,14 @@ public final class ChannelNetwork {
      * Natural courses in place of {@link #smoothUnbound}. Everything they read is finished: workers ask at any time. A tributary for
      * which no bend is a legal way into its receiver leaves the network with all that flows into it, and the others are drawn anew.
      */
-    private void drawCourses(int[] owners, int[] indices, Skeleton skeleton, RowParallel workers) {
+    private void drawCourses(int[] owners, int[] indices, Skeleton skeleton, RowParallel workers, CourseTerrain valley, RiverKinds.Land land) {
         var log = org.apache.logging.log4j.LogManager.getLogger("ReTerraForged");
         int before = streams.size();
         double blocks = 0;
+        java.util.function.LongConsumer scratch = bytes -> skeleton.grant.accept(skeleton.bytes() + bytes);
+        if (land != null) giveKinds(land, workers, scratch);
         while (true) {
-            var applied = applyCourses(workers, bytes -> skeleton.grant.accept(skeleton.bytes() + bytes));
+            var applied = applyCourses(workers, scratch, valley);
             if (applied.lost().isEmpty()) {
                 if (streams.size() < before) log.warn("Withdrawn streams in all={} blocks={}", before - streams.size(), Math.round(blocks));
                 return;
@@ -1580,6 +1606,29 @@ public final class ChannelNetwork {
      */
     public void drawCourses(ErosionState st, float[] surface, byte[] owned, double originX, double originZ, RowParallel workers,
                             SolveControl control, java.util.function.LongConsumer scratch) {
+        drawCourses(st, surface, owned, originX, originZ, workers, control, scratch, (CourseTerrain) null, null);
+    }
+
+    /** Supplies fans laid before drawing, in lattice node and block coordinates. Both modes own their floor rule during motion. */
+    public static void courseFans(ErosionState state, List<RiverFans.Fan> fans) {
+        if (state.floorRule != null && RiverPieces.BENDS.on()) state.floorRule.widths().courseFans = List.copyOf(fans);
+    }
+
+    /** As above, with the final flow and erosion rule of the Quick valley floors. */
+    public void drawCourses(ErosionState st, float[] surface, byte[] owned, double originX, double originZ, RowParallel workers,
+                            SolveControl control, java.util.function.LongConsumer scratch, FlowRouting flow, ErosionParameters erosion) {
+        drawCourses(st, surface, owned, originX, originZ, workers, control, scratch, flow, erosion, null);
+    }
+
+    /** Quick supplies the settled drainage and optional rock and climate inputs before drawing. */
+    public void drawCourses(ErosionState st, float[] surface, byte[] owned, double originX, double originZ, RowParallel workers,
+                            SolveControl control, java.util.function.LongConsumer scratch, FlowRouting flow, ErosionParameters erosion,
+                            RiverKinds.Land land) {
+        drawCourses(st, surface, owned, originX, originZ, workers, control, scratch, CourseTerrain.of(st, flow, erosion, null), land);
+    }
+
+    private void drawCourses(ErosionState st, float[] surface, byte[] owned, double originX, double originZ, RowParallel workers,
+                             SolveControl control, java.util.function.LongConsumer scratch, CourseTerrain valley, RiverKinds.Land land) {
         if (epochAxes || !params.naturalCourses) throw new IllegalStateException("The network was not extracted along the lattice");
         state = st;
         terrain = surface;
@@ -1591,7 +1640,8 @@ public final class ChannelNetwork {
             return node >= 0 && owned[node] != 0 ? surface[node] : Double.NaN;
         };
         try {
-            var lost = applyCourses(workers, scratch).lost();
+            if (land != null) giveKinds(land, workers, scratch);
+            var lost = applyCourses(workers, scratch, valley).lost();
             if (!lost.isEmpty()) throw new IllegalStateException("A join without epochs has no place to keep: " + lost);
         } finally {
             state = null;
@@ -1601,11 +1651,19 @@ public final class ChannelNetwork {
         }
     }
 
+    /** Once, before the first river is drawn or lost: the courses follow the kind of the river, and the rivers that are left keep theirs. */
+    private void giveKinds(RiverKinds.Land land, RowParallel workers, java.util.function.LongConsumer scratch) {
+        var kinds = RiverKindSurvey.run(this, state, terrain, gridX, gridZ, land, workers, scratch, approachControl.riverLease());
+        for (int k = 0; k < kinds.length; k++) streams.get(k).kinds = kinds[k];
+    }
+
     /** Puts the courses into the network unless a river is lost, and keeps what held them back. */
-    private RiverCourses.Applied applyCourses(RowParallel workers, java.util.function.LongConsumer scratch) {
+    private RiverCourses.Applied applyCourses(RowParallel workers, java.util.function.LongConsumer scratch, CourseTerrain valley) {
         FloorRecord floor = state.floorRecord;
         var ground = new CourseLine.Ground() {
             @Override public double height(double x, double z) { return bankHeight(x, z); }
+
+            @Override public double seaLevel() { return state.seaLevel; }
 
             // The border of a basin is no obstacle of its own. A divide is higher than the banks, a river behind it has its half of
             // the gap, and beside a mouth every strip of beach is a basin that drains straight into the sea.
@@ -1622,8 +1680,9 @@ public final class ChannelNetwork {
                     && floor.height(node) - bankTop >= TerraceClasses.MIN_HEIGHT;
             }
         };
-        var rules = new CourseRules(params, state.lattice.spacing, state.epochRead == null ? new ReadParameters() : state.epochRead);
+        var rules = new CourseRules(params, state.lattice.spacing, state.epochRead == null ? new ReadParameters() : state.epochRead, valley);
         var applied = RiverCourses.apply(this, rules, ground, this::carriesApproach, workers, scratch, approachControl);
+        if (applied.lost().isEmpty() && RiverPieces.TYPES.on()) RiverSteps.grade(this, state, rules, approachControl);
         if (applied.lost().isEmpty()) smoothingRejections = applied.refused();
         return applied;
     }
@@ -1664,7 +1723,7 @@ public final class ChannelNetwork {
                 && foreignLakeNode(x, z, fromLake) < 0;
         };
         return state.q4Placement == null ? legalExistingApproach(rows, start, legal, true)
-            : ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH,
+            : ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), WidthLaw.MAX_DEPTH_BLOCKS,
                 state.epochRead, outletLevel(fromLake), legal);
     }
 
@@ -2058,7 +2117,7 @@ public final class ChannelNetwork {
             int start = atOrAfter(rows[6], tributary.terminalRepairStart);
             if (start < rows[0].length - 1) {
                 Approach finalAxis = new Approach(stream, streamOfNode, fromLake, reach, rows, start);
-                if (!ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH,
+                if (!ensureQuantizedWaterOverlap(rows, start, state.q4Placement.gate().quantizer(), WidthLaw.MAX_DEPTH_BLOCKS,
                         state.epochRead, outletLevel(fromLake), (fx, fz, x, z) -> finalAxis.column(x, z) != null)) {
                     if (!params.naturalCourses) {
                         finalAxis.stopAtLastLegalPixel();
@@ -2334,7 +2393,7 @@ public final class ChannelNetwork {
             if (state.q4Placement != null) {
                 var quantizer = state.q4Placement.gate().quantizer();
                 int top = quantizer.waterTopY(water);
-                if (quantizer.solidTopY(bed) >= top && quantizer.solidTopY(water - Parameters.C4_MAX_DEPTH) >= top) return null;
+                if (quantizer.solidTopY(bed) >= top && quantizer.solidTopY(water - WidthLaw.MAX_DEPTH_BLOCKS) >= top) return null;
             }
             int owner = owners[node];
             if (approachBands.thirdStream(stream, tributary.receivingStream, jx, jz, x, z,
@@ -2564,7 +2623,7 @@ public final class ChannelNetwork {
                 for (int r = 2; r < line.length; r++) clipped[r][q] = p.at(line[r]);
             }
             if (state.q4Placement != null && !ensureQuantizedWaterOverlap(clipped, first,
-                    state.q4Placement.gate().quantizer(), Parameters.C4_MAX_DEPTH, state.epochRead, outletLevel(fromLake))) {
+                    state.q4Placement.gate().quantizer(), WidthLaw.MAX_DEPTH_BLOCKS, state.epochRead, outletLevel(fromLake))) {
                 throw uncertifiedTerminal(stream, tributary, "no continuous wet layer on the clipped approach");
             }
             int end = clipped[0].length - 1;
@@ -3492,7 +3551,7 @@ public final class ChannelNetwork {
         double terminal = v[2][m - 1];
         double[] cap = new double[m];
         for (int q = 0; q < m; q++) {
-            if (!p.c4Hydraulics && !(widest[q] > w0[q])) {
+            if (!p.hydraulicLaw() && !(widest[q] > w0[q])) {
                 cap[q] = w0[q];
                 continue;
             }
@@ -3502,7 +3561,7 @@ public final class ChannelNetwork {
             double probe = 0.5 * widest[q] + ROOM_STEP;
             double left = room(v[0][q], v[1][q], nrm[0][q], nrm[1][q], v[2][q], probe, allowLake, allowSea);
             double right = room(v[0][q], v[1][q], -nrm[0][q], -nrm[1][q], v[2][q], probe, allowLake, allowSea);
-            double inherited = p.c4Hydraulics ? p.legacyWidth(v[3][q]) : w0[q];
+            double inherited = p.hydraulicLaw() ? WidthLaw.coefficientWidth(p, v[3][q]) : w0[q];
             cap[q] = Math.max(inherited, 2.0 * Math.min(left, right));
         }
         cap = envelope(cap, arc, w0);
@@ -3535,14 +3594,15 @@ public final class ChannelNetwork {
             f[q] = 1.0 + p.widthVariation * Math.max(-1.0, Math.min(1.0, 0.4 * noise[q] + 0.4 * c - 0.4 * s));
         }
         f = movingAverage(f, arc, w0);
-        if (p.c4Hydraulics) taperWidthVariationAtJunctions(v, sm, arc, w0, f);
+        if (p.hydraulicLaw()) taperWidthVariationAtJunctions(v, sm, arc, w0, f);
         double[] w = new double[m];
         for (int q = 0; q < m; q++) {
             double want = w0[q] * f[q] * flare[q];
-            if (p.c4Hydraulics) want = Math.min(want, cap[q]);
+            if (p.hydraulicLaw()) want = Math.min(want, cap[q]);
             else if (want > w0[q]) want = Math.max(w0[q], Math.min(want, cap[q]));
             w[q] = Math.max(p.minWidth, want);
         }
+        if (state.gorges != null) state.gorges.finish(sm, w, arc, state, gridX, gridZ);
         return w;
     }
 

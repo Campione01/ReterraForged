@@ -74,6 +74,29 @@ class GeneratorContextRegistryTest {
 	}
 
 	@Test
+	void worldIdentityUsesBothWordsButTerrainStillUsesTheLowWord() {
+		long seed = 0x1234_5678_8000_0001L;
+		var registry = FluvialOverlayRegistry.global();
+		var registration = registry.register(fixture, seed, FluvialOverlayRegistry.OVERWORLD, realistic, null);
+		try {
+			for (var context : List.of(
+					this.keep(GeneratorContext.makeCached(realistic, noise, seed, SIZE, BATCH, false)),
+					this.keep(GeneratorContext.makeBackground(realistic, noise, seed, SIZE, BATCH, false)),
+					this.keep(GeneratorContext.makeUncached(realistic, noise, seed, SIZE, this.border(), BATCH)),
+					this.keep(new GeneratorContext(realistic, noise, seed, SIZE, this.border(), BATCH, null)))) {
+				assertSame(fixture, context.fluvialOverlay());
+				assertEquals(seed, context.worldSeed());
+				assertEquals((int) seed, context.seed.root());
+			}
+			assertNull(this.keep(GeneratorContext.makeCached(realistic, noise, seed ^ Long.MIN_VALUE, SIZE, BATCH, false)).fluvialOverlay());
+			assertNull(this.keep(GeneratorContext.makeUncached(realistic, noise, seed, SIZE, this.border(), BATCH, null)).fluvialOverlay());
+			assertSame(fixture, this.keep(GeneratorContext.makeBackground(realistic, noise, (int) seed, SIZE, BATCH, false)).fluvialOverlay());
+		} finally {
+			registry.unregister(registration);
+		}
+	}
+
+	@Test
 	void oldSignaturesTakeTheRegisteredOverlayAndExplicitNullTakesNone() {
 		FluvialOverlayRegistry.Registration registration = FluvialOverlayRegistry.global().register(fixture, SEED, FluvialOverlayRegistry.OVERWORLD, realistic, null);
 		try {

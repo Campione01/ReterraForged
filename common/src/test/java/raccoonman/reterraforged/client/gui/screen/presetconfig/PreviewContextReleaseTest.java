@@ -68,6 +68,63 @@ class PreviewContextReleaseTest {
 	}
 
 	@Test
+	void workOnTheTileStillHasTheContext() throws Exception {
+		PreviewSession session = new PreviewSession();
+		List<Runnable> queue = new ArrayList<>();
+		long generation = session.begin();
+		GeneratorContext context = context(session.executor(generation, queue::add));
+		ScheduledFuture<?> poll = riverPollOf(context);
+		CompletableFuture<Tile> tile = context.generator.generateZoomed(0, 0, 4, false);
+		CompletableFuture<Boolean> openDuringWork = session.then(generation, tile, queue::add, made -> !poll.isCancelled());
+		session.track(generation, openDuringWork, () -> GeneratorContext.closeQuietly(context));
+
+		runAll(queue);
+		assertTrue(tile.isDone() && !tile.isCompletedExceptionally(), "the tile is delivered");
+		assertTrue(openDuringWork.join(), "the context is open while the work runs");
+		assertTrue(poll.isCancelled(), "and released after it");
+		session.close();
+	}
+
+	@Test
+	void aSupersededRequestStopsTheTileThatWorkWaitsFor() throws Exception {
+		PreviewSession session = new PreviewSession();
+		List<Runnable> queue = new ArrayList<>();
+		long generation = session.begin();
+		GeneratorContext context = context(session.executor(generation, queue::add));
+		ScheduledFuture<?> poll = riverPollOf(context);
+		CompletableFuture<Tile> tile = context.generator.generateZoomed(0, 0, 4, false);
+		CompletableFuture<Tile> work = session.then(generation, tile, queue::add, made -> made);
+		session.track(generation, work, () -> GeneratorContext.closeQuietly(context));
+
+		session.begin();
+		assertTrue(work.isCancelled());
+		assertTrue(tile.isCancelled(), "the older tile is no longer wanted");
+		assertTrue(poll.isCancelled(), "its context is released at once");
+		runAll(queue);
+		session.close();
+	}
+
+	@Test
+	void whatAFrameSharesWithOthersOutlivesIt() {
+		PreviewSession session = new PreviewSession();
+		CompletableFuture<String> tile = new CompletableFuture<>(), shared = new CompletableFuture<>();
+		long generation = session.begin();
+		CompletableFuture<String> work = session.track(generation, session.then(generation, tile, shared, Runnable::run, String::concat));
+		session.begin();
+		assertTrue(work.isCancelled() && tile.isCancelled(), "the older frame is no longer wanted");
+		assertFalse(shared.isDone(), "the next one waits for it as well");
+
+		CompletableFuture<String> next = new CompletableFuture<>();
+		long newer = session.begin();
+		CompletableFuture<String> made = session.track(newer, session.then(newer, next, shared, Runnable::run, String::concat));
+		next.complete("tile");
+		assertFalse(made.isDone());
+		shared.complete(" and biomes");
+		assertEquals("tile and biomes", made.join());
+		session.close();
+	}
+
+	@Test
 	void closingThePreviewReleasesItsContext() throws Exception {
 		PreviewSession session = new PreviewSession();
 		List<Runnable> queue = new ArrayList<>();
@@ -82,8 +139,17 @@ class PreviewContextReleaseTest {
 	}
 
 	@Test
+	void aPreviewKnowsTheWholeSeed() {
+		Preset preset = TestContexts.preset();
+		long seed = 42L | 7L << 40;
+		GeneratorContext context = PreviewTerrain.makeContext(preset, TestContexts.noise(preset), seed, 1, Runnable::run, null);
+		assertEquals(seed, context.worldSeed());
+		GeneratorContext.closeQuietly(context);
+	}
+
+	@Test
 	void thePreviewDoesNotReachTheGlobalCacheClear() throws Exception {
-		for (String name : List.of("PresetEditorPage$Preview3D", "PreviewSession")) {
+		for (String name : List.of("PreviewTerrain", "PreviewTerrain$Request", "PreviewCanvas", "IsometricPreview", "PreviewSession")) {
 			String path = "/raccoonman/reterraforged/client/gui/screen/presetconfig/" + name + ".class";
 			try (InputStream stream = PreviewContextReleaseTest.class.getResourceAsStream(path)) {
 				assertNotNull(stream, path);
@@ -95,7 +161,7 @@ class PreviewContextReleaseTest {
 
 	private static GeneratorContext context(java.util.concurrent.Executor executor) {
 		Preset preset = TestContexts.preset();
-		return PresetEditorPage.makePreviewContext(preset, TestContexts.noise(preset), 42, PreviewScale.MAP_TILE_FACTOR, BATCH_COUNT, executor, null);
+		return PreviewTerrain.makeContext(preset, TestContexts.noise(preset), 42, BATCH_COUNT, executor, null);
 	}
 
 	private static void runAll(List<Runnable> queue) {

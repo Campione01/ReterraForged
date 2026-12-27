@@ -69,7 +69,7 @@ class ContextReleaseTest {
 	@Test
 	void theGlobalClearIsNotReachableFromThePresetPreview() throws Exception {
 		// CacheManager.clear() cancels the poll of every registered cache, the live server's included.
-		for (String name : List.of("PresetEditorPage", "PresetEditorPage$Preview")) {
+		for (String name : List.of("PreviewPanel", "PreviewTerrain", "PreviewTerrain$Request", "PreviewCanvas", "MapPreview")) {
 			String path = "/raccoonman/reterraforged/client/gui/screen/presetconfig/" + name + ".class";
 			try (InputStream stream = ContextReleaseTest.class.getResourceAsStream(path)) {
 				assertNotNull(stream, path);

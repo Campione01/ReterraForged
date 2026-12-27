@@ -69,6 +69,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	private final GraphBudget reserveGraph;
 	private final long rillWorkspace;
 	private final NativeAdaptivePlacementBase.Layout placementLayout;
+	private final String filterVersion;
 	private final @Nullable TerrainScratch scratch;
 	private @Nullable NativeAdaptiveTerrain terrain;
 	private @Nullable NativeAdaptiveDrainage domain;
@@ -189,6 +190,11 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 		PublicationPages(CensusInput incoming, NativeAdaptiveDrainage domain, FluvialOverlay overlay,
 				NativeAdaptivePlacementBase.Layout layout, SurfaceView.Stage stage) {
+			this(incoming, domain, overlay, layout, stage, FiniteProofKey.filterVersion());
+		}
+
+		PublicationPages(CensusInput incoming, NativeAdaptiveDrainage domain, FluvialOverlay overlay,
+				NativeAdaptivePlacementBase.Layout layout, SurfaceView.Stage stage, String filterVersion) {
 			incoming.access.requireRaw();
 			long generation = domain.nextPublicationGeneration();
 			this.layout = layout;
@@ -200,7 +206,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			var prior = raw.context();
 			// No overlay reuse between SHORE, FINAL or a recomposed Q4 attempt.
 			var context = new SurfaceView.Context(stage, prior.ownerKey(), prior.overlayHash() + "/" + generation,
-				stage == SurfaceView.Stage.FINAL ? FiniteProofKey.filterVersion() : prior.filterVersion(),
+				stage == SurfaceView.Stage.FINAL || !filterVersion.equals(FiniteProofKey.filterVersion()) ? filterVersion : prior.filterVersion(),
 				layout.toString(), layout.blocks().border(), PublicationMode.selected().name(),
 				generation, prior.markerVersion(), prior.datumBits());
 			this.filtered = incoming.pages.bind(this.lease, new SurfaceView.Key(rev, SurfaceView.Layer.FILTERED,
@@ -316,7 +322,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 	private @Nullable PublicationPages openPages(RealisticFluvialOverlay overlay, SurfaceView.Stage stage) {
 		return this.censusInput == null ? null : new PublicationPages(this.censusInput, this.domain, overlay,
-			this.placementLayout, stage);
+			this.placementLayout, stage, this.filterVersion);
 	}
 
 	private UnitPriceTrace prices;
@@ -358,6 +364,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		this.rillWorkspace = rillWorkspace;
 		this.scratch = scratch;
 		this.placementLayout = NativeAdaptivePlacementBase.serverLayout(context);
+		this.filterVersion = FiniteProofKey.filterVersion(context.preset.filters());
 		this.limits = limits;
 		if (Boolean.getBoolean("rtf.fluvial.memoryMetrics")) {
 			this.metrics = row -> System.err.println("RTF_PREPARATION_COST " + row);
@@ -461,7 +468,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		var corridors = new AdaptiveCorridorPreparation(prepared.network,
 			(flow, state, from, to) -> working.corridor(domain, flow, state, from, prepared.network.c4Hydraulics),
 			sectionLimit, input.control);
-		var adaptive = new AdaptiveEpochInput(layout.domainKey(), layout.domain(), layout.surface(), corridors, layout.channelArea(),
+		var adaptive = new AdaptiveEpochInput(layout.domainKey(), layout.domain(), working.untilPack(layout.surface()), corridors, layout.channelArea(),
 			(reader, state, control) -> this.shore(reader, state, domain, control),
 			(form, state, control) -> {
 				// Publication no longer needs the proposal. A possible Q4 retry still needs
@@ -531,7 +538,9 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	}
 
 	ArtifactFingerprint filteredIdentity(ArtifactFingerprint terrain, ArtifactFingerprint owner) {
-		return FluvialStageKeys.filteredOwnerBase(terrain, owner, this.placementLayout.blocks().size(), this.placementLayout.borderChunks());
+		var base = FluvialStageKeys.filteredOwnerBase(terrain, owner, this.placementLayout.blocks().size(), this.placementLayout.borderChunks());
+		return this.filterVersion.equals(FiniteProofKey.filterVersion()) ? base
+			: ArtifactFingerprint.hashUtf8(base.value() + "/" + this.filterVersion);
 	}
 
 	private LakeShoreRefinement shore(FluvialReader reader, ErosionState state, AdaptiveDrainage.Source domain, SolveControl control) {
@@ -639,7 +648,8 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			System.err.println("RTF_NODE_TILES certified=" + this.tilesOwnedByNodes);
 		}
 		exact.stage("MATERIAL");
-		var facts = exact.descriptions(composed.facts(), quantizer);
+		var facts = form.header.read.riverTable && form.header.read.riverSurface
+			? exact.finish(composed.facts(), quantizer) : exact.descriptions(composed.facts(), quantizer);
 		if (facts == null) {
 			facts = BlockFacts.of(SurfaceMaterial.finish(form, state, composed.facts().columns(), exact, quantizer, control));
 			var freeze = exact.hybrid() ? measure("FREEZE") : null;
@@ -752,6 +762,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		private ErosionState state;
 		private AdaptiveWorkingSurface surface;
 		private Round6Contracts.Topology previousTopology;
+		private boolean routedTerminal;
 
 		EpochProjection(HydrologyInput input, long columns) {
 			this.input = input;
@@ -765,9 +776,24 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			// entire half-budget. The changed-proof cache grows only inside an admitted graph.
 			// Validation includes its own pit estimate. Rills cannot start until network
 			// admission, when their workspace and placement tiles are mutually exclusive.
-			boolean terminal = !validating && this.previousTopology != null
-				&& this.previousTopology.key().epoch() == this.input.erosion.steps;
+			boolean terminal = !validating && (this.routedTerminal || this.previousTopology != null
+				&& this.previousTopology.key().epoch() == this.input.erosion.steps);
 			return this.graphOnlyProofBytes + (terminal ? Math.min(placementTiles, rillWorkspace) : rillWorkspace);
+		}
+
+		AdaptiveEpochInput.EpochSurface untilPack(AdaptiveEpochInput.EpochSurface nativeSurface) {
+			return new AdaptiveEpochInput.EpochSurface() {
+				@Override public AdaptiveDrainage.Surface bind(ErosionState state, Round6Contracts.Topology topology) {
+					return nativeSurface.bind(state, topology);
+				}
+
+				@Override public void endRouting() {
+					// Keep the runoff charge and terminal overlap, not the topology behind the last projection.
+					routedTerminal = previousTopology != null && previousTopology.key().epoch() == input.erosion.steps;
+					surface = null;
+					previousTopology = null;
+				}
+			};
 		}
 
 		void release() {
@@ -775,10 +801,12 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			this.surface = null;
 			this.state = null;
 			this.previousTopology = null;
+			this.routedTerminal = false;
 		}
 
 		@Override
 		public NativeAdaptiveDrainage.WorkingSurface bind(ErosionState state, Round6Contracts.Topology topology) {
+			this.routedTerminal = false;
 			this.previousTopology = topology;
 			this.state = state;
 			var current = new AdaptiveWorkingSurface(this.input, state, topology);

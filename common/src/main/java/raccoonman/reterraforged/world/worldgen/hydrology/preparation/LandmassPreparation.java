@@ -84,6 +84,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -134,17 +135,17 @@ public final class LandmassPreparation {
 
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, CanonicalLandmassResolver.SharedCache topology) {
 		this(preset, noises, seed, LandmassPreparation::availableHeap,
-			() -> GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null), topology);
+			() -> GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null), topology);
 	}
 
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, boolean authorRills) {
 		this(preset, noises, seed, LandmassPreparation::availableHeap,
-			() -> GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null), ErosionForcing.PRODUCTION,
+			() -> GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null), ErosionForcing.PRODUCTION,
 			ErosionOverrides.PRODUCTION, authorRills);
 	}
 
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap) {
-		this(preset, noises, seed, availableHeap, () -> GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null));
+		this(preset, noises, seed, availableHeap, () -> GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null));
 	}
 
 	/** Test hook: every supplied context must be fresh, call-owned, and free of a fluvial overlay. */
@@ -272,33 +273,71 @@ public final class LandmassPreparation {
 	}
 
 	/**
-	 * Reserve the additional arrays of a stored island's verification pass. Its solved form is still
+	 * Heap for the arrays that a solved island needs beside itself while it is stored, checked and opened. Its solved form is still
 	 * live in the fresh heap reading. No editor estimate or protected peak enters this admission.
 	 */
-	public static HeapReservations.Reservation reserveReadback(HeapReservations account, long bytes,
-		LongSupplier availableHeap, AdmissionCollector collector, Runnable releaseCaches) {
-		return reserveReadback(account, bytes, availableHeap, collector, releaseCaches, () -> false);
-	}
+	public static final class Readback implements AutoCloseable {
+		private final HeapReservations account;
+		private final HeapReservations.Reservation held;
+		private final LongSupplier availableHeap;
+		private final AdmissionCollector collector;
+		private final Runnable releaseCaches;
+		private long admittedBytes;
 
-	private static HeapReservations.Reservation reserveReadback(HeapReservations account, long bytes,
-		LongSupplier availableHeap, AdmissionCollector collector, Runnable releaseCaches, BooleanSupplier cancelled) {
-		var held = account.open(Origin.OTHER);
-		try {
-			var baseline = account.snapshot();
+		private Readback(HeapReservations account, LongSupplier availableHeap, AdmissionCollector collector, Runnable releaseCaches) {
+			this.account = account;
+			this.held = account.open(Origin.OTHER);
+			this.availableHeap = availableHeap;
+			this.collector = collector;
+			this.releaseCaches = releaseCaches;
+		}
+
+		/** What the account counts for it: nothing below {@link HeapReservations#FLOOR_BYTES}. */
+		public long bytes() { return this.held.bytes(); }
+
+		/**
+		 * Makes sure of this many bytes in all, for a step whose need was not known before. It asks once and does not wait for the
+		 * memory of others.
+		 *
+		 * @throws HeapReservations.Shortage they are not there; what was admitted before stays
+		 */
+		public void atLeast(long bytes) {
+			if (bytes > this.admittedBytes) this.admit(bytes, this.releaseCaches, () -> false);
+		}
+
+		private void admit(long bytes, Runnable release, BooleanSupplier cancelled) {
+			var baseline = this.account.snapshot();
 			long margin = readbackMarginBytes(bytes);
 			try {
-				held.admitSolve(bytes, bytes, 0L, margin, Math.max(0, availableHeap.getAsLong()), baseline);
+				this.held.admitSolve(bytes, bytes, 0L, margin, Math.max(0, this.availableHeap.getAsLong()), baseline);
 			} catch (HeapReservations.Shortage denied) {
 				// Drop reconstructible tiles before the existing collector reads free heap again.
-				releaseCaches.run();
+				release.run();
 				if (denied.othersInTheWay()) throw denied;
-				baseline = account.snapshot();
-				var fresh = collector.reread(availableHeap, denied.required(), cancelled);
-				held.admitSolve(bytes, bytes, 0L, margin, fresh.available(), baseline);
+				baseline = this.account.snapshot();
+				var fresh = this.collector.reread(this.availableHeap, denied.required(), cancelled);
+				this.held.admitSolve(bytes, bytes, 0L, margin, fresh.available(), baseline);
 			}
-			return held;
+			this.admittedBytes = bytes;
+		}
+
+		@Override
+		public void close() { this.held.close(); }
+	}
+
+	/** Asks once and does not wait. */
+	public static Readback reserveReadback(HeapReservations account, long bytes, LongSupplier availableHeap, AdmissionCollector collector,
+		Runnable releaseCaches) {
+		var room = new Readback(account, availableHeap, collector, releaseCaches);
+		return admitted(room, bytes, releaseCaches, () -> false);
+	}
+
+	private static Readback admitted(Readback room, long bytes, Runnable release, BooleanSupplier cancelled) {
+		try {
+			room.admit(bytes, release, cancelled);
+			return room;
 		} catch (RuntimeException | Error failure) {
-			held.close();
+			room.close();
 			throw failure;
 		}
 	}
@@ -316,11 +355,11 @@ public final class LandmassPreparation {
 	 * @param waiter see {@link PreparationWork#waiter}
 	 * @throws HeapReservations.Shortage the last one, when the time is over
 	 */
-	public static HeapReservations.Reservation reserveReadback(HeapReservations account, long bytes, LongSupplier availableHeap,
-		AdmissionCollector collector, Runnable releaseCaches, BooleanSupplier cancelled, Supplier<MemoryWaiter> waiter) {
+	public static Readback reserveReadback(HeapReservations account, long bytes, LongSupplier availableHeap, AdmissionCollector collector,
+		Runnable releaseCaches, BooleanSupplier cancelled, Supplier<MemoryWaiter> waiter) {
 		HeapReservations.Shortage latest;
 		try {
-			return reserveReadback(account, bytes, availableHeap, collector, releaseCaches, cancelled);
+			return admitted(new Readback(account, availableHeap, collector, releaseCaches), bytes, releaseCaches, cancelled);
 		} catch (HeapReservations.Shortage denied) {
 			if (!collector.inPlay()) throw denied;
 			latest = denied;
@@ -340,12 +379,13 @@ public final class LandmassPreparation {
 			if (Thread.currentThread() instanceof AdmissionCollector.GraphCoordinator coordinator) coordinator.awaitCollection(wait);
 			else wait.run();
 			try {
-				return reserveReadback(account, bytes, availableHeap, collector, () -> {}, cancelled);
+				return admitted(new Readback(account, availableHeap, collector, releaseCaches), bytes, () -> {}, cancelled);
 			} catch (HeapReservations.Shortage denied) {
 				latest = denied;
 			}
 		}
-		var held = account.open(Origin.OTHER);
+		var room = new Readback(account, availableHeap, collector, releaseCaches);
+		var held = room.held;
 		try {
 			long only = held.onlyOne();
 			if (only < 0L) throw latest;
@@ -355,7 +395,8 @@ public final class LandmassPreparation {
 			if (round == null) throw latest;
 			try {
 				held.admitSolve(bytes, bytes, 0L, readbackMarginBytes(bytes), round.available(), account.snapshot());
-				return held;
+				room.admittedBytes = bytes;
+				return room;
 			} catch (HeapReservations.Shortage again) {
 				throw held.onlyOneSince(only) ? account.refusedAfter(round, again, held.bytes()) : again;
 			}
@@ -1060,6 +1101,7 @@ public final class LandmassPreparation {
 			long climateWorkspace = runoffProfile == RunoffProfile.LEGACY ? 0L : NativeAdaptivePreparation.climateWorkspace(lattice);
 			heap.adaptive(climateWorkspace);
 			HeapAllowance allowance = heap;
+			run.control.rivers = allowance;
 			if (fast) run.control.fastStack = allowance.fastGrants(lattice.nodes());
 			NativeAdaptivePreparation adaptive = !fast && this.forcing == ErosionForcing.PRODUCTION
 				? new NativeAdaptivePreparation(context, plan.descriptor, geometry.adaptiveScope(), lattice, sampled,
@@ -1186,6 +1228,7 @@ public final class LandmassPreparation {
 		} catch (CancellationException stopped) {
 			return new Cancelled(run.stage);
 		} finally {
+			run.control.rivers = BlockCompositionAssembly.Lease.none();
 			run.control.island = null;
 			run.control.material = ErosionSolver.MaterialLease.Unmetered.INSTANCE;
 			run.control.rills = ignored -> {};
@@ -1797,6 +1840,7 @@ public final class LandmassPreparation {
 			long block = this.parts.bytes("block-facts");
 			if (block != 0) this.parts.retire("block-facts", block);
 			this.singleTable = false;
+			this.parts.retire(RiverTable.PART, this.parts.bytes(RiverTable.PART));
 			this.frozen = this.frozenColumns = 0;
 			this.epoch = 0;
 			this.joinBank = 0;
@@ -2783,6 +2827,8 @@ public final class LandmassPreparation {
 					// buffers. A Q4 retry must resume the coarse account before allocating again.
 					long columns = SolverColumns.input(nodes, this.regions) + published;
 					this.core = Math.addExact(this.compiled.first() - this.passingGraph, Math.addExact(columns, material));
+					// The frozen vector grant includes the rows and types from here on.
+					this.parts.retire(RiverTable.PART, this.parts.bytes(RiverTable.PART));
 					this.workspace = Math.addExact(this.core, this.frozen);
 					this.publishedMaterial = material;
 					this.schedule.remaining(Phase.EXACT, this.canRetry, this.materialFile != null);

@@ -88,7 +88,7 @@ class HydrologyCreationRowsTest {
 		list.setSelected(list.children().get(12));
 		screen.tick();
 		assertEquals(SKIPPED, screen.model().preparationNeighbor(list.getSelected().id()));
-		assertFalse(screen.landmassTab().compute.active, "a creation row is not on the server's list to compute");
+		assertFalse(screen.landmassTab().computeFull.active || screen.landmassTab().computeQuick.active, "a creation row is not on the server's list to compute");
 		assertTrue(screen.landmassTab().showOnMap.active);
 		screen.landmassTab().showOnMap.onPress();
 		assertEquals(-6999.5D, screen.mapView().centerX(), 1e-9);

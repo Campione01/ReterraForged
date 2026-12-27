@@ -1,17 +1,22 @@
 package raccoonman.reterraforged.world.worldgen.cell.fluvial;
 
 import net.minecraft.world.level.biome.Climate;
+import raccoonman.reterraforged.world.worldgen.biome.Weirdness;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverSection;
 
 /**
  * How a landform shows in a cell, for every overlay alike: overlays call these from {@link FluvialOverlay#mark}, and the generator
- * calls {@link #afterClimate} on owned cells. Only wide channels and lakes change the terrain type; floodplains, walls and filled
- * basins keep the terrain and climate RTF gave them. Nothing here writes riverMask.
+ * calls {@link #afterClimate} on owned cells. Floodplains, walls and filled basins keep the terrain and climate RTF gave them.
+ * Nothing here writes riverMask.
  */
 public final class FluvialMarks {
 	/**
@@ -38,8 +43,8 @@ public final class FluvialMarks {
 	private FluvialMarks() {
 	}
 
-	/** The climate point of the land before the lake can take a river biome, at depth 0 (the surface). */
-	private static Climate.TargetPoint landClimate(Cell cell, Heightmap heightmap) {
+	/** The climate point of a cell as the climate sampler reads it, at depth 0 (the surface). For a lake, before it can take a river biome. */
+	public static Climate.TargetPoint landClimate(Cell cell, Heightmap heightmap) {
 		return Climate.target(CellSampler.Field.TEMPERATURE.read(cell, heightmap), CellSampler.Field.MOISTURE.read(cell, heightmap),
 			CellSampler.Field.CONTINENT.read(cell, heightmap), CellSampler.Field.EROSION.read(cell, heightmap), 0.0F, CellSampler.Field.WEIRDNESS.read(cell, heightmap));
 	}
@@ -57,6 +62,11 @@ public final class FluvialMarks {
 		return temperature < FREEZING_TEMPERATURE;
 	}
 
+	/** The height of the lowest land beside water of this level, both in units of height. */
+	public static float bank(float waterLevel, Levels levels) {
+		return waterLevel + RiverSection.PLAIN_BANK_BLOCKS * levels.unit;
+	}
+
 	/** A cell of a wetted channel of the given width; its bed height is set absolutely by compose. */
 	public static void channel(Cell cell, float width) {
 		cell.fluvialLandform = FluvialLandform.CHANNEL;
@@ -64,6 +74,12 @@ public final class FluvialMarks {
 		if (width >= RIVER_BIOME_MIN_WIDTH) {
 			cell.terrain = TerrainType.RIVER;
 		}
+	}
+
+	/** Ocean climate for a wide river mouth or lagoon. The landform still decides who places the water. */
+	public static void mouthWater(Cell cell) {
+		cell.terrain = TerrainType.SHALLOW_OCEAN;
+		cell.fluvialWetland = false;
 	}
 
 	/** New land of a river delta: RTF's wetland, so its climate gives the swamp or the mangrove. */
@@ -86,11 +102,11 @@ public final class FluvialMarks {
 		cell.fluvialWetland = true;
 	}
 
-	/** A narrow wetted column. Its authored bed leaves the input to climate, erosion and noise interpolation alone. */
+	/** A dry gully keeps its exact bed without a water mark. Neither kind changes the input to climate or interpolation. */
 	public static void rill(Cell cell, RillPlan.Column column, float waterLevel) {
-		cell.fluvialLandform = FluvialLandform.RILL;
+		cell.fluvialLandform = column.isWet() ? FluvialLandform.RILL : FluvialLandform.NONE;
 		cell.fluvialRill = column;
-		cell.fluvialWaterLevel = waterLevel;
+		cell.fluvialWaterLevel = column.isWet() ? waterLevel : 0.0F;
 	}
 
 	/** A cell of a lake inside its lake (see {@link #lake(Cell, boolean, float)}), its water level unknown. */
@@ -138,23 +154,67 @@ public final class FluvialMarks {
 	 * and the cell keeps its filters' input. Without the floor or shore finish the two heights are the same.
 	 */
 	public static void mark(FluvialOverlay overlay, Heightmap heightmap, Cell cell, float x, float z, Object scratch) {
-		if (!heightmap.needsTerrainFinish()) {
-			overlay.mark(cell, x, z, scratch);
-			return;
-		}
 		float filterInput = cell.height;
-		// The finish writes the height alone, and mark never writes it.
-		heightmap.finishTerrain(cell, x, z);
+		if (heightmap.needsTerrainFinish()) heightmap.finishTerrain(cell, x, z);
 		overlay.mark(cell, x, z, scratch);
 		cell.height = filterInput;
+		// A valley can extend past its bank mark. Read the same sample before another column reuses it.
+		if (heightmap.levels().protectValleySides) {
+			// Footprint queries need the rill at mark. Filters need the ground it was planned on until compose.
+			if (FluvialLandform.isRill(cell.fluvialLandform)) {
+				cell.fluvialLandform = scratch instanceof BlockSample sample ? RealisticFluvialOverlay.landform(sample) : FluvialLandform.NONE;
+				cell.fluvialRill = null;
+				cell.fluvialWaterLevel = 0.0F;
+			}
+			byte form = cell.fluvialLandform;
+			cell.erosionMask |= form == FluvialLandform.BANK || form == FluvialLandform.WALL
+				|| form == FluvialLandform.SEA || form == FluvialLandform.DELTA || FluvialLandform.holdsWater(form)
+				|| scratch instanceof BlockSample sample && (sample.sideCut > 0 || sample.absolute);
+		}
+	}
+
+	/** A point needs a source of adjacent heights only during composition. A tile has the adjacent cells. */
+	public static void composePoint(FluvialOverlay overlay, Heightmap map, Cell cell, int x, int z, Object scratch, boolean shores) {
+		BlockSample point = scratch instanceof BlockSample sample ? sample : null;
+		if (point != null) point.terrainSource = map;
+		try {
+			if (shores) overlay.composeWithShores(cell, x, z, scratch);
+			else overlay.compose(cell, x, z, scratch);
+		} finally {
+			if (point != null) point.terrainSource = null;
+		}
 	}
 
 	/** {@link #mark(FluvialOverlay, Heightmap, Cell, float, float, Object)} with {@link FluvialOverlay#lock}. */
 	public static void lock(FluvialOverlay overlay, Heightmap heightmap, Cell cell, float x, float z, Object scratch) {
+		if (heightmap.levels().protectValleySides) {
+			mark(overlay, heightmap, cell, x, z, scratch);
+			return;
+		}
 		float filterInput = cell.height;
 		if (heightmap.needsTerrainFinish()) heightmap.finishTerrain(cell, x, z);
 		overlay.lock(cell, x, z, scratch);
 		cell.height = filterInput;
+	}
+
+	/**
+	 * {@link #afterClimate(Cell, Heightmap, LandTemperature)} with the overlay's land. New flats and spits borrow the climate of
+	 * their shore. Older deltas and narrow arms borrow it only in the coldest climates where they would become frozen river.
+	 */
+	public static void afterClimate(FluvialOverlay overlay, Cell cell, Heightmap heightmap, float x, float z) {
+		LandTemperature land = overlay.landTemperature();
+		afterClimate(cell, heightmap, land);
+		if (!cell.fluvialWetland) return;
+		if (cell.fluvialSurface() && cell.fluvialLandform == FluvialLandform.DELTA) {
+			DeltaShore shore = overlay.deltaShore(x, z);
+			if (shore == null || !shore.lendLand(cell, heightmap, land)) {
+				// Without a dry donor keep the local climate out of the river valley.
+				cell.weirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.mid();
+			}
+		} else if (land != null && DeltaShore.isColdest(cell)) {
+			DeltaShore shore = overlay.deltaShore(x, z);
+			if (shore != null) shore.lend(cell, heightmap, land);
+		}
 	}
 
 	/**
@@ -173,7 +233,7 @@ public final class FluvialMarks {
 		}
 		if (cell.fluvialLandform == FluvialLandform.LAKE && land != null) {
 			Climate.TargetPoint target = landClimate(cell, heightmap);
-			cell.fluvialLakeLandBiome = land.biome(target);
+			cell.fluvialLakeLandBiome = land.biome(target, cell, heightmap);
 			if (cell.fluvialRiverClimate) {
 				float baseTemperature = cell.fluvialLakeLandBiome == null ? land.baseTemperature(target) : cell.fluvialLakeLandBiome.getBaseTemperature();
 				if (freezes(baseTemperature, WaterSurfaceResolver.topBlock(cell.fluvialWaterLevel, heightmap.levels()))) {

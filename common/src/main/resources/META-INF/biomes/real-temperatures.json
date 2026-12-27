@@ -1,0 +1,38 @@
+{
+  "biomeswevegone:amaranth_grassland": {
+    "level": 2.5,
+    "reason": "Savanna grass and jacaranda in the warm land where its mod puts it, but its base temperature and its tag say temperate."
+  },
+  "biomeswevegone:crimson_tundra": {
+    "level": 1,
+    "reason": "A tundra that its mod puts into the snow, but its base temperature and its tag say temperate."
+  },
+  "biomeswevegone:fragment_jungle": {
+    "level": 3,
+    "reason": "A jungle that its mod puts into warm land, but its base temperature and one of its tags say cold."
+  },
+  "biomeswevegone:rose_fields": {
+    "open": true,
+    "reason": "Fields that its mod puts where the rain of forests is."
+  },
+  "biomeswevegone:white_mangrove_marshes": {
+    "level": 2.85,
+    "reason": "Mangroves and tropical fish, as in the game's own mangrove swamp, but its base temperature and its tag say temperate."
+  },
+  "natures_spirit:carnation_fields": {
+    "open": true,
+    "reason": "Fields that its mod puts where the rain of forests is."
+  },
+  "natures_spirit:lavender_fields": {
+    "open": true,
+    "reason": "Fields that its mod puts where the rain of forests is."
+  },
+  "regions_unexplored:blackwood_taiga": {
+    "level": 1.5,
+    "reason": "A taiga with berries and large ferns and a tag that says cold, but its base temperature is that of a temperate forest."
+  },
+  "regions_unexplored:fungal_fen": {
+    "level": 1.5,
+    "reason": "Its mod puts it between cold and temperate land, but its base temperature would carry it into warm land."
+  }
+}

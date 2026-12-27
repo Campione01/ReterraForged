@@ -34,6 +34,7 @@ class RegularPortsCancellationTest {
             rain[i] = 1;
             flow.receiver[i] = i % lattice.width == 1 ? i - lattice.width : i - 1;
         }
+        FlowLinks.directions(flow, lattice);
         var state = new ErosionState(lattice, height, land, rain, rain, 0);
         state.regularEvolution = true;
         try (var rows = new RowParallel(1)) {

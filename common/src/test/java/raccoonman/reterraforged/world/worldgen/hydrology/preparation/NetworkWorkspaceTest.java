@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles.arrayBytes;
@@ -19,7 +20,12 @@ class NetworkWorkspaceTest {
 		long raster = tiles * 15 * 133 * 133;
 		assertTrue(next.packing() >= 2 * raster + 14L * n);
 		assertEquals(next.packing(), next.peak());
-		assertEquals(5 * arrayBytes(8L * Math.ceilDiv(n, 64)), next.selection());
+		// Three temporary masks and two results overlap the start mask that supplied the drawn count.
+		long masks = 3 + 2 + (RiverPieces.STARTS.on() ? 1 : 0);
+		long payload = Long.BYTES * Math.ceilDiv((long) n, Long.SIZE);
+		assertEquals(masks * arrayBytes(payload), next.selection());
+		var regions = new HeapRegions(1L << 20);
+		assertEquals(masks * regions.array(payload), NetworkWorkspace.bound(3297, 2913, 40, 10000, regions).selection());
 		assertEquals(arrayBytes(4L * n) + arrayBytes(n), next.heritage());
 		long coarse = 365L * n, resident = 1372194340;
 		var window = FullModeWorkspace.Coarse.of(coarse, resident, next.peak(), true);

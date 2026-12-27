@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
 
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
@@ -27,7 +26,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
-// The world's FAST selector on the settings tab: it shows what the server holds and each press asks for the next value.
+// The way new landmasses are computed on the settings tab: the button shows the one in force and each press asks for the other.
 class HydrologyFastModeTest {
 	private final AtomicLong clock = new AtomicLong(1_750_000_100_000L);
 
@@ -57,36 +56,40 @@ class HydrologyFastModeTest {
 	}
 
 	@Test
-	void theFastSelectorShowsTheServersValueAndAPressAsksForTheNextOne() {
-		assertEquals(FastMode.STANDARD, HydrologyScreen.SettingsTab.nextFastMode(FastMode.PRESET));
-		assertEquals(FastMode.FAST, HydrologyScreen.SettingsTab.nextFastMode(FastMode.STANDARD));
-		assertEquals(FastMode.PRESET, HydrologyScreen.SettingsTab.nextFastMode(FastMode.FAST));
+	void theButtonShowsTheModeInForceAndAPressAsksForTheOtherOne() {
+		assertEquals(FastMode.FAST, HydrologyScreen.SettingsTab.otherMode(FastMode.STANDARD));
+		assertEquals(FastMode.STANDARD, HydrologyScreen.SettingsTab.otherMode(FastMode.FAST));
 
 		var unknown = (TranslatableContents) HydrologyScreen.SettingsTab.fastModeMessage(null).getContents();
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, unknown.getKey());
 		assertEquals(HydrologyText.UNKNOWN, unknown.getArgs()[0]);
 		Component preset = HydrologyScreen.SettingsTab.fastModeMessage(settings(FastMode.PRESET, FastMode.FAST, null));
-		var presetOf = (TranslatableContents) ((Component) ((TranslatableContents) preset.getContents()).getArgs()[0]).getContents();
-		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PRESET_OF, presetOf.getKey());
-		assertEquals(CommonComponents.OPTION_ON, presetOf.getArgs()[0], "Preset names what the preset gives");
-		assertFalse(keys(preset).contains(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING));
-		Component off = HydrologyScreen.SettingsTab.fastModeMessage(settings(FastMode.STANDARD, FastMode.STANDARD, FastMode.STANDARD));
-		assertEquals(CommonComponents.OPTION_OFF, ((TranslatableContents) off.getContents()).getArgs()[0]);
-		assertTrue(keys(off).contains(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING), "earlier work keeps the setting it started with");
+		assertEquals(List.of(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK), keys(preset),
+			"a world that follows its preset shows the preset's mode");
+		Component full = HydrologyScreen.SettingsTab.fastModeMessage(settings(FastMode.STANDARD, FastMode.STANDARD, FastMode.STANDARD));
+		assertEquals(List.of(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, RTFTranslationKeys.GUI_FLUVIAL_MODE_FULL, RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING),
+			keys(full), "earlier work keeps the setting it started with");
 
+		assertPressAsksFor(FastMode.FAST, settings(FastMode.STANDARD, FastMode.STANDARD, null));
+		assertPressAsksFor(FastMode.STANDARD, settings(FastMode.FAST, FastMode.FAST, null));
+		assertPressAsksFor(FastMode.FAST, settings(FastMode.PRESET, FastMode.STANDARD, null));
+		assertPressAsksFor(FastMode.STANDARD, settings(FastMode.PRESET, FastMode.FAST, null));
+	}
+
+	private void assertPressAsksFor(FastMode asked, HydrologySnapshot.Settings settings) {
 		List<Runnable> gameThread = new ArrayList<>();
-		RecordingHook hook = new RecordingHook(gameThread::add, page(settings(FastMode.STANDARD, FastMode.STANDARD, null)));
+		RecordingHook hook = new RecordingHook(gameThread::add, page(settings));
 		HydrologyScreen screen = this.open(hook);
 		List.copyOf(gameThread).forEach(Runnable::run);
 		gameThread.clear();
 		screen.selectTab(screen.settingsTab());
 		screen.tick();
 		var fast = screen.settingsTab().fastMode;
-		assertTrue(fast.visible, "the FAST row fits at 640x400");
+		assertTrue(fast.visible, "the row fits at 640x400");
 		assertTrue(fast.active);
-		assertEquals(keys(HydrologyScreen.SettingsTab.fastModeMessage(settings(FastMode.STANDARD, FastMode.STANDARD, null))), keys(fast.getMessage()));
+		assertEquals(keys(HydrologyScreen.SettingsTab.fastModeMessage(settings)), keys(fast.getMessage()));
 		fast.onPress();
-		assertEquals(new HydrologyControlRequest.SetFastMode(FastMode.FAST), hook.controls.getLast().control());
+		assertEquals(new HydrologyControlRequest.SetFastMode(asked), hook.controls.getLast().control());
 		screen.tick();
 		assertFalse(fast.active, "one change in flight at a time");
 		gameThread.forEach(Runnable::run);
@@ -109,7 +112,7 @@ class HydrologyFastModeTest {
 		for (String code : List.of("en_us", "zh_cn")) {
 			JsonObject lang = TranslationCoverageTestAccess.lang(code);
 			for (String key : List.of(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_TOOLTIP,
-				RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PRESET_OF, RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING)) {
+				RTFTranslationKeys.GUI_FLUVIAL_MODE_FULL, RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK, RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING)) {
 				assertNotNull(lang.get(key), code + " " + key);
 				assertFalse(lang.get(key).getAsString().isBlank(), code + " " + key);
 			}

@@ -473,6 +473,28 @@ class FluvialWorldPreflightTest {
 	}
 
 	@Test
+	void aDamagedMarkIsNamedAndTheWorldOpensOnceItIsMovedOut() throws IOException {
+		Path pack = this.scratch.resolve("pack");
+		this.exportCanonicalFixture(pack);
+		LevelStorageSource saves = this.saves();
+		try (var saved = saves.createAccess("saved"); var stem = stem(RealIslandFixture.SEED, new Resources(pack))) {
+			assertNull(FluvialWorldPreflight.check(saved, stem, false));
+			Path root = saved.getLevelPath(LevelResource.ROOT);
+			String name = "0".repeat(32) + ".pending-commit";
+			Path mark = LandmassStore.directory(WorldFluvialRepositoryLoader.storeRoot(root, WorldFluvialBinding.DIMENSION_ID)).resolve(name);
+			Files.write(mark, new byte[] {1, 2, 3});
+			Map<Path, ArtifactFingerprint> before = worldFiles(root);
+			var refusal = FluvialWorldPreflight.check(saved, stem, false);
+			assertDetail(refusal, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED_MARK, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED_MARK_REMEDY,
+				Component.translatable(RTFTranslationKeys.enumValue(FluvialOverlayUnavailableException.DamagedMark.Damage.WRONG_LENGTH)), name);
+			assertFalse(refusal.deleteNewWorld());
+			assertEquals(before, worldFiles(root), "refusal must not change the saved world");
+			Files.move(mark, this.scratch.resolve(name));
+			assertNull(FluvialWorldPreflight.check(saved, stem, false));
+		}
+	}
+
+	@Test
 	void anUntrustedHeaderDoesNotReportAVersionDirection() throws IOException {
 		Path pack = this.scratch.resolve("pack");
 		this.exportCanonicalFixture(pack);

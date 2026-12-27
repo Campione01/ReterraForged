@@ -22,6 +22,7 @@ import com.mojang.serialization.JsonOps;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 
 /**
  * terrain.general.crossFadeRegionBorders: absent means false, false is never written, so older presets save unchanged and keep
@@ -89,7 +90,11 @@ class CrossFadeRegionBordersCodecTest {
 	void onlyTrueChangesTheRealisticIdentities() {
 		Preset absent = Presets.makeRTFDefault();
 		Preset historical = TestContexts.legacyTerrain(absent.copy(), 16);
-		assertEquals(DEFAULT_INPUT, FluvialInputFingerprint.from(historical).value());
+		// Producer 28 sealed this terrain without the rock inputs that producer 29 needs for river kinds.
+		var strata = FluvialInputFingerprint.strata(historical, 0L, ignored -> {});
+		var compact = FluvialInputFingerprint.forProducer(historical, strata, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION);
+		assertEquals(DEFAULT_INPUT, compact.value());
+		assertNotEquals(compact, FluvialInputFingerprint.from(historical));
 		JsonObject explicitFalse = encode(absent);
 		general(explicitFalse).addProperty(FLAG, false);
 		Preset off = decode(explicitFalse);

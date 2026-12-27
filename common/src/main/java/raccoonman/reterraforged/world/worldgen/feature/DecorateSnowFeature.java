@@ -61,6 +61,7 @@ public class DecorateSnowFeature extends Feature<Config> {
 			BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 			Config config = placeContext.config();
 			ErodeFeature.Config erodeConfig = config.erodeConfig();
+			boolean stripSnow = config.erode && !generatorContext.preset.filters().erosion.isPhacelle();
 			
 			Cell cell = new Cell();
 			for(int x = 0; x < 16; x++) {
@@ -73,7 +74,7 @@ public class DecorateSnowFeature extends Feature<Config> {
 		        		int worldZ = chunkPos.getBlockZ(z);
 				        pos.set(worldX, surfaceY, worldZ);
 				        
-				        if(config.erode) {
+					if (stripSnow) {
 				        	if(level.getBiome(pos).value().getTemperature(pos) <= 0.25) {
 					            if (SnowErosion.slides(erodeConfig, rand, cell, worldX, worldZ)) {
 					                Predicate<BlockState> predicate = Heightmap.Types.MOTION_BLOCKING.isOpaque();
@@ -109,7 +110,7 @@ public class DecorateSnowFeature extends Feature<Config> {
 			}
 	        return true;
 		} else {
-			throw new IllegalStateException();
+			return false;
 		}
 	}
 

@@ -23,6 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
 /** Runs only on a preparation coordinator, on the same immutable core and exact block base used by worldgen. */
@@ -42,7 +43,7 @@ final class RillPreparation {
 	record Solved(HydrologyResult core, RillPlan plan, @Nullable FlowRouting routing) {}
 
 	/** The finished block columns before any rill. Any number of threads may read them, each with its own sample. */
-	private record Baseline(TerrainBlockSource source, FluvialReader reader, Q4PlacementGate.RillIndex lakeHeads, Levels levels) {
+	private record Baseline(TerrainBlockSource source, FluvialReader reader, Q4PlacementGate.RillIndex lakeHeads, Levels levels, boolean creeks) {
 		RillPlanner.Site at(int x, int z, BlockSample column) {
 			if (excluded(this.lakeHeads, x, z) || !this.reader.owned(x, z)) return BLOCKED;
 			double base;
@@ -53,13 +54,15 @@ final class RillPreparation {
 			if (!Double.isFinite(base)) return BLOCKED;
 			this.reader.sample(x, z, base, column);
 			if (!column.owned) return BLOCKED;
+			if (this.creeks && (column.landform == BlockSample.DELTA || column.landform == BlockSample.DELTA_ARM)) return BLOCKED;
 			int bedY = this.levels.scale((float) (column.height / this.levels.worldHeight));
 			int waterY = Double.isFinite(column.water)
 				? WaterSurfaceResolver.topBlock((float) (column.water / this.levels.worldHeight), this.levels)
 				: RillPlanner.Site.NO_WATER;
 			if (waterY <= bedY) waterY = RillPlanner.Site.NO_WATER;
 			int lake = column.landform == BlockSample.LAKE ? column.lake : -1;
-			int stream = column.landform == BlockSample.CHANNEL ? column.stream : -1;
+			int stream = column.landform == BlockSample.CHANNEL || this.creeks && column.landform == BlockSample.BANK
+				? this.reader.vectors().sourceStream(column.stream) : -1;
 			return new RillPlanner.Site(bedY, waterY, lake, stream, true);
 		}
 	}
@@ -88,7 +91,7 @@ final class RillPreparation {
 			var column = new BlockSample();
 			var receipts = result.statistics.get("q4Admissions");
 			var lakeHeads = new Q4PlacementGate.RillIndex(receipts instanceof List<?> list ? list : List.of(), memory);
-			var baseline = new Baseline(prepared.source(), reader, lakeHeads, heightmap.levels());
+			var baseline = new Baseline(prepared.source(), reader, lakeHeads, heightmap.levels(), RiverPieces.CREEKS.on());
 			var lanes = new RillLanes(rows, () -> {
 				var own = new BlockSample();
 				return (x, z) -> baseline.at(x, z, own);

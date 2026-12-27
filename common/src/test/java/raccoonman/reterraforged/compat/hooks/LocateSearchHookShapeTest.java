@@ -130,8 +130,8 @@ class LocateSearchHookShapeTest {
 
 	@Test
 	void aColumnThatIsOnlyLookedUpMeetsNoStructureRule() throws Exception {
-		var rules = method("/raccoonman/reterraforged/mixin/MixinStructure.class", "isValidBiome");
-		assertEquals("HEAD", value(assertInjects(rules, "isValidBiome"), "value"));
+		var rules = hook("MixinStructure", "structureRules");
+		assertEquals("RETURN", value(assertInjects(rules, "findValidGenerationPoint"), "value"));
 		int column = callIndex(rules, WORLDGEN + "structure/locate/StructureLocate", "asksForColumn");
 		assertTrue(hasOpcodeBetween(rules, Opcodes.RETURN, column, callIndex(rules, "net/minecraft/core/RegistryAccess", "lookupOrThrow")));
 	}

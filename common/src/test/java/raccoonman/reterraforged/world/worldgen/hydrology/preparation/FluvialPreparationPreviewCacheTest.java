@@ -44,6 +44,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtif
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyPreviewCache;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewPreparedInputs;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicNodeRows;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialTransportTestBootstrap;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
 
@@ -57,6 +59,19 @@ class FluvialPreparationPreviewCacheTest {
 	@BeforeAll
 	static void bootstrap() {
 		FluvialTransportTestBootstrap.bootstrap();
+	}
+
+	@Test
+	void rockSettingsSeparateReadyEvenWithTheSameStrataTags() throws Exception {
+		var preset = preset().forNewWorld();
+		var service = service(this.store());
+		var first = prepare(service, preset);
+		var changed = preset.copy();
+		changed.miscellaneous().strataDecorator ^= true;
+		var next = prepare(service, changed);
+		assertNotEquals(first.inputFingerprint(), next.inputFingerprint());
+		assertNotEquals(first.manifestKey(), next.manifestKey());
+		assertEquals(first.settingsFingerprint(), next.settingsFingerprint());
 	}
 
 	@Test
@@ -338,6 +353,56 @@ class FluvialPreparationPreviewCacheTest {
 		HydrologyPreviewCache.open(this.directory).clear();
 		var recovered = prepare(reopened, preset);
 		assertEquals(cold.manifest().island(0).storedFormHash(), recovered.manifest().island(0).storedFormHash());
+	}
+
+	/** All builds share the folder. An older one gives the same land the same name, but lists its nodes where this one stores runs. */
+	@Test
+	void landStoredByAnOlderBuildServesAStartAndStaysAsItIs() throws Exception {
+		var preset = preset();
+		var store = this.store();
+		var cold = prepare(service(store), preset);
+		var landmass = cold.canonicalLandmasses().get(cold.manifest().island(0).domainId());
+		var key = landmass.geometryKeys().getFirst();
+		var codec = new GeodesicOwnershipCodec(key, SEED, landmass.descriptor().presetFingerprint());
+		Path land = store.directory().resolve(key.fileName());
+		long runs = Files.size(land);
+		store.write(key, store.readRequired(key, codec), new GeodesicNodeRows(codec), CompressionCodec.DEFLATE);
+		byte[] rows = Files.readAllBytes(land);
+		assertTrue(rows.length > runs, "the older form is another file");
+		keepOnlyWhatNamesNoProducer(store);
+
+		var grants = new ArrayList<Long>();
+		var phases = new ArrayList<FluvialPreparationProgress>();
+		var starting = service(this.store());
+		starting.publicationForTest((part, bytes) -> { if (part.equals("publish")) grants.add(bytes); });
+		var ready = starting.prepare(request(preset), () -> false, phases::add);
+		assertEquals(cold.manifestKey(), ready.manifestKey());
+		assertArrayEquals(rows, Files.readAllBytes(land));
+		assertEquals(List.of(1.0), phases.stream().filter(event -> event.stage() == Stage.SAMPLING)
+			.map(FluvialPreparationProgress::stageProgress).toList(), "the samples of the older build serve too");
+		long publishing = ReadyLeases.publishBytes(1, landmass.geometryKeys().size());
+		assertEquals(List.of(publishing, publishing + codec.requiredReadHeapBytes(store), publishing, 0L), grants);
+		FluvialRepository.verify(ready.storeRoot(), ready.manifestKey(), FluvialRepository.Identity.of(preset, SEED));
+		var reopened = new FluvialPreparationService(this.store(), 1, () -> HEAP,
+			(settings, noises, seed) -> fail("the next Start must reuse READY beside the older file"));
+		assertEquals(cold.manifestKey(), prepare(reopened, preset).manifestKey());
+
+		rows[rows.length - 1] ^= 1;
+		Files.write(land, rows);
+		keepOnlyWhatNamesNoProducer(store);
+		var refused = assertThrows(IOException.class, () -> prepare(service(this.store()), preset));
+		assertTrue(refused.getMessage().contains("Existing artifact differs from staged content"), refused::toString);
+		assertArrayEquals(rows, Files.readAllBytes(land), "a file that does not read is refused and stays");
+	}
+
+	/** What a build of another producer number finds of its own: the land and the samples. */
+	private static void keepOnlyWhatNamesNoProducer(HydrologyArtifactStore store) throws IOException {
+		try (var files = Files.list(store.directory())) {
+			for (Path file : files.toList()) {
+				String name = file.getFileName().toString();
+				if (!name.endsWith(ArtifactKey.suffix(ArtifactKind.DOMAIN)) && !name.endsWith(ArtifactKey.suffix(ArtifactKind.PREPARED_INPUT))) Files.delete(file);
+			}
+		}
 	}
 
 	@Test

@@ -14,12 +14,14 @@ import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewFlowArea;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverCoverPreview;
 
 /**
  * Result-bound sampler and one compact, explicitly requested preview layer. Outside the fact views the frame still carries the
@@ -39,6 +41,7 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	private final PreviewProjection.RawBase cachedBase;
 	// Scratch of the blocking calls, which one thread makes at a time.
 	private final ReadyPreviewSource.Probe blocking = new ReadyPreviewSource.Probe();
+	private int blockingIsland;
 	private final IntFunction<PreviewFlowArea> readFlow;
 	private final AtomicReferenceArray<Object> flow;
 	private final IntFunction<PreviewFlowArea> flowByIsland = this::flowArea;
@@ -64,7 +67,8 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		this.runoffArea = Float.NaN;
 		if (!this.accepts(request)) return false;
 		int index = this.island(x, z);
-		if (index < 0 || !this.factsAt(this.base, index, x, z, pixel)) return false;
+		if (index < 0 || !this.factsAt(this.base, index, x, z, this.blocking.snowy, pixel)) return false;
+		this.blockingIsland = index;
 		this.runoffArea = this.areaAt(index, x, z);
 		return true;
 	}
@@ -88,8 +92,8 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 			return true;
 		}
 		int index = this.island(x, z);
-		if (index < 0 || !this.factsAt(this.cachedBase, index, x, z, probe.pixel)) return false;
-		out.color = mode.fluvialFacts() ? mode.fluvialColor(probe.pixel) : 0;
+		if (index < 0 || !this.factsAt(this.cachedBase, index, x, z, probe.snowy, probe.pixel)) return false;
+		out.color = mode.fluvialFacts() ? this.color(mode, index, x, z, probe, probe.pixel) : 0;
 		out.solid = probe.pixel.solidY();
 		out.fluid = probe.pixel.waterY();
 		out.runoff = this.areaAt(index, x, z);
@@ -121,8 +125,9 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		out.runoff = this.areaAt(index, x, z);
 		if (mode.fluvialFacts()) {
 			probe.provisional.height = coarse.height() - coarse.correction();
-			if (Double.isFinite(probe.provisional.height) && this.factsAt(probe.provisional, index, x, z, probe.pixel)) {
-				out.color = mode.fluvialColor(probe.pixel);
+			if (Double.isFinite(probe.provisional.height) && PreviewProjection.sample(this.identity, this.request,
+					probe.provisional, this.islands.get(index).reader(), this.base.quantizer(), x, z, probe.pixel)) {
+				out.color = this.color(mode, index, x, z, probe, probe.pixel);
 			}
 		}
 		return true;
@@ -153,8 +158,16 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		return this.owners.indexAt(x, z);
 	}
 
-	private boolean factsAt(PreviewProjection.RawBase raw, int index, int x, int z, PreviewProjection.Pixel pixel) {
-		return PreviewProjection.sample(this.identity, this.request, raw, this.islands.get(index).reader(), this.base.quantizer(), x, z, pixel);
+	private boolean factsAt(PreviewProjection.RawBase raw, int index, int x, int z, boolean snowy, PreviewProjection.Pixel pixel) {
+		var island = this.islands.get(index);
+		return PreviewProjection.sample(this.identity, this.request, raw, island.reader(), island.rills(), snowy, this.base.quantizer(), x, z, pixel);
+	}
+
+	private int color(RenderMode mode, int index, int x, int z, ReadyPreviewSource.Probe probe, PreviewProjection.Pixel pixel) {
+		if (mode != RenderMode.FLUVIAL_LANDFORM || pixel.surface() == null) return mode.fluvialColor(pixel);
+		if (probe.cover == null) probe.cover = new RiverCoverPreview();
+		var cover = probe.cover.color(this.terrain, this.islands.get(index), pixel.surface(), x, pixel.solidY(), z);
+		return mode.fluvialColor(pixel, cover);
 	}
 
 	// What the flow view needs of a point, read with this raw base.
@@ -164,7 +177,8 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		if (index < 0) return false;
 		double height = raw.at(x, z);
 		if (!Double.isFinite(height)) return false;
-		this.islands.get(index).reader().samplePoint(x, z, height, probe.point, probe.detail, this.base.quantizer());
+		var island = this.islands.get(index);
+		island.reader().samplePoint(x, z, height, probe.point, probe.detail, this.base.quantizer(), island.rills(), probe.snowy);
 		if (!probe.point.owned) return false;
 		out.wet = probe.point.wet;
 		out.channelWidth = probe.detail.channelWidth;
@@ -227,6 +241,11 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	 */
 	static @Nullable Grid render(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, float originX,
 		float originZ, float step, int size, BooleanSupplier current) {
+		return render(ready, mode, originX, originZ, step, size, current, null);
+	}
+
+	static @Nullable Grid render(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, float originX,
+		float originZ, float step, int size, BooleanSupplier current, @Nullable CellLookup climate) {
 		if (ready == null || !current.getAsBoolean()) return null;
 		if (size < 1 || size > PreviewScale.MAP_SAMPLE_RESOLUTION || !(step > 0) || !Float.isFinite(step)) {
 			throw new IllegalArgumentException("Invalid fluvial fact frame");
@@ -241,7 +260,7 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 			float[] runoffArea = new float[count];
 			Arrays.fill(runoffArea, Float.NaN);
 			if (mode == RenderMode.FLUVIAL_FLOW && frame instanceof FlowFrame flow) {
-				sampleFlow(flow, request, originX, originZ, step, size, current, colors, solid, fluid, runoffArea);
+				sampleFlow(flow, request, originX, originZ, step, size, current, colors, solid, fluid, runoffArea, climate);
 			} else {
 				var pixel = new PreviewProjection.Pixel();
 				for (int z = 0; z < size; z++) {
@@ -249,13 +268,15 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 					int bz = (int) Math.floor(originZ + (z + 0.5) * step);
 					for (int x = 0; x < size; x++) {
 						int bx = (int) Math.floor(originX + (x + 0.5) * step);
+						if (frame instanceof ReadyPreviewFacts facts) facts.blocking.climate(climate, x, z);
 						if (!frame.sample(request, bx, bz, pixel)) continue;
 						int at = z * size + x;
 						if (mode == RenderMode.FLUVIAL_FLOW) {
 							// A frame without flow detail still knows what is wet; its channels share one width.
 							colors[at] = flowColor(pixel.facts().wet, Double.NaN);
 						} else if (mode.fluvialFacts()) {
-							colors[at] = mode.fluvialColor(pixel);
+							colors[at] = frame instanceof ReadyPreviewFacts facts
+								? facts.color(mode, facts.blockingIsland, bx, bz, facts.blocking, pixel) : mode.fluvialColor(pixel);
 						}
 						solid[at] = pixel.solidY();
 						fluid[at] = pixel.waterY();
@@ -270,13 +291,14 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	}
 
 	private static void sampleFlow(FlowFrame frame, PreviewProjection.Request request, float originX, float originZ, float step, int size,
-		BooleanSupplier current, int[] colors, int[] solid, int[] fluid, float[] runoffArea) {
+		BooleanSupplier current, int[] colors, int[] solid, int[] fluid, float[] runoffArea, @Nullable CellLookup climate) {
 		var point = new FlowPoint();
 		for (int z = 0; z < size; z++) {
 			if (!current.getAsBoolean()) throw new CancellationException("READY preview superseded");
 			int bz = (int) Math.floor(originZ + (z + 0.5) * step);
 			for (int x = 0; x < size; x++) {
 				int bx = (int) Math.floor(originX + (x + 0.5) * step);
+				if (frame instanceof ReadyPreviewFacts facts) facts.blocking.climate(climate, x, z);
 				if (!frame.flow(request, bx, bz, point)) continue;
 				int at = z * size + x;
 				colors[at] = flowColor(point.wet, point.channelWidth, point.runoffArea);

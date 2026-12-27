@@ -616,7 +616,7 @@ final class ExactProfileAssembly {
                     size = Math.addExact(size, counts[q]);
                 }
                 int receiver = vectors.receiving[stream];
-                roots[stream] = receiver < 0 ? stream : roots[receiver];
+                roots[stream] = receiver < 0 || vectors.isDry(receiver) ? stream : roots[receiver];
             }
             return size;
         }
@@ -774,7 +774,7 @@ final class ExactProfileAssembly {
             void flush() {
                 if (count == 0) return;
                 control.check();
-                publication.materialBatch(coordinates, 2 * count, this);
+                publication.profileBatch(coordinates, 2 * count, this);
                 count = 0;
             }
 
@@ -796,7 +796,7 @@ final class ExactProfileAssembly {
                 double dx = bx - ax, dz = bz - az, length = dx * dx + dz * dz;
                 if (!(length > 0)) continue;
                 axis = Axis.at(vectors, q);
-                double radius = Math.max(reader.header().read.minHalfWidth, 0.5 * Math.max(vectors.width[q], vectors.width[q + 1]));
+                double radius = RiverSection.halfWidth(RiverSection.widest(vectors, q), reader.header().read.minHalfWidth);
                 int x0 = (int) Math.floor(Math.min(ax, bx) - radius), x1 = (int) Math.ceil(Math.max(ax, bx) + radius);
                 int z0 = (int) Math.floor(Math.min(az, bz) - radius), z1 = (int) Math.ceil(Math.max(az, bz) + radius);
                 for (int z = z0; z <= z1; z++) {

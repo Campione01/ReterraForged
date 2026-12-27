@@ -16,6 +16,8 @@ dependencies {
 	annotationProcessor "io.github.llamalad7:mixinextras-fabric:0.4.1"
 	testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+	// TerraBlender reads its options with it as soon as a test asks for its regions.
+	testRuntimeOnly "com.electronwill.night-config:toml:3.6.7"
 	//compileOnly "lithostitched-forge:1.0.0"
 }
 
@@ -72,6 +74,15 @@ tasks.register("fullCapEntryHeapTest", Test) {
 }
 
 check.dependsOn fullCapEntryHeapTest
+
+processResources {
+    from("src/main/java/raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/PhacelleErosion.java") {
+        into "META-INF/licenses/Phacelle"
+    }
+    from(rootProject.file("LICENSE-MPL-2.0.txt")) {
+        into "META-INF/licenses"
+    }
+}
 
 tasks.register("checkStage15PreviewCoverage", JavaExec) {
 	group = "verification"

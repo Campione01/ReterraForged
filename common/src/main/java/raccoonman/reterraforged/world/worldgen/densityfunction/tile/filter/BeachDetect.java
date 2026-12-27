@@ -8,6 +8,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
 
 public record BeachDetect(Levels levels, ControlPoints transition) implements Filter {
+    static final int REACH = 8;
     
     @Override
     public void apply(Filterable map, int seedX, int seedZ, int iterations) {
@@ -18,8 +19,8 @@ public record BeachDetect(Levels levels, ControlPoints transition) implements Fi
         	for(int z = 0; z < total; z++) {
         		Cell cell = map.getCellRaw(x, z);
 	        	if (cell.terrain.isCoast() && !cell.terrain.isWetland() && cell.continentEdge < this.transition.beach) {
-	                Cell n = map.getCellRaw(x, z - 8);
-	                Cell s = map.getCellRaw(x, z + 8);
+	                Cell n = map.getCellRaw(x, z - REACH);
+	                Cell s = map.getCellRaw(x, z + REACH);
 	                Cell e = map.getCellRaw(x + 8, z);
 	                Cell w = map.getCellRaw(x - 8, z);
 	                float gx = this.grad(e, w, cell);
@@ -34,14 +35,14 @@ public record BeachDetect(Levels levels, ControlPoints transition) implements Fi
     }
     
     private float grad(Cell a, Cell b, Cell def) {
-        int distance = 17;
+        int distance = 2 * REACH + 1;
         if (a.isAbsent()) {
             a = def;
-            distance -= 8;
+            distance -= REACH;
         }
         if (b.isAbsent()) {
             b = def;
-            distance -= 8;
+            distance -= REACH;
         }
         return (a.height - b.height) / distance;
     }

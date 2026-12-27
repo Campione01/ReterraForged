@@ -13,7 +13,7 @@ import java.util.List;
  * the drawn lines: ground, banks, other rivers, one single contact with the receiver, levels, and the certificate of the network
  * stage. Where none passes, the join is refused, and the caller draws both rivers again with the join as it was.
  *
- * <p>Confined to one thread. Receivers come first, tributaries of one receiver in network order.
+ * <p>Confined to one thread. Receivers come first. Moving courses settle competing mouths in geographic order.
  */
 final class CourseJoins {
     /** What a bend breaks, in the order of the checks. {@code FALL} counts the stations of a receiver above a waterfall, to which one
@@ -53,6 +53,9 @@ final class CourseJoins {
     private final SolveControl control;
     /** Bends that were tried and refused for each river, by reason. */
     private final int[][] failed;
+    private final int[] prior;
+    private Contacts contacts;
+    String rounding = "";
 
     /**
      * @param drawn   the courses of all rivers, an entry is null where the stored line stays
@@ -61,6 +64,11 @@ final class CourseJoins {
      */
     CourseJoins(List<RiverCourses.River> rivers, CourseLine.Drawn[] drawn, CourseRules rules, CourseLine.Ground ground,
                 Certificate certificate, int[] refused, SolveControl control) {
+        this(rivers, drawn, rules, ground, certificate, refused, control, rules.valley != null);
+    }
+
+    CourseJoins(List<RiverCourses.River> rivers, CourseLine.Drawn[] drawn, CourseRules rules, CourseLine.Ground ground,
+                Certificate certificate, int[] refused, SolveControl control, boolean byPlace) {
         this.rivers = rivers;
         this.rules = rules;
         this.ground = ground;
@@ -77,6 +85,7 @@ final class CourseJoins {
         bends = new int[count];
         alone = new double[count];
         failed = new int[count][Refusal.values().length];
+        prior = byPlace ? new int[count] : null;
         for (int k = 0; k < count; k++) {
             var river = rivers.get(k);
             index[k] = drawn[k] == null ? identity(river.rows()[0].length) : drawn[k].index();
@@ -123,6 +132,18 @@ final class CourseJoins {
 
     private boolean lead(int k) {
         var tail = new Tail(k, false);
+        if (rules.valley != null) {
+            Tail early = rivers.get(k).open() && rules.join(tail.width) < CourseApproach.MAX_BLOCKS ? new Tail(k, true) : null;
+            tail.surveyBanks();
+            if (early != null) early.surveyBanks();
+            for (int pass = 0; pass < 2; pass++) {
+                tail.plain = pass == 1;
+                if (early != null) early.plain = tail.plain;
+                if (tail.lead(false) || early != null && early.lead(false)) return true;
+                if ((rivers.get(k).open() || tail.aboveFall(tail.pin)) && tail.lead(true) || early != null && early.lead(true)) return true;
+            }
+            return false;
+        }
         if (tail.lead()) return true;
         if (!rivers.get(k).open()) return false;
         var early = new Tail(k, true);
@@ -133,7 +154,8 @@ final class CourseJoins {
     /** Bends that were tried and refused for a river, by {@link Refusal}. */
     int[] refused(int river) { return failed[river]; }
 
-    private int[] receiversFirst() {
+    int[] receiversFirst() {
+        if (prior != null) return CourseJoinOrder.byPlace(rivers, prior);
         int count = rivers.size(), at = 0;
         int[] order = new int[count];
         var placed = new BitSet(count);
@@ -162,6 +184,235 @@ final class CourseJoins {
     /** First vertex of the certified bend into the receiver, or -1 where the end of the stored line stays. */
     int bend(int river) { return bends[river]; }
 
+    /** Rounding changes coordinates in place. Refit the bounds before checking a final approach. */
+    void refresh(int river) {
+        replace(river, rows[river]);
+        open[river] = rows[river][0].length;
+    }
+
+    double[] distances(int river) { return arc[river]; }
+
+    int lastPin(int river) {
+        int station = 0;
+        for (int k = contacts.head[river]; k >= 0; k = contacts.next[k]) station = Math.max(station, joins[k]);
+        return station;
+    }
+
+    Refusal turn(int k, int from, double[][] trial) {
+        for (int child = contacts.head[k]; child >= 0; child = contacts.next[child]) {
+            if (firstWet(child, contacts.first[child], receiver(child, trial)) != contacts.accepted[child]) {
+                return Refusal.OTHER_RIVER;
+            }
+        }
+        var tail = new Tail(k, from);
+        tail.surveyBanks();
+        Refusal refusal = tail.verdict(trial, new Bend(from, joins[k], null, 0), true);
+        if (refusal != null) return refusal;
+        int start = Math.min(from, contacts.first[k]);
+        if (!pinsStay(k, trial) || !attached(k, trial)) return Refusal.WATER_LEVEL;
+        for (int child = contacts.head[k]; child >= 0; child = contacts.next[child]) {
+            if (joins[child] >= from && trial[CourseLine.BED][joins[child]] != rows[k][CourseLine.BED][joins[child]]) {
+                return Refusal.WATER_LEVEL;
+            }
+        }
+        for (int r = CourseLine.X; r <= CourseLine.BED; r++) {
+            System.arraycopy(trial[r], from, rows[k][r], from, tail.end - from + 1);
+        }
+        refresh(k);
+        contacts.first[k] = start;
+        contacts.accepted[k] = firstWet(k, start, tail.trunk);
+        bends[k] = bends[k] < 0 ? from : Math.min(from, bends[k]);
+        return null;
+    }
+
+    /** Keep the original network's vertex numbering at the boundary of the two drawings. */
+    void originalIndices(int river, int[] original, int certified) {
+        if (bends[river] < 0 && certified >= 0) bends[river] = index[river][certified];
+        index[river] = CourseBasis.compose(original, index[river]);
+    }
+
+    private int intervals(double[][] line, int i) {
+        double w = Math.min(line[CourseLine.WIDTH][i - 1], line[CourseLine.WIDTH][i]);
+        double distance = length(line[0][i] - line[0][i - 1], line[1][i] - line[1][i - 1]);
+        return Math.max(1, (int) Math.ceil(distance / CourseRules.stationStep(w)));
+    }
+
+    private int intervals(int k, int i, int first) {
+        if (i > first) return intervals(rows[k], i);
+        if (bends[k] >= 0 && i > bends[k]) return 1;
+        return CourseCleft.coarse(rows[k], i, rules.node) ? intervals(rows[k], i) : 1;
+    }
+
+    long spacingBytes(int k, int first) {
+        long n = rows[k][0].length, count = 1;
+        for (int i = 1; i < n; i++) count += intervals(k, i, first);
+        if (count == n) return 0;
+        return 2 * AdaptiveLeaves.arrayBytes(4 * n) + 8 * AdaptiveLeaves.arrayBytes(8 * count);
+    }
+
+    /** A kept approach has its original, often node-spaced links. Keep every knot, including other joins. */
+    void space(int k, int first) {
+        double[][] line = rows[k];
+        int n = line[0].length;
+        int[] at = new int[n];
+        for (int i = 1; i < n; i++) {
+            at[i] = at[i - 1] + intervals(k, i, first);
+        }
+        double[][] fine = new double[line.length][at[n - 1] + 1];
+        for (int r = 0; r < line.length; r++) {
+            fine[r][0] = line[r][0];
+            for (int i = 1; i < n; i++) {
+                for (int q = at[i - 1] + 1; q < at[i]; q++) {
+                    double share = (double) (q - at[i - 1]) / (at[i] - at[i - 1]);
+                    fine[r][q] = EpochPlanformCorridor.lerp(line[r][i - 1], line[r][i], share);
+                }
+                fine[r][at[i]] = line[r][i];
+            }
+        }
+        index[k] = index[k].clone();
+        for (int i = 0; i < index[k].length; i++) index[k][i] = at[index[k][i]];
+        if (bends[k] >= 0) bends[k] = at[bends[k]];
+        for (int i = 0; i < joins.length; i++) if (rivers.get(i).receiver() == k) joins[i] = at[joins[i]];
+        replace(k, fine);
+    }
+
+    /** The accepted contacts before rounding. A receiver may itself have a tail to grade. */
+    private static final class Contacts {
+        final int[] first, wet, head, next;
+        final int[] accepted;
+        final double[] level;
+
+        Contacts(int n) {
+            first = new int[n];
+            wet = new int[n];
+            accepted = new int[n];
+            head = new int[n];
+            next = new int[n];
+            level = new double[n];
+            Arrays.fill(head, -1);
+        }
+    }
+
+    void remember(List<RiverCourses.River> lines, CourseNeighbours bands) {
+        contacts = new Contacts(lines.size());
+        for (int k = 0; k < lines.size(); k++) {
+            var river = lines.get(k);
+            int parent = river.receiver();
+            if (parent < 0) continue;
+            int pin = joins[k];
+            int from = river.tail() >= 0 ? river.tail() : bends[k];
+            if (from < 0) from = ChannelNetwork.atOrBefore(arc[k], arc[k][river.mouth()] - rules.mouth(rows[parent][CourseLine.WIDTH][pin]));
+            contacts.first[k] = from;
+            contacts.level[k] = rows[parent][CourseLine.WATER][pin];
+            contacts.next[k] = contacts.head[parent];
+            contacts.head[parent] = k;
+            contacts.accepted[k] = contacts.wet[k] = firstWet(k, from, receiver(k, rows[parent]));
+            if (river.tail() >= 0) bands.expose(k, contacts.wet[k]);
+        }
+    }
+
+    private Receiver receiver(int k, double[][] line) {
+        int pin = joins[k];
+        return new Receiver(rivers.get(k).receiver(), pin, CourseApproach.MAX_BLOCKS + 2 * line[CourseLine.WIDTH][pin], line);
+    }
+
+    private int firstWet(int k, int from, Receiver trunk) {
+        double[][] arm = rows[k];
+        for (int i = from; i < arm[0].length; i++) {
+            trunk.locate(arm[0][i], arm[1][i]);
+            if (trunk.distance < trunk.half + rules.halfWidth(arm[CourseLine.WIDTH][i])) return i;
+        }
+        return arm[0].length;
+    }
+
+    private boolean pinsStay(int k, double[][] trial) {
+        for (int arm = contacts.head[k]; arm >= 0; arm = contacts.next[arm]) {
+            if (trial[CourseLine.WATER][joins[arm]] != contacts.level[arm]) return false;
+        }
+        return true;
+    }
+
+    /** The tributaries have not moved yet. Return the segment which would flood a formerly dry
+     * station of one of them, or pull its first shared station out of the water. */
+    int conflict(int parent, double[][] trial, BitSet moved) {
+        if (contacts == null) return -1;
+        for (int k = contacts.head[parent]; k >= 0; k = contacts.next[k]) {
+            var trunk = receiver(k, trial);
+            int wet = firstWet(k, contacts.first[k], trunk);
+            if (wet != contacts.wet[k]) {
+                int at = Math.min(wet, contacts.wet[k]);
+                trunk.locate(rows[k][0][at], rows[k][1][at]);
+                if (moved.get(trunk.before) || moved.get(trunk.before + 1)) return trunk.before;
+                var old = receiver(k, rows[parent]);
+                old.locate(rows[k][0][at], rows[k][1][at]);
+                return old.before;
+            }
+        }
+        return -1;
+    }
+
+    /** Check the completed pair, including short or entirely fixed tributaries. */
+    void checkContacts() {
+        for (int k = 0; k < rows.length; k++) {
+            int parent = rivers.get(k).receiver();
+            if (parent < 0) continue;
+            int wet = firstWet(k, contacts.first[k], receiver(k, rows[parent]));
+            if (!attached(k, rows[k]) || wet >= rows[k][0].length || wet != contacts.accepted[k]) {
+                throw new IllegalStateException("Lost contact of river " + k + " with " + parent);
+            }
+        }
+    }
+
+    private boolean attached(int k, double[][] trial) {
+        int parent = rivers.get(k).receiver();
+        if (parent < 0 || contacts == null) return true;
+        int pin = joins[k], last = trial[0].length - 1;
+        var line = rows[parent];
+        return trial[0][last] == line[0][pin] && trial[1][last] == line[1][pin]
+            && (float) trial[CourseLine.WATER][last] == (float) contacts.level[k]
+            && line[CourseLine.WATER][pin] == contacts.level[k];
+    }
+
+    boolean contact(int k, int from, double[][] trial, boolean displaced) {
+        if (displaced || contacts == null) return contact(k, from, trial);
+        int parent = rivers.get(k).receiver();
+        contacts.accepted[k] = firstWet(k, from, receiver(k, rows[parent]));
+        return contacts.accepted[k] == contacts.wet[k] && attached(k, trial);
+    }
+
+    /** A rounded, previously refused tail still lands at its original pin. Find the start of shared water
+     * on the finished receiver and certify the new spine before accepting any of its heights. */
+    boolean contact(int k, int from, double[][] trial) {
+        int receiver = rivers.get(k).receiver(), pin = joins[k], last = trial[0].length - 1;
+        if (trial[0][last] != rows[receiver][0][pin] || trial[1][last] != rows[receiver][1][pin]) return false;
+        var trunk = receiver(k, rows[receiver]);
+        int original = contacts == null ? firstWet(k, from, trunk) : contacts.wet[k];
+        int touch = -1;
+        double[] levels = new double[last + 1];
+        double before = Double.POSITIVE_INFINITY;
+        for (int i = from; i <= last; i++) {
+            trunk.locate(trial[0][i], trial[1][i]);
+            if (touch >= 0 && trunk.distance > before + CourseRules.JOIN_TOLERANCE_BLOCKS) return false;
+            if (touch < 0 && trunk.distance < trunk.half + rules.halfWidth(trial[CourseLine.WIDTH][i])) touch = i;
+            levels[i] = trunk.water;
+            before = trunk.distance;
+        }
+        if (touch < 0) return false;
+        // A kept tributary can already fall into its receiver. Regrading that drop all the way
+        // upstream would move its water through a wall even as the lateral change tends to zero.
+        double outlet = trunk.line[CourseLine.WATER][pin];
+        boolean sameFall = touch >= original
+            && trial[CourseLine.WATER][touch] >= levels[touch] && trial[CourseLine.WATER][last] == outlet;
+        if (touch < original && touch == from && trial[CourseLine.WATER][from] != levels[touch]) return false;
+        if (!sameFall && !Tail.grade(trial, from, touch, levels, outlet)) return false;
+        if (!certificate.holds(k, trial, from)) return false;
+        if (contacts != null) {
+            if (!pinsStay(k, trial) || !attached(k, trial)) return false;
+            contacts.accepted[k] = touch;
+        }
+        return true;
+    }
+
     /** The course of a receiver near a join. */
     private final class Receiver {
         final double[][] line;
@@ -174,7 +425,11 @@ final class CourseJoins {
 
         /** From the first to the last vertex within this many blocks of a vertex, so that no arm of the river near it is missing. */
         Receiver(int river, int centre, double blocks) {
-            line = rows[river];
+            this(river, centre, blocks, rows[river]);
+        }
+
+        Receiver(int river, int centre, double blocks, double[][] profile) {
+            line = profile;
             along = arc[river];
             int from = centre, to = centre;
             for (int i = 0; i < along.length; i++) {
@@ -185,21 +440,33 @@ final class CourseJoins {
             }
             first = Math.max(0, from - 1);
             last = Math.min(along.length - 1, to + 1);
+            before = Math.max(first, Math.min(centre, last - 1));
         }
 
         void locate(double px, double pz) {
             distance = Double.POSITIVE_INFINITY;
+            if (first >= last) return;
+            // Consecutive bank probes are close. Start at the previous chord, but keep the earliest equal projection.
+            int hint = before;
+            project(hint, px, pz);
             for (int q = first; q < last; q++) {
-                double x = line[CourseLine.X][q], z = line[CourseLine.Z][q];
-                double dx = line[CourseLine.X][q + 1] - x, dz = line[CourseLine.Z][q + 1] - z, squared = dx * dx + dz * dz;
-                double t = squared == 0 ? 0 : ChannelNetwork.clamp01(((px - x) * dx + (pz - z) * dz) / squared);
-                double away = length(x + t * dx - px, z + t * dz - pz);
-                if (away >= distance) continue;
-                distance = away;
-                before = q;
-                half = EpochPlanformCorridor.lerp(rules.halfWidth(line[CourseLine.WIDTH][q]), rules.halfWidth(line[CourseLine.WIDTH][q + 1]), t);
-                water = EpochPlanformCorridor.lerp(line[CourseLine.WATER][q], line[CourseLine.WATER][q + 1], t);
+                if (q != hint) project(q, px, pz);
             }
+        }
+
+        private void project(int q, double px, double pz) {
+            double x = line[CourseLine.X][q], dx = line[CourseLine.X][q + 1] - x;
+            if (x - px > distance && x + dx - px > distance || px - x > distance && px - (x + dx) > distance) return;
+            double z = line[CourseLine.Z][q], dz = line[CourseLine.Z][q + 1] - z;
+            if (z - pz > distance && z + dz - pz > distance || pz - z > distance && pz - (z + dz) > distance) return;
+            double squared = dx * dx + dz * dz;
+            double t = squared == 0 ? 0 : ChannelNetwork.clamp01(((px - x) * dx + (pz - z) * dz) / squared);
+            double away = length(x + t * dx - px, z + t * dz - pz);
+            if (away > distance || away == distance && q >= before) return;
+            distance = away;
+            before = q;
+            half = EpochPlanformCorridor.lerp(rules.halfWidth(line[CourseLine.WIDTH][q]), rules.halfWidth(line[CourseLine.WIDTH][q + 1]), t);
+            water = EpochPlanformCorridor.lerp(line[CourseLine.WATER][q], line[CourseLine.WATER][q + 1], t);
         }
     }
 
@@ -221,13 +488,30 @@ final class CourseJoins {
         final double[][] line;
         final double[] along;
         final Receiver trunk;
-        final double width;
+        final double width, rain;
         /** Between which places on its receiver the river may end, in blocks along it. */
         final double lowest, uppermost;
         /** Vertex of the receiver beside the beginning of a strip that is longer than the tail, else {@code pin}. */
         final int highest;
         /** What the banks of both rivers already need near the join, in blocks. A cut may always be as deep as elsewhere on a river. */
         double cut, fill = CourseRules.FREE_BANK_BLOCKS;
+        boolean plain;
+        private CourseArms arms;
+
+        /** The second fit keeps the contact selected by the ordinary pass. */
+        Tail(int river, int from) {
+            this.river = river;
+            receiver = rivers.get(river).receiver();
+            line = rows[river];
+            along = arc[river];
+            end = line[0].length - 1;
+            first = from;
+            highest = pin = joins[river];
+            width = rows[receiver][CourseLine.WIDTH][pin];
+            lowest = uppermost = arc[receiver][pin];
+            rain = 1;
+            trunk = receiver(river, rows[receiver]);
+        }
 
         /** @param early for an open river: from farther up than its tail */
         Tail(int river, boolean early) {
@@ -238,6 +522,8 @@ final class CourseJoins {
             end = line[0].length - 1;
             pin = joins[river];
             width = rows[receiver][CourseLine.WIDTH][pin];
+            rain = rules.valley == null ? 1 : rules.valley.rain().at((int) Math.round(rows[receiver][CourseLine.X][pin]),
+                (int) Math.round(rows[receiver][CourseLine.Z][pin]));
             // Where a strip is longer than the tail, the tail begins with it, and so does the part of the receiver to meet.
             var whole = new Receiver(receiver, pin, Double.POSITIVE_INFINITY);
             int held = rivers.get(river).held().previousSetBit(rivers.get(river).mouth() - 1), top = held < 0 ? 0 : index[river][held];
@@ -245,6 +531,10 @@ final class CourseJoins {
             for (; from > top && narrow(gap(whole, line, from), line, from); from--) beside = Math.min(beside, whole.before);
             double way = along[end] - CourseRules.OPEN_JOINS * rules.join(width);
             if (early) from = Math.min(from, Math.max(top, ChannelNetwork.atOrBefore(along, way)));
+            if (rules.valley != null) {
+                double span = early ? CourseApproach.MAX_BLOCKS : rules.join(width);
+                from = Math.max(top, ChannelNetwork.atOrAfter(along, along[end] - span));
+            }
             first = from;
             highest = beside;
             boolean open = rivers.get(river).open();
@@ -273,12 +563,18 @@ final class CourseJoins {
         boolean leadAboveFall() { return !aboveFall(pin) && lead(true); }
 
         private boolean lead(boolean atFalls) {
+            if (rules.valley != null && first >= end) return false;
             Bend spare = null;
             double[][] spareRows = null;
             for (Bend bend : bends(atFalls)) {
                 control.check();
                 double[][] drawn = laid(bend);
+                if (drawn == null) continue;
                 boolean strip = leavesStrip(drawn);
+                if (strip && rules.valley != null) {
+                    refuse(Refusal.THIN_STRIP);
+                    continue;
+                }
                 Refusal refusal = strip && spare != null ? Refusal.THIN_STRIP : verdict(drawn, bend);
                 if (refusal == null && !strip) {
                     finish(drawn, bend);
@@ -364,12 +660,28 @@ final class CourseJoins {
             int up = Math.min(highest, ChannelNetwork.atOrAfter(trunk.along, uppermost));
             var result = new ArrayList<Bend>();
             int step = Math.ceilDiv(most - first + 1, STARTS);
+            boolean competing = prior != null && prior[river] >= 0;
             for (int from = most; from >= first; from -= step) {
                 for (int to = Math.max(1, up); to <= down; to++) if (aboveFall(to) == atFalls) add(result, from, to);
+                // A sparse, held trunk can have just one interior station. Its upstream end has a one-sided tangent.
+                if (competing && up == 0 && aboveFall(0) == atFalls && separated(0)) add(result, from, 0);
             }
             for (int to = Math.max(1, up); to <= down && !atFalls; to++) if (aboveFall(to)) refuse(Refusal.FALL);
-            result.sort(Comparator.comparingDouble(Bend::cost));
+            Comparator<Bend> cost = Comparator.comparingDouble(Bend::cost);
+            result.sort(competing ? Comparator.comparing((Bend b) -> !separated(b.to)).thenComparing(cost) : cost);
             return result;
+        }
+
+        private boolean separated(int to) {
+            for (int other = prior[river]; other >= 0; other = prior[other]) {
+                int contact = joins[other];
+                if (contact < 0) continue;
+                double need = rules.halfWidth(line[CourseLine.WIDTH][end])
+                    + rules.halfWidth(rows[other][CourseLine.WIDTH][rows[other][0].length - 1])
+                    + CourseRules.gap(trunk.line[CourseLine.WATER][to] - trunk.line[CourseLine.WATER][contact]);
+                if (length(trunk.line[0][to] - trunk.line[0][contact], trunk.line[1][to] - trunk.line[1][contact]) < need) return false;
+            }
+            return true;
         }
 
         /** Whether the receiver falls too far from where a bend to this station meets it to where its lower water is out of reach. */
@@ -391,15 +703,16 @@ final class CourseJoins {
             int a = Math.max(0, from - 1), b = from + 1;
             double startX = line[CourseLine.X][b] - line[CourseLine.X][a], startZ = line[CourseLine.Z][b] - line[CourseLine.Z][a];
             double start = length(startX, startZ);
-            int c = to - 1, d = Math.min(trunk.line[0].length - 1, to + 1);
+            int c = Math.max(0, to - 1), d = Math.min(trunk.line[0].length - 1, to + 1);
             double downX = trunk.line[CourseLine.X][d] - trunk.line[CourseLine.X][c], downZ = trunk.line[CourseLine.Z][d] - trunk.line[CourseLine.Z][c];
             double down = length(downX, downZ);
             if (!(start > 0 && down > 0)) return;
             // Angle of the way to the flow of the receiver, positive when the way comes from its left.
             double angle = StrictMath.atan2((downX * wayZ - downZ * wayX) / (down * way), (downX * wayX + downZ * wayZ) / (down * way));
             double meets = Math.toDegrees(Math.abs(angle)), natural = Math.clamp(meets, CourseRules.JOIN_LEAST_DEGREES, CourseRules.JOIN_MOST_DEGREES);
-            addBend(result, from, to, startX / start, startZ / start, downX / down, downZ / down, Math.copySign(natural, angle));
-            if (meets > natural) {
+            if (rules.valley != null) natural = CourseApproach.angle(meets, rain);
+            if (!plain) addBend(result, from, to, startX / start, startZ / start, downX / down, downZ / down, Math.copySign(natural, angle));
+            if (rules.valley == null ? meets > natural : plain && meets > CourseRules.JOIN_MOST_DEGREES) {
                 addBend(result, from, to, startX / start, startZ / start, downX / down, downZ / down,
                     Math.copySign(Math.min(meets, CourseRules.JOIN_PLAIN_DEGREES), angle));
             }
@@ -434,6 +747,7 @@ final class CourseJoins {
             if (tight > CourseRules.JOIN_TIGHTEST) return;
             double shift = (trunk.along[to] - trunk.along[pin]) / width;
             double replaced = (along[end] - along[from]) / (along[end] - along[first]);
+            if (rules.valley != null) replaced = Math.abs(1 - (along[end] - along[from]) / rules.join(width));
             double oblique = Math.max(0, Math.abs(degrees) - CourseRules.JOIN_MOST_DEGREES) / CourseRules.JOIN_MOST_DEGREES;
             result.add(new Bend(from, to, handles, tight * tight + 0.5 * turned + 0.5 * Math.abs(shift) + 0.5 * replaced + 4 * oblique));
         }
@@ -449,6 +763,7 @@ final class CourseJoins {
             }
             for (int r = 0; r < 2; r++) fine[r][FINE + 1] = trunk.line[r][bend.to];
             double[] way = ChannelNetwork.arc(fine);
+            if (rules.valley != null && way[FINE + 1] > CourseApproach.MAX_BLOCKS) return null;
             int steps = Math.max(2, (int) Math.ceil(way[FINE + 1] / CourseRules.stationStep(line[CourseLine.BASE_WIDTH][bend.from])));
             double[][] result = new double[line.length][];
             for (int r = 0; r < line.length; r++) {
@@ -464,6 +779,10 @@ final class CourseJoins {
         }
 
         private Refusal verdict(double[][] drawn, Bend bend) {
+            return verdict(drawn, bend, false);
+        }
+
+        private Refusal verdict(double[][] drawn, Bend bend, boolean fixed) {
             int last = drawn[0].length - 1, touch = -1;
             double[] receiverWater = new double[last + 1];
             boolean near = false;
@@ -477,13 +796,33 @@ final class CourseJoins {
                 receiverWater[i] = trunk.water;
                 before = trunk.distance;
             }
-            if (!grade(drawn, touch, receiverWater, trunk.line[CourseLine.WATER][bend.to])) return Refusal.WATER_LEVEL;
-            for (int i = bend.from + 1; i < last; i++) {
+            if (touch < 0) return Refusal.WATER_LEVEL;
+            double outlet = trunk.line[CourseLine.WATER][bend.to];
+            boolean sameFall = fixed && touch >= contacts.wet[river] && drawn[CourseLine.WATER][touch] >= receiverWater[touch]
+                && drawn[CourseLine.WATER][last] == outlet;
+            if (!sameFall && !grade(drawn, first, touch, receiverWater, outlet)) return Refusal.WATER_LEVEL;
+            int checkFrom = bend.from + 1;
+            if (rules.valley != null) {
+                // The splice changes the bank normal. Grading can also have moved the water upstream of it.
+                checkFrom = first;
+                while (checkFrom < bend.from && drawn[CourseLine.WATER][checkFrom] == line[CourseLine.WATER][checkFrom]) checkFrom++;
+            }
+            int through = rules.valley == null ? last - 1 : last;
+            for (int i = checkFrom; i <= through; i++) {
                 Refusal refusal = across(drawn, i);
                 if (refusal != null) return refusal;
             }
             if (meetsOther(drawn, bend.from, last)) return Refusal.OTHER_RIVER;
-            return certificate.holds(river, drawn, certified(bend)) ? null : Refusal.CERTIFICATE;
+            if (rules.valley != null && !rivers.get(river).open()
+                && !CourseCleft.fits(rivers.get(river).rows(), drawn, bend.from, rules, ground)) return Refusal.HIGH_BANK;
+            if (!certificate.holds(river, drawn, certified(bend))) return Refusal.CERTIFICATE;
+            if (rules.valley != null) {
+                if (arms == null) arms = new CourseArms(rules, line, along);
+                double[][] tail = new double[drawn.length][];
+                for (int r = 0; r < tail.length; r++) tail[r] = Arrays.copyOfRange(drawn[r], bend.from, last + 1);
+                if (arms.place(bend.from, end, tail, ChannelNetwork.arc(tail)) != null) return Refusal.OTHER_RIVER;
+            }
+            return null;
         }
 
         /** First vertex that needs a certificate. The end of an open river has none before its bend begins either. */
@@ -492,7 +831,7 @@ final class CourseJoins {
         }
 
         /** The fall of the tail ends where the waters touch, on the level of the receiver there. From then on both fall together. */
-        private boolean grade(double[][] drawn, int touch, double[] receiverWater, double end) {
+        private static boolean grade(double[][] drawn, int first, int touch, double[] receiverWater, double end) {
             double[] water = drawn[CourseLine.WATER], bed = drawn[CourseLine.BED];
             int last = water.length - 1;
             double top = water[first], stored = water[touch], level = Math.min(top, receiverWater[touch]);
@@ -524,10 +863,25 @@ final class CourseJoins {
                 double px = x + side * bank * normal[0], pz = z + side * bank * normal[1];
                 if (inReceiver(px, pz)) continue;
                 double above = ground.height(px, pz) - top;
-                if (above > Math.max(cut, CourseRules.freeCut(drawn[CourseLine.WIDTH][i]))) return Refusal.HIGH_BANK;
-                if (-above > fill) return Refusal.LOW_BANK;
+                double limit = rules.cut(drawn[CourseLine.WIDTH][i]);
+                boolean away = rules.valley != null && awayFromTail(x, z, rules.halfWidth(drawn[CourseLine.WIDTH][i]));
+                if (above > (away ? limit : Math.max(cut, limit))) return Refusal.HIGH_BANK;
+                if (-above > (away ? CourseRules.FREE_BANK_BLOCKS : fill)) return Refusal.LOW_BANK;
+                if (rules.valley != null && ground.terrace(px, pz, top)) return Refusal.FOREIGN_GROUND;
             }
             return null;
+        }
+
+        private boolean awayFromTail(double x, double z, double half) {
+            double[][] stored = rivers.get(river).rows();
+            for (int i = stored[0].length - 1; i > 0; i--) {
+                double ax = stored[0][i - 1], az = stored[1][i - 1];
+                double dx = stored[0][i] - ax, dz = stored[1][i] - az;
+                double squared = dx * dx + dz * dz;
+                double t = squared == 0 ? 0 : ChannelNetwork.clamp01(((x - ax) * dx + (z - az) * dz) / squared);
+                if (length(ax + t * dx - x, az + t * dz - z) <= half) return false;
+            }
+            return true;
         }
 
         /** Whether the bend comes too near to a third river before it is in the water of the receiver. */

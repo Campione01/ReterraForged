@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -219,6 +220,11 @@ public class FeatureTemplate {
 
     public Dimensions getDimensions(Mirror mirror, Rotation rotation) {
         return dimensions.get(mirror, rotation);
+    }
+
+    /** Visits the baked blocks at offsets from the origin so a caller can check the whole footprint before placement. */
+    public void forEachBlock(Mirror mirror, Rotation rotation, Consumer<BlockInfo> visitor) {
+        for (BlockInfo block : this.template.get(mirror, rotation)) visitor.accept(block);
     }
 
     private Paste getWorldGenPaste() {

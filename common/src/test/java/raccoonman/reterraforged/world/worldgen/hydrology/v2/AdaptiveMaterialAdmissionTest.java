@@ -121,8 +121,8 @@ public class AdaptiveMaterialAdmissionTest {
         long stack = 1_152L + 2 * 1_072;
         // The saved z and the two bitmap words of the empty lastDrop and lake id backups.
         long rollback = (long) NODES * Float.BYTES + 4L * Long.BYTES;
-        // Behind the epochs four columns of four bytes and one of marks wait for the network and the pack.
-        long packing = 17L * NODES;
+        // Only the pack columns that the belt topology has not borrowed count beside it.
+        long packing = (2L * Float.BYTES + 2L * Integer.BYTES + Byte.BYTES) * NODES - borrowedRanks(NODES);
         int cursor = checkStage(source.calls, 0, "construction", solver);
         cursor = checkStage(source.calls, cursor, "base", solver);
         cursor = checkStage(source.calls, cursor, "bootstrap", solver + stack);
@@ -131,6 +131,11 @@ public class AdaptiveMaterialAdmissionTest {
         }
         cursor = checkStage(source.calls, cursor, "belt", solver - STEPS + packing + stack);
         assertEquals(source.calls.size(), cursor);
+    }
+
+    // With a river table the belt uses the pack's stream lookup for ranks, so the two owners share one int column.
+    private static long borrowedRanks(int nodes) {
+        return RiverPieces.table() ? (long) Integer.BYTES * nodes : 0;
     }
 
     /** Exercise a sparse-to-dense proposal without a continent-sized lattice. */
@@ -386,9 +391,10 @@ public class AdaptiveMaterialAdmissionTest {
             assertEquals(firstGrant + 48, charges.getLast(), "belt must admit four new slots and a header");
             if (wide) assertTrue(handbacks.subList(0, handbacks.size() - 1).stream().allMatch(i -> i == Long.MAX_VALUE));
             assertTrue(handbacks.getLast() < Long.MAX_VALUE, "the belt validation is charged on both frame widths");
-            long oldBasins = 880; // The write mask retains the original int[209] after rebind.
-            // The new topology has ranks and a link history again.
-            assertEquals(ErosionSolver.networkMaterial(result) + 6L * n + oldBasins, recorder.calls.getLast().material());
+            // The write mask retains the original basins. Rebinding needs ranks and a short link history per node.
+            long oldBasins = AdaptiveLeaves.arrayBytes((long) Integer.BYTES * n);
+            long routing = (long) (Integer.BYTES + Short.BYTES) * n - borrowedRanks(n);
+            assertEquals(ErosionSolver.networkMaterial(result) + routing + oldBasins, recorder.calls.getLast().material());
         }
         // One outlet chunk.
         long stack = 2_432L + 2 * 1_072;

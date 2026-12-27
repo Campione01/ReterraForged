@@ -184,8 +184,13 @@ public record HydrologySnapshot(Activity activity, Settings settings, List<Landm
 		}
 	}
 
-	public record Pending(HydrologyControlRequest.RequestKey key, RequestState state, Reason reason, int matched, int settled) {
+	public record Pending(HydrologyControlRequest.RequestKey key, RequestState state, Reason reason, int matched, int settled, FastMode mode) {
+		public Pending(HydrologyControlRequest.RequestKey key, RequestState state, Reason reason, int matched, int settled) {
+			this(key, state, reason, matched, settled, FastMode.PRESET);
+		}
+
 		public Pending {
+			Objects.requireNonNull(mode, "mode");
 			Objects.requireNonNull(key, "key");
 			Objects.requireNonNull(state, "state");
 			Objects.requireNonNull(reason, "reason");

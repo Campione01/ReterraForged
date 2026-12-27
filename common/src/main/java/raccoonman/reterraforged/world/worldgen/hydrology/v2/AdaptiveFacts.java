@@ -24,7 +24,7 @@ public final class AdaptiveFacts {
 
     private static final int LEGACY_VERSION = 1;
     private static final int EPOCH_HISTORY_VERSION = 2;
-    private static final int LANDFORM_VERSION = 3;
+    static final int LANDFORM_VERSION = 3;
     private static final int HEADER_BYTES = 4 * Integer.BYTES;
     private static final int WET_COLUMN_BYTES = 3 * Integer.BYTES + 3 * Double.BYTES;
     static final int SPAN_HEADER_BYTES = 3 * Long.BYTES + 2 * Integer.BYTES;
@@ -39,6 +39,8 @@ public final class AdaptiveFacts {
     private final LandformFacts landformFacts;
     private final BlockFacts blockFacts;
     private volatile long retained;
+    /** Encoded length of the landforms, 0 until it is known. Every piece of a payload asks for it, and counting them takes long. */
+    private int landformLength;
 
     private AdaptiveFacts(LakeShoreRefinement lakeShore, List<FineCorridor.Span> fineCorridors, AdaptiveCoverage coverage,
                           EpochHistoryFacts epochHistory, LandformFacts landformFacts, BlockFacts blockFacts) {
@@ -100,6 +102,20 @@ public final class AdaptiveFacts {
         return new AdaptiveFacts(lakeShore, fineCorridors, coverage, epochHistory, landformFacts, facts, independentCoverage);
     }
 
+    AdaptiveFacts forSurface(ReadParameters read) {
+        var rows = blockFacts.columns;
+        if (!GeometryRows.enabled(read) || rows.geometryOnly || rows.isEmpty()) return this;
+        // An unmarked compact index or a table of placements alone can already have the right descriptions.
+        for (var row : rows) {
+            if (GeometryRows.project(row).equals(row)) continue;
+            try (var writer = new DressedRows.Writer(rows.size(), BlockCompositionAssembly.Lease.none(), true)) {
+                rows.forEach(writer::geometry);
+                return withBlockFacts(blockFacts.withRows(writer.finish().columns));
+            }
+        }
+        return this;
+    }
+
     public LakeShoreRefinement lakeShore() {
         return lakeShore;
     }
@@ -124,11 +140,28 @@ public final class AdaptiveFacts {
         return blockFacts;
     }
 
+    /** All of these facts but the block rows, which a vectors file holds apart. The unattached runs stay. */
+    public AdaptiveFacts withoutRows() {
+        return blockFacts.columns().isEmpty() ? this : withBlockFacts(blockFacts.ownershipOnly());
+    }
+
+    /** These facts, which have no block rows, with those of the others. */
+    public AdaptiveFacts withRows(BlockFacts rows) {
+        if (!blockFacts.columns().isEmpty()) throw new IllegalArgumentException("duplicate exact block columns");
+        return withBlockFacts(blockFacts.withColumns(rows.columns()));
+    }
+
     /** WP19 side stream. The canonical unattached spans stay independent of the exact columns. */
     public AdaptiveFacts withoutExactColumns() {
         if (lakeShore == null && blockFacts.columns().isEmpty()) return this;
         return new AdaptiveFacts(null, fineCorridors, coverage, epochHistory, landformFacts,
             blockFacts.ownershipOnly(), independentCoverage);
+    }
+
+    /** For a reader, which asks whether there is a coverage but never for a leaf. Only requireCompatible needs them, before this. */
+    AdaptiveFacts withoutCoverageLeaves() {
+        if (coverage == null) return this;
+        return new AdaptiveFacts(lakeShore, fineCorridors, coverage.withoutLeaves(), epochHistory, landformFacts, blockFacts, independentCoverage);
     }
 
     /** Only the compact frame carries coverage separately. Restore the support map
@@ -328,16 +361,35 @@ public final class AdaptiveFacts {
         if (coverage != null) bytes = Math.addExact(bytes, AdaptiveCoverage.encodedBytes(coverage.size()));
         for (var span : fineCorridors) bytes = Math.addExact(bytes, Math.addExact(SPAN_HEADER_BYTES, spanBytes(span.size())));
         if (!epochHistory.isEmpty()) bytes = Math.addExact(bytes, epochHistory.encodedBytes());
-        if (!landformFacts.isEmpty()) bytes = Math.addExact(bytes, landformFacts.encodedBytes());
+        if (!landformFacts.isEmpty()) bytes = Math.addExact(bytes, landformBytes());
         if (!blockFacts.isEmpty()) bytes = Math.addExact(bytes, Math.addExact(2 * Integer.BYTES, blockFacts.encodedBytes()));
         else if (!landformFacts.isEmpty()) bytes = Math.addExact(bytes, Integer.BYTES);
         return bytes;
     }
 
-    /** Bytes that an AdaptiveFactsAssembly of these facts holds beside them: the sections in front of the blocks, whole pages, and the runs. */
+    /** Of the payload, by the last section that it has. */
+    private int payloadVersion() {
+        return !blockFacts.isEmpty() ? VERSION
+            : !landformFacts.isEmpty() ? LANDFORM_VERSION : epochHistory.isEmpty() ? LEGACY_VERSION : EPOCH_HISTORY_VERSION;
+    }
+
+    // Any thread. Concurrent first calls count the same length.
+    private long landformBytes() {
+        int known = landformLength;
+        if (known != 0 || landformFacts.isEmpty()) return known;
+        long bytes = landformFacts.encodedBytes();
+        if (bytes <= Integer.MAX_VALUE) landformLength = (int) bytes;
+        return bytes;
+    }
+
+    /**
+     * Bytes that an AdaptiveFactsAssembly of these facts holds beside them: the sections in front of the blocks, whole pages, and the
+     * runs. Zero for a payload that only readFrom reads.
+     */
     public long assemblyBytes() {
-        if (blockFacts.isEmpty()) return 0;
-        long sections = encodedBytes() - Head.CURRENT_BYTES - blockFacts.encodedBytes()
+        int version = payloadVersion();
+        if (version < LANDFORM_VERSION) return 0;
+        long sections = encodedBytes() - Head.bytes(version) - (blockFacts.isEmpty() ? 0 : blockFacts.encodedBytes())
             - (coverage == null ? 0 : AdaptiveCoverage.encodedBytes(coverage.size()));
         long pages = Math.addExact(sections, 2L * BlockFacts.PAGE_BYTES);
         return Math.addExact(pages, (long) BlockFacts.RUN_BYTES * blockFacts.unattachedRunCount());
@@ -449,8 +501,7 @@ public final class AdaptiveFacts {
     private void writeSections(Range range) throws IOException {
         if (isEmpty()) throw new IllegalStateException("empty adaptive facts have no stored payload");
         var output = new DataOutputStream(range);
-        int version = !blockFacts.isEmpty() ? VERSION
-            : !landformFacts.isEmpty() ? LANDFORM_VERSION : epochHistory.isEmpty() ? LEGACY_VERSION : EPOCH_HISTORY_VERSION;
+        int version = payloadVersion();
         output.writeInt(version);
         output.writeInt(lakeShore == null ? 0 : lakeShore.size());
         output.writeInt(fineCorridors.size());
@@ -459,7 +510,7 @@ public final class AdaptiveFacts {
             output.writeInt(epochHistory.isEmpty() ? 0 : Math.toIntExact(epochHistory.encodedBytes()));
         }
         if (version == VERSION) {
-            output.writeInt(landformFacts.isEmpty() ? 0 : Math.toIntExact(landformFacts.encodedBytes()));
+            output.writeInt(Math.toIntExact(landformBytes()));
         }
         if (coverage != null && range.reaches(AdaptiveCoverage.encodedBytes(coverage.size()))) coverage.write(output, range);
         if (lakeShore != null && range.reaches((long) lakeShore.size() * WET_COLUMN_BYTES)) {
@@ -490,7 +541,7 @@ public final class AdaptiveFacts {
             for (int i = 0; i < span.size() - 1; i++) output.writeDouble(span.area(i));
         }
         if (!epochHistory.isEmpty() && range.reaches(epochHistory.encodedBytes())) epochHistory.write(output);
-        if (!landformFacts.isEmpty() && range.reaches(landformFacts.encodedBytes())) landformFacts.write(output);
+        if (!landformFacts.isEmpty() && range.reaches(landformBytes())) landformFacts.write(output);
         if (!blockFacts.isEmpty()) blockFacts.write(output, range);
     }
 
@@ -518,6 +569,14 @@ public final class AdaptiveFacts {
 
     /** Reads exactly one declared payload. The caller owns the stream and any following bytes. */
     public static AdaptiveFacts readFrom(InputStream source, long length) throws IOException {
+        return readFrom(source, length, null);
+    }
+
+    /**
+     * As readFrom, for a landmass on this lattice of which only single positions will be asked: its block rows take a fraction of the
+     * heap, and to ask for them by index is slow. Null keeps them as they are stored.
+     */
+    public static AdaptiveFacts readFrom(InputStream source, long length, StoredForm.Header lattice) throws IOException {
         var input = FactsInput.open(source, length);
         var head = Head.read(input, 0);
         AdaptiveCoverage coverage = head.leaves == 0 ? null : AdaptiveCoverage.read(input, head.leaves);
@@ -525,10 +584,12 @@ public final class AdaptiveFacts {
         var spans = readCorridors(input, head, 0);
         var history = readHistory(input, head);
         var facts = readLandforms(input, head, history);
-        var blocks = head.version == VERSION ? BlockFacts.read(input) : BlockFacts.EMPTY;
-        if (input.hasRemaining()) throw new IllegalArgumentException("trailing adaptive facts data");
+        var blocks = head.version == VERSION ? BlockFacts.read(input, lattice) : BlockFacts.EMPTY;
+        if (input.hasRemaining()) throw trailing();
         return of(shore, spans, coverage, history, facts, blocks);
     }
+
+    static IllegalArgumentException trailing() { return new IllegalArgumentException("trailing adaptive facts data"); }
 
     static AdaptiveFacts of(LakeShoreRefinement shore, List<FineCorridor.Span> spans, AdaptiveCoverage coverage,
                             EpochHistoryFacts history, LandformFacts landforms, BlockFacts blocks) {
@@ -537,7 +598,12 @@ public final class AdaptiveFacts {
 
     /** The version and the counts in front of the sections. The byte counts are zero where the version does not state them. */
     record Head(int version, int wetColumns, int spans, int leaves, int historyBytes, int landformBytes) {
-        static final int CURRENT_BYTES = HEADER_BYTES + 2 * Integer.BYTES;
+        static final int CURRENT_BYTES = bytes(VERSION);
+
+        /** The bytes in front of the sections of such a payload. */
+        static int bytes(int version) { return HEADER_BYTES + Math.max(0, version - EPOCH_HISTORY_VERSION) * Integer.BYTES; }
+
+        boolean hasBlocks() { return version == VERSION; }
 
         /** So many bytes of the payload lie behind the end of the input. */
         static Head read(FactsInput input, long behind) throws IOException {
@@ -546,8 +612,7 @@ public final class AdaptiveFacts {
             if (version < LEGACY_VERSION || version > VERSION) {
                 throw new UnsupportedVersionException(version);
             }
-            int extraHeader = Math.max(0, version - EPOCH_HISTORY_VERSION) * Integer.BYTES;
-            if (input.remaining() < HEADER_BYTES - Integer.BYTES + extraHeader) {
+            if (input.remaining() < bytes(version) - Integer.BYTES) {
                 throw new IllegalArgumentException("truncated adaptive facts counts");
             }
             var head = new Head(version, input.getInt(), input.getInt(), input.getInt(),

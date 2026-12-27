@@ -9,6 +9,19 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.PointMembershipIndex
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Membership;
 
 class PointMembershipIndexTest {
+    @Test void anEndpointCapIncludesItsCircleButNothingBeyond() {
+        var band = new Band(8, 8, 16, 8, 1, 5);
+        var entry = new Entry(Membership.ACTIVE, 3, 0, band);
+        var index = new PointMembershipIndex(List.of(entry), 1);
+        var detail = new Detail();
+        index.collect(19, 12, detail);
+        assertEquals(1, detail.count());
+        assertEquals(1, detail.fraction(0));
+        assertEquals(0, detail.edge(0));
+        index.collect(22, 8, detail);
+        assertEquals(0, detail.count());
+    }
+
     @Test void countsIncludeNegativeCellsAndSortingBeforeAdmission() {
         var entry = new Entry(Membership.BASIN, 1, 0, new Rectangle(-33, -1, 0, 0));
         var entries = List.of(entry);

@@ -8,7 +8,10 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Arrays;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.DamagedMark;
 
 /**
  * The mark of a world that holds landmasses of a newer producer than the one its record names. The record keeps the producer that
@@ -16,7 +19,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFinger
  * <p>
  * The file has the ending and the magic of a commit journal, under a landmass id that no landmass has. Every build since the release
  * 0.0.9 reads all journals when it opens a world, and one that does not know this file refuses it by its format, as made by a newer
- * version. It is on the disk before the first such landmass, names the newest producer that stored one here, and is never removed.
+ * version. It is on the disk before the first file of such a landmass, its land geometry included, also when that landmass is never finished
+ * or is refused, and before the first index page of a newer form, which an older build would build again from the whole geometry each time it
+ * needs it. It names the newest producer that stored here, and is never removed.
  * Its layout is fixed for later builds too, which tell this one by the producer.
  */
 final class NewerLandmassMark {
@@ -31,17 +36,39 @@ final class NewerLandmassMark {
 	private NewerLandmassMark() {
 	}
 
-	/** The producer the mark names, or 0 when the world has none. */
-	static int read(Path storeDirectory) throws IOException {
+	/** A mark that is there but does not check out. The message names the file and what is wrong with it. */
+	static final class DamagedMarkException extends IOException {
+		private static final long serialVersionUID = 1L;
+		private final DamagedMark.Damage damage;
+
+		private DamagedMarkException(Path file, DamagedMark.Damage damage, String detail, @Nullable Throwable cause) {
+			super(file + " " + detail, cause);
+			this.damage = damage;
+		}
+
+		DamagedMark.Damage damage() { return this.damage; }
+	}
+
+	/** The producer the mark names, or 0 when the world has none. Changes nothing, whatever it finds. */
+	static int read(Path storeDirectory) throws DamagedMarkException {
 		Path file = storeDirectory.resolve(FILE_NAME);
 		byte[] found;
 		try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
 			found = input.readNBytes(BYTES + 1);
 		} catch (NoSuchFileException absent) {
 			return 0;
+		} catch (IOException unreadable) {
+			throw new DamagedMarkException(file, DamagedMark.Damage.UNREADABLE, "cannot be read: " + unreadable, unreadable);
 		}
-		int producer = found.length == BYTES ? ByteBuffer.wrap(found).getInt(PRODUCER_OFFSET) : 0;
-		if (producer < 1 || !Arrays.equals(found, encode(producer))) throw new IOException("Invalid mark of newer landmasses: " + file);
+		if (found.length != BYTES) {
+			throw new DamagedMarkException(file, DamagedMark.Damage.WRONG_LENGTH,
+				found.length < BYTES ? "has " + found.length + " bytes instead of " + BYTES : "has more than " + BYTES + " bytes", null);
+		}
+		int producer = ByteBuffer.wrap(found).getInt(PRODUCER_OFFSET);
+		if (!Arrays.equals(found, encode(producer))) {
+			throw new DamagedMarkException(file, DamagedMark.Damage.INVALID_CONTENT, "does not match its own hash or format", null);
+		}
+		if (producer < 1) throw new DamagedMarkException(file, DamagedMark.Damage.INVALID_CONTENT, "names no producer: " + producer, null);
 		return producer;
 	}
 

@@ -27,6 +27,26 @@ class HeightColumnsTest {
         }
     }
 
+    @Test void theLastCoefficientOfASealedCellCountsOnlyOffTheGridLine() {
+        var grid = new Lattice(10, 10, 8);
+        float[] raw = new float[grid.size];
+        byte[] flags = new byte[grid.size], extra = new byte[grid.size];
+        Arrays.fill(raw, 150);
+        Arrays.fill(flags, (byte) StoredForm.OWNED);
+        flags[4 * 10 + 6] |= StoredForm.LAKE;
+        var state = new ErosionState(grid, raw, flags.clone(), raw, raw, 62);
+        var section = new ValleySection(state, 0, 0, new float[grid.size], raw, flags, extra, new ReadParameters());
+        var list = new Columns((x, z) -> {
+            assertEquals(32, x);
+            return 150;
+        });
+        float[] base = new float[2], surface = new float[2];
+        section.load(32, 32, 2, 1, list, base, surface, 0, 2);
+        assertEquals(1, list.lists);
+        assertArrayEquals(new float[]{150, Float.NEGATIVE_INFINITY}, base);
+        assertArrayEquals(base, surface);
+    }
+
     // Twelve and ten have no exact binary phase, so both weight paths are used.
     @ParameterizedTest
     @ValueSource(ints = {4, 8, 10, 12, 16})

@@ -18,6 +18,8 @@ final class BasinCuts {
     // The subtrees are disjoint. Both sizes are rounded down, which leaves room for a few more than the product.
     static final int LIMIT = PARTS * SMALLER + PARTS * SMALLER / LEAST_NODES + 1;
     private static final int CUT_BITS = 11, POSITION_BITS = 31;
+    /** Added to the direction of a donor whose node is cut. Neither one of the eight directions nor the -1 of an outlet has it. */
+    static final int HIDDEN = 8;
 
     /** The chosen nodes in rising order. While the walks run, the donors of the first {@code cuts} are hidden. */
     private int[] nodes;
@@ -77,22 +79,15 @@ final class BasinCuts {
     }
 
     /**
-     * Complements the receiver of every donor of a cut node, so that the walk that meets the node goes no further. Returns the
-     * number of cuts, at most {@code room}. {@link #attach} has to follow, however the walks end.
+     * Marks the direction of every donor of a cut node as {@link #HIDDEN}, so that the walk that meets the node goes no further.
+     * Returns the number of cuts, at most {@code room}. {@link #attach} has to follow, however the walks end.
      */
-    int detach(int[] receiver, Lattice lattice, int room) {
+    int detach(byte[] direction, Lattice lattice, int room) {
         cuts = parts = linked = 0;
         for (int k = 0; k < chosen && cuts < room; k++) {
             int node = nodes[k];
-            // An outlet starts a walk anyway. Complements are below -1.
-            if (receiver[node] == -1) continue;
-            boolean donors = false;
-            for (int offset : lattice.offset) {
-                if (receiver[node + offset] != node) continue;
-                receiver[node + offset] = ~node;
-                donors = true;
-            }
-            if (!donors) continue;
+            // An outlet starts a walk anyway.
+            if (direction[node] < 0 || !swap(direction, lattice, node, 0, HIDDEN)) continue;
             parent[cuts] = -1;
             nodes[cuts++] = node;
         }
@@ -100,21 +95,27 @@ final class BasinCuts {
         return cuts;
     }
 
-    void attach(int[] receiver, Lattice lattice) {
-        for (int k = 0; k < cuts; k++) {
-            for (int offset : lattice.offset) {
-                if (receiver[nodes[k] + offset] == ~nodes[k]) receiver[nodes[k] + offset] = nodes[k];
-            }
+    void attach(byte[] direction, Lattice lattice) {
+        for (int k = 0; k < cuts; k++) swap(direction, lattice, nodes[k], HIDDEN, 0);
+    }
+
+    // Exchanges the mark of the donors that have the first one. Returns whether there are any.
+    private static boolean swap(byte[] direction, Lattice lattice, int node, int from, int to) {
+        boolean donors = false;
+        for (int k = 0; k < 8; k++) {
+            int donor = node + lattice.offset[k], back = k + 4 & 7;
+            if (direction[donor] != (back | from)) continue;
+            direction[donor] = (byte) (back | to);
+            donors = true;
         }
+        return donors;
     }
 
     int node(int cut) { return nodes[cut]; }
 
     /** A walk has a node with hidden donors at this place of its order. Any worker, once per cut. */
     void meet(int walk, int node, int place) {
-        // Beside outlet 0 every node without a receiver looks like a hidden donor, also when nothing is cut.
-        int cut = cuts == 0 ? -1 : Arrays.binarySearch(nodes, 0, cuts, node);
-        if (cut < 0) return;
+        int cut = Arrays.binarySearch(nodes, 0, cuts, node);
         parent[cut] = walk;
         position[cut] = place;
     }

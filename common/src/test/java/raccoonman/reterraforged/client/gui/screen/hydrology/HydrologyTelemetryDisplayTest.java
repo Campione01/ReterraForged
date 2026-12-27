@@ -297,6 +297,8 @@ class HydrologyTelemetryDisplayTest {
 	void eachEndOfAMoveHasItsLineOrNone() {
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_PREPARING, key(ArrivalDisplay.message(arrival(1, 1, ArrivalState.ACCEPTED, ArrivalReason.NONE, 0), 0)));
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_PREPARING, key(ArrivalDisplay.message(arrival(1, 1, ArrivalState.LOCATING, ArrivalReason.NONE, 0), 0)));
+		Component generating = ArrivalDisplay.message(counted(1, 1, ArrivalState.GENERATING, 62_000, 2, 2, 0), 62_000);
+		assertEquals("1:02", args(generating, RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_GENERATING)[0], "nothing is computed any more, so no landmass is counted");
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_READY, key(ArrivalDisplay.message(arrival(1, 1, ArrivalState.READY, ArrivalReason.NONE, 0), 0)));
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_CANCELLED, key(ArrivalDisplay.message(arrival(1, 1, ArrivalState.CANCELLED, ArrivalReason.PLAYER_CANCELLED, 0), 0)));
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_TIMEOUT, key(ArrivalDisplay.message(arrival(1, 1, ArrivalState.CANCELLED, ArrivalReason.TIMEOUT, 0), 0)));

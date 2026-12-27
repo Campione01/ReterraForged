@@ -13,6 +13,7 @@ import java.util.function.IntPredicate;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 
@@ -58,12 +59,15 @@ public class RetainedOverlayTest {
 		wrapper.compose(cell, 1.0F, 2.0F, scratch);
 		assertSame(delegate.layers, wrapper.hardFaceLayers(1, 2, true));
 		wrapper.keepsSurface(1, 2, scratch);
+		assertEquals(delegate.flow, wrapper.riverFlow(1, 2, scratch));
+		assertEquals(delegate.plannedFlow, wrapper.plannedRiverFlow(1, 2, 63, 4, scratch));
+		assertSame(delegate.shore, wrapper.deltaShore(1.0F, 2.0F), "the new land of a delta reads the delegate's shore");
 		LandTemperature land = target -> 0.5F;
 		wrapper.bindLandTemperature(land);
 		assertSame(land, wrapper.landTemperature(), "the lake climate rule reads the delegate's land");
 		wrapper.release();
 		assertEquals(List.of("newScratch", "retain", "retainRange", "classifyRange", "searchOwner", "intersects", "owns", "suppressesLegacyRivers", "mark", "compose", "markScratch", "lock",
-			"composeScratch", "hardFaceLayers", "keepsSurface", "bindLandTemperature",
+			"composeScratch", "hardFaceLayers", "keepsSurface", "riverFlow", "plannedRiverFlow", "deltaShore", "bindLandTemperature",
 			"landTemperature"), delegate.calls);
 	}
 
@@ -71,6 +75,9 @@ public class RetainedOverlayTest {
 		final List<String> calls = new ArrayList<>();
 		final Object scratch = new Object();
 		final IntPredicate layers = y -> y == 42;
+		final DeltaShore shore = new DeltaShore(1, 2);
+		final byte flow = 77;
+		final byte plannedFlow = 31;
 		final ReadLease lease = () -> { };
 		LandTemperature land;
 
@@ -174,6 +181,34 @@ public class RetainedOverlayTest {
 			assertSame(this.scratch, scratch);
 			this.calls.add("keepsSurface");
 			return true;
+		}
+
+		@Override
+		public byte riverFlow(int x, int z, Object scratch) {
+			assertEquals(1, x);
+			assertEquals(2, z);
+			assertSame(this.scratch, scratch);
+			this.calls.add("riverFlow");
+			return this.flow;
+		}
+
+		@Override
+		public byte plannedRiverFlow(int x, int z, int waterY, int place, Object scratch) {
+			assertEquals(1, x);
+			assertEquals(2, z);
+			assertEquals(63, waterY);
+			assertEquals(4, place);
+			assertSame(this.scratch, scratch);
+			this.calls.add("plannedRiverFlow");
+			return this.plannedFlow;
+		}
+
+		@Override
+		public DeltaShore deltaShore(float x, float z) {
+			assertEquals(1.0F, x);
+			assertEquals(2.0F, z);
+			this.calls.add("deltaShore");
+			return this.shore;
 		}
 
 		@Override

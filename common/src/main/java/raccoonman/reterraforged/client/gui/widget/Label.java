@@ -25,6 +25,11 @@ public class Label extends Button {
 	@Override
 	public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTicks) {
 		Minecraft minecraft = Minecraft.getInstance();
+		if (minecraft.font.width(this.getMessage()) > this.width) {
+			// A text that is too long moves to and fro, as on the game's buttons.
+			this.renderScrollingString(graphics, minecraft.font, 0, 0xFFFFFFFF);
+			return;
+		}
         graphics.drawString(minecraft.font, this.getMessage(), this.getX(), this.getY() + (this.height - 8) / 2, 0xFFFFFF);
 	}
 }

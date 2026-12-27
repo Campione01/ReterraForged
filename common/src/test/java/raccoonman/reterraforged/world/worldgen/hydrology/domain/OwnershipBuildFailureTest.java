@@ -3,7 +3,13 @@ package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -28,6 +34,48 @@ class OwnershipBuildFailureTest {
 		boolean dry = Math.abs(x) <= 400 && Math.abs(z) <= 400;
 		output.set(dry ? 1 : 0, dry ? .75F : .25F, .25F, .5F, 0, 0);
 	};
+
+	@Test
+	void aWaitingLookupBuildsTheOwnershipWhenTheIdleBuilderLosesAdmission() throws Exception {
+		var cache = new CanonicalLandmassResolver.SharedCache(SEED, FINGERPRINT);
+		var published = new AtomicBoolean();
+		var building = new CountDownLatch(1);
+		var waiting = new CountDownLatch(1);
+		cache.probeFloods(stage -> {
+			if (stage == FloodStage.PUBLISHED) published.set(true);
+		});
+		var resolver = new CanonicalLandmassResolver();
+		var idle = resolver.scope(IslandDomainResolver.Request.create(SEED, FINGERPRINT, 0, 0, ISLAND), cache, bytes -> {
+			if (!published.get()) return;
+			building.countDown();
+			try {
+				assertTrue(TestDeadlines.await(waiting, 30, TimeUnit.SECONDS));
+			} catch (InterruptedException interrupted) {
+				Thread.currentThread().interrupt();
+				throw new AssertionError(interrupted);
+			}
+			throw new CancellationException("idle admission withdrawn");
+		});
+		var lookup = resolver.scope(new IslandDomainResolver.Request(SEED, FINGERPRINT, 0, 0, ISLAND, () -> {
+			// Release the builder only after the waiter has the same future in hand.
+			if (waiting.getCount() != 0 && StackWalker.getInstance().walk(frames ->
+					frames.anyMatch(frame -> frame.getMethodName().equals("awaitOwnership")))) waiting.countDown();
+			return false;
+		}, ignored -> {}), cache);
+		try (var worker = Executors.newSingleThreadExecutor()) {
+			var first = worker.submit(() -> idle.resolveDetailed(0, 0));
+			try {
+				assertTrue(TestDeadlines.await(building, 30, TimeUnit.SECONDS));
+				assertInstanceOf(CanonicalLandmassResolver.Owned.class, lookup.resolveDetailed(0, 0));
+				var failure = assertThrows(ExecutionException.class, () -> TestDeadlines.get(first, 30, TimeUnit.SECONDS));
+				assertInstanceOf(CancellationException.class, failure.getCause());
+			} finally {
+				waiting.countDown();
+			}
+		}
+		assertEquals(1, cache.stats().buildCount());
+		assertEquals(1, cache.ownerships().size());
+	}
 
 	@Test
 	void aFailedOwnershipBuildLeavesNoFutureBehindAndTheNextRequestBuildsIt() {

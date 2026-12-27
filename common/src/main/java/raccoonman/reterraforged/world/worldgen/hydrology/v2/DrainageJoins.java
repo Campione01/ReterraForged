@@ -153,6 +153,11 @@ public final class DrainageJoins {
         var grade = GorgeGrade.measure(formed.reader.reader(),
             demand == null ? source : demand.points(source, SeamDemand.Reason.GORGE), in.control);
         var support = DrainageFootprint.select(before, after, in.blockBase);
+        if (metrics != null && after.vectors.table != null) {
+            var rivers = DrainageFootprint.riverFrames(before, after, in.blockBase);
+            System.err.println("RTF_JOIN_FRAMES " + rivers + " selected=" + support.frames().size()
+                + " raster=" + support.rasterFrames() + " vectors=" + support.vectorFrames() + " bands=" + support.bandFrames());
+        }
         var frames = new ArrayList<Long>(support.frames().size());
         for (var frame : support.frames()) frames.add(frame.key());
         var grid = StitchedJoinInputs.grid(before.header, after.header, in.blockBase);

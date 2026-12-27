@@ -20,6 +20,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.service.MixinService;
 
 import raccoonman.reterraforged.compat.hooks.ClassFiles;
+import raccoonman.reterraforged.compat.hooks.OptionalHooks;
 import raccoonman.reterraforged.compat.hooks.TerraBlenderHooks;
 import raccoonman.reterraforged.compat.hooks.TerraBlenderHooks.Branch;
 import raccoonman.reterraforged.compat.roadweaver.RoadWeaverHooks;
@@ -64,6 +65,9 @@ public class MixinPlugin implements IMixinConfigPlugin {
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
 		if (mixinClassName.startsWith(MIXIN_PACKAGE + "roadweaver.")) {
 			return RoadWeaverHooks.available();
+		}
+		if (mixinClassName.startsWith(MIXIN_PACKAGE + "lithostitched.")) {
+			return OptionalHooks.lithostitchedBiomeSource();
 		}
 		if (!TBCompat.isTBMixin(mixinClassName)) {
 			return true;

@@ -131,7 +131,7 @@ class RealisticShorelineTest {
 		assertEquals(FluvialLandform.SEA, shelf.fluvialLandform);
 		withRill.compose(rill, 64, 96);
 		assertEquals(base, rill.height);
-		assertEquals(FluvialLandform.RILL, rill.fluvialLandform);
+		assertEquals(FluvialLandform.CREEK, rill.fluvialLandform);
 		assertEquals(column, rill.fluvialRill);
 		assertEquals(61.0F / units, rill.fluvialWaterLevel);
 	}

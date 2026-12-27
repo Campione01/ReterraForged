@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.TreeMap;
 
 /**
@@ -22,6 +23,9 @@ public final class DeltaColumns {
     static final int ARM = 2;
     /** The bed of an arm out in the open sea. */
     static final int OPEN = 3;
+    /** Dry flats use the nonzero NONE codes: cuts are negative, raised marsh is positive. */
+    static final int LOWERED = 4;
+    static final int RAISED = 5;
 
     private static final int KIND_BITS = 2, KIND_MASK = 3;
     /** Heights are stored against the sea in this step, blocks. */
@@ -41,15 +45,32 @@ public final class DeltaColumns {
     private final short[] columns;
     /** Per cell the width of its widest arm in blocks, unsigned, 0 without one. */
     private final byte[] widths;
+    /** Where the rivers of the deltas left their old coast: x and z in blocks in turn. Null in forms that do not name it. */
+    private final int[] mouths;
+    /** Per cell the number of the mouth whose delta it belongs to. Null together with {@link #mouths}. */
+    private final short[] cellMouths;
+    private final boolean riverTable;
 
-    private DeltaColumns(int[] cells, short[] columns, byte[] widths) {
+    private DeltaColumns(int[] cells, short[] columns, byte[] widths, int[] mouths, short[] cellMouths, boolean riverTable) {
         this.cells = cells;
         this.columns = columns;
         this.widths = widths;
+        this.mouths = mouths;
+        this.cellMouths = cellMouths;
+        this.riverTable = riverTable;
     }
 
-    /** The columns of a stored form. The arrays are taken as they are, not copied. Refuses what no writer makes. */
-    public static DeltaColumns of(int[] cells, short[] columns, byte[] widths) {
+    /**
+     * The columns of a stored form. The arrays are taken as they are, not copied. Refuses what no writer makes.
+     *
+     * @param mouths     x and z in blocks of every mouth, null in a form without them
+     * @param cellMouths the number of its mouth for every cell, null exactly when {@code mouths} is
+     */
+    public static DeltaColumns of(int[] cells, short[] columns, byte[] widths, int[] mouths, short[] cellMouths) {
+        return of(cells, columns, widths, mouths, cellMouths, false);
+    }
+
+    public static DeltaColumns of(int[] cells, short[] columns, byte[] widths, int[] mouths, short[] cellMouths, boolean flats) {
         int count = cells.length / 2;
         if (count == 0 || cells.length % 2 != 0 || widths.length != count || columns.length != Math.multiplyExact(count, COLUMNS)) {
             throw new IllegalArgumentException("delta columns");
@@ -58,9 +79,19 @@ public final class DeltaColumns {
             if (order(cells, k - 1, cells[2 * k], cells[2 * k + 1]) >= 0) throw new IllegalArgumentException("delta cells not ascending");
         }
         for (short column : columns) {
-            if ((column & KIND_MASK) == NONE && column != 0) throw new IllegalArgumentException("delta column without a kind");
+            if ((column & KIND_MASK) == NONE && column != 0
+                    && (!flats || mouths == null || aboveSea(column) > HEIGHT_LIMIT)) {
+                throw new IllegalArgumentException("delta column without a kind");
+            }
         }
-        return new DeltaColumns(cells, columns, widths);
+        if ((mouths == null) != (cellMouths == null)) throw new IllegalArgumentException("delta mouths without their cells or the reverse");
+        if (mouths != null) {
+            if (mouths.length == 0 || mouths.length % 2 != 0 || cellMouths.length != count) throw new IllegalArgumentException("delta mouths");
+            for (short mouth : cellMouths) {
+                if (mouth < 0 || mouth >= mouths.length / 2) throw new IllegalArgumentException("delta cell of an unknown mouth");
+            }
+        }
+        return new DeltaColumns(cells, columns, widths, mouths, cellMouths, flats);
     }
 
     /** Cell coordinates as stored: x, z of every cell, ascending by z, then x. Not to be written. */
@@ -74,11 +105,23 @@ public final class DeltaColumns {
 
     public int cellCount() { return widths.length; }
 
-    /** Retained bytes with the array headers. */
-    public long bytes() { return bytes(widths.length); }
+    /** The mouths as stored: x and z in blocks where each river left its old coast, null in a form without them. Not to be written. */
+    public int[] mouths() { return mouths; }
 
-    static long bytes(int cells) {
-        return 48 + AdaptiveLeaves.arrayBytes(8L * cells) + AdaptiveLeaves.arrayBytes(2L * COLUMNS * cells) + AdaptiveLeaves.arrayBytes(cells);
+    /** The number of its mouth in {@link #mouths} for every cell, as stored, null together with them. Not to be written. */
+    public short[] cellMouths() { return cellMouths; }
+
+    /** The number of the mouth whose delta has the cell of a block. -1 where no delta is and in a form without mouths. Any thread. */
+    public int mouthAt(int x, int z) {
+        if (cellMouths == null) return -1;
+        int cell = find(x >> CELL_BITS, z >> CELL_BITS);
+        return cell < 0 ? -1 : cellMouths[cell];
+    }
+
+    /** Retained bytes with the array headers. */
+    public long bytes() {
+        return 56 + AdaptiveLeaves.arrayBytes(4L * cells.length) + AdaptiveLeaves.arrayBytes(2L * columns.length) + AdaptiveLeaves.arrayBytes(widths.length)
+            + (mouths == null ? 0L : AdaptiveLeaves.arrayBytes(4L * mouths.length) + AdaptiveLeaves.arrayBytes(2L * cellMouths.length));
     }
 
     private static int order(int[] cells, int k, int x, int z) {
@@ -100,19 +143,52 @@ public final class DeltaColumns {
 
     private static int inCell(int x, int z) { return (z & CELL_MASK) * CELL + (x & CELL_MASK); }
 
+    static boolean flat(int kind) { return kind == LOWERED || kind == RAISED; }
+
     static short encode(int kind, double aboveSea) {
+        if (flat(kind)) {
+            if (!(aboveSea >= 0 && aboveSea <= HEIGHT_LIMIT)) throw new IllegalArgumentException("flat outside the dry shore");
+            long units = 1 + Math.round(aboveSea / HEIGHT_QUANTUM);
+            return (short) ((kind == LOWERED ? -units : units) << KIND_BITS);
+        }
         double height = Math.clamp(aboveSea, -HEIGHT_LIMIT, HEIGHT_LIMIT);
         return (short) (Math.round(height / HEIGHT_QUANTUM) << KIND_BITS | kind);
     }
 
-    static int kind(short column) { return column & KIND_MASK; }
+    static int kind(short column) {
+        int kind = column & KIND_MASK;
+        if (kind != NONE || column == 0) return kind;
+        return column < 0 ? LOWERED : RAISED;
+    }
 
-    static double aboveSea(short column) { return (column >> KIND_BITS) * HEIGHT_QUANTUM; }
+    static double aboveSea(short column) {
+        int units = column >> KIND_BITS;
+        return (flat(kind(column)) ? Math.abs(units) - 1 : units) * HEIGHT_QUANTUM;
+    }
 
     /** The stored column of a block, 0 where there is none. */
     short at(int x, int z) {
         int cell = find(x >> CELL_BITS, z >> CELL_BITS);
         return cell < 0 ? 0 : columns[cell * COLUMNS + inCell(x, z)];
+    }
+
+    /** Water in the lagoon and its gaps, including the water-side margin around a wide channel. */
+    boolean wideWater(int x, int z, int radius, int width) {
+        for (int cz = (z - radius) >> CELL_BITS; cz <= (z + radius) >> CELL_BITS; cz++) {
+            for (int cx = (x - radius) >> CELL_BITS; cx <= (x + radius) >> CELL_BITS; cx++) {
+                int cell = find(cx, cz);
+                if (cell < 0) continue;
+                boolean wide = (widths[cell] & 255) >= width;
+                int x0 = cx << CELL_BITS, z0 = cz << CELL_BITS;
+                for (int j = Math.max(z - radius, z0); j <= Math.min(z + radius, z0 + CELL_MASK); j++) {
+                    for (int i = Math.max(x - radius, x0); i <= Math.min(x + radius, x0 + CELL_MASK); i++) {
+                        int kind = kind(columns[cell * COLUMNS + inCell(i, j)]);
+                        if (kind == OPEN || wide && kind == ARM) return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** Width in blocks of the widest arm between land in this rectangle of blocks, both ends included, 0 without one. */
@@ -135,7 +211,7 @@ public final class DeltaColumns {
 
     /** Whether the delta has its own ground here, so that the material facts of the river below it do not hold. */
     boolean covers(int x, int z, BlockFacts.Column facts, double seaLevel) {
-        return at(x, z) != 0 && !(facts.waterTopY() != Round6Contracts.NO_Y && facts.waterTopY() > Math.floor(seaLevel));
+        return at(x, z) != 0 && !(facts.waterTopY() != Round6Contracts.NO_Y && facts.waterTopY() > seaTop(seaLevel));
     }
 
     /**
@@ -155,22 +231,53 @@ public final class DeltaColumns {
         }
         if (out.deltaCell < 0) return;
         short column = columns[out.deltaCell * COLUMNS + inCell(x, z)];
-        if (column != 0) apply(column, widths[out.deltaCell] & 0xff, base, seaLevel, out);
+        if (column != 0) apply(column, widths[out.deltaCell] & 0xff, base, seaLevel, out, riverTable);
+    }
+
+    // The header stores the float round trip of the integral Levels.waterY used
+    // by placement. Keep the unsnapped value for offsets in the stored columns.
+    static int seaTop(double seaLevel) {
+        return (int) Math.round(seaLevel);
+    }
+
+    static boolean higherWaterBlock(double water, double seaLevel) {
+        return higherWaterBlock(water, seaTop(seaLevel));
+    }
+
+    static boolean higherWaterBlock(double water, int seaTop) {
+        return Math.floor((float) water) > seaTop;
     }
 
     static void apply(short column, int cellWidth, double base, double seaLevel, BlockSample out) {
+        apply(column, cellWidth, base, seaLevel, out, true);
+    }
+
+    private static void apply(short column, int cellWidth, double base, double seaLevel, BlockSample out, boolean table) {
         boolean wet = Double.isFinite(out.water);
-        if (!out.owned || !Double.isFinite(out.height) || wet && out.water > seaLevel + RIVER_ABOVE_SEA) return;
+        if (!out.owned || !Double.isFinite(out.height)) return;
         double height = seaLevel + aboveSea(column);
         int kind = kind(column);
-        boolean dry = kind == LAND && height >= seaLevel;
+        // A submerged apron can meet a sloping channel in the same block of water.
+        // Keep its exact level and current even when the floor moves.
+        if (table && (kind == LAND || kind == OPEN) && height < seaLevel && wet && out.landform == BlockSample.CHANNEL) {
+            if (!higherWaterBlock(out.water, seaLevel) && (kind == OPEN || height > out.height)) {
+                out.height = out.bed = height;
+                out.correction = height - base;
+                out.exactColumn = null;
+            }
+            return;
+        }
+        if (wet && out.water > seaLevel + RIVER_ABOVE_SEA) return;
+        if (kind == LOWERED && (wet || height >= out.height)) return;
+        boolean dry = flat(kind) || kind == LAND && height >= seaLevel;
         // New land lies at the water: nothing may roughen it afterwards. A probe with a base above everything asks for this alone.
         if (dry) out.distanceToWater = Math.min(out.distanceToWater, 1.0);
-        if (kind == LAND) {
+        if (kind == LAND || kind == RAISED) {
             if (!wet && !dry) return;
             if (!wet) height = Math.min(height, out.height + DRY_RISE);
             if (height <= out.height) return;
         }
+        out.columnClass = 0;
         out.height = height;
         out.correction = height - base;
         out.absolute = true;
@@ -195,7 +302,7 @@ public final class DeltaColumns {
     static final class Builder {
         private static final class Cell {
             final short[] columns = new short[COLUMNS];
-            int width;
+            int width, mouthX, mouthZ;
         }
 
         private final TreeMap<Long, Cell> cells = new TreeMap<>();
@@ -233,18 +340,71 @@ public final class DeltaColumns {
             if (kind(column) == ARM) cell.width = Math.max(cell.width, (int) Math.clamp(Math.round(armWidth), 1, 255));
         }
 
-        /** Takes the cells of the later one as they are where it has none, so nothing may be put into either afterwards. */
+        /** Says for all cells where the river of this delta left its old coast, blocks. To be called once its columns are put. */
+        Builder from(int mouthX, int mouthZ) {
+            for (var cell : cells.values()) {
+                cell.mouthX = mouthX;
+                cell.mouthZ = mouthZ;
+            }
+            return this;
+        }
+
+        /**
+         * Takes the cells of the later one as they are where it has none, so nothing may be put into either afterwards. A cell of both
+         * belongs to the mouth of the later one.
+         */
         void lay(Builder later) {
             last = null;
             later.cells.forEach((key, from) -> cells.merge(key, from, (below, above) -> {
                 var both = new Cell();
                 for (int i = 0; i < COLUMNS; i++) both.columns[i] = above.columns[i] != 0 ? above.columns[i] : below.columns[i];
                 both.width = Math.max(below.width, above.width);
+                both.mouthX = above.mouthX;
+                both.mouthZ = above.mouthZ;
                 return both;
             }));
         }
 
         boolean isEmpty() { return cells.isEmpty(); }
+
+        // A fill can turn the last wet block at sea level into land beside a higher channel.
+        // Seal it after the delta groups and tidal flats have agreed on which columns stay wet.
+        int sealBanks(FluvialReader reader) {
+            double sea = reader.h.seaLevel;
+            int sealed = 0;
+            var scratch = new BlockSample();
+            for (var entry : cells.entrySet()) {
+                long key = entry.getKey();
+                int x0 = ((int) key ^ Integer.MIN_VALUE) << CELL_BITS, z0 = (int) (key >> 32) << CELL_BITS;
+                if (!aboveSeaNearby(reader.v, x0, z0, sea)) continue;
+                short[] codes = entry.getValue().columns;
+                for (int i = 0; i < COLUMNS; i++) {
+                    short code = codes[i];
+                    int kind = kind(code);
+                    if (kind != LAND && !flat(kind) || aboveSea(code) < 0) continue;
+                    int x = x0 + i % CELL, z = z0 + i / CELL;
+                    double height = sea + aboveSea(code);
+                    double needed = Math.floor((float) GravelBar.seal(reader, x, z, height, scratch));
+                    if (needed <= height) continue;
+                    double rise = Math.ceil((needed - sea) / HEIGHT_QUANTUM) * HEIGHT_QUANTUM;
+                    codes[i] = rise > HEIGHT_LIMIT ? 0 : encode(kind, rise);
+                    sealed++;
+                }
+            }
+            return sealed;
+        }
+
+        // A 16-block cell overlaps at most four index cells. The index includes the one-block seal.
+        private static boolean aboveSeaNearby(ChannelVectors v, int x, int z, double sea) {
+            for (int j = 0; j < CELL; j += CELL_MASK) for (int i = 0; i < CELL; i += CELL_MASK) {
+                int cell = ColumnComposer.channelCell(v, x + i, z + j);
+                if (cell < 0) continue;
+                for (int q = v.cellStart[cell]; q < v.cellStart[cell + 1]; q++) {
+                    if (v.water[v.cellSegment[q]] > sea + RIVER_ABOVE_SEA) return true;
+                }
+            }
+            return false;
+        }
 
         long bytes() { return cells.size() * (AdaptiveLeaves.arrayBytes(2L * COLUMNS) + 96L); }
 
@@ -253,8 +413,26 @@ public final class DeltaColumns {
             cells.keySet().forEach(key -> cell.accept(((int) (long) key ^ Integer.MIN_VALUE) << CELL_BITS, (int) (key >> 32) << CELL_BITS));
         }
 
+        void mouths(MouthFloor plan) {
+            cells.forEach((key, cell) -> plan.include(cell.mouthX, cell.mouthZ,
+                ((int) (long) key ^ Integer.MIN_VALUE) << CELL_BITS, (int) (key >> 32) << CELL_BITS));
+        }
+
+        void extend(int x, int z, short code, int mouthX, int mouthZ) {
+            boolean fresh = cell(x, z) == null;
+            put(x, z, code, 1);
+            if (fresh) {
+                last.mouthX = mouthX;
+                last.mouthZ = mouthZ;
+            }
+        }
+
         /** Null when no delta has changed anything. */
         DeltaColumns build() {
+            return build(true);
+        }
+
+        DeltaColumns build(boolean riverTable) {
             cells.values().removeIf(cell -> {
                 for (short column : cell.columns) if (column != 0) return false;
                 return true;
@@ -263,20 +441,29 @@ public final class DeltaColumns {
             int[] at = new int[2 * cells.size()];
             short[] columns = new short[COLUMNS * cells.size()];
             byte[] widths = new byte[cells.size()];
+            short[] cellMouths = new short[cells.size()];
+            var mouths = new LinkedHashMap<Long, Short>();
             int k = 0;
             for (var entry : cells.entrySet()) {
+                var cell = entry.getValue();
                 at[2 * k] = (int) (long) entry.getKey() ^ Integer.MIN_VALUE;
                 at[2 * k + 1] = (int) (entry.getKey() >> 32);
-                System.arraycopy(entry.getValue().columns, 0, columns, k * COLUMNS, COLUMNS);
-                widths[k++] = (byte) entry.getValue().width;
+                System.arraycopy(cell.columns, 0, columns, k * COLUMNS, COLUMNS);
+                widths[k] = (byte) cell.width;
+                cellMouths[k++] = mouths.computeIfAbsent((long) cell.mouthZ << 32 | cell.mouthX & 0xffffffffL, mouth -> (short) mouths.size());
             }
-            return of(at, columns, widths);
+            int[] of = new int[2 * mouths.size()];
+            mouths.forEach((mouth, number) -> {
+                of[2 * number] = (int) (long) mouth;
+                of[2 * number + 1] = (int) (mouth >> 32);
+            });
+            return of(at, columns, widths, of, cellMouths, riverTable);
         }
     }
 
     @Override public boolean equals(Object other) {
         return other instanceof DeltaColumns that && Arrays.equals(cells, that.cells) && Arrays.equals(columns, that.columns)
-            && Arrays.equals(widths, that.widths);
+            && Arrays.equals(widths, that.widths) && Arrays.equals(mouths, that.mouths) && Arrays.equals(cellMouths, that.cellMouths);
     }
 
     @Override public int hashCode() { return 31 * Arrays.hashCode(cells) + Arrays.hashCode(columns); }

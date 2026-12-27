@@ -20,8 +20,10 @@ import raccoonman.reterraforged.client.gui.screen.LineBreaking;
 import raccoonman.reterraforged.client.gui.widget.ParagraphLabel;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
-// The Clear line and the REALISTIC-off text are paragraphs: wrapped at the language's breaks, two lines to a 25 high row.
+// The Clear line is a paragraph: wrapped at the language's breaks, two lines to a row.
 class ParagraphRowsTest {
+	/** From one row of the settings to the next, on a small and on a large screen. */
+	private static final int[] PITCHES = { EditorLayout.of(480, 270).rowPitch(), EditorLayout.of(640, 400).rowPitch() };
 	private static final ToIntFunction<String> WIDTH = (text) -> text.codePointCount(0, text.length()) * 6;
 
 	@BeforeAll
@@ -32,33 +34,35 @@ class ParagraphRowsTest {
 	@Test
 	void aParagraphSitsTwoLinesToARow() {
 		String text = "one two three four five six seven eight nine ten eleven twelve";
-		var rows = RealisticHydrologySettingsPage.paragraphRows(text, WIDTH, 60, Locale.ENGLISH);
+		var rows = HydrologyGroup.paragraphRows(text, WIDTH, 60, Locale.ENGLISH);
 		List<String> lines = LineBreaking.wrap(text, WIDTH, 60, Locale.ENGLISH);
 		assertEquals(7, lines.size());
 		assertEquals(List.of(2, 2, 2, 1), rows.stream().map(List::size).toList(), "rows of two lines, the last one may hold one");
 		assertEquals(lines, flatten(rows), "every wrapped line, in order");
-		assertTrue(ParagraphLabel.lineTop(0, ParagraphLabel.LINES_PER_ROW - 1) + 9 <= ParagraphLabel.ROW_PITCH,
-			"the last line of a row ends inside the row");
+		for (int pitch : PITCHES) {
+			assertTrue(ParagraphLabel.lineTop(0, ParagraphLabel.LINES_PER_ROW - 1) + 9 <= pitch, "the last line of a row ends inside the row, " + pitch);
+		}
 	}
 
-	// The REALISTIC-off text showed a line's height of empty space in the middle of a sentence: the short last row was centred in
-	// its widget. Every line now sits on one lattice from the top of its row, so the gap between rows is the gap within a row.
+	// A short last row centred in its widget would leave a line's height of empty space in the middle of a sentence.
 	@Test
 	void theLinesOfAParagraphAreEvenlySpacedAcrossItsRows() {
 		String text = "one two three four five six seven eight nine ten eleven twelve";
-		var rows = RealisticHydrologySettingsPage.paragraphRows(text, WIDTH, 60, Locale.ENGLISH);
-		List<Integer> tops = new ArrayList<>();
-		for (int row = 0; row < rows.size(); row++) {
-			for (int line = 0; line < rows.get(row).size(); line++) {
-				tops.add(ParagraphLabel.lineTop(row * ParagraphLabel.ROW_PITCH, line));
+		var rows = HydrologyGroup.paragraphRows(text, WIDTH, 60, Locale.ENGLISH);
+		for (int pitch : PITCHES) {
+			List<Integer> tops = new ArrayList<>();
+			for (int row = 0; row < rows.size(); row++) {
+				for (int line = 0; line < rows.get(row).size(); line++) {
+					tops.add(ParagraphLabel.lineTop(row * pitch, line));
+				}
 			}
+			assertEquals(7, tops.size());
+			for (int i = 1; i < tops.size(); i++) {
+				int gap = tops.get(i) - tops.get(i - 1);
+				assertTrue(gap == 11 || gap == 12, "line " + i + " follows the previous one by half a row, not " + gap);
+			}
+			assertEquals(3 * pitch, tops.getLast(), "the lone last line starts at the top of its row");
 		}
-		assertEquals(7, tops.size());
-		for (int i = 1; i < tops.size(); i++) {
-			int gap = tops.get(i) - tops.get(i - 1);
-			assertTrue(gap == 12 || gap == 13, "line " + i + " follows the previous one by half a row, not " + gap);
-		}
-		assertEquals(3 * ParagraphLabel.ROW_PITCH, tops.getLast(), "the lone last line starts at the top of its row");
 	}
 
 	@Test
@@ -73,15 +77,15 @@ class ParagraphRowsTest {
 			assertRows(en, width, Locale.ENGLISH);
 			assertRows(zh, width, Locale.SIMPLIFIED_CHINESE);
 		}
-		for (String line : flatten(RealisticHydrologySettingsPage.paragraphRows(zh, WIDTH, 100, Locale.SIMPLIFIED_CHINESE))) {
+		for (String line : flatten(HydrologyGroup.paragraphRows(zh, WIDTH, 100, Locale.SIMPLIFIED_CHINESE))) {
 			assertTrue(!line.contains("9") || line.contains("9.7"), "'" + line + "': a number stays whole in Chinese text");
 		}
-		assertEquals(3, RealisticHydrologySettingsPage.paragraphRows(zh, WIDTH, 100, Locale.SIMPLIFIED_CHINESE).stream().mapToInt(List::size).sum(),
+		assertEquals(3, HydrologyGroup.paragraphRows(zh, WIDTH, 100, Locale.SIMPLIFIED_CHINESE).stream().mapToInt(List::size).sum(),
 			"Chinese breaks between characters, so three 16 character lines hold the 39 character line");
 	}
 
 	private static void assertRows(String text, int width, Locale locale) {
-		var rows = RealisticHydrologySettingsPage.paragraphRows(text, WIDTH, width, locale);
+		var rows = HydrologyGroup.paragraphRows(text, WIDTH, width, locale);
 		String context = locale + " at " + width;
 		assertFalse(rows.isEmpty(), context);
 		for (var row : rows) {

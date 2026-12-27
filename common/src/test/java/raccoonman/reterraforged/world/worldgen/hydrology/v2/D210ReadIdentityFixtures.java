@@ -118,8 +118,8 @@ public final class D210ReadIdentityFixtures {
                 && !ContentHash.of(direct).equals(gorgeHash),
             "direct=" + ContentHash.of(direct) + " reconstructed=" + ContentHash.of(reconstructed));
 
-        String off = ContentHash.of(emptyForm(new ReadParameters()));
-        String unused = ContentHash.of(emptyForm(custom));
+        String off = GateFixtures.legacyHash(emptyForm(new ReadParameters()));
+        String unused = GateFixtures.legacyHash(emptyForm(custom));
         check("R3", "fully disabled settings retain the exact legacy digest", off.equals(LEGACY_OFF) && unused.equals(off),
             "default=" + off + " unused wall overrides=" + unused);
     }

@@ -4,7 +4,11 @@ import java.util.Arrays;
 
 import org.jetbrains.annotations.Nullable;
 
+import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelStarts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
@@ -152,11 +156,11 @@ final class LakeWaterBalance {
 
 	static Pool[] apply(ErosionState state, FlowRouting flow, LakeRouting.Basins basins, RowParallel rows,
 		double channelThreshold, SolveControl control) {
-		return apply(state, flow, basins, rows, channelThreshold, control, null);
+		return apply(state, flow, basins, rows, channelThreshold, control, null, null);
 	}
 
 	static Pool[] apply(ErosionState state, FlowRouting flow, LakeRouting.Basins basins, RowParallel rows,
-		double channelThreshold, SolveControl control, @Nullable Baseline baseline) {
+		double channelThreshold, SolveControl control, @Nullable Baseline baseline, @Nullable StackWorkspace workspace) {
 		Pool[] pools = budget(state, flow, basins, rows, control, baseline);
 		if (basins.nodes().length == 0) return pools;
 		float[] bed = state.bed();
@@ -181,7 +185,7 @@ final class LakeWaterBalance {
 		if (closed) {
 			flow.buildStack(state, rows);
 			if (channelThreshold > 0.0) {
-				pruneRetreatedChannels(state, flow, basins.nodes(), queue, channelThreshold, control);
+				pruneRetreatedChannels(state, flow, basins.nodes(), queue, channelThreshold, control, workspace);
 				return pools;
 			}
 			// A dry sink has no water endpoint for a stored channel. Only reaches with a wet or physical
@@ -265,7 +269,8 @@ final class LakeWaterBalance {
 
 	/** Only cells exposed by a retreat can start a newly dry chain of drawable channels. */
 	private static void pruneRetreatedChannels(ErosionState state, FlowRouting flow, int[] lakeNodes, int[] queue,
-		double threshold, SolveControl control) {
+		double threshold, SolveControl control, @Nullable StackWorkspace workspace) {
+		boolean starts = RiverPieces.STARTS.on();
 		int tail = 0;
 		for (int i = 0; i < lakeNodes.length; i++) {
 			if ((i & 0xffff) == 0) control.check();
@@ -281,11 +286,37 @@ final class LakeWaterBalance {
 				int donor = node + delta;
 				if (flow.receiver[donor] != node || !state.active(donor) || state.lakeId.get(donor) >= 0
 					|| flow.area[donor] < threshold) continue;
+				if (starts) {
+					if (state.retreatedDischarge == null) {
+						state.retreatedDischarge = workspace == null ? new Int2FloatOpenHashMap() : workspace.retreat(state);
+					}
+					state.retreatedDischarge.put(donor, flow.area[donor]);
+				}
 				flow.area[donor] = 0f;
 				if (tail == queue.length) queue = Arrays.copyOf(queue, queue.length * 2);
 				queue[tail++] = donor;
 			}
 		}
+	}
+
+	/** Leave the erosion and floor inputs alone. Reconsider exposed lake beds with the final channel mask. */
+	static void channels(HydrologyInput input, ErosionState state, FlowRouting flow) {
+		channels(input, state, flow, null);
+	}
+
+	static void channels(HydrologyInput input, ErosionState state, FlowRouting flow, @Nullable StackWorkspace workspace) {
+		if (state.retreatedDischarge != null) {
+			if (state.fans == null) {
+				var entries = state.retreatedDischarge.int2FloatEntrySet().fastIterator();
+				while (entries.hasNext()) {
+					var entry = entries.next();
+					flow.area[entry.getIntKey()] = entry.getFloatValue();
+				}
+			}
+			if (workspace == null) state.retreatedDischarge = null;
+			else workspace.releaseRetreat();
+		}
+		ChannelStarts.prepare(input, state, flow, true);
 	}
 
 	private static Pool settle(ErosionState state, LakeRouting.Basins basins, float[] bed, int lake, int outlet,

@@ -39,10 +39,10 @@ public final class ChunkedVectors {
         }
     }
 
-    private static void requireVersion(ChangeSet.Identity id, ArtifactKey raster, int stored) throws IOException {
+    private static void requireVersion(ChangeSet.Identity id, ArtifactKey raster, int stored, boolean reading) throws IOException {
         if (id.transportVersion() != PROVISIONAL)
             throw new UnsupportedArtifactVersionException("Chunked vectors", "transport", id.transportVersion(), PROVISIONAL);
-        if (id.algorithm() != StoredFormFiles.PROD_ALGORITHM_VERSION)
+        if (id.algorithm() != StoredFormFiles.PROD_ALGORITHM_VERSION && !(reading && id.algorithm() == StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION))
             throw new UnsupportedArtifactVersionException("Chunked vectors", "algorithm", id.algorithm(),
                 StoredFormFiles.PROD_ALGORITHM_VERSION);
         if (stored != StoredForm.VERSION || raster.kind() != ArtifactKind.RASTER
@@ -61,7 +61,7 @@ public final class ChunkedVectors {
     public static ArtifactFingerprint write(FileChannel file, String domain, ArtifactKey raster, StoredForm original,
             ChangeSet.Identity id, List<BaseOverridePage> bases, NativeAdaptiveCoverage census, ArtifactLimits limits,
             HydrologyParallelism workers, BooleanSupplier cancelled) throws IOException {
-        requireVersion(id, raster, original.header.version);
+        requireVersion(id, raster, original.header.version, false);
         if (file.size() != 0 || file.position() != 0) throw new IOException("Expected empty chunked vectors file");
         var facts = census == null ? CompactFactsCodec.prepare(original, id, bases)
             : CompactFactsCodec.prepare(original, id, bases, census);
@@ -81,7 +81,7 @@ public final class ChunkedVectors {
     public static Verified readVerified(FileChannel file, ArtifactFingerprint expected, ArtifactKey key,
             RasterContainer raster, ChangeSet.Identity id, ArtifactLimits limits, BooleanSupplier cancelled) throws IOException {
         var header = raster.header();
-        requireVersion(id, key, header.storedFormVersion());
+        requireVersion(id, key, header.storedFormVersion(), true);
         if (header.prodAlgorithmVersion() != id.algorithm()) throw new IOException("Mismatched raster producer");
         var physical = ArtifactFingerprint.sha256();
         var directory = ChunkDirectory.read(file, id, limits, physical);

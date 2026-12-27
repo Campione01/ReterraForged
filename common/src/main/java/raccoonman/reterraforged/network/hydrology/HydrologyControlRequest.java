@@ -2,6 +2,8 @@ package raccoonman.reterraforged.network.hydrology;
 
 import java.util.Objects;
 
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
+
 /** Control for a single exploration session, correlated by request id within a connection. */
 public record HydrologyControlRequest(long requestId, long sessionId, Control control) {
 	public HydrologyControlRequest {
@@ -45,15 +47,25 @@ public record HydrologyControlRequest(long requestId, long sessionId, Control co
 		}
 	}
 
-	public record PregenerateLandmass(String id) implements Control {
+	public record PregenerateLandmass(String id, FastMode mode) implements Control {
+		public PregenerateLandmass(String id) {
+			this(id, FastMode.PRESET);
+		}
+
 		public PregenerateLandmass {
 			HydrologyLimits.requireLandmassId(id);
+			Objects.requireNonNull(mode, "mode");
 		}
 	}
 
-	public record Pregenerate(RequestKey key) implements Control {
+	public record Pregenerate(RequestKey key, FastMode mode) implements Control {
+		public Pregenerate(RequestKey key) {
+			this(key, FastMode.PRESET);
+		}
+
 		public Pregenerate {
 			Objects.requireNonNull(key, "key");
+			Objects.requireNonNull(mode, "mode");
 			if (key.radius() > HydrologyLimits.MAX_RADIUS) {
 				throw new IllegalArgumentException("Pregeneration radius is too large");
 			}

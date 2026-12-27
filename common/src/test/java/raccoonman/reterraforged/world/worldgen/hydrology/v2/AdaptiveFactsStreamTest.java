@@ -34,6 +34,9 @@ public class AdaptiveFactsStreamTest {
         }));
     }
 
+    /** On so many lines, eight strips of pages, lie the block rows of everySection. */
+    private static final int LINES = 256;
+
     /** Every section of the payload: so many wet columns, two corridors, a coast, two events, so many block rows and as many runs. */
     public static AdaptiveFacts everySection(int wet, int rows) {
         var profile = new Profile(128, 32, 4);
@@ -46,7 +49,8 @@ public class AdaptiveFactsStreamTest {
         var cutoff = new Round6Contracts.EventReceipt(key, 1, Round6Contracts.EventKind.CUTOFF, 2, 1, 1, 1, 1, 7, 19);
         BlockFacts columns;
         try (var table = new BlockFacts.Packer(rows, BlockCompositionAssembly.Lease.none(), "block-material")) {
-            for (int i = 0; i < rows; i++) table.add(row(4 * i, i % 3 != 0));
+            int line = Math.ceilDiv(rows, LINES);
+            for (int i = 0; i < rows; i++) table.add(row(4 * (i % line), i / line - LINES / 2, i % 3 != 0));
             columns = table.finish();
         }
         return AdaptiveFacts.of(new LakeShoreRefinement(shore), List.of(corridor(1), corridor(2)), flow)
@@ -56,6 +60,38 @@ public class AdaptiveFactsStreamTest {
             .withBlockFacts(columns.withUnattachedRuns(rows, sink -> {
                 for (int z = 0; z < rows; z++) sink.add(z, -z, z + 1);
             }));
+    }
+
+    /** What a file has behind the block rows of a landmass without runs: so many wet columns and the other sections of everySection. */
+    public static AdaptiveFacts withoutBlocks(int wet) {
+        return everySection(wet, 2).withBlockFacts(BlockFacts.EMPTY);
+    }
+
+    /** Holds the block rows of rivers and of unlike. */
+    public static final StoredForm.Header RIVER_LATTICE = BlockPagesTest.LATTICE;
+
+    /** Block rows as rivers leave them, in more than two frames of a stored file, a few runs, and two wet columns, corridors and events. */
+    public static AdaptiveFacts rivers() {
+        return everySection(2, 2).withBlockFacts(BlockFacts.of(BlockPagesTest.landmass()).withUnattachedRuns(2, runs -> {
+            runs.add(-9, -10, -3);
+            runs.add(4, 2, 8);
+        }));
+    }
+
+    /** So many block rows of which no two have the same section or sources. */
+    public static AdaptiveFacts unlike(int rows) {
+        var random = new Random(rows);
+        var gravel = Round6Contracts.Material.BED_GRAVEL;
+        try (var table = new BlockFacts.Packer(rows, BlockCompositionAssembly.Lease.none(), "block-material")) {
+            for (int i = 0; i < rows; i++) {
+                int bed = 60 + random.nextInt(8);
+                long material = random.nextLong(Long.MAX_VALUE), geometry = random.nextLong(Long.MAX_VALUE);
+                table.add(new BlockFacts.Column(i % 2048, i / 2048, bed, bed + 2, Round6Contracts.WetKind.RIVER, gravel, 1, material, false, geometry,
+                    new BlockFacts.Section(bed + 5, bed - 3, random.nextDouble(), random.nextDouble()), List.of(),
+                    List.of(new BlockFacts.Layer(gravel, material, bed, bed)), true));
+            }
+            return AdaptiveFacts.EMPTY.withBlockFacts(table.finish());
+        }
     }
 
     /** Land in the west of x = 128, sea in the east. */
@@ -258,11 +294,13 @@ public class AdaptiveFactsStreamTest {
         })));
     }
 
-    private static BlockFacts.Column row(int x, boolean survey) {
+    private static BlockFacts.Column row(int x, boolean survey) { return row(x, -1, survey); }
+
+    private static BlockFacts.Column row(int x, int z, boolean survey) {
         var layers = List.of(new BlockFacts.Layer(Round6Contracts.Material.BED_GRAVEL, 6, 80, 80));
-        return survey ? new BlockFacts.Column(x, -1, 80, 83, Round6Contracts.WetKind.RIVER, Round6Contracts.Material.BED_GRAVEL, 1, 6,
+        return survey ? new BlockFacts.Column(x, z, 80, 83, Round6Contracts.WetKind.RIVER, Round6Contracts.Material.BED_GRAVEL, 1, 6,
                 false, 6, new BlockFacts.Section(90, 81, -0.0, 1.5), List.of(), layers, true)
-            : new BlockFacts.Column(x, -1, 90, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY, Round6Contracts.Material.BASE, 0,
+            : new BlockFacts.Column(x, z, 90, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY, Round6Contracts.Material.BASE, 0,
                 Round6Contracts.NO_KEY, false, Round6Contracts.NO_KEY, null, List.of());
     }
 

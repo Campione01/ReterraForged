@@ -31,15 +31,13 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineDiscoveryLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainId;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandDisk;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.NearestCoarseLand;
@@ -146,7 +144,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
 
     private static GeneratorContext openProbe(Preset preset, HolderGetter<Noise> noises, long seed) {
         if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) throw new IllegalArgumentException("REALISTIC hydrology is turned off");
-        return GeneratorContext.makeUncached(preset.copy(), noises, (int) seed, 3, 0, 2, null);
+        return GeneratorContext.makeUncached(preset.copy(), noises, seed, 3, 0, 2, null);
     }
 
     /** The probe belongs to this source; the preparation owns a separate context for each call. */
@@ -193,9 +191,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
         if (!store.identity().equals(FluvialRepository.Identity.ofWorld(this.probe.preset, this.seed, store.world().prodAlgorithmVersion()))) {
             throw new IllegalArgumentException("Geometry store belongs to another world");
         }
-        var reader = HydrologyArtifactStore.at(store.directory(), LandmassStore.LIMITS, HydrologyArtifactCodecs.production(),
-            CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
-        var geometry = GeodesicOwnershipStore.checkpointed(reader, store.world().identityKey(), this.seed, this.fingerprint, this.storeHeap);
+        var geometry = store.geometryStore(this.fingerprint, this.storeHeap);
         var refused = this.preparation.topology().refused();
         for (var patch : geometry.refusals()) {
             refused.add(patch);
@@ -257,6 +253,12 @@ public final class CanonicalLandmassSource implements LandmassSource {
     @Override
     public List<Plan> locate(int gx, int gz) {
         return withLookup(lookup -> lookup.locate(gx, gz));
+    }
+
+    @Override
+    public CoarseHints coarseHints() {
+        return (gx, gz, discarded, checkpoint) -> withLookup(discarded,
+            checkpoint == null ? NO_TERRAIN_CHECKPOINT : checkpoint, lookup -> lookup.locate(gx, gz));
     }
 
     @Override
@@ -363,7 +365,6 @@ public final class CanonicalLandmassSource implements LandmassSource {
         private final TerrainSurfaceSampler sampler = (x, z, output) -> resolver().sample(x, z, output);
         private final raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.LandBits bits = preparation.topology().landBits();
         private final NearestCoarseLand coarse = NearestCoarseLand.over(COARSE, this::coarseLand, this::cancelled);
-        private final NearestCoarseLand fine = NearestCoarseLand.over(FINE, this::fineLand, this::cancelled);
         private long admittedHeap = Long.MAX_VALUE, retainedAtAdmission, lastRequired;
         private HeapReservations.Snapshot reservedAtAdmission = reservations.snapshot();
         private HeapReservations.@Nullable Reservation reservation;
@@ -377,10 +378,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
         Lookup(BooleanSupplier discarded, Runnable beforeTerrainSample) {
             this.discarded = Objects.requireNonNull(discarded);
             this.prefetch = beforeTerrainSample == NO_TERRAIN_CHECKPOINT;
-            this.lookupTerrain = this.prefetch ? terrain : (x, z, sample) -> {
-                beforeTerrainSample.run();
-                terrain.sample(x, z, sample);
-            };
+            this.lookupTerrain = this.prefetch ? terrain : new CanonicalLandmassResolver.CheckedTerrain(terrain, beforeTerrainSample);
         }
 
         private CanonicalLandmassResolver.Scope resolver() {
@@ -450,18 +448,22 @@ public final class CanonicalLandmassSource implements LandmassSource {
             int reach = Math.max(reachBlocks, SEA_REACH);
             long minX = Math.floorDiv((long) x - reach, COARSE), maxX = Math.floorDiv((long) x + FINE - 1 + reach, COARSE);
             long minZ = Math.floorDiv((long) z - reach, COARSE), maxZ = Math.floorDiv((long) z + FINE - 1 + reach, COARSE);
+            // Holds all coarse LAND within SEA_REACH of any block of the cell.
+            List<CoarseSite> coarseLand = new ArrayList<>();
             for (long gz = minZ; gz <= maxZ; gz++) for (long gx = minX; gx <= maxX; gx++) {
                 checkDiscovery();
                 long distanceX = Math.max(x - gx * COARSE, Math.max(0, gx * COARSE - ((long) x + FINE - 1)));
                 long distanceZ = Math.max(z - gz * COARSE, Math.max(0, gz * COARSE - ((long) z + FINE - 1)));
                 if (distanceX * distanceX + distanceZ * distanceZ > (long) reach * reach) continue;
                 if (!this.coarse.isLand((int) gx, (int) gz)) continue;
-                var found = point(Math.toIntExact(gx * COARSE), Math.toIntExact(gz * COARSE));
-                if (found != null && found.refused()) add(relevant, refusedPlan);
-                else if (found != null && found.owner() != null) add(relevant, plan(found.owner()));
+                int px = Math.toIntExact(gx * COARSE), pz = Math.toIntExact(gz * COARSE);
+                var found = point(px, pz);
+                Plan owner = found == null ? null : found.refused() ? refusedPlan : found.owner() == null ? null : plan(found.owner());
+                if (owner != null) add(relevant, owner);
+                coarseLand.add(new CoarseSite(px, pz, owner));
             }
             var sample = new TerrainSurfaceSampler.Sample();
-            int fineSea = -1;
+            LandDisk fineLand = null;
             String[] owners = new String[FINE * FINE];
             boolean[] coarseSeaSuppression = new boolean[owners.length];
             BitSet unattached = null;
@@ -497,21 +499,16 @@ public final class CanonicalLandmassSource implements LandmassSource {
                     }
                 } else {
                     owners[dz * FINE + dx] = CellDiscovery.UNOWNED;
-                    var coarseSea = this.coarse.nearestWithin(px, pz, SEA_REACH);
-                    if (coarseSea.isPresent()) {
-                        long site = coarseSea.getAsLong();
-                        var found = point(Math.multiplyExact(HydrologyDomainDescriptor.unpackX(site), COARSE),
-                            Math.multiplyExact(HydrologyDomainDescriptor.unpackZ(site), COARSE));
-                        if (found == null || !found.refused() && found.owner() == null) throw new IllegalStateException("Coarse SEA ownership has no LAND source");
-                        Plan owner = found.refused() ? refusedPlan : plan(found.owner());
-                        owners[dz * FINE + dx] = owner.id();
+                    var coarseSea = nearest(coarseLand, px, pz);
+                    if (coarseSea != null) {
+                        if (coarseSea.owner() == null) throw new IllegalStateException("Coarse SEA ownership has no LAND source");
+                        owners[dz * FINE + dx] = coarseSea.owner().id();
                         coarseSeaSuppression[dz * FINE + dx] = true;
-                        add(relevant, owner);
                     } else {
-                        // Review B M3: one cell-wide search proves open ocean for all 256 blocks; only a cell with 16-grid LAND within
-                        // reach of some block searches block by block, with the same answers.
-                        if (fineSea < 0) fineSea = this.fine.nearestWithin(x + FINE / 2, z + FINE / 2, SEA_REACH + CELL_REACH).isPresent() ? 1 : 0;
-                        var near = fineSea == 0 ? java.util.OptionalLong.empty() : this.fine.nearestWithin(px, pz, SEA_REACH);
+                        // Review B M3: one disk around the cell proves open ocean for all 256 blocks; only a cell with 16-grid LAND within
+                        // reach of some block searches block by block, in the same disk.
+                        if (fineLand == null) fineLand = this.bits.disk(x + FINE / 2, z + FINE / 2, CELL_REACH, SEA_REACH, this::fineLand, this::checkDiscovery);
+                        var near = fineLand.hasLand() ? fineLand.nearest(px, pz) : java.util.OptionalLong.empty();
                         if (near.isPresent()) {
                             var found = point(Math.multiplyExact(HydrologyDomainDescriptor.unpackX(near.getAsLong()), FINE),
                                 Math.multiplyExact(HydrologyDomainDescriptor.unpackZ(near.getAsLong()), FINE));
@@ -525,6 +522,19 @@ public final class CanonicalLandmassSource implements LandmassSource {
                 }
             }
             return new CellDiscovery(new ArrayList<>(relevant.values()), null, ExactOwnership.fromBlocks(FINE, owners, coarseSeaSuppression, unattached));
+        }
+
+        /** What {@link NearestCoarseLand#nearestWithin} answers for SEA_REACH, from the LAND nodes this lookup has already found. */
+        private static @Nullable CoarseSite nearest(List<CoarseSite> land, int x, int z) {
+            CoarseSite best = null;
+            long bestSquare = (long) SEA_REACH * SEA_REACH;
+            for (var site : land) {
+                long dx = (long) site.x() - x, dz = (long) site.z() - z, square = dx * dx + dz * dz;
+                if (square > bestSquare || square == bestSquare && best != null && (site.x() > best.x() || site.x() == best.x() && site.z() >= best.z())) continue;
+                best = site;
+                bestSquare = square;
+            }
+            return best;
         }
 
         /** A conservative proof for both possible raw LAND and SEA branches, with no terrain sampling. */
@@ -770,6 +780,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
     private record Site(@Nullable HydrologyDomainDescriptor owner, boolean refused) {
         static final Site REFUSED = new Site(null, true);
     }
+
+    /** A LAND node of the 256-block grid at its block, and the plan it belongs to, null without an owner. */
+    private record CoarseSite(int x, int z, @Nullable Plan owner) {}
 
     /**
      * Hands the publisher everything the topology has completed that nobody handed over yet: refused land, then the ownerships
@@ -1131,9 +1144,10 @@ public final class CanonicalLandmassSource implements LandmassSource {
     /** Lookups in flight now. */
     int activeLookups() { return this.active.get(); }
 
-    HeapReservations.@Nullable Reservation reserveReadback(Computed computed, Runnable releaseCaches, Work work) {
-        if (this.landmassStore == null) return null;
-        return LandmassPreparation.reserveReadback(this.reservations, StoredLandmassKeeper.publicationBytes(computed),
+    LandmassPreparation.@Nullable Readback reserveReadback(String domainId, Computed computed, Runnable releaseCaches, Work work) {
+        var store = this.landmassStore;
+        if (store == null) return null;
+        return LandmassPreparation.reserveReadback(this.reservations, StoredLandmassKeeper.publicationBytes(computed, store.hasEntry(domainId)),
             this.availableHeap, this.admission, releaseCaches, work::cancelled, work::waiter);
     }
 

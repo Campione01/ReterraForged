@@ -46,7 +46,8 @@ class DirectCellSampleTest {
 	/** Dry land of the overlay in the middle's tile. In the channel itself the filters change nothing. */
 	private static final int LAND_X = CENTER - 60, LAND_Z = CENTER + 20;
 	private static final int THREADS = 4;
-	private static final Field[] FIELDS = Field.values();
+	/** These worlds manage no biomes, so their samples keep neither the territory nor what comes after it. */
+	private static final Field[] FIELDS = Arrays.copyOf(Field.values(), Field.TERRITORY.ordinal());
 	private static final Field[] CLIMATE = {Field.TEMPERATURE, Field.MOISTURE, Field.CONTINENT, Field.EROSION, Field.HEIGHT, Field.WEIRDNESS};
 
 	private int farTiles;

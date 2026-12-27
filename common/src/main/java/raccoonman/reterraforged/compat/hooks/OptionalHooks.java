@@ -24,10 +24,26 @@ import org.objectweb.asm.tree.MethodNode;
 import raccoonman.reterraforged.platform.ModLoaderUtil;
 
 public final class OptionalHooks {
+	/** The ids of the mods through which others place their biomes. */
+	public static final String TERRABLENDER = "terrablender", LITHOSTITCHED = "lithostitched", BIOLITH = "biolith";
 	private static final String C2ME = "com/ishland/c2me/base/common/GlobalExecutors";
 
 	private static final Set<String> WARNED_BOUNDS = ConcurrentHashMap.newKeySet();
 	private static final Contract C2ME_SCHEDULER = new Contract("c2me_base", "c2me-scheduler", C2ME, "<clinit>", "()V");
+	private static final Contract TERRABLENDER_REGIONS = new Contract(TERRABLENDER, "terrablender-regions",
+		"terrablender/api/Regions", "get", "(Lterrablender/api/RegionType;)Ljava/util/List;");
+	private static final Contract LITHOSTITCHED_INJECTORS = new Contract(LITHOSTITCHED, "lithostitched-injectors",
+		"dev/worldgen/lithostitched/api/event/AddBiomeInjectorsEvent", "addInjectors", "(Lnet/minecraft/core/RegistryAccess;Ljava/util/function/BiConsumer;)V");
+	private static final Contract LITHOSTITCHED_BIOME_SOURCE = new Contract(LITHOSTITCHED, "lithostitched-biome-source",
+		"dev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/InjectorBiomeSource", "getNoiseBiome",
+		"(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;");
+	private static final Contract BIOLITH_PLACEMENTS = new Contract(BIOLITH, "biolith-placements",
+		"com/terraformersmc/biolith/impl/biome/BiomeCoordinator", "<clinit>", "()V");
+	private static final Contract BOAT_CURRENTS = new Contract("minecraft", "mixin-MixinBoatCurrent-reterraforged$driftWithTheRiver",
+		"net/minecraft/world/entity/vehicle/Boat", "tick", "()V");
+	private static final Contract JIGSAW_COVER = new Contract("minecraft", "mixin-MixinJigsawStructure-reterraforged$fitStructure",
+		"net/minecraft/world/level/levelgen/structure/structures/JigsawStructure", "findGenerationPoint",
+		"(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)Ljava/util/Optional;");
 	private static final Consumer<String> WARN = LogUtils.getLogger()::warn;
 
 	private OptionalHooks() {
@@ -49,6 +65,47 @@ public final class OptionalHooks {
 		return ModLoaderUtil.isLoaded("c2me_base") && C2ME_SCHEDULER.available(ClassFiles::read, WARN);
 	}
 
+	/** Whether the biome tables that mods register with TerraBlender can be read. */
+	public static boolean terraBlenderRegions() {
+		return ModLoaderUtil.isLoaded(TERRABLENDER) && TERRABLENDER_REGIONS.available(ClassFiles::read, WARN);
+	}
+
+	/** Whether the biome placements that mods and datapacks give to Lithostitched can be read. */
+	public static boolean lithostitchedInjectors() {
+		return ModLoaderUtil.isLoaded(LITHOSTITCHED) && LITHOSTITCHED_INJECTORS.available(ClassFiles::read, WARN);
+	}
+
+	/** Whether RTF can answer in the biome source that Lithostitched puts around that of a generator. Loads no class of either. */
+	public static boolean lithostitchedBiomeSource() {
+		return ModLoaderUtil.isLoaded(LITHOSTITCHED) && LITHOSTITCHED_BIOME_SOURCE.available(ClassFiles::read, WARN);
+	}
+
+	/** Whether the biome placements that mods and datapacks ask of Biolith can be read. */
+	public static boolean biolithPlacements() {
+		return ModLoaderUtil.isLoaded(BIOLITH) && BIOLITH_PLACEMENTS.available(ClassFiles::read, WARN);
+	}
+
+	/** Whether the current of a river reaches the boats of this game. Without it they move as in the game itself. */
+	public static boolean boatCurrents() {
+		return BOAT_CURRENTS.available(ClassFiles::read, WARN);
+	}
+
+	/** A transformed method can miss the call even when the original class file still has it. */
+	public static void missingJigsawCover() {
+		if (!JIGSAW_COVER.warned.get() && JIGSAW_COVER.available(ClassFiles::read, WARN)) {
+			JIGSAW_COVER.warn(new Failure(JIGSAW_COVER.first, "cover check did not run, using the water footprint"), WARN);
+		}
+	}
+
+	/** The beard reports a failed reader together with the change to terrain adaptation, once for all sources. */
+	public static void requireBeard(String host, String owner, String method, String desc) throws ReflectiveOperationException {
+		var contract = new Contract(host, "beard-reach", owner.replace('.', '/'), method, desc);
+		Failure failure = contract.failure(ClassFiles::read);
+		if (failure != null) {
+			throw new ReflectiveOperationException(host + " " + failure.site.address() + " (" + failure.detail + ")");
+		}
+	}
+
 	@FunctionalInterface
 	interface ClassSource {
 		ClassNode read(String name) throws IOException, ClassNotFoundException;
@@ -67,7 +124,12 @@ public final class OptionalHooks {
 		}
 
 		boolean available(ClassSource bytes, Consumer<String> logger) {
-			Failure failure;
+			Failure failure = this.failure(bytes);
+			if (failure != null) this.warn(failure, logger);
+			return failure == null;
+		}
+
+		private Failure failure(ClassSource bytes) {
 			try {
 				var classes = new HashMap<String, Optional<ClassNode>>();
 				ClassSource read = name -> {
@@ -80,15 +142,17 @@ public final class OptionalHooks {
 					}
 					return classes.get(name).orElse(null);
 				};
-				failure = verify(read);
+				return verify(read);
 			} catch (ClassNotFoundException | IOException | RuntimeException exception) {
-				failure = new Failure(this.first, "unreadable hook contract");
+				return new Failure(this.first, "unreadable hook contract");
 			}
-			if (failure != null && this.warned.compareAndSet(false, true)) {
+		}
+
+		private void warn(Failure failure, Consumer<String> logger) {
+			if (this.warned.compareAndSet(false, true)) {
 				logger.accept("[reterraforged] hook unavailable: " + this.branch + " -> " + failure.site.address()
 					+ " (" + failure.detail + ")");
 			}
-			return failure == null;
 		}
 
 		private Failure verify(ClassSource read) throws IOException, ClassNotFoundException {

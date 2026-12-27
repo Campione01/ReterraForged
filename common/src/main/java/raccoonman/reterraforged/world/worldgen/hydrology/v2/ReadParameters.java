@@ -89,6 +89,50 @@ public final class ReadParameters {
     public boolean heldBetweenRivers;
     /** The vectors hold the columns of river deltas, see {@link DeltaColumns}. Absent without one, also in previously written forms. */
     public boolean riverDeltas;
+    /** The columns of the deltas name their mouths, and in the coldest climates the new land has the biome of the land there. Absent
+     * without a delta and in previously written forms, whose new land is frozen river there. */
+    public boolean deltaMouths;
+    /** The vectors hold a {@link RiverTable}, and its landmass is read by the rules that belong to one. Absent without it, also in
+     * previously written forms. */
+    public boolean riverTable;
+    /** The surface uses the river table and the climate of the land. */
+    public boolean riverSurface;
+    /** Placement rules of the landmass. Absent in releases through producer 28. */
+    public boolean valleySides;
+    public boolean riverPlants;
+    private DryBankCut bankCut;
+    private int bankVertices;
+
+    /** Comparison settings are inputs of a solve only. */
+    public ReadParameters() {
+        this(DryBankCut.MODE, DryBankCut.VERTICES);
+    }
+
+    private ReadParameters(DryBankCut cut, int vertices) {
+        bankCut = cut;
+        bankVertices = vertices;
+    }
+
+    /** The released bank rule when the file has no explicit selection. */
+    public static ReadParameters stored() {
+        return new ReadParameters(DryBankCut.SECTION, -1);
+    }
+
+    DryBankCut cut(ChannelVectors vectors) {
+        return bankVertices < 0 || bankVertices == vectors.x.length ? bankCut : DryBankCut.LEGACY;
+    }
+
+    long bankKey() {
+        return (bankVertices + 1L) * 4 + bankCut.ordinal();
+    }
+
+    public boolean extendedPlacement() {
+        return riverPlants || valleySides || bankCut != DryBankCut.SECTION || bankVertices >= 0;
+    }
+    /** Shelves, submerged inlet fans and outlet sills. */
+    public boolean lakeEnds;
+    /** Use the pre-cut slope at a lake edge that the valley floor has planed to water level. */
+    public boolean floorShore;
     /** A river bed without exact material facts takes the bed material of its biome. Absent in previously written forms, whose beds
      * are gravel. */
     public boolean biomeRiverBeds;
@@ -148,6 +192,15 @@ public final class ReadParameters {
         if (c4Hydraulics) m.put("c4Hydraulics", 1.0);
         if (heldBetweenRivers) m.put("heldBetweenRivers", 1.0);
         if (riverDeltas) m.put("riverDeltas", 1.0);
+        if (deltaMouths) m.put("deltaMouths", 1.0);
+        if (riverTable) m.put("riverTable", 1.0);
+        if (riverSurface) m.put("riverSurface", 1.0);
+        if (valleySides) m.put("valleySides", 1.0);
+        if (riverPlants) m.put("riverPlants", 1.0);
+        if (bankCut != DryBankCut.SECTION) m.put("bankCut", (double) bankCut.ordinal());
+        if (bankVertices >= 0) m.put("bankVertices", (double) bankVertices);
+        if (lakeEnds) m.put("lakeEnds", 1.0);
+        if (floorShore) m.put("floorShore", 1.0);
         if (biomeRiverBeds) m.put("biomeRiverBeds", 1.0);
         if (confinedTerrainWrites) m.put("confinedTerrainWrites", 1.0);
         if (riserWidth != DEFAULT_RISER_WIDTH) m.put("riserWidth", riserWidth);
@@ -213,6 +266,39 @@ public final class ReadParameters {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverDeltas must be 0 or 1");
                 riverDeltas = v == 1.0;
             }
+            case "deltaMouths" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("deltaMouths must be 0 or 1");
+                deltaMouths = v == 1.0;
+            }
+            case "riverTable" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverTable must be 0 or 1");
+                riverTable = v == 1.0;
+            }
+            case "riverSurface" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverSurface must be 0 or 1");
+                riverSurface = v == 1.0;
+            }
+            case "valleySides", "riverPlants" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("River placement mark must be 0 or 1");
+                if (name.equals("valleySides")) valleySides = v == 1.0;
+                else riverPlants = v == 1.0;
+            }
+            case "bankCut" -> {
+                if (v != (int) v || v < 0 || v > 2) throw new IllegalArgumentException("Unknown bank cut");
+                bankCut = DryBankCut.values()[(int) v];
+            }
+            case "bankVertices" -> {
+                if (v != (int) v || v < 0) throw new IllegalArgumentException("Invalid bank vertex count");
+                bankVertices = (int) v;
+            }
+            case "floorShore" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("floorShore must be 0 or 1");
+                floorShore = v == 1.0;
+            }
+            case "lakeEnds" -> {
+                if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("lakeEnds must be 0 or 1");
+                lakeEnds = v == 1.0;
+            }
             case "biomeRiverBeds" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("biomeRiverBeds must be 0 or 1");
                 biomeRiverBeds = v == 1.0;
@@ -247,7 +333,7 @@ public final class ReadParameters {
     }
 
     ReadParameters copy() {
-        ReadParameters r = new ReadParameters();
+        ReadParameters r = stored();
         for (Map.Entry<String, Object> e : asMap().entrySet()) r.set(e.getKey(), String.valueOf(e.getValue()));
         return r;
     }

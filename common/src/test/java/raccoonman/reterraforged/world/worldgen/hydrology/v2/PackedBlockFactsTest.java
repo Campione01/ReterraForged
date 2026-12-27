@@ -493,7 +493,7 @@ public class PackedBlockFactsTest {
 
     private static BlockFacts read(byte[] bytes) throws IOException {
         var input = FactsInput.open(new ByteArrayInputStream(bytes), bytes.length);
-        var decoded = BlockFacts.read(input);
+        var decoded = BlockFacts.read(input, null);
         assertFalse(input.hasRemaining());
         return decoded;
     }

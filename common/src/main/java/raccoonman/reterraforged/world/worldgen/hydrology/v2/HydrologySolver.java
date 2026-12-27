@@ -272,6 +272,7 @@ public final class HydrologySolver {
     }
 
     private static Detailed solve(HydrologyInput in, boolean statistics, boolean pitCheck, Output output) {
+        RiverPieces.check();
         Q4PlacementGate.PackedRefusal rejectedWithCleanup = null;
         var release = in.q4Placement == null ? null : in.q4Placement.releaseForRetry();
         // Only this invocation's lease keeps the immutable arc pages readable across release.run().
@@ -385,7 +386,8 @@ public final class HydrologySolver {
                     history = history.withPhases(phases);
                 }
                 stored = stored.withEpochHistory(history);
-                var valleys = ValleyPointAssembly.compile(in, out.state, out.solve.routing, out.network, stored, in.control);
+                    var valleys = ValleyPointAssembly.compile(in, out.state, out.solve.routing,
+                        DryRivers.activeNetwork(out.network, stored.vectors), stored, in.control);
                 var heritage = RelictTerraceAssembly.finish(out.solve.relictTerraces, out.state, out.network,
                     out.solve.routing, out.solve.adaptiveFlow, in, in.control);
                 var membership = new ArrayList<PointMembershipIndex.Entry>(valleys.entries());
@@ -427,6 +429,7 @@ public final class HydrologySolver {
                 stored = RiverDeltas.grow(in, stored, out.rivers, out.solve.q4Admissions, RiverDeltas.account(lease), lease, out.statistics);
                 out.rivers = null;
             }
+            // Place of RiverPieces.MOUTHS: after the deltas, which choose their mouths first.
             out.result = new HydrologyResult(false, null, stored, result.statistics, result.excludedNodes);
             out.finishing.stop();
         }
@@ -706,12 +709,13 @@ public final class HydrologySolver {
             if (loan != null) loan.rainToOpeningCover();
         }
         if (read.c4Hydraulics) st.placedChannelParameters = in.network;
+        if (RiverPieces.FLOORS.on()) st.floorRule = new FloorShape.Rule(in.network, in.originX, in.originZ);
         // What waits here for the pack, beside the solver and the routing after belt planing. Every array once.
         long callerBytes = st.regions.bytes(rock) + SolverColumns.bytes(cutFrozen) + SolverColumns.bytes(foreignFrozen)
             + SolverColumns.bytes(edgeFrozen) + (frozen == cutFrozen ? 0L : SolverColumns.bytes(frozen))
             + (kind == in.nodeKind ? 0L : st.regions.bytes(kind)) + (loan == null ? 0L : loan.heldBytes());
         ErosionSolver.Result solved = ErosionSolver.run(st, p, null, control, in.threadFactory, pitCheck, stepOffset,
-            in.adaptiveEpoch, in.network.planform, keepBaseFlow, callerBytes, graph);
+            in.adaptiveEpoch, CourseTerrain.epochs(st, in), keepBaseFlow, callerBytes, graph);
         material.held = solved;
         java.lang.ref.Reference.reachabilityFence(out);
         java.lang.ref.Reference.reachabilityFence(rock);
@@ -725,11 +729,15 @@ public final class HydrologySolver {
             return out;
         }
 
+        // Every piece that moves ground or sets a mark of a node stands before the first pack, the join reference: the last pack takes
+        // over its search for pits only if ground, flags and marks are the same to the bit, and a second search costs a tenth of a solve.
+        if (RiverPieces.FANS.on()) RiverFans.beforeNetwork(solved, p, in, pitCheck);
         if (output == Output.PUBLICATION) {
             PublicationHandover.toNetwork(solved);
             if (st.epochDrivers instanceof DriverState held) st.epochDrivers = held.withoutSupply();
         }
         control.check();
+        NetworkWorkspace.start(in, st, solved.routing);
         // The transaction bank and loop scratch are gone. Restore the network and rill
         // allowance with the final graph still live, before allocating the first selection.
         if (solved.adaptiveHierarchy != null && (st.regularEvolution || solved.adaptiveHierarchy.staged())) {
@@ -742,13 +750,24 @@ public final class HydrologySolver {
         if (in.blockBase != null) out.carry = new StitchedJoinInputs.Carry();
         // Typed treads come from the epochs. Nothing reads the classes of the lattice then.
         boolean typedTreads = typedTreads(read, in);
+        var kindLand = !RiverPieces.TYPES.on() && !RiverPieces.LEVEES.on() ? null : new RiverKinds.Land(solved.routing, rock, in.climateRunoff, in.paleRock,
+            st.packColumns == null ? null : st.packColumns.changes());
         ChannelNetwork shared = null;
+        RiverPacking single = null;
+        BeltPlaning.Report beltPlaning = null;
+        boolean floodplain = in.network.naturalCourses && (RiverPieces.BENDS.on() || RiverPieces.LEVEES.on());
         if (DrainageJoins.wanted(in)) {
             out.finishing.start("joinReference");
-            var reference = referenceNetwork(in, st, solved, selection);
-            out.joinReference = joinReference(in, st, solved, kind, frozen, rock, reference);
-            // Without a planform and classes the two networks of the solve have the same inputs, and packing only reads them.
-            if (typedTreads) shared = reference;
+            var reference = referenceNetwork(in, st, solved, selection, kindLand, floodplain, typedTreads);
+            if (RiverPieces.GORGES.on()) reference = GorgeRouting.redraw(in, solved, reference, typedTreads, exactOwnedSupport(in), kindLand, statistics);
+            if (RiverPieces.LAKES.on()) LakeOutletSill.shape(reference, typedTreads || st.gorges != null || floodplain);
+            if (floodplain) beltPlaning = RiverLevees.full(in, solved, reference);
+            else RiverPools.apply(in, st, reference, typedTreads || st.gorges != null);
+            single = RiverPacking.shared(in, solved, reference, typedTreads);
+            if (single == null) out.joinReference = joinReference(in, st, solved, kind, frozen, rock, reference);
+            // The reference pack omits the lattice classes carried for the final pack.
+            if (typedTreads || st.gorges != null || floodplain) shared = reference;
+            else out.joinReference = RiverTable.lay(out.joinReference, reference, in);
         }
         out.finishing.start("network");
         if (solved.evolutionMetrics != null) {
@@ -757,15 +776,19 @@ public final class HydrologySolver {
         }
         control.progress("network", 0.0);
         boolean planeBelt = p.beltPlaneMax > 0;
-        ChannelNetwork net = shared != null ? shared : ChannelNetwork.extract(st, solved.routing, in.network, in.originX, in.originZ, p.threads,
+        ChannelNetwork routed = shared != null ? shared : ChannelNetwork.extract(st, solved.routing, in.network, in.originX, in.originZ, p.threads,
             in.threadFactory, planeBelt, !typedTreads, p.epochFlow && p.uplift(), selection,
             !read.c4Hydraulics && solved.epochPlanform == null ? null : solved.fineCorridors,
-            solved.adaptiveFlow, exactOwnedSupport(in), control);
+            solved.adaptiveFlow, exactOwnedSupport(in), control, kindLand);
         if (read.c4Hydraulics && solved.epochPlanform != null) {
-            net.applyCommittedIncision(solved.epochPlanform.incision());
+            routed.applyCommittedIncision(solved.epochPlanform.incision());
         }
-        BeltPlaning.Report beltPlaning = null;
-        if (planeBelt) {
+        ChannelNetwork net = RiverPieces.GORGES.on() && out.joinReference == null && single == null
+            ? GorgeRouting.redraw(in, solved, routed, typedTreads, exactOwnedSupport(in), kindLand, statistics) : routed;
+        if (shared == null && RiverPieces.LAKES.on()) LakeOutletSill.shape(net, true);
+        if (shared == null && floodplain) beltPlaning = RiverLevees.full(in, solved, net);
+        else if (shared == null) RiverPools.apply(in, st, net);
+        if (planeBelt && !floodplain) {
             control.progress("belt planing", 0.0);
             // Without a planform there is no swept belt, whatever the network.
             boolean drawn = selection == null || !ChannelNetwork.evolvesPlanform(in.network);
@@ -776,22 +799,23 @@ public final class HydrologySolver {
             if (beltPlaning.lowered > 0) ErosionSolver.routeAfterBelt(solved, p, in, pitCheck);
             control.progress("belt planing", 1.0);
         }
+        GorgeRouting.release(st, control);
         BeltRestoration restoration = BeltRestoration.apply(in, st, solved, net);
         if (solved.epochEvents == null) st.epochDrivers = null;
         solved.adaptiveHierarchy = null;
-        if (output == Output.PUBLICATION) PublicationHandover.toPack(solved);
+        if (output == Output.PUBLICATION) PublicationHandover.toPack(solved, in.adaptiveEpoch, material::release);
         StoredForm packedBefore = out.joinReference;
         if (restoration != null && in.blockBase != null) {
             out.finishing.start("beltOutlets");
             control.progress("belt outlets", 0.0);
             // Each pack keeps the arrays it has in common with the pack before it.
             var under = pack(in, previewHeader(header), st, solved, net, kind, frozen, rock,
-                in.read, planeBelt, false, null, false).stored.sharing(out.joinReference);
+                in.read, planeBelt, false, null, false, true).stored.sharing(out.joinReference);
             BitSet held = frozen;
             byte[] rocks = rock;
             // The restored ground as the readers see it now. Each call packs the current lattice.
             java.util.function.Supplier<StoredForm> restored = () -> pack(in, previewHeader(header), st, solved, net,
-                kind, held, rocks, in.read, planeBelt, false, restoration, false).stored.sharing(under);
+                kind, held, rocks, in.read, planeBelt, false, restoration, false, true).stored.sharing(under);
             packedBefore = restoration.limitOutlets(under, restored, in, st, net, out.finishing, out.carry);
             control.progress("belt outlets", 1.0);
         }
@@ -882,7 +906,7 @@ public final class HydrologySolver {
         control.check();
         control.progress("stored form", 0.0);
         out.finishing.start("storedForm");
-        var packed = pack(in, header, st, solved, net, kind, frozen, rock, in.read, planeBelt, p.terraces, restoration, statistics);
+        var packed = pack(in, header, st, solved, net, kind, frozen, rock, in.read, planeBelt, p.terraces, restoration, statistics, single == null);
         if (in.network.naturalCourses && st.packColumns != null && RiverDeltas.enabled()) {
             // The columns of the pack still hold the change of every node. Its heights have been stored.
             out.rivers = RiverDeltas.rivers(in, st, net, solved.routing, st.packColumns.changes(), st.packColumns.heights());
@@ -890,7 +914,12 @@ public final class HydrologySolver {
         st.packColumns = null;
         packed = new Packed(packed.stored.sharing(packedBefore), packed.delta);
         if (restoration != null) out.restoredSurface = restoration.surface;
-        StoredForm stored = packed.stored;
+        if (st.fans != null) RiverFans.release(st, control);
+        if (st.levees != null) RiverLevees.release(st, control);
+        NetworkWorkspace.packed(in, st, output == Output.PUBLICATION);
+        StoredForm stored = RiverTable.lay(packed.stored, net, in);
+        if (single != null) out.joinReference = single.reference(packed.stored, stored, shared, in);
+        else if (shared != null) out.joinReference = RiverTable.reference(out.joinReference, stored, shared, in);
         if (p.terraces && (typedTreads ? st.floorRecord != null : net.terraces != null)) {
             out.finishing.start("terraceDrainage");
             var rounds = new LinkedHashMap<String, Object>();
@@ -925,9 +954,10 @@ public final class HydrologySolver {
         return read.c4Hydraulics && in.adaptiveEpoch.exactFinish() != null;
     }
 
-    /** The network before belt planing, gorges and terrace classes. */
-    private static ChannelNetwork referenceNetwork(HydrologyInput in, ErosionState st, ErosionSolver.Result solved,
-                                                   ActiveChannelSelection.Selection selection) {
+    /** The network before belt planing and gorges. */
+    static ChannelNetwork referenceNetwork(HydrologyInput in, ErosionState st, ErosionSolver.Result solved,
+                                           ActiveChannelSelection.Selection selection, RiverKinds.Land land,
+                                           boolean floodplain, boolean typedTreads) {
         var parameters = in.network;
         if (ChannelNetwork.evolvesPlanform(in.network)) {
             var plain = new ChannelNetwork.Parameters();
@@ -935,14 +965,15 @@ public final class HydrologySolver {
             parameters = plain.set("entrenched", "0");
         }
         return ChannelNetwork.extract(st, solved.routing, parameters, in.originX, in.originZ,
-            in.erosion.threads, in.threadFactory, false, false, in.erosion.epochFlow && in.erosion.uplift(), selection,
+            in.erosion.threads, in.threadFactory, false, floodplain && in.erosion.terraces && !typedTreads,
+            in.erosion.epochFlow && in.erosion.uplift(), selection,
             !epochChannels(in) && solved.epochPlanform == null ? null : solved.fineCorridors,
-            solved.adaptiveFlow, exactOwnedSupport(in), in.control);
+            solved.adaptiveFlow, exactOwnedSupport(in), in.control, land);
     }
 
     /** The same hydraulic terrain, before either belt manipulation or the terrace reader. */
-    private static StoredForm joinReference(HydrologyInput in, ErosionState st, ErosionSolver.Result solved,
-                                             byte[] kind, BitSet frozen, byte[] rock, ChannelNetwork network) {
+    static StoredForm joinReference(HydrologyInput in, ErosionState st, ErosionSolver.Result solved,
+                                    byte[] kind, BitSet frozen, byte[] rock, ChannelNetwork network) {
         var read = in.read.copy().set("cliffBands", "0");
         read.sameLakeInletBed = in.erosion.epochFlow && in.erosion.uplift();
         read.localBankFreeboard = in.erosion.epochFlow && in.erosion.uplift();
@@ -950,7 +981,7 @@ public final class HydrologySolver {
         read.heldBetweenRivers = in.network.naturalCourses;
         int version = in.adaptiveEpoch == null && in.climateRunoff == null ? StoredForm.LEGACY_VERSION : StoredForm.VERSION;
         var header = new StoredForm.Header(version, in.originX, in.originZ, in.spacing, in.width, in.height, in.seaLevel, read);
-        return pack(in, header, st, solved, network, kind, frozen, rock, read, false, false, null, false).stored;
+        return pack(in, header, st, solved, network, kind, frozen, rock, read, false, false, null, false, true).stored;
     }
 
     private static AdaptiveLakeShore.OwnedBase exactOwnedSupport(HydrologyInput in) {
@@ -977,7 +1008,7 @@ public final class HydrologySolver {
 
     private static Packed pack(HydrologyInput in, StoredForm.Header header, ErosionState st, ErosionSolver.Result solved,
                                ChannelNetwork net, byte[] kind, BitSet frozen, byte[] knownRock, ReadParameters vectorRead,
-                               boolean planeBelt, boolean terraceEnabled, BeltRestoration restoration, boolean keepDelta) {
+                               boolean planeBelt, boolean terraceEnabled, BeltRestoration restoration, boolean keepDelta, boolean anotherPack) {
         int n = st.lattice.size;
         SolveControl control = in.control;
         // The packs of a solve follow one another and each writes every value.
@@ -990,8 +1021,12 @@ public final class HydrologySolver {
         byte[] terraces = !terraceEnabled || net.terraces == null || typedTreads ? null : net.terraces.levels;
         if (terraces == null) header.read.riserWidth = ReadParameters.DEFAULT_RISER_WIDTH;
         header.read.confinedTerrainWrites = st.epochWriteMask != null;
-        byte[] flags2 = st.deposited == null && st.corridor == null && terraces == null && restoration == null
+        header.read.floorShore = st.floorRule != null;
+        byte[] flags2 = st.deposited == null && st.corridor == null && st.fans == null && st.levees == null && terraces == null && restoration == null
             && !header.read.confinedTerrainWrites ? null : columns.details();
+        // In a landmass with a river table the mark means a swamp or a fan. Every pack of a solve asks alike, whatever its header.
+        boolean captureMarks = st.corridor != null && !RiverPieces.table();
+        boolean useNetwork = planeBelt || solved.epochEvents != null || st.starts != null;
         float areaChannel = (float) in.network.areaChannel;
         IntPredicate ocean = i -> kind[i] == HydrologyInput.OCEAN;
         IntConsumer packNode = i -> {
@@ -1012,7 +1047,7 @@ public final class HydrologySolver {
             boolean floor = in.erosion.epochFlow ? StoredForm.keepsFloor(sf, st.lattice, ocean, i) : (sf & NodeFlags.FLOODPLAIN) != 0;
             if (floor) f |= StoredForm.FLOODPLAIN;
             if ((sf & NodeFlags.FILLED) != 0) f |= StoredForm.FILLED;
-            boolean channel = planeBelt || solved.epochEvents != null ? net.nodeOrder[i] != 0
+            boolean channel = useNetwork ? net.nodeOrder[i] != 0
                 : active && (sf & NodeFlags.LAKE) == 0 && solved.routing.area[i] >= areaChannel;
             if (channel) f |= StoredForm.CHANNEL;
             if (active && !channel && (sf & (NodeFlags.LAKE | NodeFlags.FLOODPLAIN | NodeFlags.FILLED)) == 0 && dz[i] < -1f) {
@@ -1028,7 +1063,8 @@ public final class HydrologySolver {
                 int g = 0;
                 if (laid > 0f) g |= StoredForm.RAISED;
                 if (laid >= 1f && active && (sf & NodeFlags.LAKE) == 0) g |= StoredForm.DEPOSIT;
-                if (st.corridor != null && st.corridor[i] != 0) g |= StoredForm.CORRIDOR;
+                if ((captureMarks && st.corridor[i] != 0) || (st.fans != null && st.fans.raised(i))) g |= StoredForm.CORRIDOR;
+                if (st.levees != null && floor && st.levees.wet.get(i)) g |= StoredForm.CORRIDOR;
                 if (terraces != null && restored == 0) g |= terraces[i];
                 if (restored != 0) g |= StoredForm.ENTRENCHED;
                 // The retreat mask is read support only. Keep dz and zFinal on the
@@ -1056,7 +1092,7 @@ public final class HydrologySolver {
         control.check();
         StoredForm.Tile[] tiles;
         try {
-            ValleyGradeProjection.project(in, st, solved.routing, net, dz, zFinal, flags, flags2);
+            ValleyGradeProjection.project(in, st, solved.routing, net, dz, zFinal, flags, flags2, anotherPack);
             try (var rows = new RowParallel(in.erosion.threads, in.threadFactory, control)) {
                 tiles = StoredForm.buildTiles(header, dz, zFinal, flags, lake, rock, alluvium, flags2, st.deposited,
                     restoration == null ? null : st.z0, rows);

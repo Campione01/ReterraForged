@@ -11,9 +11,10 @@ class ReliefScanTest {
     /** Broad hollows with cut channels, so that floods differ in size by orders of magnitude. The base of two in three has
      * deep basins. In one of these a trench opens them, but only in the cut surface: a hollow in there is deep, but no
      * deeper than the base. */
-    private static final class Terrain implements ReliefScan.Ground {
+    private static final class Terrain implements ReliefScan.SplitGround {
         final float[] base = new float[SIDE * SIDE], surface = new float[SIDE * SIDE];
-        int loads;
+        int loads, quarters;
+        boolean split;
 
         Terrain(long seed) {
             var random = new Random(seed);
@@ -33,7 +34,19 @@ class ReliefScanTest {
 
         @Override public void load(int x, int z, float[] base, float[] surface, int offset) {
             loads++;
-            for (int p = 0; p < ReliefScan.EDGE * ReliefScan.EDGE; p++) {
+            read(x, z, base, surface, offset, ReliefScan.EDGE);
+        }
+
+        @Override public boolean divides(int x, int z) { return split; }
+
+        @Override public void quarter(int x, int z, float[] base, float[] surface, int offset) {
+            quarters++;
+            read(x, z, base, surface, offset, ReliefScan.EDGE / 2);
+        }
+
+        private void read(int x, int z, float[] base, float[] surface, int offset, int side) {
+            for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
+                int p = j * ReliefScan.EDGE + i;
                 int a = x + p % ReliefScan.EDGE, b = z + p / ReliefScan.EDGE;
                 boolean out = a < 0 || b < 0 || a >= SIDE || b >= SIDE;
                 base[offset + p] = out ? Float.NEGATIVE_INFINITY : this.base[b * SIDE + a];
@@ -54,7 +67,7 @@ class ReliefScanTest {
     // Without exits any way out ends a search, so only the exit flag may be another one.
     @Test void neitherTilesNorPausesNorTheWayOutChangeAnAnswer() {
         int[] answers = new int[4];
-        int full = 0, pauses = 0, exits = 0, proofs = 0, fewer = 0;
+        int full = 0, pauses = 0, exits = 0, proofs = 0, fewer = 0, quarters = 0;
         for (long seed = 1; seed <= 6; seed++) {
             var terrain = new Terrain(seed);
             var few = scan(terrain, ReliefScan.tiles(RADIUS) / 3, () -> false);
@@ -65,7 +78,9 @@ class ReliefScanTest {
                 for (boolean proven : new boolean[]{false, true}) {
                     String label = "seed " + seed + " at " + x + "," + z + " proven=" + proven;
                     var fresh = scan(terrain, ReliefScan.tiles(RADIUS), () -> false);
+                    terrain.split = false;
                     int answer = fresh.decide(x, z, RADIUS, proven, true);
+                    terrain.split = true;
                     assertTrue(answer == ReliefScan.SETTLED || answer == ReliefScan.DENSE, label);
                     answers[answer + (proven ? 2 : 0)]++;
                     if (fresh.dry) exits++;
@@ -94,7 +109,9 @@ class ReliefScanTest {
                     }
                 }
             }
+            quarters += terrain.quarters;
         }
+        assertTrue(quarters > 0);
         for (int count : answers) assertTrue(count > 0, java.util.Arrays.toString(answers));
         assertTrue(full > 0 && pauses > 0 && exits > 0 && proofs > 0 && fewer > 0,
             full + " full, " + pauses + " pauses, " + exits + " exits, " + proofs + " proofs, " + fewer + " with few tiles");

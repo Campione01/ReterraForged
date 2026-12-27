@@ -176,6 +176,8 @@ final class EpochWriteMask {
     private int collect(ErosionState state, FlowRouting flow, ErosionParameters p, double minArea, int start, int end,
                         int[] sites, byte[] marks, SolveControl control) {
         WorkerProbe probe = marks == null ? null : new WorkerProbe(control);
+        var shape = FloorShape.of(state, flow, p);
+        var sides = shape == null ? null : shape.new Reach();
         int next = start;
         for (int at = start; at < end; at++) {
             if (probe != null) probe.visit();
@@ -203,10 +205,14 @@ final class EpochWriteMask {
             if (area >= p.areaFloodplain) {
                 double slope = ((double) state.z[node] - state.z[receiver]) * state.lattice.inverseDistance[flow.direction[node]];
                 if (slope < p.alluvialSlope) {
-                    radius = Math.max(radius, LateralPlanation.floorRadius(state.lattice, p, node, area) + p.bluffMarginNodes);
+                    if (sides == null) {
+                        radius = Math.max(radius, LateralPlanation.floorRadius(state.lattice, p, node, area) + p.bluffMarginNodes);
+                    } else if (sides.aim(node)) {
+                        next = markBanks(state, p, node, sides.farthest(), sides, sites, marks, next, probe);
+                    }
                 }
             }
-            if (radius >= 1.0) next = markBanks(state, p, node, radius, sites, marks, next, probe);
+            if (radius >= 1.0) next = markBanks(state, p, node, radius, null, sites, marks, next, probe);
             if (state.lakeId.get(receiver) >= 0) {
                 // A bank can have been listed before visiting it as a source. Lake heads
                 // combine by union and inlet depths by maximum, both independent of order.
@@ -225,7 +231,8 @@ final class EpochWriteMask {
         }
     }
 
-    private int markBanks(ErosionState state, ErosionParameters p, int source, double radius,
+    /** Marks the banks within {@code radius} nodes, of these only the ones on the floor and its ramp when {@code sides} is given. */
+    private int markBanks(ErosionState state, ErosionParameters p, int source, double radius, FloorShape.Reach sides,
                           int[] sites, byte[] marks, int next, WorkerProbe probe) {
         Lattice grid = state.lattice;
         int[] basin = entry.basinLabels();
@@ -243,7 +250,14 @@ final class EpochWriteMask {
                 if (marks == null ? land.get(node) : marks[node] != 0) continue;
                 double dx = (double) col - x, dz = (double) row - z;
                 double squared = dx * dx + dz * dz;
-                if (squared <= limit && Math.abs((double) state.z[node] - state.z[source]) <= p.reachHeight + relief * Math.sqrt(squared)) {
+                if (squared > limit) continue;
+                double allowed = p.reachHeight + relief * Math.sqrt(squared);
+                if (sides != null) {
+                    double over = sides.beyond(node, col - x, row - z);
+                    if (over == Double.POSITIVE_INFINITY) continue;
+                    allowed += sides.ramp(node, over);
+                }
+                if (Math.abs((double) state.z[node] - state.z[source]) <= allowed) {
                     if (marks == null) land.set(node);
                     else {
                         sites[next++] = node;

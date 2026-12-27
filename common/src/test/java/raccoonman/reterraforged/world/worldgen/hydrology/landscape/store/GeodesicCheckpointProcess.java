@@ -120,7 +120,7 @@ public final class GeodesicCheckpointProcess {
 	static GeodesicOwnershipStore open(Path directory) throws IOException {
 		var artifacts = HydrologyArtifactStore.at(directory, LandmassStore.LIMITS, HydrologyArtifactCodecs.production(),
 			CompressionCodec.DEFLATE, HydrologyArtifactStore.Mode.WORLD);
-		return GeodesicOwnershipStore.checkpointed(artifacts, WORLD, SEED, PRESET, () -> Long.MAX_VALUE);
+		return GeodesicOwnershipStore.checkpointed(artifacts, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, () -> {});
 	}
 
 	static Path index(Path directory) {
@@ -131,16 +131,18 @@ public final class GeodesicCheckpointProcess {
 		return index(directory).resolve("pages").resolve(x + "_" + z + ".page");
 	}
 
-	static Regions regions() {
+	static Regions regions() { return regions(SEED, PRESET); }
+
+	static Regions regions(long seed, IslandDomainFingerprint preset) {
 		TerrainSurfaceSampler terrain = (x, z, sample) -> {
 			boolean land = x >= 0 && x % FINE == 0 && (z == A_Z && x <= A_END || z == 0 && x <= B_END);
 			int elevation = land ? 1 : 0;
 			sample.set(elevation, elevation, .25F, .5F, 0, 0);
 		};
-		return new Regions(row(terrain, A_Z), row(terrain, 0));
+		return new Regions(row(seed, preset, terrain, A_Z), row(seed, preset, terrain, 0));
 	}
 
-	private static GeodesicOwnership row(TerrainSurfaceSampler terrain, int z) {
+	private static GeodesicOwnership row(long seed, IslandDomainFingerprint preset, TerrainSurfaceSampler terrain, int z) {
 		GeodesicLandRegion region = new GeodesicLandRegions(terrain, () -> false).regionAt(0, z).orElseThrow();
 		long[] sources = new long[region.coarseSourceCount()];
 		for (int index = 0; index < sources.length; index++) sources[index] = region.coarseSource(index);
@@ -150,11 +152,11 @@ public final class GeodesicCheckpointProcess {
 		HydrologyBounds sample = land.expand(2 * COARSE);
 		int version = LandmassKind.COARSE.identityVersion();
 		long[] empty = new long[0];
-		long hash = HydrologyDomainIntegrity.hash(SEED, PRESET.value(), version, 0, z, land, sample, COARSE, 16, 2, sources, empty, empty);
-		var owner = new HydrologyDomainDescriptor(HydrologyDomainId.create(SEED, PRESET, 0, z, version),
-			SEED, PRESET, version, 0, z, land, sample, COARSE, 16, 2, sources, empty, empty, hash);
+		long hash = HydrologyDomainIntegrity.hash(seed, preset.value(), version, 0, z, land, sample, COARSE, 16, 2, sources, empty, empty);
+		var owner = new HydrologyDomainDescriptor(HydrologyDomainId.create(seed, preset, 0, z, version),
+			seed, preset, version, 0, z, land, sample, COARSE, 16, 2, sources, empty, empty, hash);
 		var observations = CoarseLandObservations.capture(region.bounds(), terrain, () -> false, ignored -> { });
-		return GeodesicOwnership.restore(SEED, PRESET, region, List.of(owner), ignored -> 0, null, observations, ignored -> { });
+		return GeodesicOwnership.restore(seed, preset, region, List.of(owner), ignored -> 0, null, observations, ignored -> { });
 	}
 
 	static void requireCanonical(GeodesicOwnershipStore store, GeodesicOwnership expected) throws IOException {

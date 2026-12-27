@@ -22,7 +22,6 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialEro
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Active;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Choice;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Control;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Descriptor;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.FieldStatus;
@@ -34,12 +33,11 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSet
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Page;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Pending;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingCatalog.Section;
-import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 
 /**
- * The controls F2 places from M6's settings catalog: the Round 6 shaping fields and the fields of the World creation and
- * Preparation sections, each on the page and in the section its descriptor names, labelled and explained by the descriptor's
+ * The controls F2 places from M6's settings catalog: the Round 6 shaping fields and the fields of the Preparation section,
+ * each on the page and in the section its descriptor names, labelled and explained by the descriptor's
  * keys. A field the calculation does not read yet is Pending: it keeps its value, is shown inactive and names the delta that
  * delivers it. A field the profile the preset runs with skips (FAST) or a budget Start does not read is Inactive: shown greyed with
  * the reason in its help, and it follows the settings while the page is open. The Preparation section edits the editor's
@@ -124,7 +122,6 @@ final class Round6Controls {
 				case IntegerChoices choices -> choiceCycle(key, control, choices, shown, settings, changed);
 				case IntegerRange range when descriptor.home() == Home.PREPARE_REQUEST -> budgetCycle(control, range, shown, request);
 				case IntegerRange range -> new FactorSlider(key, control, range, shown, settings, changed);
-				case Choice<?> choice when key == Key.WORLD_POLICY -> policyCycle(control, choice, shown, settings, changed);
 				default -> throw new IllegalStateException("No F2 control for " + key);
 			};
 			widget.setTooltip(shown.tooltip);
@@ -253,22 +250,6 @@ final class Round6Controls {
 			.withTooltip((value) -> shown.tooltip)
 			.displayOnlyValue()
 			.create(0, 0, 150, 20, Component.translatable(control.labelKey()), (button, value) -> request.setTimeBudget().accept(value));
-	}
-
-	// The catalog's choice tokens are the policies' serialized names; the cycle edits the preset's policy itself.
-	private static CycleButton<FluvialWorldPolicy> policyCycle(Control control, Choice<?> choice, Shown shown,
-		FluvialErosionSettings settings, Runnable changed) {
-		var setting = FluvialSettingCatalog.WORLD_POLICY;
-		return CycleButton.<FluvialWorldPolicy>builder((value) -> message(control,
-				Component.translatable(choice.optionKeyPrefix() + value.getSerializedName()), shown.status))
-			.withValues(setting.values())
-			.withInitialValue(setting.get(settings))
-			.withTooltip((value) -> shown.tooltip)
-			.displayOnlyValue()
-			.create(0, 0, 150, 20, Component.translatable(control.labelKey()), (button, value) -> {
-				setting.set(settings, value);
-				changed.run();
-			});
 	}
 
 	// The cycle sets its tooltip again on every change, so it is given the tooltip for every value.

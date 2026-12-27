@@ -12,7 +12,7 @@ final class SampleAhead implements AutoCloseable {
     static final int PACKET = 4096;
     /** The candidate, then its contacts in the order of the walk. */
     private static final int POINTS = 5;
-    private static final int CLAIM = 128, SLOTS = POINTS * PACKET, WINDOW = 64;
+    private static final int CLAIM = 64, SLOTS = POINTS * PACKET, WINDOW = 64;
     private static final byte NONE = 0, REJECTED = 1, VALID = 2;
 
     /** The walk's own sampling and its test for a wet column. Both pure, called from any worker with its own sample. */
@@ -31,17 +31,19 @@ final class SampleAhead implements AutoCloseable {
     private byte[] state, landform;
     private double[] raw, height, water, parameter;
     private int[] segment, stream, lake;
+    private short[] leaders, member;
     private int count;
     private long taken;
 
     static long fixedBytes() {
         return 512 + 2 * BlockCompositionAssembly.Lease.array(SLOTS) + 4 * BlockCompositionAssembly.Lease.array(8L * SLOTS)
+            + 2 * BlockCompositionAssembly.Lease.array(2L * PACKET)
             + 3 * BlockCompositionAssembly.Lease.array(4L * SLOTS)
             + BlockCompositionAssembly.Lease.array(4L * PACKET) + BlockCompositionAssembly.Lease.array(8L * PACKET);
     }
 
     /** Two reader samples with their scratch, and the window that lets neighbouring candidates share contacts. */
-    static long laneBytes() { return 8192 + BlockCompositionAssembly.Lease.array(4L * WINDOW * WINDOW); }
+    static long laneBytes() { return 8192 + BlockCompositionAssembly.Lease.array(2L * WINDOW * WINDOW); }
 
     /** Null when the survey holds no heights that may be read out of order. */
     static SampleAhead open(PublicationSurvey survey, Walk walk, SolveControl control) {
@@ -61,6 +63,8 @@ final class SampleAhead implements AutoCloseable {
         heights = held;
         lanes = new Lane[held.lanes()];
         for (int i = 0; i < lanes.length; i++) lanes[i] = new Lane();
+        leaders = new short[PACKET];
+        member = new short[PACKET];
         state = new byte[SLOTS];
         landform = new byte[SLOTS];
         raw = new double[SLOTS];
@@ -76,6 +80,7 @@ final class SampleAhead implements AutoCloseable {
     private void withdraw() {
         heights = null;
         lanes = null;
+        leaders = member = null;
         state = landform = null;
         raw = height = water = parameter = null;
         segment = stream = lake = null;
@@ -97,10 +102,33 @@ final class SampleAhead implements AutoCloseable {
     int z(int candidate) { return coordinates[2 * candidate + 1]; }
     void clear() { count = 0; }
 
+    // A column may be a candidate for dozens of segments but has only one sample.
+    // Link matching centres before assigning work. A collision just starts another group.
+    private int group() {
+        var window = lanes[0].window;
+        Arrays.fill(window, (short) 0);
+        int groups = 0;
+        for (int i = 0; i < count; i++) {
+            int at = slot(x(i), z(i)), first = window[at] - 1;
+            if (first >= 0 && x(first) == x(i) && z(first) == z(i)) {
+                member[i] = member[first];
+                member[first] = (short) i;
+            } else {
+                window[at] = (short) (i + 1);
+                leaders[groups++] = (short) i;
+                member[i] = -1;
+            }
+        }
+        return groups;
+    }
+
+    private static int slot(int x, int z) { return (z & WINDOW - 1) * WINDOW + (x & WINDOW - 1); }
+
     /** Coordinator. Samples the queued candidates. */
     void fill() {
         if (withdrawn()) return;
-        int size = count;
+        Arrays.fill(state, 0, POINTS * count, NONE);
+        int size = group();
         heights.rows().forLanes(lanes.length, Math.ceilDiv(size, CLAIM), (lane, task) -> {
             checkTask();
             lanes[lane].sample(task * CLAIM, Math.min(size, (task + 1) * CLAIM));
@@ -110,14 +138,14 @@ final class SampleAhead implements AutoCloseable {
     /** Coordinator. Whether this point of a candidate (0 itself, 1 to 4 its contacts) was sampled over exactly these blocks. */
     boolean holds(int candidate, int point, double blocks) {
         if (withdrawn()) return false;
-        int at = POINTS * candidate + point;
+        int at = POINTS * (point == 0 ? member[candidate] : candidate) + point;
         return state[at] != NONE && Double.doubleToRawLongBits(raw[at]) == Double.doubleToRawLongBits(blocks);
     }
 
     /** Coordinator, after holds(). Fills the fields that the walk reads and returns what its own sampling would. */
     boolean take(int candidate, int point, BlockSample out) {
         taken++;
-        return load(POINTS * candidate + point, out);
+        return load(POINTS * (point == 0 ? member[candidate] : candidate) + point, out);
     }
 
     private boolean load(int at, BlockSample out) {
@@ -142,25 +170,31 @@ final class SampleAhead implements AutoCloseable {
 
     private final class Lane {
         /** Slot, plus one, of the latest sample of this claim at a column. */
-        private final int[] window = new int[WINDOW * WINDOW];
+        // All 20,480 point slots, plus the empty marker, fit in a signed short.
+        private final short[] window = new short[WINDOW * WINDOW];
         private final BlockSample centre = new BlockSample(), contact = new BlockSample();
 
         Lane() { centre.pointDetail = contact.pointDetail = true; }
 
         void sample(int from, int to) {
-            Arrays.fill(window, 0);
-            Arrays.fill(state, POINTS * from, POINTS * to, NONE);
-            for (int i = from; i < to; i++) {
-                int at = POINTS * i, x = x(i), z = z(i);
-                if (!point(at, x, z, centre) || !walk.wet(segments[i], centre)) continue;
-                for (int side = 0; side < 4; side++) {
-                    point(at + 1 + side, x + ExactProfileAssembly.DX[side], z + ExactProfileAssembly.DZ[side], contact);
+            Arrays.fill(window, (short) 0);
+            for (int group = from; group < to; group++) {
+                int first = leaders[group], x = x(first), z = z(first);
+                boolean valid = point(POINTS * first, x, z, centre);
+                // Only this lane owns these links. Leave the centre index for the ordered walk.
+                for (int i = first, next; i >= 0; i = next) {
+                    next = member[i];
+                    member[i] = (short) first;
+                    if (!valid || !walk.wet(segments[i], centre)) continue;
+                    for (int side = 0; side < 4; side++) {
+                        point(POINTS * i + 1 + side, x + ExactProfileAssembly.DX[side], z + ExactProfileAssembly.DZ[side], contact);
+                    }
                 }
             }
         }
 
         private boolean point(int at, int x, int z, BlockSample out) {
-            int place = (z & WINDOW - 1) * WINDOW + (x & WINDOW - 1), known = window[place] - 1;
+            int place = slot(x, z), known = window[place] - 1;
             if (known >= 0 && covers(known, x, z)) {
                 raw[at] = raw[known];
                 state[at] = state[known];
@@ -179,7 +213,7 @@ final class SampleAhead implements AutoCloseable {
             }
             raw[at] = blocks;
             state[at] = valid ? VALID : REJECTED;
-            window[place] = at + 1;
+            window[place] = (short) (at + 1);
             return valid && store(at, out);
         }
 

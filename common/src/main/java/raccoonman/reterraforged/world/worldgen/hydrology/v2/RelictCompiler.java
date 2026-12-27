@@ -41,7 +41,7 @@ final class RelictCompiler {
             if (i > 0) arc[i] = arc[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
         }
         keep = keep.clone();
-        PlanformStream.shortClips(keep, soft.clone(), x, z, width, spacing);
+        PlanformRelicts.shortClips(keep, soft.clone(), x, z, width, spacing);
         var clips = new ArrayList<Clip>();
         for (int i = 0; i < n; i++) {
             if (!keep[i]) continue;

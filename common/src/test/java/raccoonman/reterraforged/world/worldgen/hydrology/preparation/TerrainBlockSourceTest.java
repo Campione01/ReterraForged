@@ -616,6 +616,11 @@ class TerrainBlockSourceTest {
 			assertEquals(terrainHeight(8, 8) * 96, frame[80]);
 			assertEquals(80, fixture.samples.get());
 			assertEquals(84, pool.pages.drain(pool.sample("consumers"), null, null).costs().rawAlreadyPresent());
+			// A delta can claim the offshore column. Neither ownership nor the ordinary raw page supplies its seabed.
+			var sea = new float[2];
+			source.pointSampler().seaHeights(new int[] {-1, 0}, new int[] {0, 0}, 2, sea);
+			assertEquals(source.seaHeight(-1, 0), sea[0]);
+			assertEquals(source.seaHeight(0, 0), sea[1]);
 		}
 	}
 

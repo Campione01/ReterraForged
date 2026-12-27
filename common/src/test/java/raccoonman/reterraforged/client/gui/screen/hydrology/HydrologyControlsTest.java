@@ -205,13 +205,13 @@ class HydrologyControlsTest {
 
 	@Test
 	void aLocalRowStandsInUntilTheServerListsTheRequest() {
-		HydrologyControlRequest sent = this.controls.send(41, new HydrologyControlRequest.Pregenerate(AT), 0);
+		HydrologyControlRequest sent = this.controls.send(41, new HydrologyControlRequest.Pregenerate(AT, HydrologySnapshot.FastMode.FAST), 0);
 		assertEquals(List.of(), this.controls.rows(List.of()), "nothing to show before the server queued it");
 		int before = this.controls.version();
 		this.controls.accept(result(sent.requestId(), Result.QUEUED, 0), 41, 1);
 		assertTrue(this.controls.version() != before, "the list is shown again");
-		var local = new HydrologySnapshot.Pending(AT, HydrologySnapshot.RequestState.QUEUED, HydrologySnapshot.Reason.NONE, 0, 0);
-		assertEquals(List.of(local), this.controls.rows(List.of()), "a request that ends within a tick still has its row");
+		var local = new HydrologySnapshot.Pending(AT, HydrologySnapshot.RequestState.QUEUED, HydrologySnapshot.Reason.NONE, 0, 0, HydrologySnapshot.FastMode.FAST);
+		assertEquals(List.of(local), this.controls.rows(List.of()), "a request that ends within a tick still has its row, with the mode it was asked for with");
 		var server = new HydrologySnapshot.Pending(AT, HydrologySnapshot.RequestState.ACTIVE, HydrologySnapshot.Reason.NONE, 3, 1);
 		var other = new HydrologySnapshot.Pending(new HydrologyControlRequest.RequestKey(0, 0, 64), HydrologySnapshot.RequestState.QUEUED,
 			HydrologySnapshot.Reason.NONE, 0, 0);

@@ -59,7 +59,7 @@ public final class Checks {
         long t3 = System.nanoTime();
         out.put("6_anisotropy", anisotropy(st, fr, net, p));
         long t4 = System.nanoTime();
-        out.put("7_wallSlopes", wallSlopes(st, fr, zf, p));
+        out.put("7_wallSlopes", wallSlopes(st, fr, net, zf, p));
         long t5 = System.nanoTime();
         cost.put("slopeArea", (t1 - t0) / 1e9);
         cost.put("relief", (t2 - t1) / 1e9);
@@ -515,12 +515,16 @@ public final class Checks {
         return m;
     }
 
+    private static boolean channel(ErosionState st, FlowRouting fr, ChannelNetwork net, ErosionParameters p, int i) {
+        return st.starts == null ? fr.area[i] >= p.areaChannel : net.nodeOrder[i] != 0;
+    }
+
     private static Map<String, Object> anisotropy(ErosionState st, FlowRouting fr, ChannelNetwork net, ErosionParameters p) {
         long[] links = new long[8];
         long[] linksAll = new long[8];
         for (int i = 0; i < st.lattice.size; i++) {
             if (!st.active(i) || fr.direction[i] < 0) continue;
-            if (fr.area[i] >= p.areaChannel) links[fr.direction[i]]++;
+            if (channel(st, fr, net, p, i)) links[fr.direction[i]]++;
             if (fr.area[i] >= 1.0e4) linksAll[fr.direction[i]]++;
         }
         double[] seg = new double[16];
@@ -557,14 +561,14 @@ public final class Checks {
         return all == 0 ? Double.NaN : (double) card / all;
     }
 
-    private static Map<String, Object> wallSlopes(ErosionState st, FlowRouting fr, float[] zf, ErosionParameters p) {
+    private static Map<String, Object> wallSlopes(ErosionState st, FlowRouting fr, ChannelNetwork net, float[] zf, ErosionParameters p) {
         Lattice lat = st.lattice;
         List<Float> slopes = new ArrayList<>();
         int above = 0;
         int count = 0;
         for (int i = 0; i < lat.size; i++) {
             if (!st.active(i) || NodeFlags.fixed(st.flags[i])) continue;
-            if (zf[i] - st.z0[i] >= -1.0f || fr.area[i] >= p.areaChannel) continue;
+            if (zf[i] - st.z0[i] >= -1.0f || channel(st, fr, net, p, i)) continue;
             double best = 0;
             int bestK = -1;
             for (int k = 0; k < 8; k++) {

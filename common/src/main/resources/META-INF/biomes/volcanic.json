@@ -1,0 +1,10 @@
+{
+  "biomeswevegone:crag_gardens": {
+    "climates": ["WARM_WOODED"],
+    "reason": "Steep overgrown rock, as on the volcanoes of rainy warm islands."
+  },
+  "regions_unexplored:ashen_woodland": {
+    "climates": ["TEMPERATE_OPEN", "TEMPERATE_WOODED", "WARM_OPEN", "WARM_WOODED", "HOT_AND_DRY"],
+    "reason": "Dead trees in falling ash. Its mod gives it the temperature of a desert, so no snow lies there and it stays out of cold land."
+  }
+}

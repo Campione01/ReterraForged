@@ -27,7 +27,7 @@ class PreviewBoundsTest {
 
 	@Test
 	void fitFramesTheSamplingBoundsWithAMargin() {
-		int[] box = PresetEditorPage.fitBox(result(OWNED, SAMPLED));
+		int[] box = PreviewPanel.fitBox(result(OWNED, SAMPLED));
 		assertArrayEquals(SAMPLED, box, "Fit frames the sampled lattice, shore and guard band included");
 		FitIslandView.Choice choice = FitIslandView.choose(box);
 		long extent = Math.max((long) SAMPLED[2] - SAMPLED[0], (long) SAMPLED[3] - SAMPLED[1]) + 1;
@@ -36,8 +36,8 @@ class PreviewBoundsTest {
 
 	@Test
 	void withoutSamplingBoundsFitFallsBackToTheOwnedBox() {
-		assertArrayEquals(OWNED, PresetEditorPage.fitBox(result(OWNED, null)), "falls back to the owned box");
-		assertEquals(null, PresetEditorPage.fitBox(null));
+		assertArrayEquals(OWNED, PreviewPanel.fitBox(result(OWNED, null)), "falls back to the owned box");
+		assertEquals(null, PreviewPanel.fitBox(null));
 	}
 
 	@Test

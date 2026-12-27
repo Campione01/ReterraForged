@@ -6,6 +6,9 @@ import java.util.function.Supplier;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.PhacelleErosion;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.PlacementChunks;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.PlacementHeights;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.NativePublicationSurvey.Page;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.NativePublicationSurvey.Renderer;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
@@ -13,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveSamplingRows
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly.Lease;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreRefinement;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
@@ -23,6 +27,9 @@ final class HybridPublication implements AutoCloseable {
 	private static final String PART = "publication-light";
 	private static final int PATCH = 16;
 	private static final int SLOTS = 64;
+	static final int NORTH = 1, WEST = 2, EAST = 4, SOUTH = 8, CENTRE = 16;
+	private static final int SIDES = NORTH | WEST | EAST | SOUTH;
+	static final int STENCIL = CENTRE | SIDES;
 	private final int side;
 	private final GeneratorContext context;
 	private final FluvialOverlay overlay;
@@ -33,6 +40,7 @@ final class HybridPublication implements AutoCloseable {
 	private final long bytes;
 	private final PublicationColumns columns;
 	private final LightPublicationBase patches;
+	private final PlacementHeights exactPatches;
 	private final Page[] cache;
 	private final long[] admission;
 	private final byte[] admitted;
@@ -62,7 +70,11 @@ final class HybridPublication implements AutoCloseable {
 		double strip = reader.header().read.lakeStrip;
 		var columns = shore == null ? List.<LakeShoreRefinement.WetColumn>of() : shore.columns();
 		this.grid = ShoreGrid.enclosing(columns, strip, side, control);
-		this.bytes = workspaceBytes(this.grid.words()) + (census == null ? 0 : CoastColumns.bytes(side));
+		var filters = context.preset.filters();
+		boolean local = filters.erosion.isPhacelle();
+		int halo = local ? PhacelleErosion.requiredRadius(filters) : LightPublicationBase.HALO;
+		this.bytes = workspaceBytes(this.grid.words()) + (local ? patchDelta(halo) : 0)
+			+ (census == null ? 0 : CoastColumns.bytes(side, halo));
 		lease.reserveRequired(PART, this.bytes);
 		boolean allocated = false;
 		try {
@@ -72,8 +84,10 @@ final class HybridPublication implements AutoCloseable {
 			this.cache = new Page[SLOTS];
 			this.admission = new long[SLOTS];
 			this.admitted = new byte[SLOTS];
-			this.patches = new LightPublicationBase(context, overlay, PATCH);
-			this.coast = census == null ? null : new CoastColumns(census, reader::owned, this.frame(), side, control);
+			this.patches = local ? null : new LightPublicationBase(context, overlay, PATCH);
+			this.exactPatches = local ? new PlacementHeights(context,
+				new PlacementChunks(context.generator.getHeightmap(), overlay, 0), 0, Math.ceilDiv(halo, PATCH)) : null;
+			this.coast = census == null ? null : new CoastColumns(census, reader::owned, this.frame(), side, control, halo);
 			lease.allocated(PART, this.bytes);
 			allocated = true;
 			this.columns = new PublicationColumns(lease, control);
@@ -82,6 +96,18 @@ final class HybridPublication implements AutoCloseable {
 			else lease.releaseReserved(PART, this.bytes);
 			throw failure;
 		}
+	}
+
+	private static long patchDelta(int halo) {
+		int padded = PATCH * (1 + 2 * Math.ceilDiv(halo, PATCH));
+		return PlacementHeights.laneBytes(padded, true) - LightPublicationBase.workspaceBytes(PATCH);
+	}
+
+	static long extraBytes(NativeAdaptivePlacementBase.Layout layout) {
+		int radius = layout.filterRadius();
+		if (radius == 0) return 0;
+		int side = layout.blocks().size();
+		return patchDelta(radius) + (CourseRules.enabled() ? CoastColumns.bytes(side, radius) - CoastColumns.bytes(side) : 0);
 	}
 
 	static long workspaceBytes(int shoreWords) {
@@ -149,7 +175,7 @@ final class HybridPublication implements AutoCloseable {
 	boolean light(long key) { return !this.grid.contains(this.shores, (int) (key >> 32), (int) key); }
 
 	/** The stored lattice frame, which holds every certified tile. Null unless clear native stencils give finite placements. */
-	Bounds provableFrame() { return this.patches.convex() ? this.frame() : null; }
+	Bounds provableFrame() { return this.patches != null && this.patches.convex() ? this.frame() : null; }
 
 	private Bounds frame() {
 		var h = this.reader.header();
@@ -159,6 +185,9 @@ final class HybridPublication implements AutoCloseable {
 
 	/** At most one active renderer per worker. Drop its tables before changing kind. */
 	Renderer worker(Supplier<Renderer> original) {
+		// The finite-radius filter gives the same answer in a patch and in a full tile.
+		// Leave lightBits empty: no approximate base needs to travel to the reader.
+		if (this.exactPatches != null) return original.get();
 		return new Renderer() {
 			private Renderer delegate;
 			private boolean local;
@@ -219,7 +248,8 @@ final class HybridPublication implements AutoCloseable {
 		if (this.prices != null) p.price = this.prices.plan(p, PATCH, "PATCH");
 		long cpu = phase == null ? 0 : PublicationCounters.cpu();
 		long start = phase == null ? 0 : System.nanoTime();
-		this.patches.generate(p, check);
+		if (this.exactPatches != null) this.exactPatches.render(tx, tz, p.values, check);
+		else this.patches.generate(p, check);
 		if (p.price != null) p.price.publish();
 		if (phase != null) {
 			phase.misses++;
@@ -234,6 +264,38 @@ final class HybridPublication implements AutoCloseable {
 
 	void consume(int x, int z, double blocks) { this.columns.consume(x, z, blocks); }
 
+	boolean geometryOnly() { return this.reader.header().read.riverSurface && this.reader.header().read.riverTable; }
+
+	private boolean missing(int x, int z) {
+		return this.light(key(Math.floorDiv(x, this.side), Math.floorDiv(z, this.side))) && !this.columns.recorded(x, z);
+	}
+
+	private int missingEdges(int x, int z, int mask) {
+		if ((mask & NORTH) != 0 && !this.missing(x, z - 1)) mask &= ~NORTH;
+		if ((mask & WEST) != 0 && !this.missing(x - 1, z)) mask &= ~WEST;
+		if ((mask & EAST) != 0 && !this.missing(x + 1, z)) mask &= ~EAST;
+		if ((mask & SOUTH) != 0 && !this.missing(x, z + 1)) mask &= ~SOUTH;
+		return mask;
+	}
+
+	/** A dry candidate needs its own cover sample. An accepted edit already has its centre. */
+	int dryMask(int x, int z) { return CENTRE | this.missingEdges(x, z, SIDES); }
+
+	void publishEdge(NativePublicationSurvey survey, int x, int z, int mask, boolean edit) {
+		int needed = this.missingEdges(x, z, mask);
+		if (needed == 0) return;
+		if (edit && survey.batchProfiles()) {
+			survey.batch(new int[] {x, z}, 2, (a, b) -> needed, () -> readEdges(survey, x, z, needed));
+		} else readEdges(survey, x, z, needed);
+	}
+
+	private static void readEdges(NativePublicationSurvey survey, int x, int z, int mask) {
+		if ((mask & NORTH) != 0) survey.height(x, z - 1);
+		if ((mask & WEST) != 0) survey.height(x - 1, z);
+		if ((mask & EAST) != 0) survey.height(x + 1, z);
+		if ((mask & SOUTH) != 0) survey.height(x, z + 1);
+	}
+
 	BlockFacts descriptions(BlockFacts facts, NativeQ4Placement quantizer, SolveControl control) {
 		return this.columns.descriptions(facts, this.reader, quantizer, control);
 	}
@@ -245,7 +307,7 @@ final class HybridPublication implements AutoCloseable {
 
 	@Override public void close() {
 		this.columns.close();
-		this.patches.close();
+		if (this.patches != null) this.patches.close();
 		this.lease.retire(PART, this.bytes);
 	}
 }

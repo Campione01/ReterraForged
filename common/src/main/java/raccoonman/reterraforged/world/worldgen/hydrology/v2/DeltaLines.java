@@ -132,10 +132,23 @@ final class DeltaLines {
 
         private double distances(Line line, int parts) {
             double best = Double.POSITIVE_INFINITY;
-            for (int q = 0; q < parts; q++) {
-                double d = square(line, q, middleX, middleZ);
-                apart[q] = d;
-                if (d < best) best = d;
+            for (int first = 0; first < parts; first += 8) {
+                int end = Math.min(parts, first + 8);
+                // The run lies within its length either side of the middle vertex. No point outside
+                // the present best plus two radii can win anywhere in the cell, even at a fold.
+                int mid = (first + end) >>> 1;
+                double span = Math.max(line.along[mid] - line.along[first], line.along[end] - line.along[mid]);
+                double bound = Math.sqrt(best) + 2 * wide + span + DeltaShape.ROUNDING;
+                double dx = line.x[mid] - middleX, dz = line.z[mid] - middleZ;
+                if (dx * dx + dz * dz > bound * bound) {
+                    Arrays.fill(apart, first, end, Double.POSITIVE_INFINITY);
+                    continue;
+                }
+                for (int q = first; q < end; q++) {
+                    double d = square(line, q, middleX, middleZ);
+                    apart[q] = d;
+                    if (d < best) best = d;
+                }
             }
             return best;
         }
@@ -151,12 +164,24 @@ final class DeltaLines {
             int kept = 0;
             for (int u = 0; u < count; u++) {
                 int k = of[u], start = first[k], end = last[k];
-                double best = distances(all[k], start, end, x, z);
+                var line = all[k];
+                double best = distances(line, start, end, x, z);
                 away[k] = Math.sqrt(best);
                 double most = away[k] + 2 * radius;
                 most *= most;
                 closerFirst[k] = kept;
-                for (int s = start; s < end; s++) if (apart[s - start] <= most) closer[kept++] = segments[s];
+                // Keep the same last part for the bound on narrowing land in least().
+                while (end > start && apart[end - start - 1] > most) end--;
+                double bound = best + DeltaShape.ROUNDING * (1 + away[k]);
+                for (int s = start; s < end; s++) {
+                    double d = apart[s - start];
+                    if (d > most) continue;
+                    int q = segments[s];
+                    // Relative to the winning point at the centre, the gain in squared distance of any point P
+                    // is at most twice the shift times their separation. The path along the line bounds that separation.
+                    double span = Math.max(centreAlong - line.along[q], line.along[q + 1] - centreAlong);
+                    if (s == end - 1 || d <= bound + 2 * radius * span) closer[kept++] = q;
+                }
                 closerLast[k] = kept;
             }
             asked = closer;
@@ -164,12 +189,18 @@ final class DeltaLines {
             to = closerLast;
         }
 
+        private double centreAlong;
+
         private double distances(Line line, int start, int end, double x, double z) {
             double best = Double.POSITIVE_INFINITY;
             for (int s = start; s < end; s++) {
-                double d = square(line, segments[s], x, z);
+                int q = segments[s];
+                double t = nearest(line, q, x, z), d = square(line, q, x, z, t);
                 apart[s - start] = d;
-                if (d < best) best = d;
+                if (d < best) {
+                    best = d;
+                    centreAlong = position(line, q, t);
+                }
             }
             return best;
         }
@@ -223,6 +254,12 @@ final class DeltaLines {
          * @return how many
          */
         int matter(int[] of, int count, double radius, double[] land, double least, double most, int[] kept) {
+            if (count == 1) {
+                int k = of[0];
+                if (!measured[k]) measure(k);
+                kept[0] = k;
+                return 1;
+            }
             double water = Double.POSITIVE_INFINITY;
             for (int u = 0; u < count; u++) if (measured[of[u]]) water = Math.min(water, mostWater(of[u], radius));
             for (int u = 0; u < count; u++) {
@@ -231,8 +268,13 @@ final class DeltaLines {
                 measure(k);
                 water = Math.min(water, mostWater(k, radius));
             }
-            for (int u = 0; u < count; u++) keep[of[u]] = water(of[u], radius) <= water + DeltaShape.ROUNDING;
-            while (true) {
+            boolean missingLand = false;
+            for (int u = 0; u < count; u++) {
+                int k = of[u];
+                keep[k] = water(k, radius) <= water + DeltaShape.ROUNDING;
+                if (!keep[k] && land[k] > 0) missingLand = true;
+            }
+            while (missingLand) {
                 int more = missing(of, count, radius, land, least, most);
                 if (more < 0) break;
                 if (!measured[more]) measure(more);
@@ -282,17 +324,23 @@ final class DeltaLines {
         void at(int k, double x, double z) {
             var line = all[k];
             int part = -1;
-            double best = Double.POSITIVE_INFINITY;
+            double best = Double.POSITIVE_INFINITY, share = 0;
             for (int s = from[k], end = to[k]; s < end; s++) {
-                double d = square(line, asked[s], x, z);
+                int q = asked[s];
+                double t = nearest(line, q, x, z), d = square(line, q, x, z, t);
                 if (d < best) {
                     best = d;
-                    part = asked[s];
+                    part = q;
+                    share = t;
                 }
             }
             distance[k] = Math.sqrt(best);
-            along[k] = part < 0 ? 0.0 : line.along[part] + nearest(line, part, x, z) * (line.along[part + 1] - line.along[part]);
+            along[k] = part < 0 ? 0.0 : position(line, part, share);
         }
+    }
+
+    private static double position(Line line, int q, double t) {
+        return line.along[q] + t * (line.along[q + 1] - line.along[q]);
     }
 
     /** Share of the way along part q at which the line is nearest. */

@@ -26,6 +26,23 @@ class LandmassOwnershipTest {
 	private static final IslandDomainFingerprint FINGERPRINT = new IslandDomainFingerprint("1".repeat(64));
 
 	@Test
+	void aCompletedDomainAnswersMarineOwnershipWithoutAnotherGroundCall() {
+		var source = terrain(LandmassOwnershipTest::squares, true);
+		var descriptor = resolve(source, 0, 0);
+		var cache = new CanonicalLandmassResolver.SharedCache(descriptor.seed(), descriptor.presetFingerprint());
+		var calls = new java.util.concurrent.atomic.AtomicInteger();
+		var geometry = new LandmassOwnership(descriptor, (x, z, sample) -> {
+			calls.incrementAndGet();
+			source.sample(x, z, sample);
+		}, () -> false, null, cache);
+		geometry.prepare();
+		int prepared = calls.get();
+		assertTrue(geometry.sea(64, 0));
+		assertFalse(geometry.sea(192, 0));
+		assertEquals(prepared, calls.get());
+	}
+
+	@Test
 	void thinNeckReattachesUpTo64WithoutChainingOrChangingEitherIdentity() throws Exception {
 		for (boolean sameContinent : new boolean[] {true, false}) {
 			BiPredicate<Integer, Integer> land = (x, z) -> squares(x, z) || x >= 49 && x <= 207 && z == 8;

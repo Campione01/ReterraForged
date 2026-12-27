@@ -16,6 +16,8 @@ import com.mojang.serialization.MapCodec;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.ChunkPos;
@@ -34,6 +36,7 @@ import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.structures.DesertPyramidStructure;
 import net.minecraft.world.level.levelgen.structure.structures.IglooStructure;
@@ -46,8 +49,10 @@ import net.minecraft.world.level.levelgen.structure.structures.RuinedPortalStruc
 import net.minecraft.world.level.levelgen.structure.structures.ShipwreckStructure;
 import net.minecraft.world.level.levelgen.structure.structures.SwampHutStructure;
 import net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionStructure;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import raccoonman.reterraforged.world.worldgen.structure.PresetStructurePlacement;
 
 /**
  * The checks that the game makes before it loads a chunk for a structure ({@link Structure#findValidGenerationPoint}), for thousands of
@@ -72,6 +77,7 @@ final class StartChecks {
 	private final RandomState random;
 	private final long seed;
 	private final FlatLand flatLand;
+	private final Structure movingRuins;
 	private final ColumnBiomes biomes;
 	/** The structures whose start column could not be found because a check failed on the flat land. */
 	private final Set<Structure> withoutColumn = new HashSet<>();
@@ -86,6 +92,8 @@ final class StartChecks {
 		this.random = random;
 		this.seed = seed;
 		this.flatLand = new FlatLand(generator);
+		this.movingRuins = context.preset.rulesVersion() >= WorldRules.STRUCTURE_PLACES
+			? level.registryAccess().registryOrThrow(Registries.STRUCTURE).get(BuiltinStructures.TRAIL_RUINS) : null;
 		this.biomes = new ColumnBiomes(generator, random.sampler(), context);
 		this.trustedClassNames = trustedClassNames;
 	}
@@ -106,12 +114,31 @@ final class StartChecks {
 	 * @throws HydrologySearch.Unavailable where that is not decided
 	 */
 	boolean pass(Structure structure, ChunkPos chunk) {
-		return this.biomeCanFit(structure, chunk)
-			&& structure.findValidGenerationPoint(this.start(this.generator, chunk, structure.biomes()::contains)).isPresent();
+		if (!this.biomeCanFit(structure, chunk)) return false;
+		if (structure.findValidGenerationPoint(this.start(this.generator, chunk, structure.biomes()::contains)).isPresent()) return true;
+		return structure == this.movingRuins && this.nearbyRuinsBiome(chunk);
+	}
+
+	/** The first jigsaw origin is the chunk corner. Check the edges and corners of its attempt square. */
+	private boolean nearbyRuinsBiome(ChunkPos chunk) {
+		int radius = PresetStructurePlacement.TRAIL_RADIUS;
+		BiomeSource source = this.generator.getBiomeSource();
+		for (int dz = -radius; dz <= radius; dz += radius) {
+			for (int dx = -radius; dx <= radius; dx += radius) {
+				if (dx == 0 && dz == 0) continue;
+				int x = chunk.getMinBlockX() + dx, z = chunk.getMinBlockZ() + dz;
+				int y = this.generator.getFirstOccupiedHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, this.level, this.random);
+				if (this.movingRuins.biomes().contains(source.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y),
+						QuartPos.fromBlock(z), this.random.sampler()))) return true;
+			}
+		}
+		return false;
 	}
 
 	/** False only where no height of the column that the structure would start in has a biome that it accepts. */
-	private boolean biomeCanFit(Structure structure, ChunkPos chunk) {
+	boolean biomeCanFit(Structure structure, ChunkPos chunk) {
+		// A later attempt can start outside the first column and its biomes.
+		if (structure == this.movingRuins) return true;
 		boolean ofOtherMod = this.trustedClassNames.contains(structure.getClass().getName());
 		if (!ofOtherMod && !START_IN_ONE_COLUMN.contains(structure.getClass()) || this.withoutColumn.contains(structure)) return true;
 		this.flatLand.read = false;

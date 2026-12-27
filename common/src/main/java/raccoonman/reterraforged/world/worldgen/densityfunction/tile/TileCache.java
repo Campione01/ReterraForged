@@ -70,10 +70,16 @@ public class TileCache implements TileFactory {
 	}
 
 	/** As {@link #provideIfPresent}, but a tile that is still being made is not waited for: that one may wait for hydrology. */
-	@Nullable Tile provideIfFinished(int tileX, int tileZ) {
+	public @Nullable Tile provideIfFinished(int tileX, int tileZ) {
 		this.requireLiveOwner();
 		CacheEntry<Entry> entry = this.cache.get(PosUtil.pack(tileX, tileZ));
 		return entry != null && entry.isDone() && !failed(entry) ? this.read(entry).tile : null;
+	}
+
+	/** The generator's bank decision when it is already available. A locate cannot wait on a pending tile. */
+	public int finishedSite(int x, int z) {
+		Tile tile = this.provideIfFinished(this.chunkToTile(x >> 4), this.chunkToTile(z >> 4));
+		return tile == null ? -1 : tile.getChunkReader(x >> 4, z >> 4).site(x, z);
 	}
 
 	@Nullable

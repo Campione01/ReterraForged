@@ -17,7 +17,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork.Strea
  * place too. Nothing is written before the last one is done.
  */
 final class RiverCourses {
-    private static final boolean METRICS = Boolean.getBoolean("rtf.fluvial.memoryMetrics");
+    static final boolean METRICS = Boolean.getBoolean("rtf.fluvial.memoryMetrics");
 
     /**
      * A river as the network left it.
@@ -31,8 +31,20 @@ final class RiverCourses {
      * @param tail  vertex from which on it is led into the finished course of its receiver, not before the last held one, or -1
      *              where it keeps its end. Then the receiver must hold {@code join}.
      * @param open  whether its end is not certified as it is: without a bend it has no way into its receiver
+     * @param ordinaryTail first available station under the ordinary join length, before the longer moving approach
+     * @param kinds surveyed before drawing, queried by the original node parameter
      */
-    record River(double[][] rows, int mouth, BitSet held, int seed, int receiver, int join, int tail, boolean open) {
+    record River(double[][] rows, int mouth, BitSet held, int seed, int receiver, int join, int tail, boolean open, int[] nodes,
+                 int ordinaryTail, RiverKinds kinds) {
+        River(double[][] rows, int mouth, BitSet held, int seed, int receiver, int join, int tail, boolean open, int[] nodes, int ordinaryTail) {
+            this(rows, mouth, held, seed, receiver, join, tail, open, nodes, ordinaryTail, null);
+        }
+        River(double[][] rows, int mouth, BitSet held, int seed, int receiver, int join, int tail, boolean open, int[] nodes) {
+            this(rows, mouth, held, seed, receiver, join, tail, open, nodes, tail);
+        }
+        River(double[][] rows, int mouth, BitSet held, int seed, int receiver, int join, int tail, boolean open) {
+            this(rows, mouth, held, seed, receiver, join, tail, open, null);
+        }
         River(double[][] rows, int mouth, BitSet held, int seed, int receiver, int join) {
             this(rows, mouth, held, seed, receiver, join, -1, false);
         }
@@ -48,7 +60,7 @@ final class RiverCourses {
      * @param refusedBends bends that were tried and refused, by {@link CourseJoins.Refusal}
      * @param lost         open rivers without a way into their receiver. If there are any, the courses are not final.
      */
-    record Network(CourseJoins joins, BitSet kept, int[] refusedBends, List<Lost> lost) {}
+    record Network(CourseJoins joins, BitSet kept, int[] refusedBends, List<Lost> lost, CourseNeighbours bands) {}
 
     /** What became of a network: its rivers without a way into their receiver, or if there are none, what kept some of its old shape. */
     record Applied(List<Lost> lost, Map<String, Integer> refused) {}
@@ -65,8 +77,24 @@ final class RiverCourses {
      */
     static Network draw(List<River> rivers, CourseLine.Drawn[] drawn, CourseRules rules, CourseLine.Ground ground,
                         CourseJoins.Certificate certificate, RowParallel workers, LongConsumer scratch, SolveControl control) {
+        if (rules.valley == null) return drawPass(rivers, drawn, rules, ground, certificate, workers, scratch, control, false);
+        try {
+            var base = CourseBasis.fit(rivers, rules, ground, certificate, workers, scratch, control);
+            var courses = drawPass(base.rivers(), drawn, rules, ground, certificate, workers,
+                bytes -> { if (bytes != 0) scratch.accept(base.bytes() + bytes); }, control, true);
+            base.restoreIndices(courses.joins(), drawn);
+            return courses;
+        } finally {
+            scratch.accept(0);
+        }
+    }
+
+    static Network drawPass(List<River> rivers, CourseLine.Drawn[] drawn, CourseRules rules, CourseLine.Ground ground,
+                            CourseJoins.Certificate certificate, RowParallel workers, LongConsumer scratch, SolveControl control,
+                            boolean byPlace) {
         int most = Math.clamp(drawn.length, 1, workers.threads());
-        scratch.accept(bytes(rivers, most));
+        long workspace = bytes(rivers, most, rules.valley != null, byPlace)
+            + RiverWork.bytes(workers.threads()) + workers.threads() * (CourseNeighbours.NEARBY_BYTES + 128);
         try {
             var kept = new BitSet();
             int[] refusedBends = new int[CourseJoins.Refusal.values().length];
@@ -75,17 +103,32 @@ final class RiverCourses {
             List<River> last = rivers;
             while (true) {
                 List<River> round = last;
-                var neighbours = new CourseNeighbours(round, rules);
+                var neighbours = new CourseNeighbours(round, rules, false, index -> scratch.accept(workspace + index));
+                var receivers = rules.valley == null ? null : CourseApproach.receivers(round);
                 int[] tasks = affected.stream().toArray();
-                workers.forLanes(Math.min(most, Math.max(1, tasks.length)), tasks.length, (lane, t) -> {
+                int lanes = Math.min(most, Math.max(1, tasks.length));
+                var buffers = rules.valley == null ? null : new PlanformGeometry.MeshBuffer[lanes];
+                if (buffers != null) Arrays.setAll(buffers, lane -> new PlanformGeometry.MeshBuffer());
+                RowParallel single = tasks.length == 1 && workers.threads() > 1 ? workers : null;
+                RowParallel.LaneTask draw = (lane, t) -> {
                     River river = round.get(tasks[t]);
-                    drawn[tasks[t]] = CourseLine.draw(tasks[t], river.rows, river.mouth, river.held, river.seed, rules, ground, neighbours);
-                });
-                var joins = new CourseJoins(round, drawn, rules, ground, certificate, refusedBends, control);
+                    drawn[tasks[t]] = CourseLine.draw(tasks[t], river, rules, ground, neighbours,
+                        receivers == null ? null : receivers[tasks[t]], buffers == null ? null : buffers[lane], single);
+                };
+                if (single != null) draw.run(0, 0);
+                else RiverWork.longest(workers, lanes, tasks.length, t -> round.get(tasks[t]).rows[CourseLine.X].length, draw);
+                var joins = new CourseJoins(round, drawn, rules, ground, certificate, refusedBends, control, byPlace);
                 BitSet refused = joins.lead();
                 var lost = new java.util.ArrayList<Lost>();
                 refused.stream().filter(k -> round.get(k).open).forEach(k -> lost.add(new Lost(k, bends(joins.refused(k)))));
-                if (lost.size() == refused.cardinality()) return new Network(joins, kept, refusedBends, lost);
+                if (lost.size() == refused.cardinality()) {
+                    CourseNeighbours bands = null;
+                    if (rules.valley != null && lost.isEmpty()) {
+                        CourseBanks.finish(round, drawn, joins, rules, ground, workers, scratch);
+                        bands = CourseRound.finish(rivers, drawn, joins, kept, rules, ground, workers, scratch, control);
+                    }
+                    return new Network(joins, kept, refusedBends, lost, bands);
+                }
                 refused.stream().filter(k -> !round.get(k).open).forEach(kept::set);
                 last = keeping(rivers, kept);
                 // A receiver ignored the tails as they were. The other rivers obeyed bands that move, and need no more room beside
@@ -115,37 +158,40 @@ final class RiverCourses {
         for (int k = 0; k < held.length; k++) {
             River river = rivers.get(k);
             int tail = river.tail < 0 || kept.get(k) ? -1 : Math.max(river.tail, held[k].previousSetBit(river.mouth - 1));
-            result.add(new River(river.rows, river.mouth, held[k], river.seed, river.receiver, river.join, tail, river.open));
+            result.add(new River(river.rows, river.mouth, held[k], river.seed, river.receiver, river.join, tail, river.open, river.nodes,
+                river.ordinaryTail, river.kinds));
         }
         return result;
     }
 
     /** The new rows, once more with the bends, the stored bands of all rivers, and the workspaces of the longest rivers, one for each
      * lane. The trials of the joins, one at a time, take less than the workspaces that are free again by then. */
-    private static long bytes(List<River> rivers, int lanes) {
-        int vertices = 0;
+    private static long bytes(List<River> rivers, int lanes, boolean bends, boolean byPlace) {
         long bytes = 0;
         long[] workspaces = new long[rivers.size()];
-        double left = Double.POSITIVE_INFINITY, top = left, right = Double.NEGATIVE_INFINITY, bottom = right;
         for (int k = 0; k < workspaces.length; k++) {
             River river = rivers.get(k);
-            int stations = CourseLine.stations(river.rows, river.mouth, river.held);
-            vertices = Math.addExact(vertices, river.rows[0].length);
+            int stations = bends ? river.rows[0].length : CourseLine.stations(river.rows, river.mouth, river.held);
             bytes += (2L * river.rows.length + 1) * AdaptiveLeaves.arrayBytes(8L * stations);
             workspaces[k] = CourseLine.workspaceBytes(stations);
-            for (double x : river.rows[CourseLine.X]) {
-                left = Math.min(left, x);
-                right = Math.max(right, x);
-            }
-            for (double z : river.rows[CourseLine.Z]) {
-                top = Math.min(top, z);
-                bottom = Math.max(bottom, z);
+            if (bends) {
+                // The live mesh, lane snapshot, indexed arms and rounded trial. Up to three lengths in the settled profile.
+                // The ordinary reference stays in the separate grant for the fitted network.
+                workspaces[k] += 104 * AdaptiveLeaves.arrayBytes(8L * stations) + 4 * AdaptiveLeaves.arrayBytes(8L * ((stations + 63) / 64));
+                bytes += 16 * AdaptiveLeaves.arrayBytes(8L * stations);
+                if (METRICS) bytes += AdaptiveLeaves.arrayBytes(stations);
             }
         }
-        if (vertices == 0) return 0;
+        if (rivers.isEmpty()) return 0;
+        if (bends) {
+            bytes += AdaptiveLeaves.arrayBytes(8L * lanes) + lanes * (80L + AdaptiveLeaves.arrayBytes(16));
+        }
+        if (byPlace) {
+            bytes += 4 * AdaptiveLeaves.arrayBytes(4L * (rivers.size() + 2)) + AdaptiveLeaves.arrayBytes(32L * rivers.size());
+        }
         Arrays.sort(workspaces);
         for (int k = 1; k <= lanes; k++) bytes += workspaces[workspaces.length - k];
-        return bytes + CourseNeighbours.bytes(rivers.size(), vertices, right - left, bottom - top);
+        return bytes + RiverWork.bytes(rivers.size());
     }
 
     /**
@@ -156,52 +202,99 @@ final class RiverCourses {
     static Applied apply(ChannelNetwork network, CourseRules rules, CourseLine.Ground ground,
                                       CourseJoins.Certificate certificate, RowParallel workers, LongConsumer scratch,
                                       SolveControl control) {
+        if (rules.valley == null) return publish(network, rules, ground, certificate, workers, scratch, control);
+        // The same loan covers the final sweeps and oxbows until the network takes them.
+        try {
+            return publish(network, rules, ground, certificate, workers, bytes -> {
+                if (bytes != 0) scratch.accept(bytes);
+            }, control);
+        } finally {
+            scratch.accept(0);
+        }
+    }
+
+    private static Applied publish(ChannelNetwork network, CourseRules rules, CourseLine.Ground ground,
+                                   CourseJoins.Certificate certificate, RowParallel workers, LongConsumer scratch,
+                                   SolveControl control) {
         long started = System.nanoTime(), cpu = EvolutionMetrics.coordinator();
         var log = org.apache.logging.log4j.LogManager.getLogger("ReTerraForged");
         List<Stream> streams = network.streams;
         var rivers = new River[streams.size()];
+        boolean typed = rules.valley != null && RiverPieces.TYPES.on();
         for (int k = 0; k < rivers.length; k++) {
             control.check();
-            rivers[k] = river(network, streams.get(k), rules);
+            var s = streams.get(k);
+            rivers[k] = river(network, s, rules, typed ? s.kinds : null);
         }
         var drawn = new CourseLine.Drawn[rivers.length];
         var courses = draw(Arrays.asList(rivers), drawn, rules, ground, certificate, workers, scratch, control);
         if (!courses.lost.isEmpty()) return new Applied(courses.lost, null);
         var joins = courses.joins;
         var census = new CourseLine.Census();
+        var motion = rules.valley == null ? null : new CourseLog();
+        if (motion != null) network.sweptNodes = new int[rivers.length][];
         for (int k = 0; k < drawn.length; k++) {
             Stream s = streams.get(k);
             if (drawn[k] == null) census.addHeld(s.length);
             else census.add(drawn[k].census());
+            if (drawn[k] != null && drawn[k].trace() != null) {
+                var trace = drawn[k].trace();
+                motion.add(trace.log());
+                network.sweptNodes[k] = trace.swept();
+                network.cutoffs.addAll(trace.cuts());
+            }
             double[][] rows = joins.rows(k);
             s.mouthVertex = joins.index(k)[s.mouthVertex];
             ChannelNetwork.setProfile(s, rows);
-            s.length = ChannelNetwork.arc(rows)[s.x.length - 1];
+            double[] along = ChannelNetwork.arc(rows);
+            s.length = along[s.x.length - 1];
+            if (METRICS && motion != null && drawn[k] != null && drawn[k].trace() != null) {
+                motion.wide(drawn[k].trace().log(), rows, along, s.mouthVertex);
+            }
             if (rivers[k].receiver < 0) continue;
             s.joinStation = joins.join(k);
+            if (motion != null || joins.bend(k) >= 0) s.joinWater = s.water[s.mouthVertex];
             if (joins.bend(k) < 0) {
                 log.info("Confluence stream={} receiver={} keeps its place at ({}, {})", k, s.receivingStream,
                     s.x[s.mouthVertex], s.z[s.mouthVertex]);
                 continue;
             }
-            s.joinWater = s.water[s.mouthVertex];
             s.terminalRepairStart = s.param[joins.bend(k)];
         }
+        if (motion != null) CourseOxbows.finish(network, drawn, rules, ground, courses.bands);
+        if (METRICS && motion != null) motion.pools(network, drawn);
         var refused = refusals(census);
         String summary = summary(census, refused, rivers.length, System.nanoTime() - started, EvolutionMetrics.coordinator() - cpu)
-            + summary(rivers, courses);
+            + summary(rivers, courses) + (motion == null ? "" : motion.summary() + joins.rounding);
         log.info("River courses {}", summary);
         if (METRICS) System.err.println("RTF_COURSES " + summary);
         return new Applied(List.of(), refused);
     }
 
+    /** A two-point lattice hop contains no surveyed interior. Dropping the hold also drops the axis
+     * from the list used for publication, whether or not a gorge causes a second drawing. */
+    private static boolean latticeLink(ChannelNetwork.PhaseLink link, CourseTerrain valley) {
+        var span = link.span();
+        if (span == null || span.size() != 2) return false;
+        double step = valley.lattice().spacing;
+        double dx = Math.abs(span.x(1) - span.x(0)), dz = Math.abs(span.z(1) - span.z(0));
+        return Math.max(dx, dz) == step && (dx == 0 || dz == 0 || dx == dz)
+            && (span.x(0) - valley.originX()) % step == 0 && (span.z(0) - valley.originZ()) % step == 0;
+    }
+
     /** What the course of a stream may move: all but its source, committed corridors and its last point in the sea or a lake. Both
      * ends keep their point and not their direction. */
-    private static River river(ChannelNetwork network, Stream s, CourseRules rules) {
+    private static River river(ChannelNetwork network, Stream s, CourseRules rules, RiverKinds kinds) {
         double[][] rows = ChannelNetwork.profile(s);
         double[] arc = ChannelNetwork.arc(rows);
         int seed = ChannelNetwork.noiseSeed(network.params, s);
         var held = new BitSet();
+        if (rules.valley != null && rules.valley.gorges() != null) rules.valley.gorges().hold(s, held);
+        if (rules.valley != null && !s.phaseLinks.isEmpty()) {
+            int before = s.phaseLinks.size();
+            s.phaseLinks = s.phaseLinks.stream().filter(link -> !latticeLink(link, rules.valley)).toList();
+            network.committedFineSpans -= before - s.phaseLinks.size();
+        }
         for (var link : s.phaseLinks) {
             held.set(ChannelNetwork.atOrBefore(s.param, link.start()), ChannelNetwork.atOrAfter(s.param, link.end()) + 1);
         }
@@ -209,14 +302,15 @@ final class RiverCourses {
             int last = arc.length - 1;
             if (s.terminalRepairStart <= s.param[last]) held.set(ChannelNetwork.atOrAfter(s.param, s.terminalRepairStart), last + 1);
             if (s.approachRefused) held.set(0, last + 1);
-            return new River(rows, last, held, seed, -1, -1);
+            return new River(rows, rules.valley == null ? last : s.mouthVertex, held, seed, -1, -1, -1, false, s.nodes, -1, kinds);
         }
         double width = network.streams.get(s.receivingStream).width[s.joinStation];
         // A join that keeps its place holds the rest of the line, so the approach that was certified lies in it.
-        int tail = Math.min(ChannelNetwork.atOrBefore(arc, arc[s.mouthVertex] - rules.join(width)),
-            ChannelNetwork.atOrAfter(s.param, s.terminalRepairStart));
-        tail = Math.max(0, Math.max(tail, held.previousSetBit(s.mouthVertex - 1)));
-        return new River(rows, s.mouthVertex, held, seed, s.receivingStream, s.joinStation, tail, s.approachOpen);
+        int start = ChannelNetwork.atOrAfter(s.param, s.terminalRepairStart);
+        int pin = Math.max(0, held.previousSetBit(s.mouthVertex - 1));
+        int tail = Math.max(pin, Math.min(start, ChannelNetwork.atOrBefore(arc, arc[s.mouthVertex] - rules.join(width))));
+        int ordinary = Math.max(pin, Math.min(start, ChannelNetwork.atOrBefore(arc, arc[s.mouthVertex] - rules.ordinaryJoin(width))));
+        return new River(rows, s.mouthVertex, held, seed, s.receivingStream, s.joinStation, tail, s.approachOpen, s.nodes, ordinary, kinds);
     }
 
     private static Map<String, Integer> refusals(CourseLine.Census census) {

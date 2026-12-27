@@ -99,6 +99,7 @@ final class TerraceCompiler {
         byte[] levels = new byte[n];
         Order[] order = new Order[n];
         var stations = new HashMap<Station, Order>();
+        double leastWidth = RiverPieces.LEVEES.on() ? 8 : TerraceClasses.MIN_WIDTH;
         int prior = -1;
         for (int i = 0; i < n; i++) {
             int node = nodes[i] = floors.node(i);
@@ -110,7 +111,7 @@ final class TerraceCompiler {
             }
             prior = node;
             if (key.epoch() - epoch < settings.terraceAbandonmentSteps() || !live.reached(i) ||
-                !(live.channelWidth(i) >= TerraceClasses.MIN_WIDTH) || live.station(i) < 0 ||
+                !(live.channelWidth(i) >= leastWidth) || live.station(i) < 0 ||
                 live.basin(i) < 0 || live.reach(i) < 0 ||
                 !live.reconciles(floors.sourceBasin(i), floors.sourceReach(i), live.basin(i), live.reach(i))) continue;
             double oldScale = history.scaleAt(epoch);

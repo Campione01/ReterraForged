@@ -1,0 +1,8 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "com.finndog.moogs_structures.mixins.terrainadaptation",
+	"compatibilityLevel": "JAVA_17",
+	"mixins": ["BeardifierMixin"],
+	"injectors": {"defaultRequire": 1}
+}

@@ -42,6 +42,7 @@ public final class TerraceClasses {
         byte[] marks = null;
         java.util.BitSet left = rememberLeft ? new java.util.BitSet() : null;
         int detached = 0;
+        boolean levees = RiverPieces.LEVEES.on();
         for (int i = 0; i < lattice.size; i++) {
             int flags = state.flags[i];
             if ((flags & (NodeFlags.FIXED | NodeFlags.LAKE_OUTLET | NodeFlags.FLOODPLAIN)) != NodeFlags.FLOODPLAIN
@@ -66,7 +67,9 @@ public final class TerraceClasses {
             if (above > 10.0) row[3]++;
             if (above > 20.0) row[4]++;
 
-            if (width < MIN_WIDTH || step > record.steps - ABANDONED_STEPS
+            RiverKinds kinds = network.streams.get(river).kinds;
+            if (levees && kinds != null && kinds.gorgeAt(indexOfNode[pathNode])) continue;
+            if (width < (levees ? 8 : MIN_WIDTH) || step > record.steps - ABANDONED_STEPS
                 || Math.min((double) record.height(i) - bank, above) < MIN_HEIGHT) continue;
             if (marks == null) marks = new byte[lattice.size];
             marks[i] = (byte) ((band << 2) | 3);

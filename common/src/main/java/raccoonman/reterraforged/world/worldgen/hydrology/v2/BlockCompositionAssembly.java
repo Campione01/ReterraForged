@@ -53,7 +53,11 @@ public final class BlockCompositionAssembly {
     public record Measured(Geometry geometry, int occupied, int wet) implements OutputCounts {}
     public record Joint(int vertices, long activeBytes, int sections, int safety, int treadColumns, int proposals,
                         int parcels, int treadGroups, int optionalGroups) implements OutputCounts {}
-    public record Assembled(int columns, int sections, long rowBytes, int parcels, boolean external) implements OutputCounts {}
+    public record Assembled(int columns, int sections, long rowBytes, int parcels, boolean external, boolean geometryOnly) implements OutputCounts {
+        public Assembled(int columns, int sections, long rowBytes, int parcels, boolean external) {
+            this(columns, sections, rowBytes, parcels, external, false);
+        }
+    }
     public record Finished(Assembled input, long retainedBytes) implements OutputCounts {}
 
     private enum NoLease implements Lease { INSTANCE }
@@ -167,12 +171,13 @@ public final class BlockCompositionAssembly {
         long segment = Math.min(room, 71L * sections + 225L * (columns - sections));
         long log = BlockFacts.editLogBound(225L * (columns - sections));
         long bank = Settlement.bytes(parcels);
-        long cache = BlockFacts.materialCacheBytes(columns);
+        boolean geometryOnly = RiverPieces.SURFACE.on();
+        long cache = geometryOnly ? 0 : BlockFacts.materialCacheBytes(columns);
         long old = BlockFacts.packedBound(columns, segment);
         long output = BlockFacts.packedBound(columns, room);
         long assembly = Math.addExact(profile, work + bank + runs + log + old + cache);
-        long other = runs + bank + cache + SurfaceMaterial.nativeScratchBytes();
-        return new OutputBytes(profile, assembly, output, other, segment, true, d.owned <= Integer.MAX_VALUE);
+        long other = runs + bank + cache + (geometryOnly ? 0 : SurfaceMaterial.nativeScratchBytes());
+        return new OutputBytes(profile, assembly, output, other, geometryOnly ? 0 : segment, true, d.owned <= Integer.MAX_VALUE);
     }
 
     private static OutputBytes material(OutputDomain domain, Assembled rows, long room, long runs,
@@ -182,6 +187,8 @@ public final class BlockCompositionAssembly {
                 || rows.parcels > 1L + domain.nodes || rows.rowBytes < 47L * c + 24L * rows.sections
                 || rows.rowBytes > room || rows.rowBytes > 71L * rows.sections + 225L * (c - rows.sections)) return noProof();
         boolean finished = retained >= 0;
+        if (rows.geometryOnly) return new OutputBytes(0, 0, finished ? retained : BlockFacts.packedBound(maxColumns, room),
+            runs + Settlement.bytes(rows.parcels), 0, true, true);
         long input = rows.external ? (finished ? 0 : BlockFacts.materialCacheBytes(c))
             : BlockFacts.packedBound(c, rows.rowBytes);
         long output = finished ? retained : BlockFacts.packedBound(c, room);
@@ -317,7 +324,8 @@ public final class BlockCompositionAssembly {
         }
         var facts = result.facts();
         owner.outputCounts(new Assembled(facts.columns().size(), sections, facts.encodedBytes() - Integer.BYTES,
-            ((Settlement) result.reservations()).nodes.length, facts.columns() instanceof BlockFacts.MaterialView));
+            ((Settlement) result.reservations()).nodes.length, facts.columns() instanceof BlockFacts.MaterialView,
+            GeometryRows.enabled(form.header.read)));
         return result;
     }
 
@@ -481,8 +489,9 @@ public final class BlockCompositionAssembly {
         if (base instanceof PublicationSurvey source) source.stage("DRY_MATERIAL");
         dryMaterials(form, input, rows, control);
         input.surveyed.close();
-        var facts = CompositionRows.pack(rows, Lease.of(base));
-        if (base instanceof MaterialPlan planSource) planSource.materialColumns(facts.columns());
+        boolean geometry = GeometryRows.enabled(form.header.read);
+        var facts = geometry ? GeometryRows.pack(rows, base, control) : CompositionRows.pack(rows, Lease.of(base));
+        if (!geometry && base instanceof MaterialPlan planSource) planSource.materialColumns(facts.columns());
         return new Result(facts, reservations, firstFailure,
             shortfalls, fallbackGroups, input.retainedJoins.size(), withdrawn,
             wetland[0], wetland[1], wetland[2]);
@@ -543,8 +552,9 @@ public final class BlockCompositionAssembly {
         private final SolveControl control;
         private final Round6Contracts.PointFacts point;
         private final FluvialReader.PointDetail detail;
-        private final BlockSample adjacent = new BlockSample();
-        private final int[] cardinal = new int[4];
+        private final boolean geometry;
+        private final BlockSample adjacent;
+        private final int[] cardinal;
         private PublicationSurvey survey;
         private int[] coordinates;
         private int used;
@@ -553,6 +563,9 @@ public final class BlockCompositionAssembly {
 
         DryBatch(ExactBase input, Rows rows, SolveControl control) {
             this.input = input;
+            geometry = GeometryRows.enabled(input.reader.header().read);
+            adjacent = geometry ? null : new BlockSample();
+            cardinal = geometry ? null : new int[4];
             // Assembly scratch retires this batch's final detail and paired output together.
             this.detail = FluvialReader.PointDetail.open(input.lease);
             this.point = this.detail.point();
@@ -582,7 +595,7 @@ public final class BlockCompositionAssembly {
             if (used == 0) return;
             survey.materialBatch(coordinates, used, () -> {
                 // The batch has rendered, so no renderer needs the credit that the samples borrow until it ends.
-                try (var ahead = DryAhead.open(survey, used / 2, input.reader, input.state, input.quantizer)) {
+                try (var ahead = geometry ? null : DryAhead.open(survey, used / 2, input.reader, input.state, input.quantizer)) {
                     if (ahead != null) ahead.fill(coordinates);
                     for (int i = 0; i < used; i += 2) {
                         control.check();
@@ -599,6 +612,11 @@ public final class BlockCompositionAssembly {
             if (rows.containsKey(key)) return;
             double raw = input.base.height(x, z);
             if (!Double.isFinite(raw)) return;
+            if (geometry) {
+                input.reader.sampleCover(x, z, raw, detail, input.quantizer);
+                if (dry(point)) GeometryRows.deposit(input.state, rows, survey, x, z, point, detail);
+                return;
+            }
             int top;
             List<SurfaceMaterial.Layer> layers;
             if (ahead != null && ahead.holds(candidate, DryAhead.CENTRE, raw)) {

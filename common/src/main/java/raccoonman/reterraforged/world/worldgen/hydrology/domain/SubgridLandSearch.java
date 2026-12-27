@@ -17,10 +17,14 @@ public final class SubgridLandSearch {
 	private static final int SIDE = 2 * MAX_STEPS + 1;
 	private static final int MAX_LAND_NODES = 1 + 2 * MAX_STEPS * (MAX_STEPS + 1);
 	private static final int[][] STEPS = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+	/** Orders after every aligned sample. */
+	private static final long NO_DONOR = Long.MAX_VALUE;
 	private final TerrainSurfaceSampler.Sample sample = new TerrainSurfaceSampler.Sample();
 	private final boolean reverseTraversal;
 	private byte[] seen;
 	private int[] queue;
+	/** Marks the points of the running search in {@link #seen}; any other value there is from an earlier search. */
+	private byte mark;
 
 	public record Hit(int x, int z, int steps) {}
 
@@ -52,14 +56,24 @@ public final class SubgridLandSearch {
 		if (this.seen == null) {
 			this.seen = new byte[SIDE * SIDE];
 			this.queue = new int[MAX_LAND_NODES];
-		} else Arrays.fill(this.seen, (byte) 0);
+		}
+		if (++this.mark == 0) {
+			Arrays.fill(this.seen, (byte) 0);
+			this.mark = 1;
+		}
+		return this.flood(x, z, terrain, ownership, cancelled);
+	}
+
+	// Kept apart from the allocation above. The JIT compiles these loops during a worker's first search and would throw the code
+	// away at the second one, whose arrays exist.
+	private Result flood(int x, int z, TerrainSurfaceSampler terrain, OwnedSite ownership, BooleanSupplier cancelled) {
 		int start = MAX_STEPS * SIDE + MAX_STEPS;
-		this.seen[start] = 1;
+		this.seen[start] = this.mark;
 		this.queue[0] = start;
 		int head = 0, tail = 1, samples = 1, ownershipChecks = 0, completed = 0;
 		for (int distance = 0; head < tail && distance <= MAX_STEPS; distance++) {
 			int end = tail;
-			Hit best = null;
+			long best = NO_DONOR;
 			// Finish the complete shortest layer before expanding any of it or choosing among tied donors.
 			for (int i = head; i < end; i++) {
 				check(cancelled);
@@ -69,10 +83,12 @@ public final class SubgridLandSearch {
 				ownershipChecks++;
 				boolean owned = ownership.owned(bx, bz);
 				check(cancelled);
-				if (owned && (best == null || bx < best.x() || bx == best.x() && bz < best.z())) best = new Hit(bx, bz, distance);
+				if (owned) best = Math.min(best, order(bx, bz));
 			}
 			completed = distance;
-			if (best != null || distance == MAX_STEPS) return new Result(best, completed, tail, samples, ownershipChecks);
+			if (best != NO_DONOR || distance == MAX_STEPS) {
+				return new Result(best == NO_DONOR ? null : hit(best, distance), completed, tail, samples, ownershipChecks);
+			}
 			for (int i = head; i < end; i++) {
 				check(cancelled);
 				int node = this.queue[i], localX = node % SIDE, localZ = node / SIDE;
@@ -81,8 +97,8 @@ public final class SubgridLandSearch {
 					int nx = localX + step[0], nz = localZ + step[1];
 					if (nx < 0 || nz < 0 || nx >= SIDE || nz >= SIDE) continue;
 					int next = nz * SIDE + nx;
-					if (this.seen[next] != 0) continue;
-					this.seen[next] = 1;
+					if (this.seen[next] == this.mark) continue;
+					this.seen[next] = this.mark;
 					long bx = (long) x + nx - MAX_STEPS, bz = (long) z + nz - MAX_STEPS;
 					if (bx < Integer.MIN_VALUE || bx > Integer.MAX_VALUE || bz < Integer.MIN_VALUE || bz > Integer.MAX_VALUE) continue;
 					check(cancelled);
@@ -97,6 +113,11 @@ public final class SubgridLandSearch {
 		check(cancelled);
 		return new Result(null, completed, tail, samples, ownershipChecks);
 	}
+
+	/** The smaller signed x comes first, then the smaller signed z. */
+	private static long order(int x, int z) { return ((long) x << 32) + ((long) z - Integer.MIN_VALUE); }
+
+	private static Hit hit(long order, int steps) { return new Hit((int) (order >> 32), (int) order + Integer.MIN_VALUE, steps); }
 
 	private static void check(BooleanSupplier cancelled) {
 		if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) throw new CancellationException("Subgrid LAND search cancelled");

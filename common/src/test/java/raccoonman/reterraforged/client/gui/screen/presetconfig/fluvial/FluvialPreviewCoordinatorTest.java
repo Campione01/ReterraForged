@@ -60,6 +60,50 @@ class FluvialPreviewCoordinatorTest {
 	}
 
 	@Test
+	void aResultIsOnlyOldForThePresetItWasComputedFor() {
+		this.coordinator.editing("first");
+		FakeResult result = this.readyWith("hash-1");
+		assertTrue(this.coordinator.hasResult());
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
+
+		this.coordinator.editing("second");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.NO_RESULT, this.coordinator.state(), "nothing has been computed for it yet");
+		assertFalse(this.coordinator.hasResult());
+		this.coordinator.updateDraft(true, DRAFT);
+		assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "the very same land needs no second computation");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.NO_RESULT, this.coordinator.state());
+
+		assertTrue(this.coordinator.start(this.computation));
+		this.computation.last().completion.completeExceptionally(new IllegalStateException("broken"));
+		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state(), "its own failure is shown, not the result of the other one");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state(), "and stays");
+
+		this.coordinator.editing("first");
+		this.coordinator.updateDraft(true, DRAFT);
+		assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "the first preset has its result back");
+		assertEquals(0, result.released.get());
+	}
+
+	@Test
+	void aResultGoesWithItsPresetToAnotherName() {
+		this.coordinator.editing("shipped");
+		this.readyWith("hash-1");
+		this.coordinator.renamed("shipped", "copy");
+		this.coordinator.editing("copy");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.STALE, this.coordinator.state(), "still its own, only old");
+
+		this.coordinator.editing("shipped");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.NO_RESULT, this.coordinator.state(), "nothing has been computed for whichever has the old name now");
+		assertFalse(this.coordinator.hasResult());
+	}
+
+	@Test
 	void aChangedIdentityMarksStaleAndStopsDrawingAndRevertingRestoresReady() {
 		FakeResult result = this.readyWith("hash-1");
 		assertNotNull(this.coordinator.drawnOverlay());
@@ -71,7 +115,6 @@ class FluvialPreviewCoordinatorTest {
 			assertNull(this.coordinator.drawnOverlay(), "a stale result is not drawn");
 			assertEquals(FluvialPreviewCoordinator.NO_OVERLAY, this.coordinator.drawnIdentity());
 			assertFalse(this.coordinator.readyFor(changed));
-			assertTrue(this.coordinator.masksPreview());
 			this.coordinator.updateDraft(true, DRAFT);
 			assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "reverted: READY without a new run");
 			assertNotNull(this.coordinator.drawnOverlay());
@@ -139,14 +182,12 @@ class FluvialPreviewCoordinatorTest {
 		this.coordinator.cancel();
 		assertTrue(first.cancelled, "the run is asked to stop");
 		assertEquals(FluvialPreviewState.CANCELLING, this.coordinator.state());
-		assertNull(this.coordinator.takeCancellationOutcome(), "a cancel request is not a completed cancellation");
 		first.progress.accept(new FluvialProgressSnapshot(1, 1, FluvialPreparationStage.SAMPLING, 0.5D, 0.6D, 20L, 100L));
 		assertEquals(0.4D, this.coordinator.progress().totalProgress(), "progress is frozen while cancelling");
 		FakeResult late = new FakeResult("late", DRAFT);
 		first.completion.complete(late);
 		assertEquals(FluvialPreviewState.CANCELLED, this.coordinator.state(), "no previous result: CANCELLED");
 		assertEquals(1, late.released.get(), "a result that arrives after Cancel is released, not published");
-		this.assertCancellationOutcome(false);
 
 		this.coordinator.start(this.computation);
 		this.publish(this.computation.last(), "hash-1");
@@ -154,30 +195,11 @@ class FluvialPreviewCoordinatorTest {
 		this.coordinator.cancel();
 		this.computation.last().completion.completeExceptionally(new CancellationException());
 		assertEquals(FluvialPreviewState.READY, this.coordinator.state(), "with a previous current result: READY");
-		this.assertCancellationOutcome(true);
 		this.coordinator.start(this.computation);
 		this.coordinator.cancel();
 		this.coordinator.updateDraft(true, OTHER_SETTINGS);
 		this.computation.last().completion.completeExceptionally(new IllegalStateException("stopped"));
 		assertEquals(FluvialPreviewState.STALE, this.coordinator.state(), "re-evaluated against the draft of now");
-		this.assertCancellationOutcome(false);
-	}
-
-	@Test
-	void cancellationDoesNotSayThePreviousResultIsShownIfItBecameStaleBeforeTheToast() {
-		this.readyWith("hash-1");
-		assertTrue(this.coordinator.start(this.computation));
-		this.coordinator.cancel();
-		this.computation.last().completion.completeExceptionally(new CancellationException());
-		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
-		this.coordinator.updateDraft(true, OTHER_SETTINGS);
-		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
-		this.assertCancellationOutcome(false);
-	}
-
-	private void assertCancellationOutcome(boolean previousResultShown) {
-		assertEquals(new FluvialPreviewCoordinator.CancellationOutcome(previousResultShown), this.coordinator.takeCancellationOutcome());
-		assertNull(this.coordinator.takeCancellationOutcome(), "only one consumer gets the cancellation");
 	}
 
 	@Test
@@ -204,14 +226,15 @@ class FluvialPreviewCoordinatorTest {
 		assertTrue(this.computation.last().completion.completeExceptionally(new CompletionException(failure)));
 		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
 		assertTrue(this.coordinator.hasResult());
-		assertTrue(this.coordinator.masksPreview());
+		assertTrue(this.coordinator.failedWithThisDraft());
 		assertNull(this.coordinator.drawnResult());
 		assertEquals("changed settings failed", this.coordinator.error());
 		assertSame(failure, this.coordinator.failure());
-		assertFalse(this.coordinator.display().draftBound(), "An ordinary failure uses the regular toast");
+		assertFalse(this.coordinator.display().draftBound(), "An ordinary failure is kept for every draft");
 		assertEquals(0, previous.released.get());
 
 		this.coordinator.updateDraft(true, DRAFT);
+		assertFalse(this.coordinator.failedWithThisDraft(), "other settings have failed");
 		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
 		assertEquals("changed settings failed", this.coordinator.error());
 		assertSame(failure, this.coordinator.failure());
@@ -228,6 +251,33 @@ class FluvialPreviewCoordinatorTest {
 			assertNull(this.coordinator.failure());
 			return this.computation.start(draft, progress);
 		}));
+	}
+
+	@Test
+	void onlyThePreviewOnDisplayIsWaitedFor() {
+		for (boolean threeDimensional : new boolean[] { false, true }) {
+			this.coordinator.setPreviewsOnDisplay(!threeDimensional, threeDimensional);
+			this.coordinator.updateDraft(true, DRAFT);
+			this.coordinator.start(this.computation);
+			String hash = "3D " + threeDimensional;
+			this.computation.last().completion.complete(new FakeResult(hash, DRAFT));
+			this.coordinator.frameShown(!threeDimensional, hash);
+			assertEquals(FluvialPreviewState.PUBLISHING, this.coordinator.state(), "a last frame of the one that has gone does not count");
+			this.coordinator.frameShown(threeDimensional, hash);
+			assertEquals(FluvialPreviewState.READY, this.coordinator.state());
+		}
+	}
+
+	@Test
+	void aSwitchToAPreviewThatHasShownTheResultPublishesIt() {
+		this.coordinator.updateDraft(true, DRAFT);
+		this.coordinator.start(this.computation);
+		this.computation.last().completion.complete(new FakeResult("hash-1", DRAFT));
+		this.coordinator.setPreviewsOnDisplay(true, false);
+		this.coordinator.frameShown(true, "hash-1");
+		assertEquals(FluvialPreviewState.PUBLISHING, this.coordinator.state());
+		this.coordinator.setPreviewsOnDisplay(false, true);
+		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
 	}
 
 	@Test

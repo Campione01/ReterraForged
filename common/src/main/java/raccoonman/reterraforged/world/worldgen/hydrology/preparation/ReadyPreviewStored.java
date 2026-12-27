@@ -6,7 +6,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ShoreCurve;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreRefinement.WetColumn;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverSection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -35,14 +37,22 @@ final class ReadyPreviewStored {
 	static final class Sample {
 		private final BlockSample classification = new BlockSample();
 		double height, correction, water, channelWidth;
+		short columnClass;
 		WetKind wet;
 		BlockFacts.Column column;
 	}
 
-	boolean sample(int x, int z, Sample out) {
-		if (x < this.island.minX() || x > this.island.maxX() || z < this.island.minZ() || z > this.island.maxZ()) return false;
+	boolean contains(int x, int z) {
+		return x >= this.island.minX() && x <= this.island.maxX() && z >= this.island.minZ() && z <= this.island.maxZ();
+	}
+
+	boolean hasTable() { return this.vectors.table != null; }
+
+	boolean sample(int x, int z, Sample out, double base) {
+		if (!this.contains(x, z)) return false;
 		var tiles = this.island.tiles();
-		if (tiles == null) return this.sampleInMemory(x, z, out);
+		if (this.hasTable()) return this.sampleInMemory(x, z, out, base);
+		if (tiles == null) return this.sampleInMemory(x, z, out, this.header.seaLevel + 1.0);
 
 		double u = (x - this.header.originX) * this.inverseSpacing;
 		double v = (z - this.header.originZ) * this.inverseSpacing;
@@ -87,10 +97,9 @@ final class ReadyPreviewStored {
 		return this.applyColumn(x, z, out);
 	}
 
-	private boolean sampleInMemory(int x, int z, Sample out) {
-		// In-memory fixed overlays expose their stored reader. The editor opens verified raster files for published READY results.
+	private boolean sampleInMemory(int x, int z, Sample out, double base) {
 		var point = out.classification;
-		this.island.reader().sampleForClassification(x, z, this.header.seaLevel + 1.0, point);
+		this.island.reader().sampleForClassification(x, z, Double.isFinite(base) ? base : -UNKNOWN_FLOOR, point);
 		if (!point.owned) return false;
 		out.water = point.water;
 		out.height = Double.isFinite(point.water) ? point.bed : Double.NaN;
@@ -98,6 +107,7 @@ final class ReadyPreviewStored {
 		out.channelWidth = point.channelWidth;
 		out.wet = Double.isFinite(point.water) ? switch (point.landform) {
 			case BlockSample.CHANNEL -> WetKind.RIVER;
+			case BlockSample.DELTA_ARM -> this.hasTable() ? WetKind.RIVER : WetKind.DRY;
 			case BlockSample.LAKE -> WetKind.LAKE;
 			case BlockSample.SEA -> WetKind.SEA;
 			case BlockSample.OPEN_BRANCH -> WetKind.OPEN_BRANCH;
@@ -105,7 +115,11 @@ final class ReadyPreviewStored {
 			case BlockSample.WETLAND -> WetKind.WETLAND;
 			default -> WetKind.DRY;
 		} : WetKind.DRY;
-		return this.applyColumn(x, z, out);
+		if (!this.hasTable()) return this.applyColumn(x, z, out);
+		out.column = point.exactColumn != null && point.exactColumn.overridesPlacement() ? point.exactColumn : null;
+		out.columnClass = point.columnClass;
+		if (point.absolute || out.column != null || Double.isFinite(base)) out.height = point.height;
+		return true;
 	}
 
 	private boolean applyColumn(int x, int z, Sample out) {
@@ -127,7 +141,7 @@ final class ReadyPreviewStored {
 	 * @return whether a delta changed the column; only then height, water, width and wet kind of {@code out} are set
 	 */
 	boolean applyDelta(int x, int z, double height, double water, Sample out) {
-		if (this.vectors.deltas == null) return false;
+		if (this.vectors.deltas == null || this.hasTable()) return false;
 		if (!Double.isFinite(height)) {
 			if (!Double.isFinite(water)) return false;
 			height = UNKNOWN_FLOOR;
@@ -169,14 +183,14 @@ final class ReadyPreviewStored {
 			int segment = v.cellSegment[k];
 			int stream = v.kind == null ? -1 : v.streamOf(segment);
 			byte kind = stream < 0 ? ChannelVectors.KIND_ACTIVE : v.kind[stream];
-			if (kind == ChannelVectors.KIND_PALEOCHANNEL || kind == ChannelVectors.KIND_WETLAND && v.depth[v.start[stream]] == 0) continue;
+			if (stream >= 0 && v.isDry(stream)) continue;
 			double dx = v.x[segment] - x, dz = v.z[segment] - z;
 			double ex = v.x[segment + 1] - v.x[segment], ez = v.z[segment + 1] - v.z[segment];
 			double length = ex * ex + ez * ez;
 			double t = length == 0 ? 0 : Math.clamp(-(dx * ex + dz * ez) / length, 0.0, 1.0);
 			double px = dx + t * ex, pz = dz + t * ez;
-			double width = v.width[segment] + t * (v.width[segment + 1] - v.width[segment]);
-			double half = Math.max(width / 2.0, this.header.read.minHalfWidth);
+			double width = RiverSection.width(v, segment, t);
+			double half = RiverSection.halfWidth(width, this.header.read.minHalfWidth);
 			double distance = (px * px + pz * pz) / (half * half);
 			if (!(distance < nearest)) continue;
 			nearest = distance;
@@ -213,11 +227,8 @@ final class ReadyPreviewStored {
 		return north * (1.0 - v) + below * v < 0.0 ? level : Double.NaN;
 	}
 
-	private static double lakeDepth(StoredForm.Tile tile, int index, int lake, double level) {
-		double depth = tile.zFinal[index] * StoredForm.Z_QUANTUM - level;
-		if ((tile.flags[index] & StoredForm.LAKE) != 0 && tile.lake[index] == lake) return depth;
-		if ((tile.flags[index] & StoredForm.FILLED) != 0) return depth - 0.5;
-		return Math.max(0.0, depth);
+	private double lakeDepth(StoredForm.Tile tile, int index, int lake, double level) {
+		return ShoreCurve.corner(tile, index, lake - 1, level, this.header.read.floorShore);
 	}
 
 	private static double bilinear(short[] raster, int index, int east, int south, double u, double v) {

@@ -14,6 +14,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.ArchipelagoPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.OceanPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionCrossFade;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionFadeLanes;
@@ -52,6 +53,7 @@ public final class CensusTerrainBatch {
     private final float[] a, b, c, d;
     private final int[] regions;
     private final Points land, work;
+    private boolean placement;
 
     public CensusTerrainBatch(Heightmap map, int capacity) {
         this(map, capacity, null);
@@ -105,6 +107,21 @@ public final class CensusTerrainBatch {
 
     @SuppressWarnings("removal")
     void sample(Cell[] cells, float[] x, float[] z, int n, boolean lattice, boolean beach) {
+        sample(cells, x, z, n, lattice, beach, null, false);
+    }
+
+    /** Only the decision is returned. A certified lane has no publishable ground height. */
+    void ownership(Cell[] cells, float[] x, float[] z, int n, boolean[] dry) {
+        java.util.Arrays.fill(dry, 0, n, false);
+        sample(cells, x, z, n, false, false, dry, false);
+        map.finishSeabed(cells, n);
+        float shallow = map.controlPoints().shallowOcean, water = map.levels().water;
+        for (int i = 0; i < n; i++) dry[i] |= cells[i].continentEdge > shallow && cells[i].height > water;
+    }
+
+    @SuppressWarnings("removal")
+    void sample(Cell[] cells, float[] x, float[] z, int n, boolean lattice, boolean beach, boolean[] dry, boolean placement) {
+        this.placement = placement;
         if (n < 0 || n > tx.length || n > x.length || n > z.length || n > cells.length) {
             throw new IllegalArgumentException("batch length " + n);
         }
@@ -164,7 +181,7 @@ public final class CensusTerrainBatch {
             if (!(edge < plan.shallow)) land.add(i);
         }
         if (work.n != 0) deepOcean(cells);
-        if (land.n != 0) land(cells);
+        if (land.n != 0) land(cells, dry);
         if (plan.islands != null) islands(cells, n);
         for (int i = 0; i < n; i++) {
             Cell cell = cells[i];
@@ -172,6 +189,7 @@ public final class CensusTerrainBatch {
                 cell.coastalIslandRelief = 0.0F;
                 cell.continentEdgeBeforeBay = Float.NaN;
             }
+			if (map.ceiling() != null) cell.height = map.ceiling().apply(cell.height);
             if (map.shoreDepth() > 0.0F) {
                 cell.height = ShoreProfile.deepen(cell.height, map.levels().water, map.shoreDepth());
             }
@@ -223,8 +241,30 @@ public final class CensusTerrainBatch {
         }
     }
 
-    private void land(Cell[] cells) {
+    private void unresolved(Cell[] cells, boolean[] dry) {
+        var bounds = InlandTerrainBounds.ownership(map);
+        if (bounds == null) return;
+        long mountain = bounds.mountainRange(), border = bounds.borderRange();
+        int n = 0;
+        for (int j = 0; j < land.n; j++) {
+            int i = land.index[j];
+            Cell cell = cells[i];
+            float shore = cell.continentEdge > plan.inland ? 1 : plan.curve.apply((cell.continentEdge - plan.shallow) / plan.width);
+            if (bounds.aboveWater(cell, tx[i], tz[i], select[j], shore, mountain, border)) {
+                dry[i] = true;
+                continue;
+            }
+            land.index[n] = i;
+            land.x[n] = tx[i];
+            land.z[n] = tz[i];
+            select[n++] = select[j];
+        }
+        land.n = n;
+    }
+
+    private void land(Cell[] cells, boolean[] dry) {
         noise.eval(plan.control, land.x, land.z, 0, land.n, select);
+        if (dry != null) unresolved(cells, dry);
         int nr = 0;
         work.n = 0;
         for (int j = 0; j < land.n; j++) {
@@ -252,7 +292,8 @@ public final class CensusTerrainBatch {
             work.add(i);
         }
         if (work.n != 0) {
-            terrain(cells, work, plan.mountains, true);
+			if (plan.chain == null) terrain(cells, work, plan.mountains, true);
+			else mountainChain(cells, plan.chain);
             for (int j = 0; j < work.n; j++) {
                 if (select[j] > plan.high) continue;
                 int i = work.index[j];
@@ -268,6 +309,49 @@ public final class CensusTerrainBatch {
             cell.height = NoiseUtil.lerp(oceanHeight[i], cell.height, alpha);
         }
     }
+
+	/** Preserve the outer blend and evaluate the centre first wherever a regional profile fades into it. */
+	private void mountainChain(Cell[] cells, RegionalMountainPopulator chain) {
+		int n = work.n;
+		for (int j = 0; j < n; j++) {
+			int i = regions[j] = work.index[j];
+			if (!(select[j] < plan.midpoint)) cells[i].terrain = plan.mountains.type();
+		}
+		var profiles = chain.profiles();
+		mountainProfile(cells, n, chain, profiles.center());
+		mountainProfile(cells, n, chain, profiles.low());
+		mountainProfile(cells, n, chain, profiles.high());
+		System.arraycopy(regions, 0, work.index, 0, n);
+		work.n = n;
+	}
+
+	private void mountainProfile(Cell[] cells, int n, RegionalMountainPopulator chain, TerrainPopulator profile) {
+		boolean center = profile == plan.mountains;
+		work.n = 0;
+		for (int j = 0; j < n; j++) {
+			int i = regions[j];
+			Cell cell = cells[i];
+			boolean chosen = chain.profiles().select(cell.terrainRegionId) == profile;
+			if (center ? chosen || cell.terrainRegionEdge < 1 : chosen && cell.terrainRegionEdge > 0) work.add(i);
+		}
+		if (work.n == 0) return;
+		heights(work, profile);
+		for (int j = 0; j < work.n; j++) {
+			Cell cell = cells[work.index[j]];
+			float height = chain.limit(a[j]);
+			cell.height = center || cell.terrainRegionEdge >= 1 ? height
+				: chain.limit(NoiseUtil.lerp(cell.height, height, cell.terrainRegionEdge));
+		}
+		if (shapes(cells, work, profile) == 0) return;
+		for (int j = 0, k = 0; j < work.n; j++) {
+			Cell cell = cells[work.index[j]];
+			if (cell instanceof Cell.GeometrySample) continue;
+			float edge = cell.terrainRegionEdge;
+			cell.erosion = center || edge >= 1 ? c[k] : NoiseUtil.lerp(cell.erosion, c[k], edge);
+			cell.weirdness = center || edge >= 1 ? d[k] : NoiseUtil.lerp(cell.weirdness, d[k], edge);
+			k++;
+		}
+	}
 
     private void regionalRecipes(Cell[] cells, int remaining) {
         // Group by the selected weighted recipe instance. The common case takes one pass.
@@ -375,6 +459,7 @@ public final class CensusTerrainBatch {
      * @return the number of those points
      */
     private int shapes(Cell[] cells, Points p, TerrainPopulator recipe) {
+        if (placement) return 0;
         int ordinary = 0;
         for (int j = 0; j < p.n; j++) {
             if (cells[p.index[j]] instanceof Cell.GeometrySample) continue;
@@ -455,7 +540,7 @@ public final class CensusTerrainBatch {
     private record Plan(Islands islands, Ocean ocean, float shallow, float inland, float width,
                         Interpolation curve, Noise control, float low, float high, float range,
                         float midpoint, TerrainPopulator border, RegionCrossFade fade, RegionSelector selector,
-                        TerrainPopulator mountains) {
+						TerrainPopulator mountains, RegionalMountainPopulator chain) {
         // A subclass can override apply. Only bind the concrete native graph, retaining
         // the point sampler for custom blends and reversed thresholds. With a cross-fade
         // there is no border recipe.
@@ -476,8 +561,9 @@ public final class CensusTerrainBatch {
             if (!(node instanceof ContinentLerper2 outer) || outer.getClass() != ContinentLerper2.class
                     || !(outer.censusLower() instanceof ContinentLerper3 sea) || sea.getClass() != ContinentLerper3.class
                     || !(outer.censusUpper() instanceof Blender land) || land.getClass() != Blender.class
-                    || !(land.censusUpper() instanceof TerrainPopulator mountains)
                     || !(sea.censusLower() instanceof OceanPopulator deep)) return null;
+			RegionalMountainPopulator chain = land.censusUpper() instanceof RegionalMountainPopulator varied ? varied : null;
+			if (!((chain == null ? land.censusUpper() : chain.profiles().center()) instanceof TerrainPopulator mountains)) return null;
             TerrainPopulator border = null;
             CellPopulator recipes;
             if (fade != null) {
@@ -496,7 +582,7 @@ public final class CensusTerrainBatch {
                     sea.censusHigh(), sea.censusLowerRange(), sea.censusInterpolation());
             return new Plan(islands, ocean, outer.censusLow(), outer.censusHigh(), outer.censusRange(),
                     outer.censusInterpolation(), land.censusControl(), land.censusLow(), land.censusHigh(),
-                    land.censusRange(), land.censusMidpoint(), border, fade, selector, mountains);
+                    land.censusRange(), land.censusMidpoint(), border, fade, selector, mountains, chain);
         }
     }
 }

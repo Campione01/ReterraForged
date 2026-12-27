@@ -159,7 +159,7 @@ public final class RealisticCreatePreflight {
 			var key = new RealisticCreateCheck.Key(packs.packs(), files, header[0].binding(), checked);
 			handedOver = true;
 			return RealisticCreateCheck.proceed(state, key, (progress) -> loader.verifyBundle(request(worldRoot, packs, checked, preset, noises), progress),
-				packs, new ScreenHost(minecraft, screen, state), pressed);
+				packs, new ScreenHost(minecraft, screen, state, ui.getSettings()), pressed);
 		} catch (IOException | RuntimeException unreadable) {
 			LOGGER.warn("Could not read the datapacks of the world being created; the REALISTIC check runs when it loads", unreadable);
 			return true;
@@ -195,8 +195,13 @@ public final class RealisticCreatePreflight {
 		return List.copyOf(listed);
 	}
 
+	/** Whether the screen still has the settings a check was made for. The game replaces them with every other seed, world type and datapack. */
+	static boolean stillCurrent(WorldCreationContext checked, WorldCreationUiState state) {
+		return state.getSettings() == checked;
+	}
+
 	/** The Create World screen as the full check's host: the check runs on a thread of its own and reports on the client thread. */
-	private record ScreenHost(Minecraft minecraft, CreateWorldScreen screen, RealisticCreateCheck.State state) implements RealisticCreateCheck.Host {
+	private record ScreenHost(Minecraft minecraft, CreateWorldScreen screen, RealisticCreateCheck.State state, WorldCreationContext checked) implements RealisticCreateCheck.Host {
 		@Override
 		public void later(long delayMillis, Runnable task) {
 			CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS, this.minecraft).execute(task);
@@ -238,7 +243,9 @@ public final class RealisticCreatePreflight {
 
 		@Override
 		public void create() {
-			((DatapackApplicationBridge) this.screen).reterraforged$create();
+			// Other settings may need no check at all, so Create would make a world nobody has asked for.
+			if (stillCurrent(this.checked, this.screen.getUiState())) ((DatapackApplicationBridge) this.screen).reterraforged$create();
+			else LOGGER.info("Create was not pressed again: the settings changed while the datapack was checked");
 		}
 	}
 

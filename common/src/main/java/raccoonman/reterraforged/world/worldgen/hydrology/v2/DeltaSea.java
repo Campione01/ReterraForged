@@ -45,7 +45,7 @@ final class DeltaSea {
     /** Copies the nodes. Runs on the thread that solves, which alone may ask whose sea it is. */
     DeltaSea(HydrologyInput in, DeltaMouths mouths, DeltaMouths.Mouth mouth) {
         this.in = in;
-        int half = Math.max(LEAST_HALF, Math.ceilDiv((int) Math.ceil(HALF_REACHES * mouth.reach()), DeltaColumns.CELL) * DeltaColumns.CELL);
+        int half = halfBlocks(mouth.reach());
         x0 = Math.floorDiv((int) Math.rint(mouth.x()) - half, DeltaColumns.CELL) * DeltaColumns.CELL;
         z0 = Math.floorDiv((int) Math.rint(mouth.z()) - half, DeltaColumns.CELL) * DeltaColumns.CELL;
         blocks = 2 * half;
@@ -71,17 +71,20 @@ final class DeltaSea {
         }
     }
 
-    private static double blocks(double reach) { return 2 * Math.max(LEAST_HALF, HALF_REACHES * reach + DeltaColumns.CELL); }
+    /** Half the side of the window for a delta with this reach, both in blocks: whole cells of {@link DeltaColumns}. */
+    static int halfBlocks(double reach) {
+        return Math.max(LEAST_HALF, Math.ceilDiv((int) Math.ceil(HALF_REACHES * reach), DeltaColumns.CELL) * DeltaColumns.CELL);
+    }
 
     /** Bytes of the copied nodes of a window with this reach. */
     static long nodeBytes(double spacing, double reach) {
-        double nodes = Math.ceil(blocks(reach) / spacing) + 4;
+        double nodes = Math.ceil(2 * halfBlocks(reach) / spacing) + 4;
         return (long) (9 * nodes * nodes) + 256;
     }
 
     /** Bytes of the squares of a window with this reach. */
     static long squareBytes(double reach) {
-        double squares = blocks(reach) / SQUARE;
+        double squares = 2 * halfBlocks(reach) / SQUARE;
         // Seven columns stay and as many work beside them while they are made. The wide squares are a quarter as many.
         return (long) (14 * Float.BYTES * squares * squares) + 1024;
     }

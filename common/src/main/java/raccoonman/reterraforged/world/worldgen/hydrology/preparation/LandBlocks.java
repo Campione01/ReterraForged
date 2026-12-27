@@ -5,6 +5,8 @@ import java.util.Arrays;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 
@@ -16,16 +18,21 @@ final class LandBlocks implements TerrainSurfaceSampler {
 	private static final int SHIFT = 3, SIDE = 1 << SHIFT, AREA = SIDE * SIDE;
 	// A search reaches 64 blocks to each side of its start.
 	private static final int WINDOW_SHIFT = 4, WINDOW_MASK = (1 << WINDOW_SHIFT) - 1;
-	private final Heightmap map;
 	private final TerrainBatch terrain;
+	private final GeodesicLandRegions.LandBits grid;
 	private final Cell[] cells = new Cell[AREA];
+	private final boolean[] dry = new boolean[AREA];
 	private final float[] xs = new float[AREA], zs = new float[AREA];
 	private final long[] keys = new long[1 << 2 * WINDOW_SHIFT], land = new long[1 << 2 * WINDOW_SHIFT];
 	private final boolean[] known = new boolean[1 << 2 * WINDOW_SHIFT];
 
 	LandBlocks(Heightmap map, TerrainBatch terrain) {
-		this.map = map;
+		this(map, terrain, null);
+	}
+
+	LandBlocks(Heightmap map, TerrainBatch terrain, GeodesicLandRegions.LandBits grid) {
 		this.terrain = terrain;
+		this.grid = grid;
 		Arrays.setAll(this.cells, i -> map.coastalProfile() == null ? new Cell() : new Cell.GeometrySample());
 	}
 
@@ -44,18 +51,18 @@ final class LandBlocks implements TerrainSurfaceSampler {
 	}
 
 	private long read(int left, int top) {
-		for (int i = 0; i < AREA; i++) {
-			this.cells[i].reset();
-			this.xs[i] = left + (i & SIDE - 1);
-			this.zs[i] = top + (i >> SHIFT);
+		// Only the first column of an aligned 8-square can be on the 16-grid.
+		int step = CanonicalLandmassResolver.CONNECTION_SPACING;
+		int first = grid != null && left % step == 0 && top % step == 0 ? grid.peek(left / step, top / step) : -1;
+		int skip = first < 0 ? 0 : 1;
+		for (int i = skip; i < AREA; i++) {
+			this.cells[i - skip].reset();
+			this.xs[i - skip] = left + (i & SIDE - 1);
+			this.zs[i - skip] = top + (i >> SHIFT);
 		}
-		this.terrain.surface(this.cells, this.xs, this.zs, AREA);
-		this.map.finishSeabed(this.cells, AREA);
-		float shallow = this.map.controlPoints().shallowOcean, water = this.map.levels().water;
-		long bits = 0;
-		for (int i = 0; i < AREA; i++) {
-			if (this.cells[i].continentEdge > shallow && this.cells[i].height > water) bits |= 1L << i;
-		}
+		this.terrain.ownership(this.cells, this.xs, this.zs, AREA - skip, this.dry);
+		long bits = first == 1 ? 1L : 0L;
+		for (int i = skip; i < AREA; i++) if (this.dry[i - skip]) bits |= 1L << i;
 		return bits;
 	}
 }

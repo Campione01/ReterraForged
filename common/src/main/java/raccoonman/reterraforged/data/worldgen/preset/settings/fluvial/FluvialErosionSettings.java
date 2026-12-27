@@ -2,8 +2,10 @@ package raccoonman.reterraforged.data.worldgen.preset.settings.fluvial;
 
 import java.util.Objects;
 
+import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
@@ -40,6 +42,7 @@ public final class FluvialErosionSettings {
 	public static final int DENSITY_TICKS_MAX = 200;
 	public static final int DEFAULT_DENSITY_TICKS = 100;
 	public static final boolean DEFAULT_FAST_MODE = false;
+	public static final boolean DEFAULT_EXPLORE_IN_FULL = false;
 	public static final FluvialRunoffProfile DEFAULT_RUNOFF_PROFILE = FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1;
 
 	private static final Codec<Integer> LANDSCAPE_AGE_CODEC = FluvialSettingCodecs.intRange(LANDSCAPE_AGE_MIN, LANDSCAPE_AGE_MAX)
@@ -53,8 +56,8 @@ public final class FluvialErosionSettings {
 		default -> DataResult.error(() -> "Unknown fluvial runoff profile: " + name);
 	}, FluvialRunoffProfile::getSerializedName);
 
-	// Older development builds wrote prefetchExactHeights. Accept it only while decoding.
-	public static final Codec<FluvialErosionSettings> CODEC = FluvialSettingCodecs.strictMap(RecordCodecBuilder.mapCodec(instance -> instance.group(
+	// Keep the arity and field order of the released record when the exploration choice is absent.
+	private static final MapCodec<FluvialErosionSettings> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		FluvialSettingCodecs.existingField(FluvialQuality.CODEC, "quality", DEFAULT_QUALITY).forGetter(settings -> settings.quality),
 		FluvialSettingCodecs.existingField(FluvialSettingCodecs.intRange(MAXIMUM_COMPUTED_ISLANDS_MIN, MAXIMUM_COMPUTED_ISLANDS_MAX),
 			"maximumComputedIslands", DEFAULT_MAXIMUM_COMPUTED_ISLANDS).forGetter(settings -> settings.maximumComputedIslands),
@@ -80,7 +83,16 @@ public final class FluvialErosionSettings {
 		FluvialSettingCodecs.BOOLEAN.optionalFieldOf("fastMode", DEFAULT_FAST_MODE).forGetter(settings -> settings.fastMode),
 		RUNOFF_PROFILE_CODEC.optionalFieldOf("runoffProfile", DEFAULT_RUNOFF_PROFILE)
 			.forGetter(settings -> settings.runoffProfile)
-	).apply(instance, FluvialErosionSettings::new)), "prefetchExactHeights");
+	).apply(instance, FluvialErosionSettings::new));
+
+	// Older development builds wrote prefetchExactHeights. Accept it only while decoding.
+	public static final Codec<FluvialErosionSettings> CODEC = FluvialSettingCodecs.strictMap(Codec.mapPair(BASE_CODEC,
+		FluvialSettingCodecs.BOOLEAN.optionalFieldOf("exploreInFull", DEFAULT_EXPLORE_IN_FULL)
+	).xmap(pair -> {
+		var settings = pair.getFirst();
+		settings.exploreInFull = pair.getSecond();
+		return settings;
+	}, settings -> Pair.of(settings, settings.exploreInFull)), "prefetchExactHeights");
 
 	public FluvialQuality quality;
 	public int maximumComputedIslands;
@@ -95,6 +107,8 @@ public final class FluvialErosionSettings {
 	public int densityTicks;
 	public FluvialWorldPolicy worldPolicy;
 	public boolean fastMode;
+	/** Initial choice for future landmasses only. Prepared islands use fastMode. */
+	public boolean exploreInFull = DEFAULT_EXPLORE_IN_FULL;
 	public FluvialRunoffProfile runoffProfile;
 
 	public FluvialErosionSettings(FluvialQuality quality, int maximumComputedIslands, double erosionStrength,
@@ -156,9 +170,11 @@ public final class FluvialErosionSettings {
 	}
 
 	public FluvialErosionSettings copy() {
-		return new FluvialErosionSettings(this.quality, this.maximumComputedIslands, this.erosionStrength, this.valleyWidth,
+		var copy = new FluvialErosionSettings(this.quality, this.maximumComputedIslands, this.erosionStrength, this.valleyWidth,
 			this.lakeAmount, this.evolutionSeed, this.landscapeAge, this.sedimentTicks, this.meanderTicks,
 			this.historyTicks, this.densityTicks, this.worldPolicy, this.fastMode, this.runoffProfile);
+		copy.exploreInFull = this.exploreInFull;
+		return copy;
 	}
 
 	public int effectiveMaximumComputedIslands(ContinentType continentType) {

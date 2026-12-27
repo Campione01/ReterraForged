@@ -116,6 +116,9 @@ public final class LateralPlanation {
         private final FlowRouting routing;
         private final ErosionParameters p;
         private final double rampAllowance;
+        /** The floors with sides of their own, or null. */
+        private final FloorShape shape;
+        private final FloorShape.Reach sides;
         // One bit for each node of a square around the source, its rows a power of two long.
         private long[] seen = new long[64];
         private int shift, reach;
@@ -130,14 +133,17 @@ public final class LateralPlanation {
             this.st = st;
             this.routing = routing;
             this.p = p;
-            rampAllowance = p.bluffSlope * p.bluffMarginNodes * lattice.spacing;
+            shape = FloorShape.of(st, routing, p);
+            sides = shape == null ? null : shape.new Reach();
+            rampAllowance = shape == null ? p.bluffSlope * p.bluffMarginNodes * lattice.spacing : shape.highestRamp();
         }
 
+        /** Whether the node planes a floor of its own. Only then may {@link #trace} be asked for it, as the next. */
         boolean planes(int node) {
             if ((st.flags[node] & BLOCKED) != 0 || routing.area[node] < p.areaFloodplain || !st.epochLandAllowed(node)
                 || !wholeCut && st.lastDrop.get(node) >= p.gradedDrop) return false;
             double slope = (st.z[node] - st.z[routing.receiver[node]]) * lattice.inverseDistance[routing.direction[node]];
-            return !(slope >= p.alluvialSlope);
+            return !(slope >= p.alluvialSlope) && (sides == null || sides.aim(node));
         }
 
         void trace(int node, Rings out) {
@@ -155,10 +161,14 @@ public final class LateralPlanation {
         private void aim(int node) {
             source = node;
             height = st.z[node];
-            ceiling = height + p.reachHeight;
-            if (wholeCut && st.lastDrop.get(node) < p.gradedDrop) ceiling += p.gradedDrop;
-            radius = floorRadius(lattice, p, node, routing.area[node]);
-            double outer = radius + p.bluffMarginNodes;
+            ceiling = cutCeiling(height, p, wholeCut && st.lastDrop.get(node) < p.gradedDrop, wholeCut && sides != null);
+            double outer;
+            if (sides == null) {
+                radius = floorRadius(lattice, p, node, routing.area[node]);
+                outer = radius + p.bluffMarginNodes;
+            } else {
+                outer = sides.farthest();
+            }
             outer2 = outer * outer;
             // The nodes beside a ring are looked at too.
             reach = (int) Math.min(Math.abs(outer), Math.max(lattice.width, lattice.height)) + 1;
@@ -188,6 +198,15 @@ public final class LateralPlanation {
             float z = st.z[node];
             if (z > ceiling + rampAllowance || !st.epochLandAllowed(node) || !st.sameEpochBasin(source, node)) return;
             double r = Math.sqrt(r2);
+            if (sides != null) {
+                double over = sides.beyond(node, dx, dz);
+                if (over == Double.POSITIVE_INFINITY) return;
+                double ramp = sides.ramp(node, over);
+                if (z > (wholeCut ? ceiling : ceiling + ramp)) return;
+                place[out.length - first] = at;
+                out.add(node, (float) (height + p.floodplainRise * Math.max(0.0, lattice.spacing * r - over) + ramp), over == 0.0);
+                return;
+            }
             double beyond = Math.max(0.0, r - radius) * lattice.spacing;
             // Beyond the floor edge the target rises at the bluff gradient and taller nodes may still be reached.
             if (z > ceiling + p.bluffSlope * beyond) return;
@@ -234,6 +253,13 @@ public final class LateralPlanation {
         }
     }
 
+    /** A shaped one-pass cut stops at the same elevation on its floor and ramp. */
+    static double cutCeiling(float height, ErosionParameters p, boolean graded, boolean quickFloor) {
+        double ceiling = height + p.reachHeight;
+        if (graded) ceiling += p.gradedDrop;
+        return quickFloor ? Math.min(ceiling, height + 16.0) : ceiling;
+    }
+
     public LateralPlanation(Lattice lattice) {
         this(lattice, false);
     }
@@ -247,7 +273,11 @@ public final class LateralPlanation {
      *              Workers call it.
      */
     public static LateralPlanation ofOneStep(Lattice lattice, java.util.function.LongConsumer lists) {
-        var planation = new LateralPlanation(lattice);
+        return ofOneStep(lattice, lists, new EpochColumns(lattice.size, false));
+    }
+
+    static LateralPlanation ofOneStep(Lattice lattice, java.util.function.LongConsumer lists, EpochColumns columns) {
+        var planation = new LateralPlanation(columns, lattice, false);
         planation.wholeCut = true;
         planation.lists = lists;
         return planation;
@@ -258,10 +288,14 @@ public final class LateralPlanation {
     }
 
     LateralPlanation(Lattice lattice, boolean recordSources, LakeEvolution lakes) {
+        this(lakes == null ? new EpochColumns(lattice.size, false) : lakes.columns, lattice, recordSources);
+    }
+
+    private LateralPlanation(EpochColumns columns, Lattice lattice, boolean recordSources) {
         this.lattice = lattice;
         this.recordSources = recordSources;
         knobSources = recordSources ? new int[1024] : null;
-        this.columns = lakes == null ? new EpochColumns(lattice.size, false) : lakes.columns;
+        this.columns = columns;
     }
 
     // The heights and ids hold values of other steps. The marks are clear between steps and the node list is written first.
@@ -290,6 +324,11 @@ public final class LateralPlanation {
 
     Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel, int stepNumber) {
         takeColumns(parallel);
+        if (wholeCut && st.floorRule != null && knobSources == null) {
+            // Carry the source across both knob passes, including floors promoted from ramps.
+            lists.accept(AdaptiveLeaves.arrayBytes((long) Integer.BYTES * knobNodes.length));
+            knobSources = new int[knobNodes.length];
+        }
         FloorRecord record = recordSources ? st.floorRecord : null;
         byte[] flags = st.flags;
         int[] off = lattice.offset;
@@ -322,7 +361,7 @@ public final class LateralPlanation {
             }
             out.release();
         }
-        report.knobsFilled += fillKnobs(st, flags, off, parallel);
+        report.knobsFilled += fillKnobs(st, p, flags, off, parallel);
 
         double step = p.lateralPerStep;
         double volume = 0.0;
@@ -392,7 +431,7 @@ public final class LateralPlanation {
         for (int q = from; q < to; q++) {
             int node = rings.nodes[q];
             float proposed = rings.targets[q], previous = target[node];
-            if (recordSources && (proposed < previous || proposed == previous && source < stamp[node])) stamp[node] = source;
+            if (knobSources != null && (proposed < previous || proposed == previous && source < stamp[node])) stamp[node] = source;
             if (previous == Float.POSITIVE_INFINITY) visits[next++] = node;
             if (proposed < previous) target[node] = proposed;
             if (rings.onFloor[q] != 0) floor[node] = 1;
@@ -433,8 +472,11 @@ public final class LateralPlanation {
     /**
      * Untouched nodes with at least {@code KNOB_NEIGHBOURS} planed neighbours (knobs left inside a floor because they stood
      * above the reach ceiling) get the mean target of those neighbours. Candidates are collected before any is marked.
+     * Where floors have sides of their own, the ramp of one floor may lie on another. So a node that only a ramp has reached is a knob
+     * too when so many of its neighbours are floor.
      */
-    private int fillKnobs(ErosionState st, byte[] flags, int[] off, RowParallel parallel) {
+    private int fillKnobs(ErosionState st, ErosionParameters p, byte[] flags, int[] off, RowParallel parallel) {
+        boolean overRamps = st.floorRule != null;
         int filled = 0;
         for (int pass = 0; pass < KNOB_PASSES; pass++) {
             int id = ++stampId;
@@ -457,9 +499,11 @@ public final class LateralPlanation {
                 for (int k = 0; open >>> k != 0; k++) {
                     if ((open >>> k & 1) == 0) continue;
                     int j = m + off[k];
-                    if (stamp[j] == id || target[j] != Float.POSITIVE_INFINITY || (flags[j] & BLOCKED) != 0
+                    boolean ramp = target[j] != Float.POSITIVE_INFINITY;
+                    if (stamp[j] == id || stamp[j] < 0 || ramp && !(overRamps && floor[j] == 0) || (flags[j] & BLOCKED) != 0
                         || !st.epochLandAllowed(j)) continue;
-                    stamp[j] = id;
+                    int rampSource = stamp[j];
+                    if (!ramp) stamp[j] = id;
                     int planed = 0;
                     double sum = 0.0;
                     int source = -1;
@@ -467,16 +511,23 @@ public final class LateralPlanation {
                     for (int k2 = 0; k2 < 8; k2++) {
                         int neighbour = j + off[k2];
                         float tj = target[neighbour];
-                        if (tj != Float.POSITIVE_INFINITY && st.sameEpochBasin(j, neighbour)) {
+                        if (tj != Float.POSITIVE_INFINITY && (!ramp || floor[neighbour] != 0) && st.sameEpochBasin(j, neighbour)) {
                             planed++;
                             sum += tj;
-                            if (knobSources != null && (tj < lowest || tj == lowest && stamp[neighbour] < source)) {
+                            // A pending ramp still contributes its own source until this pass is published.
+                            int from = stamp[neighbour] < 0 ? ~stamp[neighbour] : stamp[neighbour];
+                            if (knobSources != null && (tj < lowest || tj == lowest && from < source)) {
                                 lowest = tj;
-                                source = stamp[neighbour];
+                                source = from;
                             }
                         }
                     }
                     if (planed < KNOB_NEIGHBOURS) continue;
+                    // The lower target keeps its source.
+                    if (ramp && !((float) (sum / planed) < target[j])) source = rampSource;
+                    if (wholeCut && overRamps && st.z[j] > cutCeiling(st.z[source], p,
+                        st.lastDrop.get(source) < p.gradedDrop, true)) continue;
+                    stamp[j] = wholeCut && ramp ? ~rampSource : id;
                     if (count == knobNodes.length) {
                         lists.accept(2L * (Integer.BYTES + Float.BYTES + Integer.BYTES) * count);
                         knobNodes = java.util.Arrays.copyOf(knobNodes, count * 2);
@@ -503,14 +554,16 @@ public final class LateralPlanation {
 
     // One bit per direction from a planed node to a knob.
     private int knobs(ErosionState st, byte[] flags, int[] off, int node) {
+        boolean overRamps = st.floorRule != null;
         int found = 0;
         for (int k = 0; k < 8; k++) {
             int j = node + off[k];
-            if (target[j] != Float.POSITIVE_INFINITY || (flags[j] & BLOCKED) != 0 || !st.epochLandAllowed(j)) continue;
+            boolean ramp = target[j] != Float.POSITIVE_INFINITY;
+            if (ramp && !(overRamps && floor[j] == 0) || (flags[j] & BLOCKED) != 0 || !st.epochLandAllowed(j)) continue;
             int planed = 0;
             for (int k2 = 0; k2 < 8 && planed < KNOB_NEIGHBOURS; k2++) {
                 int neighbour = j + off[k2];
-                if (target[neighbour] != Float.POSITIVE_INFINITY && st.sameEpochBasin(j, neighbour)) planed++;
+                if (target[neighbour] != Float.POSITIVE_INFINITY && (!ramp || floor[neighbour] != 0) && st.sameEpochBasin(j, neighbour)) planed++;
             }
             if (planed == KNOB_NEIGHBOURS) found |= 1 << k;
         }

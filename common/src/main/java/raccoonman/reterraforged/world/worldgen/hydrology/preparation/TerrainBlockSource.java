@@ -15,16 +15,15 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeightColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SeamDemand;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
 
 /** Exact block terrain on the sampled ownership mask. The solve coordinator owns this source. */
-final class TerrainBlockSource implements TerraceDrainage.ParallelHeightSource, AutoCloseable {
+final class TerrainBlockSource implements RiverDeltas.ParallelSeaFloor, AutoCloseable {
 	private static final int PREFILL_BATCH = 8;
 	private static final long PREFILL_BYTES = 32L << 20;
 	private static final long PREFILL_MARGIN = 256L << 20;
@@ -83,7 +82,13 @@ final class TerrainBlockSource implements TerraceDrainage.ParallelHeightSource, 
 	}
 
 	@Override
-	public TerraceDrainage.HeightSource pointSampler() {
+	public float seaHeight(int x, int z) {
+		this.requireOpen();
+		return this.point.evaluate(x, z) * this.units;
+	}
+
+	@Override
+	public RiverDeltas.ShoreColumns pointSampler() {
 		return new PointSampler();
 	}
 
@@ -254,7 +259,7 @@ final class TerrainBlockSource implements TerraceDrainage.ParallelHeightSource, 
 	}
 
 	/** One private cell and page memory per reader. A point lookup never creates frame scratch. */
-	private final class PointSampler implements HeightColumns, RawHeightPages.Evaluator {
+	private final class PointSampler implements RiverDeltas.ShoreColumns, RawHeightPages.Evaluator {
 		private final Cell cell = newCell();
 		private final @Nullable RawHeightPages.Reader pages = options.pages == null ? null : options.pages.reader();
 
@@ -287,6 +292,20 @@ final class TerrainBlockSource implements TerraceDrainage.ParallelHeightSource, 
 					batch.destination[n++] = i;
 				}
 				if (n != 0) batch.flush(n, true, heights);
+			}
+		}
+
+		@Override public void seaHeights(int[] x, int[] z, int count, float[] heights) {
+			requireOpen();
+			// As in seaHeight, the unclaimed sea has neither an ownership mask nor a raw page.
+			try (var batch = borrow()) {
+				for (int first = 0; first < count; first += FrameBatch.SIZE) {
+					int n = Math.min(FrameBatch.SIZE, count - first);
+					System.arraycopy(x, first, batch.x, 0, n);
+					System.arraycopy(z, first, batch.z, 0, n);
+					batch.evaluateAll(n);
+					for (int i = 0; i < n; i++) heights[first + i] = batch.values[i] * units;
+				}
 			}
 		}
 

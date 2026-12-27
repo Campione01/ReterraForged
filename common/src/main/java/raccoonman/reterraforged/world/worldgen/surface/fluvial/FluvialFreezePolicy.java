@@ -10,8 +10,11 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 
 /** Snow climate for REALISTIC surface ice, shared by water settlement and vanilla's freeze checks. */
 public final class FluvialFreezePolicy {
@@ -32,6 +35,45 @@ public final class FluvialFreezePolicy {
 			return exposed.getBaseTemperature() < FluvialMarks.FREEZING_TEMPERATURE;
 		}
 		return lakeLandBiome == null || lakeLandBiome.getPrecipitationAt(snow) == Biome.Precipitation.SNOW;
+	}
+
+	// A pool mark spans the whole cross-section, even in a broad river that needs an open middle.
+	static boolean smallPool(Cell cell) {
+		return ColumnClass.place(cell.fluvialClass) == ColumnClass.PLACE_POOL
+			&& (cell.fluvialReach & (RiverDeposit.MEDIUM | RiverDeposit.LARGE)) == 0;
+	}
+
+	// A protected source must feed the falling sheet during settlement, including on the supply ring.
+	static FluvialWaterPlanner.Freezer settlement(FluvialWaterPlanner.Columns columns, FluvialWaterPlanner.Freezer freezer) {
+		if (freezer == FluvialWaterPlanner.Freezer.NEVER) return freezer;
+		return (x, y, z) -> {
+			var column = columns.at(x, z);
+			if (column.legacyRill() || column.mouthWater() || !freezer.freezes(x, y, z)) return false;
+			return !column.riverSurface() || keepsChannelIce(column.smallPool(), y, columns, x, z)
+				&& freezer.keepsIce(x, y, z, column.landform(), column.lakeLandBiome());
+		};
+	}
+
+	private static boolean keepsChannelIce(boolean pool, int top, FluvialWaterPlanner.Columns columns, int x, int z) {
+		if (columns.top(x, z) != top) return false;
+		int west = columns.top(x - 1, z), east = columns.top(x + 1, z);
+		int north = columns.top(x, z - 1), south = columns.top(x, z + 1);
+		if (step(west, top) || step(east, top) || step(north, top) || step(south, top)) return false;
+		if (pool) return true;
+		// A rim must face an interior column, or two rims could close a narrow bend.
+		return west == WaterSurfaceResolver.NO_WATER && interior(columns, x + 1, z, top)
+			|| east == WaterSurfaceResolver.NO_WATER && interior(columns, x - 1, z, top)
+			|| north == WaterSurfaceResolver.NO_WATER && interior(columns, x, z + 1, top)
+			|| south == WaterSurfaceResolver.NO_WATER && interior(columns, x, z - 1, top);
+	}
+
+	private static boolean interior(FluvialWaterPlanner.Columns columns, int x, int z, int top) {
+		return columns.top(x, z) == top && columns.top(x - 1, z) == top && columns.top(x + 1, z) == top
+			&& columns.top(x, z - 1) == top && columns.top(x, z + 1) == top;
+	}
+
+	private static boolean step(int neighbour, int top) {
+		return neighbour != WaterSurfaceResolver.NO_WATER && neighbour != top;
 	}
 
 	/** Called after vanilla has found water that can freeze. Reads only the chunk that already holds that water. */

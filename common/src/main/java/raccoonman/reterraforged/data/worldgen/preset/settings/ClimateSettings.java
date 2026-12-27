@@ -1,11 +1,14 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
+import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import net.minecraft.util.StringRepresentable;
+import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings.Bounds;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
@@ -86,28 +89,70 @@ public class ClimateSettings {
         }
     }
     
+    /** The settings of the underground say how the cave biomes lie where RTF manages the biomes. They are written only where they differ from their defaults. */
     public static class BiomeShape {
+        /** The side of the squares with cave biomes, in blocks. As large as the biomes above unless it is said. */
+        public static final String UNDERGROUND_SIZE = "undergroundBiomeSize";
+        public static final int MIN_UNDERGROUND_SIZE = 50, MAX_UNDERGROUND_SIZE = 2000;
+        /** The height of a layer of them, in blocks. */
+        public static final Bounds UNDERGROUND_VERTICAL_SIZE = new Bounds("undergroundBiomeVerticalSize", 16, 512, 64);
+        /** The part of the squares that have some, and how much the climate has a say in which, from 0 to 1. */
+        public static final String UNDERGROUND_COVERAGE = "undergroundBiomeCoverage", UNDERGROUND_CLIMATE_INFLUENCE = "undergroundBiomeClimateInfluence";
+        public static final float DEFAULT_UNDERGROUND_COVERAGE = 0.25F, DEFAULT_UNDERGROUND_CLIMATE_INFLUENCE = 0.75F;
+        /** Whether they change from layer to layer. */
+        public static final String UNDERGROUND_BANDING = "undergroundBiomeBanding";
+        /** All keys of the underground. */
+        public static final List<String> UNDERGROUND_KEYS = List.of(UNDERGROUND_SIZE, UNDERGROUND_VERTICAL_SIZE.key(), UNDERGROUND_COVERAGE, UNDERGROUND_CLIMATE_INFLUENCE, UNDERGROUND_BANDING);
+
     	public static final Codec<BiomeShape> CODEC = RecordCodecBuilder.create(instance -> instance.group(
     		Codec.INT.fieldOf("biomeSize").forGetter((o) -> o.biomeSize),
     		Codec.INT.fieldOf("macroNoiseSize").forGetter((o) -> o.macroNoiseSize),
     		Codec.INT.fieldOf("biomeWarpScale").forGetter((o) -> o.biomeWarpScale),
-    		Codec.INT.fieldOf("biomeWarpStrength").forGetter((o) -> o.biomeWarpStrength)    		
-    	).apply(instance, BiomeShape::new));
-    	
+            Codec.INT.fieldOf("biomeWarpStrength").forGetter((o) -> o.biomeWarpStrength),
+            Codec.intRange(MIN_UNDERGROUND_SIZE, MAX_UNDERGROUND_SIZE).optionalFieldOf(UNDERGROUND_SIZE)
+                .forGetter((o) -> o.undergroundBiomeSize == undergroundSize(o.biomeSize) ? Optional.empty() : Optional.of(o.undergroundBiomeSize)),
+            PresetCodecs.omittedAtDefault(UNDERGROUND_VERTICAL_SIZE).forGetter((o) -> o.undergroundBiomeVerticalSize),
+            PresetCodecs.omittedAtDefault(Codec.floatRange(0.0F, 1.0F), UNDERGROUND_COVERAGE, DEFAULT_UNDERGROUND_COVERAGE).forGetter((o) -> o.undergroundBiomeCoverage),
+            PresetCodecs.omittedAtDefault(Codec.floatRange(0.0F, 1.0F), UNDERGROUND_CLIMATE_INFLUENCE, DEFAULT_UNDERGROUND_CLIMATE_INFLUENCE).forGetter((o) -> o.undergroundBiomeClimateInfluence),
+            PresetCodecs.omittedAtDefault(Codec.BOOL, UNDERGROUND_BANDING, true).forGetter((o) -> o.undergroundBiomeBanding)
+        ).apply(instance, (biomeSize, macroNoiseSize, biomeWarpScale, biomeWarpStrength, undergroundSize, verticalSize, coverage, climateInfluence, banding) ->
+            new BiomeShape(biomeSize, macroNoiseSize, biomeWarpScale, biomeWarpStrength, undergroundSize.orElse(undergroundSize(biomeSize)), verticalSize, coverage, climateInfluence, banding)));
+
         public int biomeSize;
         public int macroNoiseSize;
         public int biomeWarpScale;
         public int biomeWarpStrength;
-        
+        public int undergroundBiomeSize;
+        public int undergroundBiomeVerticalSize;
+        public float undergroundBiomeCoverage;
+        public float undergroundBiomeClimateInfluence;
+        public boolean undergroundBiomeBanding;
+
         public BiomeShape(int biomeSize, int macroNoiseSize, int biomeWarpScale, int biomeWarpStrength) {
+            this(biomeSize, macroNoiseSize, biomeWarpScale, biomeWarpStrength, undergroundSize(biomeSize), UNDERGROUND_VERTICAL_SIZE.initial(), DEFAULT_UNDERGROUND_COVERAGE,
+                DEFAULT_UNDERGROUND_CLIMATE_INFLUENCE, true);
+        }
+
+        private BiomeShape(int biomeSize, int macroNoiseSize, int biomeWarpScale, int biomeWarpStrength, int undergroundBiomeSize, int undergroundBiomeVerticalSize,
+                float undergroundBiomeCoverage, float undergroundBiomeClimateInfluence, boolean undergroundBiomeBanding) {
         	this.biomeSize = biomeSize;
         	this.macroNoiseSize = macroNoiseSize;
         	this.biomeWarpScale = biomeWarpScale;
         	this.biomeWarpStrength = biomeWarpStrength;
+            this.undergroundBiomeSize = undergroundBiomeSize;
+            this.undergroundBiomeVerticalSize = undergroundBiomeVerticalSize;
+            this.undergroundBiomeCoverage = undergroundBiomeCoverage;
+            this.undergroundBiomeClimateInfluence = undergroundBiomeClimateInfluence;
+            this.undergroundBiomeBanding = undergroundBiomeBanding;
         }
-        
+
+        private static int undergroundSize(int biomeSize) {
+            return Math.clamp(biomeSize, MIN_UNDERGROUND_SIZE, MAX_UNDERGROUND_SIZE);
+        }
+
         public BiomeShape copy() {
-        	return new BiomeShape(this.biomeSize, this.macroNoiseSize, this.biomeWarpScale, this.biomeWarpStrength);
+            return new BiomeShape(this.biomeSize, this.macroNoiseSize, this.biomeWarpScale, this.biomeWarpStrength, this.undergroundBiomeSize, this.undergroundBiomeVerticalSize,
+                this.undergroundBiomeCoverage, this.undergroundBiomeClimateInfluence, this.undergroundBiomeBanding);
         }
     }
     

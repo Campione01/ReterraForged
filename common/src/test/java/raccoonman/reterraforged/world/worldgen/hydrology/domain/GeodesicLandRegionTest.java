@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
@@ -278,7 +280,7 @@ class GeodesicLandRegionTest {
 			labels[0] = distances[0] = 65_534;
 			labels[1] = distances[1] = -1;
 			(wideLabels ? labels : distances)[nodes.length / 2] = 65_535;
-			var region = GeodesicLandRegion.completed(nodes, new long[0], labels.clone(), distances.clone(), new HydrologyBounds(0, 0, 16, 16), nodes[0]);
+			var region = new GeodesicLandRegion(LandRuns.of(nodes), new long[0], labels.clone(), distances.clone(), new HydrologyBounds(0, 0, 16, 16), nodes[0]);
 			assertEquals(nodes.length, region.nodeCount());
 			for (int i = 0; i < nodes.length; i++) {
 				assertEquals(nodes[i], region.node(i));
@@ -336,6 +338,81 @@ class GeodesicLandRegionTest {
 		}
 		assertEquals(Set.of("closed", "Invalid geodesic region: nonwinning label/distance", "Invalid geodesic region: label has no geodesic predecessor",
 			"Invalid geodesic region: disconnected region mask"), verdicts.keySet());
+	}
+
+	/** The runs of a mask and its sources are enough: the nearest source and the way to it come back as the plain search finds them. */
+	@Test
+	void runsAndSourcesRestoreTheWholeRegion() {
+		var random = new Random(20261224L);
+		int restored = 0, sourceFree = 0, parted = 0;
+		for (int round = 0; round < 1500; round++) {
+			int minX = -random.nextInt(30), minZ = -random.nextInt(30), width = 1 + random.nextInt(40), height = 1 + random.nextInt(40);
+			double density = .45 + .55 * random.nextDouble();
+			var land = new TreeSet<Long>();
+			for (int x = minX; x < minX + width; x++) for (int z = minZ; z < minZ + height; z++) if (random.nextDouble() < density) land.add(pack(x, z));
+			if (random.nextInt(3) == 0) land.removeIf(GeodesicLandRegion::onCoarseGrid);
+			if (land.isEmpty()) continue;
+			var mask = random.nextInt(4) == 0 ? land : component(land, land.first());
+			long[] nodes = mask.stream().mapToLong(Long::longValue).toArray();
+			long[] sources = mask.stream().filter(GeodesicLandRegion::onCoarseGrid).map(GeodesicLandRegion::coarseOf)
+				.sorted(NearestCoarseLand::compareSigned).mapToLong(Long::longValue).toArray();
+			var runs = runs(nodes);
+			if (component(mask, mask.first()).size() < mask.size()) {
+				assertMaskRefused("disconnected region mask", nodes.length, sources, runs);
+				parted++;
+				continue;
+			}
+			int[] labels = new int[nodes.length], distances = new int[nodes.length];
+			label(nodes, sources, labels, distances);
+			var region = restoreMask(nodes.length, sources, runs);
+			compareRegions(GeodesicLandRegion.restore(nodes, sources, labels, distances), region);
+			assertEquals(runs.size(), region.runCount());
+			for (int run = 0; run < runs.size(); run++) {
+				assertEquals(runs.get(run)[0], region.runStart(run));
+				assertEquals(runs.get(run)[1], region.runNodes(run));
+			}
+			restored++;
+			if (sources.length == 0) sourceFree++;
+		}
+		assertTrue(restored > 500 && sourceFree > 100 && parted > 100, restored + " restored, " + sourceFree + " without a source, " + parted + " in parts");
+	}
+
+	@Test
+	void runsThatAreNotThoseOfTheMaskAreRefused() {
+		long[] north = {pack(0, 0), 5}, south = {pack(0, -3), 3}, east = {pack(1, 0), 3}, source = {pack(0, 0)};
+		assertEquals(11, restoreMask(11, source, List.of(north, south, east)).nodeCount());
+		String run = "invalid run order, length or coordinate";
+		assertMaskRefused(run, 11, source, List.of(south, north, east));
+		assertMaskRefused(run, 11, source, List.of(new long[] {pack(0, 0), 2}, new long[] {pack(0, 2), 3}, south, east));
+		assertMaskRefused(run, 11, source, List.of(north, new long[] {pack(0, 4), 3}, east));
+		assertMaskRefused(run, 11, source, List.of(north, south, new long[] {pack(1, 0), 0}));
+		assertMaskRefused(run, 11, source, List.of(north, south, new long[] {pack(1, 0), -3}));
+		assertMaskRefused(run, 11, source, List.of(north, new long[] {pack(0, -3), 6}));
+		assertMaskRefused(run, 10, source, List.of(north, south, east));
+		assertMaskRefused(run, 2, new long[0], List.of(new long[] {pack(1, GeodesicLandRegion.MAX_GRID), 2}));
+		assertMaskRefused("runs hold another number of nodes", 12, source, List.of(north, south, east));
+		assertMaskRefused("invalid run count", 11, source, List.of());
+		assertMaskRefused("source missing or extent exceeded", 11, new long[0], List.of(north, south, east));
+		assertMaskRefused("source missing or extent exceeded", 11, new long[] {pack(1, 0)}, List.of(north, south, east));
+	}
+
+	/** Every run as its first node and its number of nodes. */
+	private static List<long[]> runs(long[] nodes) {
+		var runs = new ArrayList<long[]>();
+		for (long node : nodes) {
+			if (runs.isEmpty() || node != runs.getLast()[0] + runs.getLast()[1] || z(node) == 0) runs.add(new long[] {node, 1});
+			else runs.getLast()[1]++;
+		}
+		return runs;
+	}
+
+	private static GeodesicLandRegion restoreMask(int nodes, long[] sources, List<long[]> runs) {
+		return GeodesicLandRegion.restoreMask(nodes, sources.length, runs.size(), i -> sources[i], i -> runs.get(i)[0], i -> (int) runs.get(i)[1]);
+	}
+
+	private static void assertMaskRefused(String reason, int nodes, long[] sources, List<long[]> runs) {
+		var refused = assertThrows(IllegalArgumentException.class, () -> restoreMask(nodes, sources, runs), reason);
+		assertEquals("Invalid geodesic region: " + reason, refused.getMessage());
 	}
 
 	private static TreeSet<Long> component(Set<Long> land, long start) {

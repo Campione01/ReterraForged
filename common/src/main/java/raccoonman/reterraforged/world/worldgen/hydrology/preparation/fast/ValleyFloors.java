@@ -2,9 +2,11 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FloorShape;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LateralPlanation;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickRiverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 
 /** The valley floors of the settled FAST terrain. One pass of the FULL solve's lateral planation stands for all its steps. */
@@ -14,17 +16,17 @@ final class ValleyFloors {
 
 	/** Rivers and lakes keep their links, levels and discharge. What the pass takes leaves the landmass, like the load that no lake holds. */
 	static void plane(ErosionState terrain, FlowRouting flow, LakeRouting.Basins basins, ErosionParameters full,
-		FastRealistic.Profile profile, RowParallel rows, StackWorkspace workspace) {
+		FastRealistic.Profile profile, RowParallel rows, StackWorkspace workspace, QuickRiverColumns shared) {
 		workspace.beforePlaning(terrain, basins);
-		float[] before = terrain.z.clone();
+		float[] before = shared == null ? terrain.z.clone() : shared.beforePlaning(terrain.z);
 		holdShores(terrain, basins);
-		LateralPlanation.ofOneStep(terrain.lattice, workspace::planing)
-			.apply(terrain, flow, ofOneStep(full, profile), new LateralPlanation.Report(), rows);
+		var planation = shared == null ? LateralPlanation.ofOneStep(terrain.lattice, workspace::planing) : shared.planation(workspace::planing);
+		planation.apply(terrain, flow, ofOneStep(full, profile), new LateralPlanation.Report(), rows);
 		rows.forTasks(flow.chunkCount, chunk -> settle(terrain, flow, full, before, chunk));
 		workspace.planed();
 	}
 
-	private static ErosionParameters ofOneStep(ErosionParameters full, FastRealistic.Profile profile) {
+	static ErosionParameters ofOneStep(ErosionParameters full, FastRealistic.Profile profile) {
 		return full.toBuilder()
 			// The amounts of a step, for the one step that makes the whole cut.
 			.set("gradedDrop", Double.toString(full.gradedDrop * full.steps))
@@ -49,8 +51,8 @@ final class ValleyFloors {
 	}
 
 	/**
-	 * Downstream first, as FULL's next step would. Ground over a cut falls back to the slope that its rock can hold, or keeps
-	 * the one it had, and planed ground falls to its receiver.
+	 * Downstream first, as FULL's next step would. Ground over a cut falls back to the slope that its rock can hold, or to the side
+	 * slope of a floor of its own shape, or keeps the one it had, and planed ground falls to its receiver.
 	 */
 	private static void settle(ErosionState terrain, FlowRouting flow, ErosionParameters full, float[] before, int chunk) {
 		float[] z = terrain.z;
@@ -60,7 +62,9 @@ final class ValleyFloors {
 			if (receiver < 0 || NodeFlags.fixed(terrain.flags[node])) continue;
 			if (z[receiver] < before[receiver]) {
 				double run = terrain.lattice.distance[flow.direction[node]];
-				double rise = Math.max(terrain.slopeLimit(node, receiver, run, full) * run, before[node] - before[receiver]);
+				double side = terrain.floorRule == null ? terrain.slopeLimit(node, receiver, run, full)
+					: FloorShape.sideSlope(terrain.kRock[node], full);
+				double rise = Math.max(side * run, before[node] - before[receiver]);
 				float wall = (float) (z[receiver] + rise);
 				if (z[node] > wall) z[node] = terrain.floorAt(node, wall, z[node]);
 			}

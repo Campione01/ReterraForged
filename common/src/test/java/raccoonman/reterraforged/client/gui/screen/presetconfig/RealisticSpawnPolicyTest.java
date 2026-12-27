@@ -21,11 +21,13 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialEs
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
+import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
@@ -114,6 +116,62 @@ class RealisticSpawnPolicyTest {
 		}
 	}
 
+	@Test
+	void automaticSpawnCannotConfirmAResultForAnotherFilterEvenWhenTheBorderMatches(@TempDir Path directory) {
+		for (boolean phacelle : List.of(false, true)) {
+			var preset = preset(SpawnType.WORLD_ORIGIN);
+			var filters = preset.filters();
+			if (phacelle) filters.erosion.phacelle = new FilterSettings.Phacelle();
+			filters.smoothing = new FilterSettings.Smoothing(0, 1.5F, 1.0F);
+			var original = RealisticPreparation.draft(preset, 42L);
+			var placement = FluvialEstimateSession.Placement.of(filters);
+			String id = "a".repeat(32);
+			try (var editor = new RealisticPreparation(directory);
+				 var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L)) {
+				var result = held(editor, directory, preset, id);
+				assertEquals(PresetFingerprints.filters(filters), result.identity().filterFingerprint());
+				assertEquals(result.identity().filterFingerprint(), original.withTimeBudgetSeconds(11).filterFingerprint());
+				var pending = new CompletableFuture<FluvialResult>();
+				coordinator.updateDraft(true, original, placement);
+				assertTrue(coordinator.start((draft, progress) -> new FluvialComputation.Job() {
+					@Override public CompletableFuture<FluvialResult> completion() { return pending; }
+					@Override public void cancel() {}
+				}));
+
+				filters.smoothing.iterations = 1;
+				var smoothed = RealisticPreparation.draft(preset, 42L);
+				assertEquals(placement, FluvialEstimateSession.Placement.of(filters));
+				assertNotEquals(original.filterFingerprint(), smoothed.filterFingerprint());
+				if (!phacelle) assertEquals(original.inputFingerprint(), smoothed.inputFingerprint());
+				coordinator.updateDraft(true, smoothed, placement);
+				pending.complete(result);
+				coordinator.frameShown(false, result.identity().contentHash());
+				coordinator.frameShown(true, result.identity().contentHash());
+				assertEquals(FluvialPreviewState.STALE, coordinator.state());
+				assertNull(coordinator.drawnResult());
+				assertFalse(coordinator.needsSpawnConfirmation());
+				coordinator.confirmCurrentSpawn(id);
+				assertNull(coordinator.readyResult(smoothed));
+				assertNull(coordinator.resultFor(smoothed));
+				assertSame(result, coordinator.resultFor(original));
+
+				filters.smoothing.iterations = 0;
+				if (phacelle) filters.erosion.dropletVolume = 0.31F;
+				coordinator.updateDraft(true, RealisticPreparation.draft(preset, 42L), placement);
+				assertSame(result, coordinator.readyResult(original), "inactive values do not change the result");
+				if (phacelle) filters.erosion.phacelle.gain = 0.73F;
+				else filters.erosion.dropletVolume = 0.31F;
+				var edited = RealisticPreparation.draft(preset, 42L);
+				assertNotEquals(original.filterFingerprint(), edited.filterFingerprint());
+				assertNull(coordinator.readyResult(edited), "Done checks the frozen preset even before a redraw");
+				assertNull(coordinator.resultFor(edited), "Export checks the saved preset");
+				coordinator.updateDraft(true, edited, placement);
+				assertEquals(FluvialPreviewState.STALE, coordinator.state());
+				assertNull(coordinator.spawnConfirmation(edited));
+			}
+		}
+	}
+
 	// Restoring the rill setting needs a new memory estimate, but the primary island can confirm the held result at once.
 	@Test
 	void aConfirmationForAnAlreadyEstimatedKeyUsesTheKeptPrimaryIsland(@TempDir Path directory) {
@@ -189,7 +247,7 @@ class RealisticSpawnPolicyTest {
 	}
 
 	@Test
-	void placementChangesRefreshMemoryWithoutChangingIdentityOrPrimary() {
+	void placementChangesRefreshMemoryWithoutChangingTheTerrainOrPrimary() {
 		var preset = preset(SpawnType.WORLD_ORIGIN);
 		var erosion = preset.filters().erosion;
 		erosion.dropletLifetime = 31;
@@ -213,14 +271,17 @@ class RealisticSpawnPolicyTest {
 			assertEquals(new FluvialEstimateSession.Placement(2, true), wider.placement());
 			assertEquals(first.timing(), wider.timing());
 			assertEquals("known island", session.primary());
-			assertEquals(draft, RealisticPreparation.draft(preset, 42L));
+			assertEquals(draft.forEstimate(), RealisticPreparation.draft(preset, 42L).forEstimate());
+			assertNotEquals(draft.filterFingerprint(), coordinator.draft().filterFingerprint());
+			var widerFilter = coordinator.draft().filterFingerprint();
 
 			erosion.dropletsPerChunk = 0;
 			this.edit(preset, coordinator, session, (cancelled, primary) -> CompletableFuture.failedFuture(refusal));
 			assertSame(refusal, session.memoryAdvice(), "Disabling the brush requires another estimate");
 			assertEquals(new FluvialEstimateSession.Placement(2, false), ((FluvialEstimateSession.Inputs) session.key()).placement());
 			assertEquals("known island", session.primary());
-			assertEquals(draft, RealisticPreparation.draft(preset, 42L));
+			assertEquals(draft.forEstimate(), RealisticPreparation.draft(preset, 42L).forEstimate());
+			assertNotEquals(widerFilter, coordinator.draft().filterFingerprint());
 
 			erosion.dropletsPerChunk = 1;
 			this.edit(preset, coordinator, session, (cancelled, primary) -> CompletableFuture.completedFuture(Optional.empty()));

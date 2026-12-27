@@ -4,10 +4,13 @@ import java.util.Arrays;
 
 import raccoonman.reterraforged.concurrent.Resource;
 import raccoonman.reterraforged.concurrent.cache.SafeCloseable;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
+import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filterable;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverPlants;
 
 /**
  * One square of filtered terrain. While it is made it holds a cell for every column, the border included. What {@link TileCache} gives out is
@@ -25,6 +28,7 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 	private Resource<Chunk[]> chunkResource;
 	private Cell[] cache;
 	private Chunk[] chunks;
+	private SnowCaps snowCaps;
 	
 	public Tile(int x, int z, int size, int border, Size blockSize, Size chunkSize, Resource<Cell[]> cacheResource, Resource<Chunk[]> chunkResource) {
 		this(x, z, size, border, blockSize, chunkSize, cacheResource, chunkResource, true);
@@ -63,11 +67,20 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 		this.border = place.border;
 		this.blockSize = place.blockSize;
 		this.chunkSize = place.chunkSize;
+		this.snowCaps = place.snowCaps;
 		this.cacheResource = Resource.empty();
 		this.chunkResource = Resource.empty();
 		this.chunks = new Chunk[place.chunkSize.arraySize()];
 	}
 	
+	public void setSnowCaps(SnowCaps caps) {
+		this.snowCaps = caps;
+	}
+
+	public boolean smallSummit(int quartX, int quartZ) {
+		return this.snowCaps != null && this.snowCaps.small(quartX, quartZ);
+	}
+
 	public int getX() {
 		return this.x;
 	}
@@ -167,6 +180,16 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 		into.copyFrom(this.cell(relX, relZ));
 	}
 
+    boolean classified(int relX, int relZ) {
+        for (int z = relZ; z < relZ + 16; z++) {
+            for (int x = relX; x < relX + 16; x++) {
+                Cell cell = this.cell(x, z);
+                if (cell.fluvialPlants() && RiverPlants.classified(cell)) return true;
+            }
+        }
+        return false;
+    }
+
 	float height(int relX, int relZ) {
 		return this.cell(relX, relZ).height;
 	}
@@ -177,6 +200,17 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 
 	Cell sample(CellSampler.Field field, int relX, int relZ, Cell scratch) {
 		return this.cell(relX, relZ);
+	}
+
+	public void setSites(BiomePatches patches) {
+		int margin = this.blockSize.border() >> 2;
+		for (int z = 0; z < this.chunkSize.size(); z++) {
+			for (int x = 0; x < this.chunkSize.size(); x++) {
+				Chunk chunk = this.getChunkReader(x, z);
+				chunk.sites = patches.chunk(margin + x * 4, margin + z * 4);
+				chunk.hasSites = true;
+			}
+		}
 	}
 
     private Chunk computeChunk(int index, int chunkX, int chunkZ) {
@@ -192,8 +226,11 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 	public class Chunk {
         private int chunkX;
         private int chunkZ;
+        // Companion mods read the two block origins directly.
         private int blockX;
         private int blockZ;
+        private int sites;
+        private boolean hasSites;
         private int regionBlockX;
         private int regionBlockZ;
 		
@@ -220,6 +257,20 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
         
         public int getBlockZ() {
             return this.blockZ;
+        }
+
+        void copySites(Chunk source) {
+            this.sites = source.sites;
+            this.hasSites = source.hasSites;
+        }
+
+        public int site(int x, int z) {
+            int quart = (z & 12) | ((x & 12) >> 2);
+            return this.hasSites ? this.sites >>> (2 * quart) & 3 : -1;
+        }
+
+        public boolean hasRiverClass() {
+            return Tile.this.classified(this.regionBlockX, this.regionBlockZ);
         }
         
         public Cell getCell(int blockX, int blockZ) {

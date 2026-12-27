@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
@@ -127,6 +128,35 @@ class HybridPublicationTest {
 		}
 	}
 
+	@Test void phacellePatchesUseTheWholeFilterHalo() {
+		TestContexts.bootstrapMinecraft();
+		var preset = TestContexts.preset().copy();
+		var filters = preset.filters();
+		filters.erosion.phacelle = new raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings.Phacelle();
+		filters.smoothing.iterations = 1;
+		filters.smoothing.smoothingRadius = 1.8F;
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 1, 1, 1, null);
+		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1, 7);
+		try (var reader = reader(); var pool = new RowParallel(1);
+			 var scan = new NativePublicationSurvey(terrain, marks(), layout, new Coast(), ignored -> false, pool, SolveControl.NONE, n -> true)) {
+			scan.enableHybrid(terrain, reader, true);
+			scan.certifiedOwnership();
+			scan.stage("PLAN");
+			scan.request(18, 19);
+			scan.prepare();
+			scan.stage("DRY_MATERIAL");
+			try (var tile = terrain.generator.generatePlacementBase(0, 0, marks(), () -> {})) {
+				for (int z : new int[]{19, 20}) {
+					double expected = tile.getCellRaw(16 + 18, 16 + z).height * (double) terrain.levels.worldHeight;
+					assertEquals(expected, scan.height(18, z));
+				}
+				assertFalse(scan.finiteHeight(18, 21), "the seventh row reaches foreign terrain");
+			}
+		} finally {
+			terrain.close();
+		}
+	}
+
 	@Test void aTileAtTheCoastIsReadColumnByColumn() {
 		TestContexts.bootstrapMinecraft();
 		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z) -> true, new AtomicInteger());
@@ -195,6 +225,78 @@ class HybridPublicationTest {
 		var form = new StoredForm(new StoredForm.Header(StoredForm.VERSION, -64, -64, 1, 128, 128, 63, new ReadParameters()),
 			new StoredForm.Tile[]{tile}, channels);
 		return new FluvialReader(form);
+	}
+
+	private static NativePublicationSurvey coldSurvey(GeneratorContext terrain, RowParallel pool) {
+		var memory = new PublicationMemory() {
+			@Override public boolean reserve(long bytes) { return true; }
+			@Override public long surveyLimit() { return 0; }
+		};
+		String property = "rtf.fluvial.memoryMetrics", prior = System.setProperty(property, "true");
+		try {
+			return new NativePublicationSurvey(terrain, marks(), new NativeAdaptivePlacementBase.Layout(1, 1, 1),
+				source(), ignored -> true, pool, SolveControl.NONE, memory);
+		} finally {
+			if (prior == null) System.clearProperty(property);
+			else System.setProperty(property, prior);
+		}
+	}
+
+	@Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void aColdEditRendersOnlyMissingLightEdges() {
+		TestContexts.bootstrapMinecraft();
+		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z) -> true, new AtomicInteger());
+		try (var reader = new FluvialReader(ExactProfileAssemblyTest.shoreChannel()); var pool = new RowParallel(2);
+			 var scan = coldSurvey(terrain, pool)) {
+			scan.enableHybrid(terrain, reader);
+			scan.stage("PLAN");
+			scan.request(100, 16);
+			scan.prepare();
+			assertTrue(scan.batchProfiles());
+			scan.stage("DRY_MATERIAL");
+			var isolated = ExactProfileAssemblyTest.isolatedEdit(scan, 112, 16);
+			assertTrue(isolated.column(112, 16).overridesPlacement());
+			var cold = JsonParser.parseString(scan.metrics()).getAsJsonObject();
+			assertEquals(0, cold.get("dryPagePeakBytes").getAsLong());
+			assertEquals(0, cold.get("pageAllocations").getAsInt());
+			assertEquals(0, cold.get("requests").getAsInt());
+
+			// Only the west edge crosses the tile boundary. The second edit shares it and lacks its south neighbour.
+			ExactProfileAssemblyTest.isolatedEdit(scan, 96, 16);
+			scan.publishEdge(94, 16, HybridPublication.EAST | HybridPublication.SOUTH, true);
+			var mixed = JsonParser.parseString(scan.metrics()).getAsJsonObject();
+			assertEquals(0, mixed.get("generated").getAsInt());
+			assertEquals(2, mixed.get("storedColumns").getAsInt());
+			assertEquals(2, mixed.get("requests").getAsInt());
+			var extra = scan.finish(BlockFacts.EMPTY, new NativeQ4Placement(terrain.levels));
+			assertEquals(2, extra.columns().size());
+			assertNotNull(extra.column(95, 16));
+			assertNotNull(extra.column(94, 17));
+		} finally {
+			terrain.close();
+		}
+	}
+
+	@Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void aColdProfileIncludesTheDryBanksOfTheFirstFullTile() {
+		TestContexts.bootstrapMinecraft();
+		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z, cell, water) -> {
+			cell.height = 0.5F;
+			return true;
+		}, new AtomicInteger());
+		var form = ExactProfileAssemblyTest.shoreChannel();
+		try (var reader = new FluvialReader(form); var pool = new RowParallel(2); var scan = coldSurvey(terrain, pool)) {
+			scan.enableHybrid(terrain, reader);
+			ExactProfileAssemblyTest.measureShoreChannel(form, scan);
+			assertTrue(scan.batchProfiles());
+			var metrics = JsonParser.parseString(scan.metrics()).getAsJsonObject();
+			var measure = metrics.getAsJsonObject("stages").getAsJsonObject("MEASURE");
+			assertEquals(2, measure.get("generated").getAsInt());
+			assertEquals(2, measure.get("pageAllocations").getAsInt());
+			assertEquals(0, metrics.get("lookupLoads").getAsInt());
+		} finally {
+			terrain.close();
+		}
 	}
 
 	@Test void masksAndTheLargerRendererAreIncludedInBothPageBudgets() {

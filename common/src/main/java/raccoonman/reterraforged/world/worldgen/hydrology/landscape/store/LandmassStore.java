@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
@@ -58,12 +59,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifac
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.FluvialTransportIdentity;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities.World;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.BindingMismatch;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.DamagedMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
@@ -191,8 +194,13 @@ public final class LandmassStore {
 		private static final Lookup ABSENT = new Lookup(State.ABSENT, null, List.of(), null);
 	}
 
-	/** A committed landmass. The flags say whether this commit wrote the files or found them, verified, from an earlier attempt. */
-	public record Committed(LandmassEntry entry, boolean rasterWritten, boolean vectorsWritten, boolean entryWritten) {
+	/**
+	 * A committed landmass. The flags say whether this commit wrote the files or found them, verified, from an earlier attempt.
+	 *
+	 * @param rows what the block rows take when the same workers open the landmass, or null when its entry was there already
+	 */
+	public record Committed(LandmassEntry entry, boolean rasterWritten, boolean vectorsWritten, boolean entryWritten,
+		@Nullable StoredFormFiles.RowsRoom rows) {
 	}
 
 	/** The read layer of one READY landmass. Holds no file handle; {@link #close} drops its decoded tiles. */
@@ -235,7 +243,7 @@ public final class LandmassStore {
 	}
 
 	private final Path root, directory;
-	private final FluvialRepository.Identity identity;
+	private final FluvialRepository.Identity identity, writer;
 	private final WorldRecord world;
 	private final HydrologyArtifactStore artifacts;
 	private final Consumer<String> warn;
@@ -267,11 +275,12 @@ public final class LandmassStore {
 	private final Set<String> staleRasters = ConcurrentHashMap.newKeySet();
 
 	private LandmassStore(Path root, FluvialRepository.Identity identity, WorldRecord world, HydrologyArtifactStore artifacts, Consumer<String> warn,
-		EntryAdmission admission) {
+		EntryAdmission admission, FluvialRepository.Identity writer) {
 		this.root = root;
 		this.directory = activeDirectory(root, world);
 		this.identity = identity;
 		this.world = world;
+		this.writer = writer;
 		this.artifacts = artifacts;
 		this.warn = warn;
 		this.admission = admission;
@@ -518,7 +527,7 @@ public final class LandmassStore {
 			if (entry.rills() != null) {
 				var artifacts = HydrologyArtifactStore.at(this.directory, LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE,
 					HydrologyArtifactStore.Mode.WORLD);
-				RillPlanArtifact.read(artifacts, entry.rills(), entry.domainId(), entry.storedForm().storedFormHash());
+				RillPlanArtifact.forLandmass(entry.rills(), entry.domainId(), entry.storedForm().storedFormHash(), entry.ownedBox()).readFrom(artifacts);
 			}
 			Path target = this.directory.resolve(entry.fileName());
 			StoreFiles.move(StoreFiles.stage(this.directory, entry.fileName(), entry.serialize(), null), target);
@@ -561,38 +570,26 @@ public final class LandmassStore {
 	 * @throws FluvialOverlayUnavailableException a failure of the world: CORRUPT, BOUND_ELSEWHERE or UNSUPPORTED_VERSION
 	 */
 	public static LandmassStore open(Path storeRoot, FluvialRepository.Identity expected, Consumer<String> warn) throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, null, null, warn, EntryAdmission.SHARED, Map.of(), OlderWorldSettings.NONE);
+		return openStore(storeRoot, expected, null, null, warn, EntryAdmission.SHARED, Map.of());
 	}
 
 	/** Test hook: {@link #open} with its own free-heap reading and collection for entry reads. */
 	static LandmassStore open(Path storeRoot, FluvialRepository.Identity expected, Consumer<String> warn, EntryAdmission admission)
 		throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, null, null, warn, admission, Map.of(), OlderWorldSettings.NONE);
-	}
-
-	/** The settings fingerprint a sealed world of an older producer carries for the caller's preset; null when this build opens no such world. */
-	@FunctionalInterface
-	public interface OlderWorldSettings {
-		OlderWorldSettings NONE = producer -> null;
-
-		@Nullable ArtifactFingerprint of(int prodAlgorithmVersion);
+		return openStore(storeRoot, expected, null, null, warn, admission, Map.of());
 	}
 
 	/** Opens a sealed world of this build's producer against its exact current inputs. */
 	public static LandmassStore openSealed(Path storeRoot, FluvialRepository.Identity expected, IslandDomainFingerprint expectedDomain,
 		FluvialTransportIdentity expectedTransport, Consumer<String> warn) throws FluvialOverlayUnavailableException {
-		return openSealed(storeRoot, expected, expectedDomain, expectedTransport, OlderWorldSettings.NONE, warn);
+		var current = new World(expected, Objects.requireNonNull(expectedTransport));
+		return openSealed(storeRoot, expectedDomain, producer -> producer == StoredFormFiles.PROD_ALGORITHM_VERSION ? current : null, warn);
 	}
 
-	/**
-	 * Opens a sealed world against its exact inputs. The producer its record names decides which settings fingerprint is expected:
-	 * the one in {@code expected} for this build's, the one of {@code older} for an earlier one. Nothing else may differ, and the store
-	 * keeps the identity its world was made with.
-	 */
-	public static LandmassStore openSealed(Path storeRoot, FluvialRepository.Identity expected, IslandDomainFingerprint expectedDomain,
-		FluvialTransportIdentity expectedTransport, OlderWorldSettings older, Consumer<String> warn) throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, Objects.requireNonNull(expectedDomain), Objects.requireNonNull(expectedTransport), warn, EntryAdmission.SHARED,
-			Map.of(), Objects.requireNonNull(older));
+	/** Project both the producer of the immutable seal and the producer writing new land. */
+	public static LandmassStore openSealed(Path storeRoot, IslandDomainFingerprint expectedDomain, IntFunction<World> identities,
+		Consumer<String> warn) throws FluvialOverlayUnavailableException {
+		return openStore(storeRoot, null, Objects.requireNonNull(expectedDomain), Objects.requireNonNull(identities), warn, EntryAdmission.SHARED, Map.of());
 	}
 
 	/** Opens an unsealed canonical world. Legacy seeded identities are refused before an old quality fingerprint can mask their age. */
@@ -620,8 +617,7 @@ public final class LandmassStore {
 	public static LandmassStore openCanonicalWithPredecessors(Path storeRoot, FluvialRepository.Identity expected,
 		IslandDomainFingerprint expectedDomain, Consumer<String> warn, Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
 		throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, expected, Objects.requireNonNull(expectedDomain), null, warn, EntryAdmission.SHARED, Map.copyOf(predecessors),
-			OlderWorldSettings.NONE);
+		return openStore(storeRoot, expected, Objects.requireNonNull(expectedDomain), null, warn, EntryAdmission.SHARED, Map.copyOf(predecessors));
 	}
 
 	/**
@@ -740,14 +736,14 @@ public final class LandmassStore {
 			+ new NotEnoughMemoryException(refused).getMessage() + ". Give the game more memory or close other programs, then open the world again", refused);
 	}
 
-	private static LandmassStore openStore(Path storeRoot, FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
-		@Nullable FluvialTransportIdentity expectedTransport, Consumer<String> warn, EntryAdmission admission,
-		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors, OlderWorldSettings older)
+	private static LandmassStore openStore(Path storeRoot, @Nullable FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
+		@Nullable IntFunction<World> identities, Consumer<String> warn, EntryAdmission admission,
+		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
 		throws FluvialOverlayUnavailableException {
 		LandmassStore store;
 		try {
 			store = admitted(admission.opening(), admission.freeHeap(),
-				() -> openOnce(storeRoot, expected, expectedDomain, expectedTransport, warn, admission, predecessors, older));
+				() -> openOnce(storeRoot, expected, expectedDomain, identities, warn, admission, predecessors));
 		} catch (MemoryRefusedException refused) {
 			throw notEnoughMemory(storeRoot.toString(), refused);
 		} catch (FluvialOverlayUnavailableException | RuntimeException | OutOfMemoryError failure) {
@@ -760,9 +756,9 @@ public final class LandmassStore {
 		return store;
 	}
 
-	private static LandmassStore openOnce(Path storeRoot, FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
-		@Nullable FluvialTransportIdentity expectedTransport, Consumer<String> warn, EntryAdmission admission,
-		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors, OlderWorldSettings older)
+	private static LandmassStore openOnce(Path storeRoot, @Nullable FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
+		@Nullable IntFunction<World> identities, Consumer<String> warn, EntryAdmission admission,
+		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
 		throws FluvialOverlayUnavailableException {
 		Path directory = directory(storeRoot);
 		String where = storeRoot.toString();
@@ -784,17 +780,14 @@ public final class LandmassStore {
 				+ failure.getMessage() + ")", failure);
 		}
 		WorldRecord world = WorldRecord.parse(encoded, where);
-		if (expectedTransport != null) {
-			FluvialRepository.Identity carried = expected;
-			FluvialTransportIdentity transport = expectedTransport;
-			if (world.prodAlgorithmVersion() != StoredFormFiles.PROD_ALGORITHM_VERSION) {
-				ArtifactFingerprint settings = older.of(world.prodAlgorithmVersion());
-				if (settings == null) throw WorldRecord.unsupportedProducer(world.prodAlgorithmVersion(), where);
-				carried = expected.withSettings(settings);
-				transport = expectedTransport.withShaping(settings);
-			}
-			requireSealedIdentity(world, carried, transport, where);
-			LandmassStore store = construct(storeRoot, carried, world, warn, admission);
+		if (identities != null) {
+			World projection = identities.apply(world.prodAlgorithmVersion());
+			if (projection == null) throw WorldRecord.unsupportedProducer(world.prodAlgorithmVersion(), where);
+			FluvialRepository.Identity carried = projection.repository();
+			requireSealedIdentity(world, carried, projection.transport(), where);
+			var active = world.prodAlgorithmVersion() == StoredFormFiles.PROD_ALGORITHM_VERSION ? projection
+				: identities.apply(StoredFormFiles.PROD_ALGORITHM_VERSION);
+			LandmassStore store = construct(storeRoot, carried, world, warn, admission, active.repository());
 			store.requireCanonicalIdentityOnce(carried, Objects.requireNonNull(expectedDomain));
 			store.requireNoNewerProducer(where);
 			store.recoverPendingCommits(where);
@@ -805,20 +798,21 @@ public final class LandmassStore {
 		if (world.seal() != null) {
 			throw new FluvialOverlayUnavailableException(Reason.BOUND_ELSEWHERE, "the sealed landscape in " + where + " requires the exact world transport identity");
 		}
+		Objects.requireNonNull(expected);
 		var predecessorDomain = predecessors.get(world.inputFingerprint());
 		if (predecessorDomain != null && !world.usesTerrainDirectory() && !world.inputFingerprint().equals(expected.inputFingerprint())) {
 			var oldIdentity = new FluvialRepository.Identity(expected.seed(), world.inputFingerprint(), expected.settingsFingerprint(),
 				expected.unitsPerNormalized(), expected.seaLevel());
 			requireIdentity(world, oldIdentity, where);
-			LandmassStore oldStore = construct(storeRoot, oldIdentity, world, warn, admission);
+			LandmassStore oldStore = construct(storeRoot, oldIdentity, world, warn, admission, oldIdentity);
 			oldStore.verifyTerrainPredecessor(predecessorDomain, where);
 			world = oldStore.publishTerrainMigration(expected.inputFingerprint(), recordFile, where);
 		}
 		requireTerrainIdentity(world, expected, where);
 		if (expectedDomain == null) requireSettingsIdentity(world, expected, where);
-		LandmassStore store = construct(storeRoot, expected, world, warn, admission);
+		LandmassStore store = construct(storeRoot, expected, world, warn, admission, expected);
 		WorldRecord current = store.dropStaleSeeds(where);
-		if (current != world) store = construct(storeRoot, expected, current, warn, admission);
+		if (current != world) store = construct(storeRoot, expected, current, warn, admission, expected);
 		if (expectedDomain != null) store.requireCanonicalIdentityOnce(expected, expectedDomain);
 		store.recoverPendingCommits(where);
 		store.verifySeeded(where);
@@ -826,14 +820,14 @@ public final class LandmassStore {
 	}
 
 	private static LandmassStore construct(Path storeRoot, FluvialRepository.Identity expected, WorldRecord world, Consumer<String> warn,
-		EntryAdmission admission) throws FluvialOverlayUnavailableException {
+		EntryAdmission admission, FluvialRepository.Identity writer) throws FluvialOverlayUnavailableException {
 		try {
 			Path active = activeDirectory(storeRoot, world);
 			if (!Files.isDirectory(active, LinkOption.NOFOLLOW_LINKS)) {
 				throw new IOException("the active artifact directory is missing or invalid: " + active);
 			}
 			LandmassStore store = new LandmassStore(storeRoot, expected, world, HydrologyArtifactStore.at(active, LIMITS,
-				HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD), warn, admission);
+				HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD), warn, admission, writer);
 			store.leftovers = store.findLeftovers();
 			return store;
 		} catch (IOException failure) {
@@ -1311,6 +1305,18 @@ public final class LandmassStore {
 		return this.identity;
 	}
 
+	/**
+	 * The index of the land geometry of this world, for the one source that publishes into it. The caller closes it.
+	 *
+	 * @param freeHeap the heap in bytes a read may take; asked on every read, on the thread that reads
+	 */
+	public GeodesicOwnershipStore geometryStore(IslandDomainFingerprint presetFingerprint, LongSupplier freeHeap) throws IOException {
+		var artifacts = HydrologyArtifactStore.at(this.directory, LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD);
+		// Geometry is on the disk long before its landmass, which may still be refused. A page may be written again without any new landmass.
+		return GeodesicOwnershipStore.checkpointed(artifacts, this.world.identityKey(), this.identity.seed(), presetFingerprint, freeHeap,
+			() -> this.markNewerProducer(StoredFormFiles.PROD_ALGORITHM_VERSION));
+	}
+
 	/** The seeded entries in the order they decide ownership, all READY and verified. */
 	public List<LandmassEntry> seeded() {
 		return this.seeded;
@@ -1465,6 +1471,12 @@ public final class LandmassStore {
 			}
 		}
 		return new ScreenEntry(id, entry, ScreenEntryState.CURRENT);
+	}
+
+	/** Whether the store has an entry file of this landmass now. The file is not read, so it can be a damaged one. */
+	public boolean hasEntry(String domainId) {
+		requireId(domainId);
+		return Files.exists(this.directory.resolve(LandmassEntry.fileName(domainId)));
 	}
 
 	/**
@@ -1721,7 +1733,7 @@ public final class LandmassStore {
 		if (key == null) return RillPlan.EMPTY;
 		try {
 			directStoreFile(this.directory, key.fileName());
-			return RillPlanArtifact.read(this.artifacts, key, entry.domainId(), entry.storedForm().storedFormHash());
+			return RillPlanArtifact.forLandmass(key, entry.domainId(), entry.storedForm().storedFormHash(), entry.ownedBox()).readFrom(this.artifacts);
 		} catch (UnsupportedArtifactVersionException version) {
 			rethrowReadAbort(version);
 			throw unsupported(entry.domainId(), StoredLandmassException.Part.RILLS, version.layer(), version.foundVersion(), version.supportedVersion());
@@ -1772,7 +1784,7 @@ public final class LandmassStore {
 			throw new IllegalArgumentException("This build writes stored form " + StoredFormFiles.STORED_FORM_VERSION + ", not " + header.version);
 		}
 		LandmassEntry.Lattice lattice = lattice(header);
-		StoredFormFiles.Written keys = StoredFormFiles.keys(this.world.seed(), this.world.inputFingerprint(), this.world.settingsFingerprint(), id, header,
+		StoredFormFiles.Written keys = StoredFormFiles.keys(this.writer.seed(), this.writer.inputFingerprint(), this.writer.settingsFingerprint(), id, header,
 			prepared.storedFormHash(), prepared.profile());
 		ArtifactKey rills = prepared.rills() == null ? null : RillPlanArtifact.key(id, prepared.storedFormHash(), prepared.rills());
 		StoredFormReader reader = StoredFormReaders.require(id, header.version, StoredFormFiles.PROD_ALGORITHM_VERSION);
@@ -1810,7 +1822,7 @@ public final class LandmassStore {
 						} else {
 							this.verifyReadyContent(existing, this.rasterPath(existing));
 						}
-						return new Committed(existing, false, false, false);
+						return new Committed(existing, false, false, false, null);
 					}
 				}
 				throw new StoredLandmassException(id, StoredLandmassException.Reason.CONFLICT, StoredLandmassException.Part.ENTRY,
@@ -1819,6 +1831,8 @@ public final class LandmassStore {
 			// Complete orphan files skip raster staging, including its cancellation checks.
 			checkCommitCancelled(cancelled);
 			this.refuseOtherRaster(id, current.orphans(), keys.raster());
+			// Raster and vectors lie here before their entry does. The geometry may be a file that the older build left, stored without the mark.
+			this.markNewerProducer(StoredFormFiles.PROD_ALGORITHM_VERSION);
 			probe.at(Step.BEGIN, id);
 			// A sealed entry needs its coverage receipt, and a FAST entry must retain its profile through a switch and restart.
 			boolean recoverable = this.world.seal() != null || !prepared.profile().equals(ComputationProfile.STANDARD);
@@ -1834,10 +1848,10 @@ public final class LandmassStore {
 				this.writeVectors(prepared, keys, vectors, parallelism, probe);
 				vectorsWritten = true;
 			}
-			StoredFormReader.Content content;
+			StoredFormReader.WrittenContent checked;
 			try {
 				this.probe.beforeRead(ReadStep.COMMIT);
-				content = reader.verifyWritten(this.artifacts, raster, keys, form, parallelism);
+				checked = reader.verifyWritten(this.artifacts, raster, keys, form, parallelism);
 			} catch (IOException | RuntimeException unreadable) {
 				rethrowReadAbort(unreadable);
 				if (rasterWritten && vectorsWritten) {
@@ -1856,24 +1870,25 @@ public final class LandmassStore {
 				}
 				try {
 					this.probe.beforeRead(ReadStep.COMMIT);
-					content = reader.verifyWritten(this.artifacts, raster, keys, form, parallelism);
+					checked = reader.verifyWritten(this.artifacts, raster, keys, form, parallelism);
 				} catch (IOException | RuntimeException failure) {
 					rethrowReadAbort(failure);
 					if (failure instanceof IOException io) throw io;
 					throw new IOException("Landmass " + id + " did not read back as it was written: " + failure.getMessage(), failure);
 				}
 			}
+			StoredFormReader.Content content = checked.content();
 			if (content.ownedBox() == null) {
 				throw new IOException("Landmass " + id + " owns no node");
 			}
 			checkCommitCancelled(cancelled);
-			if (rills != null) this.writeRills(prepared, rills);
+			if (rills != null) this.writeRills(prepared, rills, content.ownedBox());
 			RasterContainer.Header written = content.raster().header();
 			LandmassEntry entry = LandmassEntry.ready(this.world.identityKey(), id, LandmassEntry.Origin.EXPLORED, -1, details.nodeBudget(), details.coarseLand(),
 				new LandmassEntry.StoredFormRef(written.storedFormVersion(), written.prodAlgorithmVersion(), keys.raster(), keys.vectors(), prepared.storedFormHash(),
 					content.raster().leadBytes(), content.raster().leadHash()),
 				lattice, content.ownedBox(), details.enclosed(), details.riverContinents(), details.descriptor(), rills, prepared.profile());
-			requireHeader(entry, written, this.identity);
+			requireHeader(entry, written, this.writer);
 			if (recoverable) {
 				PendingLandmassCommit pending = new PendingLandmassCommit(entry, coverage);
 				pending.publish(this.directory);
@@ -1883,7 +1898,7 @@ public final class LandmassStore {
 				probe.at(Step.VERIFIED, id);
 				this.commitEntry(entry, probe, coverage);
 			}
-			return new Committed(entry, rasterWritten, vectorsWritten, true);
+			return new Committed(entry, rasterWritten, vectorsWritten, true, checked.rows());
 		});
 	}
 
@@ -1999,7 +2014,7 @@ public final class LandmassStore {
 			} catch (IllegalArgumentException invalid) {
 				throw corrupt(id, StoredLandmassException.Part.RASTER, "the raster left without an entry cannot be described: " + invalid.getMessage(), invalid);
 			}
-			requireHeader(entry, header, this.identity);
+			requireHeader(entry, header, this.ownerOf(header));
 			this.commitEntry(entry, this.probe);
 			return entry;
 		});
@@ -2213,7 +2228,8 @@ public final class LandmassStore {
 		requireStandardRepair(id, header.profile());
 		// A raster of an older build is stale work of this landmass (decision 19), removed with the rest; a newer one is protected.
 		if (!staleRaster(header)) StoredFormReaders.require(id, header.storedFormVersion(), header.prodAlgorithmVersion());
-		ArtifactFingerprint fingerprint = StoredFormFiles.rasterFingerprint(this.world.seed(), this.world.inputFingerprint(), this.world.settingsFingerprint(), header);
+		var owner = this.ownerOf(header);
+		ArtifactFingerprint fingerprint = StoredFormFiles.rasterFingerprint(owner.seed(), owner.inputFingerprint(), owner.settingsFingerprint(), header);
 		if (!id.equals(header.domainId()) || !key.fingerprint().equals(fingerprint) || header.seaLevel() != this.identity.seaLevel()
 			|| header.unitsPerNormalized() != this.identity.unitsPerNormalized()) {
 			throw new StoredLandmassException(id, StoredLandmassException.Reason.BOUND_ELSEWHERE, StoredLandmassException.Part.RASTER,
@@ -2426,8 +2442,8 @@ public final class LandmassStore {
 	private void writeVectors(PreparedLandmass prepared, StoredFormFiles.Written keys, Path target, HydrologyParallelism parallelism, Probe probe)
 		throws IOException {
 		String id = prepared.details().domainId();
-		byte[] file = StoredFormFiles.vectorsFile(keys, id, prepared.stored(), HydrologyArtifactCodecs.production(), LIMITS, parallelism);
-		Path temporary = StoreFiles.stage(this.directory, keys.vectors().fileName(), file, null);
+		Path temporary = StoreFiles.stage(this.directory, keys.vectors().fileName(), channel -> StoredFormFiles.writeVectorsFile(channel, keys, id,
+			prepared.stored(), HydrologyArtifactCodecs.production(), LIMITS, parallelism), true);
 		try {
 			probe.at(Step.VECTORS_STAGED, id);
 			StoreFiles.move(temporary, target);
@@ -2438,11 +2454,11 @@ public final class LandmassStore {
 		probe.at(Step.VECTORS_MOVED, id);
 	}
 
-	private void writeRills(PreparedLandmass prepared, ArtifactKey key) throws IOException {
+	private void writeRills(PreparedLandmass prepared, ArtifactKey key, LandmassEntry.OwnedBox bounds) throws IOException {
 		String id = prepared.details().domainId();
+		var serializer = RillPlanArtifact.forLandmass(key, id, prepared.storedFormHash(), bounds);
 		Path target = this.directory.resolve(key.fileName());
 		if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-			var serializer = new RillPlanArtifact(key, id, prepared.storedFormHash());
 			Path temporary = StoreFiles.stage(this.directory, key.fileName(), serializer.frame(prepared.rills(), LIMITS), null);
 			try {
 				StoreFiles.move(temporary, target);
@@ -2452,16 +2468,16 @@ public final class LandmassStore {
 			}
 		}
 		directStoreFile(this.directory, key.fileName());
-		RillPlanArtifact.read(this.artifacts, key, id, prepared.storedFormHash());
+		serializer.readFrom(this.artifacts);
 	}
 
 	private void requireNoNewerProducer(String where) throws FluvialOverlayUnavailableException {
 		synchronized (this.markLock) {
 			try {
 				this.markedProducer = NewerLandmassMark.read(this.directory);
-			} catch (IOException unreadable) {
-				// It keeps older builds out and holds nothing of the landscape. The next landmass stored writes it again.
-				this.warn.accept("The landscape in " + where + " is used without its mark for older builds: " + unreadable.getMessage());
+			} catch (NewerLandmassMark.DamagedMarkException damaged) {
+				throw FluvialOverlayUnavailableException.damagedMark("the landscape in " + where + " cannot tell whether a newer version stored in it: its mark "
+					+ damaged.getMessage(), new DamagedMark(NewerLandmassMark.FILE_NAME, damaged.damage()), damaged);
 			}
 			if (this.markedProducer > StoredFormFiles.PROD_ALGORITHM_VERSION) {
 				throw FluvialOverlayUnavailableException.unsupportedVersion("the landscape in " + where + " holds landmasses of producer algorithm "
@@ -2470,7 +2486,7 @@ public final class LandmassStore {
 		}
 	}
 
-	/** Before the landmass is stored: a world begun by an older build is from now on refused by that build when it is opened. */
+	/** Before the first file of the landmass is stored: a world begun by an older build is from now on refused by that build when it is opened. */
 	private void markNewerProducer(int producer) throws IOException {
 		if (this.world.seal() == null || producer <= this.world.prodAlgorithmVersion()) return;
 		synchronized (this.markLock) {
@@ -2576,7 +2592,7 @@ public final class LandmassStore {
 				|| !entry.ownedBox().equals(content.ownedBox())) {
 				throw corrupt(id, StoredLandmassException.Part.RASTER, "the verified artifacts differ from the entry", null);
 			}
-			requireHeader(entry, index.header(), this.identity);
+			requireHeader(entry, index.header(), this.ownerOf(index.header()));
 		} catch (UnsupportedArtifactVersionException version) {
 			rethrowReadAbort(version);
 			throw unsupported(id, StoredLandmassException.Part.RASTER, version.layer(), version.foundVersion(), version.supportedVersion());
@@ -2727,7 +2743,7 @@ public final class LandmassStore {
 		if (index.leadBytes() != stored.rasterLeadBytes() || !index.leadHash().equals(stored.rasterLeadHash())) {
 			throw corrupt(id, StoredLandmassException.Part.RASTER, "the header and tile index of " + stored.raster().fileName() + " are not the ones its entry names", null);
 		}
-		requireHeader(entry, index.header(), this.identity);
+		requireHeader(entry, index.header(), this.ownerOf(index.header()));
 		if (wholeEnvelope) this.readRills(entry);
 		return index;
 	}
@@ -2735,6 +2751,11 @@ public final class LandmassStore {
 	private static boolean hasLattice(RasterContainer.Header raster, LandmassEntry.Lattice lattice) {
 		return raster.originX() == lattice.originX() && raster.originZ() == lattice.originZ() && raster.spacing() == lattice.spacing()
 			&& raster.width() == lattice.width() && raster.height() == lattice.height();
+	}
+
+	// Producers through 28 used the original seal even when a later release grew the landmass.
+	private FluvialRepository.Identity ownerOf(RasterContainer.Header header) {
+		return header.prodAlgorithmVersion() >= StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION ? this.writer : this.identity;
 	}
 
 	private static void requireHeader(LandmassEntry entry, RasterContainer.Header raster, FluvialRepository.Identity identity) throws StoredLandmassException {

@@ -419,7 +419,13 @@ public final class ExploredLandscape implements FluvialWorldSession {
 
 		@Override
 		public Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers) throws IOException, Conflict {
-			Kept kept = this.stored.keep(plan, nodeBudget, computed, workers);
+			return this.keep(plan, nodeBudget, computed, workers, OpeningRoom.UNLIMITED);
+		}
+
+		@Override
+		public Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers, OpeningRoom room)
+			throws IOException, Conflict {
+			Kept kept = this.stored.keep(plan, nodeBudget, computed, workers, room);
 			if (!kept.damaged() && kept.recalled()) {
 				this.logRacedWinner(plan, kept);
 			} else if (!kept.damaged()) {

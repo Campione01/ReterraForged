@@ -24,7 +24,7 @@ final class ValleySection {
     private final double[] height;
     private int far;
     private boolean extended;
-    private double drop;
+    private double drop, decisiveRise;
     private int cx, cz, pitch, edge, radius, serial, size, start, crest;
     private SolveControl control = SolveControl.NONE;
     private BooleanSupplier late = () -> false;
@@ -109,8 +109,8 @@ final class ValleySection {
         return (wide ? Math.min(24 * h, 384) : 8 * h) / (fine ? 1 : Math.max(1, h / 4));
     }
 
-    static long surveyorBytes(int h, int fineTiles) {
-        return sweeperBytes(h, false, false, fineTiles) + Tiles.bytes(256, false);
+    static long surveyorBytes(int h, int fineTiles, int coarseTiles) {
+        return sweeperBytes(h, false, false, fineTiles) + Tiles.bytes(coarseTiles, false);
     }
 
     /**
@@ -118,10 +118,10 @@ final class ValleySection {
      * columns have separate caches of composed heights, so {@link #raw()} is undefined after a survey read.
      * The number of fine tiles is an even power of two. The caller has claimed {@link #surveyorBytes}.
      */
-    ValleySection surveyor(int fineTiles) {
+    ValleySection surveyor(int fineTiles, int coarseTiles) {
         var lane = new ValleySection(this, null, 2 * searchRadius(h, false, false) + 1);
         lane.stats = new ValleyGradeProjection.Counts();
-        lane.lattice = lane.new Tiles(256, Math.max(1, h / 4), false, true);
+        lane.lattice = lane.new Tiles(coarseTiles, Math.max(1, h / 4), false, true);
         lane.points = lane.new Tiles(fineTiles, 1, false, true);
         return lane;
     }
@@ -135,10 +135,10 @@ final class ValleySection {
      * One kind of search of the joint sweep for one lane: on the coarse surface of the lattice or on the terrain, on
      * the narrow or the wide square. The cache is as in {@link #surveyor}. The caller has claimed {@link #sweeperBytes}.
      */
-    ValleySection sweeper(boolean fine, boolean wide, int tiles) {
+    ValleySection sweeper(boolean fine, boolean wide, int tiles, FineTiles retained) {
         var lane = new ValleySection(this, null, 2 * searchRadius(h, fine, wide) + 1);
         lane.stats = new ValleyGradeProjection.Counts();
-        var cache = lane.new Tiles(tiles, fine ? 1 : Math.max(1, h / 4), false, true);
+        var cache = lane.new Tiles(tiles, fine ? 1 : Math.max(1, h / 4), false, true, retained);
         if (fine) lane.points = cache;
         else lane.coarse = cache;
         return lane;
@@ -227,12 +227,39 @@ final class ValleySection {
         return new Tiles(count, stride, exact, square);
     }
 
+    /** Fine and wide searches use the same pitch and frozen ground. The large planes stay with the lane,
+     * independent of the size of its search heap. One slab holds 128 tiles. */
+    static final class FineTiles {
+        private static final int SHIFT = 15;
+        private final double[][] planes;
+        private final long[] keys;
+        private final int[] filled;
+
+        FineTiles(int count) {
+            planes = new double[Math.ceilDiv(count * 256, 1 << SHIFT)][];
+            keys = new long[count];
+            filled = new int[count * 16];
+        }
+
+        static long bytes(int count) { return Tiles.bytes(count, false); }
+
+        private double value(int slot) { return planes[slot >>> SHIFT][slot & ((1 << SHIFT) - 1)]; }
+
+        private void put(int slot, double value) {
+            int part = slot >>> SHIFT;
+            double[] plane = planes[part];
+            if (plane == null) planes[part] = plane = new double[1 << SHIFT];
+            plane[slot & ((1 << SHIFT) - 1)] = value;
+        }
+    }
+
     private final class Tiles {
         private final int stride, mask, shift;
         private final long[] keys;
         private final double[] values;
         private final float[] nativeHeights;
         private final int[] filled;
+        private final FineTiles shared;
         private int last = -1;
         private long prior = -1;
 
@@ -242,13 +269,18 @@ final class ValleySection {
 
         // A square cache addresses its tiles by position: tiles closer than its side never alias.
         Tiles(int count, int stride, boolean exact, boolean square) {
+            this(count, stride, exact, square, null);
+        }
+
+        Tiles(int count, int stride, boolean exact, boolean square, FineTiles shared) {
             this.stride = stride;
+            this.shared = shared;
             mask = count - 1;
             shift = square ? Integer.numberOfTrailingZeros(count) / 2 : 0;
-            keys = new long[count];
-            values = new double[count * 256];
+            keys = shared == null ? new long[count] : shared.keys;
+            values = shared == null ? new double[count * 256] : null;
             nativeHeights = exact ? new float[count * 256] : null;
-            filled = new int[count * 16];
+            filled = shared == null ? new int[count * 16] : shared.filled;
         }
 
         // At most 49 consecutive tiles in either dimension, so distinct
@@ -318,14 +350,15 @@ final class ValleySection {
                     raw = nativeHeights[slot];
                     stats.terrainHits++;
                 }
-                return values[slot];
+                return shared == null ? values[slot] : shared.value(slot);
             }
             double value = sample(x, z, terrain);
             if (nativeHeights != null) {
                 nativeHeights[slot] = (float) raw;
                 stats.terrainMiss++;
             }
-            values[slot] = value;
+            if (shared == null) values[slot] = value;
+            else shared.put(slot, value);
             filled[row] |= bit;
             return value;
         }
@@ -357,6 +390,13 @@ final class ValleySection {
     }
 
     double measure(int i, boolean fine, TerraceDrainage.HeightSource source, boolean wide) {
+        return measure(i, fine, source, wide, Double.POSITIVE_INFINITY);
+    }
+
+    // A caller that needs the exact reach (in particular the fine replay journal) uses the full search.
+    // Otherwise the crest can only rise, so stop once neither a lower rim nor a shelf can change the answer.
+    double measure(int i, boolean fine, TerraceDrainage.HeightSource source, boolean wide, double decisiveRise) {
+        this.decisiveRise = decisiveRise;
         paused = false;
         far = 0;
         drop = Double.POSITIVE_INFINITY;
@@ -375,10 +415,10 @@ final class ValleySection {
                 int q = (z + radius) * edge + x + radius;
                 double level = point(q);
                 if (!Double.isFinite(level)) return 0;
-                if (start < 0 || level < height[start]) {
-                    start = q;
-                    height[q] = level;
-                }
+                // A negative stamp holds a measured height that has not entered the heap.
+                height[q] = level;
+                seen[q] = -serial;
+                if (start < 0 || level < height[start]) start = q;
             }
         }
         offer(start);
@@ -403,9 +443,9 @@ final class ValleySection {
 
     private void reset() {
         size = 0;
-        if (++serial == 0) {
+        if (++serial <= 0) {
             java.util.Arrays.fill(seen, 0);
-            serial++;
+            serial = 1;
         }
     }
 
@@ -418,7 +458,10 @@ final class ValleySection {
                 if (late.getAsBoolean()) return false;
             }
             int q = pop();
-            if (height[q] > height[crest]) crest = q;
+            if (height[q] > height[crest]) {
+                crest = q;
+                if (height[q] - height[start] >= decisiveRise) break;
+            }
             if (q < edge || q >= edge * (edge - 1) || q % edge == 0 || q % edge == edge - 1
                     || !Double.isFinite(height[q]) || extended && height[q] <= height[start] - 4) {
                 drop = height[start] - height[q];
@@ -438,8 +481,8 @@ final class ValleySection {
 
     private void offer(int q) {
         if (seen[q] == serial) return;
+        if (seen[q] != -serial) height[q] = point(q);
         seen[q] = serial;
-        height[q] = point(q);
         int k = size++;
         while (k > 0) {
             int parent = (k - 1) >>> 1;
@@ -601,6 +644,13 @@ final class ValleySection {
 
     private Block block;
 
+    /** A tile with an unrepresentable control must meet it in ordinary row order, even on a narrow search. */
+    boolean representable(int x0, int z0, int side) {
+        if (block == null) block = new Block();
+        block.axes(x0, z0, side, side);
+        return block.controls(side, side);
+    }
+
     /**
      * Composes a rectangle of at most {@link Block#EDGE} by {@link Block#EDGE} columns from the present coefficients,
      * with the same bits as {@link #sample} column by column. No cache is read or filled. Both layers are floats in
@@ -622,7 +672,8 @@ final class ValleySection {
             for (int i = 0; i < width; i += Block.EDGE) {
                 int across = Math.min(Block.EDGE, width - i), down = Math.min(Block.EDGE, depth - j);
                 block.axes(x0 + i, z0 + j, across, down);
-                block.compose(x0 + i, z0 + j, across, down, nativeHeight, surface, offset + j * stride + i, stride);
+                block.compose(x0 + i, z0 + j, across, down, nativeHeight, surface, offset + j * stride + i, stride,
+                    block.controls(across, down));
             }
         }
     }
@@ -661,14 +712,22 @@ final class ValleySection {
         private final int nodes = EDGE / h + 6;
         private final double[] cut = new double[nodes * nodes], bed = new double[nodes * nodes];
         private final byte[] kind = new byte[nodes * nodes];
+        private final long[] barriers = new long[nodes];
         private int firstColumn, firstRow;
-        private boolean beds, simple;
+        private boolean beds, simple, seals;
 
         private void load(int x0, int z0, int width, int depth, TerraceDrainage.HeightSource terrain,
                           float[] nativeHeight, float[] surface, int offset, int stride) {
             axes(x0, z0, width, depth);
+            boolean quick = controls(width, depth);
+            boolean screen = quick && seals && terrain instanceof HeightColumns;
             int n = 0;
             for (int j = 0, from = offset; j < depth; j++, from += stride) {
+                long blocked = 0;
+                if (screen && cellZ[j] >= 0) {
+                    int line = cellZ[j] - 1 - firstRow;
+                    for (int r = 0; r < 4; r++) blocked |= barriers[line + r];
+                }
                 for (int i = 0, end; i < width; i = end) {
                     int near = nearX[i];
                     for (end = i + 1; end < width && nearX[end] == near; ) end++;
@@ -677,6 +736,10 @@ final class ValleySection {
                         continue;
                     }
                     for (int k = i; k < end; k++) {
+                        if (blocked != 0 && (blocked & (15L << (cellX[k] - 1 - firstColumn))) != 0 && sealedAt(k, j)) {
+                            nativeHeight[from + k] = Float.NEGATIVE_INFINITY;
+                            continue;
+                        }
                         x[n] = ox + x0 + k;
                         z[n] = oz + z0 + j;
                         at[n++] = from + k;
@@ -687,7 +750,7 @@ final class ValleySection {
             for (int k = 0; k < n; k++) {
                 nativeHeight[at[k]] = Float.isFinite(heights[k]) ? heights[k] : Float.NEGATIVE_INFINITY;
             }
-            compose(x0, z0, width, depth, nativeHeight, surface, offset, stride);
+            compose(x0, z0, width, depth, nativeHeight, surface, offset, stride, quick);
         }
 
         private void axes(int x0, int z0, int width, int depth) {
@@ -697,8 +760,7 @@ final class ValleySection {
 
         // A column without a native height is negative infinity, and so is every sum with it.
         private void compose(int x0, int z0, int width, int depth, float[] nativeHeight, float[] surface,
-                             int offset, int stride) {
-            boolean quick = controls(width, depth);
+                             int offset, int stride, boolean quick) {
             int row = -1;
             for (int j = 0, from = offset; j < depth; j++, from += stride) {
                 if (quick && cellZ[j] >= 0) {
@@ -768,13 +830,16 @@ final class ValleySection {
                 lastRow = Math.max(lastRow, cellZ[j] + 2);
                 firstRow = cellZ[j] - 1;
             }
-            beds = false;
+            beds = seals = false;
             for (int r = firstRow; r <= lastRow; r++) {
+                barriers[r - firstRow] = 0;
                 for (int c = firstColumn; c <= lastColumn; c++) {
                     int i = r * w + c, k = (r - firstRow) * nodes + c - firstColumn;
                     int q = (r - windowRow) * windowWidth + c - windowColumn;
                     int bits = supported(i) ? FIRM : LOOSE;
                     if (sealed(i)) {
+                        seals = true;
+                        barriers[r - firstRow] |= 1L << (c - firstColumn);
                         cut[k] = bed[k] = 0;
                         kind[k] = (byte) (bits | SEALED);
                         continue;
@@ -841,20 +906,24 @@ final class ValleySection {
             return all & ~(LOOSE | FIRM) | corner & (LOOSE | FIRM);
         }
 
+        // A sealed control makes both layers unavailable before the native sampler is needed. At a lattice
+        // line the zero weights still leave the adjacent aperture open.
+        private boolean sealedAt(int i, int j) {
+            int line = (cellZ[j] - 1 - firstRow) * nodes + cellX[i] - 1 - firstColumn;
+            for (int r = 0; r < 4; r++) {
+                for (int c = 0; c < 4; c++) {
+                    if ((kind[line + r * nodes + c] & SEALED) != 0 && weightX[4 * i + c] * weightZ[4 * j + r] != 0) return true;
+                }
+            }
+            return false;
+        }
+
         private double compose(double height, int i, int j, int kinds) {
             // Away from the valleys no control is supported, and in their middle all are.
             if ((kinds & (SEALED | COVERED | LOOSE)) == 0) return height + delta[i] * StoredForm.DZ_QUANTUM;
             if ((kinds & (SEALED | FIRM)) == 0) return height + delta[i] * StoredForm.DZ_QUANTUM * 0.0;
             int line = (cellZ[j] - 1 - firstRow) * nodes + cellX[i] - 1 - firstColumn;
-            if ((kinds & SEALED) != 0) {
-                for (int r = 0; r < 4; r++) {
-                    for (int c = 0; c < 4; c++) {
-                        if ((kind[line + r * nodes + c] & SEALED) != 0 && weightX[4 * i + c] * weightZ[4 * j + r] != 0) {
-                            return Double.NEGATIVE_INFINITY;
-                        }
-                    }
-                }
-            }
+            if ((kinds & SEALED) != 0 && sealedAt(i, j)) return Double.NEGATIVE_INFINITY;
             double support = (kinds & LOOSE) == 0 ? 1 : support(cellZ[j] * w + cellX[i], partX[i], partZ[j]);
             double value = height + delta[i] * StoredForm.DZ_QUANTUM * support;
             if ((kinds & COVERED) == 0) return value;

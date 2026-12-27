@@ -118,7 +118,7 @@ class FluvialEstimateLangTest {
 			for (String words : List.of(forecast, lowerBound)) {
 				assertEquals(2, TranslationCoverageTest.placeholders(words));
 				assertEquals(2, words.split("%s GB", -1).length - 1);
-				assertTrue(words.contains(file.get(RTFTranslationKeys.GUI_BUTTON_FAST_HYDROLOGY).getAsString()));
+				assertTrue(words.contains(file.get(RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK).getAsString()));
 				assertTrue(words.contains(lang.equals("en_us") ? "lower the quality" : "调低质量"));
 			}
 			assertTrue(lowerBound.contains(lang.equals("en_us") ? "at least" : "至少"));
@@ -131,7 +131,7 @@ class FluvialEstimateLangTest {
 		for (var lang : List.of("en_us", "zh_cn")) {
 			var file = TranslationCoverageTest.lang(lang);
 			var message = file.get(RTFTranslationKeys.GUI_FLUVIAL_REFUSAL_FULL_MODE_TOO_LARGE).getAsString();
-			assertTrue(message.contains(file.get(RTFTranslationKeys.GUI_BUTTON_FAST_HYDROLOGY).getAsString()));
+			assertTrue(message.contains(file.get(RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK).getAsString()));
 			assertTrue(message.contains(file.get(RTFTranslationKeys.GUI_SLIDER_CONTINENT_SCALE).getAsString()));
 		}
 	}
@@ -173,7 +173,7 @@ class FluvialEstimateLangTest {
 			String network = lang.equals("en_us") ? "consistent river network" : "连贯的河网";
 			assertTrue(editor.contains(network), editor);
 			assertTrue(reason.contains(network), reason);
-			assertTrue(editor.contains(file.get(RTFTranslationKeys.GUI_BUTTON_FAST_HYDROLOGY).getAsString()), editor);
+			assertTrue(editor.contains(file.get(RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK).getAsString()), editor);
 			assertTrue(editor.contains(lang.equals("en_us") ? "change the hydrology settings" : "调整水文设置"), editor);
 			assertEquals(0, TranslationCoverageTest.placeholders(editor));
 			assertEquals(0, TranslationCoverageTest.placeholders(reason));

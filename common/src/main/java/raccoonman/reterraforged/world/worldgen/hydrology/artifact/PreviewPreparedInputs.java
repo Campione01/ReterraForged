@@ -1,6 +1,5 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -61,13 +60,7 @@ public final class PreviewPreparedInputs implements LandmassPreparation.Prepared
 				long retained = 0L;
 				for (var ref : data.geometryKeys()) {
 					var codec = new GeodesicOwnershipCodec(ref, request.descriptor().seed(), request.descriptor().presetFingerprint());
-					var prefix = new ByteArrayOutputStream(512) {
-						@Override public synchronized void write(byte[] bytes, int offset, int length) {
-							super.write(bytes, offset, Math.min(length, 512 - this.size()));
-						}
-					};
-					var envelope = this.live.verifyRequired(ref, prefix);
-					long workspace = codec.requiredReadHeapBytes(envelope, prefix.toByteArray());
+					long workspace = codec.requiredReadHeapBytes(this.live);
 					if (workspace > Long.MAX_VALUE - retained) throw new IOException("Prepared-input geometry workspace is too large");
 					retained += workspace;
 					admission.admit(data.lattice(), retained);

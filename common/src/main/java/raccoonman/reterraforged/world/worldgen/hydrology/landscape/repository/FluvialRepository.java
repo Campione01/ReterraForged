@@ -64,21 +64,27 @@ public final class FluvialRepository {
 		double seaLevel) {
 		/** The identity of a world generating {@code preset} with {@code seed}; heights as the generator's Levels has them. */
 		public static Identity of(Preset preset, long seed) {
-			Levels levels = new Levels(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel);
-			return new Identity(seed, FluvialInputFingerprint.from(preset), CanonicalSettingsFingerprint.of(preset.fluvialErosion()), levels.worldHeight,
-				seaLevelBlocks(levels));
+			return ofWorld(preset, seed, StoredFormFiles.PROD_ALGORITHM_VERSION);
 		}
 
 		/**
-		 * What an opened sealed world carries whose record names {@code producer}: {@link #of(Preset, long)} for this build's producer,
-		 * for the release 0.0.9 the same with that release's settings fingerprint.
+		 * The terrain and shaping keys carried by a sealed world of this producer, including its ordered strata.
 		 *
 		 * @throws IllegalArgumentException this build opens no world of that producer
 		 */
 		public static Identity ofWorld(Preset preset, long seed, int producer) {
+			var identity = producer > StoredFormFiles.PROD_ALGORITHM_VERSION ? null : forProducer(preset, seed, producer);
+			if (identity == null) throw new IllegalArgumentException("This build opens no world of producer " + producer);
+			return identity;
+		}
+
+		/** Project both keys from the same preset and producer. */
+		public static @Nullable Identity forProducer(Preset preset, long seed, int producer) {
 			ArtifactFingerprint settings = CanonicalSettingsFingerprint.ofWorld(preset.fluvialErosion(), producer);
-			if (settings == null) throw new IllegalArgumentException("This build opens no world of producer " + producer);
-			return of(preset, seed).withSettings(settings);
+			if (settings == null) return null;
+			var strata = FluvialInputFingerprint.strata(preset, seed, ignored -> {});
+			var levels = new Levels(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel);
+			return new Identity(seed, FluvialInputFingerprint.forProducer(preset, strata, producer), settings, levels.worldHeight, seaLevelBlocks(levels));
 		}
 
 		public Identity withSettings(ArtifactFingerprint settings) {
@@ -212,7 +218,7 @@ public final class FluvialRepository {
 		requireRaster(manifest, entry, header, expected);
 		return files.read(Part.VECTORS, entry.vectorsKey(), entry.domainId(), () -> {
 			var stored = StoredFormFiles.readHeader(header);
-			var rills = entry.rills() == null ? RillPlan.EMPTY : RillPlanArtifact.read(store, entry.rills(), entry.domainId(), entry.storedFormHash());
+			var rills = entry.rills() == null ? RillPlan.EMPTY : RillPlanArtifact.forIsland(entry).readFrom(store);
 			return new VerifiedIsland(path, raster, StoredFormFiles.readReaderData(store, rasterKey, entry.vectorsKey(), header, stored), rills);
 		});
 	}

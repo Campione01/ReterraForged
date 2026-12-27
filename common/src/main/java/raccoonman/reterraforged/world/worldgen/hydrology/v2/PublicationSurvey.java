@@ -22,6 +22,9 @@ public interface PublicationSurvey extends AdaptiveLakeShore.OwnedBase {
     default double candidateHeight(int x, int z, Probe probe) { return height(x, z); }
     default void consumeCandidate(int x, int z, double blocks) {}
 
+    /** Keep uncovered LIGHT placements at the edge of a row, mask in north, west, east, south order. */
+    default void publishEdge(int x, int z, int mask, boolean edit) {}
+
     /** Valley transects need the exact predicate, never the magnitude. */
     default boolean finiteHeight(int x, int z) { return Double.isFinite(height(x, z)); }
 
@@ -115,7 +118,10 @@ public interface PublicationSurvey extends AdaptiveLakeShore.OwnedBase {
     /** Finish all outstanding requests before the first ordered read. */
     void prepare();
 
-    /** Prefetch the first used interleaved x,z entries for a synchronous profile or material pass. */
+    /** A profile can measure any bank beside a wet candidate, including one on a FULL tile. */
+    default void profileBatch(int[] coordinates, int used, Runnable read) { materialBatch(coordinates, used, read); }
+
+    /** Prefetch the first used interleaved x,z entries for a synchronous material pass. */
     default void materialBatch(int[] coordinates, int used, Runnable read) { read.run(); }
 
     /** Start the named survey phase for publication counters. */

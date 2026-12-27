@@ -55,6 +55,11 @@ public final class FluvialMessages {
 		return untypedMemory(reason);
 	}
 
+	/** Whether this notice of a finished result says that its preview could not be drawn, not only that it is slow. */
+	public static boolean previewBroken(@Nullable Throwable notice) {
+		return notice != null && !(notice instanceof FluvialPreviewCoordinator.PreviewTimeout);
+	}
+
 	public static Component previewNotice(Throwable notice) {
 		return notice instanceof FluvialPreviewCoordinator.PreviewTimeout
 			? Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PREVIEW_PENDING) : describe(notice, "");

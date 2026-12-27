@@ -12,6 +12,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineDiscoveryLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
@@ -76,8 +77,18 @@ final class LandmassOwnership {
 		// A shared cache miss must finish or cancel, not pause while another admitted caller waits on its build lock.
 		this.scope = new CanonicalLandmassResolver().scope(new IslandDomainResolver.Request(descriptor.seed(), descriptor.presetFingerprint(),
 			descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), sampler, this.cancelled, ignored -> {}), cache, this::checkSharedPeak);
-		this.coarseSea = new NearestCoarseLand(COARSE, sampler, this::discoveryCancelled);
-		this.fineSea = this.kind == LandmassKind.FINE_ONLY ? new NearestCoarseLand(FINE, sampler, this::discoveryCancelled) : null;
+		// Both searches ask for LAND alone on multiples of the fine spacing. Keep their
+		// usual memo for misses without opening new tiles in the completed domain.
+		var bits = cache.landBits();
+		TerrainSurfaceSampler seaSites = (x, z, result) -> {
+			int bit = this.base != null && x % COARSE == 0 && z % COARSE == 0
+				? this.base.coarseObservations().sample(x / COARSE, z / COARSE) : -1;
+			if (bit < 0) bit = bits.peek(x / FINE, z / FINE);
+			if (bit < 0) sampler.sample(x, z, result);
+			else result.set(bit, bit, 0.5f, 0.5f, 0, 0);
+		};
+		this.coarseSea = new NearestCoarseLand(COARSE, seaSites, this::discoveryCancelled);
+		this.fineSea = this.kind == LandmassKind.FINE_ONLY ? new NearestCoarseLand(FINE, seaSites, this::discoveryCancelled) : null;
 		this.ownerTest = new FineLandComponents(sampler, this::discoveryCancelled);
 		this.guardedOutlets = this.kind == LandmassKind.FINE_ONLY ? descriptor.outletBoundary() : new long[0];
 	}
@@ -85,6 +96,8 @@ final class LandmassOwnership {
 	void prepare() { prepare(ignored -> {}); }
 
 	CanonicalLandmassResolver.Scope adaptiveScope() { return this.scope; }
+
+	GeodesicLandRegions.LandBits landBits() { return this.cache.landBits(); }
 
 	/** On the coordinator before sampling. Preflight charges local geometry and new cache/scratch, not the already retained cache. */
 	void prepare(LongConsumer requireBytes) {

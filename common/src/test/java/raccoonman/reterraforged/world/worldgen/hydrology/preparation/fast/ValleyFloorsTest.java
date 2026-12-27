@@ -13,14 +13,18 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickSolveMemoryTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
+@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 class ValleyFloorsTest {
 	private static final int SIDE = 300;
 
 	private static HydrologyInput land(int workers, boolean floors) {
 		var in = QuickSolveMemoryTest.hollows(SIDE, true, workers, SolveControl.NONE);
+		// So small a land has brooks only, whose floors are narrow. The solver's own width does not ask for this one.
+		in.network.widthCoefficient *= 3.0;
 		return floors ? in : with(in, "areaFloodplain", "1.0e12");
 	}
 
@@ -30,8 +34,19 @@ class ValleyFloorsTest {
 			in.owned, in.erodibility, in.rain, erosion, in.network, in.read, in.control, null, in.boundaryMode);
 	}
 
+	/** Once with floors of the solver's own width, once with those that have sides of their own. */
+	private static void withEachFloor(Runnable check) {
+		check.run();
+		FastCoursesTest.with(RiverPieces.FLOORS, () -> {
+			check.run();
+			return null;
+		});
+	}
+
 	@Test
-	void largeRiversGetFloorsThatDrainAndLakesKeepTheirWater() {
+	void largeRiversGetFloorsThatDrainAndLakesKeepTheirWater() { withEachFloor(ValleyFloorsTest::checkFloorsAndLakes); }
+
+	private static void checkFloorsAndLakes() {
 		var solved = FastRealistic.solveForPreparation(land(4, true), true);
 		var planed = solved.result().terrain();
 		var flow = solved.routing();
@@ -66,11 +81,13 @@ class ValleyFloorsTest {
 
 	@Test
 	void noStoredFloorShapesABlockOfTheSea() {
-		var input = land(4, true);
-		var quick = FastRealistic.solve(input);
-		checkFloorsAtTheSea("quick", input, quick.terrain(), node -> quick.flags()[node]);
-		var full = HydrologySolver.solveDetailed(with(input, "epochFlow", "true"));
-		checkFloorsAtTheSea("full", input, full.solve.state, node -> storedFlags(full.result.stored, node));
+		withEachFloor(() -> {
+			var input = land(4, true);
+			var quick = FastRealistic.solve(input);
+			checkFloorsAtTheSea("quick", input, quick.terrain(), node -> quick.flags()[node]);
+			var full = HydrologySolver.solveDetailed(with(input, "epochFlow", "true"));
+			checkFloorsAtTheSea("full", input, full.solve.state, node -> storedFlags(full.result.stored, node));
+		});
 	}
 
 	private static void checkFloorsAtTheSea(String mode, HydrologyInput input, ErosionState solved, IntUnaryOperator stored) {
@@ -96,7 +113,9 @@ class ValleyFloorsTest {
 
 	@Test
 	void theFloorsDoNotDependOnTheNumberOfWorkers() {
-		var one = FastPreparation.solve(land(1, true)).contentHash;
-		for (int workers : new int[] {4, 16}) assertEquals(one, FastPreparation.solve(land(workers, true)).contentHash, workers + " workers");
+		withEachFloor(() -> {
+			var one = FastPreparation.solve(land(1, true)).contentHash;
+			for (int workers : new int[] {4, 16}) assertEquals(one, FastPreparation.solve(land(workers, true)).contentHash, workers + " workers");
+		});
 	}
 }

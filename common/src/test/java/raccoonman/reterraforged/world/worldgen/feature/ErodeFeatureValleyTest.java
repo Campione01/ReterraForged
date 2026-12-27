@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.feature;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -75,6 +76,19 @@ class ErodeFeatureValleyTest {
 			overlay.compose(cell, 24, z, sample);
 			assertTrue(Float.isNaN(cell.fluvialBankBaseHeight), "uncut ground or water at z=" + z);
 		}
+	}
+
+	@Test
+	void aFeatureOfAPackKeepsItsOwnThresholdForScree() {
+		var cell = new Cell();
+		cell.gradient = 0.5F;
+		cell.sediment = 0.003F; // 0.768 after the feature's modifier.
+		assertTrue(SurfaceErosion.dropletScree(screeAbove(0.55F), Noises.zero(), cell, 0, 0));
+		assertFalse(SurfaceErosion.dropletScree(screeAbove(1), Noises.zero(), cell, 0, 0));
+	}
+
+	private static ErodeFeature.Config screeAbove(float value) {
+		return new ErodeFeature.Config(0, 255, 0, 255, 1, 1, 0.4F, 0, 0, 256, 0, value);
 	}
 
 	private static BlockState material(Cell cell, int z, int rockMin) {

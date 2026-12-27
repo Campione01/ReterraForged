@@ -56,7 +56,7 @@ public final class StrataBiomeExclusions {
 
 	public static boolean hasVanillaBounds(BiomeManager biomes) {
 		var type = biomes.getClass();
-		return type == BiomeManager.class || VANILLA_BOUNDS.get(type);
+		return type == BiomeManager.class || type == CornerBiomes.class || VANILLA_BOUNDS.get(type);
 	}
 
 	public static @Nullable StrataBiomeExclusions forChunk(BiomeManager biomes, ChunkAccess chunk) {

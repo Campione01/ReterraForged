@@ -17,6 +17,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 /** Export/world identity names shaping settings; each committed landmass retains its own preparation quality. */
 public final class CanonicalSettingsFingerprint {
@@ -48,8 +49,10 @@ public final class CanonicalSettingsFingerprint {
      * this identity, were others, so number and identity only fit together.
      */
     public static @Nullable ArtifactFingerprint ofWorld(FluvialErosionSettings settings, int producer) {
+        if (producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return of(settings);
         return switch (producer) {
-            case StoredFormFiles.PROD_ALGORITHM_VERSION -> of(settings);
+            case StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION ->
+                ReleasedSettingsFingerprint.ofRiverDeltas(settings);
             case StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofNaturalRivers(settings);
             case StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.of(settings);
             default -> null;
@@ -76,10 +79,8 @@ public final class CanonicalSettingsFingerprint {
         if (settings.runoffProfile != FluvialRunoffProfile.LEGACY) {
             suffix += "\nrunoffProfile=" + settings.runoffProfile.getSerializedName();
         }
-        if (forcing == ErosionForcing.PRODUCTION) {
-            JsonObject shaping = modelOverrides(model);
-            if (shaping.size() != 0) suffix += "\nstrata=" + shaping;
-        }
+        JsonObject shaping = forcing == ErosionForcing.PRODUCTION ? modelOverrides(model) : controlOverrides();
+        if (shaping.size() != 0) suffix += "\nstrata=" + shaping;
         if (suffix.isEmpty()) return ArtifactFingerprint.hash(bytes.array());
         byte[] extra = suffix.getBytes(StandardCharsets.UTF_8);
         return ArtifactFingerprint.hash(ByteBuffer.allocate(bytes.capacity() + extra.length).put(bytes.array()).put(extra).array());
@@ -87,7 +88,8 @@ public final class CanonicalSettingsFingerprint {
 
     /**
      * Rock constants are named where they differ from those of the original Bk0 producer. The river rules are always named, also once
-     * their switches are gone: without them the identity would again be the one of an earlier release.
+     * their switches are gone: without them the identity would again be the one of an earlier release. A river piece is named where it
+     * is on.
      */
     public static JsonObject modelOverrides(NativeStrata.Model model) {
         JsonObject changed = new JsonObject();
@@ -98,6 +100,14 @@ public final class CanonicalSettingsFingerprint {
         changed.addProperty("naturalCourses", CourseRules.enabled());
         changed.addProperty("naturalReceivers", EpochDrainage.naturalReceivers());
         changed.addProperty("riverDeltas", RiverDeltas.enabled());
+        return riverPieces(changed);
+    }
+
+    /** Controls can opt into the same pieces without opting into production's strata and course rules. */
+    public static JsonObject controlOverrides() { return riverPieces(new JsonObject()); }
+
+    private static JsonObject riverPieces(JsonObject changed) {
+        for (var piece : RiverPieces.values()) if (piece.on()) changed.addProperty(piece.key(), true);
         return changed;
     }
 }

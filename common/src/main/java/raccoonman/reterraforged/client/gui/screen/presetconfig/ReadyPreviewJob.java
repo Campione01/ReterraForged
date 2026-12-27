@@ -11,6 +11,7 @@ import java.util.function.BooleanSupplier;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.RTFCommon;
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 
@@ -52,6 +53,7 @@ final class ReadyPreviewJob {
 	// The version of the copy that completed first.
 	private volatile long firstVersion;
 	private @Nullable ReadyPreviewSource source;
+	private @Nullable CompletableFuture<? extends CellLookup> climate;
 	// The batch of the level in progress.
 	private volatile @Nullable ReadyPreviewSource.Batch batch;
 	private @Nullable Object tileLock;
@@ -157,11 +159,16 @@ final class ReadyPreviewJob {
 
 	/** Starts on the source of the job's READY result; a null source means the result has no facts to give. */
 	void begin(@Nullable ReadyPreviewSource source, Object tileLock) {
+		this.begin(source, tileLock, null);
+	}
+
+	void begin(@Nullable ReadyPreviewSource source, Object tileLock, @Nullable CompletableFuture<? extends CellLookup> climate) {
 		if (source == null) {
 			this.settle(null);
 			return;
 		}
 		this.source = source;
+		this.climate = climate;
 		this.tileLock = tileLock;
 		this.runLevel(0);
 	}
@@ -321,8 +328,15 @@ final class ReadyPreviewJob {
 			this.completeNanos = System.nanoTime() - this.started;
 		} else if (level < ReadyPreviewLayers.FINEST) {
 			this.runLevel(level + 1);
+		} else if (this.climate == null) {
+			this.requestExact(null);
 		} else {
-			this.requestExact();
+			// The first draft releases terrain generation. Only the exact pass needs that frame's climate.
+			this.climate.thenAccept(this::requestExact).exceptionally(failure -> {
+				this.stop(failure);
+				return null;
+			});
+			this.climate = null;
 		}
 	}
 
@@ -334,7 +348,7 @@ final class ReadyPreviewJob {
 
 	// Tile requests of one source are made under its lock, so a job cancelled before its request can never replace a newer job's.
 	// The lock covers no call to the job's own test of the view, which may take the editor's locks.
-	private void requestExact() {
+	private void requestExact(@Nullable CellLookup climate) {
 		if (!this.live()) {
 			if (!this.failed) this.cancel();
 			return;
@@ -344,7 +358,7 @@ final class ReadyPreviewJob {
 			if (this.cancelled || this.failed) return;
 			this.lastPublish = System.nanoTime();
 			try {
-				requested = this.source.requestTiles(this.view, this::tileReady);
+				requested = this.source.requestTiles(this.view, tile -> this.tileReady(tile, climate));
 			} catch (IllegalStateException closed) {
 				this.cancel();
 				return;
@@ -353,7 +367,7 @@ final class ReadyPreviewJob {
 		}
 		requested.whenComplete((done, failure) -> {
 			try {
-				if (failure == null) this.finish();
+				if (failure == null) this.finish(climate);
 				else this.stop(failure);
 			} catch (RuntimeException | Error late) {
 				this.stop(late);
@@ -362,7 +376,7 @@ final class ReadyPreviewJob {
 	}
 
 	// On the tile worker. The tile's heights stay cached until the worker loads another tile.
-	private void tileReady(ReadyPreviewBase.TileUpdate tile) {
+	private void tileReady(ReadyPreviewBase.TileUpdate tile, @Nullable CellLookup climate) {
 		if (!this.live()) {
 			this.cancel();
 			return;
@@ -371,6 +385,7 @@ final class ReadyPreviewJob {
 		for (int row = tile.rowFrom(); row < tile.rowTo(); row++) {
 			int z = this.view.blockZ(row);
 			for (int column = tile.columnFrom(); column < tile.columnTo(); column++) {
+				this.exactProbe.climate(climate, column, row);
 				this.source.exact(this.mode, this.view.blockX(column), z, this.exactProbe, this.exactPoint);
 				this.layers.write(row * size + column, this.exactPoint, true);
 			}
@@ -383,7 +398,7 @@ final class ReadyPreviewJob {
 	}
 
 	// Pixels of tiles the worker skipped own no ground, so their exact values are none; a cached tile still answers for its own.
-	private void finish() {
+	private void finish(@Nullable CellLookup climate) {
 		if (!this.live()) return;
 		int size = this.layers.size();
 		for (int row = 0; row < size; row++) {
@@ -391,6 +406,7 @@ final class ReadyPreviewJob {
 			for (int column = 0; column < size; column++) {
 				int at = row * size + column;
 				if (this.layers.exact(at)) continue;
+				this.exactProbe.climate(climate, column, row);
 				this.source.exact(this.mode, this.view.blockX(column), z, this.exactProbe, this.exactPoint);
 				this.layers.write(at, this.exactPoint, true);
 			}

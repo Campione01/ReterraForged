@@ -109,11 +109,11 @@ class EditorMemoryAdmissionTest {
 			var refusal = FluvialPreparationRefusedException.find(start(preparation, preset));
 			assertSame(advice.editorMemory(), refusal.editorMemory(), "Start reuses the estimate's admission");
 
-			FluvialCalcPanelTest.use("en_us");
+			GameLanguage.use("en_us");
 			String row = FluvialMessages.estimateRow(advice).getFirst().getString();
 			assertEquals(row, FluvialMessages.describe(refusal, "").getString());
-			assertTrue(row.startsWith("These settings need about 6 GB total, including headroom. You have 4 GB allocated. You can turn on Quick Hydrology"), row);
-			FluvialCalcPanelTest.use("zh_cn");
+			assertTrue(row.startsWith("These settings need about 6 GB total, including headroom. You have 4 GB allocated. You can switch to Quick Hydrology"), row);
+			GameLanguage.use("zh_cn");
 			assertEquals(FluvialMessages.estimateRow(advice).getFirst().getString(), FluvialMessages.describe(refusal, "").getString());
 		}
 	}
@@ -147,7 +147,7 @@ class EditorMemoryAdmissionTest {
 			var report = advice.editorMemory();
 			assertTrue(report.selected().quick());
 
-			FluvialCalcPanelTest.use("en_us");
+			GameLanguage.use("en_us");
 			String row = FluvialMessages.estimateRow(advice).getFirst().getString();
 			assertTrue(row.endsWith("Give the game at least " + gb(smallest(report)) + " GB to run on the lowest settings."), "nothing fits: " + row);
 
@@ -205,7 +205,7 @@ class EditorMemoryAdmissionTest {
 			assertEquals(FluvialPreviewState.FAILED, coordinator.state());
 			assertSame(advice, coordinator.display().failure(), "the panel shows the row's refusal");
 			assertSame(advice, session.memoryAdvice());
-			FluvialCalcPanelTest.use("en_us");
+			GameLanguage.use("en_us");
 			String row = FluvialMessages.estimateRow(advice).getFirst().getString();
 			assertEquals(row, FluvialMessages.describe(coordinator.display().failure(), "").getString());
 			assertTrue(row.startsWith("These settings need about 6.5 GB total"), row);

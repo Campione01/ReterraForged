@@ -13,6 +13,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCod
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.OlderVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
@@ -20,7 +21,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainD
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
-import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -68,8 +68,7 @@ public final class OlderBuildFiles {
 		var artifacts = HydrologyArtifactStore.at(storeDirectory, LandmassStore.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE,
 			HydrologyArtifactStore.Mode.PREVIEW);
 		artifacts.writeRaster(keys.raster(), header, StoredFormFiles.rasterTiles(form));
-		Files.write(storeDirectory.resolve(keys.vectors().fileName()), StoredFormFiles.vectorsFile(keys, domainId, form, HydrologyArtifactCodecs.production(),
-			LandmassStore.LIMITS, HydrologyParallelism.direct()));
+		OlderVectors.write(artifacts, keys, domainId, form);
 		var index = RasterContainer.openIndex(storeDirectory.resolve(keys.raster().fileName()), keys.raster(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS);
 		return new Written(keys, form, algorithm, index);
 	}

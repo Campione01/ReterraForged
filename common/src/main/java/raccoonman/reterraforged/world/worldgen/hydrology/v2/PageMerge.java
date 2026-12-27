@@ -28,6 +28,7 @@ final class PageMerge implements AutoCloseable {
     private final BlockFacts input;
     private final Lease lease;
     private final Packer inserted;
+    private final PlacementRows levels;
     private final Page[] pages;
     private final int total;
     private long directory, previous;
@@ -36,6 +37,10 @@ final class PageMerge implements AutoCloseable {
 
     /** The input's existing "block-material" lease must pass to the result at finish, not be retired twice. */
     PageMerge(BlockFacts input, int unionSize, Lease lease) {
+        this(input, unionSize, lease, false);
+    }
+
+    PageMerge(BlockFacts input, int unionSize, Lease lease, boolean geometryOnly) {
         if (!input.columns.mergeable() || unionSize < input.columns.size())
             throw new IllegalArgumentException("Expected the resident, dressed input of a single publication");
         this.input = input;
@@ -48,7 +53,9 @@ final class PageMerge implements AutoCloseable {
         lease.allocated("block-material", initial);
         directory = initial;
         try {
-            inserted = new Packer(unionSize - input.columns.size(), lease, "block-material", true);
+            int extra = unionSize - input.columns.size();
+            levels = geometryOnly && extra > 0 ? PlacementRows.open(extra, lease) : null;
+            inserted = levels == null ? new Packer(extra, lease, "block-material", true) : null;
         } catch (RuntimeException | Error failure) {
             lease.retire("block-material", directory);
             throw failure;
@@ -97,7 +104,8 @@ final class PageMerge implements AutoCloseable {
 
     void insert(Column row) {
         next(row.key(), true, false);
-        inserted.add(row);
+        if (levels != null) levels.put(added, row);
+        else inserted.add(row);
         added++;
     }
 
@@ -128,13 +136,13 @@ final class PageMerge implements AutoCloseable {
     BlockFacts finish() {
         if (closed || size != total || old != input.columns.size())
             throw new IllegalStateException("Incomplete material merge");
-        var extra = inserted.finish();
+        var extra = levels == null ? inserted.finish() : BlockFacts.of(levels);
         try {
             var result = input.withRows(new Rows(input.columns, extra.columns, pages, directory));
             closed = true;
             return result;
         } catch (RuntimeException | Error failure) {
-            if (extra.columnBytes() != 0) lease.retire("block-material", extra.columnBytes());
+            if (levels == null && extra.columnBytes() != 0) lease.retire("block-material", extra.columnBytes());
             throw failure;
         }
     }
@@ -142,7 +150,8 @@ final class PageMerge implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        inserted.close();
+        if (levels != null) lease.retire("block-material", levels.bytes);
+        else inserted.close();
         lease.retire("block-material", directory);
     }
 
@@ -160,7 +169,8 @@ final class PageMerge implements AutoCloseable {
 
         Rows(Packed input, Packed inserted, Page[] pages, long directory) {
             super(Math.addExact(input.size(), inserted.size()), Math.addExact(input.length, inserted.length),
-                Math.addExact(directory, Math.addExact(input.bytes, inserted.bytes)));
+                Math.addExact(directory, Math.addExact(input.bytes, inserted.bytes)), null,
+                input.geometryOnly && (inserted.isEmpty() || inserted instanceof PlacementRows));
             this.input = input;
             this.inserted = inserted;
             this.pages = pages;
@@ -198,6 +208,12 @@ final class PageMerge implements AutoCloseable {
         @Override public Column get(int i) {
             int j = ordinal(i);
             return j < 0 ? inserted.get(~j) : placed(i, input.get(j));
+        }
+
+        boolean sameFields(int i, Column row) {
+            int j = ordinal(i);
+            if (j >= 0) return StoredRowMatch.same(input, j, row, promoted(i));
+            return inserted instanceof PlacementRows levels ? levels.sameFields(~j, row) : StoredRowMatch.same(inserted, ~j, row, false);
         }
 
         private int words() { return Math.ceilDiv(size(), Long.SIZE); }

@@ -19,7 +19,7 @@ public final class D210PlanformFixtures {
         var drawn = PlanformFixtures.rows(new double[]{20, 80, 200, 80}, 10, 100, 0);
         var stage = new PlanformStream(run, 0, 1, drawn, drawn, new Planform.StreamResult());
         stage.act = new double[]{1, 1, 1, 1};
-        var neck = new PlanformStream.Line();
+        var neck = new PlanformGeometry.Line();
         neck.m = 4;
         neck.x = new double[]{45, 66, 66, 45};
         neck.z = new double[]{34, 24, 58, 44.5};
@@ -31,7 +31,7 @@ public final class D210PlanformFixtures {
         int midpoint = run.nodeAt(45, 39.25);
         boolean endpoints = run.owner[start] == 0 && run.clear[start] > 0f
             && run.owner[end] == 0 && run.clear[end] > 0f && midpoint != start && midpoint != end;
-        Method check = PlanformStream.class.getDeclaredMethod("cuttable", PlanformStream.Line.class, int.class, int.class);
+        Method check = PlanformStream.class.getDeclaredMethod("cuttable", PlanformGeometry.Line.class, int.class, int.class);
         check.setAccessible(true);
         float midpointClearance = run.clear[midpoint];
         boolean ownedMidpoint = run.owner[midpoint] == 0 && midpointClearance > 0f;
@@ -84,7 +84,7 @@ public final class D210PlanformFixtures {
 
     private static PlanformStream crossingStage(Planform.Run run, double[][] drawn, boolean[] inWindow) {
         var stage = new PlanformStream(run, 0, 1, drawn, drawn, new Planform.StreamResult());
-        stage.fixed = new PlanformStream.Grid(stage.pairHold(10, 10), drawn[0].length);
+        stage.fixed = new PlanformGeometry.Grid(stage.pairHold(10, 10), drawn[0].length);
         stage.inWindow = inWindow;
         for (int q = 0; q < drawn[0].length; q++) {
             stage.fixed.add(drawn[0][q], drawn[1][q], -1, q);
@@ -92,16 +92,16 @@ public final class D210PlanformFixtures {
         return stage;
     }
 
-    private static PlanformStream.Line segment(double x0, double z0, double x1, double z1) {
-        var line = new PlanformStream.Line();
+    private static PlanformGeometry.Line segment(double x0, double z0, double x1, double z1) {
+        var line = new PlanformGeometry.Line();
         line.m = 2;
         line.x = new double[]{x0, x1};
         line.z = new double[]{z0, z1};
         return line;
     }
 
-    private static boolean properCrossing(PlanformStream.Line a, PlanformStream.Line b) {
-        return PlanformStream.segmentsCross(a.x[0], a.z[0], a.x[1], a.z[1], b.x[0], b.z[0], b.x[1], b.z[1]);
+    private static boolean properCrossing(PlanformGeometry.Line a, PlanformGeometry.Line b) {
+        return PlanformGeometry.segmentsCross(a.x[0], a.z[0], a.x[1], a.z[1], b.x[0], b.z[0], b.x[1], b.z[1]);
     }
 
     private static boolean hardRelictClip() {
@@ -112,7 +112,7 @@ public final class D210PlanformFixtures {
         Arrays.fill(result.relictWidths, 10);
         result.cutoffs.add(cutoff(0, 468, new double[]{174, 120, 100, 120, 100, 225, 180, 225, 180, 121}));
         result.cutoffs.add(cutoff(1, 476, new double[]{145, 155, 235, 155, 235, 185, 145, 185, 145, 164}));
-        PlanformStream.finishRelicts(run, 0, result);
+        PlanformRelicts.finishRelicts(run, 0, result);
 
         int olderOpen = 0, olderOxbows = 0, youngerOxbows = 0;
         for (var relict : result.relicts) {

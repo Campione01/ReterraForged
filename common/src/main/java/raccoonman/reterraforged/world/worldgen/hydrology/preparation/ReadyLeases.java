@@ -20,6 +20,8 @@ final class ReadyLeases implements AutoCloseable {
 	private @Nullable HeapAllowance current;
 	private @Nullable HeapAllowance completed;
 	private @Nullable HeapAllowance publisher;
+	private @Nullable GrantObserver publishing;
+	private long publishingBytes;
 
 	ReadyLeases(@Nullable ObjLongConsumer<String> probe) {
 		this.probe = probe;
@@ -74,9 +76,21 @@ final class ReadyLeases implements AutoCloseable {
 		long references = 0;
 		for (var member : metadata) references += member.geometryKeys().size();
 		// Even if the last island was FAST or cached, the set still has one shared publication workspace.
-		var publishing = observer(this.publisher, "publish");
+		var publishing = this.publishing = observer(this.publisher, "publish");
 		this.held.first(() -> publishing.resize(0));
-		publishing.resize(publishBytes(members, references));
+		publishing.resize(this.publishingBytes = publishBytes(members, references));
+	}
+
+	/** Reads a geometry file of an earlier run during the publication, {@code bytes} of heap beside the workspace of {@link #publish}. */
+	void publishedGeometry(long bytes, GeometryIO operation) throws IOException {
+		try (var cleanup = new Cleanup()) {
+			var grant = this.publishing;
+			if (grant != null) {
+				cleanup.add(() -> grant.resize(this.publishingBytes));
+				grant.resize(Math.addExact(this.publishingBytes, bytes));
+			}
+			operation.run();
+		}
 	}
 
 	static long publishBytes(int members, long geometryReferences) {

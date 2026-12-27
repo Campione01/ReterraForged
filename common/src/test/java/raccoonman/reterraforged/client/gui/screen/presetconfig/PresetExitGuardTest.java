@@ -12,21 +12,12 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.E
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.Outcome;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.Resolution;
 
-/** D284: paging keeps edits in memory, Done saves without asking, every other way out asks when the preset has unsaved changes. */
+/** D284: Done saves without asking, every other way out asks when the preset has unsaved changes. */
 class PresetExitGuardTest {
 
 	@Test
-	void pagingNeverAsksAndNeverSaves() {
-		for (boolean dirty : new boolean[] { false, true }) {
-			for (boolean builtin : new boolean[] { false, true }) {
-				assertEquals(Outcome.PROCEED, PresetExitGuard.decide(Exit.PAGE, true, dirty, builtin), "paging, dirty=" + dirty + " builtin=" + builtin);
-			}
-		}
-	}
-
-	@Test
 	void leavingWithUnsavedChangesAsks() {
-		for (Exit exit : new Exit[] { Exit.BACK, Exit.CLOSE }) {
+		for (Exit exit : new Exit[] { Exit.SWITCH, Exit.CLOSE }) {
 			assertEquals(Outcome.ASK, PresetExitGuard.decide(exit, true, true, false), exit + " with changes asks");
 			assertEquals(Outcome.ASK, PresetExitGuard.decide(exit, true, true, true), exit + " with changes to a built-in preset asks too");
 		}
@@ -34,7 +25,7 @@ class PresetExitGuardTest {
 
 	@Test
 	void leavingWithoutChangesGoesStraightOut() {
-		for (Exit exit : new Exit[] { Exit.BACK, Exit.CLOSE }) {
+		for (Exit exit : new Exit[] { Exit.SWITCH, Exit.CLOSE }) {
 			assertEquals(Outcome.PROCEED, PresetExitGuard.decide(exit, true, false, false), exit + " without changes");
 			assertEquals(Outcome.PROCEED, PresetExitGuard.decide(exit, true, false, true), exit + " without changes, built-in");
 		}
@@ -48,9 +39,9 @@ class PresetExitGuardTest {
 	}
 
 	@Test
-	void outsideTheEditorNothingAsks() {
+	void withoutAPresetNothingAsks() {
 		for (Exit exit : Exit.values()) {
-			assertEquals(Outcome.PROCEED, PresetExitGuard.decide(exit, false, true, false), "the preset list, " + exit);
+			assertEquals(Outcome.PROCEED, PresetExitGuard.decide(exit, false, true, false), exit.name());
 		}
 	}
 

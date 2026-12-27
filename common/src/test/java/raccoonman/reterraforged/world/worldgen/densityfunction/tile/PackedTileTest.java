@@ -29,9 +29,16 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverGrowth;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBandTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WetBed;
 
 /** A finished tile gives back every value that generation left, whatever the value is, and nothing else. */
 class PackedTileTest {
@@ -102,10 +109,75 @@ class PackedTileTest {
 					randomize(into, random, 32);
 					var heightmap = context.generator.getHeightmap();
 					assertSameBits(field.read(copy, heightmap), field.read(chunk.sample(field, blockX, blockZ, into), heightmap), where + " " + field);
+					if (field == CellSampler.Field.LAND) assertEquals(cell.fluvialClass, into.fluvialClass, where);
 				}
 			}
 		}
 		assertThrows(IndexOutOfBoundsException.class, () -> packed.getCellRaw(BLOCKS.border() - 1, BLOCKS.border()), "the border is gone");
+	}
+
+	@Test
+	void wetBedCoverSharesOnlyTheDryPlantBits() {
+		var cells = new Cell[256];
+		Arrays.setAll(cells, i -> new Cell());
+		var open = new Tile(0, 0, 0, 0, Size.blocks(0, 0), Size.chunks(0, 0),
+			new SimpleResource<>(cells, all -> {}), new SimpleResource<>(new Tile.Chunk[1], all -> {}));
+		int[] kinds = {0, RiverDeposit.SWAMP, RiverDeposit.KARST, RiverDeposit.DESERT, RiverDeposit.DESERT | RiverDeposit.DRY};
+		int wet = RiverGrowth.BELT | RiverGrowth.GORGE | RiverGrowth.ROCKS;
+		int[] expected = new int[128];
+		int i = 0;
+		for (int kind : kinds) {
+			for (int place = ColumnClass.PLACE_BED; place <= ColumnClass.PLACE_STEP; place++) {
+				for (int grain = 0; grain <= ColumnClass.GRAIN_MUD; grain++, i++) {
+					int bed = kind | place << 3 | grain;
+					expected[i] = bed;
+					Cell c = cells[i];
+					c.fluvialFlags = Cell.RIVER_SURFACE | Cell.RIVER_PLANTS;
+					WetBed.apply(c, (long) bed << 32 | (long) wet << 16 | RiverDeposit.LOW, true);
+					assertEquals(bed, WetBed.cover(c));
+					assertEquals(wet, WetBed.growth(c));
+					assertEquals(RiverDeposit.LOW, c.fluvialReach);
+					WetBed.apply(cells[128 + i], (long) bed << 32, true);
+				}
+			}
+		}
+		try (Tile packed = PackedTile.of(open)) {
+			for (int j = 0; j < i; j++) {
+				Cell c = packed.lookup(j & 15, j >> 4), bare = packed.lookup(j & 15, (j >> 4) + 8);
+				assertEquals(expected[j], WetBed.cover(c));
+				assertEquals(WetBed.cover(c), WetBed.cover(bare));
+				assertEquals(wet, WetBed.growth(c));
+				assertEquals(0, WetBed.growth(bare));
+				assertEquals(Cell.RIVER_SURFACE | Cell.RIVER_PLANTS, c.fluvialFlags & 31);
+				WetBed.apply(c, 255L << 16, false);
+				assertEquals(0, WetBed.cover(c));
+				assertEquals((byte) 255, WetBed.growth(c));
+			}
+		}
+	}
+
+	@Test
+	void aDryBankHasTheSameBandOnTheTileAndInADirectQuestion() {
+		var form = RiverBandTest.table(RiverBandTest.straight(16));
+		try (var reader = new FluvialReader(form)) {
+			var overlay = new RealisticFluvialOverlay(List.of(new RealisticFluvialOverlay.Island(reader, 0, 0, 1016, 1016)), 256);
+			var cells = new Cell[256];
+			Arrays.setAll(cells, i -> new Cell());
+			var open = new Tile(8, 13, 0, 0, Size.blocks(0, 0), Size.chunks(0, 0),
+				new SimpleResource<>(cells, all -> {}), new SimpleResource<>(new Tile.Chunk[1], all -> {}));
+			Cell column = open.lookup(140, 210);
+			column.height = 90f / 256;
+			overlay.composeWithShores(column, 140, 210, overlay.newScratch());
+			var direct = new Cell();
+			direct.height = 90f / 256;
+			overlay.compose(direct, 140, 210);
+			assertEquals(ColumnClass.BAND_FLOODED, ColumnClass.band(direct.fluvialClass));
+			try (var packed = PackedTile.of(open)) {
+				var chunk = packed.getChunkReader(8, 13);
+				assertEquals(direct.fluvialClass, chunk.getCell(140, 210).fluvialClass);
+				assertEquals(direct.fluvialClass, chunk.sample(CellSampler.Field.LAND, 140, 210, new Cell()).fluvialClass);
+			}
+		}
 	}
 
 	@Test
@@ -151,6 +223,7 @@ class PackedTileTest {
 		if (type == float.class) field.setFloat(cell, Float.intBitsToFloat(Float.floatToRawIntBits(field.getFloat(cell)) ^ change));
 		else if (type == int.class) field.setInt(cell, field.getInt(cell) ^ change);
 		else if (type == byte.class) field.setByte(cell, (byte) change);
+		else if (type == short.class) field.setShort(cell, (short) change);
 		else if (type == boolean.class) field.setBoolean(cell, random.nextBoolean());
 		else if (random.nextInt(4) == 0) field.set(cell, null);
 		else if (type == Terrain.class) field.set(cell, TERRAINS[random.nextInt(TERRAINS.length)]);

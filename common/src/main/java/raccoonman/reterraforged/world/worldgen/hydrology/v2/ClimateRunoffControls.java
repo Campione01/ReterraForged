@@ -24,11 +24,14 @@ public final class ClimateRunoffControls {
 
     private final ControlBounds bounds;
     private final float[] controls;
+    /** ID of the biome at every site, null unless the rivers of new landmasses have kinds. Not part of the hash. */
+    private final byte[] biomes;
     private final String controlSha256;
 
-    private ClimateRunoffControls(ControlBounds bounds, float[] controls, String controlSha256) {
+    private ClimateRunoffControls(ControlBounds bounds, float[] controls, byte[] biomes, String controlSha256) {
         this.bounds = bounds;
         this.controls = controls;
+        this.biomes = biomes;
         this.controlSha256 = controlSha256;
     }
 
@@ -38,7 +41,7 @@ public final class ClimateRunoffControls {
 
     /** Persistent environmental weights after the row filters used by build() have drained. */
     public long retainedPayloadBytes() {
-        return (long) Float.BYTES * controls.length;
+        return (long) Float.BYTES * controls.length + (biomes == null ? 0 : biomes.length);
     }
 
     /** Native biome IDs pinned by name. A native producer maps its biome by name. */
@@ -169,19 +172,24 @@ public final class ClimateRunoffControls {
         float[] reliefZ = new float[apron.width];
         float[] ground = new float[apron.width];
         float[] runoff = new float[Math.multiplyExact(bounds.width, bounds.height)];
+        byte[] biomes = keptBiomes(bounds);
         Sample sample = new Sample();
 
         for (int row = 0; row < apron.height; row++) {
             control.check();
             int bufferRow = row % rows;
-            loadRow(apron, row, source, sample, hash, relief[bufferRow], arid, wet);
+            loadRow(apron, row, source, sample, hash, relief[bufferRow], arid, wet, bounds, biomes);
             filterLoadX(arid, aridX[bufferRow]);
             filterLoadX(wet, wetX[bufferRow]);
             if (row >= rows - 1) {
                 filterRow(row - (rows - 1), relief, aridX, wetX, reliefZ, ground, runoff);
             }
         }
-        return new ClimateRunoffControls(bounds, runoff, hash.finish());
+        return new ClimateRunoffControls(bounds, runoff, biomes, hash.finish());
+    }
+
+    private static byte[] keptBiomes(ControlBounds bounds) {
+        return RiverPieces.TYPES.on() ? new byte[Math.multiplyExact(bounds.width, bounds.height)] : null;
     }
 
     /**
@@ -197,10 +205,11 @@ public final class ClimateRunoffControls {
         float[][] relief = new float[apron.height][apron.width];
         float[][] arid = new float[apron.height][apron.width];
         float[][] wet = new float[apron.height][apron.width];
+        byte[] biomes = keptBiomes(bounds);
         Sample sample = new Sample();
         for (int row = 0; row < apron.height; row++) {
             control.check();
-            loadRow(apron, row, source, sample, hash, relief[row], arid[row], wet[row]);
+            loadRow(apron, row, source, sample, hash, relief[row], arid[row], wet[row], bounds, biomes);
         }
         String sha = hash.finish();
         float[][] aridX = new float[apron.height][bounds.width];
@@ -219,7 +228,7 @@ public final class ClimateRunoffControls {
             }
         });
         control.check();
-        return new ClimateRunoffControls(bounds, runoff, sha);
+        return new ClimateRunoffControls(bounds, runoff, biomes, sha);
     }
 
     private static void filterRow(int row, float[][] relief, float[][] aridX, float[][] wetX,
@@ -241,8 +250,10 @@ public final class ClimateRunoffControls {
     }
 
     private static void loadRow(ControlBounds apron, int row, Source source, Sample sample, ControlHash hash,
-            float[] relief, float[] arid, float[] wet) {
+            float[] relief, float[] arid, float[] wet, ControlBounds bounds, byte[] biomes) {
         int z = apron.originZ + row * STEP;
+        int siteRow = (z - bounds.originZ) / STEP, firstColumn = (bounds.originX - apron.originX) / STEP;
+        boolean kept = biomes != null && z >= bounds.originZ && siteRow < bounds.height;
         for (int col = 0; col < apron.width; col++) {
             int x = apron.originX + col * STEP;
             sample.biome = null;
@@ -257,6 +268,9 @@ public final class ClimateRunoffControls {
             hash.putFloat(sample.moisture);
             hash.putFloat(h);
             hash.putInt(sample.biome.id);
+            if (kept && col >= firstColumn && col < firstColumn + bounds.width) {
+                biomes[siteRow * bounds.width + col - firstColumn] = (byte) sample.biome.id;
+            }
 
             float moisture = Math.clamp((sample.moisture + 0.70f) / 1.35f, 0f, 1f);
             arid[col] = 0f;
@@ -379,6 +393,14 @@ public final class ClimateRunoffControls {
         int bottom = Math.min(front + 1, bounds.height - 1) * bounds.width;
         return interpolate(top, bottom, left, Math.min(left + 1, bounds.width - 1),
             (dx % STEP) / (double) STEP, (dz % STEP) / (double) STEP);
+    }
+
+    /** Biome of the site nearest to a block, null where they were not kept. Outside the controls the nearest border answers. */
+    Biome biomeAt(int x, int z) {
+        if (biomes == null) return null;
+        int column = Math.clamp(Math.round(((double) x - bounds.originX) / STEP), 0, bounds.width - 1);
+        int row = Math.clamp(Math.round(((double) z - bounds.originZ) / STEP), 0, bounds.height - 1);
+        return Biome.fromPinnedId(biomes[row * bounds.width + column]);
     }
 
     /** Fill consecutive unit-spaced columns. A row outside the control bounds leaves the destination untouched. */

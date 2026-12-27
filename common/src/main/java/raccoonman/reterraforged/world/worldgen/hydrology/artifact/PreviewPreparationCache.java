@@ -21,6 +21,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest.IslandEntryV3;
@@ -34,6 +35,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.IslandReport;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /** Optional disk reuse for one canonical editor Start. All writes wait for verified READY publication. */
@@ -92,10 +94,11 @@ public final class PreviewPreparationCache implements AutoCloseable {
 		this.timeBudgetSeconds = timeBudgetSeconds;
 		var inputs = HydrologyArtifactFingerprints.previewScope(seed, terrain, shaping, this.domain,
 			FluvialTransportIdentities.noiseFingerprint(noises), settings.quality.getSerializedName(), this.budget);
-		// Both READY indexes describe authored output. The underlying terrain samples are shared.
+		// Both READY indexes include filtered placements. Droplet terrain samples and published keys stay independent of this digest.
+		int rillVersion = authorRills && RiverPieces.CREEKS.on() ? RillPlanArtifact.STEPS_VERSION : RillPlanArtifact.PAYLOAD_VERSION;
 		this.scope = HydrologyArtifactFingerprints.layer("preview-rill-plan", RillPlanArtifact.SEMANTIC_VERSION,
 			profile.bind("preview-start-profile", inputs).value(), Boolean.toString(authorRills),
-			Integer.toString(RillPlanArtifact.PAYLOAD_VERSION));
+			Integer.toString(rillVersion), PresetFingerprints.filters(preset.filters()));
 		var properties = preset.world().properties;
 		String selected = properties.spawnType == SpawnType.USER_SELECTED ? properties.spawnX + "," + properties.spawnZ : "automatic";
 		this.memberIndex = new PreviewRequestIndexArtifact(store.directory(), seed, terrain, shaping, false, profile);

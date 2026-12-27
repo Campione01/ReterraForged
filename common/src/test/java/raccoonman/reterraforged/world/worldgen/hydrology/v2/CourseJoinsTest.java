@@ -12,10 +12,88 @@ import org.junit.jupiter.api.Test;
 
 /** Tributaries of a receiver that flows east along z = 0 and is 20 blocks wide. They are half as wide. */
 class CourseJoinsTest {
+    @Test
+    void rainOpensTheAngleWithinTheApprovedRange() {
+        double dry = CourseApproach.angle(50, Drivers.CLIFF_RAIN_DRY);
+        double wet = CourseApproach.angle(50, Drivers.CLIFF_RAIN_HUMID);
+        assertTrue(dry >= 35 && dry < 50 && wet > 50 && wet <= 65);
+        assertEquals(35, CourseApproach.angle(15, 0));
+        assertEquals(65, CourseApproach.angle(90, 2));
+    }
+
     private static final double NODE = 8, WIDTH = 20, NARROW = 10, WATER = 70, BANK = 71;
     /** Slope of the receiver, and vertex of its old station where most tributaries end. */
     private static final double SLOPE = 0.002;
     private static final int JOIN = 40;
+
+    @Test void competingOpenTailsKeepBothContactsOnASparseTrunkInEitherOrder() {
+        var terrain = new CourseValley(800, 16, 1).rules.valley;
+        var land = new CourseTerrain(terrain.floor(), terrain.lattice(), terrain.originX(), terrain.originZ(), terrain.rock(),
+            (x, z) -> 0.85F, List.of());
+        var rules = new CourseRules(rules().network, NODE, new ReadParameters(), land);
+        double[][] trunk = new double[7][3];
+        for (int i = 0; i < 3; i++) put(trunk, i, (i - 1) * 20, 0, WATER, 3, 16);
+        BitSet held = new BitSet();
+        held.set(0, 3);
+        var receiver = new RiverCourses.River(trunk, 2, held, 42, -1, -1);
+        var west = openTail(-56);
+        var east = openTail(-40);
+        double[][][] expected = new double[2][][];
+        for (int swap = 0; swap < 2; swap++) {
+            var rivers = swap == 0 ? List.of(receiver, west, east) : List.of(receiver, east, west);
+            try (var workers = new RowParallel(swap == 0 ? 1 : 4)) {
+                var network = RiverCourses.draw(rivers, new CourseLine.Drawn[3], rules, new Floor(),
+                    (river, rows, from) -> true, workers, bytes -> {}, SolveControl.NONE);
+                assertTrue(network.lost().isEmpty(), network.lost().toString());
+                var joins = network.joins();
+                int a = 1 + swap, b = 2 - swap;
+                assertTrue(trunk[0][joins.join(b)] - trunk[0][joins.join(a)] >= 10);
+                for (int k = 0; k < 2; k++) {
+                    int n = k == 0 ? a : b;
+                    double[][] line = joins.rows(n);
+                    assertTrue(joins.bend(n) >= 0);
+                    assertEquals(trunk[0][joins.join(n)], line[0][line[0].length - 1]);
+                    if (swap == 0) expected[k] = line;
+                    else for (int r = 0; r < line.length; r++) assertArrayEquals(expected[k][r], line[r]);
+                }
+            }
+        }
+    }
+
+    private static RiverCourses.River openTail(double x) {
+        double[][] rows = new double[7][2];
+        put(rows, 0, x, -48, WATER, 2, 8);
+        put(rows, 1, 0, 0, WATER, 2, 8);
+        return new RiverCourses.River(rows, 1, new BitSet(), 7, 0, 1, 0, true);
+    }
+
+    @Test
+    void theRaisedPrefixAndTheSpliceMustHaveBanksBeforeCertification() {
+        var valley = new CourseValley(800, 16, 1);
+        var trunk = receiver();
+        Arrays.fill(trunk.rows()[2], 105);
+        Arrays.fill(trunk.rows()[3], 102);
+        var branch = tributary(3, WATER, JOIN, 0, -12);
+        for (int i = 0; i <= branch.mouth(); i++) {
+            double level = i == 0 ? 110 : i == 1 ? 101 : 100;
+            branch.rows()[2][i] = level;
+            branch.rows()[3][i] = level - 2;
+        }
+        // First contact at 100 becomes 105. The prefix at 101 rises to 105.5 over a bank at 102.
+        for (int side : new int[] {-1, 1}) {
+            var ground = new Floor() {
+                @Override public double height(double x, double z) {
+                    if (z <= -95) return 111;
+                    return z < -81 && side * (x - JOIN * NODE) > 0 ? 102 : 106;
+                }
+            };
+            var joins = new CourseJoins(List.of(trunk, branch), new CourseLine.Drawn[2], valley.rules, ground,
+                (k, rows, from) -> from >= 1, new int[CourseJoins.Refusal.values().length], SolveControl.NONE);
+            assertTrue(joins.lead().get(1));
+            assertTrue(joins.refused(1)[CourseJoins.Refusal.LOW_BANK.ordinal()] > 0);
+            assertEquals(101, joins.rows(1)[2][1]);
+        }
+    }
 
     @Test
     void aTributaryMeetsItsReceiverDownstreamAtAnAcuteAngleWhateverItsOldLineDid() {

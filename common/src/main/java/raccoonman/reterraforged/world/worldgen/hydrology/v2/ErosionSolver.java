@@ -321,7 +321,9 @@ public final class ErosionSolver {
                     parallel.forRows(rows, (a, b) -> diffusion.applyRows(st, routing, p, a, b));
                 }
                 timer.start("planation");
-                planation.apply(st, routing, p, result.planation, parallel, step + 1);
+                try (var gorges = GorgeRouting.beforeFloors(st, routing, p, control)) {
+                    planation.apply(st, routing, p, result.planation, parallel, step + 1);
+                }
                 if (sediment != null) {
                     timer.start("sediment");
                     sediment.apply(st, routing, p, result.sediment, parallel);
@@ -647,6 +649,7 @@ public final class ErosionSolver {
             EvolutionMetrics.mark(parallel, "proposal");
             timer.start("epochProposal");
             ProposalBudget reserved = null;
+            GorgeRouting gorges = null;
             try {
                 st.epochColumns.reclaim();
                 if (hierarchy != null) hierarchy.begin();
@@ -685,6 +688,7 @@ public final class ErosionSolver {
                 if (capacity != null && DryBankCut.MODE == DryBankCut.SECTION) {
                     capacity.retreat(lakes, passages, control, epoch);
                 }
+                gorges = GorgeRouting.beforeFloors(st, routing, p, control);
                 EvolutionMetrics.mark(parallel, "transport");
                 proposal.stage(Round6Contracts.Stage.TRANSPORT, lakes.scratchNodes());
                 if (writeMask != null) writeMask.releaseInletFill(st);
@@ -720,6 +724,10 @@ public final class ErosionSolver {
                     planation.apply(st, routing, p, result.planation, parallel, epoch);
                 } finally {
                     boundedShapeCuts = st.endOptionalShape();
+                }
+                if (gorges != null) {
+                    gorges.close();
+                    gorges = null;
                 }
                 if (trace != null) trace.sample("shape");
                 if (cuts != null) cuts.stage("shape");
@@ -976,6 +984,7 @@ public final class ErosionSolver {
                 if (hierarchy != null) hierarchy.abort();
                 throw abortEpoch(proposal, settlement, failure, result.stepReport.size(), initial);
             } finally {
+                if (gorges != null) gorges.close();
                 if (history != null) history.rollback();
                 timer.stop();
                 if (reserved != null) owner.releaseRollback();
@@ -1666,6 +1675,7 @@ public final class ErosionSolver {
                     }
                 }
                 if (trace != null) trace.finish("belt");
+                PackColumns.routed(result.state, topology);
             } else {
                 route(result.state, p, result.routing, parallel, result.timer, false);
             }

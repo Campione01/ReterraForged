@@ -11,7 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** An in-memory preset folder whose write or replace step can be made to fail. */
+/** An in-memory preset folder whose write or move step can be made to fail. */
 final class FakePresetStorage implements PresetFiles.Storage {
 	final Map<Path, byte[]> files = new LinkedHashMap<>();
 	final List<String> operations = new ArrayList<>();
@@ -36,6 +36,19 @@ final class FakePresetStorage implements PresetFiles.Storage {
 	@Override
 	public void replace(Path source, Path target) throws IOException {
 		this.operations.add("replace " + source.getFileName() + " -> " + target.getFileName());
+		this.move(source, target);
+	}
+
+	@Override
+	public void moveNew(Path source, Path target) throws IOException {
+		this.operations.add("move " + source.getFileName() + " -> " + target.getFileName());
+		if (this.files.containsKey(target)) {
+			throw new FileAlreadyExistsException(target.toString());
+		}
+		this.move(source, target);
+	}
+
+	private void move(Path source, Path target) throws IOException {
 		if (this.failReplace) {
 			throw new IOException("The process cannot access the file because it is being used by another process");
 		}

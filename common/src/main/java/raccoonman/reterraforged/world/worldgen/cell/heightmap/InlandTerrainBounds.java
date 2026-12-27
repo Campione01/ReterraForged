@@ -8,11 +8,13 @@ import java.util.function.ToLongFunction;
 import com.google.common.base.Suppliers;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.continent.advanced.AdvancedContinentGenerator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Blender;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.ArchipelagoPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionCrossFade;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionFadeBounds;
@@ -48,6 +50,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     private final Noise beachNoise;
     private final CoastalProfile profile;
     private final float shoreDepth;
+	private final TerrainCeiling ceiling;
     /** Null where the legacy border lies between the regions. */
     private final RegionCrossFade fade;
     private final RegionModule locator;
@@ -66,14 +69,15 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             Blender land, List<CellPopulator> recipes, ArchipelagoPopulator archipelago,
             CoastalProfile profile, float shoreDepth, RegionCrossFade fade) {
         this(ocean, terrain, region, continent, levels, points, terrainFrequency, beachNoise, locator, selector,
-            border, mountains, land, recipes, archipelago, profile, shoreDepth, fade, Float.NaN);
+            border, mountains, land, recipes, archipelago, profile, shoreDepth, fade, Float.NaN, null);
     }
 
     InlandTerrainBounds(Heightmap.OceanCoverage ocean, CellPopulator terrain, CellPopulator region,
             AdvancedContinentGenerator continent, Levels levels, ControlPoints points, float terrainFrequency,
             Noise beachNoise, RegionModule locator, RegionSelector selector, CellPopulator border, CellPopulator mountains,
             Blender land, List<CellPopulator> recipes, ArchipelagoPopulator archipelago,
-            CoastalProfile profile, float shoreDepth, RegionCrossFade fade, float deepOceanUpper) {
+            CoastalProfile profile, float shoreDepth, RegionCrossFade fade, float deepOceanUpper, TerrainCeiling ceiling) {
+		this.ceiling = ceiling;
         this.ocean = ocean;
         this.terrain = terrain;
         this.region = region;
@@ -105,7 +109,17 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             var relief = new IdentityHashMap<CellPopulator, Long>();
             for (CellPopulator recipe : recipes) cacheRelief(relief, recipe);
             cacheRelief(relief, border);
-            cacheRelief(relief, mountains);
+			if (mountains instanceof RegionalMountainPopulator chain) {
+				cacheRelief(relief, chain.profiles().low());
+				cacheRelief(relief, chain.profiles().center());
+				cacheRelief(relief, chain.profiles().high());
+				for (var profiles : selector.mountainRegions()) {
+					cacheRelief(relief, profiles.low());
+					cacheRelief(relief, profiles.high());
+				}
+			} else {
+				cacheRelief(relief, mountains);
+			}
             return new Reusable(relief, land.selection(REUSABLE_AXIS, REUSABLE_AXIS, false));
         });
     }
@@ -136,12 +150,45 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
         return ocean instanceof InlandTerrainBounds bounds && !bounds.matches(map) ? null : ocean;
     }
 
+    /** Ownership needs just the raw waterline. Here the continent, region and mountain selector have already
+     * been sampled, so only the heights of the selected recipes need bounding. */
+    static InlandTerrainBounds ownership(Heightmap map) {
+        if (!(map.oceanCoverage() instanceof InlandTerrainBounds bounds) || !bounds.matches(map)
+                || !bounds.supportsQuery() || bounds.fade != null
+                || bounds.ceiling != null && !(bounds.ceiling.start() > bounds.coastHeight)) return null;
+        return bounds;
+    }
+
+    long mountainRange() { return height(mountains, REUSABLE_AXIS, REUSABLE_AXIS, false); }
+
+    long borderRange() { return height(border, REUSABLE_AXIS, REUSABLE_AXIS, false); }
+
+    boolean aboveWater(Cell cell, float x, float z, float select, float shore, long mountain, long borderHeight) {
+        if (!(cell.continentEdge > shallowBranch) || archipelago != null && !(cell.continentEdge > archipelago.overgroundCutoff())
+                || !(Math.abs(x) <= REUSABLE_RANGE && Math.abs(z) <= REUSABLE_RANGE)) return false;
+        long heights = mountain;
+        if (!(select > land.censusHigh())) {
+            float edge = cell.terrainRegionEdge;
+            long regional = borderHeight;
+            if (edge != 0) {
+                long site = height(selector.get(cell.terrainRegionId), REUSABLE_AXIS, REUSABLE_AXIS, false);
+                regional = edge == 1 ? site : NoiseRange.blend(borderHeight, site, NoiseRange.point(edge));
+            }
+            heights = select < land.censusLow() ? regional : land.heightBounds(regional, mountain, NoiseRange.point(select));
+        }
+        if (!NoiseRange.finite(heights)) return false;
+        // At a fixed ocean height and nonnegative shore weight the rounded lerp grows with the land height.
+        float low = NoiseRange.lo(heights);
+        if (!(low > coastHeight)) return false;
+        return cell.continentEdge > inlandBranch || shore >= 0 && NoiseUtil.lerp(cell.height, low, shore) > coastHeight;
+    }
+
     // A caller can construct another Heightmap from its public record components, replacing any callback.
     private boolean matches(Heightmap map) {
         return map.terrain() == this.terrain && map.region() == this.region && map.continent() == this.continent
             && map.levels() == this.levels && map.controlPoints() == this.points && map.beachNoise() == this.beachNoise
             && map.terrainFrequency() == this.terrainFrequency && map.coastalProfile() == this.profile
-            && map.shoreDepth() == this.shoreDepth && Float.isFinite(this.levels.water);
+            && map.ceiling() == this.ceiling && map.shoreDepth() == this.shoreDepth && Float.isFinite(this.levels.water);
     }
 
     private boolean certifies(Heightmap map, int x0, int z0, int x1, int z1, boolean filterInput) {
@@ -202,6 +249,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
 
     /** The coast counts only for a coastal box: one whose land blend may still contain some of it. */
     private boolean accepts(long heights, float minLandWeight, boolean coastal, long coast, boolean filterInput) {
+		if (this.ceiling != null && !(this.ceiling.start() > this.coastHeight)) return false;
         if (filterInput) {
             long input = coastal ? NoiseRange.blend(coast, heights, NoiseRange.of(minLandWeight, 1)) : heights;
             return NoiseRange.finite(input) && NoiseRange.lo(input) >= 0 && NoiseRange.hi(input) <= 32;
@@ -232,6 +280,11 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     }
 
     private long height(CellPopulator recipe, long boxX, long boxZ, boolean local) {
+		if (recipe instanceof RegionalMountainPopulator chain) {
+			var profiles = chain.profiles();
+			return chainHeight(chain, height(profiles.center(), boxX, boxZ, local), height(profiles.low(), boxX, boxZ, local),
+				height(profiles.high(), boxX, boxZ, local));
+		}
         if (!(recipe instanceof TerrainPopulator pop) || !pop.type().isOverground() || pop.type().isCoast()) {
             return NoiseRange.UNKNOWN;
         }
@@ -242,6 +295,15 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
         h = NoiseRange.plus(NoiseRange.scale(h, pop.heightScale()), NoiseRange.point(base));
         return NoiseRange.finite(h) ? NoiseRange.of(Math.max(0, NoiseRange.lo(h)), Math.max(0, NoiseRange.hi(h))) : NoiseRange.UNKNOWN;
     }
+
+	/** Every region blends from the centre towards one of the three clamped heights. */
+	private static long chainHeight(RegionalMountainPopulator chain, long center, long low, long high) {
+		if (!NoiseRange.finite(center) || !NoiseRange.finite(low) || !NoiseRange.finite(high)) return NoiseRange.UNKNOWN;
+		long edge = NoiseRange.clamp(center, 0, chain.maxHeight());
+		long all = NoiseRange.clamp(NoiseRange.hull(center, NoiseRange.hull(low, high)), 0, chain.maxHeight());
+		long blend = NoiseRange.blend(edge, all, NoiseRange.UNIT);
+		return NoiseRange.finite(blend) ? NoiseRange.hull(all, NoiseRange.clamp(blend, 0, chain.maxHeight())) : NoiseRange.UNKNOWN;
+	}
 
     private long reusableRelief(TerrainPopulator recipe) {
         Long known = this.reusable.get().relief().get(recipe);
@@ -446,6 +508,12 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
 
         /** Fills and returns out, like the other methods here that take a last form. Unknown without a finite bound. */
         private AffineForm relief(CellPopulator pop, boolean broad, AffineForm out) {
+			if (pop instanceof RegionalMountainPopulator chain) {
+				var profiles = chain.profiles();
+				long range = chainHeight(chain, profileRange(profiles.center(), broad, out), profileRange(profiles.low(), broad, out),
+					profileRange(profiles.high(), broad, out));
+				return NoiseRange.finite(range) ? out.range(NoiseRange.lo(range), NoiseRange.hi(range)) : out.unknown();
+			}
             if (!(pop instanceof TerrainPopulator recipe) || !recipe.type().isOverground()
                     || recipe.type().isCoast() || !Float.isFinite(recipe.heightScale())) return out.unknown();
             float base = TerrainNoiseBounds.constantGround(recipe.base()) * recipe.baseScale();
@@ -464,6 +532,11 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             work.release(mark);
             return out;
         }
+
+		private long profileRange(TerrainPopulator profile, boolean broad, AffineForm out) {
+			relief(profile, broad, out);
+			return out.finite() ? NoiseRange.of(out.lo(), out.hi()) : NoiseRange.UNKNOWN;
+		}
 
         private CellPopulator lookup(int x, int z) {
             int i = Math.floorMod(31 * x + z, siteRecipes.length);
@@ -638,6 +711,11 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
                 this.landLow = height.lo();
                 // An overground island can still raise this height, never lower it.
                 this.landHigh = islandsAbsent(edge) ? height.hi() : Float.POSITIVE_INFINITY;
+				if (ceiling != null && this.landHigh > ceiling.start()) {
+					if (!(ceiling.start() > coastHeight)) return Decision.NOISE;
+					this.landLow = Math.min(this.landLow, ceiling.start());
+					this.landHigh = Math.max(this.landHigh, ceiling.maximum());
+				}
                 return Decision.LAND;
             }
             return Decision.NOISE;
@@ -661,6 +739,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             var shape = AffineNoise.of(archipelago.censusSize(), terrainBox, 0, work.form());
             if (!shape.finite()) return false;
             if (shape.hi() <= 0.5F) return current.noIslands = true;
+			if (archipelago.extendedRelief()) return false;
             float fade = NoiseUtil.clamp((1 - threshold) * 0.5F, 0.04F, 0.12F);
             var shapeAlpha = shape.map(0.5F, 1, 0.5F).hermite(work);
             var densityAlpha = den.map(threshold, threshold + fade, (threshold + fade) - threshold).hermite(work);

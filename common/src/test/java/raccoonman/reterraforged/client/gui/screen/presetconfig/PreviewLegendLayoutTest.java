@@ -27,7 +27,6 @@ class PreviewLegendLayoutTest {
 				String at = "guiScale " + guiScale + " " + labels.getFirst();
 				assertTrue(PreviewLegendLayout.glyphHeight(scale, guiScale) >= 12, at);
 				assertTrue(scale <= 1.0F, at + ": never larger than the screen's own text");
-				assertTrue(PreviewLegendLayout.topOffset(PreviewColumnsLayout.LEGEND_HEIGHT, 4, scale) >= 0, at + ": four lines fit the room below the preview");
 			}
 		}
 		assertEquals(1.0F, PreviewLegendLayout.scale(ENGLISH, 2), "1280x800 at guiScale 2 with the Unicode font, frame 1135: 16 px");
@@ -70,31 +69,16 @@ class PreviewLegendLayoutTest {
 	}
 
 	@Test
-	void scalesOnlyAllPlainAsciiLabelsAndFitsFourLinesAtActualSize() {
+	void scalesOnlyAllPlainAsciiLabels() {
 		assertEquals(4.0F / 6, PreviewLegendLayout.scale(List.of("Area: ", "Terrain: ", "Biome: ", "Spawn: "), OWNER_SCALE), 1e-6F);
-		float scale = PreviewLegendLayout.scale(List.of("Area: ", "Terrain: ", "\u751F\u7269\u7FA4\u7CFB\uFF1A", "Spawn: "), OWNER_SCALE);
-		assertEquals(1.0F, scale);
-		assertEquals(0.0F, PreviewLegendLayout.topOffset(40, 4, scale));
-		assertEquals(40, PreviewLegendLayout.LINE_HEIGHT * 4);
-		assertEquals(56, PreviewLegendLayout.textWidth(64, scale), "4 px inside the well on each side");
-		assertEquals(84, PreviewLegendLayout.textWidth(64, 4.0F / 6));
+		assertEquals(1.0F, PreviewLegendLayout.scale(List.of("Area: ", "Terrain: ", "\u751F\u7269\u7FA4\u7CFB\uFF1A", "Spawn: "), OWNER_SCALE));
 	}
 
 	@Test
-	void longValuesHaveAnEllipsisAndNeverOverflowEitherAlignment() {
-		var labels = List.of("\u533A\u57DF\uFF1A", "\u5730\u5F62\uFF1A", "\u751F\u7269\u7FA4\u7CFB\uFF1A", "\u51FA\u751F\u70B9\uFF1A");
-		String value = "very_long_biome_identifier";
-		int availableWidth = PreviewLegendLayout.textWidth(64, PreviewLegendLayout.scale(labels, OWNER_SCALE));
-		int labelWidth = PreviewLegendLayout.labelWidth(labels, availableWidth, WIDTH);
-		String left = PreviewLegendLayout.shorten(value, availableWidth - labelWidth, WIDTH);
-		var right = PreviewLegendLayout.fitRight(labels.get(2), value, availableWidth, WIDTH);
-		assertTrue(left.endsWith("\u2026"));
-		assertTrue(labelWidth + WIDTH.applyAsInt(left) <= availableWidth);
-		assertTrue(right.value().endsWith("\u2026"));
-		assertTrue(right.valueX() >= 0);
-		assertEquals(right.suffixX(), right.valueX() + WIDTH.applyAsInt(right.value()));
-		assertEquals(availableWidth, right.suffixX() + WIDTH.applyAsInt(right.suffix()));
-		assertEquals(" (\u751F\u7269\u7FA4\u7CFB)", right.suffix());
+	void aLongValueHasAnEllipsisAndNeverOverflows() {
+		String shown = PreviewLegendLayout.shorten("very_long_biome_identifier", 56, WIDTH);
+		assertTrue(shown.endsWith("\u2026"));
+		assertTrue(WIDTH.applyAsInt(shown) <= 56);
 	}
 
 	@Test
@@ -102,8 +86,5 @@ class PreviewLegendLayoutTest {
 		assertEquals("area", PreviewLegendLayout.shorten("area", 20, WIDTH));
 		assertEquals("\uD83D\uDE80\u2026", PreviewLegendLayout.shorten("\uD83D\uDE80abc", 16, WIDTH));
 		assertEquals("", PreviewLegendLayout.shorten("area", 7, WIDTH));
-		var line = PreviewLegendLayout.fitRight("Spawn: ", "x0", 80, WIDTH);
-		assertEquals("x0", line.value());
-		assertEquals(" (Spawn)", line.suffix());
 	}
 }

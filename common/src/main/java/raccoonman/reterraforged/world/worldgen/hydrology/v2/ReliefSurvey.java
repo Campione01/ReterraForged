@@ -17,7 +17,7 @@ final class ReliefSurvey {
     // The nodes one search ahead may visit, and the heights it may keep.
     private static final int AHEAD = 2048, KEPT = 8192;
     // An even power of two.
-    private static final int FINE_TILES = 64;
+    private static final int FINE_TILES = 64, ROUTE_TILES = 256;
     // A measured site is shut off by wet ground, deep, or the packed column its route starts from.
     private static final long SHUT = -1, DEEP = -2;
 
@@ -78,9 +78,17 @@ final class ReliefSurvey {
         h = (int) in.state().lattice.spacing;
         width = in.state().lattice.width;
         int size = Math.min(sites, in.state().lattice.size), shared = ValleyPaths.capacity(in.state().lattice.size);
+        // One SiteRuns square has 16 sites on an axis. At pitch h/4 their centres span
+        // [0,60] and the search adds 32 either way. Tiles -2 through 5 fit without a collision.
+        // Spend the freed cache space on longer prefixes for the ordered lane of the next turn.
+        boolean longer = h % 4 == 0 && ahead == AHEAD && crew.terrain(0) instanceof HeightColumns;
+        int tiles = longer ? 64 : ROUTE_TILES;
+        int kept = longer ? 4 * KEPT : KEPT;
+        if (longer) ahead *= 4;
         long before = workspace.used();
         workspace.claim(4096 + 2 * Part.bytes(size, heights) + SiteRuns.bytes(size) + ValleyPaths.Scout.hintBytes(shared)
-            + (crew.lanes + 1) * ValleySection.surveyorBytes(h, FINE_TILES) + crew.lanes * ValleyPaths.Scout.bytes(ahead, KEPT));
+            + ValleySection.surveyorBytes(h, FINE_TILES, ROUTE_TILES)
+            + crew.lanes * (ValleySection.surveyorBytes(h, FINE_TILES, tiles) + ValleyPaths.Scout.bytes(ahead, kept)));
         open = new Part(size, heights);
         measured = new Part(size, heights);
         // The first part only shows how many heights a site needs here.
@@ -88,14 +96,14 @@ final class ReliefSurvey {
         runs = new SiteRuns(crew, width, size);
         var lane = new ValleyGradeProjection.Inputs(in.state(), in.flow(), in.dz(), in.floor(), in.flags(), in.extra(),
             crew.control, in.blocked());
-        routeSection = section.surveyor(FINE_TILES);
+        routeSection = section.surveyor(FINE_TILES, ROUTE_TILES);
         routes = new ValleyPaths(routeSection, null, lane, workspace);
         var hints = ValleyPaths.Scout.hints(shared);
         sections = new ValleySection[crew.lanes];
         scouts = new ValleyPaths.Scout[crew.lanes];
         for (int i = 0; i < sections.length; i++) {
-            sections[i] = section.surveyor(FINE_TILES);
-            scouts[i] = new ValleyPaths.Scout(lane, ahead, KEPT, hints);
+            sections[i] = section.surveyor(FINE_TILES, tiles);
+            scouts[i] = new ValleyPaths.Scout(lane, ahead, kept, hints);
         }
         borrowed = workspace.used() - before;
     }
@@ -151,7 +159,7 @@ final class ReliefSurvey {
         int site = part.sites[i];
         var section = sections[lane];
         var terrain = crew.terrain(lane);
-        double near = section.measure(site, false, terrain);
+        double near = section.measure(site, false, terrain, false, ReliefPanel.TARGET);
         if (!(near < ReliefPanel.TARGET)) return DEEP;
         long low = near == 0 ? low(site, width, h, section, terrain) : section.lowKey();
         if (low == SHUT) return SHUT;

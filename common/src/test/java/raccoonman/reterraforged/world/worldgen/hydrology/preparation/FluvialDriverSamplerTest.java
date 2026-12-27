@@ -8,11 +8,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.biome.Humidity;
+import raccoonman.reterraforged.world.worldgen.biome.Temperature;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
@@ -45,6 +49,45 @@ class FluvialDriverSamplerTest {
 		} finally {
 			context.close();
 		}
+	}
+
+	@Test
+	void riversOfManagedBiomesGetTheRainOfTheirBelt() {
+		TestContexts.bootstrapMinecraft();
+		var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.BIOME_MANAGEMENT);
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42,
+			TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT, null);
+		try {
+			var map = context.generator.getHeightmap();
+			// The solver gives a desert 0.035 to 0.065 and a savanna 0.23 to 0.52. Hills change that by 18 percent at most.
+			float desert = runoffInside(map, sample -> sample.temperature() == Temperature.LEVEL_4.mid());
+			assertTrue(desert < 0.075F, "runoff of the hot and dry belt: " + desert);
+			float savanna = runoffInside(map, sample -> sample.temperature() == Temperature.LEVEL_3.mid() && sample.moisture() <= Humidity.LEVEL_2.mid());
+			assertTrue(savanna > 0.18F && savanna < 0.45F, "runoff of the open warm belt: " + savanna);
+		} finally {
+			context.close();
+		}
+	}
+
+	/** The solver's runoff at the first place around which this climate fills everything its rain is gathered from. */
+	private static float runoffInside(Heightmap map, Predicate<FluvialDriverSampler.Sample> climate) {
+		var cell = new Cell();
+		var sample = new FluvialDriverSampler.Sample();
+		int radius = 5 * STEP, side = 100 * STEP;
+		for (int z = -side; z <= side; z += 8 * STEP) {
+			search:
+			for (int x = -side; x <= side; x += 8 * STEP) {
+				for (int dz = -radius; dz <= radius; dz += STEP) {
+					for (int dx = -radius; dx <= radius; dx += STEP) {
+						FluvialDriverSampler.sample(map, cell, x + dx, z + dz, sample);
+						if (!climate.test(sample)) continue search;
+					}
+				}
+				return FluvialDriverSampler.climateRunoff(map, new PreparationLattice(x - 2 * STEP, z - 2 * STEP, STEP, 5, 5, true), 42,
+					ArtifactFingerprint.hashUtf8("runoff by belt"), SolveControl.NONE).weightAt(x, z);
+			}
+		}
+		throw new AssertionError("No such climate within " + side + " blocks");
 	}
 
 	private static void verify(Heightmap map, FluvialDriverSampler.Batch batch, PreparationLattice grid) {

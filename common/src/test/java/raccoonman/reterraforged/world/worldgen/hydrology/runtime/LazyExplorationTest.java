@@ -24,10 +24,14 @@ import org.junit.jupiter.api.extension.ExtendWith;
 
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
+import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest.RequestKey;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PregenerationRequests;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PregenerationRequests.Request;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Land;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Mode;
 
@@ -97,6 +101,38 @@ class LazyExplorationTest {
 		this.threads.add(thread);
 		thread.start();
 		return thread;
+	}
+
+	@Test
+	void waitingModesApplyBeforeDiscoveryAndToEveryTargetUntilTheFlightStarts() throws Exception {
+		var world = new SyntheticLandmasses();
+		var centre = world.add(land(1, 0, 0, 2));
+		var rim = world.add(land(2, 16, 0, 2));
+		var outside = world.add(land(3, 16, 16, 2));
+		var overlay = this.keep(world.overlay(RULES, 1));
+		var quick = new Request(0, 0, 4096, HydrologySnapshot.FastMode.FAST);
+		var full = new Request(0, 0, 0, HydrologySnapshot.FastMode.STANDARD);
+		var pending = PregenerationRequests.NONE.with(quick).with(full)
+			.with(new Request(4096, 4096, 0, HydrologySnapshot.FastMode.FAST));
+		overlay.installManualRequests(pending);
+		assertTrue(owns(overlay, centre), "the player arrived before the first manual scan");
+		assertEquals(List.of(ComputationProfile.STANDARD), centre.profiles);
+
+		var key = new RequestKey(0, 0, 4096);
+		var scan = overlay.manualScan(key);
+		assertTrue(scan.advance(Integer.MAX_VALUE, () -> true));
+		assertEquals(List.of(centre.id(), rim.id()), scan.targets().stream().map(LazyFluvialOverlay.Landmass::id).toList());
+		overlay.offerManual(scan.targets().getFirst(), key);
+		rim.gate = new CountDownLatch(1);
+		overlay.offerManual(scan.targets().getLast(), key);
+		await(() -> !rim.profiles.isEmpty(), "the second target starts");
+		overlay.installManualRequests(PregenerationRequests.NONE);
+		rim.gate.countDown();
+		assertTrue(owns(overlay, rim));
+		assertEquals(List.of(ComputationProfile.FAST), rim.profiles);
+		assertEquals(1, centre.computes.get());
+		assertTrue(owns(overlay, outside));
+		assertEquals(List.of(ComputationProfile.STANDARD), outside.profiles);
 	}
 
 	@Test

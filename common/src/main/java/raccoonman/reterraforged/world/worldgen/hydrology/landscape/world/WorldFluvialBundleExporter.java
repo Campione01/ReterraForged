@@ -20,6 +20,7 @@ import java.util.Set;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 
@@ -34,6 +35,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.Fluv
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationService;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CoarseLandFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.CanonicalLandmassFile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
@@ -81,6 +84,32 @@ public final class WorldFluvialBundleExporter {
 		}
 		// Bare prepared-artifact fixtures have no preset or registry resources to carry a world identity.
 		return export(dataPackRoot, store, manifest, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW, null, Map.copyOf(prepared));
+	}
+
+	static FluvialPreparationRequest spawnRequest(FluvialOverlayRequest request) {
+		var preset = request.preset();
+		// Fixed-set editor preparation would also compute the neighbours selected for an export.
+		if (preset.fluvialErosion().worldPolicy == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY) {
+			var settings = preset.fluvialErosion().copy();
+			settings.maximumComputedIslands = 1;
+			preset = preset.withFluvialErosion(settings);
+		}
+		return FluvialPreparationRequest.forEditor(preset, request.noises(), request.seed());
+	}
+
+	/** Reuse the editor's spawn-first preparation and full verification before exploration can start. */
+	static WorldFluvialRepositoryLoader.BundleSource prepareSpawn(Path scratch, FluvialOverlayRequest request, FluvialTransportIdentity identity)
+		throws IOException {
+		var store = new HydrologyArtifactStore(scratch, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+		var service = new FluvialPreparationService(store, Math.clamp(Runtime.getRuntime().availableProcessors() - 2, 1, 16));
+		var spawn = spawnRequest(request);
+		var ready = service.prepare(spawn, () -> false, progress -> {});
+		exportPreparedV4(scratch, store, ready.manifest(), ready.canonicalLandmasses(), identity, ready.dispatch());
+		Path bundle = scratch.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
+		return new WorldFluvialRepositoryLoader.BundleSource() {
+			@Override public InputStream open(String name) throws IOException { return Files.newInputStream(bundle.resolve(name)); }
+			@Override public Set<String> names() throws IOException { return fileNames(bundle); }
+		};
 	}
 
 	/** Wrap existing editor-ready facts in the exact transport identity the caller has established. */

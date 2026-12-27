@@ -54,7 +54,7 @@ class RealisticDraftPolicyTest {
 		FluvialDraft before = RealisticPreparation.draft(preset, 42);
 		assertEquals(from, before.policy());
 		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
-			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds()));
+			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds(), before.filterFingerprint()));
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {
 			coordinator.updateDraft(true, before);
@@ -109,7 +109,7 @@ class RealisticDraftPolicyTest {
 		var preset = realistic(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY);
 		var before = RealisticPreparation.draft(preset, 42);
 		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", before.seed(), before.inputFingerprint(), before.settingsFingerprint(),
-			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds()));
+			before.islands(), before.policy(), before.fastMode(), before.rillsEnabled(), before.timeBudgetSeconds(), before.filterFingerprint()));
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {
 			coordinator.updateDraft(true, before);

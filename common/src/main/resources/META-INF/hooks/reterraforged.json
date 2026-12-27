@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "addon": "reterraforged",
-  "addonVersion": "0.0.11.1",
+  "addonVersion": "0.0.13-dev.1",
   "hosts": [
     {
       "modId": "minecraft",
@@ -117,6 +117,36 @@
           ]
         },
         {
+          "branch": "mixin-BiomeManagerAccessor-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/BiomeManager",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/biome/BiomeManager",
+              "name": "noiseBiomeSource",
+              "desc": "Lnet/minecraft/world/level/biome/BiomeManager$NoiseBiomeSource;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/biome/BiomeManager",
+              "name": "biomeZoomSeed",
+              "desc": "J",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
           "branch": "mixin-CarvingMaskAccessor-members",
           "kind": "mixin",
           "class": "net/minecraft/world/level/chunk/CarvingMask",
@@ -172,9 +202,85 @@
           ]
         },
         {
+          "branch": "mixin-MixinBoatCurrent-reterraforged$driftWithTheRiver",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/vehicle/Boat",
+          "method": "tick",
+          "desc": "()V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/vehicle/Boat",
+              "name": "move",
+              "desc": "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/vehicle/Boat",
+              "name": "status",
+              "desc": "Lnet/minecraft/world/entity/vehicle/Boat$Status;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/vehicle/Boat",
+              "name": "inputUp",
+              "desc": "Z",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/vehicle/Boat",
+              "name": "inputDown",
+              "desc": "Z",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
           "branch": "mixin-MixinChunkAccess-members",
           "kind": "mixin",
           "class": "net/minecraft/world/level/chunk/ChunkAccess",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/chunk/ChunkAccess",
+              "name": "noiseChunk",
+              "desc": "Lnet/minecraft/world/level/levelgen/NoiseChunk;",
+              "access": [
+                "protected",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinChunkGenerator-reterraforged$structures",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ChunkGenerator",
+          "method": "createStructures",
+          "desc": "(Lnet/minecraft/core/RegistryAccess;Lnet/minecraft/world/level/chunk/ChunkGeneratorStructureState;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkGenerator-reterraforged$features",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ChunkGenerator",
+          "method": "applyBiomeDecoration",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/StructureManager;)V",
           "anchors": [],
           "members": []
         },
@@ -547,6 +653,40 @@
           "members": []
         },
         {
+          "branch": "mixin-MixinMinecraftServer-reterraforged$measureSpawn",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "prepareLevels",
+          "desc": "(Lnet/minecraft/server/level/progress/ChunkProgressListener;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMinecraftServer-reterraforged$serverReady",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "runServer",
+          "desc": "()V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/MinecraftServer",
+              "name": "initServer",
+              "desc": "()Z"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMinecraftServer-reterraforged$finishLocateTickAccounting",
+          "kind": "mixin",
+          "class": "net/minecraft/server/MinecraftServer",
+          "method": "stopServer",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
           "branch": "mixin-MixinMinecraftWorldLoad-reterraforged$preflightRealisticWorld",
           "kind": "mixin",
           "class": "net/minecraft/client/Minecraft",
@@ -562,6 +702,31 @@
           "method": "entityInside",
           "desc": "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)V",
           "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNoiseBasedChunkGenerator-reterraforged$surface",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator",
+          "method": "buildSurface",
+          "desc": "(Lnet/minecraft/server/level/WorldGenRegion;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/chunk/ChunkAccess;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinNoiseBasedChunkGenerator-reterraforged$leaveOutAir",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator",
+          "method": "doFill",
+          "desc": "(Lnet/minecraft/world/level/levelgen/blending/Blender;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/chunk/ChunkAccess;II)Lnet/minecraft/world/level/chunk/ChunkAccess;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/NoiseChunk",
+              "name": "initializeForFirstCellX",
+              "desc": "()V"
+            }
+          ],
           "members": []
         },
         {
@@ -635,6 +800,40 @@
               ]
             }
           ]
+        },
+        {
+          "branch": "mixin-MixinNoiseRows-reterraforged$countAllRows",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/NoiseChunk",
+          "method": "stopInterpolation",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlacedFeature-reterraforged$verticalPlacement",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/placement/PlacedFeature",
+          "method": "placeWithContext",
+          "desc": "(Lnet/minecraft/world/level/levelgen/placement/PlacementContext;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "net/minecraft/world/level/levelgen/placement/PlacedFeature",
+              "name": "placement",
+              "desc": "Ljava/util/List;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlacedFeature-reterraforged$reportMissingPlacement",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/placement/PlacedFeature",
+          "method": "placeWithBiomeCheck",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z",
+          "anchors": [],
+          "members": []
         },
         {
           "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$correctPosition",
@@ -791,6 +990,15 @@
               ]
             }
           ]
+        },
+        {
+          "branch": "mixin-MixinServerLevel-reterraforged$playerJoined",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerLevel",
+          "method": "addNewPlayer",
+          "desc": "(Lnet/minecraft/server/level/ServerPlayer;)V",
+          "anchors": [],
+          "members": []
         },
         {
           "branch": "mixin-MixinServerPlayerTeleport-reterraforged$holdTeleport",
@@ -955,11 +1163,137 @@
           "members": []
         },
         {
-          "branch": "mixin-MixinStructure-isValidBiome",
+          "branch": "mixin-MixinJigsawStructure-reterraforged$fitStructure",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/JigsawStructure",
+          "method": "findGenerationPoint",
+          "desc": "(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)Ljava/util/Optional;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/levelgen/structure/pools/JigsawPlacement",
+              "name": "addPieces",
+              "desc": "(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;Lnet/minecraft/core/Holder;Ljava/util/Optional;ILnet/minecraft/core/BlockPos;ZLjava/util/Optional;ILnet/minecraft/world/level/levelgen/structure/pools/alias/PoolAliasLookup;Lnet/minecraft/world/level/levelgen/structure/pools/DimensionPadding;Lnet/minecraft/world/level/levelgen/structure/templatesystem/LiquidSettings;)Ljava/util/Optional;"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/structure/structures/JigsawStructure",
+              "name": "startHeight",
+              "desc": "Lnet/minecraft/world/level/levelgen/heightproviders/HeightProvider;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/structure/structures/JigsawStructure",
+              "name": "poolAliases",
+              "desc": "Ljava/util/List;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinOceanMonumentStructure-reterraforged$fit",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentStructure",
+          "method": "generatePieces",
+          "desc": "(Lnet/minecraft/world/level/levelgen/structure/pieces/StructurePiecesBuilder;Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinOceanMonumentStructure-reterraforged$restore",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentStructure",
+          "method": "regeneratePiecesAfterLoad",
+          "desc": "(Lnet/minecraft/world/level/ChunkPos;JLnet/minecraft/world/level/levelgen/structure/pieces/PiecesContainer;)Lnet/minecraft/world/level/levelgen/structure/pieces/PiecesContainer;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinOceanMonumentBuilding-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentPieces$MonumentBuilding",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentPieces$MonumentBuilding",
+              "name": "childPieces",
+              "desc": "Ljava/util/List;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinOceanMonumentBuilding-reterraforged$clearToSea",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentPieces$MonumentBuilding",
+          "method": "postProcess",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/StructureManager;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/level/levelgen/structure/BoundingBox;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/core/BlockPos;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/lang/Math",
+              "name": "max",
+              "desc": "(II)I"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinOceanMonumentPiece-reterraforged$waterLimit",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentPieces$OceanMonumentPiece",
+          "method": "generateWaterBox",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/levelgen/structure/BoundingBox;IIIIII)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinOceanMonumentPiece-reterraforged$fillBelowSea",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/structures/OceanMonumentPieces$OceanMonumentPiece",
+          "method": "generateWaterBox",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/levelgen/structure/BoundingBox;IIIIII)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/WorldGenLevel",
+              "name": "getSeaLevel",
+              "desc": "()I"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStructure-reterraforged$structureRules",
           "kind": "mixin",
           "class": "net/minecraft/world/level/levelgen/structure/Structure",
-          "method": "isValidBiome",
-          "desc": "(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationStub;Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)Z",
+          "method": "findValidGenerationPoint",
+          "desc": "(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;)Ljava/util/Optional;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinStructure-reterraforged$trackCover",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/structure/Structure",
+          "method": "generate",
+          "desc": "(Lnet/minecraft/core/RegistryAccess;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/biome/BiomeSource;Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;JLnet/minecraft/world/level/ChunkPos;ILnet/minecraft/world/level/LevelHeightAccessor;Ljava/util/function/Predicate;)Lnet/minecraft/world/level/levelgen/structure/StructureStart;",
           "anchors": [],
           "members": []
         },
@@ -1899,6 +2233,940 @@
               "owner": "terrablender/mixin/MixinParameterList",
               "name": "getUniqueness",
               "desc": "(III)I"
+            }
+          ]
+        },
+        {
+          "branch": "terrablender-regions",
+          "kind": "api",
+          "class": "terrablender/api/Regions",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "terrablender/api/Regions",
+              "name": "get",
+              "desc": "(Lterrablender/api/RegionType;)Ljava/util/List;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "terrablender/api/RegionType",
+              "name": "OVERWORLD",
+              "desc": "Lterrablender/api/RegionType;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "terrablender/DimensionTypeTags",
+              "name": "OVERWORLD_REGIONS",
+              "desc": "Lnet/minecraft/tags/TagKey;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "terrablender/api/Region",
+              "name": "DEFERRED_PLACEHOLDER",
+              "desc": "Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "terrablender/api/Region",
+              "name": "getName",
+              "desc": "()Lnet/minecraft/resources/ResourceLocation;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "terrablender/api/Region",
+              "name": "getWeight",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "terrablender/api/Region",
+              "name": "addBiomes",
+              "desc": "(Lnet/minecraft/core/Registry;Ljava/util/function/Consumer;)V",
+              "access": [
+                "public",
+                "!static"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "lithostitched",
+      "verified": [
+        {
+          "version": "1.8.1",
+          "jar": "lithostitched-1.8.1-neoforge-21.1.jar",
+          "sha256": "e0da669fa5facc61a09b9b7bae21b322993de1fcd1eb05787adffb7309598cca",
+          "date": "2026-12-24"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "lithostitched-biome-source",
+          "kind": "api",
+          "class": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/InjectorBiomeSource",
+          "method": "getNoiseBiome",
+          "desc": "(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "lithostitched-injectors",
+          "kind": "api",
+          "class": "dev/worldgen/lithostitched/api/event/AddBiomeInjectorsEvent",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/registry/LithostitchedRegistries",
+              "name": "BIOME_INJECTOR",
+              "desc": "Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/registry/LithostitchedRegistries",
+              "name": "REGION",
+              "desc": "Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/event/AddBiomeInjectorsEvent",
+              "name": "EVENT",
+              "desc": "Ldev/worldgen/lithostitched/impl/event/LithostitchedEvent;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/api/event/AddBiomeInjectorsEvent",
+              "name": "addInjectors",
+              "desc": "(Lnet/minecraft/core/RegistryAccess;Ljava/util/function/BiConsumer;)V",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/event/AddRegionsEvent",
+              "name": "EVENT",
+              "desc": "Ldev/worldgen/lithostitched/impl/event/LithostitchedEvent;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/api/event/AddRegionsEvent",
+              "name": "addRegions",
+              "desc": "(Lnet/minecraft/core/RegistryAccess;Ldev/worldgen/lithostitched/api/event/AddRegionsEvent$RegionConsumer;)V",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/api/event/AddRegionsEvent$RegionConsumer",
+              "name": "accept",
+              "desc": "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/core/HolderSet;I)V",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/event/LithostitchedEvent",
+              "name": "invoker",
+              "desc": "()Ljava/lang/Object;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector",
+              "name": "dimension",
+              "desc": "()Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector",
+              "name": "possibleBiomes",
+              "desc": "()Ljava/util/List;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/region/Region",
+              "name": "dimension",
+              "desc": "()Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/region/Region",
+              "name": "weight",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/region/Region",
+              "name": "biomes",
+              "desc": "()Lnet/minecraft/core/HolderSet;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/AddPoints",
+              "name": "points",
+              "desc": "()Lnet/minecraft/world/level/biome/Climate$ParameterList;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/DispatchAlternateLayout",
+              "name": "points",
+              "desc": "()Lnet/minecraft/world/level/biome/Climate$ParameterList;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/DispatchAlternateLayout",
+              "name": "parameters",
+              "desc": "()Ldev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/ParameterMap;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ReplacePartially",
+              "name": "targets",
+              "desc": "()Lnet/minecraft/core/HolderSet;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ReplacePartially",
+              "name": "replacement",
+              "desc": "()Lnet/minecraft/core/Holder;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ReplacePartially",
+              "name": "parameters",
+              "desc": "()Ldev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/ParameterMap;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ReplaceFully",
+              "name": "targets",
+              "desc": "()Lnet/minecraft/core/HolderSet;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ReplaceFully",
+              "name": "replacement",
+              "desc": "()Lnet/minecraft/core/Holder;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ForcePlacement",
+              "name": "biome",
+              "desc": "()Lnet/minecraft/core/Holder;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/ForcePlacement",
+              "name": "parameters",
+              "desc": "()Ldev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/ParameterMap;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/ParameterMap",
+              "name": "parameters",
+              "desc": "Ljava/util/Map;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/impl/worldgen/biomeinjector/internal/ParameterMap",
+              "name": "region",
+              "desc": "Ljava/util/Optional;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter",
+              "name": "TEMPERATURE",
+              "desc": "Ldev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter",
+              "name": "HUMIDITY",
+              "desc": "Ldev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter",
+              "name": "CONTINENTALNESS",
+              "desc": "Ldev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter",
+              "name": "EROSION",
+              "desc": "Ldev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter",
+              "name": "DEPTH",
+              "desc": "Ldev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "dev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter",
+              "name": "WEIRDNESS",
+              "desc": "Ldev/worldgen/lithostitched/api/worldgen/biomeinjector/BiomeInjector$ClimateParameter;",
+              "access": [
+                "public",
+                "static"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "biolith",
+      "verified": [
+        {
+          "version": "3.0.14",
+          "jar": "biolith-neoforge-3.0.14.jar",
+          "sha256": "ded9169efb903198046cf44cf91a290ec836ed83a28e29179087eb860e0e6ce9",
+          "date": "2026-12-24"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "biolith-placements",
+          "kind": "api",
+          "class": "com/terraformersmc/biolith/impl/biome/BiomeCoordinator",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/BiomeCoordinator",
+              "name": "OVERWORLD",
+              "desc": "Lcom/terraformersmc/biolith/impl/biome/OverworldBiomePlacement;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement",
+              "name": "placementRequests",
+              "desc": "Ljava/util/Collection;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement",
+              "name": "removalRequests",
+              "desc": "Ljava/util/Collection;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement",
+              "name": "replacementRequests",
+              "desc": "Ljava/util/HashMap;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement",
+              "name": "subBiomeRequests",
+              "desc": "Ljava/util/HashMap;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement",
+              "name": "VANILLA_PLACEHOLDER",
+              "desc": "Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$PlacementRequest",
+              "name": "hypercube",
+              "desc": "()Lnet/minecraft/world/level/biome/Climate$ParameterPoint;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$PlacementRequest",
+              "name": "biome",
+              "desc": "()Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$RemovalRequest",
+              "name": "biome",
+              "desc": "()Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$ReplacementRequest",
+              "name": "biome",
+              "desc": "()Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$ReplacementRequest",
+              "name": "rate",
+              "desc": "()D",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$ReplacementRequestSet",
+              "name": "requests",
+              "desc": "Ljava/util/List;",
+              "access": [
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$SubBiomeRequest",
+              "name": "biome",
+              "desc": "()Lnet/minecraft/resources/ResourceKey;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "com/terraformersmc/biolith/impl/biome/DimensionBiomePlacement$SubBiomeRequestSet",
+              "name": "requests",
+              "desc": "Ljava/util/List;",
+              "access": [
+                "!static"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "moogs_structures",
+      "verified": [
+        {
+          "version": "4.1.1",
+          "jar": "MoogsStructureLib-neoforge-1.21.1-4.1.1.jar",
+          "sha256": "d06ea87e128bd3654025a7caf3d83bd9e57b466d062da3f277ce12e1adcea44f",
+          "date": "2026-12-25"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "beard-reach",
+          "kind": "api",
+          "class": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedBeardifierData",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedBeardifierData",
+              "name": "moogs_structures_getEnhancedPieceIterator",
+              "desc": "()Lit/unimi/dsi/fastutil/objects/ObjectListIterator;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedBeardifierData",
+              "name": "moogs_structures_getEnhancedJunctionIterator",
+              "desc": "()Lit/unimi/dsi/fastutil/objects/ObjectListIterator;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedBeardifierRigid",
+              "name": "pieceBoundingBox",
+              "desc": "()Lnet/minecraft/world/level/levelgen/structure/BoundingBox;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedJigsawJunction",
+              "name": "jigsawJunction",
+              "desc": "()Lnet/minecraft/world/level/levelgen/structure/pools/JigsawJunction;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedBeardifierRigid",
+              "name": "pieceTerrainAdaptation",
+              "desc": "()Lcom/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/beardifier/EnhancedJigsawJunction",
+              "name": "pieceTerrainAdaptation",
+              "desc": "()Lcom/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation",
+              "name": "getKernelSize",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation",
+              "name": "getKernelRadius",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation",
+              "name": "getBottomOffset",
+              "desc": "()D",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation",
+              "name": "getPadding",
+              "desc": "()Lcom/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation$Padding;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation$Padding",
+              "name": "top",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation$Padding",
+              "name": "bottom",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation",
+              "name": "getBand",
+              "desc": "()Ljava/util/Optional;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/finndog/moogs_structures/world/structures/terrainadaptation/EnhancedTerrainAdaptation$Band",
+              "name": "top",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "yungsapi",
+      "verified": [
+        {
+          "version": "5.1.9",
+          "jar": "YungsApi-1.21.1-NeoForge-5.1.9.jar",
+          "sha256": "375e0b2f988ab4f5bde182166c0f0b102377adc8f823660c24ade08b0b3cde56",
+          "date": "2026-12-25"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "beard-reach",
+          "kind": "api",
+          "class": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedBeardifierData",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedBeardifierData",
+              "name": "yungsapi_getEnhancedPieceIterator",
+              "desc": "()Lit/unimi/dsi/fastutil/objects/ObjectListIterator;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedBeardifierData",
+              "name": "yungsapi_getEnhancedJunctionIterator",
+              "desc": "()Lit/unimi/dsi/fastutil/objects/ObjectListIterator;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedBeardifierRigid",
+              "name": "pieceBoundingBox",
+              "desc": "()Lnet/minecraft/world/level/levelgen/structure/BoundingBox;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedJigsawJunction",
+              "name": "jigsawJunction",
+              "desc": "()Lnet/minecraft/world/level/levelgen/structure/pools/JigsawJunction;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedBeardifierRigid",
+              "name": "pieceTerrainAdaptation",
+              "desc": "()Lcom/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/beardifier/EnhancedJigsawJunction",
+              "name": "pieceTerrainAdaptation",
+              "desc": "()Lcom/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation",
+              "name": "getKernelSize",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation",
+              "name": "getKernelRadius",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation",
+              "name": "getBottomOffset",
+              "desc": "()D",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation",
+              "name": "getPadding",
+              "desc": "()Lcom/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation$Padding;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation$Padding",
+              "name": "top",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "com/yungnickyoung/minecraft/yungsapi/world/structure/terrainadaptation/adaptations/EnhancedTerrainAdaptation$Padding",
+              "name": "bottom",
+              "desc": "()I",
+              "access": [
+                "public",
+                "!static"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modId": "roadweaver",
+      "verified": [
+        {
+          "version": "2.3.2",
+          "jar": "[阡陌交通] roadweaver-neoforge-2.3.2-1.21.1.jar",
+          "sha256": "e3537faea7b76a13abd2e7b84b80381ad70f24a145bb09f820d69f66daeb75b0",
+          "date": "2026-12-25"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "beard-reach",
+          "kind": "api",
+          "class": "net/shiroha233/roadweaver/beardifier/RoadBeardifierAccess",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/shiroha233/roadweaver/beardifier/RoadBeardifierAccess",
+              "name": "roadweaver$getRoadChunkPlan",
+              "desc": "()Lnet/shiroha233/roadweaver/worldgen/road/RoadChunkPlan;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/shiroha233/roadweaver/worldgen/road/RoadChunkPlan",
+              "name": "densityStamp",
+              "desc": "()Lnet/shiroha233/roadweaver/worldgen/road/RoadDensityStamp;",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/shiroha233/roadweaver/worldgen/road/RoadDensityStamp",
+              "name": "isEmpty",
+              "desc": "()Z",
+              "access": [
+                "public",
+                "!static"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/shiroha233/roadweaver/worldgen/road/RoadDensityStamp",
+              "name": "targetY",
+              "desc": "(II)I",
+              "access": [
+                "public",
+                "!static"
+              ]
             }
           ]
         }

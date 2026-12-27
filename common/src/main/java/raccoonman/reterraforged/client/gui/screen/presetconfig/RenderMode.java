@@ -1,7 +1,12 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.awt.Color;
+import java.util.Arrays;
+import java.util.List;
 
+import org.jetbrains.annotations.Nullable;
+
+import net.minecraft.world.level.material.MapColor;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
@@ -9,6 +14,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 
 public enum RenderMode {
+    // The biomes of the world, whose colours come with the frame, from BiomeAtlasColors. The rough types here stay where nobody knows them.
     BIOME_TYPE {
     	
         @Override
@@ -18,22 +24,24 @@ public enum RenderMode {
 
         @Override
         public int getColor(Cell cell, Levels levels, float scale, float bias) {
-            switch (cell.terrain.getCategory()) {
-                case DEEP_OCEAN:
-                    return rgba(0.63F, 0.65F, 0.8F);
-                case SHALLOW_OCEAN:
-                    return rgba(0.6F, 0.6F, 0.8F);
-                case BEACH:
-                    return rgba(0.2F, 0.4F, 0.75F);
-                default:
-                    if (cell.height < levels.water) {
-                        return RenderMode.getWaterColor();
-                    } else {
-                        Color color = cell.biome.getColor();
-                        float[] hsb = Color.RGBtoHSB(color.getRed(), color.getGreen(), color.getBlue(), new float[3]);
-                        return rgba(hsb[0], hsb[1], (hsb[2] * scale) + bias);
-                    }
-            }
+            int shore = waterOrBeach(cell, levels);
+            if (shore != 0) return shore;
+            Color color = cell.biome.getColor();
+            float[] hsb = Color.RGBtoHSB(color.getRed(), color.getGreen(), color.getBlue(), new float[3]);
+            return rgba(hsb[0], hsb[1], (hsb[2] * scale) + bias);
+        }
+    },
+    // The colours come with the frame, from BiomeModMap: a cell alone does not know which biome of which mod it gets.
+    BIOME_MOD {
+
+        @Override
+        public boolean handlesWater() {
+            return true;
+        }
+
+        @Override
+        public int getColor(Cell cell, Levels levels, float scale, float bias) {
+            return BIOME_TYPE.getColor(cell, levels, scale, bias);
         }
     },
     TRANSITION_POINTS {
@@ -102,10 +110,7 @@ public enum RenderMode {
 
         @Override
         public int getColor(Cell cell, Levels levels, float scale, float bias) {
-            float elevation = NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F);
-            float hue = NoiseUtil.lerp(0.34F, 0.0F, elevation);
-            float brightness = NoiseUtil.lerp(0.55F, 0.95F, elevation);
-            return rgba(hue, 0.75F, brightness);
+            return hypsometricColor(NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F));
         }
     },
     TOPOGRAPHIC {
@@ -113,11 +118,7 @@ public enum RenderMode {
         @Override
         public int getColor(Cell cell, Levels levels, float scale, float bias) {
             float elevation = NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F);
-            float contour = Math.abs((elevation * 24.0F) - (float) Math.floor(elevation * 24.0F) - 0.5F);
-            if (contour > 0.44F) {
-                return rgba(55, 48, 38);
-            }
-            return rgba(0.29F, 0.55F, NoiseUtil.lerp(0.45F, 0.9F, elevation));
+            return topographicColor(elevation, elevation * 24.0F);
         }
     },
     TERRAIN_REGION {
@@ -136,6 +137,13 @@ public enum RenderMode {
     // Where the water goes: channels by how much they carry, the depressions that hold lakes, and the river mouths.
     FLUVIAL_FLOW;
 
+    /** The views both previews have on every page. */
+    static final List<RenderMode> ON_EVERY_PAGE = Arrays.stream(values()).filter(mode -> mode != BIOME_MOD).toList();
+    /** Into how many steps of height the colours of the land are divided. */
+    private static final float HEIGHT_BANDS = 10.0F;
+    /** The part of their brightness that these steps give. */
+    static final float HEIGHT_STRENGTH = 0.2F;
+
     static final int FLOW_LAND = rgba(55, 61, 65);
     static final int FLOW_SEA = rgba(28, 42, 66);
     static final int FLOW_LAKE = rgba(168, 98, 222);
@@ -151,13 +159,29 @@ public enum RenderMode {
         if (!this.handlesWater() && cell.height < levels.water) {
             return getWaterColor();
         }
-        float bands = 10.0F;
-        float alpha = 0.2F;
-        float elevation = (cell.height - levels.water) / (1.0F - levels.water);
-        int band = NoiseUtil.round(elevation * bands);
-        float scale = 1.0F - alpha;
-        float bias = alpha * (band / bands);
+        float scale = 1.0F - HEIGHT_STRENGTH;
+        float bias = HEIGHT_STRENGTH * heightBand(cell, levels);
         return getColor(cell, levels, scale, bias);
+    }
+
+    /** The height of a cell from the water, 0, to the top of the world, 1, in steps. */
+    static float heightBand(Cell cell, Levels levels) {
+        float elevation = (cell.height - levels.water) / (1.0F - levels.water);
+        return NoiseUtil.round(elevation * HEIGHT_BANDS) / HEIGHT_BANDS;
+    }
+
+    /** The colour of the sea, a beach or other water in the views that show biomes; 0 for land. */
+    static int waterOrBeach(Cell cell, Levels levels) {
+        return switch (cell.terrain.getCategory()) {
+            case DEEP_OCEAN -> rgba(0.63F, 0.65F, 0.8F);
+            case SHALLOW_OCEAN -> rgba(0.6F, 0.6F, 0.8F);
+            case BEACH -> beachColor();
+            default -> cell.height < levels.water ? getWaterColor() : 0;
+        };
+    }
+
+    static int beachColor() {
+        return rgba(0.2F, 0.4F, 0.75F);
     }
 
     public int getColor(Cell cell, Levels levels, float scale, float bias) {
@@ -167,6 +191,20 @@ public enum RenderMode {
     boolean fluvialFacts() {
         return this == FLUVIAL_EROSION || this == FLUVIAL_LANDFORM || this == FLUVIAL_PALEOCHANNEL || this == FLUVIAL_DEPOSIT
             || this == FLUVIAL_FLOW;
+    }
+
+    /**
+     * Whether a preview needs a new frame for this view, because the last one has not what it shows.
+     *
+     * @param asked the view that the last frame was asked for in, whether it has come or is still on its way
+     */
+    boolean needsFrame(RenderMode asked) {
+        return this.fluvialFacts() || this.showsBiomes() && asked != this;
+    }
+
+    /** Whether the biomes of the world come with the frame, as a {@link BiomeMap} in the colours of this view. */
+    boolean showsBiomes() {
+        return this == BIOME_TYPE || this == BIOME_MOD;
     }
 
     /** A channel of this width in blocks; the width stands for how much water it carries, since wider channels carry more. */
@@ -186,13 +224,21 @@ public enum RenderMode {
     }
 
     int fluvialColor(PreviewProjection.Pixel pixel) {
+        return this.fluvialColor(pixel, null);
+    }
+
+    int fluvialColor(PreviewProjection.Pixel pixel, @Nullable MapColor cover) {
+        if (this == FLUVIAL_LANDFORM && cover != null) {
+            int rgb = cover.col;
+            return rgba(rgb >>> 16 & 255, rgb >>> 8 & 255, rgb & 255);
+        }
         return switch (this) {
             case FLUVIAL_EROSION -> intensity(pixel.erosionDepth(), 16, 230, 88, 52);
             case FLUVIAL_DEPOSIT -> intensity(pixel.deposited(), 6, 238, 193, 65);
             case FLUVIAL_PALEOCHANNEL -> pixel.relict() == Round6Contracts.NO_KEY ? rgba(55, 61, 65)
                 : intensity(Double.isFinite(pixel.relictEdge()) ? 1.0 - Math.min(0.0, pixel.relictEdge()) : 1.0, 6, 189, 116, 221);
             case FLUVIAL_LANDFORM -> switch (pixel.legend()) {
-                case BED_GRAVEL -> rgba(144, 156, 160);
+                case BED_GRAVEL -> pixel.surface() == null ? rgba(144, 156, 160) : FLOW_LAND;
                 case BEDROCK_GORGE_WALL -> rgba(98, 102, 113);
                 case COLLUVIAL_SLOPE, TALUS -> rgba(162, 118, 88);
                 case ALLUVIAL_PLAIN -> rgba(108, 161, 107);
@@ -221,6 +267,25 @@ public enum RenderMode {
         return getWaterColor();
     }
 
+    /** Land in the view of the heights, from the sea, 0, to the highest, 1. */
+    static int hypsometricColor(float elevation) {
+        return rgba(NoiseUtil.lerp(0.34F, 0.0F, elevation), 0.75F, NoiseUtil.lerp(0.55F, 0.95F, elevation));
+    }
+
+    /** Land in the view of the contours. {@code contours} counts the lines from the sea up to this height. */
+    static int topographicColor(float elevation, float contours) {
+        if (Math.abs(contours - (float) Math.floor(contours) - 0.5F) > 0.44F) {
+            return rgba(55, 48, 38);
+        }
+        return rgba(0.29F, 0.55F, NoiseUtil.lerp(0.45F, 0.9F, elevation));
+    }
+
+    /** The sea by its depth, from the colour of water at the surface, 0, to a dark one at the deepest, 1. */
+    static int seaColor(float depth) {
+        float brightness = NoiseUtil.lerp(1.0F, 0.4F, depth);
+        return rgba(Math.round(40 * brightness), Math.round(140 * brightness), Math.round(200 * brightness));
+    }
+
     private static int getWaterColor() {
         return rgba(40, 140, 200);
     }
@@ -229,7 +294,7 @@ public enum RenderMode {
         return ((float) NoiseUtil.round(value * steps)) / steps;
     }
 
-    private static int rgba(float h, float s, float b) {
+    static int rgba(float h, float s, float b) {
         int argb = Color.HSBtoRGB(h, s, b);
         int red = (argb >> 16) & 0xFF;
         int green = (argb >> 8) & 0xFF;

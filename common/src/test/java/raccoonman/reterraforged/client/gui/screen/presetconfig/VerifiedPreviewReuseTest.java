@@ -2,6 +2,7 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -104,6 +105,26 @@ class VerifiedPreviewReuseTest {
 			assertNull(coordinator.display().previewNotice());
 			assertFalse(coordinator.display().previewFailed());
 			assertEquals(coldContexts, closed.get(), "only the first Start needed terrain");
+
+			preset.filters().smoothing.iterations++;
+			var edited = RealisticPreparation.draft(preset, 42L);
+			assertEquals(draft.inputFingerprint(), edited.inputFingerprint());
+			assertEquals(draft.settingsFingerprint(), edited.settingsFingerprint());
+			assertNotEquals(draft.filterFingerprint(), edited.filterFingerprint());
+			coordinator.updateDraft(true, edited);
+			assertEquals(FluvialPreviewState.STALE, coordinator.state());
+			assertNull(coordinator.readyResult(edited));
+			assertNull(coordinator.resultFor(edited));
+			var recomputed = start(coordinator, preparation.computation(preset, noises));
+			assertTrue(recomputed.contains(FluvialPreparationStage.DOMAIN), "a request for another filter cannot supply READY");
+			assertTrue(recomputed.contains(FluvialPreparationStage.EVOLUTION), "a member for another filter cannot supply READY");
+			assertEquals(4, indexes(store).size(), "each filter has its own request and member receipts");
+			var updated = coordinator.drawnResult().identity();
+			assertEquals(edited.filterFingerprint(), updated.filterFingerprint());
+			coordinator.frameShown(false, updated.contentHash());
+			coordinator.frameShown(true, updated.contentHash());
+			assertTrue(coordinator.readyFor(edited));
+			assertNull(coordinator.resultFor(draft));
 		}
 	}
 

@@ -11,11 +11,18 @@ import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.concurrent.ThreadPools;
 import raccoonman.reterraforged.concurrent.pool.ArrayPool;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGround;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
+import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
 import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
@@ -25,6 +32,9 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile.Chunk;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.DesertBank;
 
 public class TileGenerator {
 	/** The cells of this many tiles wait for the next ones. That is about how many are open at a time: a finished tile gives its cells back. */
@@ -86,6 +96,10 @@ public class TileGenerator {
 	
 	public Heightmap getHeightmap() {
 		return this.heightmap;
+	}
+
+	public BiomePatches.Window bankWindow(CellLookup source) {
+		return new BiomePatches.Window(source, this.tileSizeBlocks, this.overlay);
 	}
 	
 	@Nullable
@@ -168,6 +182,21 @@ public class TileGenerator {
 		if (this.overlay != null || placement instanceof FluvialOverlay.Lazy) {
 			throw new IllegalArgumentException("Placement needs a dedicated generator and a fixed overlay");
 		}
+		return this.filteredBase(tileX, tileZ, placement, checkCancelled, cost);
+	}
+
+	/** Confirm a possible bank match on the search thread. Keep only the site mask, never a tile or a worker job. */
+	public BiomePatches locateBanks(int tileX, int tileZ) {
+		if (HydrologySearch.reading(this.overlay) != HydrologySearch.Reading.UNFILTERED) {
+			throw new IllegalStateException("Bank confirmation needs the resident search view");
+		}
+		try (Tile tile = this.filteredBase(tileX, tileZ, this.overlay, HydrologySearch::checkTime, null)) {
+			this.composeWithOverlay(tile, this.overlay, false, 1, 0, 0);
+			return BiomePatches.prepare(tile, this.heightmap, this.overlay);
+		}
+	}
+
+	private Tile filteredBase(int tileX, int tileZ, FluvialOverlay placement, Runnable checkCancelled, @Nullable TileCost cost) {
 		if (cost != null) cost.start();
 		checkCancelled.run();
 		Tile tile = this.makeTile(tileX, tileZ);
@@ -211,7 +240,7 @@ public class TileGenerator {
 		OverlayRead read;
 		try (var scope = this.farView ? FluvialQueryOrigin.farView() : null) {
 			if (this.farView) FluvialQueryOrigin.checkInterrupted();
-			tile = this.makeTile(tileX, tileZ);
+			tile = zoomed && this.heightmap.levels().biomeRules.active() ? new PreviewFrame(zoom, translateX, translateZ) : this.makeTile(tileX, tileZ);
 			try {
 				read = this.overlayFor(tile, zoomed, zoom, translateX, translateZ);
 			} catch (RuntimeException | Error failure) {
@@ -261,7 +290,11 @@ public class TileGenerator {
 				this.applyFilters(tile, applyOptionalFilters, zoom, translateX, translateZ, null, null);
 				if (overlay != null) {
 					this.composeWithOverlay(tile, overlay, zoomed, zoom, translateX, translateZ);
+					if (this.heightmap.levels().biomeRules.sites() && !zoomed && this.heightmap.managedLand() != null) {
+						tile.setSites(BiomePatches.prepare(tile, this.heightmap, overlay));
+					}
 				}
+				if (!zoomed && this.heightmap.managedLand() != null) tile.setSnowCaps(SnowCaps.of(tile, this.heightmap.levels()));
 				if (this.farView) FluvialQueryOrigin.checkInterrupted();
 				completed = true;
 				return tile;
@@ -327,7 +360,7 @@ public class TileGenerator {
 	private void fill(Tile tile, @Nullable FluvialOverlay overlay, int chunkX, int chunkZ, int maxX, int maxZ,
 			boolean zoomed, float zoom, float translateX, float translateZ) {
 		if (chunkX >= maxX || chunkZ >= maxZ) return;
-		Object scratch = overlay != null ? overlay.newScratch() : null;
+		Object scratch = overlay == null ? null : tile instanceof PreviewFrame frame ? frame.scratch.get(overlay) : overlay.newScratch();
 		var pool = this.idleTerrain;
 		ChunkTerrain lane = pool == null ? null : pool.poll();
 		if (lane == null) lane = new ChunkTerrain(this.heightmap);
@@ -342,7 +375,7 @@ public class TileGenerator {
 						boolean owned = overlay != null && overlay.owns(worldX, worldZ);
 						rivers = shape(this.heightmap, overlay, cell, worldX, worldZ, owned, scratch, rivers);
 						this.heightmap.applyClimate(cell, worldX, worldZ, true);
-						if (owned) FluvialMarks.afterClimate(cell, this.heightmap, overlay.landTemperature());
+						if (owned) FluvialMarks.afterClimate(overlay, cell, this.heightmap, worldX, worldZ);
 					}
 				}
 			}
@@ -435,7 +468,9 @@ public class TileGenerator {
 		int originX = tile.getBlockX() - size.border();
 		int originZ = tile.getBlockZ() - size.border();
 		boolean changed = false;
-		Object scratch = overlay.newScratch();
+		Object scratch = tile instanceof PreviewFrame frame ? frame.scratch.get(overlay) : overlay.newScratch();
+		SideSteps steps = zoomed ? null : SideSteps.tile(scratch, cells, size.total(), originX, originZ, this.heightmap.levels().worldHeight);
+		DesertBank bank = null;
 		for (int z = 0; z < size.total(); z++) {
 			for (int x = 0; x < size.total(); x++) {
 				int blockX = originX + x;
@@ -443,11 +478,19 @@ public class TileGenerator {
 				float worldX = zoomed ? blockX * zoom + translateX : blockX;
 				float worldZ = zoomed ? blockZ * zoom + translateZ : blockZ;
 				if (overlay.owns(worldX, worldZ)) {
-					Cell cell = cells[size.indexOf(x, z)];
+					int index = size.indexOf(x, z);
+					if (steps != null) steps.column(index);
+					Cell cell = cells[index];
 					changed |= this.marksShores ? overlay.composeWithShores(cell, worldX, worldZ, scratch) : overlay.compose(cell, worldX, worldZ, scratch);
+					if (!zoomed && RiverDeposit.oasis(cell.fluvialReach) && cell.fluvialSurface() && cell.fluvialRill == null) {
+						if (bank == null) bank = new DesertBank();
+						bank.add(index);
+					}
 				}
 			}
 		}
+		if (!zoomed) SideSteps.finish(scratch);
+		if (bank != null) bank.finish(cells, size.total());
 		if (changed) {
 			this.filters.reapplyRequiredFilters(tile);
 		}
@@ -455,6 +498,67 @@ public class TileGenerator {
 	
 	private Tile makeTile(int x, int z) {
 		return new Tile(x, z, this.tileChunks, this.tileBorder, this.tileSizeBlocks, this.tileSizeChunks, this.cellPool.later(this.tileSizeBlocks.arraySize()), this.chunkPool.later(this.tileSizeChunks.arraySize()), false);
+	}
+
+	/** Retains the transform only for an open preview. The padded cells already contain its neighbours. */
+	private final class PreviewFrame extends Tile implements BiomeGround.Frame {
+		private final float scale, left, top;
+		private final @Nullable FluvialScratch scratch = overlay == null ? null : new FluvialScratch();
+		private final CellLookup outside = this::sampleOutside;
+		private final BiomePatches.Window sites = BiomePatches.Window.preview(this::worldCell, this.getBlockSize(), overlay);
+
+		@Override public BiomePatches.Window cells() { return this.sites; }
+
+		private PreviewFrame(float scale, float left, float top) {
+			super(0, 0, TileGenerator.this.tileChunks, TileGenerator.this.tileBorder, TileGenerator.this.tileSizeBlocks, TileGenerator.this.tileSizeChunks,
+				TileGenerator.this.cellPool.later(TileGenerator.this.tileSizeBlocks.arraySize()), TileGenerator.this.chunkPool.later(TileGenerator.this.tileSizeChunks.arraySize()), false);
+			this.scale = scale;
+			this.left = left;
+			this.top = top;
+		}
+
+		@Override
+		public int spacing() {
+			return Math.max(1, Math.round(this.scale));
+		}
+
+		@Override
+		public boolean solved(int x, int z) {
+			return overlay != null && overlay.owns(x * this.scale + this.left, z * this.scale + this.top);
+		}
+
+		@Override public int worldX(int x) { return (int) Math.floor(x * this.scale + this.left); }
+		@Override public int worldZ(int z) { return (int) Math.floor(z * this.scale + this.top); }
+
+		@Override
+		public Cell worldCell(int x, int z) {
+			int px = Math.round((x - this.left) / this.scale), pz = Math.round((z - this.top) / this.scale);
+			int min = -this.getBlockSize().border(), max = this.getBlockSize().upperBorder();
+			if (px >= min && pz >= min && px < max && pz < max && this.worldX(px) == x && this.worldZ(pz) == z) return this.lookup(px, pz);
+			return this.sites.outside(x, z, this.outside);
+		}
+
+		private Cell sampleOutside(int x, int z) {
+			var other = new Cell.BiomeSample();
+			if (overlay == null || !overlay.owns(x, z)) {
+				heightmap.apply(other, x, z, true);
+				return other;
+			}
+			Object scratch = this.scratch.get(overlay);
+			heightmap.applyTerrainForFilters(other, x, z);
+			shape(heightmap, overlay, other, x, z, true, scratch, null);
+			heightmap.applyClimate(other, x, z, true);
+			FluvialMarks.afterClimate(overlay, other, heightmap, x, z);
+			heightmap.finishTerrain(other, x, z);
+			overlay.compose(other, x, z, scratch);
+			return other;
+		}
+
+		@Override
+		public Cell lookup(int x, int z) {
+			int border = this.getBlockSize().border();
+			return this.getCellRaw(x + border, z + border);
+		}
 	}
 	
     private static int getBatchSize(int batchCount, Size chunkSize) {

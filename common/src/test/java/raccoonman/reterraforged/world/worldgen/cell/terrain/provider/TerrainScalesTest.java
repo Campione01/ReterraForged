@@ -130,10 +130,10 @@ class TerrainScalesTest {
 
 	/** The land of whole worlds, since it is the heightmap that asks for the rule. */
 	@Test
-	void theMixturesOfANewWorldKeepTheirLandToTheBitWhateverBaseAndVerticalScaleSay() {
+	void theMixturesOfAWorldBeforeTheRuleKeepTheirLandToTheBitWhateverBaseAndVerticalScaleSay() {
 		Preset scaled = plateauAndTorridonian(0.5F, 1.8F, 1.6F, 3.0F);
-		int[] designed = land(plateauAndTorridonian(1.0F, 1.0F, 1.0F, 1.0F).forNewWorld());
-		int[] made = land(scaled.forNewWorld());
+		int[] designed = land(TestContexts.withRules(plateauAndTorridonian(1.0F, 1.0F, 1.0F, 1.0F), WorldRules.MIXTURE_SCALES - 1));
+		int[] made = land(TestContexts.withRules(scaled, WorldRules.MIXTURE_SCALES - 1));
 		int[] ruled = land(TestContexts.withRules(scaled, WorldRules.MIXTURE_SCALES));
 		int mixture = TerrainType.registerComposite(TerrainType.PLATEAU, TerrainType.HILLS).getId();
 		int columns = 0;
@@ -163,7 +163,8 @@ class TerrainScalesTest {
 		int[] land = land(designed);
 		assertArrayEquals(land, land(saved));
 		assertEquals(7.1F, terrain.hills.horizontalScale, "the world's own preset keeps its values");
-		assertArrayEquals(land, land(designed.forNewWorld()), "at 1.0 the rule changes nothing");
+		// Compare the release that introduced the eight scales. Later rules also move volcanoes and island coasts.
+		assertArrayEquals(land, land(TestContexts.withRules(designed, WorldRules.TERRAIN_SCALES)), "at 1.0 the rule changes nothing");
 		assertLandMoves(designed.forNewWorld(), saved.forNewWorld());
 	}
 
@@ -234,7 +235,7 @@ class TerrainScalesTest {
 	private static List<CellPopulator> recipes(Preset preset, Predicate<CellPopulator> kind) {
 		var region = new RegionConfig(SEED, preset.terrain().general.terrainRegionSize, Noises.simplex(1, 400, 1), Noises.simplex(2, 400, 1), 200);
 		return TerrainProvider.generateTerrain(new Seed(SEED), preset.landforms(), region, levels(preset), TestContexts.noise(preset),
-			preset.rulesVersion() >= WorldRules.MIXTURE_SCALES).stream().filter(kind).toList();
+			preset.rulesVersion() >= WorldRules.MIXTURE_SCALES, null).stream().filter(kind).toList();
 	}
 
 	/** A world before the rule in which only these two mix, so that each of them and their mixture is there once. */

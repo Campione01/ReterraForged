@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -17,8 +16,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.DatapackPublicationTransaction.State;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
@@ -40,19 +39,18 @@ class PublicationFailureLifecycleTest {
 
 	@Test
 	void aPublicationRefusalStaysThroughAnUnchangedFrameButClearsOnTheNextActualTransition() {
-		var page = new TestPage();
-		var screen = new TestScreen(page);
+		var screen = new TestScreen();
 		var coordinator = screen.fluvialCoordinator();
 		var transaction = screen.publication().transaction();
 		var result = new CompletableFuture<FluvialResult>();
 		coordinator.updateDraft(true, DRAFT);
 		var host = new RealisticPublicationTest.FakeHost(this.directory);
-		page.done = () -> screen.publication().publish(host, coordinator.readyResult(DRAFT), DRAFT.seed());
-		assertFalse(screen.onDone());
+		screen.done = () -> screen.publication().publish(host, coordinator.readyResult(DRAFT), DRAFT.seed());
+		screen.donePressed();
 		assertTrue(host.notReady);
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START), screen.publicationStatus());
 		coordinator.updateDraft(true, DRAFT);
-		screen.refreshPage();
+		screen.refresh();
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START), screen.publicationStatus());
 		assertEquals(State.FAILED, transaction.state());
 
@@ -61,12 +59,12 @@ class PublicationFailureLifecycleTest {
 		assertNull(screen.publicationStatus());
 		assertEquals(State.IDLE, transaction.state());
 		assertEquals("", transaction.error());
-		assertSame(page, screen.page());
+		assertFalse(screen.left);
 	}
 
 	@Test
 	void aFailedApplyClearsEvenWhenTheCoordinatorReturnsToReadyBetweenFrames() {
-		var screen = new TestScreen(new TestPage());
+		var screen = new TestScreen();
 		var coordinator = screen.fluvialCoordinator();
 		var result = RealisticPublicationTest.result(FluvialBundle.File.ofBytes("binding.bin", new byte[] {1}));
 		coordinator.updateDraft(true, DRAFT);
@@ -88,7 +86,7 @@ class PublicationFailureLifecycleTest {
 
 	@Test
 	void becomingReadyInTheFrameClearsARefusalBeforeTheFooterIsDrawn() {
-		var screen = new TestScreen(new TestPage());
+		var screen = new TestScreen();
 		var coordinator = screen.fluvialCoordinator();
 		var result = RealisticPublicationTest.result();
 		coordinator.updateDraft(true, DRAFT);
@@ -107,47 +105,49 @@ class PublicationFailureLifecycleTest {
 	}
 
 	@Test
-	void leavingThePageAndTheNextDoneClearOnlyTheOldFailureBeforeRouting() {
-		var first = new TestPage();
-		var second = new TestPage();
-		var screen = new TestScreen(first);
+	void anotherPresetAndTheNextDoneClearOnlyTheOldFailureBeforeRouting() {
+		var screen = new TestScreen();
 		var transaction = screen.publication().transaction();
 		transaction.begin(false);
-		screen.setPage(second);
-		assertTrue(first.closed);
-		assertSame(second, screen.page());
+		var second = entry("Second");
+		screen.choose(second);
+		assertSame(second, screen.editedEntry());
 		assertNull(screen.publicationStatus());
 
 		transaction.fail("old failure");
-		second.done = () -> {
-			assertEquals(State.IDLE, transaction.state(), "Done cleared the old failure before its page callback");
+		screen.done = () -> {
+			assertEquals(State.IDLE, transaction.state(), "Done cleared the old failure before it was routed");
 			assertNull(screen.publicationStatus());
 			transaction.begin(false);
 		};
-		assertFalse(screen.onDone());
+		screen.donePressed();
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_DONE_NEEDS_RESULT, FluvialStartLabel.START), screen.publicationStatus(), "a new refusal still shows");
-		assertSame(second, screen.page());
+		assertSame(second, screen.editedEntry());
 	}
 
 	@Test
-	void previewTransitionsAndPageActionsNeverResetAPublicationInFlight() {
-		var screen = new TestScreen(new TestPage());
+	void previewTransitionsAndEditorActionsNeverResetAPublicationInFlight() {
+		var screen = new TestScreen();
 		var transaction = screen.publication().transaction();
 		transaction.begin(true);
 		var coordinator = screen.fluvialCoordinator();
 		coordinator.updateDraft(true, DRAFT);
 		coordinator.start((draft, progress) -> job(new CompletableFuture<>()));
-		screen.refreshPage();
+		screen.refresh();
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_EXPORTING), screen.publicationStatus());
 		assertFalse(transaction.begin(false));
 		transaction.applying();
 		coordinator.cancel();
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_APPLYING), screen.publicationStatus());
-		assertFalse(screen.onDone());
+		screen.donePressed();
 		assertEquals(State.APPLYING, transaction.state());
 		transaction.completeApplication(null);
 		transaction.clearFailure();
 		assertTrue(transaction.canClose());
+	}
+
+	private static PresetEntry entry(String name) {
+		return new PresetEntry(Component.literal(name), TestContexts.preset(), false, button -> { });
 	}
 
 	private static FluvialComputation.Job job(CompletableFuture<FluvialResult> result) {
@@ -164,44 +164,29 @@ class PublicationFailureLifecycleTest {
 		};
 	}
 
+	/** Its Done does what the test says and keeps the editor open. */
 	private static final class TestScreen extends PresetConfigScreen {
-		TestScreen(Page page) {
-			super(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), Runnable::run, Runnable::run, page);
+		Runnable done = () -> { };
+		boolean left;
+
+		TestScreen() {
+			super(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), Runnable::run, Runnable::run, entry("Mine"));
 		}
 
-		Page page() {
-			return this.currentPage;
+		@Override
+		public boolean done(PresetEntry preset) {
+			this.done.run();
+			return false;
+		}
+
+		@Override
+		void show(net.minecraft.client.gui.screens.Screen screen) {
+			this.left = true;
 		}
 
 		@Override
 		public void rebuildWidgets() {
-			// Widget rebuilding needs the Minecraft singleton; page lifecycle and status do not.
-		}
-	}
-
-	private static final class TestPage implements Page {
-		Runnable done = () -> {};
-		boolean closed;
-
-		@Override
-		public Component title() { return Component.empty(); }
-
-		@Override
-		public void init() {}
-
-		@Override
-		public Optional<Page> previous() { return Optional.empty(); }
-
-		@Override
-		public Optional<Page> next() { return Optional.empty(); }
-
-		@Override
-		public void onClose() { this.closed = true; }
-
-		@Override
-		public boolean onDone() {
-			this.done.run();
-			return false;
+			// Widget rebuilding needs the Minecraft singleton; what is tested here does not.
 		}
 	}
 }

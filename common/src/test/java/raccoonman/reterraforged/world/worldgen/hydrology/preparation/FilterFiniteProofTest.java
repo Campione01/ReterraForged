@@ -241,6 +241,28 @@ class FilterFiniteProofTest {
                 assertNotEquals(key.fingerprint(), changed.fingerprint());
                 assertFalse(proof.supports(key));
                 assertFalse(FilterFiniteProof.certifiedArithmetic(changed));
+
+                // The inactive droplet controls exactly match the certified arithmetic.
+                var e = preset.filters().erosion;
+                e.depositeRate = 0;
+                assertEquals(FiniteProofKey.filterVersion(), FiniteProofKey.filterVersion(preset.filters()));
+                e.phacelle = new FilterSettings.Phacelle();
+                var slope = FiniteProofKey.capture(base.surface(), layout, base.ownership(), context);
+                var version = FiniteProofKey.filterVersion(preset.filters());
+                assertNotEquals(FiniteProofKey.filterVersion(), version);
+                assertNotEquals(key.fingerprint(), slope.fingerprint());
+                assertFalse(proof.current());
+                assertFalse(FilterFiniteProof.certifiedArithmetic(slope));
+                var renderedOnly = new FilterFiniteProof(slope, context, overlay);
+                assertTrue(renderedOnly.current());
+                assertFalse(renderedOnly.supports(slope));
+                e.dropletLifetime++;
+                assertTrue(renderedOnly.current());
+                assertEquals(slope, FiniteProofKey.capture(base.surface(), layout, base.ownership(), context));
+                e.phacelle.roundingMax = Math.nextUp(e.phacelle.roundingMax);
+                assertFalse(renderedOnly.current());
+                assertNotEquals(slope, FiniteProofKey.capture(base.surface(), layout, base.ownership(), context));
+                assertNotEquals(version, FiniteProofKey.filterVersion(preset.filters()));
             }
         } finally {
             filters.close();

@@ -51,9 +51,8 @@ class AdaptiveMaterialRoutingTest {
         // An eastward port at x=3 would straighten this detour within the same outlet tree.
         int donor = SIDE + 3, bend = donor + SIDE + 1;
         flow.receiver[donor] = bend;
-        flow.direction[donor] = 1;
         flow.receiver[bend] = donor + 2;
-        flow.direction[bend] = 7;
+        FlowLinks.directions(flow, lattice);
         var state = new ErosionState(lattice, height, land, rain, rain, 0);
         state.regularEvolution = true;
         var source = new Slope();

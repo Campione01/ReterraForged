@@ -53,7 +53,7 @@ class HydrologyClientTest {
 		HydrologyClient.UnboundHook other = new HydrologyClient.UnboundHook(() -> true);
 		assertNotSame(HydrologyClient.requests(other), HydrologyClient.requests(other), "a screen on any other hook keeps its own");
 		HydrologyControlRequest.RequestKey at = new HydrologyControlRequest.RequestKey(64, -64, 0);
-		ledger.keep(7, at, 41);
+		ledger.keep(7, new HydrologyControlRequest.Pregenerate(at), 41);
 		bound.accept(wire.connection, new HydrologyUpdate(41, 0, 1, new HydrologyUpdate.ControlResult(7, HydrologyUpdate.Result.APPLIED, at, 2)));
 		assertEquals(1, toasts.size(), "what no screen takes is toasted");
 	}

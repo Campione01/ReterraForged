@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicNodeRows.nodeRows;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -82,11 +83,12 @@ class GeodesicOwnershipStoreTest {
 		var island = GeodesicOwnership.restore(SEED, PRESET, isolated.region(), List.of(coastal), ignored -> 0, coastal,
 			isolated.coarseObservations(), ignored -> {});
 
-		// 33 fine nodes, three sources, two owners, one observation word. The closure queue and seen bits overlap.
+		// 33 fine nodes, each a run of its own, three sources, two owners, one observation word. The walk of the readback takes three ints a
+		// node, eight a run and one for every 64 nodes.
 		long streams = 128L + 1_048_608 + 2 * 65_568 + 48 + 131_072;
-		assertEquals(streams + 1_072 + 3_104, GeodesicOwnershipStore.aprioriGeometryWorkspaceBytes(split));
+		assertEquals(streams + 1_024 + 33 * (12 + 32) + 4 + 3 * 8 + 48 + 48 + 3_104, GeodesicOwnershipStore.aprioriGeometryWorkspaceBytes(split));
 		// Source-free ownership has a three-node mask, an extra lookup allowance and four copies of both coastal words.
-		assertEquals(streams + (8L << 20) + 368 + 1_600, GeodesicOwnershipStore.actualGeometryWorkspaceBytes(isolated));
+		assertEquals(streams + (8L << 20) + 1_024 + 3 * (12 + 32) + 4 + 32 + 48 + 1_600, GeodesicOwnershipStore.actualGeometryWorkspaceBytes(isolated));
 		assertEquals(64, GeodesicOwnershipStore.actualGeometryWorkspaceBytes(island)
 			- GeodesicOwnershipStore.actualGeometryWorkspaceBytes(isolated));
 		var artifacts = HydrologyArtifactStore.at(this.temp.resolve("geometry-sizes"), LandmassStore.LIMITS,
@@ -116,7 +118,7 @@ class GeodesicOwnershipStoreTest {
 		var value = this.field(line(64, 96, 64), 64, 64, true);
 		var plain = this.reader("plain");
 		var observed = this.reader("observed");
-		try (var store = GeodesicOwnershipStore.checkpointed(plain, WORLD, SEED, PRESET, () -> Long.MAX_VALUE)) {
+		try (var store = GeodesicOwnershipStore.checkpointed(plain, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, () -> {})) {
 			store.publish(value);
 		}
 		var grants = new ArrayList<Long>();
@@ -126,7 +128,7 @@ class GeodesicOwnershipStoreTest {
 			assertEquals(0L, grants.getLast());
 			assertTrue(grants.contains(GeodesicOwnershipStore.geometryWorkspaceBytes(value)));
 			assertTrue(grants.contains(1_311_104L), "both page masks and all four fine arrays");
-			assertTrue(grants.contains(1_376L), "one 1306-byte page frame, including its checksum");
+			assertTrue(grants.contains(592L), "one 526-byte page frame, two runs of 9 and 7 bytes and the checksum included");
 			assertTrue(grants.contains(672L), "first owner frame, serializer copies and live mask counts");
 			assertTrue(grants.contains(688L), "second owner frame, serializer copies and live mask counts");
 			var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
@@ -215,7 +217,7 @@ class GeodesicOwnershipStoreTest {
 	}
 
 	@Test
-	void codecRestoresTheFullCertificateAndRejectsAnotherWorldKeyRuleOrDistance() throws Exception {
+	void codecRestoresTheFullCertificateAndRejectsAnotherWorldKeyRuleOrMask() throws Exception {
 		var value = this.field(line(-16, 17, 0), -16, 0, true);
 		var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
 		byte[] bytes = codec.serialize(value);
@@ -237,19 +239,184 @@ class GeodesicOwnershipStoreTest {
 			ByteBuffer.wrap(otherRule).putInt(8, version);
 			assertThrows(UnsupportedArtifactVersionException.class, () -> codec.deserialize(otherRule));
 		}
-		byte[] wrongDistance = bytes.clone(); ByteBuffer.wrap(wrongDistance).putInt(wrongDistance.length - Integer.BYTES, 0);
-		assertThrows(IOException.class, () -> codec.deserialize(wrongDistance));
+		// The last run is the node at x = 17 alone: a step of one in x, none in z, one node.
+		assertArrayEquals(new byte[] {1, 0, 1}, Arrays.copyOfRange(bytes, bytes.length - 3, bytes.length));
+		for (int[] damage : new int[][] {{1, 0}, {1, 2}, {1, 0x81}, {2, 1}, {3, 0}, {3, 2}}) {
+			byte[] otherMask = bytes.clone(); otherMask[otherMask.length - damage[0]] = (byte) damage[1];
+			assertThrows(IOException.class, () -> codec.deserialize(otherMask), Arrays.toString(damage));
+		}
+		assertThrows(IOException.class, () -> codec.deserialize(Arrays.copyOf(bytes, bytes.length - 1)));
+		assertThrows(IOException.class, () -> codec.deserialize(Arrays.copyOf(bytes, bytes.length + 1)));
 		assertEquals(0, this.samples.get());
 	}
 
-	/** The node rows are read in blocks, but a block takes only what the stream has. The earlier defect stays the first. */
+	/** What 0.0.9 to 0.0.11 stored lists every node. It reads as before, and a file that is there is never written again. */
+	@Test
+	void theNodeRowsOfEarlierBuildsAreReadAndStayAsTheyAre() throws Exception {
+		LongOpenHashSet cross = line(-272, 272, -16);
+		for (int z = -272; z <= 272; z++) cross.add(pack(-16, z));
+		for (var value : List.of(this.field(cross, -16, -16, true), this.field(line(2001, 2003, 1), 2001, 1, false))) {
+			var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
+			byte[] rows = nodeRows(value), runs = codec.serialize(value);
+			var earlier = codec.deserialize(rows);
+			assertEquals(value.key(), earlier.key());
+			assertArrayEquals(runs, codec.serialize(earlier));
+			assertArrayEquals(rows, nodeRows(codec.deserialize(runs)), "every source and distance comes back from the runs");
+			// The last node of the first region is a source, distance 0, and that of the second has none, distance -1.
+			byte[] wrongDistance = rows.clone(); ByteBuffer.wrap(wrongDistance).putInt(rows.length - Integer.BYTES, 1);
+			assertThrows(IOException.class, () -> codec.deserialize(wrongDistance));
+
+			// The key names the content, so catalog, owners and pages of a world of an earlier build are those of this one.
+			var artifacts = this.reader(value.key().fingerprint().value());
+			try (var store = this.store(artifacts)) { store.publish(value); }
+			Path file = artifacts.directory().resolve(value.key().fileName());
+			HydrologyArtifactStore.at(artifacts.directory(), LandmassStore.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE,
+				HydrologyArtifactStore.Mode.PREVIEW).write(value.key(), value, new GeodesicNodeRows(codec), CompressionCodec.DEFLATE);
+			byte[] before = Files.readAllBytes(file);
+			assertEquals(rows.length, ArtifactStreams.verify(file, value.key(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS).uncompressedLength());
+			try (var store = GeodesicOwnershipStore.checkpointed(artifacts, WORLD, SEED, PRESET, () -> Long.MAX_VALUE,
+				() -> { throw new AssertionError("nothing new is written"); })) {
+				assertEquals(value.key(), store.publish(value));
+				assertArrayEquals(runs, codec.serialize(store.load(value.key())));
+			}
+			assertArrayEquals(before, Files.readAllBytes(file));
+		}
+	}
+
+	/**
+	 * What 0.0.9 to 0.0.11 wrote lists every point of a page. It answers like the runs of this build and stays as it is, until new land falls on
+	 * the page or it is damaged.
+	 */
+	@Test
+	void thePointRowsOfEarlierBuildsAnswerLikeTheRunsAndStayAsTheyAre() throws Exception {
+		// Land full of holes along a road without any: many points have a detour to their source, or another source than the nearest.
+		var random = new java.util.Random(28);
+		LongOpenHashSet ragged = line(-330, 40, -16);
+		for (int z = -300; z <= 60; z++) for (int x = -330; x <= 40; x++) if (random.nextInt(100) < 72) ragged.add(pack(x, z));
+		LongOpenHashSet island = line(2001, 2003, 1);
+		island.addAll(ragged);
+		var land = this.field(ragged, 0, -16, true);
+		var sourceFree = this.field(island, 2001, 1, false);
+		int away = 0, detours = 0;
+		for (int i = 0; i < land.region().nodeCount(); i++) {
+			long node = land.region().node(i), source = land.region().coarseSource(land.region().sourceOrdinalAtNode(i));
+			int x = HydrologyDomainDescriptor.unpackX(node), z = HydrologyDomainDescriptor.unpackZ(node);
+			int dx = Math.abs(x - 16 * HydrologyDomainDescriptor.unpackX(source)), dz = Math.abs(z - 16 * HydrologyDomainDescriptor.unpackZ(source));
+			if (dx > 8 || dz > 8) away++;
+			if (land.region().distanceStepsAtNode(i) > dx + dz) detours++;
+		}
+		assertTrue(away > 1000 && detours > 1000, away + " points away from the nearest source, " + detours + " with a detour");
+
+		HydrologyArtifactStore artifacts = this.reader("point-rows");
+		try (var store = this.store(artifacts)) { store.publish(land); store.publish(sourceFree); }
+		assertPoints(artifacts, land, sourceFree);
+		Path pages = index(artifacts).resolve("pages");
+		Map<String, String> runs = tree(pages);
+		long runBytes = bytes(pages);
+		try (var files = Files.list(pages)) {
+			for (Path page : files.toList()) Files.write(page, pointRows(page, Files.readAllBytes(page), land, sourceFree));
+		}
+		assertTrue(bytes(pages) > 4 * runBytes, bytes(pages) + " bytes of rows, " + runBytes + " of runs");
+		Map<String, String> rows = tree(pages);
+		assertPoints(artifacts, land, sourceFree);
+		assertEquals(rows, tree(pages), "a page that is only read is not written");
+
+		// The second region of the page brings the first one along.
+		LongOpenHashSet more = line(100, 110, 100);
+		more.addAll(ragged);
+		var added = this.field(more, 100, 100, false);
+		try (var store = this.store(artifacts)) { store.publish(added); }
+		assertPoints(artifacts, land, sourceFree, added);
+		assertEquals(rows.get("-2_-2.page"), tree(pages).get("-2_-2.page"), "a page the new land does not touch stays");
+		flipLast(pages.resolve("-2_-2.page"));
+		assertPoints(artifacts, land, sourceFree, added);
+		assertEquals(runs.get("-2_-2.page"), tree(pages).get("-2_-2.page"), "a damaged page is built again as this build writes it");
+	}
+
+	private void assertPoints(HydrologyArtifactStore artifacts, GeodesicOwnership... regions) throws Exception {
+		try (var store = this.store(artifacts)) {
+			for (var value : regions) for (int i = 0; i < value.region().nodeCount(); i++) {
+				int x = HydrologyDomainDescriptor.unpackX(value.region().node(i)) * 16, z = HydrologyDomainDescriptor.unpackZ(value.region().node(i)) * 16;
+				assertPoint(value, store.findPoint(x, z).orElseThrow(), x, z);
+			}
+			var first = regions[0].region();
+			for (int z = -300; z <= 60; z++) for (int x = -330; x <= 40; x++) {
+				if (first.indexOfFine(x, z) < 0) assertTrue(store.findPoint(x * 16, z * 16).isEmpty(), x + " " + z);
+			}
+		}
+	}
+
+	private static long bytes(Path directory) throws IOException {
+		long bytes = 0;
+		try (var files = Files.list(directory)) { for (Path file : files.toList()) bytes += Files.size(file); }
+		return bytes;
+	}
+
+	/** Form 1 of a page as the releases wrote it, frozen. Up to the points both forms are the same. */
+	private static byte[] pointRows(Path name, byte[] runs, GeodesicOwnership... regions) throws Exception {
+		String[] at = name.getFileName().toString().replace(".page", "").split("_");
+		int minX = Integer.parseInt(at[0]) * 256, minZ = Integer.parseInt(at[1]) * 256;
+		// Magic, two versions, world, seed and preset, then the coordinates of the page, its dependency and the coarse samples.
+		int palette = 3 * 4 + 32 + 8 + 2 + PRESET.value().length() + 2 * 4 + 32 + 2 * 4 * 8;
+		ByteBuffer head = ByteBuffer.wrap(runs).position(palette);
+		List<ArtifactFingerprint> keys = new ArrayList<>();
+		List<String> owners = new ArrayList<>();
+		byte[] key = new byte[32];
+		for (int left = head.getInt(); left > 0; left--) { head.get(key); keys.add(ArtifactFingerprint.ofBytes(key.clone())); }
+		for (int left = head.getInt(); left > 0; left--) {
+			head.position(head.position() + 32 + 32 + 8).get(key);
+			owners.add(ArtifactFingerprint.ofBytes(key.clone()).value() + head.getInt());
+		}
+		var rows = new ByteArrayOutputStream();
+		int count = 0;
+		try (var out = new DataOutputStream(rows)) {
+			for (int i = 0; i < 256 * 256; i++) for (var value : regions) {
+				int node = value.region().indexOfFine(minX + i % 256, minZ + i / 256);
+				if (node < 0) continue;
+				int label = value.region().sourceOrdinalAtNode(node), owner = value.owners().indexOf(value.ownerAtNode(node));
+				out.writeInt(i); out.writeInt(keys.indexOf(value.key().fingerprint())); out.writeInt(owners.indexOf(value.key().fingerprint().value() + owner));
+				out.writeLong(label < 0 ? 0 : value.region().coarseSource(label)); out.writeInt(value.region().distanceStepsAtNode(node));
+				count++;
+			}
+		}
+		byte[] frame = ByteBuffer.allocate(head.position() + 4 + rows.size() + 32).put(runs, 0, head.position()).putInt(count).put(rows.toByteArray()).array();
+		ByteBuffer.wrap(frame).putInt(4, 1);
+		rehash(frame);
+		return frame;
+	}
+
+	/** Runs that no build writes, under a checksum that fits. */
+	@Test
+	void aPageWithImpossibleRunsIsBuiltAgain() throws Exception {
+		GeodesicOwnership value = this.field(line(0, 32, 0), 0, 0, false);
+		HydrologyArtifactStore artifacts = this.reader("impossible-runs");
+		try (var store = this.store(artifacts)) { store.publish(value); }
+		Path page = index(artifacts).resolve("pages/0_0.page");
+		byte[] intact = Files.readAllBytes(page);
+		int run = intact.length - 32 - 7;
+		assertArrayEquals(new byte[] {0, 33, 0, 1, 1, 0, 0}, Arrays.copyOfRange(intact, run, run + 7), "33 points of the first region and owner");
+		// Points, region and owner out of range, a source without an owner, a distance of -1 at a source, a number that goes on into the checksum.
+		for (int[] damage : new int[][] {{1, 0}, {2, 1}, {3, 2}, {3, 0}, {4, 2}, {6, 0x81}}) {
+			byte[] damaged = intact.clone();
+			damaged[run + damage[0]] = (byte) damage[1];
+			rehash(damaged);
+			Files.write(page, damaged);
+			try (var store = this.store(artifacts)) {
+				assertPoint(value, store.findPoint(16, 0).orElseThrow(), 16, 0);
+				assertEquals(1, store.stats().pageRebuilds(), Arrays.toString(damage));
+			}
+			assertArrayEquals(intact, Files.readAllBytes(page), Arrays.toString(damage));
+		}
+	}
+
+	/** The node rows of earlier builds are read in blocks, but a block takes only what the stream has. The earlier defect stays the first. */
 	@Test
 	void aBadRowInFrontOfADamagedStreamIsTheFirstFailure() throws Exception {
 		LongOpenHashSet cross = line(-272, 272, -16);
 		for (int z = -272; z <= 272; z++) cross.add(pack(-16, z));
 		var value = this.field(cross, -16, -16, false);
 		var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
-		byte[] bytes = codec.serialize(value);
+		byte[] bytes = nodeRows(value);
 		int nodes = value.region().nodeCount(), rows = bytes.length - 16 * nodes;
 		assertTrue(nodes > 1024, "more than two blocks of 8 KiB");
 		assertEquals(value.key(), codec.deserialize(bytes).key());
@@ -549,7 +716,7 @@ class GeodesicOwnershipStoreTest {
 			try (var store = this.store(artifacts)) { store.publish(value); }
 			Path page = index(artifacts).resolve("pages/0_0.page");
 			byte[] changed = Files.readAllBytes(page);
-			if (future) ByteBuffer.wrap(changed).putInt(4, 2); else changed[12] ^= 1;
+			if (future) ByteBuffer.wrap(changed).putInt(4, 3); else changed[12] ^= 1;
 			rehash(changed); Files.write(page, changed);
 			try (var reopened = this.store(artifacts)) { assertThrows(IOException.class, () -> reopened.findPoint(0, 0)); }
 			assertArrayEquals(changed, Files.readAllBytes(page));
@@ -861,16 +1028,17 @@ class GeodesicOwnershipStoreTest {
 	void theCodecBoundIsTheFineRegionCeiling() throws Exception {
 		var value = this.field(line(-16, 17, 0), -16, 0, true);
 		var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
-		byte[] bytes = codec.serialize(value);
 		int ceiling = CanonicalLandmassResolver.Limits.PRODUCTION.maxFineRegionNodes();
-		for (int nodes : new int[] {CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes() + 1, ceiling, ceiling + 1}) {
-			byte[] prefix = Arrays.copyOf(bytes, Math.min(512, bytes.length));
-			// Magic, versions, seed, preset, key and bounds precede the node count.
-			ByteBuffer.wrap(prefix).putInt(4 + 4 + 4 + 8 + 2 + PRESET.value().length() + ArtifactFingerprint.BYTE_LENGTH + 16, nodes);
-			int raw = 20 * ceiling + (1 << 20);
-			var header = new ArtifactStreams.Header(value.key(), CompressionCodec.NONE, raw, raw, ArtifactFingerprint.hashUtf8("fixture"), 0);
-			if (nodes <= ceiling) assertTrue(codec.requiredReadHeapBytes(header, prefix) > 0, nodes + " nodes");
-			else assertThrows(IOException.class, () -> codec.requiredReadHeapBytes(header, prefix), nodes + " nodes");
+		for (byte[] bytes : List.of(codec.serialize(value), nodeRows(value))) {
+			for (int nodes : new int[] {CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes() + 1, ceiling, ceiling + 1}) {
+				byte[] prefix = Arrays.copyOf(bytes, Math.min(512, bytes.length));
+				// Magic, versions, seed, preset, key and bounds precede the node count.
+				ByteBuffer.wrap(prefix).putInt(4 + 4 + 4 + 8 + 2 + PRESET.value().length() + ArtifactFingerprint.BYTE_LENGTH + 16, nodes);
+				int raw = 20 * ceiling + (1 << 20);
+				var header = new ArtifactStreams.Header(value.key(), CompressionCodec.NONE, raw, raw, ArtifactFingerprint.hashUtf8("fixture"), 0);
+				if (nodes <= ceiling) assertTrue(codec.requiredReadHeapBytes(header, prefix) > 12L * nodes, nodes + " nodes");
+				else assertThrows(IOException.class, () -> codec.requiredReadHeapBytes(header, prefix), nodes + " nodes");
+			}
 		}
 	}
 

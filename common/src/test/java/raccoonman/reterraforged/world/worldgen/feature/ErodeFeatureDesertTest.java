@@ -193,20 +193,24 @@ public class ErodeFeatureDesertTest {
 	}
 
 	private static void assertDryDesertMaterial(int recorded, int depth, boolean dressed) {
-		var context = context(fixture);
 		int x = dry[0], z = dry[1], actual = 108;
 		var exact = new BlockFacts.Column(x, z, recorded, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY,
 			Round6Contracts.Material.TALUS, depth, 1, false, Round6Contracts.NO_KEY, null, List.of(), List.of(), false, true);
-		context.lookup = new WorldLookup(context) {
-			@Override public boolean applyCell(Cell cell, int bx, int bz, boolean load, boolean climate) {
-				cell.height = context.levels.scale(actual);
-				cell.gradient = 0.35F;
+		// The surface rule and erosion both read the finished tile, so supply the column before it is packed.
+		var context = context(new FluvialOverlay() {
+			@Override public boolean owns(float bx, float bz) { return bx == x && bz == z; }
+			@Override public void mark(Cell cell, float bx, float bz) { cell.erosionMask = true; }
+			@Override public boolean compose(Cell cell, float bx, float bz) {
+				cell.height = levels.scale(actual);
 				cell.fluvialBlock = exact;
 				return true;
 			}
-		};
+		});
 		var cell = new Cell();
 		context.lookup.applyCell(cell, x, z, true, false);
+		assertSame(exact, cell.fluvialBlock);
+		assertEquals(actual, levels.scale(cell.height));
+		cell.gradient = 0.35F;
 		var chunk = new ProtoChunk(new ChunkPos(x >> 4, z >> 4), UpgradeData.EMPTY,
 			LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
 		var sand = Blocks.SAND.defaultBlockState();

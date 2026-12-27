@@ -19,25 +19,25 @@ import org.apache.commons.io.file.PathUtils;
 import org.jetbrains.annotations.Nullable;
 
 import com.google.common.collect.ImmutableMap;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.datafixers.util.Pair;
 
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.TabButton;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.components.tabs.TabNavigationBar;
 import net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId;
 import net.minecraft.client.gui.components.toasts.ToastComponent;
-import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.data.DataGenerator;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.packs.repository.PackRepository;
@@ -47,7 +47,6 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
 import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
-import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
@@ -59,29 +58,40 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.data.worldgen.Datapacks;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeOverview;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyPreviewCache;
 
 //FIXME pressing the create world screen before the pack is copied will fuck the game up (surprisingly noone seems to have run into this?)
-public class PresetConfigScreen extends LinkedPageScreen {
+public class PresetConfigScreen extends Screen {
 	// The estimate takes about 14 seconds, so it waits until the seed, preset and options have stopped changing.
 	private static final long ESTIMATE_DEBOUNCE_MILLIS = 800L;
 	private CreateWorldScreen parent;
-	private int[] previewPixels;
-	private int[] preview3DPixels;
-	private int preview3DWidth;
-	private int preview3DHeight;
+	private final EditorHydrology hydrology = new EditorHydrology(this);
+	private final SettingsPanel settings = new SettingsPanel(this, this.hydrology);
+	/** Null until the screen is first laid out, as it holds textures. */
+	@Nullable
+	private PreviewPanel preview;
+	private EditorLayout layout;
+	private EditorTabs tabs;
+	private EditorFooter footer;
+	/** Reads the presets there are; null for a screen that was given its preset (tests). */
+	@Nullable
+	private final PresetLibrary library;
+	@Nullable
+	private EditedPreset edited;
+	// What the list of the presets shows as the one being edited.
+	@Nullable
+	private PresetEntry listed;
 	private final FluvialPreviewCoordinator fluvialCoordinator;
 	private final RealisticPublication realisticPublication;
 	private final DatapackExport datapackExport;
+	private final BiomeOverviewLoader biomeOverview;
 	private FluvialDraftSource draftSource = RealisticPreparation::draft;
 	private FluvialPreparationOptions fluvialPreparationOptions = FluvialPreparationOptions.DEFAULT;
 	private RealisticPreparation realisticPreparation;
 	private PreviewCacheClearing previewCacheClearing;
 	private FluvialEstimateSession estimateSession;
-	// For a screen without a session, which owns its coordinator and so its failures.
-	private Object lastAnnouncedFluvialFailure;
-	private EditorNoticeScope notices = new EditorNoticeScope();
-	// Why Done could not save the preset, under the editor until Done is pressed again or the page changes.
+	// Why Done could not save the preset, under the editor until Done is pressed again or another tab opens.
 	@Nullable
 	private Component saveFailure;
 	private boolean resourcesClosed;
@@ -94,30 +104,144 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	public PresetConfigScreen(CreateWorldScreen parent) {
 		this(((DatapackApplicationBridge) parent).reterraforged$editorSession(), Util.backgroundExecutor(), (task) -> Minecraft.getInstance().execute(task));
 		this.parent = parent;
-		this.currentPage = new PresetListPage(this);
+		this.edit(this.library.find(this.session.openPreset));
 	}
 
 	private PresetConfigScreen(PresetEditorSession session, Executor background, Executor client) {
-		this(session.coordinator(), background, client, null, new PresetFiles(PresetListPage::presetDirectory, PresetFiles.DISK), session);
+		this(session.coordinator(), background, client, null, PresetLibrary.USER_PRESETS, session, new PresetLibrary());
 	}
 
-	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page) {
-		this(fluvialCoordinator, background, client, page, new PresetFiles(PresetListPage::presetDirectory, PresetFiles.DISK));
+	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable PresetEntry preset) {
+		this(fluvialCoordinator, background, client, preset, PresetLibrary.USER_PRESETS);
 	}
 
-	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles) {
-		this(fluvialCoordinator, background, client, page, presetFiles, null);
+	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable PresetEntry preset, PresetFiles presetFiles) {
+		this(fluvialCoordinator, background, client, preset, presetFiles, null);
 	}
 
-	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable Page page, PresetFiles presetFiles,
+	PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable PresetEntry preset, PresetFiles presetFiles,
 		@Nullable PresetEditorSession session) {
+		this(fluvialCoordinator, background, client, preset, presetFiles, session, null);
+	}
+
+	private PresetConfigScreen(FluvialPreviewCoordinator fluvialCoordinator, Executor background, Executor client, @Nullable PresetEntry preset, PresetFiles presetFiles,
+		@Nullable PresetEditorSession session, @Nullable PresetLibrary library) {
+		super(CommonComponents.EMPTY);
+		this.library = library;
 		this.fluvialCoordinator = fluvialCoordinator;
 		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision,
 			() -> FluvialStartLabel.of(fluvialCoordinator.state(), fluvialCoordinator.hasResult())));
 		this.datapackExport = new DatapackExport(background, client);
-		this.currentPage = page;
+		this.biomeOverview = new BiomeOverviewLoader(BiomeOverview::read, background, client);
 		this.presetFiles = presetFiles;
 		this.session = session;
+		if (preset != null) this.edit(preset);
+	}
+
+	@Override
+	protected void init() {
+		if (this.preview == null) {
+			this.preview = new PreviewPanel(this, this.hydrology, this.settings);
+			this.fluvialCoordinator.setDrawnChangedListener(this.preview::drawnChanged);
+		}
+		this.layout = EditorLayout.of(this.width, this.height);
+		this.tabs = new EditorTabs(this.settings.open(), this.layout, this::openTab);
+		this.addRenderableWidget(this.tabs.bar());
+		this.addRenderableWidget(this.settings.init(this.minecraft, this.layout));
+		this.preview.init(this.layout, this.font, this.resizing(), this::addRenderableWidget);
+		this.footer = new EditorFooter(this.layout, this.font, this::onClose, this::donePressed, this.hydrology::whyNotDone, this.hydrology.action());
+		this.footer.buttons().forEach(this::addRenderableWidget);
+	}
+
+	@Override
+	public void setFocused(@Nullable GuiEventListener focused) {
+		super.setFocused(focused);
+		this.settings.focusMoved(focused);
+	}
+
+	/** Lays the editor out again, as one of its settings decides which controls there are. */
+	void refresh() {
+		this.rebuildWidgets();
+	}
+
+	private void openTab(EditorTab tab) {
+		this.clearFailures();
+		this.settings.show(tab);
+		this.preview.tabChanged();
+	}
+
+	private void clearFailures() {
+		this.realisticPublication.transaction().clearFailure();
+		this.saveFailure = null;
+	}
+
+	/** A setting that the preview shows has been changed. */
+	void mapEdited() {
+		this.preview.changed();
+	}
+
+	/** The open tab has a map of the biome mods now, or none any more. {@code arrived}: the mods had not been read before. */
+	void biomeModsChanged(boolean arrived) {
+		this.preview.biomeModsChanged(arrived);
+	}
+
+	PresetLibrary library() {
+		return this.library;
+	}
+
+	/** What the settings read and write, and the preview shows. */
+	Preset editedPreset() {
+		return this.edited.preset();
+	}
+
+	/** Goes on with this preset. What has been changed in the one before is lost unless it has been saved. */
+	void edit(PresetEntry preset) {
+		this.clearFailures();
+		this.edited = new EditedPreset(preset, this::copyName);
+		this.listed = preset;
+		this.rememberPreset();
+		this.settings.presetChanged();
+		if (this.preview == null) return;
+		this.preview.presetChanged();
+		// Otherwise the question about unsaved changes is on the screen, and this one is laid out when it comes back.
+		if (this.minecraft.screen == this) this.refresh();
+	}
+
+	private String copyName(String name) {
+		if (this.library == null) return PresetListPage.freeName(name, taken -> false);
+		List<PresetEntry> presets = this.library.read(null).entries();
+		return PresetListPage.freeName(name, taken -> PresetListPage.isTaken(taken, presets));
+	}
+
+	/** The next editor opens with the preset this one has open. */
+	void rememberPreset() {
+		if (this.session != null && this.edited != null) this.session.openPreset = this.presetKey();
+	}
+
+	/** The file of the preset being edited is another one than when its {@link #presetKey} was {@code before}. */
+	void presetFileChanged(String before) {
+		this.fluvialCoordinator.renamed(before, this.presetKey());
+		this.rememberPreset();
+	}
+
+	/** What tells the preset being edited from the others; a shipped one and its unsaved copy have the same. */
+	String presetKey() {
+		return PresetLibrary.key(this.edited.stored());
+	}
+
+	/** The player has clicked a preset of the list. */
+	void choose(PresetEntry preset) {
+		if (preset == this.editedEntry()) return;
+		this.leave(PresetExitGuard.Exit.SWITCH, () -> this.edit(preset));
+	}
+
+	/** A setting has been changed. With the first change the copy of a shipped preset takes its place in the list. */
+	void presetEdited() {
+		if (this.listed == null || !this.listed.isBuiltin()) return;
+		PresetEntry entry = this.editedEntry();
+		if (entry == this.listed) return;
+		this.listed = entry;
+		this.settings.presetsChanged();
 	}
 
 	@Override
@@ -131,11 +255,17 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		}
 	}
 
+	/** Whether the editor is laid out again only because its size may have changed. */
 	boolean resizing() {
 		return this.resizing;
 	}
 
-	// Escape, Cancel and every other close. Done closes through closeAfterDone.
+	@Override
+	public boolean shouldCloseOnEsc() {
+		return !this.locked();
+	}
+
+	// Escape, Cancel and every other close. Done closes through commitAndClose.
 	@Override
 	public void onClose() {
 		if (this.writing()) {
@@ -148,15 +278,18 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		if (this.writing()) {
 			return;
 		}
-		this.realisticPublication.transaction().clearFailure();
-		this.saveFailure = null;
-		this.notices.end();
-		super.onClose();
+		this.clearFailures();
+		this.rememberPreset();
 		if (this.estimateSession != null) {
 			this.estimateSession.close();
 		}
 		if (!this.resourcesClosed) {
 			this.resourcesClosed = true;
+			this.settings.close();
+			if (this.preview != null) {
+				this.fluvialCoordinator.setDrawnChangedListener(null);
+				this.preview.close();
+			}
 			if (this.session != null) {
 				// The result stays with Create World for the next editor and for Export on the preset list.
 				this.session.editorClosed();
@@ -171,10 +304,10 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.show(this.parent);
 	}
 
-	@Override
-	protected void closeAfterDone() {
+	void donePressed() {
+		this.clearFailures();
 		PresetEntry entry = this.editedEntry();
-		this.commitAndClose(entry, entry == null ? null : entry.getPreset());
+		if (entry == null || this.done(entry)) this.commitAndClose(entry, entry == null ? null : entry.getPreset());
 	}
 
 	// Done saves the preset it applied or published without asking. A failed save keeps the editor open under the reason: Done tries
@@ -193,35 +326,10 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.closeNow();
 	}
 
-	@Override
-	public void setPage(Page page) {
-		PresetExitGuard.Exit exit = this.currentPage instanceof PresetEditorPage && !(page instanceof PresetEditorPage)
-			? PresetExitGuard.Exit.BACK : PresetExitGuard.Exit.PAGE;
-		this.leave(exit, () -> this.turnPage(page));
-	}
-
-	private void turnPage(Page page) {
-		if (page != this.currentPage) {
-			this.realisticPublication.transaction().clearFailure();
-			this.saveFailure = null;
-		}
-		boolean inEditor = this.currentPage instanceof PresetEditorPage;
-		if (inEditor && !(page instanceof PresetEditorPage)) {
-			this.notices.end();
-		} else if (!inEditor && page instanceof PresetEditorPage) {
-			this.notices = new EditorNoticeScope();
-		}
-		super.setPage(page);
-	}
-
-	/** The editor visit a notice queued from the current page belongs to. */
-	EditorNoticeScope notices() {
-		return this.notices;
-	}
-
+	/** The entry being edited: that of a shipped preset as long as nothing in it is changed. */
 	@Nullable
 	PresetEntry editedEntry() {
-		return this.currentPage instanceof PresetEditorPage editor ? editor.preset : null;
+		return this.edited == null ? null : this.edited.entry();
 	}
 
 	private void leave(PresetExitGuard.Exit exit, Runnable leave) {
@@ -229,8 +337,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		boolean editing = entry != null;
 		PresetExitGuard.Outcome outcome = PresetExitGuard.decide(exit, editing, editing && entry.isDirty(), editing && entry.isBuiltin());
 		if (outcome == PresetExitGuard.Outcome.ASK) {
-			this.openExitDialog(new PresetExitScreen.Request(Component.literal(entry.getName().getString()), !entry.isBuiltin(),
-				(choice) -> this.exitChosen(choice, exit, entry, leave)));
+			this.openExitDialog(new PresetExitScreen.Request(Component.literal(entry.getName().getString()), (choice) -> this.exitChosen(choice, exit, entry, leave)));
 		} else {
 			leave.run();
 		}
@@ -243,15 +350,17 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		}
 		leave.run();
 		if (exit != PresetExitGuard.Exit.CLOSE) {
-			// Back to the preset list: this screen, now on the list page, replaces the dialog.
-			this.reshow();
+			// This screen replaces the dialog, with the other preset.
+			this.show(this);
 		}
 	}
 
 	boolean save(PresetEntry entry, Preset preset) {
+		String before = this.edited == null ? null : this.presetKey();
 		try {
 			this.presetFiles.save(entry, preset);
 			this.saveFailure = null;
+			if (before != null) this.presetFileChanged(before);
 			return true;
 		} catch (IOException | RuntimeException failure) {
 			RTFCommon.LOGGER.error("Failed to save preset {}", entry.getName().getString(), failure);
@@ -286,7 +395,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.show(new PresetExitScreen(request));
 	}
 
-	// Coming back from the dialog lays the page out again as a window resize does, so the previews and their results stay.
+	// Coming back to the same preset lays the editor out again as a window resize does, so the preview and its result stay.
 	void reshow() {
 		boolean wasResizing = this.resizing;
 		this.resizing = true;
@@ -301,21 +410,19 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		this.minecraft.setScreen(screen);
 	}
 
-	@Override
-	public boolean onDone() {
-		this.realisticPublication.transaction().clearFailure();
-		this.saveFailure = null;
-		return super.onDone();
-	}
-
-	@Override
-	protected boolean interactionLocked() {
-		return this.writing();
+	/** While something is computed or written, no setting can change and the editor cannot be left, by any button or by Escape. */
+	boolean locked() {
+		return this.writing() || this.fluvialCoordinator.state().busy();
 	}
 
 	// Done's publication or the Export button's zip is being written off the client thread from this screen's result.
 	private boolean writing() {
 		return this.realisticPublication.busy() || this.datapackExport.busy();
+	}
+
+	/** What the biome settings show of the mods. */
+	BiomeOverviewLoader biomeOverview() {
+		return this.biomeOverview;
 	}
 
 	DatapackExport datapackExport() {
@@ -330,23 +437,29 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		this.fluvialCoordinator.tick();
 		this.tickEstimate();
-		if (this.currentPage instanceof PresetEditorPage editor) {
-			editor.beginRenderPass();
-		}
+		boolean locked = this.locked();
+		this.tabs.setLocked(locked);
+		this.settings.update(locked);
+		this.preview.setLocked(locked);
+		this.preview.beginRenderPass();
+		this.footer.update(locked);
+		Component message = this.publicationStatus();
+		var status = message == null ? null : PublicationStatusLine.fit(this.layout, message.getString(), this.font::width,
+			RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected()));
+		this.settings.endAt(status == null ? this.height : status.listBottom());
 		super.render(guiGraphics, mouseX, mouseY, partialTicks);
-		var cancellation = this.fluvialCoordinator.takeCancellationOutcome();
-		if (cancellation != null) {
-			Component description = cancellation.previousResultShown() && this.currentPage instanceof PresetEditorPage
-				? Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_PREVIOUS) : null;
-			Toasts.notify(RTFTranslationKeys.GUI_FLUVIAL_CANCELLED_TOAST, description, SystemToastId.WORLD_BACKUP, StatusTone.IDLE);
-		}
-		DatapackPublicationTransaction transaction = this.realisticPublication.transaction();
-		Component status = this.publicationStatus();
-		if (status != null) {
-			StatusTone tone = transaction.busy() ? StatusTone.COMPUTING : StatusTone.FAILED;
-			PublicationStatusLine.draw(guiGraphics, this.font, status.getString(), RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected()),
-				this.width, this.height, tone);
-		}
+		this.preview.renderInfo(guiGraphics, this.font, mouseX, mouseY);
+		RenderSystem.enableBlend();
+		guiGraphics.blit(Screen.FOOTER_SEPARATOR, 0, this.layout.footerY(), 0.0F, 0.0F, this.width, 2, 32, 2);
+		RenderSystem.disableBlend();
+		if (status != null) status.draw(guiGraphics, this.font, this.realisticPublication.transaction().busy());
+	}
+
+	// The header as Create World draws it, behind the same tabs.
+	@Override
+	protected void renderMenuBackground(GuiGraphics guiGraphics) {
+		guiGraphics.blit(CreateWorldScreen.TAB_HEADER_BACKGROUND, 0, 0, 0.0F, 0.0F, this.width, EditorLayout.HEADER_HEIGHT, 16, 16);
+		this.renderMenuBackground(guiGraphics, 0, EditorLayout.HEADER_HEIGHT, this.width, this.height);
 	}
 
 	/** The line under the editor: the publication's state or failure, else a save that failed. */
@@ -370,12 +483,9 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		return this.estimateSession;
 	}
 
-	// Spawn changes on the world page also need the primary decision before Done can reuse a result.
+	// Start is there on every tab, and it needs the check of the memory.
 	private void tickEstimate() {
-		if (this.estimateSession != null) {
-			boolean visible = this.currentPage instanceof RealisticHydrologySettingsPage;
-			this.estimateSession.tick(this.fluvialCoordinator.state().busy() || !visible && !this.fluvialCoordinator.needsSpawnConfirmation());
-		}
+		if (this.estimateSession != null) this.estimateSession.tick(this.fluvialCoordinator.state().busy() || !this.hydrology.realistic());
 	}
 
 	// One preview store, service and executor for the editor, made when REALISTIC is first started.
@@ -400,18 +510,6 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		return this.previewCacheClearing;
 	}
 
-	/** Whether this failure has not been announced yet; it is then recorded as announced. */
-	boolean announce(Object failure) {
-		if (this.session != null) {
-			return this.session.announce(failure);
-		}
-		if (failure == this.lastAnnouncedFluvialFailure) {
-			return false;
-		}
-		this.lastAnnouncedFluvialFailure = failure;
-		return true;
-	}
-
 	// The fingerprints and anchor of a preset come with the REALISTIC settings; until then there is no draft and REALISTIC Done is refused.
 	public void setFluvialDraftSource(FluvialDraftSource draftSource) {
 		this.draftSource = draftSource;
@@ -426,7 +524,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		java.util.Objects.requireNonNull(options);
 		if (this.session == null) this.fluvialPreparationOptions = options;
 		else this.session.preparationOptions = options;
-		if (this.currentPage instanceof PresetEditorPage editor) editor.updateFluvialDraft();
+		if (this.edited != null) this.hydrology.updateDraft();
 	}
 
 	@Nullable
@@ -449,34 +547,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 		PublicationHost host = new PublicationHost(entry, frozen, entry.getName().getString(), this.getSettings().worldgenLoadContext());
 		this.publication().publish(host, this.fluvialCoordinator.readyResult(this.fluvialDraft(frozen, seed)), seed);
 	}
-	
-	public <T extends GuiEventListener & Renderable & NarratableEntry> T addWidgetToScreen(T widget) {
-		return this.addRenderableWidget(widget);
-	}
 
-	public int[] getPreviewPixels(int size) {
-		return this.previewPixels != null && this.previewPixels.length == size ? this.previewPixels.clone() : null;
-	}
-
-	public void setPreviewPixels(int[] pixels) {
-		this.previewPixels = pixels.clone();
-	}
-
-	public int[] getPreview3DPixels(int width, int height) {
-		return this.preview3DPixels != null && this.preview3DWidth == width && this.preview3DHeight == height
-			? this.preview3DPixels.clone()
-			: null;
-	}
-
-	public void setPreview3DPixels(int width, int height, int[] pixels) {
-		if (pixels.length != width * height) {
-			throw new IllegalArgumentException("3D preview pixel count does not match its dimensions");
-		}
-		this.preview3DWidth = width;
-		this.preview3DHeight = height;
-		this.preview3DPixels = pixels.clone();
-	}
-	
 	// The editor's random seed reaches Create World's seed box too, so the world is made with the seed the previews show.
 	public void setSeed(long seed) {
 		writePublishedSeed(this.parent.getUiState(), this.parent.children(), seed);
@@ -552,11 +623,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 	 * (DatapackExport); the screen cannot be left meanwhile. A REALISTIC preset without its result fails here, before anything starts.
 	 */
 	void exportInBackground(Path outputPath, PresetEntry presetEntry, Runnable written) throws IOException {
-		// The lock gives the footer and Export back before the list is read again, so what the list then sets for no selection stays.
-		this.datapackExport.start(outputPath, this.datapackWriter(outputPath, presetEntry), this.exportNotice(), () -> {
-			this.updateFooter();
-			written.run();
-		});
+		this.datapackExport.start(outputPath, this.datapackWriter(outputPath, presetEntry), this.exportNotice(), written);
 	}
 
 	DatapackExport.Notice exportNotice() {
@@ -596,7 +663,7 @@ public class PresetConfigScreen extends LinkedPageScreen {
 
 	/**
 	 * The result Export writes for this preset: the one computed for exactly it, whether the editor was left by Escape, Cancel,
-	 * Done or "<<" since, and whatever the editor drew last. Null once Create World closed, or for settings never computed.
+	 * Done or for another preset since, and whatever the editor drew last. Null once Create World closed, or for settings never computed.
 	 */
 	@Nullable
 	FluvialResult exportableResult(Preset preset, long seed) {

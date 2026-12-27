@@ -3,17 +3,25 @@ package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGround;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeTrials;
+import raccoonman.reterraforged.world.worldgen.biome.territory.Site;
+import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
+import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSamples;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
+import raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup;
 
 public class WorldLookup {
 	// A cached token does not keep this lookup or its tile cache alive.
@@ -31,11 +39,15 @@ public class WorldLookup {
 	private final boolean marksShores;
 	private final boolean filteredSamplers;
 	private final CellSamples samples;
+	private final @Nullable FluvialScratch scratch;
+	private final BiomePatches.Window directBanks;
+	private volatile SnowCaps.Direct summits;
 	
 	public WorldLookup(GeneratorContext context) {
 		this.cache = context.cache;
 		this.heightmap = context.generator.getHeightmap();
 		this.overlay = context.generator.getFluvialOverlay();
+		this.scratch = this.overlay == null ? null : new FluvialScratch();
 		this.mirror = this.overlay instanceof MirrorFluvialOverlay mirror ? mirror : null;
 		this.farView = context.generator.isFarView();
 		this.marksShores = context.generator.marksShores();
@@ -46,8 +58,26 @@ public class WorldLookup {
 		this.levels = context.levels;
 		boolean loadsTiles = this.requiresTile(false);
 		this.samples = new CellSamples(loadsTiles, loadsTiles ? null : this.cache);
+		this.directBanks = this.levels.biomeRules.sites() && this.overlay != null ? context.generator.bankWindow(this::directCell) : null;
 	}
 	
+	public boolean smallSummit(int quartX, int quartZ) {
+		if (CellSampler.onRenderThread()) {
+			Tile tile = this.finished(quartX << 2, quartZ << 2);
+			return tile != null && tile.smallSummit(quartX, quartZ);
+		}
+		if (this.cache != null && !this.inBoundedSearch()) {
+			Tile tile = this.cache.provideAtChunkIfPresent(quartX >> 2, quartZ >> 2);
+			if (tile != null) return tile.smallSummit(quartX, quartZ);
+		}
+		int left = quartX & ~31, top = quartZ & ~31;
+		SnowCaps.Direct direct = this.summits;
+		if (direct == null || direct.left() != left || direct.top() != top) {
+			this.summits = direct = SnowCaps.Direct.make(this.heightmap, left, top, this.overlay != null);
+		}
+		return direct.caps().small(quartX, quartZ);
+	}
+
 	public Heightmap getHeightmap() {
 		this.requireLiveOwner();
 		return this.heightmap;
@@ -83,8 +113,73 @@ public class WorldLookup {
 		return this.inBoundedSearch() ? HydrologySearch.landSamples() : this.samples;
 	}
 
+	public @Nullable Cell debugCell(int x, int z) {
+		return CellSampler.onRenderThread() ? this.renderCell(x & ~3, z & ~3) : null;
+	}
+
+	private @Nullable Tile finished(int x, int z) {
+		return this.cache == null ? null : this.cache.provideIfFinished(this.cache.chunkToTile(x >> 4), this.cache.chunkToTile(z >> 4));
+	}
+
+	public Cell renderCell(int x, int z) {
+		if (this.overlay != null) return HydrologySearch.debugCell(this.overlay, this, x, z);
+		var cell = new Cell.BiomeSample();
+		Tile tile = this.finished(x, z);
+		if (tile != null) tile.read(x, z, cell);
+		else this.compute(cell, x, z, true);
+		return cell;
+	}
+
+	public BiomeGround renderGround(int x, int z) {
+		int site = this.cache == null ? -1 : this.cache.finishedSite(x, z);
+		return site < 0 ? BiomeGround.UNCHANGED : BiomeGround.site(site);
+	}
+
 	public boolean applyCell(Cell cell, int x, int z, boolean applyClimate) {
 		return this.applyCell(cell, x, z, false, applyClimate);
+	}
+
+	/** A neighbour is sampled from terrain, never from another biome query. */
+	public BiomeGround biomeGround(Cell cell, int x, int z) {
+		BiomeTrials rules = this.levels.biomeRules;
+		boolean edge = rules.borders() && BiomeGround.atEdge(cell);
+		if (!edge && !(rules.sites() && Site.candidate(cell) != Site.NONE)) return BiomeGround.UNCHANGED;
+		if (CellSampler.onRenderThread()) return this.renderGround(x, z);
+		if (rules.sites() && this.cache != null && !this.inBoundedSearch() && !StrongholdRingLookup.placing()) {
+			Tile tile = this.cache.provideAtChunkIfPresent(x >> 4, z >> 4);
+			if (tile != null) {
+				int site = tile.getChunkReader(x >> 4, z >> 4).site(x, z);
+				if (site >= 0 && (!edge || site != 0)) return BiomeGround.site(site);
+			}
+		}
+		boolean solved = rules.sites() && this.overlay != null && !HydrologySearch.readsLand()
+			&& !StrongholdRingLookup.placing() && this.overlay.owns(x, z);
+		var options = HydrologySearch.alternatives();
+		if (options != null) return options.ground(cell, this.heightmap, x, z, solved, edge);
+		if (solved) return BiomeGround.read(cell, this.heightmap, x, z, true,
+			this.inBoundedSearch() ? HydrologySearch.banks(this, x, z) : this.directBanks);
+		return BiomeGround.read(cell, this.heightmap, x, z, false, (nx, nz) -> {
+			if (this.cache != null && (this.cache.chunkToTile(nx >> 4) != this.cache.chunkToTile(x >> 4)
+					|| this.cache.chunkToTile(nz >> 4) != this.cache.chunkToTile(z >> 4))) return null;
+			return this.biomeNeighbour(nx, nz);
+		});
+	}
+
+	public BiomePatches.Search searchBanks(boolean confirmingBiome) {
+		return new BiomePatches.Search(this::biomeNeighbour, this.cache, this.overlay, confirmingBiome);
+	}
+
+	private Cell biomeNeighbour(int x, int z) {
+		Cell cell = new Cell.BiomeSample();
+		if (this.cache == null) this.compute(cell, x, z, true);
+		else this.applyCell(cell, x, z, false, true);
+		return cell;
+	}
+
+	private Cell directCell(int x, int z) {
+		Cell cell = new Cell.BiomeSample();
+		this.compute(cell, x, z, true);
+		return cell;
 	}
 
 	public boolean applyCell(Cell cell, int x, int z, boolean load, boolean applyClimate) {
@@ -103,6 +198,15 @@ public class WorldLookup {
 		this.requireLiveOwner();
 		if (this.inBoundedSearch()) {
 			HydrologySearch.checkTime();
+			if (HydrologySearch.debug() && !HydrologySearch.readsLand()) {
+				Tile tile = this.finished(x, z);
+				if (tile != null) {
+					tile.read(x, z, cell);
+					this.classifyIslandBeach(cell);
+					return true;
+				}
+				if (!FluvialOverlay.ready(this.overlay, x, z, x, z)) throw HydrologySearch.unavailable();
+			}
 			// Bounded probes use the same unfiltered terrain even if a tile has finished
 			// since the last probe. Only an explicit tile read may use a resident result.
 			if (load && this.computeCached(cell, x, z)) return true;
@@ -114,6 +218,10 @@ public class WorldLookup {
 			if (this.overlay instanceof FluvialOverlay.Lazy lazy) lazy.requireSearchReady(x, z);
 			if (load) throw HydrologySearch.unavailable();
 			return this.compute(cell, x, z, applyClimate);
+		}
+		if (CellSampler.onRenderThread()) {
+			cell.copyFrom(this.renderCell(x, z));
+			return false;
 		}
 		if (load && this.computeAccurate(cell, x, z)) {
 			return true;
@@ -180,7 +288,7 @@ public class WorldLookup {
 	private void applyWithOverlay(FluvialOverlay overlay, Cell cell, int x, int z, boolean applyClimate) {
 		this.heightmap.applyTerrainForFilters(cell, x, z);
 		boolean owned = overlay.owns(x, z);
-		Object scratch = owned ? overlay.newScratch() : null;
+		Object scratch = owned ? this.scratch.get(overlay) : null;
 		if (owned) {
 			FluvialMarks.mark(overlay, this.heightmap, cell, x, z, scratch);
 			VolcanoPopulator.modifyVolcanoType(cell, this.heightmap.levels());
@@ -192,9 +300,8 @@ public class WorldLookup {
 		this.heightmap.finishTerrain(cell, x, z);
 		this.heightmap.applyClimate(cell, x, z, applyClimate);
 		if (owned) {
-			FluvialMarks.afterClimate(cell, this.heightmap, overlay.landTemperature());
-			if (this.marksShores) overlay.composeWithShores(cell, x, z, scratch);
-			else overlay.compose(cell, x, z, scratch);
+			FluvialMarks.afterClimate(overlay, cell, this.heightmap, x, z);
+			FluvialMarks.composePoint(overlay, this.heightmap, cell, x, z, scratch, this.marksShores);
 		}
 	}
 }

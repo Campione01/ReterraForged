@@ -6,6 +6,7 @@ import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
@@ -92,6 +93,31 @@ public interface LandmassKeeper extends AutoCloseable {
 	 * @throws Conflict the keeper holds other files of this landmass
 	 */
 	Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers) throws IOException, Conflict;
+
+	/**
+	 * As above, for a keeper that asks for memory before it opens what it has just stored.
+	 *
+	 * @throws LandmassUnavailableException {@link LandmassUnavailableException#landmassStored} when that memory is not there: the landmass is
+	 *         kept, and {@link #recall} opens it
+	 */
+	default Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers, OpeningRoom room)
+		throws IOException, Conflict {
+		return this.keep(plan, nodeBudget, computed, workers);
+	}
+
+	/** The heap for opening a landmass whose files are written, when their real sizes are known. */
+	@FunctionalInterface
+	interface OpeningRoom {
+		OpeningRoom UNLIMITED = bytes -> {};
+
+		/**
+		 * Asks once and does not wait for the memory of others.
+		 *
+		 * @param bytes everything the opening allocates that is live at one time
+		 * @throws HeapReservations.Shortage it is not there
+		 */
+		void atLeast(long bytes);
+	}
 
 	/** Keeps the world's refusal of a landmass. */
 	Kept refuse(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Refused refusal) throws IOException, Conflict;

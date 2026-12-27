@@ -282,7 +282,7 @@ final class ValleyRelief {
                 survey.add(i);
                 continue;
             }
-            double near = section.measure(i, false, source);
+            double near = section.measure(i, false, source, false, ReliefPanel.TARGET);
             if (near < ReliefPanel.TARGET) {
                 // A finite exit on a local rim is only a lower bound.
                 // A survey interrupted by wet contact need not have set lowKey.
@@ -455,7 +455,7 @@ final class ValleyRelief {
     }
 
     /** The blocks of the section, shifted so that sixteen of them never cross a page of the world. */
-    private final class Tiles implements ReliefScan.Ground {
+    private final class Tiles implements ReliefScan.SplitGround {
         private final ValleySection reader;
         private final TerraceDrainage.HeightSource terrain;
         private final int shiftX = Math.floorMod(ox, ReliefScan.EDGE), shiftZ = Math.floorMod(oz, ReliefScan.EDGE);
@@ -467,6 +467,15 @@ final class ValleyRelief {
 
         @Override public void load(int x, int z, float[] base, float[] surface, int offset) {
             reader.load(x - shiftX, z - shiftZ, ReliefScan.EDGE, ReliefScan.EDGE, terrain, base, surface, offset, ReliefScan.EDGE);
+        }
+
+        @Override public boolean divides(int x, int z) {
+            return terrain instanceof HeightColumns && reader.representable(x - shiftX, z - shiftZ, ReliefScan.EDGE);
+        }
+
+        @Override public void quarter(int x, int z, float[] base, float[] surface, int offset) {
+            int side = ReliefScan.EDGE / 2;
+            reader.load(x - shiftX, z - shiftZ, side, side, terrain, base, surface, offset, ReliefScan.EDGE);
         }
 
         @Override public void change(int x, int z, float base, double[] splineAndFade) {
@@ -493,6 +502,7 @@ final class ValleyRelief {
         long kept = 0;
         boolean cramped = false;
         int[] strips = new int[count + 1];
+        ReliefRow[] spareRows = null;
         for (int from = 0; from < n; from += count) {
             int first = from, group = Math.min(count, n - from);
             for (int g = 0; g < group; g++) {
@@ -511,8 +521,8 @@ final class ValleyRelief {
                 panels[g].select();
                 return true;
             });
-            ReliefRows.solve(panels, group, section, h, ReliefRows.parts(radius), crew,
-                count * ReliefPanel.rowBytes(radius), room - readers - count * each);
+            spareRows = ReliefRows.solve(panels, group, section, h, ReliefRows.parts(radius), crew,
+                count * ReliefPanel.rowBytes(radius), room - readers - count * each, spareRows);
             for (int g = 0; g < group; g++) {
                 int i = window.picked[first + g];
                 window.outcome[i] = panels[g].outcome();

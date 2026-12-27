@@ -34,6 +34,8 @@ public final class StoredFormReaders {
 		// Keep 22 readable and skip both unpublished producers, 23 and 24.
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION)
 	);
 
@@ -117,12 +119,12 @@ public final class StoredFormReaders {
 		}
 
 		@Override
-		public Content verifyWritten(HydrologyArtifactStore artifacts, Path raster, StoredFormFiles.Written files, StoredForm form,
+		public WrittenContent verifyWritten(HydrologyArtifactStore artifacts, Path raster, StoredFormFiles.Written files, StoredForm form,
 			HydrologyParallelism workers) throws IOException {
 			try (RasterContainer container = RasterContainer.open(raster, files.raster(), HydrologyArtifactCodecs.production(), LandmassStore.LIMITS)) {
 				requireRecordedProducer(container.header());
-				StoredForm read = StoredFormFiles.verificationView(artifacts, container, files, form, () -> false, StoredFormFiles.GrantObserver.NONE, workers);
-				return content(container.index(), read);
+				var read = StoredFormFiles.checkWritten(artifacts, container, files, form, () -> false, StoredFormFiles.GrantObserver.NONE, workers);
+				return new WrittenContent(content(container.index(), read.view()), read.rows());
 			}
 		}
 

@@ -1,10 +1,12 @@
 package raccoonman.reterraforged.world.worldgen.cell.fluvial;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -15,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.biome.Continentalness;
+import raccoonman.reterraforged.world.worldgen.biome.Weirdness;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
@@ -138,6 +142,82 @@ class FluvialMarksTest {
 		}
 		if (flipActive) {
 			assertTrue(counts[1] > 0, "the site promised the macro-biome flip on the trunk");
+		}
+	}
+
+	@Test
+	void surfaceAndMouthFitInTheExistingCellAlignment() {
+		// Compressed references and class pointer, 8-byte object alignment.
+		int bytes = 12;
+		for (var field : Cell.class.getDeclaredFields()) {
+			if (Modifier.isStatic(field.getModifiers())) continue;
+			var type = field.getType();
+			bytes += type == boolean.class || type == byte.class ? 1 : type == short.class || type == char.class ? 2
+				: type == long.class || type == double.class ? 8 : 4;
+		}
+		assertTrue(bytes <= 176, "cell header and fields " + bytes);
+		var from = new Cell();
+		var copy = new Cell();
+		for (byte flags = 0; flags < 4; flags++) {
+			from.fluvialFlags = flags;
+			copy.copyFrom(from);
+			assertEquals((flags & 1) != 0, copy.fluvialSurface());
+			assertEquals((flags & 2) != 0, copy.fluvialMouthWater());
+		}
+		assertEquals(0, copy.reset().fluvialFlags);
+	}
+
+	@Test
+	void wideMouthWaterUsesTheOceanClimateWithoutChangingWhoPlacesIt() {
+		Cell cell = new Cell();
+		for (byte mark : new byte[] { FluvialLandform.CHANNEL, FluvialLandform.SEA }) {
+			cell.reset();
+			cell.height = levels.scale(levels.waterY - 2);
+			if (mark == FluvialLandform.CHANNEL) FluvialMarks.deltaArm(cell, 3);
+			else FluvialMarks.dry(cell, mark);
+			cell.fluvialFlags = Cell.RIVER_SURFACE | Cell.MOUTH_WATER;
+			FluvialMarks.mouthWater(cell);
+			heightmap.applyClimate(cell, fixture.originX(), fixture.originZ(), true);
+			FluvialMarks.afterClimate(fixture, cell, heightmap, fixture.originX(), fixture.originZ());
+			assertSame(TerrainType.SHALLOW_OCEAN, cell.terrain);
+			assertFalse(cell.fluvialWetland);
+			assertEquals(mark, cell.fluvialLandform);
+			float continent = read(CellSampler.Field.CONTINENT, cell);
+			assertTrue(continent >= Continentalness.OCEAN.min() && continent <= Continentalness.OCEAN.max());
+		}
+		assertFalse(cell.reset().fluvialMouthWater());
+		assertFalse(cell.fluvialSurface());
+	}
+
+	@Test
+	void newMouthLandBorrowsTheShoreInWarmAndColdClimates() {
+		int x = fixture.originX(), z = fixture.originZ();
+		Cell donor = new Cell();
+		heightmap.applyLand(donor, x, z, true);
+		assertTrue(donor.height > levels.water(5));
+		var shore = new DeltaShore(x, z);
+		FluvialOverlay overlay = new FluvialOverlay() {
+			@Override public boolean owns(float bx, float bz) { return true; }
+			@Override public void mark(Cell cell, float bx, float bz) { FluvialMarks.delta(cell); }
+			@Override public boolean compose(Cell cell, float bx, float bz) { return false; }
+			@Override public DeltaShore deltaShore(float bx, float bz) { return shore; }
+			@Override public LandTemperature landTemperature() { return target -> 0.5F; }
+		};
+		for (float temperature : new float[] { -0.9F, 0.8F }) {
+			Cell flat = new Cell();
+			overlay.mark(flat, x, z);
+			flat.height = levels.water;
+			flat.temperature = temperature;
+			flat.weirdness = Weirdness.VALLEY.mid();
+			FluvialMarks.afterClimate(overlay, flat, heightmap, x, z);
+			assertEquals(temperature, flat.temperature, "an older delta without a river match keeps its own climate");
+			flat.fluvialFlags = Cell.RIVER_SURFACE;
+			FluvialMarks.afterClimate(overlay, flat, heightmap, x, z);
+			for (CellSampler.Field field : BIOME_FIELDS) assertBits(read(field, donor), read(field, flat), field.name());
+			assertEquals(donor.macroBiomeId, flat.macroBiomeId);
+			assertEquals(donor.regionTemperature, flat.regionTemperature);
+			assertEquals(levels.water, flat.height);
+			assertEquals(FluvialLandform.DELTA, flat.fluvialLandform);
 		}
 	}
 

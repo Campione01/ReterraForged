@@ -12,6 +12,7 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Erosi
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filter;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filterable;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.NoiseCorrection;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.PhacelleErosion;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Smoothing;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Steepness;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileCost;
@@ -24,6 +25,7 @@ public class WorldFilters {
     private FilterSettings settings;
     private final WorldErosion<SizedFilter> erosion;
     private final float erosionStart;
+    private final boolean phacelle;
     private int erosionIterations;
     private int smoothingIterations;
     
@@ -34,6 +36,13 @@ public class WorldFilters {
     private record SizedFilter(int side, Filter filter) {}
 
     protected WorldFilters(GeneratorContext context, IntFunction<? extends Filter> factory) {
+        this(context, factory, null);
+    }
+
+    protected WorldFilters(GeneratorContext context, IntFunction<? extends Filter> droplets, @Nullable Runnable check) {
+        this.phacelle = context.preset.filters().erosion.isPhacelle();
+        IntFunction<? extends Filter> factory = this.phacelle
+            ? PhacelleErosion.factory(context, check) : droplets;
         this.settings = context.preset.filters();
         this.beach = BeachDetect.make(context);
         this.smoothing = Smoothing.make(context.preset.filters().smoothing, context.levels);
@@ -41,7 +50,7 @@ public class WorldFilters {
         this.corrections = new NoiseCorrection(context.levels);
         this.erosion = new WorldErosion<>(size -> new SizedFilter(size, factory.apply(size)), (e, size) -> e.side == size);
         this.erosionStart = context.levels.ground;
-        this.erosionIterations = context.preset.filters().erosion.dropletsPerChunk;
+        this.erosionIterations = this.settings.erosion.isPhacelle() ? 1 : this.settings.erosion.dropletsPerChunk;
         this.smoothingIterations = context.preset.filters().smoothing.iterations;
     }
     
@@ -91,6 +100,13 @@ public class WorldFilters {
     }
     
     private void applyOptionalFilters(Tile map, int seedX, int seedZ, @Nullable TileCost cost) {
+        if (this.phacelle) {
+            var filter = (PhacelleErosion) this.erosion.get(map.getBlockSize().total()).filter;
+            if (cost != null) cost.beginDrops();
+            filter.applyTile(map, this.smoothing, this.smoothingIterations);
+            if (cost != null) cost.endDrops();
+            return;
+        }
         if (this.erosionIterations > 0 && this.canErode(map)) {
             if (cost != null) cost.beginDrops();
             this.applyErosion(map, seedX, seedZ, this.erosionIterations);

@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -15,6 +17,8 @@ import java.util.Random;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
@@ -51,6 +55,92 @@ class CensusTerrainBatchTest {
     static void bootstrap() {
         TestContexts.bootstrapMinecraft();
     }
+
+	@Test
+	void enhancedOutlineMatchesSinglePoints() throws Exception {
+		var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.ISLAND_OUTLINE);
+		preset.island().enableArchipelago = true;
+		preset.island().generationMode = IslandGenerationMode.ENHANCED;
+		preset.island().islandDensity = 0.9F;
+		var cells = compareNative(preset);
+		assertTrue(Arrays.stream(cells).anyMatch(cell -> IslandGenerationPolicy.isIslandTerrain(cell.terrain)));
+	}
+
+	@Test
+	void mountainProfilesMatchSinglePointsWithBothScaleConventions() throws Exception {
+		for (float variation : new float[] {0.5F, 1.0F}) {
+			for (boolean legacy : new boolean[] {false, true}) {
+				var preset = TestContexts.preset().forNewWorld();
+				preset.terrain().general.regionalMountainVariation = variation;
+				preset.terrain().general.legacyMountainScaling = legacy;
+				compareNative(preset);
+			}
+		}
+	}
+
+	@Test
+	void extendedReliefMatchesSinglePointsAcrossRegionBorders() throws Exception {
+		for (boolean fade : new boolean[] {false, true}) {
+			var preset = TestContexts.preset().forNewWorld();
+			preset.world().properties.worldHeight = 128;
+			preset.island().enableArchipelago = true;
+			preset.island().islandDensity = 0.9F;
+			var general = preset.terrain().general;
+			general.extendedRelief = true;
+			general.crossFadeRegionBorders = fade;
+			general.regionalMountainVariation = 1.0F;
+			compareNative(preset);
+		}
+	}
+
+	@Test
+	void ownerTerrainMatchesSinglePoints() throws Exception {
+		var file = System.getenv("RTF_OWNER_PRESET");
+		org.junit.jupiter.api.Assumptions.assumeTrue(file != null && !file.isBlank());
+		var json = JsonParser.parseString(Files.readString(Path.of(file)));
+		compareNative(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, json).getOrThrow());
+	}
+
+	private Cell[] compareNative(Preset preset) throws IllegalAccessException {
+		var oracle = context(preset, 29);
+		var world = context(preset.copy(), 29);
+		try {
+			var x = new float[256];
+			var z = new float[256];
+			for (int i = 0; i < x.length; i++) {
+				x[i] = -32013 + (i % 16) * 4319;
+				z[i] = -31283 + (i / 16) * 4001;
+			}
+			var batch = new TerrainBatch(world.generator.getHeightmap(), 256, true);
+			var point = oracle.generator.getHeightmap();
+			var geometry = compare(point, batch, x, z, 256, true);
+			assertEquals(0, batch.scalarColumns());
+			var cells = compare(point, batch, x, z, 256, false);
+			assertEquals(0, batch.scalarColumns());
+			// Shore shaping only changes submerged ground. The worker chooses the same cell type as the point oracle.
+			var scratch = new Cell[x.length];
+			Arrays.setAll(scratch, i -> new Cell());
+			batch.placement(scratch, x, z, x.length);
+			for (int i = 0; i < x.length; i++) {
+				assertEquals(Float.floatToRawIntBits(cells[i].height), Float.floatToRawIntBits(scratch[i].height));
+				assertEquals(Float.floatToRawIntBits(cells[i].terrainRegionEdge), Float.floatToRawIntBits(scratch[i].terrainRegionEdge));
+				assertEquals(cells[i].terrain, scratch[i].terrain);
+			}
+			Arrays.setAll(scratch, i -> point.coastalProfile() == null ? new Cell() : new Cell.GeometrySample());
+			var dry = new boolean[x.length];
+			Arrays.fill(dry, true);
+			batch.ownership(scratch, x, z, dry.length, dry);
+			for (int i = 0; i < dry.length; i++) {
+				var sample = point.coastalProfile() == null ? cells[i] : geometry[i];
+				assertEquals(sample.continentEdge > point.controlPoints().shallowOcean && sample.height > point.levels().water,
+					dry[i], "ownership at " + x[i] + "," + z[i]);
+			}
+			return cells;
+		} finally {
+			world.close();
+			oracle.close();
+		}
+	}
 
     @Test
     void sharedGroundCacheAcrossShiftedSeedsMatchesPointSampling() {
@@ -183,16 +273,19 @@ class CensusTerrainBatchTest {
             var batch = world.generator.getHeightmap().terrainBatch(256);
             var x = new float[256];
             var z = new float[256];
-            int mixtures = 0;
+            int mixtures = 0, volcanoes = 0;
             for (int stride : new int[] {12, 40, 150}) {
                 for (int i = 0; i < x.length; i++) {
                     x[i] = (i % 16 - 8) * stride;
                     z[i] = (i / 16 - 8) * stride;
                 }
                 compare(point, batch, x, z, 256, true);
-                for (var cell : compare(point, batch, x, z, 256, false)) if (cell.terrain.getName().contains("-")) mixtures++;
+                for (var cell : compare(point, batch, x, z, 256, false)) {
+                    if (cell.terrain.getName().contains("-")) mixtures++;
+                    if (cell.terrain == TerrainType.VOLCANO || cell.terrain == TerrainType.VOLCANO_PIPE) volcanoes++;
+                }
             }
-            assertTrue(mixtures > 50, "columns of a mixture: " + mixtures);
+            assertTrue(mixtures > 50 && volcanoes > 5, "columns of a mixture: " + mixtures + ", of a volcano: " + volcanoes);
         } finally {
             world.close();
             oracle.close();
@@ -253,7 +346,7 @@ class CensusTerrainBatchTest {
     }
 
     // Small regions, so that a batch crosses several borders and junctions. The widest stride is too wide to group the lanes.
-    // The coastal round is a world whose mixtures have the scales of their landforms.
+    // The coastal round is a world whose mixtures have the scales of their landforms and whose volcanoes stand in the middle of their regions.
     @Test
     void crossFadedRegionsMatchThePointSampler() throws Exception {
         for (var shore : new ShoreProfileMode[] {ShoreProfileMode.COASTAL, ShoreProfileMode.LEGACY_DEPTH}) {

@@ -381,8 +381,9 @@ public final class HydrologyTelemetryPayloads {
 		public int code() { return this.code; }
 	}
 
+	/** {@code GENERATING}: the hydrology of the destination stands, only its chunks are still missing. */
 	public enum ArrivalState implements WireCode {
-		ACCEPTED(0), LOCATING(1), QUEUED(2), SOLVING(3), READY(4), TRANSFERRED(5), CANCELLED(6), FAILED(7);
+		ACCEPTED(0), LOCATING(1), QUEUED(2), SOLVING(3), READY(4), TRANSFERRED(5), CANCELLED(6), FAILED(7), GENERATING(8);
 
 		private final int code;
 

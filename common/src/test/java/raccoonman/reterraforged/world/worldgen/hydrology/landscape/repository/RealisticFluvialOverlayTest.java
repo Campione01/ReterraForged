@@ -401,9 +401,11 @@ class RealisticFluvialOverlayTest {
 				for (int order = 0; order < 3; order++) {
 					RealisticFluvialOverlay overlay = order == 0 ? ab : order == 1 ? ba : westFirst;
 					FluvialReader winner = order == 0 ? fixture.reader : order == 1 ? second : x <= split ? fixture.reader : second;
+					assertSame(winner, overlay.islandAt(x, z).reader());
 					cell.height = base;
 					overlay.compose(cell, x, z);
-					winner.sample(x, z, base * (double) fixture.levels.worldHeight, expected);
+					// The winning island supplies its finished valley sides and lake shore at placement.
+					winner.sampleForPlacement(x, z, base * (double) fixture.levels.worldHeight, expected);
 					assertComposed(cell, winner, x, z, expected, " order " + order + " at " + x + "," + z);
 					decided[order]++;
 				}

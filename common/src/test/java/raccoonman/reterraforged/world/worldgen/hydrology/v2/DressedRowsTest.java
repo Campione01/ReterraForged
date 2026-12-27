@@ -91,6 +91,7 @@ class DressedRowsTest {
         var index = (BlockFacts.ColumnIndex) actual.columns();
         for (int i = 0; i < expected.columns().size(); i++) {
             var row = expected.columns().get(i);
+            assertTrue(StoredRowMatch.same(actual.columns, i, row, false));
             assertEquals(row.x(), index.x(i));
             assertEquals(row.z(), index.z(i));
             assertEquals(row.overridesPlacement(), index.overridesPlacement(i));
@@ -162,6 +163,30 @@ class DressedRowsTest {
             var actual = MaterialGroupsTest.dress(original, account, 0);
             assertFalse(actual.columns() instanceof DressedRows);
             assertSameTable(plain(original, actual), actual);
+            assertEquals(actual.bytes(), account.live().get("block-material"));
+        }
+    }
+
+    @Test
+    void onlyTheGeometryPageWithASectionNeedsOffsets() throws IOException {
+        int page = BlockFacts.PAGE_ROWS;
+        var rows = new ArrayList<Column>();
+        for (int x = 0; x < page + 100; x++) {
+            if (x == page + 70) {
+                rows.add(new Column(x, 0, 80, 81, WetKind.RIVER, Material.BED_GRAVEL, 1, 7, false, 7,
+                    new Section(84, 78, 2, 3), List.of()));
+            } else {
+                rows.add(new Column(x, 0, 80, NO_Y, WetKind.DRY, Material.ALLUVIAL_PLAIN, 1, GeometryRows.LOCAL_SURFACE,
+                    false, NO_KEY, null, List.of(), List.of(), false, true));
+            }
+        }
+        var expected = BlockFacts.fromOrdered(rows, rows.size(), NONE);
+        var account = new MaterialGroupsTest.Account(null, false);
+        try (var writer = new DressedRows.Writer(rows.size(), account, true)) {
+            rows.forEach(writer::geometry);
+            var actual = writer.finish();
+            assertSameTable(expected, actual);
+            assertEquals(BlockCompositionAssembly.Lease.array((long) Integer.BYTES * (page + 1)), expected.bytes() - actual.bytes());
             assertEquals(actual.bytes(), account.live().get("block-material"));
         }
     }

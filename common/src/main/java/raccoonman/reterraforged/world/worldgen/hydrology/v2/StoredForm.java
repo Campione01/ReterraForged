@@ -90,7 +90,8 @@ public final class StoredForm {
     public static final int WRITE_SUPPORT = 16;
     /** Revision 5b, second flag raster: node raised by sediment at all (a land deposit, a lake bed fill or a sea shoal). */
     public static final int RAISED = 64;
-    /** Revision 5e, second flag raster: node cut by a committed capture (the corridor). */
+    /** Second flag raster, only in a landmass with a river table: finished ground of a back swamp on a node with {@link #FLOODPLAIN}, of a
+     * fan on any other. Without a table it says that a committed capture cut the node, and no reader asks. */
     public static final int CORRIDOR = 32;
     /** Revision 5d: the two low bits of flags2 hold the optional terrace class. */
     public static final int TERRACE_MASK = 3;
@@ -166,9 +167,20 @@ public final class StoredForm {
                 : new Header(version, originX, originZ, spacing, width, height, seaLevel, read, terraceDrainage, joins);
         }
 
-        private Header withRiverDeltas() {
+        private Header withRiverDeltas(boolean mouths) {
             var marked = read.copy();
             marked.riverDeltas = true;
+            marked.deltaMouths = mouths;
+            return new Header(version, originX, originZ, spacing, width, height, seaLevel, marked, terraceDrainage, drainageJoins);
+        }
+
+        private Header withRiverTable() {
+            var marked = read.copy();
+            marked.riverTable = true;
+            marked.riverSurface |= RiverPieces.SURFACE.on();
+            marked.valleySides |= RiverPieces.SIDES.on();
+            marked.riverPlants |= RiverPieces.PLANTS.on() && marked.riverSurface;
+            marked.lakeEnds |= RiverPieces.LAKES.on();
             return new Header(version, originX, originZ, spacing, width, height, seaLevel, marked, terraceDrainage, drainageJoins);
         }
 
@@ -350,9 +362,14 @@ public final class StoredForm {
         this.tiles = tiles;
         this.vectors = vectors;
         this.captures = captures;
-        this.adaptiveFacts = Objects.requireNonNull(adaptiveFacts, "adaptive facts");
-        adaptiveFacts.requireCompatible(header, vectors);
+        this.adaptiveFacts = Objects.requireNonNull(adaptiveFacts, "adaptive facts").forSurface(header.read);
+        this.adaptiveFacts.requireCompatible(header, vectors);
         if (header.read.riverDeltas != (vectors.deltas != null)) throw new IllegalArgumentException("river deltas without their columns or their mark");
+        if (header.read.deltaMouths != (vectors.deltas != null && vectors.deltas.mouths() != null)) {
+            throw new IllegalArgumentException("mouths of river deltas without their places or their mark");
+        }
+        if (header.read.riverTable != (vectors.table != null)) throw new IllegalArgumentException("river table without its rows or its mark");
+        if (vectors.table == null && vectors.hasDryRivers()) throw new IllegalArgumentException("dry river without a river table");
     }
 
     public AdaptiveFacts adaptiveFacts() {
@@ -416,7 +433,7 @@ public final class StoredForm {
         return new StoredForm(versioned, tiles, vectors, captures, facts);
     }
 
-    /** Attaches resolved integer block overrides and their material spans. */
+    /** Attaches exact overrides with their spans or, for a class-based river surface, their geometry alone. */
     public StoredForm withBlockFacts(BlockFacts blocks) {
         var facts = adaptiveFacts.withBlockFacts(blocks);
         if (facts == adaptiveFacts) return this;
@@ -426,7 +443,16 @@ public final class StoredForm {
 
     /** The finished form with its river deltas. {@code tiles} are its own, with the sea below the deltas owned. */
     StoredForm withDeltas(DeltaColumns deltas, Tile[] tiles) {
-        return new StoredForm(header.withRiverDeltas(), tiles, vectors.withDeltas(deltas), captures, adaptiveFacts);
+        return new StoredForm(header.withRiverDeltas(deltas.mouths() != null), tiles, vectors.withDeltas(deltas), captures, adaptiveFacts);
+    }
+
+    /** The same form with the table of its rivers, and with the mark in the header that tells every reader. */
+    StoredForm withRiverTable(RiverTable table) {
+        return withTableVectors(vectors.withTable(table));
+    }
+
+    StoredForm withTableVectors(ChannelVectors marked) {
+        return new StoredForm(header.withRiverTable(), tiles, marked, captures, adaptiveFacts);
     }
 
     /**
@@ -446,7 +472,8 @@ public final class StoredForm {
      * Revision 5e: one row per committed capture, in commit order. Nodes are lattice indices (z * width + x of the header's
      * lattice); step is 1-based (the step after whose end the capture was committed); areaMoved in blocks^2; passVictim and
      * passAggressor are the two nodes of the cut pass (victim side, aggressor side); oldOutlet and newOutlet the outlets the
-     * capture point drained to before and after. The cut nodes carry flags2 CORRIDOR. Immutable by convention.
+     * capture point drained to before and after. In a landmass without a river table the cut nodes carry flags2 CORRIDOR. Immutable by
+     * convention.
      */
     public static final class CaptureTable {
         public final int[] step;

@@ -75,6 +75,23 @@ class FluvialOverlayRegistryTest {
 	}
 
 	@Test
+	void exactLookupNeverBorrowsAWorldWithTheSameTerrainSeed() {
+		var registry = this.registry();
+		var first = new TestOverlay();
+		var second = new TestOverlay();
+		long other = SEED ^ Long.MIN_VALUE;
+		registry.register(first, SEED, FluvialOverlayRegistry.OVERWORLD, realistic, null);
+		assertNull(registry.lookup(realistic, other));
+		assertSame(first, registry.lookup(realistic, LOW));
+		registry.register(second, other, FluvialOverlayRegistry.OVERWORLD, realistic, null);
+		assertSame(first, registry.lookup(decodedCopy(realistic), SEED));
+		assertSame(second, registry.lookup(realistic, other));
+		assertTrue(this.warnings.isEmpty());
+		assertNull(registry.lookup(realistic, LOW));
+		assertEquals(1, this.warnings.size());
+	}
+
+	@Test
 	void theSamePresetInstanceMatchesWithoutAFingerprint() {
 		FluvialOverlayRegistry registry = this.registry();
 		TestOverlay overlay = new TestOverlay();

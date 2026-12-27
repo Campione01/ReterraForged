@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,12 +56,53 @@ class LazyOverlaySearchTest {
 					assertEquals(expectedOwner, overlay.ownerStart(0, 0));
 					assertTrue(overlay.owns(0, 0));
 				}
+				// The next cell west was never discovered. The completed island already owns this quart.
+				overlay.requireSearchReady(-4, 0);
+				assertEquals(expectedOwner, overlay.ownerStart(-4, 0));
 				assertFalse(HydrologySearch.incomplete());
 				return null;
 			});
 			assertEquals(expectedOwner, overlay.ownerStart(0, 0));
 			assertEquals(1, source.world.computes());
 			assertEquals(List.of(0), source.discovered);
+		}
+	}
+
+	@Test
+	void regularPointStaysUnavailableUntilTheNearerIslandIsReady() throws Exception {
+		var world = new SyntheticLandmasses();
+		var far = world.add(new SyntheticLandmasses.Land(0, SyntheticLandmasses.nodes(0, 0), -32, -32, 288, 32, 1.0));
+		var near = world.add(new SyntheticLandmasses.Land(0, SyntheticLandmasses.nodes(1, 0), 192, -32, 288, 32, 2.0));
+		var source = new LandmassSource() {
+			@Override public boolean supportsCellDiscovery() { return true; }
+			@Override public List<Plan> locate(int x, int z) { return world.locate(x, z); }
+			@Override public Outcome compute(Plan plan, Work work) { return world.compute(plan, work); }
+
+			@Override public CellDiscovery discoverCell(int x, int z, int reach) {
+				var owners = new ExactOwnership(new int[] {0, 1}, new String[] {far.id(), null});
+				return new CellDiscovery(world.locate(0, 0), null, owners);
+			}
+		};
+		int x = 224;
+		try (var overlay = new LazyFluvialOverlay(world.bitmap(), source, LocalSeaRules.PROVISIONAL, SyntheticLandmasses.UNITS, 1)) {
+			assertEquals(far.start, overlay.ownerStart(0, 0));
+			near.gate = new CountDownLatch(1);
+			world.begun = new CountDownLatch(1);
+			try {
+				overlay.request(x, 0, x, 0, LandmassPriority.PREGENERATION);
+				assertTrue(TestDeadlines.await(world.begun, 10, TimeUnit.SECONDS));
+				search(overlay, () -> {
+					assertEquals(far.start, overlay.ownerStart(0, 0));
+					assertThrows(HydrologySearch.Unavailable.class, () -> overlay.ownerStart(x, 0));
+					assertTrue(HydrologySearch.incomplete());
+					return null;
+				});
+			} finally {
+				near.gate.countDown();
+			}
+			await(() -> overlay.ready(x, 0, x, 0), "the nearer island has finished");
+			assertEquals(near.start, search(overlay, () -> overlay.ownerStart(x, 0)));
+			assertEquals(near.start, overlay.ownerStart(x, 0));
 		}
 	}
 

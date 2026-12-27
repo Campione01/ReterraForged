@@ -7,6 +7,7 @@ import java.util.List;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
 
 /**
  * Test overlay for the surface water chain and for the biome and structure marks, laid across the tile border x = originX:
@@ -137,6 +138,12 @@ public final class WaterFixtureOverlay implements FluvialOverlay {
 			return true;
 		}
 		return false;
+	}
+
+	/** Everything flows down the trunk, also the lake: who asks has to know that a lake stands. */
+	@Override
+	public byte riverFlow(int x, int z, Object scratch) {
+		return ChunkCurrent.pack(TRUNK_DX, TRUNK_DZ, 0.5);
 	}
 
 	/** The landform at an offset from the origin. */

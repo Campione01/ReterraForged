@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Heightmap;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
@@ -45,7 +46,8 @@ class StrataSettingsTest {
 
 	@BeforeEach
 	void newWorldWithLayersOfOreRocks() {
-		context.preset = olderWorld.forNewWorld();
+		// With rock beds there is less of each rock in one chunk: RockBedsTest.
+		context.preset = TestContexts.withRules(olderWorld, WorldRules.SURFACE_SETTINGS);
 		olderWorld.miscellaneous().strataDecorator = olderWorld.miscellaneous().oreCompatibleStoneOnly = true;
 	}
 

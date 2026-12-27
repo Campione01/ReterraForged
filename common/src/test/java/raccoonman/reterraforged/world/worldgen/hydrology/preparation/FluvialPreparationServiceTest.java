@@ -39,6 +39,7 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegistry;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
@@ -178,13 +179,16 @@ class FluvialPreparationServiceTest {
 		preset.rivers().rillsEnabled = true;
 		preset.fluvialErosion().densityTicks = FluvialErosionSettings.DENSITY_TICKS_MAX;
 		var request = FluvialPreparationRequest.forEditor(preset, TestContexts.noise(preset), SEED);
-		// Smaller islands keep the scalar coverage, because their graph lease and leaves do not pay for the lanes. Each of the
-		// three valleys collects enough water for a river, and its steep head holds a rill.
-		double radius = 1200, summit = 200;
+		// A head can now need the trunk area of 650,000 instead of 400,000 at the same density.
+		// Scale the three catchments by that ratio and the relief with their radius to retain the headwater slopes.
+		double scale = Math.sqrt(650_000.0 / 400_000.0);
+		double radius = 1200 * scale, summit = 200 * scale;
 		float perBlock = 1.5F / preset.world().properties.worldHeight;
 		CanonicalWorldFixture.Surface island = (x, z, cell, water) -> {
 			double out = Math.hypot(x, z) / radius, ridge = Math.abs(Math.sin(1.5 * Math.atan2(z, x)));
 			double height = out < 1 ? summit * (1 - out) * (1 - out * (1 - ridge)) + 1 : -5;
+			// The fixture defaults to flats. The source rule and erosion both need the mountain rock of these valleys.
+			if (height > 0) cell.terrain = TerrainType.MOUNTAINS_1;
 			cell.height = water + (float) (height * perBlock);
 			return height > 0;
 		};
@@ -197,11 +201,14 @@ class FluvialPreparationServiceTest {
 		var store = store(second);
 		var b = CanonicalWorldFixture.service(store, 4, () -> 1L << 30, island, closed).prepare(request, () -> false, ignored -> {});
 		assertTrue(NativeCoverageProbes.workerLeaves() > leaves, "the coverage came from the sampling workers");
-		assertTrue(RillPreparation.laneRoutes() >= routes + 2, "at least two rill routes came from the lanes");
+		long taken = RillPreparation.laneRoutes() - routes;
+		assertTrue(taken >= 2, "expected at least two rill routes from the lanes, got " + taken);
 		assertEquals(a.manifestKey(), b.manifestKey());
 		assertEquals(snapshot(first), snapshot(second));
 		var entry = b.manifest().island(0);
-		assertFalse(RillPlanArtifact.read(store, entry.rills(), entry.domainId(), entry.storedFormHash()).isEmpty());
+		var plan = RillPlanArtifact.read(store, entry.rills(), entry.domainId(), entry.storedFormHash());
+		assertFalse(plan.isEmpty());
+		assertTrue(plan.columns().stream().anyMatch(column -> column.isWet()), "the stored plan must contain water");
 		assertNoRunThreads();
 	}
 

@@ -53,6 +53,7 @@ public final class HeightErosion {
 	/** Start cells whose drops met no cell that can change. */
 	private final BitSet idle;
 	private final boolean sane;
+	private boolean nonnegative;
 	private float[] height, strength;
 	private boolean[] masked;
 
@@ -139,11 +140,15 @@ public final class HeightErosion {
 
 	private void survey() {
 		boolean sane = this.sane;
+		boolean positiveRange = this.rampEnd > this.rampStart;
 		for (int i = 0; i < this.pull.length; i++) {
 			// Below the ramp the modifier is 0, so such a height stays what it is.
 			this.pull[i] = this.masked[i] || this.height[i] < this.rampStart ? 0.0F : this.strength[i];
 			sane &= Math.abs(this.height[i]) < SANE && this.strength[i] >= 0 && this.strength[i] <= 1 && !negativeZero(this.height[i]);
+			positiveRange &= this.height[i] >= 0;
 		}
+		// The brush takes at most the old height. On this plane a transfer of zero cannot change even a sign bit.
+		this.nonnegative = sane && positiveRange;
 		this.idle.clear();
 		if (sane) this.measure();
 		else Arrays.fill(this.far, (byte) 0);
@@ -214,9 +219,9 @@ public final class HeightErosion {
 		int side = this.side;
 		float dx = 0, dz = 0, sediment = 0;
 		int nearest = Byte.MAX_VALUE;
-		// How far a drop still reaches at its first step: one cell a step, where the last step only writes, one more for the
-		// rounding down, and a brush.
+		// One cell per step, including a cell for rounding down at the last brush.
 		int range = settings.dropletLifetime + PackedErosion.REACH;
+		boolean nonnegative = this.nonnegative;
 		float speed = settings.dropletVelocity, water = settings.dropletVolume;
 		for (int step = 0; step < settings.dropletLifetime; step++) {
 			int x = (int) px, z = (int) pz, index = z * side + x;
@@ -244,10 +249,15 @@ public final class HeightErosion {
 			float delta = height[next] * p1 * q1 + height[next + 1] * p * q1 + height[next + side] * p1 * q
 				+ height[next + side + 1] * p * q - old;
 			float capacity = Math.max(-delta * speed * water * 4.0F, 0.01F);
+			speed = (float) Math.sqrt(speed * speed + delta * 3.0F);
+			water *= 0.99F;
+			if (Float.isNaN(speed)) speed = 0;
 			if (sediment > capacity || delta > 0) {
 				float amount = delta > 0 ? Math.min(delta, sediment) : (sediment - capacity) * settings.depositeRate;
 				sediment -= amount;
-				if (Math.min(Math.min(nw, ne), Math.min(sw, se)) > this.above && amount >= 0 && amount <= Float.MAX_VALUE) {
+				// Deposits touch only this square and leave the drop even if all four cells are locked.
+				if (nonnegative && (amount == 0 || this.far[index] > 1)) continue;
+				if (nw > this.above && ne > this.above && sw > this.above && se > this.above && amount >= 0 && amount <= Float.MAX_VALUE) {
 					if (amount > 0) {
 						float[] pull = this.pull;
 						height[index] = nw + pull[index] * (amount * u1 * v1);
@@ -263,11 +273,9 @@ public final class HeightErosion {
 				}
 			} else {
 				float amount = Math.min((capacity - sediment) * settings.erosionRate, -delta);
+				if (nonnegative && amount == 0) continue;
 				sediment = this.erode(index, x, z, amount, sediment);
 			}
-			speed = (float) Math.sqrt(speed * speed + delta * 3.0F);
-			water *= 0.99F;
-			if (Float.isNaN(speed)) speed = 0;
 		}
 		return nearest > PackedErosion.REACH;
 	}

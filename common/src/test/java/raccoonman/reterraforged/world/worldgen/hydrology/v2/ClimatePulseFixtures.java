@@ -48,7 +48,7 @@ public final class ClimatePulseFixtures {
         var explicit = new HydrologyInput(in.originX, in.originZ, in.spacing, in.width, in.height, in.seaLevel,
             in.baseElevation, in.nodeKind, in.owned, in.erodibility, in.rain, p, in.network, in.read,
             in.control, in.threadFactory, in.boundaryMode);
-        String hash = HydrologySolver.solve(explicit).contentHash;
+        String hash = GateFixtures.legacyHash(HydrologySolver.solve(explicit).stored);
         check("explicit flat climate retains the island hash", GateFixtures.PINNED_ISLAND.equals(hash), hash);
     }
 

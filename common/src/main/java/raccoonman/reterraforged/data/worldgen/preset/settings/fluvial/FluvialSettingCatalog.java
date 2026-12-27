@@ -11,6 +11,7 @@ import java.util.stream.IntStream;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSettingDescriptor.SettingImpact;
 
 public final class FluvialSettingCatalog {
@@ -82,7 +83,8 @@ public final class FluvialSettingCatalog {
 		if (key == Key.TIME_BUDGET_SECONDS) {
 			return eagerNeighbors ? new Active() : new Inactive(InactiveReason.NO_EAGER_NEIGHBORS);
 		}
-		if (profile != null && profile.isFast() && ROUND6_FIELDS.contains(key)) {
+		if (profile != null && profile.isFast() && ROUND6_FIELDS.contains(key)
+			&& (key != Key.DENSITY || !RiverPieces.STARTS.on())) {
 			return new Inactive(InactiveReason.BYPASSED_IN_FAST);
 		}
 		return status(key, activeRound6Fields);
@@ -134,11 +136,9 @@ public final class FluvialSettingCatalog {
 		EVOLUTION_SEED(preset("evolutionSeed", Page.MAIN, Layer.BASE_FLOW,
 			new IntegerRange(Integer.MIN_VALUE, Integer.MAX_VALUE, 1, FluvialErosionSettings.DEFAULT_EVOLUTION_SEED),
 			stages(6, "R19"))),
-		WORLD_POLICY(control("fluvialErosion.worldPolicy", Home.PRESET, Page.MAIN, Section.WORLD_CREATION, Layer.MANIFEST,
-			"reterraforged.gui.fluvial.world_policy",
-			new Choice<>(List.of("follows_exploration", "precomputed_set_only"), "follows_exploration",
-				"reterraforged.gui.fluvial.world_policy."), stages(K14_DELTA, "K14"), stages(0, "M1"))),
+		WORLD_POLICY(derived("fluvialErosion.worldPolicy", Home.PRESET, Layer.MANIFEST, stages(K14_DELTA, "K14"), stages(0, "M1"))),
 		FAST_MODE(derived("fluvialErosion.fastMode", Home.PRESET, Layer.NONE, stages(0, "execution"))),
+		EXPLORE_IN_FULL(derived("fluvialErosion.exploreInFull", Home.PRESET, Layer.NONE, stages(0, "execution"))),
 		TIME_BUDGET_SECONDS(control("preparation.timeBudgetSeconds", Home.PREPARE_REQUEST, Page.ADVANCED, Section.PREPARATION,
 			Layer.NONE, "reterraforged.gui.fluvial.prepare.time_budget", new IntegerRange(0, Integer.MAX_VALUE, 1, 0),
 			stages(K14_DELTA, "K14"))),
@@ -206,7 +206,7 @@ public final class FluvialSettingCatalog {
 	public enum Layer { DOMAIN, BASE_FLOW, EVOLUTION, FLUVIAL, MANIFEST, NONE }
 	public enum Home { PRESET, PREPARE_REQUEST, CORE_PROFILE, RECEIPT, EXECUTION_POLICY, PRESENTATION }
 	public enum Page { MAIN, ADVANCED, NONE }
-	public enum Section { WORLD_CREATION, PREPARATION, NONE }
+	public enum Section { PREPARATION, NONE }
 
 	public record Descriptor(String path, Home home, Page page, Section section, Layer firstLayer,
 		Optional<Control> control, List<StageAttribution> attributionStages) {

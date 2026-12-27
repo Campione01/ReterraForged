@@ -297,6 +297,69 @@ class CourseLineTest {
         assertTrue(left >= required - 1e-9 && left < gap(one[0].rows(), high.rows()), "gap " + left);
     }
 
+    /**
+     * Four fields of short rivers round a station have more bands than {@link CourseNeighbours.Nearby} keeps, each field alone has fewer. The
+     * ground belongs to another river where it does so in one of the fields, whether the bands of all of them fit or not.
+     */
+    @Test
+    void aStationWithMoreBandsThanFitIsComparedWithAllOfThem() {
+        var rules = new CourseRules(new ChannelNetwork.Parameters().set("c4Hydraulics", "1"), NODE, new ReadParameters());
+        var own = river(42, WATER, -6, 0, 6, 0);
+        var all = new ArrayList<RiverCourses.River>(List.of(own));
+        var fields = new ArrayList<CourseNeighbours.Nearby>();
+        for (int field = 0; field < 4; field++) {
+            int east = field % 2 == 0 ? -1 : 1, south = field < 2 ? -1 : 1;
+            var rivers = new ArrayList<RiverCourses.River>(List.of(own));
+            for (double z = 40; z < 170; z += WIDTH + 4) {
+                var river = river(field, WATER + 1, east * 3, south * z / NODE, east * 17, south * z / NODE);
+                // The bands of every third river do not move, so that a way may cross one.
+                if (rivers.size() % 3 == 0) river.held().set(0, river.mouth() + 1);
+                rivers.add(river);
+            }
+            all.addAll(rivers.subList(1, rivers.size()));
+            fields.add(new CourseNeighbours(rivers, rules).new Nearby());
+        }
+        var together = new CourseNeighbours(all, rules).new Nearby();
+        var random = new java.util.Random(7);
+        int crowded = 0, roomy = 0, free = 0;
+        int[] alone = new int[fields.size()];
+        for (int round = 0; round < 4_000; round++) {
+            var station = new CourseNeighbours.Station(0, 6 * NODE, rules.farArm(WIDTH), 0, 0, WATER);
+            // Two places of one station, the second one usually farther out.
+            for (double most : new double[] {30, 90}) {
+                double px = most * (2 * random.nextDouble() - 1), pz = most * (2 * random.nextDouble() - 1);
+                double dry = 1 + 1.5 * most * random.nextDouble(), relief = random.nextInt(3);
+                int inFields = 0, last = -1;
+                for (int field = 0; field < fields.size(); field++) {
+                    if (!fields.get(field).taken(station, px, pz, relief, dry)) continue;
+                    inFields++;
+                    last = field;
+                }
+                assertEquals(inFields > 0, together.taken(station, px, pz, relief, dry), px + " " + pz + " " + dry + " " + relief);
+                boolean fits = bandsWithin(all, Math.max(Math.abs(px), Math.abs(pz)) + dry + CourseRules.MAX_GAP_BLOCKS) <= CourseNeighbours.NEARBY_BANDS;
+                if (inFields == 0) free++;
+                else if (fits) roomy++;
+                else crowded++;
+                if (inFields == 1 && !fits) alone[last]++;
+            }
+        }
+        assertTrue(free > 100 && roomy > 100 && crowded > 100, free + " free, " + roomy + " taken among few, " + crowded + " among many");
+        for (int count : alone) assertTrue(count > 10, "taken by one field alone among many: " + Arrays.toString(alone));
+        assertTrue(bandsWithin(all.subList(0, 1 + (all.size() - 1) / 4), 1_000) <= CourseNeighbours.NEARBY_BANDS, "a field alone has too many bands");
+    }
+
+    /** Bands whose box reaches into the square round the origin that ends this far away. */
+    private static int bandsWithin(List<RiverCourses.River> rivers, double blocks) {
+        int bands = 0;
+        for (var river : rivers) {
+            double[] x = river.rows()[0], z = river.rows()[1];
+            for (int i = 0; i + 1 < x.length; i++) {
+                if (Math.min(Math.abs(x[i]), Math.abs(x[i + 1])) <= blocks + WIDTH / 2 && Math.abs(z[i]) <= blocks + WIDTH / 2) bands++;
+            }
+        }
+        return bands;
+    }
+
     /** Level ground as high as the banks. */
     private static class Floor implements CourseLine.Ground {
         @Override public double height(double x, double z) { return BANK; }

@@ -83,6 +83,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCod
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
@@ -425,6 +426,9 @@ class SealedWorldImportTest {
 	void rillCompanionSurvivesEditorImportAndWorldExport(@TempDir Path directory) throws Exception {
 		var request = request(directory.resolve("world"));
 		var identity = FluvialTransportIdentities.active(request);
+		assertEquals("Rill step 0 at (4096, 0) is outside the landmass owned box", assertThrows(RequiredArtifactException.class,
+			() -> export(directory.resolve("foreign"), identity, OWNED_BOX, geometry(request, 0),
+				RillPlan.readOrdered(1, true, true, i -> new RillPlan.Column(4096, 0, 0, 1)))).getMessage());
 		var plan = RillPlan.of(List.of(new RillPlan.Column(0, 0, 120, 121)));
 		var bundle = export(directory.resolve("editor"), identity, OWNED_BOX, geometry(request, 0), plan);
 		var member = readBundleMetadata(bundle).manifest().islands().getFirst();
@@ -622,6 +626,59 @@ class SealedWorldImportTest {
 		assertEquals(before, snapshot(directory), "preflight must not write files");
 	}
 
+	@ParameterizedTest
+	@EnumSource(value = FastMode.class, names = { "FAST", "STANDARD" })
+	void explorationChoiceKeepsPreparedRiversAndSurvivesLaterEdits(FastMode choice, @TempDir Path directory) throws Exception {
+		var request = request(directory.resolve("world"));
+		request.preset().fluvialErosion().worldPolicy = FluvialWorldPolicy.FOLLOWS_EXPLORATION;
+		request.preset().fluvialErosion().exploreInFull = choice == FastMode.STANDARD;
+		var identity = FluvialTransportIdentities.active(request);
+		var dedicated = new FluvialOverlayRequest(request.worldRoot(), ResourceManager.Empty.INSTANCE, DIMENSION, SEED,
+			request.preset(), TestContexts.noise(request.preset()));
+		assertTrue(WorldFluvialRepositoryLoader.needsSpawnPreparation(dedicated, storeRoot(request)));
+		var bundle = export(directory, request, identity, OWNED_BOX);
+		var prepared = readBundleMetadata(bundle).manifest().islands().getFirst();
+		loader(bundle).verify(request);
+		assertFalse(WorldFluvialRepositoryLoader.needsSpawnPreparation(dedicated, storeRoot(request)));
+		var store = openStore(request, identity);
+		assertFalse(request.preset().fluvialErosion().fastMode);
+		assertEquals(choice, store.settings().fastMode());
+		assertEquals(choice == FastMode.FAST, store.settings().effectiveFastMode(false));
+		var spawn = store.seeded().getFirst();
+		assertEquals(ComputationProfile.STANDARD, spawn.profile());
+		assertEquals(prepared.raster().key(), spawn.storedForm().raster());
+		assertEquals(prepared.vectors().key(), spawn.storedForm().vectors());
+		assertEquals(prepared.storedFormHash(), spawn.storedForm().storedFormHash());
+
+		// A saved PRESET omits the fastMode line, as do older settings files.
+		store.saveSettings(store.settings().withFastMode(FastMode.PRESET));
+		forbiddenBundle("restart must leave the world setting alone").verify(request);
+		var reopened = openStore(request, identity);
+		assertEquals(FastMode.PRESET, reopened.settings().fastMode());
+		assertFalse(reopened.settings().effectiveFastMode(false));
+	}
+
+	@Test
+	void fixedDedicatedWorldWithoutABundlePreparesOnlySpawnInTheChosenMode(@TempDir Path directory) throws Exception {
+		var request = request(directory.resolve("world"));
+		var preset = request.preset();
+		preset.fluvialErosion().maximumComputedIslands = 4;
+		var dedicated = new FluvialOverlayRequest(request.worldRoot(), ResourceManager.Empty.INSTANCE, DIMENSION, SEED, preset, TestContexts.noise(preset));
+		assertTrue(WorldFluvialRepositoryLoader.needsSpawnPreparation(dedicated, storeRoot(request)));
+		for (boolean quick : new boolean[] {false, true}) {
+			preset.fluvialErosion().fastMode = quick;
+			var spawn = WorldFluvialBundleExporter.spawnRequest(dedicated);
+			var settings = spawn.preset().fluvialErosion();
+			assertEquals(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY, settings.worldPolicy);
+			assertEquals(quick, settings.fastMode);
+			assertEquals(1, settings.maximumComputedIslands);
+			assertEquals(4, preset.fluvialErosion().maximumComputedIslands);
+			var identity = FluvialTransportIdentities.active(dedicated);
+			assertEquals(identity.terrain(), spawn.inputFingerprint());
+			assertEquals(identity.shaping(), spawn.settingsFingerprint());
+		}
+	}
+
 	@Test
 	void fixedImportUsesOnlySeededCoverageAndRestartNeverConsultsTheBundle(@TempDir Path directory) throws Exception {
 		var request = request(directory.resolve("world"));
@@ -631,7 +688,9 @@ class SealedWorldImportTest {
 		var active = new FluvialOverlayRequest(request.worldRoot(), null, DIMENSION, SEED, request.preset(), TestContexts.noise(request.preset()));
 		var loaded = loader(bundle).open(active);
 		try (var session = assertInstanceOf(FluvialWorldSession.class, loaded.session())) {
+			assertFalse(WorldFluvialRepositoryLoader.needsSpawnPreparation(active, storeRoot(request)));
 			assertEquals(FluvialWorldPolicy.PRECOMPUTED_SET_ONLY, session.policy());
+			assertEquals(FastMode.PRESET, session.store().settings().fastMode());
 			assertEquals(identity, session.store().world().seal().identity());
 			var entry = session.store().seeded().getFirst();
 			assertEquals(List.of(bundle.domainId()), session.store().seeded().stream().map(LandmassEntry::domainId).toList());
@@ -754,10 +813,13 @@ class SealedWorldImportTest {
 		var source = request(directory.resolve("source-world"));
 		source.preset().fluvialErosion().worldPolicy = FluvialWorldPolicy.FOLLOWS_EXPLORATION;
 		source.preset().fluvialErosion().fastMode = true;
+		source.preset().fluvialErosion().exploreInFull = futureMode == FastMode.STANDARD;
 		var identity = FluvialTransportIdentities.active(source);
 		var editor = export(directory.resolve("editor"), source, identity, OWNED_BOX);
 		loader(editor).verify(source);
 		var store = openStore(source, identity);
+		assertEquals(futureMode == FastMode.STANDARD ? FastMode.STANDARD : FastMode.FAST, store.settings().fastMode());
+		assertEquals(futureMode != FastMode.STANDARD, store.settings().effectiveFastMode(true));
 		store.saveSettings(store.settings().withFastMode(futureMode));
 		var geometry = geometry(source, EXPLORED_X);
 		var descriptor = geometry.descriptor();
@@ -903,6 +965,7 @@ class SealedWorldImportTest {
 
 			var dedicated = new FluvialOverlayRequest(directory.resolve("dedicated-world"), resources, DIMENSION, SEED,
 				source.preset(), TestContexts.noise(source.preset()));
+			assertFalse(WorldFluvialRepositoryLoader.needsSpawnPreparation(dedicated, storeRoot(dedicated)));
 			var loaded = WorldFluvialRepositoryLoader.standard().open(dedicated);
 			try (var session = assertInstanceOf(ExploredLandscape.class, loaded.session())) {
 				assertSnapshotInstalled(snapshot, bundle, session.store());
@@ -974,7 +1037,7 @@ class SealedWorldImportTest {
 		assertEquals(snapshot.islands().stream().map(WorldFluvialManifestV4.Island::domainId).toList(),
 			entries.stream().map(LandmassEntry::domainId).toList());
 		assertEquals(snapshot.identity(), installed.world().seal().identity());
-		assertEquals(snapshot.fastMode(), installed.settings().fastMode());
+		assertEquals(snapshot.fastMode() == FastMode.PRESET ? FastMode.FAST : snapshot.fastMode(), installed.settings().fastMode());
 		assertEquals(snapshot.fastMode() != FastMode.STANDARD, installed.settings().effectiveFastMode(true));
 		var descriptorCodec = new DomainArtifactSerializer();
 		for (int index = 0; index < entries.size(); index++) {

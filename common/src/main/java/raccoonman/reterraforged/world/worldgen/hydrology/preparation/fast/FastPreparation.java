@@ -22,7 +22,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverFans;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLevees;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SparseColumn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -42,8 +45,10 @@ public final class FastPreparation {
 	 * traversal that needs more tells the owner of its stack ({@link FastRealistic.StackOwner}).
 	 */
 	public static final int BYTES_PER_NODE = WORDS * Float.BYTES + FLAGS + TERRAIN_BYTES;
-	/** The same once the stored form is complete: the input, the state, the routing, the tiles and the rivers. */
+	/** The same once the stored form is complete: the input, the state, the routing, the tiles and the rivers, without a river table. */
 	public static final int KEPT_BYTES_PER_NODE = 66;
+	/** Forecast before the lines exist. The pack reserves the actual rows and types separately. */
+	private static final int TABLE_BYTES_PER_NODE = 1;
 	private static final PreparedPacker PACKER = FrozenCorePacking::pack;
 
 	private FastPreparation() {
@@ -69,10 +74,12 @@ public final class FastPreparation {
 		if (routed.runoffReceipt() != null) statistics.put("climateRunoff", routed.runoffReceipt());
 		input.control.progress("stored form", 0.0);
 		var stored = pack(input, fast);
+		if (terrain.fans != null) RiverFans.release(terrain, input.control);
 		// The deltas find room where the packed columns were.
 		routed = null;
 		fast = null;
 		if (rivers != null) stored = withDeltas(input, stored, rivers, statistics);
+		// Place of RiverPieces.MOUTHS: after the deltas, which choose their mouths first.
 		var result = FrozenCorePacking.result(stored, statistics);
 		input.control.check();
 		input.control.progress("stored form", 1.0);
@@ -81,7 +88,12 @@ public final class FastPreparation {
 
 	/** Heap bytes that these regions leave empty behind the columns of a solve, those of the climate and of the stored lake numbers included. */
 	public static long endBytes(int nodes, HeapRegions regions) {
-		return (WORDS + 1) * regions.end((long) Float.BYTES * nodes) + regions.end((long) Short.BYTES * nodes) + FLAGS * regions.end(nodes);
+		return (WORDS + 1) * regions.end((long) Float.BYTES * nodes) + regions.end((long) Short.BYTES * nodes) + FLAGS * regions.end(nodes)
+			+ startBytes(nodes, regions);
+	}
+
+	static long startBytes(int nodes, HeapRegions regions) {
+		return RiverPieces.STARTS.on() ? regions.array(Long.BYTES * Math.ceilDiv((long) nodes, Long.SIZE)) : 0;
 	}
 
 	/**
@@ -97,14 +109,19 @@ public final class FastPreparation {
 		return RiverDeltas.enabled() ? Math.max(solve, keptBytes(nodes, regions) + RiverDeltas.mostBytes(spacing)) : solve;
 	}
 
+	/** {@link #KEPT_BYTES_PER_NODE} with the river table, where new landmasses get one. */
+	public static int keptBytesPerNode() { return KEPT_BYTES_PER_NODE + (RiverPieces.table() ? TABLE_BYTES_PER_NODE : 0); }
+
 	/** Heap bytes once the stored form is complete. */
-	private static long keptBytes(int nodes, HeapRegions regions) { return (long) KEPT_BYTES_PER_NODE * nodes + endBytes(nodes, regions); }
+	private static long keptBytes(int nodes, HeapRegions regions) { return (long) keptBytesPerNode() * nodes + endBytes(nodes, regions); }
 
 	/** The deltas follow when everything of the solve but the kept columns has gone. */
 	private static StoredForm withDeltas(HydrologyInput input, StoredForm stored, RiverDeltas.Rivers rivers, Map<String, Object> statistics) {
 		int nodes = input.width * input.height;
-		long kept = keptBytes(nodes, ErosionSolver.regions(input.control)) + FluvialReader.publicationReaderBytes(stored);
-		long room = (long) BYTES_PER_NODE * nodes + endBytes(nodes, ErosionSolver.regions(input.control)) - kept;
+		var regions = ErosionSolver.regions(input.control);
+		long table = stored.vectors.table == null ? 0L : stored.vectors.table.bytes();
+		long kept = (long) KEPT_BYTES_PER_NODE * nodes + endBytes(nodes, regions) + FluvialReader.publicationReaderBytes(stored);
+		long room = (long) BYTES_PER_NODE * nodes + endBytes(nodes, regions) - kept - table;
 		var owner = input.control instanceof FastRealistic.StackOwner account ? account : null;
 		return RiverDeltas.grow(input, stored, rivers, List.of(), new RiverDeltas.Account() {
 			@Override public boolean takeIfFree(long bytes) {
@@ -130,12 +147,13 @@ public final class FastPreparation {
 		input.read.asMap().forEach((name, value) -> read.set(name, String.valueOf(value)));
 		read.riserWidth = ReadParameters.DEFAULT_RISER_WIDTH;
 		read.heldBetweenRivers = fast.network().params.naturalCourses;
+		read.floorShore = fast.terrain().floorRule != null;
 		read.biomeRiverBeds = fast.network().params.naturalCourses;
 		var header = new StoredForm.Header(input.originX, input.originZ, input.spacing,
 			input.width, input.height, input.seaLevel, read);
-		var shore = fast.network().params.naturalCourses ? ShoreDeposits.of(input, fast) : ShoreDeposits.NONE;
+		var shore = (fast.network().params.naturalCourses || fast.terrain().fans != null) ? ShoreDeposits.of(input, fast) : ShoreDeposits.NONE;
 		return PACKER.pack(header, fast.terrain(), fast.network(), fast.correction(), fast.surface(),
-			fast.flags(), fast.lakes(), fast.rock(), shore, input.control);
+			fast.flags(), fast.lakes(), fast.rock(), shore, input);
 	}
 
 	/**
@@ -152,6 +170,13 @@ public final class FastPreparation {
 
 		static ShoreDeposits of(HydrologyInput input, FastRealistic.Result fast) {
 			byte[] flags = fast.flags(), details = null;
+			var fans = fast.terrain().fans;
+			if (fans != null) {
+				details = new byte[flags.length];
+				for (int i = fans.next(0); i >= 0; i = fans.next(i + 1)) details[i] = StoredForm.CORRIDOR;
+				if (!fast.network().params.naturalCourses) return new ShoreDeposits(details, null);
+			}
+			details = RiverLevees.details(input, fast.terrain(), flags, details);
 			SparseColumn laid = null;
 			for (int i = 0; i < flags.length; i++) {
 				if ((i & 0xffff) == 0) input.control.check();
@@ -160,13 +185,13 @@ public final class FastPreparation {
 				if (!(raised > 0F) || (flags[i] & (StoredForm.OCEAN | StoredForm.OUTSIDE | StoredForm.LAKE | StoredForm.FILLED)) != 0
 					|| !besideSea(flags, input.width, input.height, i)) continue;
 				if (laid == null) {
-					details = new byte[flags.length];
+					if (details == null) details = new byte[flags.length];
 					laid = new SparseColumn(flags.length, 0F);
 				}
-				details[i] = StoredForm.RAISED;
+				details[i] |= StoredForm.RAISED;
 				laid.set(i, raised);
 			}
-			return laid == null ? NONE : new ShoreDeposits(details, laid);
+			return details == null ? NONE : new ShoreDeposits(details, laid);
 		}
 
 		private static boolean besideSea(byte[] flags, int width, int height, int node) {
@@ -192,7 +217,7 @@ public final class FastPreparation {
 	private interface PreparedPacker {
 		StoredForm pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
 			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock, ShoreDeposits shore,
-			SolveControl control);
+			HydrologyInput input);
 	}
 
 	/** Temporary access to frozen v2 packers until HydrologyResult.packPrepared is available. */
@@ -219,14 +244,15 @@ public final class FastPreparation {
 
 		private static StoredForm pack(StoredForm.Header header, ErosionState state, ChannelNetwork network,
 			float[] correction, float[] elevation, byte[] flags, short[] lake, byte[] rock, ShoreDeposits shore,
-			SolveControl control) {
+			HydrologyInput input) {
+			var control = input.control;
 			try {
 				control.check();
 				var tiles = (StoredForm.Tile[]) BUILD_TILES.invokeExact(header, correction, elevation, flags, lake, rock,
 					(byte[]) null, shore.details(), shore.laid());
 				control.check();
 				var vectors = (ChannelVectors) BUILD_VECTORS.invokeExact(network, state, header.read, header.originX, header.originZ);
-				return new StoredForm(header, tiles, vectors);
+				return RiverTable.lay(new StoredForm(header, tiles, vectors), network, input);
 			} catch (RuntimeException | Error failure) {
 				throw failure;
 			} catch (Throwable failure) {

@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseData;
 import raccoonman.reterraforged.data.worldgen.preset.PresetTerrainTypeNoise;
@@ -26,12 +28,15 @@ import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Blender;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.IslandBlender;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.fakewater.FakeWaterBiomeResolver;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.ArchipelagoPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.OceanPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.provider.TerrainProvider;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionCrossFade;
@@ -47,11 +52,22 @@ import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.util.Seed;
 
-public record Heightmap(CellPopulator terrain, CellPopulator region, Continent continent, Climate climate, Levels levels, ControlPoints controlPoints, float terrainFrequency, Noise beachNoise, FakeWaterBiomeResolver fakeWaterBiomeResolver, boolean skipsIslandRivers, float shoreDepth, boolean unclampedSeabed, CoastalProfile coastalProfile, OceanCoverage oceanCoverage) {
+/** @param managedLand the recipes of the land's regions in a world whose biomes RTF manages, null in any other */
+public record Heightmap(CellPopulator terrain, CellPopulator region, Continent continent, Climate climate, Levels levels, ControlPoints controlPoints, float terrainFrequency, Noise beachNoise, FakeWaterBiomeResolver fakeWaterBiomeResolver, boolean skipsIslandRivers, float shoreDepth, boolean unclampedSeabed, CoastalProfile coastalProfile, OceanCoverage oceanCoverage, @Nullable RegionSelector managedLand, @Nullable TerrainCeiling ceiling) {
+
+	public Heightmap(CellPopulator terrain, CellPopulator region, Continent continent, Climate climate, Levels levels, ControlPoints controlPoints, float terrainFrequency, Noise beachNoise, FakeWaterBiomeResolver fakeWaterBiomeResolver, boolean skipsIslandRivers, float shoreDepth, boolean unclampedSeabed, CoastalProfile coastalProfile, OceanCoverage oceanCoverage, @Nullable RegionSelector managedLand) {
+		this(terrain, region, continent, climate, levels, controlPoints, terrainFrequency, beachNoise, fakeWaterBiomeResolver,
+			skipsIslandRivers, shoreDepth, unclampedSeabed, coastalProfile, oceanCoverage, managedLand, null);
+	}
 
 	@FunctionalInterface
 	public interface OceanCoverage {
 		boolean submerged(int x0, int z0, int x1, int z1);
+	}
+
+	public Heightmap(CellPopulator terrain, CellPopulator region, Continent continent, Climate climate, Levels levels, ControlPoints controlPoints, float terrainFrequency, Noise beachNoise, FakeWaterBiomeResolver fakeWaterBiomeResolver, boolean skipsIslandRivers, float shoreDepth, boolean unclampedSeabed, CoastalProfile coastalProfile, OceanCoverage oceanCoverage) {
+		this(terrain, region, continent, climate, levels, controlPoints, terrainFrequency, beachNoise, fakeWaterBiomeResolver,
+			skipsIslandRivers, shoreDepth, unclampedSeabed, coastalProfile, oceanCoverage, null);
 	}
 
 	public Heightmap(CellPopulator terrain, CellPopulator region, Continent continent, Climate climate, Levels levels, ControlPoints controlPoints, float terrainFrequency, Noise beachNoise, FakeWaterBiomeResolver fakeWaterBiomeResolver, boolean skipsIslandRivers, float shoreDepth, boolean unclampedSeabed, CoastalProfile coastalProfile) {
@@ -117,10 +133,10 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
 	public void applyLatticeTerrain(Cell cell, float x, float z) {
 		if (this.coastalProfile == null) {
 			this.applyTerrain(cell, x, z);
-			return;
+		} else {
+			this.sampleTerrainHeight(cell, x, z);
+			this.finishTerrain(cell, x, z);
 		}
-		this.sampleTerrainHeight(cell, x, z);
-		this.finishTerrain(cell, x, z);
 	}
 
 	private void sampleTerrainHeight(Cell cell, float x, float z) {
@@ -142,6 +158,7 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
 		}
 		this.region.apply(cell, x, z);
 		this.terrain.apply(cell, x * this.terrainFrequency, z * this.terrainFrequency);
+		if (this.ceiling != null) cell.height = this.ceiling.apply(cell.height);
 		if (this.coastalProfile == null) {
 			// These inputs belong to the coastal profile only. Preserve the opt-out cell state.
 			cell.coastalIslandRelief = 0.0F;
@@ -219,11 +236,25 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
         this.climate.apply(cell, x, z, applyClimate);
         this.fakeWaterBiomeResolver.apply(cell);
 
-        if(cell.riverMask >= riverValleyThreshold && cell.macroBiomeId > 0.5F) { 
+        if(cell.riverMask >= riverValleyThreshold && cell.macroBiomeId > 0.5F) {
         	cell.weirdness = -cell.weirdness;
         }
 	}
-	
+
+	/**
+	 * Whether a column lies on a volcano. Its upper flank and the rim of its crater carry the tag of flat land, and near the sea and at a
+	 * lake that of the shore; only a world whose biomes RTF manages tells them from other land with these tags.
+	 */
+	public boolean isVolcano(Cell cell) {
+		return cell.terrain.isVolcano() || this.managedLand != null && isTagOfAnyRegion(cell.terrain)
+			&& this.managedLand.get(cell.terrainRegionId) instanceof VolcanoPopulator;
+	}
+
+	/** Not river, wetland and mountain chain: these are lands of their own, whatever region they cross. */
+	private static boolean isTagOfAnyRegion(Terrain terrain) {
+		return terrain == TerrainType.FLATS || terrain == TerrainType.COAST || terrain == TerrainType.BEACH || terrain == TerrainType.LAKE;
+	}
+
 	public static Heightmap make(GeneratorContext ctx) {
     	HolderGetter<Noise> noiseLookup = ctx.noiseLookup;
     	
@@ -233,7 +264,6 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
 
         TerrainSettings terrainSettings = preset.landforms();
         TerrainSettings.General general = terrainSettings.general;
-        float globalVerticalScale = general.globalVerticalScale;
         
         Seed regionWarp = ctx.seed.offset(8934);
         int regionWarpScale = 400;
@@ -261,9 +291,11 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
         Noise ground = PresetNoiseData.getNoise(noiseLookup, PresetTerrainTypeNoise.GROUND);
         
         var landRecipes = TerrainProvider.generateTerrain(ctx.seed, terrainSettings, regionConfig, levels, noiseLookup,
-            preset.rulesVersion() >= WorldRules.MIXTURE_SCALES);
-        RegionSelector terrainRegions = new RegionSelector(landRecipes);
-        CellPopulator terrainRegionBorders = Populators.makeBorder(ctx.seed, ground, terrainSettings.plains, terrainSettings.steppe, globalVerticalScale);
+            preset.rulesVersion() >= WorldRules.MIXTURE_SCALES, preset.rulesVersion() >= WorldRules.CENTRED_VOLCANOES
+                ? new VolcanoPopulator.Placement(regionModule, general.globalHorizontalScale, world.properties.worldHeight) : null);
+        RegionSelector terrainRegions = new RegionSelector(landRecipes,
+			TerrainProvider.mountainRegions(landRecipes, ctx.seed, terrainSettings, ground));
+        CellPopulator terrainRegionBorders = Populators.makeBorder(ctx.seed, ground, terrainSettings.plains, terrainSettings.steppe, general.globalVerticalScale);
         CellPopulator terrainBlend = new RegionLerper(terrainRegionBorders, terrainRegions);
         RegionCrossFade regionCrossFade = null;
         if (general.crossFadeRegionBorders) {
@@ -271,14 +303,28 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
             region = regionCrossFade.locator();
             terrainBlend = regionCrossFade;
         }
-        CellPopulator mountains = Populators.makeMountainChain(mountainSeed, ground, terrainSettings.mountains, terrainSettings.general.legacyMountainScaling ? 1.0F : terrainSettings.mountains.horizontalScale * 2.25F, terrainSettings.general.legacyMountainScaling ? globalVerticalScale : globalVerticalScale * terrainSettings.mountains.verticalScale, general.fancyMountains, general.legacyMountainScaling);
+		float variation = NoiseUtil.clamp(general.regionalMountainVariation, 0.0F, 1.0F);
+		var center = chain(mountainSeed, ground, general, terrainSettings.mountains, 0.65F);
+		CellPopulator mountains = center;
+		TerrainCeiling ceiling = null;
+		if (variation > 0.0F) {
+			Seed extra = mountainSeed.offset(719);
+			var low = chain(extra, ground, general, RegionalMountainPopulator.profile(terrainSettings.mountains, -variation),
+				general.extendedRelief ? 0.65F + 0.20F * variation : 0.65F);
+			var high = chain(extra, ground, general, RegionalMountainPopulator.profile(terrainSettings.mountains, variation),
+				general.extendedRelief ? 0.65F - 0.25F * variation : 0.65F);
+			if (general.extendedRelief) ceiling = TerrainCeiling.make(world.properties);
+			float maximum = ceiling == null ? Math.max(0.0F, world.properties.worldHeight / (float) levels.worldHeight) : Float.POSITIVE_INFINITY;
+			mountains = new RegionalMountainPopulator(new RegionalMountainPopulator.Region(low, center, high), maximum);
+		}
         Continent continent = world.continent.continentType.create(ctx.seed, ctx);
         Climate climate = Climate.make(continent, ctx);
         Blender land = new Blender(mountainShape, terrainBlend, mountains, 0.3F, 0.8F, 0.575F);
         
         boolean unclampedSeabed = world.properties.seabedMode == SeabedMode.UNCLAMPED;
         float seabedLimit = unclampedSeabed ? levels.scale(-Math.max(0, world.properties.worldDepth)) : 0.0F;
-        OceanPopulator deepOcean = Populators.makeDeepOcean(ctx.seed.next(), levels.water, world.properties.oceanDepth, seabedLimit);
+        int oceanDepth = preset.oceanDepth();
+        OceanPopulator deepOcean = Populators.makeDeepOcean(ctx.seed.next(), levels.water, oceanDepth, seabedLimit);
         CellPopulator shallowOcean = Populators.makeShallowOcean(ctx.levels);
         CellPopulator coast = Populators.makeCoast(ctx.levels);
         
@@ -289,7 +335,8 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
         
         IslandSettings islands = ctx.preset.island();
         ArchipelagoPopulator archipelago = islands.enableArchipelago
-            ? new ArchipelagoPopulator(islands, ctx.levels, controlPoints, ctx.seed.offset(764321).root()) : null;
+            ? new ArchipelagoPopulator(islands, ctx.levels, controlPoints, ctx.seed.offset(764321).root(),
+				preset.rulesVersion() >= WorldRules.ISLAND_OUTLINE, general.extendedRelief) : null;
         if (archipelago != null) {
             // offset() leaves ctx.seed untouched; LEGACY ignores the salt (IslandGenerationPolicy.seedSalt).
             terrain = new IslandBlender(terrain, archipelago, ctx.levels);
@@ -311,9 +358,9 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
         }
         OceanCoverage oceanCoverage = null;
         if (continent instanceof AdvancedContinentGenerator advanced
-                && Populators.deepOceanIsSubmerged(levels.water, world.properties.oceanDepth)) {
+                && Populators.deepOceanIsSubmerged(levels.water, oceanDepth)) {
             float water = levels.water, deep = controlPoints.deepOcean, shallow = controlPoints.shallowOcean;
-            float upper = Populators.deepOceanUpper(water, world.properties.oceanDepth);
+            float upper = Populators.deepOceanUpper(water, oceanDepth);
             float shelf = Math.max(upper, Math.max(0, levels.water(-7))) + 32 * Math.ulp(4 * water);
             boolean wholeShelf = deep < shallow && shelf <= water;
             oceanCoverage = (x0, z0, x1, z1) -> {
@@ -327,12 +374,19 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
             };
             oceanCoverage = new InlandTerrainBounds(oceanCoverage, terrain, region, advanced, levels, controlPoints,
                 terrainFrequency, beachNoise, regionModule, terrainRegions, terrainRegionBorders, mountains, land,
-                landRecipes, archipelago, coastalProfile, legacyShoreDepth, regionCrossFade, upper);
+                landRecipes, archipelago, coastalProfile, legacyShoreDepth, regionCrossFade, upper, ceiling);
         }
         return new Heightmap(terrain, region, continent, climate, levels, controlPoints, terrainFrequency, beachNoise,
-            fakeWaterBiomeResolver, HydrologyPolicy.skipsIslandRivers(islands), legacyShoreDepth, unclampedSeabed, coastalProfile, oceanCoverage);
+            fakeWaterBiomeResolver, HydrologyPolicy.skipsIslandRivers(islands), legacyShoreDepth, unclampedSeabed, coastalProfile, oceanCoverage,
+            preset.managesBiomes() ? terrainRegions : null, ceiling);
 	}
 	
+	private static TerrainPopulator chain(Seed seed, Noise ground, TerrainSettings.General general, TerrainSettings.Terrain terrain, float erosion) {
+		boolean legacy = general.legacyMountainScaling;
+		return Populators.makeMountainChain(seed, ground, terrain, legacy ? 1.0F : terrain.horizontalScale * 2.25F,
+			legacy ? general.globalVerticalScale : general.globalVerticalScale * terrain.verticalScale, general.fancyMountains, legacy, erosion);
+	}
+
 	/** Below the land blender, neither ocean terrain nor the archipelago reads region fields. */
 	record CoastalRegion(CellPopulator located, ControlPoints controlPoints) implements CellPopulator {
 		@Override

@@ -42,6 +42,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
@@ -656,6 +657,47 @@ class FluvialWaterPlacementTest {
 		assertEquals(0, FluvialWaterPlacement.fillToFloors(counting, off, STONE));
 		assertEquals(0, lookups.calls + counting.reads + counting.writes, "nothing is read without an overlay");
 		System.out.println("[water] fill: dip at " + dry[0] + "," + dry[1] + " floor " + dry[2] + " filled with " + filled + " blocks");
+	}
+
+	@Test
+	void dryGulliesOpenOnlyTheNativeColumnBeforeSurfaceDressing() throws Exception {
+		int bed = levels.waterY + 8;
+		var gullies = RillPlan.readOrdered(5, true, true,
+			i -> new RillPlan.Column(4 + i, 3, bed, bed, RillPlan.Role.DRY_GULLY));
+		var context = context(new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return x >= 4 && x <= 8 && z == 3; }
+			@Override public void mark(Cell cell, float x, float z) {
+				var column = gullies.at((int) x, (int) z);
+				if (column != null) FluvialMarks.rill(cell, column, levels.scale(column.waterY()));
+			}
+			@Override public boolean compose(Cell cell, float x, float z) {
+				cell.height = (bed + 2.5F) / levels.worldHeight;
+				this.mark(cell, x, z);
+				return true;
+			}
+		});
+		var chunk = emptyChunk(0, 0);
+		var pos = new BlockPos.MutableBlockPos();
+		for (int x = 3; x <= 9; x++) {
+			for (int y = bed; y <= bed + 2; y++) chunk.setBlockState(pos.set(x, y, 3), STONE, false);
+		}
+		chunk.setBlockState(pos.set(5, bed + 1, 3), Blocks.BEDROCK.defaultBlockState(), false);
+		chunk.setBlockState(pos.set(6, bed + 1, 3), Blocks.WATER.defaultBlockState(), false);
+		chunk.setBlockState(pos.set(7, bed + 3, 3), STONE, false);
+		chunk.setBlockState(pos.set(8, bed + 1, 3), Blocks.OAK_PLANKS.defaultBlockState(), false);
+
+		assertEquals(0, FluvialWaterPlacement.fillToFloors(chunk, context, STONE), "no dips to fill");
+		assertTrue(FluvialWaterPlacement.plan(context, 0, 0).isEmpty(), "dry cuts need no water plan");
+		assertSame(STONE, chunk.getBlockState(pos.set(4, bed, 3)));
+		assertTrue(chunk.getBlockState(pos.set(4, bed + 1, 3)).isAir());
+		assertTrue(chunk.getBlockState(pos.set(4, bed + 2, 3)).isAir());
+		for (int x : new int[]{3, 5, 6, 7, 8, 9}) {
+			assertSame(STONE, chunk.getBlockState(pos.set(x, bed + 2, 3)), "intact ground at x=" + x);
+		}
+		assertTrue(chunk.getBlockState(pos.set(5, bed + 1, 3)).is(Blocks.BEDROCK));
+		assertTrue(chunk.getBlockState(pos.set(6, bed + 1, 3)).is(Blocks.WATER));
+		assertSame(STONE, chunk.getBlockState(pos.set(7, bed + 3, 3)));
+		assertTrue(chunk.getBlockState(pos.set(8, bed + 1, 3)).is(Blocks.OAK_PLANKS));
 	}
 
 	@Test

@@ -26,10 +26,18 @@ final class ValleyFlood {
      */
     static ValleyFlood withoutEnds(int edge, SolveControl control) { return new ValleyFlood(edge, control, false); }
 
+    static ValleyFlood overLevels(int edge, SolveControl control, float[] levels) {
+        return new ValleyFlood(edge, control, false, levels);
+    }
+
     private ValleyFlood(int edge, SolveControl control, boolean ends) {
+        this(edge, control, ends, new float[edge * edge]);
+    }
+
+    private ValleyFlood(int edge, SolveControl control, boolean ends, float[] levels) {
         this.edge = edge;
         this.control = control;
-        level = new float[edge * edge];
+        level = levels;
         heap = new int[level.length];
         outlet = new int[level.length];
         end = ends ? new int[level.length] : null;

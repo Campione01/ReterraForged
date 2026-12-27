@@ -24,6 +24,12 @@ final class EpochColumns {
         this.lendsToFlow = lendsToFlow;
     }
 
+    EpochColumns(int size, float[] heights, byte[] marks) {
+        this(size, false);
+        this.heights = heights;
+        this.marks = marks;
+    }
+
     /** One float per node. The flow has it from its solve to the end of the epoch. */
     float[] heights() {
         checkNotLent();

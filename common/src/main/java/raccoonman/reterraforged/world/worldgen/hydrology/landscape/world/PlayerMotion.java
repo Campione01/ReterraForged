@@ -21,7 +21,10 @@ final class PlayerMotion {
 	static final double TICKS_PER_SECOND = 20.0;
 
 	/** One player where the game has them now: an id, the level they are in, and their block position. */
-	record Sample(Object player, Object level, double x, double z) {
+	record Sample(Object player, Object level, double x, double z, int viewBlocks) {
+		Sample(Object player, Object level, double x, double z) {
+			this(player, level, x, z, -1);
+		}
 	}
 
 	private record Seen(Object level, double x, double z, long tick) {
@@ -45,7 +48,7 @@ final class PlayerMotion {
 					velocityX = velocityZ = 0.0;
 				}
 			}
-			players.add(new StartAhead.Player(sample.x(), sample.z(), velocityX, velocityZ));
+			players.add(new StartAhead.Player(sample.x(), sample.z(), velocityX, velocityZ, sample.viewBlocks()));
 		}
 		this.seen.keySet().retainAll(present);
 		return players;

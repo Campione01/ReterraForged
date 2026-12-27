@@ -115,7 +115,7 @@ class FoundationSideReadTest {
 
     private record Run(int z, int left, int right, Kind kind, boolean unattached) {}
     private record Side(ChangeSet.Identity id, ArtifactFingerprint digest, RillPlan rills, int units,
-                        List<BaseOverridePage> bases, Bounds frame, List<Run> runs, byte[] canonical, byte[] proof) {}
+                        List<BaseOverridePage> bases, Bounds frame, List<Run> runs, byte[] canonical, byte[] proof, byte[] facts) {}
 
     /** The service publishes the five ordinary artifacts before the test relinquishes this one prepared input. */
     private static final class LiveSolve implements AutoCloseable {
@@ -198,7 +198,7 @@ class FoundationSideReadTest {
             try (var file = FileChannel.open(path, CREATE_NEW, WRITE)) {
                 var digest = prepared.writeChunked(file, raster, solved, id, bases, ArtifactLimits.TEST,
                     HydrologyParallelism.direct(), () -> false);
-                return new Side(id, digest, computed.rills(), units, bases, frame, runs, canonical, proof);
+                return new Side(id, digest, computed.rills(), units, bases, frame, runs, canonical, proof, form.adaptiveFacts().encode());
             }
         }
 
@@ -275,7 +275,9 @@ class FoundationSideReadTest {
     }
 
     private static void compare(FluvialReader old, FluvialReader shared, Side side) {
-        assertArrayEquals(old.adaptiveFacts().encode(), shared.adaptiveFacts().encode());
+        // The formal reader has let go of the leaves of its coverage, so all facts are compared with those of the solve.
+        assertArrayEquals(side.facts(), shared.adaptiveFacts().encode());
+        assertArrayEquals(old.adaptiveFacts().compactRemainder().encode(), shared.adaptiveFacts().compactRemainder().encode());
         assertEquals(old.adaptiveFacts().blockFacts().columns(), shared.adaptiveFacts().blockFacts().columns());
         var exact = shared.exactCoverage();
         assertEquals(side.frame(), exact.bounds());

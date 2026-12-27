@@ -7,7 +7,7 @@ public final class LandmassUnavailableException extends RuntimeException {
 	private static final long serialVersionUID = 1L;
 	private final long requiredHeapBytes;
 	private final transient MemoryNeed need;
-	private enum Kind { OTHER, ARC_STORAGE, MEMORY, SERVER_STOPS }
+	private enum Kind { OTHER, ARC_STORAGE, MEMORY, MEMORY_TO_OPEN, SERVER_STOPS }
 	private final Kind kind;
 
 	public LandmassUnavailableException(String message) {
@@ -58,8 +58,19 @@ public final class LandmassUnavailableException extends RuntimeException {
 		return new LandmassUnavailableException(message, cause, -1L, MemoryNeed.UNKNOWN, Kind.MEMORY);
 	}
 
+	/** The landmass has just been stored, and what this memory refusal was for is only its opening. */
+	static LandmassUnavailableException opening(LandmassUnavailableException refusal) {
+		return new LandmassUnavailableException("It is stored, but there is no memory to open it: " + refusal.getMessage(), refusal,
+			refusal.requiredHeapBytes, refusal.memoryNeed(), Kind.MEMORY_TO_OPEN);
+	}
+
+	/** Whether it is stored as this computation has solved it, and nothing has to be computed again. */
+	boolean landmassStored() {
+		return this.kind == Kind.MEMORY_TO_OPEN;
+	}
+
 	public boolean memoryRefusal() {
-		return this.kind == Kind.MEMORY;
+		return this.kind == Kind.MEMORY || this.kind == Kind.MEMORY_TO_OPEN;
 	}
 
 	/** -1 when no byte threshold is known, including for a heap forecast. */

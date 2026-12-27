@@ -9,6 +9,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionForcing;
 import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata.Model;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 
 class CanonicalSettingsFingerprintTest {
@@ -38,6 +39,31 @@ class CanonicalSettingsFingerprintTest {
     @Test
     void theDeltaRuleIsNamedInTheIdentity() {
         isNamedInTheIdentity("riverDeltas", "rtf.fluvial.deltas");
+    }
+
+    @Test
+    void aRiverPieceIsNamedInTheIdentityWhereItIsOn() {
+        var settings = TestContexts.preset().fluvialErosion();
+        for (var piece : RiverPieces.values()) {
+            String property = "rtf.fluvial." + piece.key(), given = System.getProperty(property);
+            try {
+                System.setProperty(property, "false");
+                assertFalse(piece.on(), piece.key());
+                assertFalse(CanonicalSettingsFingerprint.modelOverrides(Model.active()).has(piece.key()));
+                var without = CanonicalSettingsFingerprint.of(settings);
+                var control = CanonicalSettingsFingerprint.of(settings, ErosionForcing.A);
+                var input = FluvialInputFingerprint.settings(settings, ErosionForcing.A);
+                System.clearProperty(property);
+                assertTrue(piece.on(), piece.key());
+                assertTrue(CanonicalSettingsFingerprint.modelOverrides(Model.active()).get(piece.key()).getAsBoolean());
+                assertNotEquals(without, CanonicalSettingsFingerprint.of(settings), piece.key());
+                assertNotEquals(control, CanonicalSettingsFingerprint.of(settings, ErosionForcing.A), piece.key());
+                assertNotEquals(input, FluvialInputFingerprint.settings(settings, ErosionForcing.A), piece.key());
+            } finally {
+                if (given == null) System.clearProperty(property);
+                else System.setProperty(property, given);
+            }
+        }
     }
 
     private static void isNamedInTheIdentity(String entry, String property) {

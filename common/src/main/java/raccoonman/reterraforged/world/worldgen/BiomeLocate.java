@@ -105,7 +105,18 @@ public final class BiomeLocate {
 	}
 
 	private record Column(BiomeSource biomes, Climate.Sampler climate, int x, int z) {
+		/** A glance passes over what cannot match. A match counts as the world will have it. */
 		@Nullable Pair<BlockPos, Holder<Biome>> match(Set<Holder<Biome>> wanted, int[] heights) {
+			try (var glance = HydrologySearch.glance()) {
+				while (this.first(wanted, heights) == null) {
+					var next = HydrologySearch.alternatives();
+					if (next == null || !next.advance()) return null;
+				}
+			}
+			return this.first(wanted, heights);
+		}
+
+		private @Nullable Pair<BlockPos, Holder<Biome>> first(Set<Holder<Biome>> wanted, int[] heights) {
 			for (int y : heights) {
 				Holder<Biome> biome = this.biome(y);
 				if (wanted.contains(biome)) return Pair.of(new BlockPos(this.x, y, this.z), biome);

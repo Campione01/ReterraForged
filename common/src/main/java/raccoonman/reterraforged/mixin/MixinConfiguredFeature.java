@@ -46,12 +46,19 @@ class MixinConfiguredFeature {
 	private void reterraforged$keepTrunksAndRocksOutOfRivers(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin, CallbackInfoReturnable<Boolean> callback) {
 		Feature<?> feature = this.feature;
 		if((feature instanceof TreeFeature || feature instanceof AbstractHugeMushroomFeature || feature instanceof BlockBlobFeature || feature instanceof UnderwaterMagmaFeature
-			|| feature instanceof IcebergFeature) && (level instanceof WorldGenRegion || level instanceof ServerLevel)) {
+			|| feature instanceof IcebergFeature || feature == Feature.ICE_SPIKE || feature == Feature.DISK) && (level instanceof WorldGenRegion || level instanceof ServerLevel)) {
 			RandomState randomState = level.getLevel().getChunkSource().randomState();
 			if((Object) randomState instanceof RTFRandomState rtfRandomState) {
 				GeneratorContext generatorContext = rtfRandomState.generatorContext();
-				if(generatorContext != null && generatorContext.fluvialOverlay() != null && FluvialFeatureGuard.refuses(generatorContext, feature, this.config, origin)) {
-					callback.setReturnValue(false);
+				if(generatorContext != null && generatorContext.fluvialOverlay() != null) {
+					if(feature == Feature.DISK) {
+						var disk = raccoonman.reterraforged.world.worldgen.feature.FluvialDiskTarget.vanilla(generatorContext, level, (ConfiguredFeature<?, ?>) (Object) this);
+						if(disk != null) {
+							callback.setReturnValue(Feature.DISK.place(disk, level, generator, random, origin));
+						}
+					} else if(FluvialFeatureGuard.refuses(generatorContext, feature, this.config, origin)) {
+						callback.setReturnValue(false);
+					}
 				}
 			}
 		}

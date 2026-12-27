@@ -1,0 +1,95 @@
+package raccoonman.reterraforged.client.gui.screen.presetconfig;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+
+/** The two views of the height span the real world; the other views stay as they are. */
+class PreviewHeightsTest {
+	private static final List<RenderMode> HEIGHT_VIEWS = List.of(RenderMode.HYPSOMETRIC, RenderMode.TOPOGRAPHIC);
+
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void landAndSeaHaveTheirOwnColoursUpToTheTopAndDownToTheFloor() {
+		var tall = heights(1024, 1024, 63);
+		for (RenderMode view : HEIGHT_VIEWS) {
+			// 4 blocks above a contour line, which are 8 blocks apart from Y 62 on.
+			int[] ground = { 66, 162, 258, 354, 610, 866, 1018 };
+			for (int i = 1; i < ground.length; i++) {
+				assertNotEquals(color(tall, view, ground[i - 1]), color(tall, view, ground[i]), view + " at Y " + ground[i]);
+			}
+			int[] sea = { 61, 0, -64, -256, -600, -1000 };
+			for (int i = 1; i < sea.length; i++) {
+				assertNotEquals(color(tall, view, sea[i - 1]), color(tall, view, sea[i]), view + " at Y " + sea[i]);
+			}
+		}
+	}
+
+	@Test
+	void theSeaBeginsWithTheColourOfWater() {
+		assertEquals(RenderMode.waterColor(), RenderMode.seaColor(0.0F));
+	}
+
+	@Test
+	void landAboveTheTopOfTheWorldIsPinkInTheHeightViewsOnly() {
+		var world = heights(320, 64, 63);
+		for (RenderMode view : RenderMode.values()) {
+			boolean heightView = HEIGHT_VIEWS.contains(view);
+			assertFalse(world.cutsOff(view, cell(world, 320)), view + " at the top");
+			assertNotEquals(PreviewHeights.CUT_OFF, color(world, view, 320), view.name());
+			assertEquals(heightView, world.cutsOff(view, cell(world, 321)), view + " above it");
+			assertEquals(heightView, color(world, view, 321) == PreviewHeights.CUT_OFF, view.name());
+		}
+	}
+
+	@Test
+	void everyOtherViewKeepsItsColours() {
+		var world = heights(1024, 512, 63);
+		for (RenderMode view : RenderMode.values()) {
+			if (HEIGHT_VIEWS.contains(view)) continue;
+			for (int y : new int[] { -300, 20, 80, 200, 700, 1100 }) {
+				Cell cell = cell(world, y);
+				assertEquals(view.getColor(cell, world.levels()), world.color(view, cell), view + " at Y " + y);
+			}
+		}
+	}
+
+	@Test
+	void aWorldWithoutLandOrWithoutSeaHasColours() {
+		for (RenderMode view : HEIGHT_VIEWS) {
+			assertTrue(color(heights(128, 0, 128), view, 128) != 0, "the sea reaches the top");
+			assertTrue(color(heights(128, 0, 0), view, -1) != 0, "the sea lies on the floor");
+		}
+	}
+
+	private static PreviewHeights heights(int worldHeight, int worldDepth, int seaLevel) {
+		return PreviewHeights.of(new WorldSettings.Properties(SpawnType.WORLD_ORIGIN, worldHeight, worldDepth, seaLevel, 0));
+	}
+
+	private static int color(PreviewHeights heights, RenderMode view, int y) {
+		return heights.color(view, cell(heights, y));
+	}
+
+	private static Cell cell(PreviewHeights heights, int y) {
+		Cell cell = new Cell();
+		cell.terrain = TerrainType.HILLS;
+		cell.height = heights.levels().scale(y);
+		return cell;
+	}
+}

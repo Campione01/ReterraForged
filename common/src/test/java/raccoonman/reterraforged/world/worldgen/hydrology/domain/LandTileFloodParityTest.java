@@ -193,6 +193,25 @@ class LandTileFloodParityTest {
 		assertEquals(tiles[0], tiles[1]);
 	}
 
+	@Test
+	void theCoarseGuardKeepsTheClosedTilesBesideTheOffGridSearch() {
+		// A comb reaches every tile, with a one-node sea margin. The first coarse site is one step west.
+		int tiles = 64, side = tiles * LandGrid.SIDE;
+		var coast = terrain((x, z) -> x > 0 && x < side - 1 && z > 0 && z < side - 1
+			&& (z == 16 || x % LandGrid.SIDE == 16));
+		var regions = new GeodesicLandRegions();
+		long[] prefix = new long[1], workspace = new long[1], atGuard = new long[1];
+		regions.regionAt(17 * 16, 16 * 16, coast, coast, () -> false, Limits.PRODUCTION, bytes -> {
+			workspace[0] = bytes - regions.retainedBytes();
+			if (regions.landTiles() == 1) prefix[0] = workspace[0];
+		}, site -> {
+			assertEquals(tiles * tiles, regions.landTiles());
+			atGuard[0] = workspace[0];
+		}).orElseThrow();
+		assertTrue(prefix[0] > 0);
+		assertEquals(prefix[0] + LandTileFlood.workspaceBytes(tiles * tiles), atGuard[0]);
+	}
+
 	private static final class NoHeap extends RuntimeException {
 		private static final long serialVersionUID = 1L;
 	}

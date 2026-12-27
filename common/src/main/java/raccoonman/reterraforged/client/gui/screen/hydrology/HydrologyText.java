@@ -7,7 +7,6 @@ import java.util.Locale;
 
 import org.jetbrains.annotations.Nullable;
 
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
@@ -71,16 +70,13 @@ final class HydrologyText {
 		return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_NEIGHBOR_REASON_PREFIX + reason.name());
 	}
 
-	/** The world's FAST selector as on or off, naming what the preset resolves to. */
-	static Component fastMode(HydrologySnapshot.FastMode mode, HydrologySnapshot.FastMode effective) {
-		return switch (mode) {
-			case PRESET -> Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PRESET_OF, onOff(effective));
-			case STANDARD, FAST -> onOff(mode);
-		};
-	}
-
-	private static Component onOff(HydrologySnapshot.FastMode mode) {
-		return mode == HydrologySnapshot.FastMode.FAST ? CommonComponents.OPTION_ON : CommonComponents.OPTION_OFF;
+	/** The name of a way to compute, {@code STANDARD} or {@code FAST}. */
+	static Component mode(HydrologySnapshot.FastMode mode) {
+		return Component.translatable(switch (mode) {
+			case STANDARD -> RTFTranslationKeys.GUI_FLUVIAL_MODE_FULL;
+			case FAST -> RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK;
+			case PRESET -> throw new IllegalArgumentException("The preset is no way to compute");
+		});
 	}
 
 	/** The first eight digits of a landmass id: enough to tell rows apart, short enough for the list. */
@@ -171,5 +167,17 @@ final class HydrologyText {
 			return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_POINT, key.x(), key.z());
 		}
 		return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_CIRCLE, key.x(), key.z(), key.radius());
+	}
+
+	/** A pending request with the way to compute it was asked for with, if it was asked for with one. */
+	static Component request(HydrologySnapshot.Pending pending) {
+		HydrologyControlRequest.RequestKey key = pending.key();
+		if (pending.mode() == HydrologySnapshot.FastMode.PRESET) {
+			return request(key);
+		}
+		if (key.radius() == 0) {
+			return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_POINT_MODE, key.x(), key.z(), mode(pending.mode()));
+		}
+		return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_CIRCLE_MODE, key.x(), key.z(), key.radius(), mode(pending.mode()));
 	}
 }

@@ -46,7 +46,8 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	// Preserve the original field group and its JSON field order.
 	private static final MapCodec<Preset> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		WorldSettings.CODEC.fieldOf("world").forGetter(Preset::world),
-		SurfaceSettings.CODEC.optionalFieldOf("surface", new SurfaceSettings(new SurfaceSettings.Erosion(30, 140, 40, 95, 0.65F, 0.475F, 0.4F))).forGetter(Preset::surface),
+		SurfaceSettings.presetField(new SurfaceSettings(new SurfaceSettings.Erosion(30, 140, 40, 95, 0.65F, 0.475F, 0.4F)))
+			.forGetter(preset -> preset.surface.active(preset.filters)),
 		CaveSettings.CODEC.optionalFieldOf("caves", new CaveSettings(0.0F, 1.5625F, 1.0F, 1.0F, 1.0F, 0.14285715F, 0.07F, 0.02F, true, false)).forGetter(Preset::caves),
 		ClimateSettings.CODEC.fieldOf("climate").forGetter(Preset::climate),
 		TerrainSettings.CODEC.fieldOf("terrain").forGetter(Preset::terrain),
@@ -97,6 +98,12 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	/** Whether RTF shares the land of this world out among the biome mods, by {@link #biomes()} and in a climate sized to its continents. */
 	public boolean managesBiomes() {
 		return this.rulesVersion >= WorldRules.BIOME_MANAGEMENT && this.biomes.enabled;
+	}
+
+	/** The depth of the sea in blocks that the land of this world is made with: from {@link WorldRules#OCEAN_DEPTH} on as far as the world has room for it. */
+	public int oceanDepth() {
+		WorldSettings.Properties properties = this.world.properties;
+		return this.rulesVersion >= WorldRules.OCEAN_DEPTH ? properties.effectiveOceanDepth() : properties.oceanDepth;
 	}
 
 	/** A copy of {@link #terrain()} as the landforms of this world follow it: from {@link WorldRules#TERRAIN_SCALES} on within its limits, before it with those scales at 1.0. */

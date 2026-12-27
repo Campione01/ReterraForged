@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -21,10 +22,16 @@ import java.util.concurrent.CancellationException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry.OwnedBox;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan.Column;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan.Role;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
+@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 class RillPlanArtifactTest {
 	private static final String DOMAIN = "0123456789abcdef0123456789abcdef";
 	private static final ArtifactFingerprint PARENT = ArtifactFingerprint.hashUtf8("parent store");
@@ -33,6 +40,7 @@ class RillPlanArtifactTest {
 	private static final Column THIRD = new Column(8, 0, 51, 52);
 	private static final int COUNT_OFFSET = 72;
 	private static final int FIRST_COLUMN_OFFSET = 76;
+	private static final String CREEKS = "rtf.fluvial." + RiverPieces.CREEKS.key();
 
 	@Test
 	void codecCountsCoverReadbackAndMaterializedFrames() throws Exception {
@@ -242,8 +250,156 @@ class RillPlanArtifactTest {
 		assertThrows(RequiredArtifactException.class, () -> readRehashed(unboundedY));
 		assertThrows(RequiredArtifactException.class, () -> readRehashed(Arrays.copyOf(original, original.length + 1)));
 		byte[] future = original.clone();
-		ByteBuffer.wrap(future).putInt(Integer.BYTES, RillPlanArtifact.PAYLOAD_VERSION + 1);
+		ByteBuffer.wrap(future).putInt(Integer.BYTES, RillPlanArtifact.STEPS_VERSION + 1);
 		assertThrows(UnsupportedArtifactVersionException.class, () -> readRehashed(future));
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void headwaterStepsCrossPagesAndReopenWithCreeksOff(@TempDir Path directory) throws Exception {
+		String prior = System.setProperty(CREEKS, "true");
+		try {
+			var columns = new ArrayList<Column>();
+			columns.add(new Column(Integer.MIN_VALUE, Integer.MIN_VALUE, -2032, -2027, Role.PLUNGE));
+			for (int z = -12_000; z < 12_000; z++) columns.add(new Column(Integer.MIN_VALUE, z, 80, 81));
+			columns.add(new Column(Integer.MIN_VALUE, Integer.MAX_VALUE, 2026, 2031, Role.TARN_CREEK));
+			columns.add(new Column(Integer.MAX_VALUE, Integer.MIN_VALUE, -2032, -2032, Role.DRY_GULLY));
+			columns.add(new Column(Integer.MAX_VALUE, -1, 2026, 2031, Role.SPRING));
+			columns.add(new Column(Integer.MAX_VALUE, 0, -2032, -2027, Role.WET_MEADOW));
+			columns.add(new Column(Integer.MAX_VALUE, Integer.MAX_VALUE, 2031, 2031, Role.DRY_GULLY));
+			var plan = RillPlan.of(columns);
+			assertTrue(plan.usesSteps());
+			assertTrue(plan.hasSpecialRoles());
+			assertEquals(columns, plan.columns());
+			assertFalse(plan.at(Integer.MAX_VALUE, Integer.MAX_VALUE).isWet());
+			assertTrue(plan.at(Integer.MAX_VALUE, 0).isWet());
+			assertThrows(IllegalArgumentException.class, () -> new Column(0, 0, 80, 81, Role.DRY_GULLY));
+			assertThrows(IllegalArgumentException.class, () -> new Column(0, 0, 80, 80, Role.SPRING));
+			var store = new HydrologyArtifactStore(directory, ArtifactLimits.TEST, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+			ArtifactKey key = RillPlanArtifact.write(store, DOMAIN, PARENT, plan);
+			var codec = new RillPlanArtifact(key, DOMAIN, PARENT);
+			byte[] bytes = codec.serialize(plan);
+			assertEquals(RillPlanArtifact.STEPS_VERSION, ByteBuffer.wrap(bytes).getInt(Integer.BYTES));
+			assertTrue(bytes.length > 65_536 && bytes.length < FIRST_COLUMN_OFFSET + 4 * columns.size());
+			assertArrayEquals(codec.frame(plan, ArtifactLimits.TEST), Files.readAllBytes(store.directory().resolve(key.fileName())));
+			System.setProperty(CREEKS, "false");
+			var reopened = RillPlanArtifact.read(store, key, DOMAIN, PARENT);
+			assertEquals(columns, reopened.columns());
+			assertArrayEquals(bytes, codec.serialize(reopened));
+			assertEquals(key, RillPlanArtifact.key(DOMAIN, PARENT, reopened));
+		} finally {
+			restoreCreeks(prior);
+		}
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void decorationPlainAndTaggedPlansKeepTheirOriginalKeysWithCreeksOn() throws Exception {
+		String prior = System.setProperty(CREEKS, "false");
+		try {
+			var tagged = new Column(0, 0, 80, 81, Role.PLUNGE);
+			var plans = List.of(RillPlan.legacyDecoration(List.of(FIRST)), RillPlan.of(List.of(FIRST)),
+				RillPlan.of(List.of(FIRST, tagged)), RillPlan.EMPTY);
+			for (var plan : plans) {
+				System.setProperty(CREEKS, "false");
+				ArtifactKey key = RillPlanArtifact.key(DOMAIN, PARENT, plan);
+				var codec = new RillPlanArtifact(key, DOMAIN, PARENT);
+				byte[] legacy = codec.serialize(plan);
+				System.setProperty(CREEKS, "true");
+				var restored = codec.deserialize(legacy);
+				assertEquals(plan, restored);
+				assertEquals(plan, RillPlanArtifact.forLandmass(key, DOMAIN, PARENT, new OwnedBox(0, 0, 127, 127)).deserialize(legacy));
+				assertFalse(restored.usesSteps());
+				assertArrayEquals(legacy, codec.serialize(restored));
+				assertEquals(key, RillPlanArtifact.key(DOMAIN, PARENT, restored));
+				if (plan.isRiverColumnPlan() && !plan.isEmpty()) {
+					var fresh = RillPlan.of(plan.columns());
+					assertTrue(fresh.usesSteps());
+					assertNotEquals(key, RillPlanArtifact.key(DOMAIN, PARENT, fresh));
+				}
+			}
+		} finally {
+			restoreCreeks(prior);
+		}
+	}
+
+	@Test
+	void landmassReadsRefuseAValidStepOutsideTheOwnedBox() throws Exception {
+		var bounds = new OwnedBox(0, 0, 127, 127);
+		var outside = RillPlan.readOrdered(1, true, true, i -> new Column(4096, 0, 0, 1));
+		var key = RillPlanArtifact.key(DOMAIN, PARENT, outside);
+		var standalone = new RillPlanArtifact(key, DOMAIN, PARENT);
+		byte[] payload = standalone.serialize(outside);
+		assertArrayEquals(new byte[] {(byte) 0x80, 0x40, 0, 0}, Arrays.copyOfRange(payload, FIRST_COLUMN_OFFSET, payload.length));
+		assertEquals(outside, standalone.deserialize(payload));
+		var bounded = RillPlanArtifact.forLandmass(key, DOMAIN, PARENT, bounds);
+		assertThrows(RequiredArtifactException.class, () -> bounded.frame(outside, ArtifactLimits.TEST));
+		var failure = assertThrows(RequiredArtifactException.class, () -> bounded.deserialize(payload));
+		assertTrue(failure.getMessage().contains("(4096, 0)"), failure::getMessage);
+		payload[payload.length - 1] ^= 1;
+		var stale = assertThrows(RequiredArtifactException.class, () -> bounded.deserialize(payload));
+		assertEquals("Rill artifact payload does not match its reference", stale.getMessage());
+	}
+
+	@Test
+	void landmassBoundsIncludeSignedEdgesAndCheckEveryAccumulatedStep() throws Exception {
+		var columns = List.of(new Column(-9, -4, 0, 1), new Column(-3, 8, 0, 1), new Column(5, -7, 0, 1), new Column(7, 1, 0, 1));
+		var plan = RillPlan.readOrdered(columns.size(), true, true, columns::get);
+		var key = RillPlanArtifact.key(DOMAIN, PARENT, plan);
+		byte[] payload = new RillPlanArtifact(key, DOMAIN, PARENT).serialize(plan);
+		var edges = new OwnedBox(-9, -7, 7, 8);
+		assertEquals(plan, RillPlanArtifact.forLandmass(key, DOMAIN, PARENT, edges).deserialize(payload));
+		assertTrue(plan.stepsWithin(edges.minX(), edges.minZ(), edges.maxX(), edges.maxZ()));
+		for (var box : List.of(new OwnedBox(-8, -7, 7, 8), new OwnedBox(-9, -7, 6, 8),
+			new OwnedBox(-9, -6, 7, 8), new OwnedBox(-9, -7, 7, 7))) {
+			assertFalse(plan.stepsWithin(box.minX(), box.minZ(), box.maxX(), box.maxZ()));
+			assertThrows(RequiredArtifactException.class, () -> RillPlanArtifact.forLandmass(key, DOMAIN, PARENT, box).deserialize(payload));
+		}
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void rehashedDamagedStepsAreRefused() throws Exception {
+		String prior = System.setProperty(CREEKS, "true");
+		try {
+			var plan = RillPlan.of(List.of(new Column(0, 0, 0, 1), new Column(0, 1, 0, 0, Role.DRY_GULLY)));
+			var codec = new RillPlanArtifact(RillPlanArtifact.key(DOMAIN, PARENT, plan), DOMAIN, PARENT);
+			byte[] bytes = codec.serialize(plan);
+			assertEquals(FIRST_COLUMN_OFFSET + 6, bytes.length);
+			assertEquals(plan, readRehashed(bytes));
+			int last = bytes.length - 1;
+			byte[] badTag = bytes.clone();
+			badTag[last] = 31;
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(badTag));
+			byte[] order = bytes.clone();
+			order[last - 1] = 0;
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(order), "duplicate");
+			order[last - 1] = 1;
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(order), "descending z");
+			byte[] continued = bytes.clone();
+			continued[last] |= (byte) 128;
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(continued), "unfinished grade");
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(Arrays.copyOf(continued, bytes.length + 1)), "redundant zero");
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(Arrays.copyOf(bytes, bytes.length + 1)), "trailing byte");
+			byte[] overlong = bytes.clone();
+			Arrays.fill(overlong, FIRST_COLUMN_OFFSET, last, (byte) 128);
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(overlong));
+			var edge = RillPlan.of(List.of(new Column(Integer.MAX_VALUE, 0, 2031, 2031, Role.DRY_GULLY),
+				new Column(Integer.MAX_VALUE, 1, 2031, 2031, Role.DRY_GULLY)));
+			byte[] overflow = new RillPlanArtifact(RillPlanArtifact.key(DOMAIN, PARENT, edge), DOMAIN, PARENT).serialize(edge);
+			overflow[overflow.length - 3] = 2;
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(overflow), "x beyond the signed int range");
+			overflow[overflow.length - 3] = 0;
+			overflow[overflow.length - 1] = 0;
+			assertThrows(RequiredArtifactException.class, () -> readRehashed(overflow), "water above the dimension");
+		} finally {
+			restoreCreeks(prior);
+		}
+	}
+
+	private static void restoreCreeks(String prior) {
+		if (prior == null) System.clearProperty(CREEKS);
+		else System.setProperty(CREEKS, prior);
 	}
 
 	@Test

@@ -60,19 +60,26 @@ class StoredFormVersionRefusalTest {
 	@Test
 	void publishedAndCurrentProducersRemainReadableAcrossTheGap() throws IOException, StoredLandmassException {
 		int form = StoredFormFiles.STORED_FORM_VERSION;
-		int delivery = StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
+		int delivery = StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
 		assertEquals(delivery, StoredFormFiles.PROD_ALGORITHM_VERSION);
 		var source = new StoredForm.Header(form, -32, 64, 16, 17, 17, SEA, new ReadParameters());
 		var current = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
 		assertEquals(delivery, current.prodAlgorithmVersion());
 		for (int producer : new int[]{StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, delivery}) {
+				StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, delivery}) {
 			assertTrue(StoredFormReaders.reads(form, producer));
 			assertTrue(StoredFormReaders.require(DOMAIN, form, producer).reads(producer));
 			var encoded = producer == delivery ? current : new RasterContainer.Header(form, producer, DOMAIN, -32, 64, 16, 17, 17, SEA,
 				current.readParameters(), UNITS, StoredForm.TILE, StoredForm.APRON_LO, StoredForm.APRON_HI, 1, 1, STORED, INPUT);
 			assertEquals(form, StoredFormFiles.readHeader(encoded).version);
 		}
+		source.read.valleySides = true;
+		var marked = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
+		var older = new RasterContainer.Header(form, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, DOMAIN,
+			-32, 64, 16, 17, 17, SEA, marked.readParameters(), UNITS, StoredForm.TILE, StoredForm.APRON_LO, StoredForm.APRON_HI, 1, 1, STORED, INPUT);
+		assertThrowsExactly(raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException.class,
+			() -> StoredFormFiles.readHeader(older));
 	}
 
 	@ParameterizedTest

@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.biome.Climate;
 import raccoonman.reterraforged.world.worldgen.biome.RTFClimateSampler;
+import raccoonman.reterraforged.world.worldgen.biome.territory.ManagedClimate;
 
 @Mixin(Climate.Sampler.class)
 @Implements(@Interface(iface = RTFClimateSampler.class, prefix = "reterraforged$RTFClimateSampler$"))
@@ -14,6 +15,7 @@ class MixinClimateSampler {
 	private BlockPos spawnSearchCenter = BlockPos.ZERO;
 	private BlockPos spawnPenaltyOrigin = BlockPos.ZERO;
 	private RTFClimateSampler.SpawnLand spawnLand;
+	private ManagedClimate managedClimate;
 
 	public void reterraforged$RTFClimateSampler$setSpawnSearchCenter(BlockPos spawnSearchCenter) {
 		this.spawnSearchCenter = spawnSearchCenter;
@@ -37,5 +39,13 @@ class MixinClimateSampler {
 
 	public RTFClimateSampler.SpawnLand reterraforged$RTFClimateSampler$getSpawnLand() {
 		return this.spawnLand;
+	}
+
+	public void reterraforged$RTFClimateSampler$setManagedClimate(ManagedClimate climate) {
+		this.managedClimate = climate;
+	}
+
+	public ManagedClimate reterraforged$RTFClimateSampler$getManagedClimate() {
+		return this.managedClimate;
 	}
 }

@@ -83,7 +83,8 @@ final class ValleyPointAssembly {
                 // All visible vectors have an active parent, including the explicit mouth and lake extensions.
                 double visibleA = index == 0 ? 0.0 : a;
                 double visibleB = index == stream.reaches.length - 1 ? arc[arc.length - 1] : b;
-                parts.add(new Part(reach.nodes[0], outlet, visibleA, visibleB,
+                var valley = stream.forkStation < 0 ? reach : network.reaches.get(reach.downstreamReach);
+                parts.add(new Part(valley.nodes[0], outlet, visibleA, visibleB,
                     input.blockBase != null && state.epochDrivers != null && b - a >= 2 * input.spacing
                         ? walks(input, stream, s, reach, first, outlet, arc, a, b, phases, events) : List.of()));
             }

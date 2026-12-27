@@ -98,6 +98,19 @@ public class WorldSettings {
             this.inland = inland;
         }
         
+        /** The least way from the shallow ocean to the coast. Without one the heights between them are no numbers. */
+        public static final float LEAST_SHORE = 0.001F;
+
+        /** Gives points that leave no way from the shallow ocean to the coast the least one, in their order. Other points stay as they are. */
+        public void keepShore() {
+            if (this.coast > this.shallowOcean && this.inland > this.shallowOcean) return;
+            this.coast = Math.clamp(Math.max(this.coast, this.shallowOcean + LEAST_SHORE), LEAST_SHORE, 1.0F);
+            this.shallowOcean = Math.min(this.shallowOcean, this.coast - LEAST_SHORE);
+            this.deepOcean = Math.min(this.deepOcean, this.shallowOcean);
+            this.beach = Math.clamp(this.beach, this.shallowOcean, this.coast);
+            this.inland = Math.max(this.inland, this.coast);
+        }
+
         public float coastMarker() {
         	return this.coast + (this.inland - this.coast) / 2.0F;
         }
@@ -186,6 +199,24 @@ public class WorldSettings {
         	this.spawnZ = spawnZ;
         	this.shoreDepth = shoreDepth;
         }
+
+		/** The deepest sea ends this many blocks above the floor of the world. */
+		private static final int OCEAN_MARGIN = 10;
+
+		/** The greatest depth of the sea this world has room for, in blocks. */
+		public int maximumOceanDepth() {
+			return Math.clamp((long) this.worldDepth + this.seaLevel - OCEAN_MARGIN, 0, Integer.MAX_VALUE);
+		}
+
+		/** The depth of the sea in blocks as far as the world has room for it. Only a world with {@link WorldRules#OCEAN_DEPTH} is made with it. */
+		public int effectiveOceanDepth() {
+			return Math.clamp(this.oceanDepth, 0, this.maximumOceanDepth());
+		}
+
+		public int effectiveLavaLevel() {
+			long level = (long) this.seaLevel - this.effectiveOceanDepth() - 5L;
+			return Math.clamp(level, Integer.MIN_VALUE, this.lavaLevel);
+		}
 
         public Properties copy() {
             Properties copy = new Properties(this.spawnType, this.worldHeight, this.worldDepth, this.seaLevel, this.oceanDepth, this.lavaLevel, this.spawnX, this.spawnZ, this.shoreDepth);

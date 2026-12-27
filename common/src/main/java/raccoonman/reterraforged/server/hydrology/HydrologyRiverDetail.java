@@ -133,7 +133,8 @@ final class HydrologyRiverDetail {
 			case ChannelVectors.KIND_OPEN_BRANCH -> RiverKind.OPEN_BRANCH;
 			case ChannelVectors.KIND_OXBOW -> RiverKind.OXBOW;
 			case ChannelVectors.KIND_WETLAND -> RiverKind.WETLAND;
-			case ChannelVectors.KIND_PALEOCHANNEL -> RiverKind.PALEOCHANNEL;
+			// The network has no kind of its own for a dry river. Both are a bed without water.
+			case ChannelVectors.KIND_PALEOCHANNEL, ChannelVectors.KIND_DRY_RIVER -> RiverKind.PALEOCHANNEL;
 			default -> RiverKind.ACTIVE;
 		};
 		double fraction = to - from;

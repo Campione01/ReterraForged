@@ -17,8 +17,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.OverflowReport.Outcome;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner.Site;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner.Survey;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 /** Follows the finished block terrain from a connected tarn shore towards its routed receiving water. */
 final class TarnSpillway {
@@ -55,14 +58,15 @@ final class TarnSpillway {
 	}
 
 	record Course(int lake, int receivingLake, int receivingStream, double lakeDrop, Point donor, Point spill, Point receiver,
-		int radius, Corridor corridor, boolean donorDrainsToOutlet, int donorHalfCell) {
+		int radius, Corridor corridor, boolean donorDrainsToOutlet, int donorHalfCell, ChannelNetwork network) {
+		Course(int lake, int receivingLake, int receivingStream, double lakeDrop, Point donor, Point spill, Point receiver,
+			int radius, Corridor corridor, boolean donorDrainsToOutlet, int donorHalfCell) {
+			this(lake, receivingLake, receivingStream, lakeDrop, donor, spill, receiver, radius, corridor, donorDrainsToOutlet, donorHalfCell, null);
+		}
+
 		Course(int lake, int receivingLake, int receivingStream, double lakeDrop, Point donor, Point spill, Point receiver,
 			int radius, Corridor corridor) {
 			this(lake, receivingLake, receivingStream, lakeDrop, donor, spill, receiver, radius, corridor, true, 0);
-		}
-		boolean matches(Site site) {
-			return site.eligible() && site.wet() && (this.receivingLake >= 0 ? site.lake() == this.receivingLake
-				: site.lake() < 0 && site.stream() == this.receivingStream);
 		}
 		boolean facesSpill(Point water, int direction) {
 			long dx = (long) this.spill.x - this.donor.x, dz = (long) this.spill.z - this.donor.z;
@@ -85,6 +89,9 @@ final class TarnSpillway {
 	private final BooleanSupplier nextState;
 	private final LongConsumer capacity;
 	private final int remainingSurveys;
+	private final int sourceLake;
+	private final boolean levelBanks;
+	private Outcome refusal = Outcome.NO_DONOR;
 	private boolean domainExhausted;
 	private final Samples samples = new Samples();
 	private final Shore sourceWater = new Shore(Samples.SOURCE);
@@ -111,6 +118,8 @@ final class TarnSpillway {
 	TarnSpillway(Course course, Survey survey, LongPredicate occupied, BooleanSupplier nextState, int remainingSurveys,
 		LongConsumer capacity) {
 		this.course = course;
+		this.sourceLake = course.receivingLake < 0 && OverflowCourse.enabled() ? course.lake : -1;
+		this.levelBanks = this.sourceLake >= 0 && RiverPieces.CREEKS.on();
 		this.survey = survey;
 		this.occupied = occupied;
 		this.nextState = nextState;
@@ -121,13 +130,27 @@ final class TarnSpillway {
 
 	boolean domainExhausted() { return this.domainExhausted; }
 
+	Outcome refusal() {
+		return this.domainExhausted || this.samples.size == MAX_SAMPLES ? Outcome.BUDGET : this.refusal;
+	}
+
+	private boolean matches(Site site) {
+		return OverflowCourse.matches(this.course.network, this.sourceLake, this.course.receivingLake, this.course.receivingStream, site);
+	}
+
+	private boolean bank(Site site) {
+		return this.sourceLake >= 0 && OverflowCourse.owns(this.course.network, this.sourceLake, this.course.receivingStream, site.stream());
+	}
+
 	Path fit() {
 		Point donor = this.donorSeed();
 		if (donor == null) return null;
 		boolean needSpillProof = !donor.equals(this.course.donor) || !this.course.donorDrainsToOutlet;
 		this.plane = this.at(donor).waterY();
+		this.refusal = Outcome.NO_RECEIVER;
 		Point receiver = this.receiverSeed();
 		if (receiver == null) return null;
+		this.refusal = Outcome.NO_LIP;
 		this.flood(receiver, false);
 		this.flood(donor, true);
 		if (needSpillProof && !this.hasSpillHandoff()) return null;
@@ -143,8 +166,7 @@ final class TarnSpillway {
 			Point water = this.samples.point(source);
 			for (int d = 0; d < 4; d++) {
 				Point lip = water.neighbor(d);
-				if (needSpillProof && (!this.atSpill(water) || !this.atSpill(lip)
-					|| !water.equals(this.course.spill) && lip.distanceSquared(this.course.spill) >= water.distanceSquared(this.course.spill))) continue;
+				if (needSpillProof && !OverflowCourse.handoff(water, lip, this.course.spill)) continue;
 				if (!this.course.facesSpill(water, d) || !this.dry(lip) || !this.fedShore(water, d)) continue;
 				int rise = this.at(lip).groundY() - this.plane;
 				if (rise < -2 || rise > 3 || (rise == 3 && !this.narrowNotch(lip, d))) continue;
@@ -154,6 +176,7 @@ final class TarnSpillway {
 			}
 		}
 		if (!hasLip) return null;
+		this.refusal = Outcome.NO_PATH;
 		this.remainingGrades();
 		this.open.startForward();
 		for (int i = 0; i < this.sourceWater.size; i++) {
@@ -167,7 +190,10 @@ final class TarnSpillway {
 		while (this.open.size > 0) {
 			int id = this.open.remove();
 			if (!this.best.current(id)) continue;
-			if (!this.nextState.getAsBoolean()) break;
+			if (!this.nextState.getAsBoolean()) {
+				this.refusal = Outcome.BUDGET;
+				break;
+			}
 			Step step = this.open.step(id);
 			for (int d = 0; d < 4; d++) {
 				if (d == ((step.direction + 2) & 3)) continue;
@@ -206,53 +232,24 @@ final class TarnSpillway {
 		return site;
 	}
 
-	private boolean lakeWater(Point p) {
-		Site site = this.at(p);
-		return site.eligible() && site.wet() && site.lake() == this.course.lake;
-	}
-
-	/** A dry lattice sample may round onto a bank. Search only the donor node's own half-cell. */
 	private Point donorSeed() {
 		Point anchor = this.course.donor;
-		if (this.lakeWater(anchor)) return anchor;
 		Site rounded = this.at(anchor);
-		if (!rounded.eligible() || rounded.wet() || rounded.stream() >= 0
+		if (rounded.eligible() && rounded.wet() && rounded.lake() == this.course.lake) return anchor;
+		if (!rounded.eligible() || (rounded.wet() || rounded.stream() >= 0) && !this.bank(rounded)
 			|| rounded.lake() >= 0 && rounded.lake() != this.course.lake) return null;
-		Point best = null;
-		long distance = Long.MAX_VALUE;
-		int radius = this.course.donorHalfCell;
-		for (int dz = -radius; dz <= radius; dz++) {
-			for (int dx = -radius; dx <= radius; dx++) {
-				Point p = new Point(anchor.x + dx, anchor.z + dz);
-				long squared = p.distanceSquared(anchor);
-				if (squared > distance || !this.lakeWater(p)) continue;
-				boolean supplied = false;
-				for (int dir = 0; dir < 4; dir++) {
-					Point q = p.neighbor(dir);
-					if (this.lakeWater(q) && this.at(q).waterY() == this.at(p).waterY()) { supplied = true; break; }
-				}
-				if (supplied && (best == null || squared < distance || p.distanceSquared(this.course.spill) < best.distanceSquared(this.course.spill))) {
-					distance = squared;
-					best = p;
-				}
-			}
-		}
-		return best;
-	}
-
-	private boolean atSpill(Point p) {
-		return Math.abs((long) p.x - this.course.spill.x) <= 1 && Math.abs((long) p.z - this.course.spill.z) <= 1;
+		return OverflowCourse.supportedDonor(this.course.lake, anchor, this.course.spill, this.course.donorHalfCell, this::at);
 	}
 
 	/** A fallback component must physically feed the indexed outlet or a cardinal opening in its immediate 3x3. */
 	private boolean hasSpillHandoff() {
 		for (int i = 0; i < this.sourceWater.size; i++) {
 			Point p = this.samples.point(this.sourceWater.order[i]);
-			if (!this.atSpill(p) || this.support(p, this.sourceWater) == null) continue;
+			if (!OverflowCourse.atSpill(p, this.course.spill) || this.support(p, this.sourceWater) == null) continue;
 			if (p.equals(this.course.spill)) return true;
 			for (int d = 0; d < 4; d++) {
 				Point q = p.neighbor(d);
-				if (!this.atSpill(q) || !this.course.facesSpill(p, d) || q.distanceSquared(this.course.spill) >= p.distanceSquared(this.course.spill)) continue;
+				if (!OverflowCourse.handoff(p, q, this.course.spill) || !this.course.facesSpill(p, d)) continue;
 				Site s = this.at(q);
 				if (this.receivingWater.contains(q) && s.waterY() <= this.plane && this.plane - s.waterY() <= 1) return true;
 				if (this.dry(q) && s.groundY() >= this.plane - 2 && s.groundY() <= this.plane + 3) return true;
@@ -315,7 +312,10 @@ final class TarnSpillway {
 			int sample = this.open.sample(id), water = this.open.top(id);
 			double before = this.open.cost(id);
 			if (this.remaining.get(sample, water) != before) continue;
-			if (!this.nextState.getAsBoolean()) return;
+			if (!this.nextState.getAsBoolean()) {
+				this.refusal = Outcome.BUDGET;
+				return;
+			}
 			Point lower = this.samples.point(sample);
 			int ground = this.at(lower).groundY();
 			int extra = Math.max(0, ground - water);
@@ -338,7 +338,7 @@ final class TarnSpillway {
 	/** Seed the indexed body at its closest exact wet block, even when its coarse anchor falls on the bank. */
 	private Point receiverSeed() {
 		Point anchor = this.course.receiver;
-		if (this.course.matches(this.at(anchor))) return anchor;
+		if (this.matches(this.at(anchor))) return anchor;
 		Point best = null;
 		long nearest = Long.MAX_VALUE;
 		int r = this.course.radius / 2;
@@ -347,7 +347,7 @@ final class TarnSpillway {
 				long ds = dx * (long) dx + dz * (long) dz;
 				if (ds >= nearest || ds > r * (long) r) continue;
 				Point p = new Point(anchor.x + dx, anchor.z + dz);
-				if (this.course.matches(this.at(p))) {
+				if (this.matches(this.at(p))) {
 					best = p;
 					nearest = ds;
 				}
@@ -375,7 +375,7 @@ final class TarnSpillway {
 				if (q.distanceSquared(anchor) > radius * (long) radius || seen.contains(q)) continue;
 				Site site = this.at(q);
 				boolean connected = upper ? site.eligible() && site.wet() && site.lake() == this.course.lake && site.waterY() == this.plane
-					: this.course.matches(site);
+					: this.matches(site);
 				Site here = this.at(p);
 				if (connected && Math.max(here.groundY(), site.groundY()) < Math.min(here.waterY(), site.waterY())) {
 					seen.add(q);
@@ -397,7 +397,8 @@ final class TarnSpillway {
 		Site site = this.at(p);
 		if (sample < 0) sample = this.samples.find(p);
 		if (sample < 0) return false;
-		boolean dry = site.eligible() && !site.wet() && site.lake() < 0 && site.stream() < 0 && !this.occupied.test(p.key());
+		boolean dry = site.eligible() && !site.wet() && site.lake() < 0
+			&& (site.stream() < 0 || this.bank(site)) && !this.occupied.test(p.key());
 		for (int d = 0; dry && d < 4; d++) dry = !this.occupied.test(p.neighbor(d).key());
 		this.samples.mark(sample, Samples.CHECKED | (dry ? Samples.DRY : 0));
 		return dry;
@@ -441,7 +442,7 @@ final class TarnSpillway {
 			Point q = s.point.neighbor(side);
 			Site site = this.at(q);
 			if (!site.wet()) {
-				if (site.groundY() > bank) continue;
+				if (site.groundY() > bank || this.levelBanks && !s.plunge && site.eligible() && site.groundY() == bank) continue;
 				// The actual source lip retains its crest. A short enclosed shelf can hold a pool at a step or bend.
 				if (s.previous < 0 || s.incoming - s.top >= 2 && !s.plunge || site.groundY() > s.top || !this.dry(q)) return null;
 				if (lowSides == null) lowSides = new ArrayList<>(2);

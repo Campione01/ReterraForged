@@ -24,8 +24,36 @@ public final class WorldRules {
 	public static final int BIOME_MANAGEMENT = 2;
 	/** Base and vertical scale of the landforms act in their mixtures too. */
 	public static final int MIXTURE_SCALES = 2;
+	/** The rock lies in beds at heights of the world instead of in layers that hang from the ground. */
+	public static final int ROCK_BEDS = 2;
+	/** Every volcano region has one volcano, in its middle. */
+	public static final int CENTRED_VOLCANOES = 2;
+	/** Structures take their height from the ground, and lava keeps below the sea floor. */
+	public static final int STRUCTURE_PLACES = 2;
+	/** The sea floor stays above the floor of the world, whatever depth of the sea the preset has. */
+	public static final int OCEAN_DEPTH = 2;
+	/** Ocean climate follows the water line and separates the deep and shallow ranges. */
+	public static final int COAST_BY_WATER_LINE = 2;
+	/** The heights that ores and cave plants are drawn from follow the height of the world. */
+	public static final int FEATURE_HEIGHTS = 2;
+	/** New chunks keep the currents of their rivers. In an older world a river would flow in its new chunks alone. */
+	public static final int RIVER_CURRENTS = 2;
+	/** Islands have coves and headlands. */
+	public static final int ISLAND_OUTLINE = 2;
+	/** Scree is a mixture of stones and earth instead of gravel alone. */
+	public static final int SCREE_MATERIALS = 2;
+	/** A wetland chance of 0 means none. Older worlds keep the one river in ten that has one all the same. */
+	public static final int NO_WETLANDS = 2;
+	/** Where RTF manages the biomes, those of the caves lie in squares and layers of their own and keep away from the ground above. */
+	public static final int CAVE_BIOMES = 2;
+	/** River banks, valley floors and wet hollows can sustain biomes absent from the surrounding land. */
+	public static final int BIOME_SITES = 3;
+	/** Climate borders follow the ground so that wetter biomes can reach farther into low terrain. */
+	public static final int BIOME_GROUND_BORDERS = 3;
+	/** Turf and loose earth lie between the outcrops on steep slopes. */
+	public static final int SLOPE_COVER = 3;
 	/** What a new world gets. A rule with a higher number applies in no world. */
-	public static final int CURRENT = 1;
+	public static final int CURRENT = 3;
 	/** Refuses the world of a later version in words the log can show: the game itself only says that a data pack failed to load. */
 	static final Codec<Integer> CODEC = Codec.INT.validate(number -> {
 		if (number > CURRENT) {

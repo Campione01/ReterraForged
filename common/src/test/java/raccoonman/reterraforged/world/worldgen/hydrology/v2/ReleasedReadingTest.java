@@ -22,9 +22,9 @@ class ReleasedReadingTest {
         "c4Hydraulics", "1", "confinedTerrainWrites", "1", "cliffBands", "1"};
 
     /** A part of the landmass in blocks, and how many blocks of each form of {@link BlockSample} the release reads there. */
-    private record Part(String name, int x, int z, int sizeX, int sizeZ, String released) {}
+    record Part(String name, int x, int z, int sizeX, int sizeZ, String released) {}
 
-    private static final Part[] PARTS = {
+    static final Part[] PARTS = {
         new Part("a fall beside another river", 40, 60, 540, 100,
             "[39626,0,0,0,9320,5054,0,0,0,0,0,0,0,0] aad0a118c8b0a2627f4bf553"),
         new Part("the bends of a wide river", 620, 20, 380, 240,
@@ -78,7 +78,7 @@ class ReleasedReadingTest {
         assertEquals(String.join("\n", released), String.join("\n", read));
     }
 
-    private static String read(FluvialReader reader, Part part) throws Exception {
+    static String read(FluvialReader reader, Part part) throws Exception {
         var digest = MessageDigest.getInstance("SHA-256");
         var row = ByteBuffer.allocate(12 * Double.BYTES);
         var out = new BlockSample();
@@ -99,7 +99,7 @@ class ReleasedReadingTest {
     }
 
     /** High ground beside the fall, the gorge and the rock, low ground under the raised river, hills elsewhere, and a sea floor. */
-    private static double ground(int x, int z) {
+    static double ground(int x, int z) {
         double waves = 1.5 * StrictMath.sin(x / 3.0 + z / 5.0);
         if (z < 170 && x < 600) return 146 + waves;
         if (z >= 340 && z < 420 && x < 580) return 94 + 4 * waves;
@@ -109,7 +109,7 @@ class ReleasedReadingTest {
         return (x >= 600 && z < 270 ? 124 : 110) + 22 * StrictMath.sin(x / 47.0) * StrictMath.cos(z / 31.0) + waves;
     }
 
-    private static StoredForm landmass() {
+    static StoredForm landmass() {
         var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, SPACING, NODES, NODES, SEA, new ReadParameters());
         for (int i = 0; i < OPTIONS.length; i += 2) header.read.set(OPTIONS[i], OPTIONS[i + 1]);
         int size = NODES * NODES, lakeNodes = 0;

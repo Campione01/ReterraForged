@@ -88,6 +88,75 @@ class PlanationParityTest {
         }
     }
 
+    private static FloorShape.Rule sidesOfTheirOwn() {
+        var widths = new ChannelNetwork.Parameters();
+        widths.widthCoefficient = 0.03;
+        return new FloorShape.Rule(widths, 1000, -2000);
+    }
+
+    @Test void theMaskOpensEveryNodeThatFloorsWithSidesOfTheirOwnReach() {
+        try (var rows = new RowParallel(1)) {
+            var valley = new Valley(false, rows);
+            var state = valley.state;
+            state.floorRule = sidesOfTheirOwn();
+            var topology = new EpochDrainage(state, valley.flow);
+            topology.rebuild(new EpochKey("valley", 30, 0), rows, SolveControl.NONE, new StageTimer(), 1);
+            var mask = new EpochWriteMask();
+            mask.prepare(state, topology, valley.flow, PARAMETERS, SolveControl.NONE);
+            var sides = FloorShape.of(state, valley.flow, PARAMETERS).new Reach();
+            int sources = 0, broader = 0, reached = 0;
+            for (int at = 0; at < valley.flow.stackSize; at++) {
+                int node = valley.flow.stack[at], receiver = valley.flow.receiver[node];
+                if (!state.active(node) || valley.flow.area[node] < PARAMETERS.areaFloodplain || !sides.aim(node)) continue;
+                double slope = (state.z[node] - state.z[receiver]) * state.lattice.inverseDistance[valley.flow.direction[node]];
+                if (slope >= PARAMETERS.alluvialSlope) continue;
+                sources++;
+                if (Math.max(sides.room(true), sides.room(false)) >= 2 * Math.min(sides.room(true), sides.room(false))) broader++;
+                int span = (int) sides.farthest(), x = node % WIDTH, z = node / WIDTH;
+                for (int dz = -span; dz <= span; dz++) {
+                    for (int dx = -span; dx <= span; dx++) {
+                        if (x + dx < 1 || z + dz < 1 || x + dx > WIDTH - 2 || z + dz > HEIGHT - 2) continue;
+                        int other = node + dz * WIDTH + dx;
+                        if (!state.active(other) || topology.basinKey(other) != topology.basinKey(node)
+                            || Math.abs(state.z[other] - state.z[node]) > PARAMETERS.reachHeight
+                            || sides.beyond(other, dx, dz) == Double.POSITIVE_INFINITY) continue;
+                        reached++;
+                        assertTrue(mask.land().get(other), "node " + other + " of river node " + node);
+                    }
+                }
+            }
+            // The brooks of three blocks have at least a width on both sides, so most of theirs are alike.
+            assertTrue(sources > 100 && reached > 1000 && broader > 100, sources + " " + reached + " " + broader);
+        }
+    }
+
+    @Test void floorsWithSidesOfTheirOwnAreThoseOfOneThread() {
+        ErosionState expected = null;
+        LateralPlanation.Report first = null;
+        for (int workers : new int[]{1, 16}) {
+            try (var rows = new RowParallel(workers)) {
+                var valley = new Valley(false, rows);
+                var state = valley.state;
+                state.floorRule = sidesOfTheirOwn();
+                var planation = new LateralPlanation(state.lattice, true);
+                var report = new LateralPlanation.Report();
+                for (int step = 1; step <= 3; step++) planation.apply(state, valley.flow, PARAMETERS, report, rows, step);
+                assertTrue(report.sources > 100 && report.lowered > 1000, report.sources + " " + report.lowered);
+                double supplied = 0.0;
+                for (int i = 0; i < state.lattice.size; i++) supplied += state.supply.get(i);
+                assertEquals(report.loweredVolume, supplied * state.lattice.cellArea(), 1e-3 * report.loweredVolume);
+                if (expected == null) {
+                    expected = state;
+                    first = report;
+                    continue;
+                }
+                assertEquals(first.sources, report.sources);
+                assertEquals(first.loweredVolume, report.loweredVolume);
+                same(expected, state, "workers " + workers);
+            }
+        }
+    }
+
     private static void same(ErosionState expected, ErosionState actual, String at) {
         assertArrayEquals(expected.z, actual.z, at);
         assertArrayEquals(expected.flags, actual.flags, at);

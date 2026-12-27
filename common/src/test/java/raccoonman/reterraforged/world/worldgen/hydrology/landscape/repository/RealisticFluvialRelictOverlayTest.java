@@ -17,6 +17,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
@@ -114,7 +116,7 @@ class RealisticFluvialRelictOverlayTest {
 
 		Cell heightless = new Cell();
 		overlay.mark(heightless, 208, 520);
-		assertEquals(FluvialLandform.RILL, heightless.fluvialLandform, "the structure footprint reads the prepared mark without terrain");
+		assertEquals(FluvialLandform.CREEK, heightless.fluvialLandform, "the structure footprint reads the stepped mark without terrain");
 		assertTrue(FluvialLandform.holdsWater(heightless.fluvialLandform));
 		assertEquals(0.0F, heightless.height);
 		legacy.mark(heightless.reset(), 208, 520);
@@ -166,6 +168,38 @@ class RealisticFluvialRelictOverlayTest {
 		assertEquals(96 - FluvialCarverShield.MARGIN, shield.bottom(fall), "the existing shield protects the authored bed");
 		assertEquals(96 - FluvialCarverShield.MARGIN, shield.bottom(WaterPlan.column(0, 7)), "the touching dry face shares the shield");
 		assertTrue(shield.test(0, 101, 7), "the carver cannot reopen the crest rim");
+	}
+
+	@Test
+	void steppedCreeksSealToTheWaterAndKeepThePlungeRimAcrossAChunkEdge() throws Exception {
+		var columns = List.of(new RillPlan.Column(207, 517, 99, 100), new RillPlan.Column(207, 520, 99, 100),
+			new RillPlan.Column(208, 520, 99, 100, RillPlan.Role.TARN_CREEK), new RillPlan.Column(212, 520, 98, 100, RillPlan.Role.PLUNGE));
+		Levels levels = new Levels(UNITS, 41);
+		var parent = ArtifactFingerprint.hashUtf8("creek bank");
+		String domain = "1".repeat(32);
+		for (boolean steps : new boolean[]{false, true}) {
+			var plan = RillPlan.readOrdered(columns.size(), true, steps, columns::get);
+			var codec = new RillPlanArtifact(RillPlanArtifact.key(domain, parent, plan), domain, parent);
+			var saved = codec.deserialize(codec.serialize(plan));
+			var island = RELICTS.islands().getFirst().withRills(saved);
+			var overlay = new RealisticFluvialOverlay(List.of(island), UNITS);
+			var footprint = new Cell();
+			overlay.mark(footprint, 207, 517);
+			assertEquals(steps ? FluvialLandform.CREEK : FluvialLandform.RILL, footprint.fluvialLandform);
+			assertTrue(FluvialLandform.holdsWater(footprint.fluvialLandform));
+			var east = FluvialWaterPlanner.plan(levels, (x, z) -> read(overlay, levels, x, z), 208, 512);
+			for (int side : new int[]{WaterPlan.column(0, 5), WaterPlan.column(1, 8)}) {
+				assertFalse(east.hasWater(side));
+				assertEquals(100, east.sealBottom(side));
+				assertEquals(steps ? 100 : 101, east.sealTop(side));
+			}
+			int wet = WaterPlan.column(0, 8);
+			assertEquals(FluvialLandform.RILL, east.landform(wet));
+			assertEquals(99, east.bed(wet));
+			assertEquals(100, east.waterTop(wet));
+			assertEquals(WaterPlan.SOURCE, east.profile(wet)[0]);
+			assertEquals(101, east.sealTop(WaterPlan.column(5, 8)), "the plunge keeps its pool crest");
+		}
 	}
 
 	private static void assertBaselineInputs(Cell expected, Cell rill, String message) {

@@ -28,11 +28,13 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.compat.hooks.OptionalHooks;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import raccoonman.reterraforged.world.worldgen.PresetAquiferFluidPicker;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ClampToNearestUnit;
 import raccoonman.reterraforged.world.worldgen.densityfunction.ConditionalFlatCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.LinearSplineFunction;
+import raccoonman.reterraforged.world.worldgen.densityfunction.NoiseRows;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.structure.StructureProbe;
 
@@ -97,7 +99,12 @@ class MixinNoiseChunk {
 		if((Object) randomState instanceof RTFRandomState rtfRandomState) {
 			@Nullable
 			Preset preset = rtfRandomState.preset();
-			if(preset != null && rtfRandomState.generatorContext() != null) {
+			GeneratorContext context = rtfRandomState.generatorContext();
+			if (preset != null && context != null) {
+				if (PresetAquiferFluidPicker.needed(preset)
+						&& PresetAquiferFluidPicker.matches(preset.world().properties, noiseSettings, noiseGeneratorSettings.seaLevel())) {
+					return new PresetAquiferFluidPicker(context, noiseGeneratorSettings.defaultFluid());
+				}
 				return reterraforged$presetFluidPicker(fluidPicker, noiseSettings, noiseGeneratorSettings, preset.world().properties);
 			}
 		}
@@ -108,14 +115,13 @@ class MixinNoiseChunk {
 	private static Aquifer.FluidPicker reterraforged$presetFluidPicker(Aquifer.FluidPicker original, NoiseSettings shape,
 			NoiseGeneratorSettings settings, WorldSettings.Properties props) {
 		// Built-in presets already use vanilla's lava level. Preserve the supplied picker exactly.
-		if (props.lavaLevel == -54 || settings.seaLevel() != props.seaLevel
-				|| shape.minY() != -props.worldDepth || shape.height() != props.worldDepth + props.worldHeight) {
+		if (props.lavaLevel == -54 || !PresetAquiferFluidPicker.matches(props, shape, settings.seaLevel())) {
 			return original;
 		}
 		int cutoff = Math.min(props.lavaLevel, props.seaLevel);
 		var lava = new Aquifer.FluidStatus(props.lavaLevel, Blocks.LAVA.defaultBlockState());
 		var fluid = new Aquifer.FluidStatus(props.seaLevel, settings.defaultFluid());
-		return (x, y, z) -> y < cutoff ? lava : fluid;
+		return new NoiseRows.PresetFluids(lava, fluid, cutoff);
 	}
 
 	@Inject(

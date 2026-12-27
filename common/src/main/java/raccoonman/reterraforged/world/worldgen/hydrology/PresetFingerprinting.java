@@ -16,11 +16,13 @@ import com.google.gson.JsonPrimitive;
 import com.mojang.serialization.JsonOps;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.ClimateSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
@@ -42,6 +44,9 @@ final class PresetFingerprinting {
 			climate.addProperty(BiomeSettings.SIZE_PERCENT.key(), preset.biomes().sizePercent);
 			encoded.add(BiomeSettings.KEY, climate);
 		}
+		// No landscape depends on the biomes of its caves.
+		JsonObject biomeShape = encoded.getAsJsonObject("climate").getAsJsonObject("biomeShape");
+		ClimateSettings.BiomeShape.UNDERGROUND_KEYS.forEach(biomeShape::remove);
 		// Keep the previous identity field convention independently of the preset's new omitted default.
 		var profile = preset.fluvialErosion().runoffProfile;
 		var settings = encoded.getAsJsonObject("fluvialErosion");
@@ -65,7 +70,8 @@ final class PresetFingerprinting {
 			.getOrThrow().getAsJsonObject();
 	}
 
-	static JsonObject domainWorld(JsonObject encoded) {
+	/** The world settings that shape the land, with the depth of the sea it is made with instead of the one asked for. */
+	static JsonObject domainWorld(JsonObject encoded, Preset preset) {
 		JsonObject world = encoded.getAsJsonObject("world").deepCopy();
 		JsonObject properties = world.getAsJsonObject("properties");
 		properties.remove("spawnType");
@@ -75,12 +81,18 @@ final class PresetFingerprinting {
 		properties.remove("worldDepth");
 		properties.remove("seabedMode");
 		properties.remove("shoreProfile");
+		int oceanDepth = preset.oceanDepth();
+		if (oceanDepth != preset.world().properties.oceanDepth) {
+			// The codec leaves the default out; the same land has to have the same form.
+			if (oceanDepth == WorldSettings.Properties.DEFAULT_OCEAN_DEPTH) properties.remove("oceanDepth");
+			else properties.addProperty("oceanDepth", oceanDepth);
+		}
 		return world;
 	}
 
 	// Only the active legacy distance ramp can contribute its numeric field to a terrain projection.
 	static JsonObject currentWorld(JsonObject encoded, Preset preset) {
-		JsonObject world = domainWorld(encoded);
+		JsonObject world = domainWorld(encoded, preset);
 		if (preset.world().properties.shoreProfile != ShoreProfileMode.LEGACY_DEPTH
 			|| preset.world().properties.shoreDepth <= 0) {
 			world.getAsJsonObject("properties").remove("shoreDepth");

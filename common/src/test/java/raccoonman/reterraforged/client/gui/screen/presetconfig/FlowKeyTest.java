@@ -16,17 +16,17 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetK
 class FlowKeyTest {
 	@Test
 	void everyStillWaterColourHasItsOwnSwatch() {
-		Set<Integer> swatches = PresetEditorPage.FLOW_KEYS.stream().map(PresetEditorPage.FlowKey::color).collect(Collectors.toSet());
+		Set<Integer> swatches = PreviewKeys.FLOW_KEYS.stream().map(PreviewKeys.FlowKey::color).collect(Collectors.toSet());
 		for (WetKind wet : List.of(WetKind.LAKE, WetKind.OXBOW, WetKind.WETLAND)) {
 			assertTrue(swatches.contains(ReadyPreviewFacts.flowColor(wet, Double.NaN, 1.0e6F)), wet + " has a swatch");
 		}
 		assertTrue(swatches.contains(RenderMode.FLOW_OUTLET), "river mouths");
-		assertEquals(PresetEditorPage.FLOW_KEYS.size(), swatches.size(), "no two entries share a colour");
+		assertEquals(PreviewKeys.FLOW_KEYS.size(), swatches.size(), "no two entries share a colour");
 	}
 
 	@Test
 	void wetlandsAreNamedApartFromLakes() {
-		var labels = PresetEditorPage.FLOW_KEYS.stream().collect(Collectors.toMap(PresetEditorPage.FlowKey::label, PresetEditorPage.FlowKey::color));
+		var labels = PreviewKeys.FLOW_KEYS.stream().collect(Collectors.toMap(PreviewKeys.FlowKey::label, PreviewKeys.FlowKey::color));
 		assertEquals(RenderMode.FLOW_WETLAND, labels.get(RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND));
 		assertEquals(RenderMode.FLOW_LAKE, labels.get(RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_LAKE));
 	}

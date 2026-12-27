@@ -32,6 +32,32 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
 class FastLakeWaterTest {
 	@Test
+	void fanDrainagePreservesSpillWaterAndDeliversDryRunoffToTheSink() {
+		var grid = new Lattice(7, 5, 1);
+		int head = 2 * grid.width + 1, spill = head + 1, river = spill + 1, sink = river + 1;
+		byte[] land = new byte[grid.size];
+		float[] ones = new float[grid.size];
+		Arrays.fill(land, head, sink + 1, HydrologyInput.LAND);
+		Arrays.fill(ones, 1);
+		var state = new ErosionState(grid, new float[grid.size], land, ones, ones, 0);
+		state.lakeId.set(spill, state.addLake(10, river));
+		state.flags[spill] |= NodeFlags.LAKE;
+		var basins = new LakeRouting.Basins(new int[]{spill}, new int[]{0, 1}, new int[]{spill});
+		var flow = new FlowRouting(grid);
+		flow.chunkCount = 1;
+		flow.chunkStart[1] = flow.stackSize = 4;
+		for (int i = 0; i < 4; i++) {
+			flow.stack[i] = sink - i;
+			flow.receiver[sink - i] = i == 0 ? -1 : sink - i + 1;
+			flow.area[sink - i] = 50;
+		}
+		try (var rows = new RowParallel(1)) {
+			FanRouting.discharge(state, flow, basins, rows);
+		}
+		assertArrayEquals(new float[]{1, 50, 51, 51}, Arrays.copyOfRange(flow.area, head, sink + 1));
+	}
+
+	@Test
 	void aWetBasinFillsToItsSill() {
 		var full = FastPreparation.solveDetailed(bowl(2f, 1));
 		var state = full.terrain();
@@ -273,7 +299,9 @@ class FastLakeWaterTest {
 			assertEquals(localRunoff, flow.area[junction]);
 			var baseline = LakeWaterBalance.prepareBaseline(state, flow, basins, SolveControl.NONE);
 			assertNotNull(baseline);
-			LakeDeltas.deposit(state, flow, params, rows, SolveControl.NONE, baseline);
+			// The final drainage can differ from the incision drainage. Its local terms must replace stale areas.
+			Arrays.fill(flow.area, Float.NaN);
+			LakeDeltas.deposit(state, flow, params, rows, SolveControl.NONE, baseline, null, true);
 			assertEquals(localRunoff + 2f, flow.area[junction]);
 			assertEquals(1f, flow.area[westDonor]);
 			LakeWaterBalance.budget(state, flow, basins, rows, SolveControl.NONE, baseline);

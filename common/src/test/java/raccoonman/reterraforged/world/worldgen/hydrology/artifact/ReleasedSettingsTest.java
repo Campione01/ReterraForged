@@ -10,14 +10,17 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
 class ReleasedSettingsTest {
 	/** Kept with the world's policy or with each landmass, as in 0.0.9. */
-	private static final Set<String> KEPT_ELSEWHERE = Set.of("worldPolicy", "quality", "maximumComputedIslands", "fastMode");
-	/** Per producer of a release its identity of {@link #everySettingOffItsDefault}, taken from the classes of 0.0.9 and 0.0.10. */
+	private static final Set<String> KEPT_ELSEWHERE = Set.of("worldPolicy", "quality", "maximumComputedIslands", "fastMode", "exploreInFull");
+	/** Per producer of a release its identity of {@link #everySettingOffItsDefault}, taken from the classes of 0.0.9, 0.0.10 and 0.0.11. */
 	private static final Map<Integer, String> IDENTITIES = Map.of(
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "d97d83d6220e8f04c453167d707f0a8eff9d3b655c08b6a9039441a56ec85f5e",
-		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "dd4902571f5305f42db4dc61511a97c2268ad932ab81bc57f6b178f30dd89e14");
+		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "dd4902571f5305f42db4dc61511a97c2268ad932ab81bc57f6b178f30dd89e14",
+		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "b4bda86325ca5ff3f9ad3fdef8e27c97164c857bee5e115653c329d9624db01d",
+		StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "b4bda86325ca5ff3f9ad3fdef8e27c97164c857bee5e115653c329d9624db01d");
 
 	/** A setting added later is named in the identity of a release too, but only where it is not at the value that release had. */
 	@Test
@@ -36,6 +39,17 @@ class ReleasedSettingsTest {
 	@Test
 	void theIdentityOfAReleaseHoldsEverySettingInItsPlace() {
 		IDENTITIES.forEach((release, identity) -> assertEquals(identity, released(release, everySettingOffItsDefault()).value(), "producer " + release));
+	}
+
+	@Test
+	void compactFilesKeepTheShapingBytesOfRiverDeltas() {
+		for (var settings : new FluvialErosionSettings[] { FluvialErosionSettings.makeDefault(), everySettingOffItsDefault() }) {
+			for (var profile : FluvialRunoffProfile.values()) {
+				settings.runoffProfile = profile;
+				assertEquals(released(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, settings),
+					released(StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, settings));
+			}
+		}
 	}
 
 	private static FluvialErosionSettings everySettingOffItsDefault() {

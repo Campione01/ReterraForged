@@ -9,6 +9,7 @@ import org.jetbrains.annotations.Nullable;
 
 import it.unimi.dsi.fastutil.HashCommon;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.climate.ClimateModule;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
@@ -17,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Modifier;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 
 /**
  * The columns of one fixed placement view as the tile filters receive them, chunk by chunk. Neighbouring padded tiles share
@@ -94,7 +96,10 @@ public final class PlacementChunks {
 		private final Cell[] cells = new Cell[COLUMNS];
 		private final float[] xs = new float[COLUMNS], zs = new float[COLUMNS];
 		private final TerrainBatch terrain = PlacementChunks.this.heightmap.terrainBatch(COLUMNS);
-		private final Object scratch = PlacementChunks.this.overlay.newScratch();
+		private final FluvialOverlay view = PlacementChunks.this.overlay instanceof RealisticFluvialOverlay nativeView
+			? nativeView.placementLane() : PlacementChunks.this.overlay;
+		private final Object scratch = this.view.newScratch();
+		private final ClimateModule.LastRegion region = new ClimateModule.LastRegion();
 
 		private Sampler() {
 			for (int i = 0; i < COLUMNS; i++) this.cells[i] = new Cell();
@@ -128,8 +133,9 @@ public final class PlacementChunks {
 		 * @param finish whether the terrain finish reads them as well, and not only the filters */
 		private void sample(int n, boolean finish) {
 			var heightmap = PlacementChunks.this.heightmap;
-			var overlay = PlacementChunks.this.overlay;
-			this.terrain.filters(this.cells, this.xs, this.zs, n);
+			var overlay = this.view;
+			if (overlay instanceof RealisticFluvialOverlay) this.terrain.placement(this.cells, this.xs, this.zs, n);
+			else this.terrain.filters(this.cells, this.xs, this.zs, n);
 			Rivermap rivers = null;
 			for (int i = 0; i < n; i++) {
 				Cell cell = this.cells[i];
@@ -141,7 +147,7 @@ public final class PlacementChunks {
 				} else {
 					rivers = TileGenerator.shape(heightmap, overlay, cell, x, z, owned, this.scratch, rivers);
 				}
-				if (climateReachesHeight(cell.terrain)) heightmap.applyClimate(cell, x, z, true);
+				if (climateReachesHeight(cell.terrain)) heightmap.climate().applyCoast(cell, x, z, this.region);
 			}
 		}
 

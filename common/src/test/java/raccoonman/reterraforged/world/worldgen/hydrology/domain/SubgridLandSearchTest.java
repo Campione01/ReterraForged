@@ -186,6 +186,18 @@ class SubgridLandSearchTest {
 	}
 
 	@Test
+	void aReusedSearchAnswersLikeANewOneAfterMoreSearchesThanThereAreMarks() {
+		var reused = new SubgridLandSearch();
+		// A wide search leaves its number on every point, the small ones after it only on the start and beside it, until that number comes again.
+		for (int i = 0; i <= 510; i++) {
+			boolean wide = i > 0 && i % 255 == 0;
+			Land land = (x, z) -> wide || x == 1 && z == 1;
+			assertEquals(new SubgridLandSearch().findDetailed(1, 1, terrain(land), (x, z) -> false, () -> false),
+				reused.findDetailed(1, 1, terrain(land), (x, z) -> false, () -> false), "search " + i);
+		}
+	}
+
+	@Test
 	void intCoordinateBoundariesCannotWrapIntoAnotherLandPath() {
 		var cases = List.of(new Boundary(new Site(Integer.MIN_VALUE + 1, 0), new Site(Integer.MIN_VALUE + 16, 0),
 			(x, z) -> z == 0 && x <= Integer.MIN_VALUE + 16, 15),

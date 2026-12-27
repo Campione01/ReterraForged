@@ -26,6 +26,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 
 public final class HydrologyArtifactStore {
@@ -34,6 +36,12 @@ public final class HydrologyArtifactStore {
 	@FunctionalInterface
 	interface AtomicReplacement {
 		void move(Path source, Path target) throws IOException;
+	}
+
+	/** Reads the file a store holds under a key in full, and throws where that is not the content the key names. */
+	@FunctionalInterface
+	public interface ContentReader {
+		void read(ArtifactKey key) throws IOException;
 	}
 
 	private static final AtomicReplacement ATOMIC_REPLACEMENT =
@@ -155,24 +163,29 @@ public final class HydrologyArtifactStore {
 	/** Canonical export also publishes the verified DOMAIN identities referenced by its prepared landmasses. */
 	public synchronized void publishVerified(HydrologyArtifactStore staging, List<ArtifactKey> artifactKeys, ArtifactKey manifestKey,
 		List<ArtifactKey> identityKeys) throws IOException {
-		this.publishVerified(staging, artifactKeys, manifestKey, identityKeys, Set.of());
+		this.publishVerified(staging, artifactKeys, manifestKey, identityKeys, Set.of(), null);
 	}
 
-	/** Reused preview members must be verified and leased through publication. The new manifest is always staged. */
+	/**
+	 * Reused preview members must be verified and leased through publication. The new manifest is always staged.
+	 *
+	 * @param identityInPlace asked for an identity that this store already holds in other bytes: builds store the same content in different
+	 *        forms, and a file that reads stays. Null refuses other bytes, as everywhere else
+	 */
 	public synchronized void publishVerified(HydrologyArtifactStore staging, List<ArtifactKey> artifactKeys, ArtifactKey manifestKey,
-		List<ArtifactKey> identityKeys, Set<ArtifactKey> reused) throws IOException {
+		List<ArtifactKey> identityKeys, Set<ArtifactKey> reused, @Nullable ContentReader identityInPlace) throws IOException {
 		if (this.previewCache == null) {
 			if (!reused.isEmpty()) throw new IllegalArgumentException("Reused members require a shared preview cache");
-			this.publishReady(staging, artifactKeys, manifestKey, identityKeys, reused);
+			this.publishReady(staging, artifactKeys, manifestKey, identityKeys, reused, identityInPlace);
 		} else {
 			synchronized (this.previewCache) {
-				this.publishReady(staging, artifactKeys, manifestKey, identityKeys, reused);
+				this.publishReady(staging, artifactKeys, manifestKey, identityKeys, reused, identityInPlace);
 			}
 		}
 	}
 
 	private void publishReady(HydrologyArtifactStore staging, List<ArtifactKey> artifactKeys, ArtifactKey manifestKey,
-		List<ArtifactKey> identityKeys, Set<ArtifactKey> reused) throws IOException {
+		List<ArtifactKey> identityKeys, Set<ArtifactKey> reused, @Nullable ContentReader identityInPlace) throws IOException {
 		this.requireWritable();
 		if (staging == null || staging.stagingOwner != this) {
 			throw new IllegalArgumentException("This store did not create the staging store");
@@ -208,7 +221,8 @@ public final class HydrologyArtifactStore {
 				if (!staged.contains(key.fileName())) continue;
 				Path source = staging.path(key);
 				Path target = live.resolve(key.fileName());
-				if (hasIdenticalTarget(source, target)) continue;
+				if (identityInPlace != null && key.kind() == ArtifactKind.DOMAIN ? hasIdentityTarget(source, target, key, identityInPlace)
+					: hasIdenticalTarget(source, target)) continue;
 				Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
 				installed.add(target);
 			}
@@ -665,10 +679,29 @@ public final class HydrologyArtifactStore {
 
 	private static boolean hasIdenticalTarget(Path source, Path target) throws IOException {
 		if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) return false;
-		if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || Files.mismatch(source, target) != -1L) {
-			throw new IOException("Existing artifact differs from staged content: " + target.getFileName());
+		if (!isIdentical(source, target)) throw differs(target, null);
+		return true;
+	}
+
+	/** An identity is named by its content, so a file of other bytes that reads under this key is as good as the staged one. */
+	private static boolean hasIdentityTarget(Path source, Path target, ArtifactKey key, ContentReader inPlace) throws IOException {
+		if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) return false;
+		if (isIdentical(source, target)) return true;
+		if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw differs(target, null);
+		try {
+			inPlace.read(key);
+		} catch (IOException unreadable) {
+			throw differs(target, unreadable);
 		}
 		return true;
+	}
+
+	private static boolean isIdentical(Path source, Path target) throws IOException {
+		return Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.mismatch(source, target) == -1L;
+	}
+
+	private static IOException differs(Path target, @Nullable IOException cause) {
+		return new IOException("Existing artifact differs from staged content: " + target.getFileName(), cause);
 	}
 
 	private static void deleteOnFailure(Path path, Throwable failure) {

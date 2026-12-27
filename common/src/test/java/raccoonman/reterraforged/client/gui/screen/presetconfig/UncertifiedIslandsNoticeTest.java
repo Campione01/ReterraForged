@@ -82,7 +82,7 @@ class UncertifiedIslandsNoticeTest {
 			var result = preparation.new ServiceResult(null, prepared, new FluvialRepository.Opened(null, null, prepared.manifest()), preset.copy(), null);
 			preset.fluvialErosion().worldPolicy = FluvialWorldPolicy.FOLLOWS_EXPLORATION;
 			preset.fluvialErosion().fastMode = true;
-			assertEquals(new PresetEditorPage.UncertifiedCounts(1, 1), PresetEditorPage.uncertifiedCounts(result));
+			assertEquals(new FluvialNotices.UncertifiedCounts(1, 1), FluvialNotices.uncertifiedCounts(result));
 		} finally {
 			preparation.close();
 		}
@@ -92,12 +92,12 @@ class UncertifiedIslandsNoticeTest {
 		int quick, int kept, List<String> notices) {
 		Preset preset = preset(policy, requestFast);
 		var prepared = prepared(scratch, preset, skipped, profiles);
-		assertEquals(new PresetEditorPage.UncertifiedCounts(quick, kept), PresetEditorPage.uncertifiedCounts(prepared, policy, requestFast));
+		assertEquals(new FluvialNotices.UncertifiedCounts(quick, kept), FluvialNotices.uncertifiedCounts(prepared, policy, requestFast));
 		RealisticPreparation preparation = new RealisticPreparation(scratch);
 		try {
 			var result = preparation.new ServiceResult(null, prepared, new FluvialRepository.Opened(null, null, prepared.manifest()), preset.copy(), null);
-			assertEquals(new PresetEditorPage.UncertifiedCounts(quick, kept), PresetEditorPage.uncertifiedCounts(result));
-			Component summary = PresetEditorPage.summaryNotice(result);
+			assertEquals(new FluvialNotices.UncertifiedCounts(quick, kept), FluvialNotices.uncertifiedCounts(result));
+			Component summary = FluvialNotices.summaryNotice(result);
 			if (notices.isEmpty()) {
 				assertNull(summary);
 				return;

@@ -8,6 +8,42 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader
 final class StreamBends {
     private StreamBends() {}
 
+    static FluvialReader.BendRuns bendRuns(ReadParameters rp, ChannelVectors v, boolean[] lakeOutlet) {
+        return bendRuns(rp, v.start, v.x, v.z, v.water, v.width, lakeOutlet, v.table == null ? null : v);
+    }
+
+    // Both ends of a returning arm are exact copies of kept vertices. Use the existing cell
+    // directory and the receiver number. A close pass without identical coordinates is not a join.
+    private static void contacts(ChannelVectors v, int[] runFrom, int[] runs, double[] arc, double[] start, double[] floor) {
+        for (int s = 0; s < v.streamCount; s++) {
+            int parent = v.receiving[s];
+            if (parent < 0 || v.isDry(s) || v.isDry(parent) || v.start[s + 1] - v.start[s] < 2) continue;
+            int first = v.table.start[parent];
+            if (first == v.table.start[parent + 1] || v.table.types.type()[v.table.types.pieceAt(first)] == RiverTypes.NONE) continue;
+            int head = v.start[s];
+            for (int side = 0; side < 2; side++) {
+                int end = side == 0 ? head : v.start[s + 1] - 1;
+                int cell = ColumnComposer.channelCell(v, Math.round(v.x[end]), Math.round(v.z[end]));
+                if (cell < 0) continue;
+                for (int i = v.cellStart[cell]; i < v.cellStart[cell + 1]; i++) {
+                    int q = v.cellSegment[i];
+                    if (q < v.start[parent] || q >= v.start[parent + 1] - 1
+                            || v.x[q] != v.x[end] || v.z[q] != v.z[end] || v.water[q] != v.water[end]) continue;
+                    pin(q, runs[parent + 1], v.water[q], runFrom, arc, start, floor);
+                    if (end == head) pin(head, runs[s + 1], v.water[head], runFrom, arc, start, floor);
+                }
+            }
+        }
+    }
+
+    private static void pin(int q, int limit, float water, int[] runFrom, double[] arc, double[] start, double[] floor) {
+        int r = runFrom[q];
+        if (r == limit) return;
+        // In the gap before a bend only its lead can reach the pin.
+        double minimum = water - BEND_LEAD_SLOPE * Math.max(0, start[r] - arc[q]);
+        floor[r] = Math.max(floor[r], minimum);
+    }
+
     /**
      * Bend runs (revision 4, round 3). Blocks on the inner side of a bend at vertex j project onto the line within
      * (hw + BEND_MARGIN) tan(theta / 2) of the vertex (theta its turning angle, hw the largest half-width at j - 1 .. j + 1): a
@@ -23,6 +59,11 @@ final class StreamBends {
      */
     static FluvialReader.BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water,
                                            float[] width, boolean[] lakeOutlet) {
+        return bendRuns(rp, streamStart, x, z, water, width, lakeOutlet, null);
+    }
+
+    private static FluvialReader.BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water,
+                                                    float[] width, boolean[] lakeOutlet, ChannelVectors vectors) {
         int n = x.length;
         double[] arcAt = new double[n];
         int[] runFrom = new int[n];
@@ -71,6 +112,11 @@ final class StreamBends {
         // Stored level at each run's start (in the end: how far the run lies below it) and the run's own drop.
         double[] head = new double[count];
         double[] own = new double[count];
+        // The pin floor is consumed before this same slot is needed for the bend's own drop.
+        if (vectors != null) {
+            java.util.Arrays.fill(own, Double.NEGATIVE_INFINITY);
+            contacts(vectors, runFrom, runsOfStream, arcAt, start, own);
+        }
         boolean changed = false;
         for (int s = 0; s + 1 < streamStart.length; s++) {
             int a = streamStart[s];
@@ -88,11 +134,17 @@ final class StreamBends {
                 double len = arcAt[k + 1] - arcAt[k];
                 double f = len > 0.0 ? Math.max(0.0, Math.min(1.0, (start[r] - arcAt[k]) / len)) : 0.0;
                 head[r] = water[k] + f * ((double) water[k + 1] - water[k]);
-                own[r] = head[r] - level[r];
             }
             // Keep the existing inheritance limit on each plateau. After its last use,
             // reuse own[r + 1] for the change in allowed lowering through the gap.
-            for (int r = runsOfStream[s + 1] - 2; r >= runsOfStream[s]; r--) {
+            int last = runsOfStream[s + 1] - 1;
+            for (int r = last; r >= runsOfStream[s]; r--) {
+                double floor = vectors == null ? Double.NEGATIVE_INFINITY : Math.min(head[r], own[r]);
+                own[r] = head[r] - level[r];
+                if (r == last) {
+                    level[r] = Math.max(level[r], floor);
+                    continue;
+                }
                 double led = Math.min(level[r], level[r + 1] + BEND_LEAD_SLOPE * (start[r + 1] - end[r]));
                 double change = 0.0;
                 if (rp.bendInherit >= 0.0) {
@@ -106,7 +158,7 @@ final class StreamBends {
                     led = plateau;
                 }
                 own[r + 1] = change;
-                level[r] = led;
+                level[r] = Math.max(led, floor);
             }
             if (runsOfStream[s] < runsOfStream[s + 1]) own[runsOfStream[s]] = 0.0;
             for (int r = runsOfStream[s]; r < runsOfStream[s + 1]; r++) head[r] -= level[r];
@@ -180,6 +232,11 @@ final class StreamBends {
         double az = (double) z[j] - z[j - 1];
         double bx = (double) x[j + 1] - x[j];
         double bz = (double) z[j + 1] - z[j];
+        double hw = Math.max(0.5 * Math.max(width[j - 1], Math.max(width[j], width[j + 1])), minHalfWidth);
+        return bendZone(ax, az, bx, bz, hw);
+    }
+
+    static double bendZone(double ax, double az, double bx, double bz, double hw) {
         double la = Math.sqrt(ax * ax + az * az);
         double lb = Math.sqrt(bx * bx + bz * bz);
         if (la == 0.0 || lb == 0.0) return 0.0;
@@ -187,7 +244,6 @@ final class StreamBends {
         // tan(theta / 2) = |sin theta| / (1 + cos theta), with the lengths multiplied through.
         double den = la * lb + ax * bx + az * bz;
         double tanHalf = den * BEND_TAN_CAP > sin ? sin / den : BEND_TAN_CAP;
-        double hw = Math.max(0.5 * Math.max(width[j - 1], Math.max(width[j], width[j + 1])), minHalfWidth);
         return (hw + BEND_MARGIN) * tanHalf;
     }
 }

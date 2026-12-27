@@ -63,6 +63,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFinger
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.FluvialTransportIdentity;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
@@ -80,6 +81,8 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
  */
 public final class ReleaseWorldFixture {
 	static final String ROOT = "/fluvial/release-0.0.9/";
+	/** The same fixture made by 0.0.12 at f2ee9184. */
+	static final String COMPACT = "/fluvial/release-0.0.12/";
 	static final String WORLD = "world.zip", PRESET = "preset.json", COLUMNS = "columns.txt", PRESETS = "presets.json", IDENTITIES = "identities.txt";
 	/** The line of {@value #IDENTITIES} for the preset the owner plays, which is not in the repository. */
 	static final String OWNER = "owner", OWNER_PRESET = "RTF_OWNER_PRESET";
@@ -269,7 +272,9 @@ public final class ReleaseWorldFixture {
 	static String identity(String name, Preset preset, ArtifactFingerprint settings) throws IOException {
 		FluvialTransportIdentity seal = FluvialTransportIdentities.active(new FluvialOverlayRequest(Path.of("."), null, WorldFluvialBinding.DIMENSION_ID, SEED,
 			preset, TestContexts.noise(preset)));
-		return name + " preset " + seal.preset() + " terrain " + seal.terrain() + " settings " + (settings == null ? seal.shaping() : settings) + " noises "
+		var terrain = settings == null ? seal.terrain()
+			: FluvialTransportIdentities.World.forProducer(preset, seal, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION).transport().terrain();
+		return name + " preset " + seal.preset() + " terrain " + terrain + " settings " + (settings == null ? seal.shaping() : settings) + " noises "
 			+ seal.noiseRegistry() + " land " + IslandDomainFingerprint.from(preset).value() + " height " + seal.unitsPerNormalized() + " sea " + seal.seaLevel() + " " + seal.policy();
 	}
 
@@ -380,14 +385,19 @@ public final class ReleaseWorldFixture {
 	}
 
 	private static InputStream resourceStream(String name) throws IOException {
-		InputStream input = ReleaseWorldFixture.class.getResourceAsStream(ROOT + name);
-		if (input == null) throw new IOException("missing test resource " + ROOT + name);
+		String resource = name.startsWith("/") ? name : ROOT + name;
+		InputStream input = ReleaseWorldFixture.class.getResourceAsStream(resource);
+		if (input == null) throw new IOException("missing test resource " + resource);
 		return input;
 	}
 
 	/** The world as the release left it. */
 	static void unpack(Path world) throws IOException {
-		try (var zip = new ZipInputStream(resourceStream(WORLD))) {
+		unpack(world, ROOT);
+	}
+
+	static void unpack(Path world, String root) throws IOException {
+		try (var zip = new ZipInputStream(resourceStream(root + WORLD))) {
 			for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
 				Path file = world.resolve(entry.getName());
 				Files.createDirectories(file.getParent());

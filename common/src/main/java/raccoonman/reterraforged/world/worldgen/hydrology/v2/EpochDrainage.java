@@ -84,7 +84,7 @@ public final class EpochDrainage implements Round6Contracts.Topology {
         this.flow = flow;
         int size = lattice.size;
         level = flow.area;
-        geometric = new int[size];
+        geometric = PackColumns.ranks(state);
         rank = geometric;
         spills = new SparseNodes(size);
         ranks = new SparseNodes(size);
@@ -118,7 +118,11 @@ public final class EpochDrainage implements Round6Contracts.Topology {
             for (int i = from; i < to; i++) {
                 int previous = hasHistory ? flow.direction[i] : -1;
                 linkHistory[i] = (short) ((previous << 8) | (linkHistory[i] & 0xff));
-                level[i] = legalNode(i) ? surface(i) : UNREACHED;
+            }
+            for (int i = from; i < to; ) {
+                int end = Math.min(to, i + SparseWords.PAGE);
+                boolean dry = state.lakeId.next(i, end) == end;
+                for (; i < end; i++) level[i] = !legalNode(i) ? UNREACHED : dry ? finite(state.z[i], i) : surface(i);
             }
         });
 
@@ -208,12 +212,17 @@ public final class EpochDrainage implements Round6Contracts.Topology {
     // Receivers on the raw levels. Lists the nodes without one, in node order, on their own stretch of the borrowed stack.
     private int descend(int from, int to) {
         int put = from;
-        for (int i = from; i < to; i++) {
-            int direction = state.active(i) ? downhill(i) : -1;
-            boolean flat = direction < 0 && state.active(i);
-            rank[i] = flat ? -1 : 0;
-            setReceiver(i, direction);
-            if (flat) flow.stack[put++] = i;
+        for (int i = from; i < to; ) {
+            int end = Math.min(to, i + SparseWords.PAGE);
+            boolean dry = DryDescent.covers(state, i, end);
+            for (; i < end; i++) {
+                boolean active = state.active(i);
+                int direction = !active ? -1 : dry ? DryDescent.downhill(spreading, lattice, level, i) : downhill(i);
+                boolean flat = direction < 0 && active;
+                rank[i] = flat ? -1 : 0;
+                setReceiver(i, direction);
+                if (flat) flow.stack[put++] = i;
+            }
         }
         return put - from;
     }
@@ -511,8 +520,11 @@ public final class EpochDrainage implements Round6Contracts.Topology {
 
     private float surface(int i) {
         int lake = state.lakeId.get(i);
-        float height = lake < 0 ? state.z[i] : state.lakeLevel[lake];
-        if (!Float.isFinite(height)) throw new InvalidDrainage("non-finite hydraulic height at node " + i);
+        return finite(lake < 0 ? state.z[i] : state.lakeLevel[lake], i);
+    }
+
+    private static float finite(float height, int node) {
+        if (!Float.isFinite(height)) throw new InvalidDrainage("non-finite hydraulic height at node " + node);
         return height;
     }
 
@@ -686,18 +698,20 @@ public final class EpochDrainage implements Round6Contracts.Topology {
         int moved = 0;
         int changed = 0;
         double drained = outletRunoff[chunk];
+        // The nodes of an outlet follow it on the stack without a gap. A range can begin among them.
+        int above = from < to ? flow.receiver[flow.stack[from]] : -1, outlet = above < 0 ? -1 : basin[above];
         for (int at = from; at < to; at++) {
             int i = flow.stack[at];
-            int j = flow.receiver[i];
-            int outlet = j < 0 ? i : basin[j];
-            if (j < 0) {
+            int direction = flow.direction[i];
+            if (direction < 0) {
                 if (state.terminal(i) == Round6Contracts.Terminal.NONE) {
                     throw new InvalidDrainage("unauthorized epoch terminal at node " + i);
                 }
+                outlet = i;
                 received += geometric[i];
                 drained += flow.area[i];
             } else {
-                moved += flow.direction[i] == (linkHistory[i] >> 8) ? 0 : 1;
+                moved += direction == (linkHistory[i] >> 8) ? 0 : 1;
                 changed += outlet == basin[i] ? 0 : 1;
             }
             basin[i] = outlet;

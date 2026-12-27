@@ -1,6 +1,6 @@
 modLoader="javafml"
 loaderVersion="[4,)"
-license="MIT"
+license="MIT AND MPL-2.0"
 
 [[mixins]]
     config = "reterraforged-common.mixins.json"
@@ -13,7 +13,7 @@ license="MIT"
     displayName="ReTerraForged"
     version="${version}"
     authors="dags,Won-Ton,raccoonman"
-    credits="dags,Won-Ton,raccoonman"
+    credits="dags,Won-Ton,raccoonman. Phacelle erosion by Rune Skovbo Johansen (runevision) and FreeTerraForged Contributors (MPL-2.0). Source: META-INF/licenses/Phacelle/PhacelleErosion.java"
     logoFile="logo.png"
     displayURL="https://github.com/Campione01/ReterraForged"
     issueTrackerURL="https://github.com/Campione01/ReterraForged/issues"
@@ -29,6 +29,6 @@ license="MIT"
 [[dependencies.reterraforged]]
 	modId = "minecraft"
 	mandatory = true
-	versionRange = "[1.21.1,)"
+	versionRange = "[1.21.1,1.21.2)"
 	ordering = "NONE"
 	side = "BOTH"

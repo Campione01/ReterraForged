@@ -41,6 +41,8 @@ final class StrataInputs implements AutoCloseable {
 	final StrataRule rule;
 	final Noise selector;
 	final List<List<StrataRule.Layer>> layers;
+	/** What a world with rock beds has of them. */
+	final List<List<StrataRule.Layer>> soils;
 
 	private final Field registryTags;
 	private final Map<TagKey<Block>, List<Holder<Block>>> previous = new IdentityHashMap<>();
@@ -73,6 +75,9 @@ final class StrataInputs implements AutoCloseable {
 				}
 			});
 			layers = (List<List<StrataRule.Layer>>) generate.invoke(rule, random);
+			var generateSoils = StrataRule.class.getDeclaredMethod("generateSoils", RandomSource.class);
+			generateSoils.setAccessible(true);
+			soils = (List<List<StrataRule.Layer>>) generateSoils.invoke(rule, state.getOrCreateRandomFactory(RTFCommon.location("geology")).fromHashOf(rule.name()));
 			ready = true;
 		} catch (ReflectiveOperationException e) {
 			throw new AssertionError("Cannot initialize the preset strata rule", e);

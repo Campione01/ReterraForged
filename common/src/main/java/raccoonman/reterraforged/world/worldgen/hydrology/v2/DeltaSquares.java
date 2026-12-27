@@ -268,8 +268,11 @@ final class DeltaSquares {
         double outside = DeltaShape.outside(-floor.deepest[cell]) - DeltaShape.ROUNDING, uneven = DeltaShape.uneven(scale);
         reach.begin(middleX(cell), middleZ(cell), RADIUS);
         boolean tail = tailIn(cell);
-        if (!tail && reach.leastWater(all, all.length, RADIUS) >= 0
-                && reach.mostInside(all, all.length, RADIUS, landHalf, scale) + uneven * DeltaToday.ROUGHEST <= outside) return nothing(cell, scale);
+        if (!tail && reach.leastWater(all, all.length, RADIUS) >= 0) {
+            double most = reach.mostInside(all, all.length, RADIUS, landHalf, scale);
+            if (most + uneven * DeltaToday.ROUGHEST <= outside
+                    || most + uneven * floor.roughest(cell % cells, cell / cells) <= outside) return nothing(cell, scale);
+        }
         int count = matter();
         float roughest = floor.roughest(cell % cells, cell / cells);
         if (!tail && reach.leastWater(kept, count, RADIUS) >= 0
@@ -287,8 +290,6 @@ final class DeltaSquares {
 
     /** @param count so many of the lines matter there, see {@link #kept} */
     private int fill(int cell, int count) {
-        // The noise of its squares is made with the greatest one.
-        floor.roughest(cell % cells, cell / cells);
         int from = planes.places, arms = 0;
         for (int u = 0; u < count; u++) if (landHalf[kept[u]] > 0) arms++;
         planes.places += SQUARES;
@@ -420,12 +421,12 @@ final class DeltaSquares {
     }
 
     /** @param uneven blocks by which the noise moves the shore at this scale */
-    private double inside(int cell, int square, double scale, double uneven) {
+    private double inside(int cell, int square, int at, int stride, int point, double scale, double uneven) {
         float[] land = planes.land;
-        int at = landAt(cell, square), end = landAt(cell, square + 1);
+        int end = at + stride;
         double merged = scale * land[at] + land[at + 1];
         for (at += 2; at < end; at += 2) merged = DeltaShape.merge(merged, scale * land[at] + land[at + 1]);
-        return DeltaShape.inside(merged, floor.rough[cell * SQUARES + square], uneven, sea.room[floor.at(cell, square)]);
+        return DeltaShape.inside(merged, floor.rough[cell * SQUARES + square], uneven, sea.room[point]);
     }
 
     /** Blocks that the squares take at this scale. */
@@ -449,16 +450,24 @@ final class DeltaSquares {
 
     /** The sum with the blocks of one cell. */
     private double add(double sum, int cell, double scale, double uneven) {
-        for (int square = 0, place = planes.first[cell]; square < SQUARES; square++, place++) {
+        int stride = 2 * planes.arms[cell], land = planes.firstLand[cell];
+        for (int square = 0, place = planes.first[cell]; square < SQUARES; square++, place++, land += stride) {
             if (scale < planes.leastHere[place]) continue;
-            double depth = floor.seaLevel - sea.height[floor.at(cell, square)];
-            double inside = inside(cell, square, scale, uneven);
+            int point = floor.at(cell, square);
+            double depth = floor.seaLevel - sea.height[point];
+            double inside = inside(cell, square, land, stride, point, scale, uneven);
             if (DeltaShape.FRONT_TOP + DeltaShape.FRONT_SLOPE * inside <= -depth) continue;
             var line = lines.lines.get(planes.nearest[place]);
             float near = planes.near[place];
-            double ground = DeltaShape.ground(inside, floor.flat[cell * SQUARES + square], near, line.half, planes.crest[place]);
-            if (near < 0) ground = Math.min(ground, DeltaShape.bed(line, near));
-            else if (near < DeltaShape.BANK_BLOCKS) ground = Math.min(ground, DeltaShape.bank(near));
+            double ground;
+            if (near < 0) {
+                // Inside the shore the bed is always below the land. Outside, the front may lie lower.
+                ground = DeltaShape.bed(line, near);
+                if (inside <= 0) ground = Math.min(ground, DeltaShape.FRONT_TOP + DeltaShape.FRONT_SLOPE * inside);
+            } else {
+                ground = DeltaShape.ground(inside, floor.flat[cell * SQUARES + square], near, line.half, planes.crest[place]);
+                if (near < DeltaShape.BANK_BLOCKS) ground = Math.min(ground, DeltaShape.bank(near));
+            }
             sum += Math.max(0.0, ground + depth);
         }
         return sum;
@@ -518,10 +527,11 @@ final class DeltaSquares {
         for (int c = 0; c < planes.taken; c++) {
             int cell = planes.order[c], first = planes.first[cell];
             if (first < 0 || scale < planes.least[cell]) continue;
-            for (int square = 0; square < SQUARES; square++) {
-                if (scale >= planes.leastHere[first + square] && planes.near[first + square] >= 0 && inside(cell, square, scale, uneven) > 0) {
-                    planes.dry[floor.at(cell, square)] = true;
-                }
+            int stride = 2 * planes.arms[cell], land = planes.firstLand[cell];
+            for (int square = 0; square < SQUARES; square++, land += stride) {
+                if (scale < planes.leastHere[first + square] || planes.near[first + square] < 0) continue;
+                int point = floor.at(cell, square);
+                if (inside(cell, square, land, stride, point, scale, uneven) > 0) planes.dry[point] = true;
             }
         }
     }

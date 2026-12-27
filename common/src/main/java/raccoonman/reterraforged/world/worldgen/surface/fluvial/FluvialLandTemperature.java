@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import org.jetbrains.annotations.Nullable;
+import net.minecraft.tags.BiomeTags;
 
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -39,6 +40,11 @@ public final class FluvialLandTemperature {
 				@Override
 				public Biome biome(Climate.TargetPoint target) {
 					return multiNoise.getNoiseBiome(target).value();
+				}
+
+				@Override
+				public boolean badlands(Climate.TargetPoint target) {
+					return multiNoise.getNoiseBiome(target).is(BiomeTags.IS_BADLANDS);
 				}
 			};
 		}

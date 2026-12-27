@@ -3,19 +3,17 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 import java.util.function.BooleanSupplier;
 
 /**
- * What leaving the preset editor does with unsaved edits. Paging between editor pages keeps them in memory, Done saves them,
- * and every other way out asks first: save, discard or keep editing.
+ * What leaving the preset being edited does with unsaved edits. Done saves them, and every other way out asks first: save, discard or keep
+ * editing. The tabs keep them in memory and do not ask here.
  */
 final class PresetExitGuard {
 	private PresetExitGuard() {
 	}
 
-	/** How the player leaves the page they are on. */
+	/** How the player leaves the preset. */
 	enum Exit {
-		/** ">>" or "<<" to another editor page. */
-		PAGE,
-		/** "<<" from the first editor page back to the preset list. */
-		BACK,
+		/** To another preset of the list. */
+		SWITCH,
 		/** Escape, Cancel or any other close of the screen. */
 		CLOSE,
 		/** Done, after its datapack was applied or published. */
@@ -44,7 +42,7 @@ final class PresetExitGuard {
 	}
 
 	/**
-	 * {@code editing}: an editor page is open; {@code dirty}: its preset differs from the saved copy; {@code builtin}: the preset has no
+	 * {@code editing}: a preset is open; {@code dirty}: its preset differs from the saved copy; {@code builtin}: the preset has no
 	 * file, so Done has nothing to save, but leaving still asks before the changes are dropped.
 	 */
 	static Outcome decide(Exit exit, boolean editing, boolean dirty, boolean builtin) {
@@ -52,9 +50,8 @@ final class PresetExitGuard {
 			return Outcome.PROCEED;
 		}
 		return switch (exit) {
-			case PAGE -> Outcome.PROCEED;
 			case DONE -> dirty && !builtin ? Outcome.COMMIT : Outcome.PROCEED;
-			case BACK, CLOSE -> dirty ? Outcome.ASK : Outcome.PROCEED;
+			case SWITCH, CLOSE -> dirty ? Outcome.ASK : Outcome.PROCEED;
 		};
 	}
 

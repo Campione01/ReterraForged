@@ -34,6 +34,14 @@ final class ReliefScan {
         void change(int x, int z, float base, double[] splineAndFade);
     }
 
+    interface SplitGround extends Ground {
+        /** Can a path read the quadrants of this tile independently? */
+        boolean divides(int x, int z);
+
+        /** Fills eight rows of eight columns with the same row stride as a full tile. */
+        void quarter(int x, int z, float[] base, float[] surface, int offset);
+    }
+
     // What makes a deep column count: a crest of the material, that and native excess, or native excess alone.
     private enum Test { MATERIAL, BOTH, NATIVE }
 
@@ -66,6 +74,9 @@ final class ReliefScan {
     private int outmost, open;
     // Tiles by absolute position. The table is open addressing with tile + 1, at most half full.
     private final long[] keys;
+    // The low four bits of the owner and directory say which quadrants are still missing. A scan belongs
+    // to one window of at most ReliefWindow.SIZE sites. Its tile offsets are multiples of 256.
+    private static final int PENDING = 15;
     private final int[] owner, table;
     private final int[] directory = new int[DIRECTORY];
     private int used, held, hand, site;
@@ -166,7 +177,7 @@ final class ReliefScan {
         middleX = firstX + radius;
         middleZ = firstZ + radius;
         around = Math.min(radius - 1, span);
-        site++;
+        site += PENDING + 1;
         held = crests = 0;
         for (int row = 0; row <= lastZ >> 4; row++) Arrays.fill(directory, row << 7, (row << 7) + (lastX >> 4) + 1, -1);
         Arrays.fill(covered, false);
@@ -559,12 +570,22 @@ final class ReliefScan {
     private float value(int k) { return elevation[slot(k)]; }
 
     // Only for columns whose tile the site already holds.
-    private int slot(int k) { return directory[k >> 15 << 7 | k >> 4 & 127] + (k >> 7 & 0xF0 | k & 15); }
+    private int slot(int k) { return (directory[k >> 15 << 7 | k >> 4 & 127] & ~PENDING) + (k >> 7 & 0xF0 | k & 15); }
 
     private int fetch(int k) {
         int entry = k >> 15 << 7 | k >> 4 & 127, start = directory[entry];
         if (start < 0 && (start = hold(entry)) < 0) return -1;
-        return start + (k >> 7 & 0xF0 | k & 15);
+        if ((start & PENDING) != 0) {
+            int x = k & 8, z = k / ROW & 8;
+            int quadrant = 1 << (x / 8 + 2 * (z / 8));
+            if ((start & quadrant) != 0) {
+                ((SplitGround) ground).quarter(((tileX + (entry & 127)) << 4) + x, ((tileZ + (entry >> 7)) << 4) + z,
+                    base, elevation, (start & ~PENDING) + z * EDGE + x);
+                owner[start / CELLS] ^= quadrant;
+                directory[entry] ^= quadrant;
+            }
+        }
+        return (start & ~PENDING) + (k >> 7 & 0xF0 | k & 15);
     }
 
     private int hold(int entry) {
@@ -576,7 +597,7 @@ final class ReliefScan {
             if (used < capacity) tile = used++;
             else {
                 // Round and round, over the tiles this site does not hold.
-                while (owner[hand] == site) hand = hand + 1 == capacity ? 0 : hand + 1;
+                while ((owner[hand] & ~PENDING) == site) hand = hand + 1 == capacity ? 0 : hand + 1;
                 tile = hand;
                 hand = hand + 1 == capacity ? 0 : hand + 1;
                 remove(find(keys[tile]));
@@ -585,13 +606,15 @@ final class ReliefScan {
             keys[tile] = key;
             table[at] = tile + 1;
             owner[tile] = site;
-            ground.load(x << 4, z << 4, base, elevation, tile * CELLS);
+            // A search follows a narrow way out. Floods and the square around the low usually fill a tile.
+            if (seeking && ground instanceof SplitGround split && split.divides(x << 4, z << 4)) owner[tile] |= PENDING;
+            else ground.load(x << 4, z << 4, base, elevation, tile * CELLS);
             held++;
-        } else if (owner[tile] != site) {
-            owner[tile] = site;
+        } else if ((owner[tile] & ~PENDING) != site) {
+            owner[tile] = site | (owner[tile] & PENDING);
             held++;
         }
-        return directory[entry] = tile * CELLS;
+        return directory[entry] = tile * CELLS | (owner[tile] & PENDING);
     }
 
     private int home(long key) {

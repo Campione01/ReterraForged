@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -24,6 +25,9 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResultIdentity;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
@@ -37,7 +41,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Ra
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationLattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
@@ -56,6 +63,47 @@ class ReadyPreviewExactTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void theExactCopyUsesTheClimateOfEachBankAfterTheDraft() throws Exception {
+		var read = new ReadParameters();
+		read.valleySides = true;
+		var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 16, 16, 16, 63, read);
+		int n = Math.ceilDiv(15 * 16, ChannelVectors.INDEX_CELL) + 1;
+		var vectors = ChannelVectors.of(new int[]{0}, new float[0], new float[0], new float[0], new float[0], new float[0],
+			new int[0], new int[0], new byte[0], new float[]{72}, new int[]{1}, 0, 0, n, n, new int[n * n + 1], new int[0]);
+		var form = new StoredForm(header, new StoredForm.Tile[]{tile(header, 0)}, vectors);
+		var plan = RillPlan.readOrdered(SIZE, true, true, i -> new RillPlan.Column(80, 64 + i, 89, 90));
+		try (var reader = new FluvialReader(form)) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 240).withRills(plan);
+			var terrain = terrain();
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+			try (var source = new ReadyPreviewFacts(List.of(island), IDENTITY, () -> true, terrain, base, index -> null)) {
+				var climate = new CompletableFuture<CellLookup>();
+				var view = new ReadyPreviewBase.Viewport(72, 64, 1, SIZE, SIZE);
+				var job = new ReadyPreviewJob(RenderMode.FLUVIAL_FLOW, false, view, IDENTITY, Runnable::run, 1, 0, 4, () -> true);
+				job.begin(source, new Object(), climate);
+				assertNotNull(job.first().get(10, TimeUnit.SECONDS));
+				assertFalse(job.latest().complete());
+				var cold = new Cell();
+				cold.biome = BiomeType.TUNDRA;
+				var warm = new Cell();
+				warm.biome = BiomeType.GRASSLAND;
+				climate.complete((column, row) -> column < 8 ? cold : warm);
+				var grid = complete(job);
+				assertEquals(89, grid.solid(8, 8));
+				assertEquals(90, grid.fluid(8, 8));
+				var placed = new BlockSample();
+				for (int column : new int[]{7, 9}) {
+					int x = view.blockX(column), z = view.blockZ(8);
+					reader.sampleForPlacement(x, z, base.exactHeightIfReady(x, z), placed, column == 7, plan);
+					assertEquals(column == 9, placed.creekSide());
+					assertEquals(base.quantizer().solidTopY(placed.height), grid.solid(column, 8));
+				}
+			}
+		}
 	}
 
 	@Test

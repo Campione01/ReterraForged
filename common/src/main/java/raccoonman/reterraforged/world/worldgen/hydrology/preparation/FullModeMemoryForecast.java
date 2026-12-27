@@ -19,7 +19,7 @@ interface FullModeMemoryForecast {
 			var layout = NativeAdaptivePlacementBase.serverLayout(context);
 			long tiles = NativeAdaptivePlacementBase.tileWorkspaceBytes(context, layout);
 			return new Placement(layout, tiles, NativeAdaptivePlacementBase.coastalWorkspaceBytes(context),
-				context.preset.filters().erosion.dropletsPerChunk > 0);
+				!context.preset.filters().erosion.isPhacelle() && context.preset.filters().erosion.dropletsPerChunk > 0);
 		}
 	}
 

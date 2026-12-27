@@ -46,7 +46,7 @@ public final class EpochEventHistory implements Round6Contracts.History {
     }
 
     /**
-     * Native erosion only. CaptureEpoch returns at its first success. PlanformStream makes
+     * Native erosion only. CaptureEpoch returns at its first success. EpochPlanformMotion makes
      * at most 64 attempts per epoch. Each stage creates two keys, including a proposal
      * which will roll back. Publication retains both directories until rollback clears
      * the pending one. The shared domain belongs to the solve. Charge spans separately.

@@ -64,6 +64,9 @@ public class ErodeFeature extends Feature<Config> {
 			Noise desertErosionVariance = makeDesertErosionVariance(levels);
 			BlockPos.MutableBlockPos pos = new MutableBlockPos();
 			Config config = placeContext.config();
+			SurfaceErosion slope = generatorContext.preset.filters().erosion.isPhacelle()
+				? new SurfaceErosion(generatorContext, config) : null;
+			SurfaceErosion apron = slope;
 			@Nullable
 			GeneratorContext fluvial = fluvialContext(generatorContext, chunkPos);
 			Cell cell = new Cell();
@@ -73,6 +76,7 @@ public class ErodeFeature extends Feature<Config> {
 					int worldZ = chunkPos.getBlockZ(z);
 					
 					tileChunk.read(x, z, cell);
+					if (SurfaceErosion.ledge(cell) || (cell.fluvialFlags & Cell.BLUFF) != 0) continue;
 					int scaledY = levels.scale(cell.height);
 					if (fluvial != null && hasDressedSurface(cell, scaledY, chunk)) continue;
 					int surfaceY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
@@ -80,13 +84,23 @@ public class ErodeFeature extends Feature<Config> {
 					
 					pos.set(worldX, surfaceY, worldZ);
 					
+					boolean scree = SurfaceErosion.apron(cell);
+					if (scree && (!generatorContext.preset.miscellaneous().erosionDecorator || biome.is(Biomes.DESERT))) continue;
+					if ((slope != null || scree) && SurfaceErosion.snowy(chunk.getBlockState(pos), biome, pos.above())) continue;
 					if(biome.is(Biomes.DESERT)) {
 						erodeDesert(fluvial, desertErosionVariance, levels, chunk, cell, pos, surfaceY);
 						continue;
 					}
 					
 			        if(surfaceY <= scaledY && surfaceY >= generator.getSeaLevel() - 1 && !biome.is(Biomes.WOODED_BADLANDS) && !biome.is(Biomes.BADLANDS)) {
-						erodeColumn(config, rand, generator, chunk, cell, pos, surfaceY);
+						if (slope != null || scree) {
+							if (apron == null) apron = new SurfaceErosion(generatorContext, config);
+							BlockState stone = generator instanceof NoiseBasedChunkGenerator noise
+								? noise.generatorSettings().value().defaultBlock() : Blocks.STONE.defaultBlockState();
+							apron.applyColumn(chunk, cell, pos, pos.above(), chunk.getBlockState(pos), () -> biome, stone);
+						} else {
+							erodeColumn(config, rand, generator, chunk, cell, pos, surfaceY);
+						}
 						//remove any foliage that may have generated above
 						pos.setY(surfaceY);
 						while(!level.getBlockState(pos.setY(pos.getY() + 1)).canSurvive(level, pos)) {
@@ -97,7 +111,7 @@ public class ErodeFeature extends Feature<Config> {
 			}
 			return true;
 		} else {
-			throw new IllegalStateException();
+			return false;
 		}
 	}
 	
@@ -192,8 +206,8 @@ public class ErodeFeature extends Feature<Config> {
                 }
                 SurfaceErosion.layDirt(chunk, pos, surfaceY, top);
             }
-            if (SurfaceErosion.scree(config, rand, cell, pos.getX(), pos.getZ())) {
-                SurfaceErosion.layScree(chunk, pos, surfaceY);
+            if (SurfaceErosion.dropletScree(config, rand, cell, pos.getX(), pos.getZ())) {
+                SurfaceErosion.layScree(chunk, pos, surfaceY, Blocks.GRAVEL.defaultBlockState());
             }
         }
 	}
@@ -249,7 +263,7 @@ public class ErodeFeature extends Feature<Config> {
 
 		/** The values of a preset with the noise and the amount of sediment that TerraForged's erosion had. */
 		public static Config of(SurfaceSettings.Erosion erosion) {
-			return new Config(erosion.rockVariance, erosion.rockMin, erosion.dirtVariance, erosion.dirtMin, erosion.rockSteepness, erosion.dirtSteepness, erosion.screeSteepness, 6F / 255F, 3F / 255F, 256, 3F / 255F, 0.55F);
+			return new Config(erosion.rockVariance, erosion.rockMin, erosion.dirtVariance, erosion.dirtMin, erosion.rockSteepness, erosion.dirtSteepness, erosion.screeSteepness, 6F / 255F, 3F / 255F, 256, 3F / 255F, erosion.screeValue);
 		}
 	}
 }

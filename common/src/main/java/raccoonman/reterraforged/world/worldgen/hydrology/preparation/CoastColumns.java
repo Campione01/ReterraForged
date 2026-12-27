@@ -9,14 +9,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAsse
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
 /**
- * The columns of a tile at the coast that have an exact LIGHT placement although the tile as a whole is not certified. The height
- * of such a column depends on the native heights and marks within {@link LightPublicationBase#HALO} blocks only. So it is exact if
+ * The columns of a tile at the coast that have an exact local placement although the tile as a whole is not certified. The height
+ * of such a column depends on the native heights and marks within the active filter radius only. So it is exact if
  * all of these columns belong to the island or to the sea and the stored reader decides those of the island. Coordinator only:
  * the last tiles are kept, any other is certified again.
  */
 final class CoastColumns {
 	private static final int SLOTS = 64;
-	private static final int HALO = LightPublicationBase.HALO;
+	private final int halo;
 	private static final byte LAND = 1, SEA = 2;
 
 	interface Reader {
@@ -37,17 +37,26 @@ final class CoastColumns {
 	private final byte[] kinds;
 
 	CoastColumns(AdaptiveSamplingRows census, Reader reader, Bounds frame, int side, SolveControl control) {
+		this(census, reader, frame, side, control, LightPublicationBase.HALO);
+	}
+
+	CoastColumns(AdaptiveSamplingRows census, Reader reader, Bounds frame, int side, SolveControl control, int halo) {
+		this.halo = halo;
 		this.census = census;
 		this.reader = reader;
 		this.frame = frame;
 		this.side = side;
 		this.words = Math.ceilDiv(side * side, Long.SIZE);
 		this.control = control;
-		this.kinds = new byte[(side + 2 * HALO) * (side + 2 * HALO)];
+		this.kinds = new byte[(side + 2 * halo) * (side + 2 * halo)];
 	}
 
 	static long bytes(int side) {
-		long wide = side + 2L * HALO, masks = Lease.array(2L * Long.BYTES * Math.ceilDiv((long) side * side, Long.SIZE));
+		return bytes(side, LightPublicationBase.HALO);
+	}
+
+	static long bytes(int side, int halo) {
+		long wide = side + 2L * halo, masks = Lease.array(2L * Long.BYTES * Math.ceilDiv((long) side * side, Long.SIZE));
 		// The last term is the scratch row of a tile while it is certified.
 		return 256L + 2 * Lease.array(8L * SLOTS) + Lease.array(SLOTS) + Lease.array(wide * wide) + SLOTS * masks + Lease.array(4L * wide);
 	}
@@ -81,7 +90,7 @@ final class CoastColumns {
 	}
 
 	private long[] certify(int left, int top) {
-		int wide = this.side + 2 * HALO, x0 = left - HALO, z0 = top - HALO;
+		int wide = this.side + 2 * halo, x0 = left - halo, z0 = top - halo;
 		Arrays.fill(this.kinds, (byte) 0);
 		int fromX = Math.max(x0, this.frame.x0()), toX = Math.min(x0 + wide, this.frame.x1());
 		int fromZ = Math.max(z0, this.frame.z0()), toZ = Math.min(z0 + wide, this.frame.z1());
@@ -101,10 +110,10 @@ final class CoastColumns {
 			for (int x = 0; x < wide; x++) {
 				// Rows above that are known in this column, then such columns to the left.
 				open[x] = this.kinds[z * wide + x] == 0 ? 0 : open[x] + 1;
-				run = open[x] > 2 * HALO ? run + 1 : 0;
-				if (run <= 2 * HALO) continue;
-				int cx = x - 2 * HALO, cz = z - 2 * HALO, i = cz * this.side + cx;
-				boolean land = this.kinds[(z - HALO) * wide + x - HALO] == LAND;
+				run = open[x] > 2 * halo ? run + 1 : 0;
+				if (run <= 2 * halo) continue;
+				int cx = x - 2 * halo, cz = z - 2 * halo, i = cz * this.side + cx;
+				boolean land = this.kinds[(z - halo) * wide + x - halo] == LAND;
 				if (!land && !this.reader.owned(left + cx, top + cz)) continue;
 				masks[(land ? 0 : this.words) + (i >>> 6)] |= 1L << i;
 				any = true;

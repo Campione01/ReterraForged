@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
@@ -15,11 +16,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import raccoonman.reterraforged.test.TestDeadlines;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 
 /**
@@ -149,6 +157,66 @@ class LandGridTest {
 	}
 
 	@Test
+	void failingPassesChangeNoAnswerAndLeaveOneLineInTheLog() {
+		var failedPasses = new AtomicInteger();
+		TerrainSurfaceSampler failing = (x, z, out) -> {
+			failedPasses.incrementAndGet();
+			throw new IllegalStateException("the look-ahead failed");
+		};
+		var lines = passLines(() -> {
+			var regions = new GeodesicLandRegions();
+			regions.samplingPool(Runnable::run, 1);
+			assertArrayEquals(reference(), nodes(flood(regions, TERRAIN, failing)));
+		});
+		assertTrue(failedPasses.get() > 100, "failing passes: " + failedPasses.get());
+		assertEquals(1, lines.size(), lines.toString());
+		assertEquals("the look-ahead failed", lines.get(0).getThrown().getMessage());
+
+		assertEquals(0, passLines(() -> {
+			var regions = new GeodesicLandRegions();
+			regions.samplingPool(Runnable::run, 1);
+			TerrainSurfaceSampler stopped = (x, z, out) -> { throw new java.util.concurrent.CancellationException("stopped"); };
+			assertArrayEquals(reference(), nodes(flood(regions, TERRAIN, stopped)));
+		}).size(), "a pass that was withdrawn is no failure");
+
+		// One column the terrain cannot answer for: whoever asks meets the same failure with and without passes ahead of it.
+		TerrainSurfaceSampler broken = (x, z, out) -> {
+			if (x == 150 * 16 && z == 0) throw new IllegalStateException("no answer at " + x + ", " + z);
+			TERRAIN.sample(x, z, out);
+		};
+		var ahead = new GeodesicLandRegions();
+		ahead.samplingPool(Runnable::run, 1);
+		for (var regions : java.util.List.of(new GeodesicLandRegions(), ahead)) {
+			assertEquals("no answer at 2400, 0", assertThrows(IllegalStateException.class, () -> flood(regions, broken, broken)).getMessage());
+		}
+	}
+
+	private static GeodesicLandRegion flood(GeodesicLandRegions regions, TerrainSurfaceSampler asking, TerrainSurfaceSampler pooled) {
+		return regions.regionAt(0, 0, asking, pooled, () -> false, Limits.PRODUCTION, ignored -> {}, ignored -> {}).orElseThrow();
+	}
+
+	/** What is written into the log about passes that failed while the work runs. */
+	private static java.util.List<LogEvent> passLines(Runnable work) {
+		var logger = (Logger) LogManager.getLogger("ReTerraForged");
+		var lines = new java.util.concurrent.CopyOnWriteArrayList<LogEvent>();
+		var capture = new AbstractAppender("LandGridTest", null, null, true, Property.EMPTY_ARRAY) {
+			@Override
+			public void append(LogEvent event) {
+				if (event.getMessage().getFormattedMessage().contains("LAND could not be sampled ahead")) lines.add(event.toImmutable());
+			}
+		};
+		capture.start();
+		logger.addAppender(capture);
+		try {
+			work.run();
+		} finally {
+			logger.removeAppender(capture);
+			capture.stop();
+		}
+		return lines;
+	}
+
+	@Test
 	void aPassDroppedByStoppedWorkersIsHandedToTheNextPool() {
 		// Two islets in the tile of nodes (0..31, 0..31).
 		java.util.function.IntBinaryOperator islets = (gx, gz) -> gx >= 2 && gx <= 5 && gz >= 2 && gz <= 5 || gx >= 20 && gx <= 22 && gz >= 10 && gz <= 12 ? 1 : 0;
@@ -228,6 +296,39 @@ class LandGridTest {
 		assertEquals(land(1000, 3), regions.landBits().land(1000, 3, counting), "another reader shares the bit");
 		assertEquals(1, samples.get());
 		assertEquals(1, regions.terrainSamples());
+	}
+
+	/** A pass reads many columns at once, a flood one by one. Both have to say the same of real terrain, or a region would hang on who came first. */
+	@Test
+	void aPassReadsRealTerrainAsTheSingleSampleDoesAndLeavesStoredBitsAlone() {
+		TestContexts.bootstrapMinecraft();
+		for (var preset : java.util.List.of(TestContexts.preset(), TestContexts.legacyTerrain(TestContexts.preset(), 0))) {
+			preset.world().continent.continentScale = 600;
+			var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 5, TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT, null);
+			try {
+				var terrain = TerrainSurfaceSampler.heightmap(context.generator.getHeightmap());
+				var sample = new TerrainSurfaceSampler.Sample();
+				var grid = new LandGrid();
+				var cursor = new LandGrid.Cursor();
+				terrain.sample(5 * 16, 7 * 16, sample);
+				boolean stored = !sample.land();
+				grid.store(cursor, 5, 7, stored);
+				// The passes over the tile and three rings around it run at once, on this thread.
+				grid.samplingPool(Runnable::run, 3);
+				grid.open(0, 0, terrain);
+				assertEquals(7 * 7 * 32 * 32 - 1, grid.terrainSamples());
+				int land = 0;
+				for (int gz = -3 * 32; gz < 4 * 32; gz++) for (int gx = -3 * 32; gx < 4 * 32; gx++) {
+					terrain.sample(gx * 16, gz * 16, sample);
+					boolean expected = gx == 5 && gz == 7 ? stored : sample.land();
+					if (expected) land++;
+					assertEquals(expected ? 1 : 0, grid.peek(cursor, gx, gz), gx + ", " + gz);
+				}
+				assertTrue(land > 5_000 && land < 45_000, "land and sea: " + land);
+			} finally {
+				context.close();
+			}
+		}
 	}
 
 	private static long[] nodes(GeodesicLandRegion region) {

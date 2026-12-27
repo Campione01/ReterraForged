@@ -15,6 +15,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 
 class FluvialSettingsCodecTest {
@@ -65,6 +66,27 @@ class FluvialSettingsCodecTest {
 		disabled.fluvialErosion().fastMode = false;
 		assertEquals(customModule, encode(disabled).getAsJsonObject("fluvialErosion"));
 		assertTrue(decoded.fluvialErosion().fastMode);
+	}
+
+	@Test
+	void explorationChoiceRoundTripsWithoutChangingWorldAdmission() {
+		var preset = Presets.makeRTFDefault();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var original = encode(preset);
+		var explicit = original.deepCopy();
+		explicit.add("fluvialErosion", JsonParser.parseString("{\"exploreInFull\":false}"));
+		var decoded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, explicit).getOrThrow();
+		assertFalse(decoded.fluvialErosion().exploreInFull);
+		assertEquals(original.toString(), encode(decoded).toString());
+		assertEquals(PresetFingerprints.forAdmission(preset), PresetFingerprints.forAdmission(decoded));
+
+		var full = decoded.copy();
+		full.fluvialErosion().exploreInFull = true;
+		var saved = encode(full.copy());
+		assertTrue(saved.getAsJsonObject("fluvialErosion").get("exploreInFull").getAsBoolean());
+		assertTrue(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow().fluvialErosion().exploreInFull);
+		assertEquals(PresetFingerprints.forAdmission(decoded), PresetFingerprints.forAdmission(full));
+		assertEquals("fluvialErosion.exploreInFull", FluvialSettingCatalog.descriptor(FluvialSettingCatalog.Key.EXPLORE_IN_FULL).path());
 	}
 
 	@Test

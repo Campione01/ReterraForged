@@ -1,30 +1,30 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialMessages;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialProgressSnapshot;
 
 /**
- * What both previews show of the REALISTIC state during one render pass. The 3D pane reports its last frame while it paints, and
- * that can complete a publication; so its pending paint runs first, the state is read once, and both panes cover or reveal from
- * that one reading.
+ * What the editor shows of the computation during one render pass. The 3D preview reports its frame while it paints, and that can complete
+ * a publication; so its pending paint runs first, the state is read once, and everything that is drawn goes by that one reading.
  */
 final class PreviewRevealLatch {
 	enum Cover {
-		/** Nothing over the preview. */
+		/** The land alone: before a computation, with its result, and with an old one. */
 		NONE,
-		/** The state's name in the corner. */
-		STATUS_LINE,
-		/** The black mask with progress or the state and its message. */
-		MASK
+		/** How far the computation is. */
+		PROGRESS,
+		/** Why there is no result, or no picture of it. */
+		FAILURE
 	}
 
 	private boolean realistic;
 	private FluvialPreviewCoordinator.Display display = new FluvialPreviewCoordinator.Display(FluvialPreviewState.NO_RESULT, "", null, false);
-	private boolean masked;
+	private boolean failedWithThisDraft;
 	private FluvialProgressSnapshot progress = FluvialProgressSnapshot.idle();
 
-	/** At the start of a render pass, before either pane is drawn. */
+	/** At the start of a render pass, before anything is drawn. */
 	void beginPass(Runnable pendingUploads, FluvialPreviewCoordinator coordinator) {
 		pendingUploads.run();
 		this.latch(coordinator);
@@ -33,27 +33,30 @@ final class PreviewRevealLatch {
 	void latch(FluvialPreviewCoordinator coordinator) {
 		this.realistic = coordinator.realisticEnabled();
 		this.display = coordinator.display();
-		this.masked = coordinator.masksPreview();
+		this.failedWithThisDraft = coordinator.failedWithThisDraft();
 		this.progress = coordinator.liveProgress();
 	}
 
-	/** {@code showsMask}: the page covers its previews while there is no current result (the REALISTIC page). */
-	Cover cover(boolean showsMask) {
-		if (!this.realistic) {
-			return Cover.NONE;
-		}
-		if (showsMask && this.masked) {
-			return Cover.MASK;
-		}
-		return this.state() == FluvialPreviewState.READY ? Cover.NONE : Cover.STATUS_LINE;
+	/** What lies over the preview. A failure goes once the player changes what has failed: the land has to be seen for that. */
+	Cover cover() {
+		if (!this.realistic) return Cover.NONE;
+		FluvialPreviewState state = this.state();
+		if (state.busy()) return Cover.PROGRESS;
+		if (state == FluvialPreviewState.READY) return FluvialMessages.previewBroken(this.display.previewNotice()) ? Cover.FAILURE : Cover.NONE;
+		return this.failed() ? Cover.FAILURE : Cover.NONE;
 	}
 
-	/** Whether the mask carries the progress bar and its details: from Start until both previews have shown the result. */
-	boolean showsProgress() {
-		return this.state().busy();
+	/** Whether the settings as they are now have failed. An error that is kept from others explains nothing here, also beside a result. */
+	boolean failed() {
+		return this.failedWithThisDraft && !this.display.error().isEmpty();
 	}
 
-	/** The progress both previews print in this pass. */
+	/** Whether the settings no longer are those of the result there is, and nothing else is said about it. */
+	boolean outdated() {
+		return this.realistic && this.state() == FluvialPreviewState.STALE && this.cover() == Cover.NONE;
+	}
+
+	/** The progress as of this pass. */
 	FluvialProgressSnapshot progress() {
 		return this.progress;
 	}

@@ -1,13 +1,21 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.LongAdder;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWorkers;
 
 /**
  * World-scoped LAND bits of the fixed 16-block grid, shared by every flood, every coarse connection check and every nearest-land
@@ -19,10 +27,21 @@ import org.jetbrains.annotations.Nullable;
  * still missing. A worker that is slow, descheduled or gone costs look-ahead, never the caller's progress.
  */
 final class LandGrid {
+	private static final Logger LOGGER = LogManager.getLogger("ReTerraForged");
 	static final int SHIFT = 5, SIDE = 1 << SHIFT, MASK = SIDE - 1, WORDS = SIDE * SIDE / Long.SIZE;
 	private static final long TILE_BYTES = 2L * (16 + 8L * WORDS) + 96;
+	/**
+	 * When all workers of a new JVM meet the terrain's code at once, they interpret it side by side while the compiler's queue is full, which
+	 * costs more than the sampling itself. So a quarter of them goes ahead until all passes together have taken this long.
+	 */
+	private static final long FEW_WORKERS_NANOS = 6_000_000_000L;
+	/** What all passes in this JVM have taken. It decides who samples a tile, never a bit. */
+	private static final AtomicLong passNanos = new AtomicLong();
 	private final ConcurrentHashMap<Long, Tile> tiles = new ConcurrentHashMap<>();
 	private final LongAdder terrainSamples = new LongAdder();
+	/** Passes the pool has taken and not ended. */
+	private final AtomicInteger passes = new AtomicInteger();
+	private final AtomicBoolean failureReported = new AtomicBoolean();
 	private volatile @Nullable Executor pool;
 	private volatile int ring = 1;
 	/** Test hook: runs on the storing thread after each word update of a stored bit, so a test can look between the two. */
@@ -71,6 +90,14 @@ final class LandGrid {
 		return !tile.known(bit) ? -1 : tile.land(bit) ? 1 : 0;
 	}
 
+	/** The rows of the tile at these tile coordinates as {@link Tile#rows} gives them; false, and nothing written, when nobody has stored a bit of it. */
+	boolean rows(int tx, int tz, int[] known, int[] land) {
+		Tile tile = this.tiles.get(key(tx, tz));
+		if (tile == null) return false;
+		tile.rows(known, land);
+		return true;
+	}
+
 	/** Stores a bit its caller knows from the same terrain (a stored sample, its own sampling). */
 	void store(Cursor cursor, int gx, int gz, boolean land) {
 		enter(cursor, gx, gz, null).set(bit(gx, gz), land);
@@ -92,8 +119,7 @@ final class LandGrid {
 
 	/** Samples one node of the tile on the calling thread and stores its bit. */
 	boolean sample(Tile tile, int bit, TerrainSurfaceSampler local, TerrainSurfaceSampler.Sample scratch) {
-		int gx = tile.tx * SIDE + (bit & MASK), gz = tile.tz * SIDE + (bit >>> SHIFT);
-		local.sample(gx * GeodesicLandRegion.FINE_SPACING, gz * GeodesicLandRegion.FINE_SPACING, scratch);
+		local.sample(tile.blockX(bit), tile.blockZ(bit), scratch);
 		this.terrainSamples.increment();
 		boolean land = scratch.land();
 		tile.set(bit, land);
@@ -124,15 +150,28 @@ final class LandGrid {
 
 	/** False when the pool took nothing more. */
 	private boolean request(Tile tile, TerrainSurfaceSampler terrain, Executor workers) {
+		if (passNanos.get() < FEW_WORKERS_NANOS && this.passes.get() >= Math.ceilDiv(HydrologyWorkers.capacity(), 4)) return false;
 		if (!Tile.REQUESTED.compareAndSet(tile, 0, 1)) return true;
 		boolean taken = false;
+		this.passes.incrementAndGet();
 		try {
 			workers.execute(new Fill(tile, this, terrain));
 			return taken = true;
 		} catch (RejectedExecutionException closing) {
 			return false;
 		} finally {
-			if (!taken) tile.requested = 0;
+			if (!taken) {
+				this.passes.decrementAndGet();
+				tile.requested = 0;
+			}
+		}
+	}
+
+	/** One line a world: a terrain that fails does so in thousands of tiles. */
+	private void reportFailedPass(Tile tile, Throwable failed) {
+		if (!this.failureReported.get() && this.failureReported.compareAndSet(false, true)) {
+			LOGGER.warn("REALISTIC hydrology: LAND could not be sampled ahead in the tile from block {}, {}; every search samples what it needs itself, "
+				+ "and this is logged only once a world", tile.blockX(0), tile.blockZ(0), failed);
 		}
 	}
 
@@ -155,10 +194,23 @@ final class LandGrid {
 		Fill(Tile tile, LandGrid grid, TerrainSurfaceSampler terrain) { this.tile = tile; this.grid = grid; this.terrain = terrain; }
 
 		@Override
-		public void dropped() { this.tile.requested = 0; }
+		public void dropped() {
+			this.grid.passes.decrementAndGet();
+			this.tile.requested = 0;
+		}
 
 		@Override
 		public void run() {
+			long start = System.nanoTime();
+			try {
+				sample();
+			} finally {
+				this.grid.passes.decrementAndGet();
+				passNanos.addAndGet(System.nanoTime() - start);
+			}
+		}
+
+		private void sample() {
 			if (this.tile.takenOver) {
 				// A flood samples what it needs of this tile itself; the next caller to enter it may ask again.
 				this.tile.takenOver = false;
@@ -169,21 +221,37 @@ final class LandGrid {
 			long sampled = 0;
 			this.tile.running = true;
 			try {
-				var sample = new TerrainSurfaceSampler.Sample();
-				for (int word = 0; word < WORDS; word++) {
+				var columns = LandColumns.of(this.terrain);
+				int[] x = new int[LandColumns.MOST], z = new int[LandColumns.MOST];
+				boolean[] land = new boolean[LandColumns.MOST];
+				long[] asked = new long[LandColumns.MOST / Long.SIZE];
+				for (int word = 0; word < WORDS; word += asked.length) {
 					if (Thread.currentThread().isInterrupted()) return;
-					for (long missing = ~this.tile.known.get(word); missing != 0; missing &= missing - 1) {
-						int bit = word << 6 | Long.numberOfTrailingZeros(missing);
-						if (this.tile.known(bit)) continue;
-						int gx = this.tile.tx * SIDE + (bit & MASK), gz = this.tile.tz * SIDE + (bit >>> SHIFT);
-						this.terrain.sample(gx * GeodesicLandRegion.FINE_SPACING, gz * GeodesicLandRegion.FINE_SPACING, sample);
-						sampled++;
-						this.tile.set(bit, sample.land());
+					int count = 0;
+					for (int k = 0; k < asked.length; k++) {
+						asked[k] = ~this.tile.known.get(word + k);
+						for (long missing = asked[k]; missing != 0; missing &= missing - 1) {
+							int bit = word + k << 6 | Long.numberOfTrailingZeros(missing);
+							x[count] = this.tile.blockX(bit);
+							z[count++] = this.tile.blockZ(bit);
+						}
+					}
+					if (count == 0) continue;
+					columns.read(x, z, count, land);
+					sampled += count;
+					for (int k = 0, at = 0; k < asked.length; k++) {
+						long dry = 0;
+						for (long missing = asked[k]; missing != 0; missing &= missing - 1) if (land[at++]) dry |= Long.lowestOneBit(missing);
+						this.tile.store(word + k, asked[k], dry);
 					}
 				}
 				filled = true;
-			} catch (RuntimeException failed) {
-				// Look-ahead only: whoever needs the tile's bits samples them, and the next caller to enter the tile asks again.
+			} catch (CancellationException stopped) {
+				// Whoever withdrew the work knows that it did, and a caller that still needs these bits samples them itself.
+			} catch (RuntimeException | Error failed) {
+				// The caller that needs these bits samples them itself and meets the failure there, in its own order.
+				this.grid.reportFailedPass(this.tile, failed);
+				if (failed instanceof Error error) throw error;
 			} finally {
 				this.grid.terrainSamples.add(sampled);
 				this.tile.running = false;
@@ -233,14 +301,20 @@ final class LandGrid {
 		boolean known(int bit) { return (this.known.get(bit >>> 6) & 1L << bit) != 0; }
 		boolean land(int bit) { return (this.land.get(bit >>> 6) & 1L << bit) != 0; }
 
-		void set(int bit, boolean value) {
+		private int blockX(int bit) { return (this.tx * SIDE + (bit & MASK)) * GeodesicLandRegion.FINE_SPACING; }
+		private int blockZ(int bit) { return (this.tz * SIDE + (bit >>> SHIFT)) * GeodesicLandRegion.FINE_SPACING; }
+
+		void set(int bit, boolean value) { store(bit >>> 6, 1L << bit, value ? 1L << bit : 0); }
+
+		/** Stores the bits {@code sampled} of one word, of which {@code dry} are LAND. */
+		private void store(int word, long sampled, long dry) {
 			// LAND first: a reader that sees the known bit sees the value.
-			if (value) or(this.land, bit >>> 6, 1L << bit);
-			or(this.known, bit >>> 6, 1L << bit);
+			if (dry != 0) or(this.land, word, dry);
+			or(this.known, word, sampled);
 		}
 
 		private static void or(AtomicLongArray words, int index, long mask) {
-			for (long word = words.get(index); (word & mask) == 0 && !words.compareAndSet(index, word, word | mask);) word = words.get(index);
+			for (long word = words.get(index); (word & mask) != mask && !words.compareAndSet(index, word, word | mask);) word = words.get(index);
 			Runnable probe = afterWordStored;
 			if (probe != null) probe.run();
 		}

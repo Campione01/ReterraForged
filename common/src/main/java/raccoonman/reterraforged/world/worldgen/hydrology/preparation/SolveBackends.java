@@ -8,6 +8,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
+import net.minecraft.world.level.block.Blocks;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -30,6 +31,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveEpochInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BaseOverridePage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelStarts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
@@ -42,11 +45,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
+import raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule;
 
 final class SolveBackends {
 	/**
@@ -80,6 +85,7 @@ final class SolveBackends {
 
 	/** The part of {@link #coarseBytes} that is free again when the rills are planned. Nothing is where the share per node is an estimate. */
 	static long freeForRills(long nodes, boolean fast) {
+		// The measured table has a separate grant throughout rill planning.
 		if (fast) return nodes * (FAST_BYTES_PER_NODE - FastPreparation.KEPT_BYTES_PER_NODE);
 		return countsEpochs(false) ? coarseBytes(nodes, false) : 0L;
 	}
@@ -120,6 +126,7 @@ final class SolveBackends {
 			.set("entrenched", "1")
 			.set("oldReliefShare", "0.25");
 		network.seed = seed;
+		if (RiverPieces.STARTS.on() || RiverPieces.CREEKS.on()) ChannelStarts.configure(network, round6.density(), null, null);
 		if (adaptiveEpoch) network.areaChannel = round6.channelAreaThreshold();
 		if (adaptiveEpoch && forcing == ErosionForcing.PRODUCTION) {
 			network.set("c4Hydraulics", "1");
@@ -197,11 +204,16 @@ final class SolveBackends {
 		var input = input(lattice, sampled, settings, forcing, overrides, solverSeed, workers, control, shared, adaptiveEpoch != null);
 		if (adaptiveEpoch != null) adaptiveEpoch.admit(input);
 		var heightmap = context.generator.getHeightmap();
+		if (RiverPieces.STARTS.on() || RiverPieces.CREEKS.on()) {
+			ChannelStarts.configure(input.network, round6(settings).density(), new HeadClimate(heightmap),
+				raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule.isOn(context.preset) ? strata : null);
+		}
 		if (runoffProfile != RunoffProfile.LEGACY) {
 			if (presetFingerprint == null) throw new IllegalArgumentException("Climate runoff requires the runoff preset fingerprint");
 			input = input.withClimateRunoff(sampledClimate != null ? sampledClimate
 				: FluvialDriverSampler.climateRunoff(heightmap, lattice, worldSeed, presetFingerprint, input.control));
 		}
+		if (RiverPieces.TYPES.on()) input = input.withPaleRock(paleRock(context, strata));
 		if (adaptiveEpoch instanceof NativeAdaptivePreparation nativeInput) {
 			frames = nativeInput.frames(lattice, sampled, frames);
 		}
@@ -226,6 +238,32 @@ final class SolveBackends {
 			}
 			throw failure;
 		}
+	}
+
+	/** The question for pale rock in the rock that this world generates, null for a world without layers. */
+	private static HydrologyInput.@Nullable PaleRock paleRock(GeneratorContext context, NativeStrata.Input strata) {
+		if (!StrataRule.isOn(context.preset)) return null;
+		var beds = context.rockBeds();
+		if (beds != null) {
+			return (x, z, surfaceY, topY) -> {
+				int shift = beds.shift(x, z), pale = 0;
+				for (int down = 0; down < HydrologyInput.PaleRock.BLOCKS; down++) {
+					var stone = beds.at(shift + topY - down);
+					if (stone.is(Blocks.DIORITE) || stone.is(Blocks.CALCITE)) pale |= 1 << down;
+				}
+				return pale;
+			};
+		}
+		var piles = new NativeStrata(strata);
+		return (x, z, surfaceY, topY) -> {
+			var column = piles.column(x, z, surfaceY);
+			int pale = 0;
+			for (int down = 0; down < HydrologyInput.PaleRock.BLOCKS; down++) {
+				String stone = column.blockId(topY - down);
+				if (stone.equals("minecraft:diorite") || stone.equals("minecraft:calcite")) pale |= 1 << down;
+			}
+			return pale;
+		};
 	}
 
 	/** Carry the exact census spans into the placement reader and the final stored form. */

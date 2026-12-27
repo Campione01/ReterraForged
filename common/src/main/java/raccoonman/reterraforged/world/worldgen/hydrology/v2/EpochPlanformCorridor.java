@@ -146,7 +146,7 @@ final class EpochPlanformCorridor implements Planform.EpochCorridor {
             if (same(to, bx, bz, end, dx, dz)) {
                 return overlaps(bx, bz, ax, az, cx, cz);
             }
-            return PlanformStream.epochIntersects(ax, az, bx, bz, cx, cz, dx, dz);
+            return EpochPlanformMotion.epochIntersects(ax, az, bx, bz, cx, cz, dx, dz);
         }
 
         private static boolean same(long a, double ax, double az, long b, double bx, double bz) {
@@ -154,7 +154,7 @@ final class EpochPlanformCorridor implements Planform.EpochCorridor {
         }
 
         private static boolean overlaps(double x, double z, double ax, double az, double bx, double bz) {
-            return PlanformStream.onLine(x, z, ax, az, bx, bz) || PlanformStream.onLine(x, z, bx, bz, ax, az);
+            return EpochPlanformMotion.onLine(x, z, ax, az, bx, bz) || EpochPlanformMotion.onLine(x, z, bx, bz, ax, az);
         }
     }
 
@@ -287,7 +287,7 @@ final class EpochPlanformCorridor implements Planform.EpochCorridor {
         private int bucket(int tier, int x, int z) {
             int length = head.length >> (tier == 0 ? 1 : 2);
             int offset = tier == 0 ? 0 : head.length - (3 - tier) * length;
-            return offset + (PlanformStream.Grid.hash(x, z) & (length - 1));
+            return offset + (PlanformGeometry.Grid.hash(x, z) & (length - 1));
         }
 
         private void link(int slot, int from, int tier, int x, int z) {
@@ -443,7 +443,7 @@ final class EpochPlanformCorridor implements Planform.EpochCorridor {
             }
 
             private int bucket(int x, int z) {
-                return PlanformStream.Grid.hash(x, z) & (head.length - 1);
+                return PlanformGeometry.Grid.hash(x, z) & (head.length - 1);
             }
 
             private void insert(int id, int left, int right, int top, int bottom) {

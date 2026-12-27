@@ -682,7 +682,7 @@ public final class RasterContainer implements AutoCloseable {
 					int tz = position / header.tilesX();
 					try {
 						Tile tile = tiles.tile(tx, tz);
-						BatchTile pending = tile == null ? null : new BatchTile(tile, limits, tileFlags(header, tx, tz, tile));
+						BatchTile pending = tile == null ? null : new BatchTile(tile, limits, tileFlags(header, tx, tz, tile), predictsHeights(header));
 						if (direct) observer.resize(pending == null ? directory : Math.addExact(directory, pending.peakBytes()));
 						if (pending != null) {
 							pending.encode();
@@ -1116,8 +1116,15 @@ public final class RasterContainer implements AutoCloseable {
 		return Math.addExact(Math.addExact(objects, codec), buffers);
 	}
 
+	/** Whether the final heights are {@link PredictedHeights}. Earlier producers store them plain. */
+	private static boolean predictsHeights(Header header) {
+		return header.prodAlgorithmVersion() >= StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION;
+	}
+
 	private static final class BatchTile {
 		private static final long OBJECT = 64;
+		/** With predicted heights a tenth smaller than the fastest level, for about half a second more of one thread on a large landmass. */
+		private static final int PREDICTED_LEVEL = 6;
 		private final int mask;
 		private final int rawLength;
 		private final int capacity;
@@ -1125,11 +1132,13 @@ public final class RasterContainer implements AutoCloseable {
 		private byte[] encoded;
 		private int length;
 		private final int flags;
+		private final boolean predicted;
 		private int crc32c;
 
-		BatchTile(Tile tile, ArtifactLimits limits, int flags) throws IOException {
+		BatchTile(Tile tile, ArtifactLimits limits, int flags, boolean predicted) throws IOException {
 			this.source = tile;
 			this.flags = flags;
+			this.predicted = predicted;
 			int layers = 0;
 			for (Layer layer : LAYERS) {
 				if (layer.values.apply(tile) != null) layers |= layer.presentBit;
@@ -1161,7 +1170,9 @@ public final class RasterContainer implements AutoCloseable {
 			ByteBuffer raw = ByteBuffer.allocate(this.rawLength);
 			raw.put((byte) this.mask);
 			for (Layer layer : LAYERS) {
-				if (layer.present(this.mask)) layer.write(raw, layer.values.apply(this.source));
+				if (!layer.present(this.mask)) continue;
+				if (layer == Layer.Z_FINAL && this.predicted) PredictedHeights.write(raw, this.source.zFinal(), EDGE);
+				else layer.write(raw, layer.values.apply(this.source));
 			}
 			JoinedColumns joins = this.source.joins();
 			if (joins != null) {
@@ -1175,7 +1186,7 @@ public final class RasterContainer implements AutoCloseable {
 			// admitted output array, avoiding both a growing stream and its final trimmed copy.
 			this.encoded = new byte[this.capacity];
 			byte[] buffer = new byte[CODEC_BUFFER];
-			Deflater deflater = new Deflater(Deflater.BEST_SPEED);
+			Deflater deflater = new Deflater(this.predicted ? PREDICTED_LEVEL : Deflater.BEST_SPEED);
 			try {
 				deflater.setInput(raw.array());
 				deflater.finish();
@@ -1219,7 +1230,8 @@ public final class RasterContainer implements AutoCloseable {
 			ByteBuffer input = ByteBuffer.wrap(raw);
 			Object[] arrays = new Object[LAYERS.length];
 			for (Layer layer : LAYERS) {
-				if (layer.present(mask)) arrays[layer.ordinal()] = layer.read(input);
+				if (!layer.present(mask)) continue;
+				arrays[layer.ordinal()] = layer == Layer.Z_FINAL && predictsHeights(header) ? PredictedHeights.read(input, EDGE) : layer.read(input);
 			}
 			JoinedColumns joins = hasJoins
 				? readJoins(inflater, input.getInt(), header, tx, tz, limits.maximumUncompressedBytes() - Integer.BYTES, observer, working) : null;

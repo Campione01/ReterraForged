@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell.climate;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.ClimateSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
@@ -8,7 +10,9 @@ import raccoonman.reterraforged.world.worldgen.biome.Temperature;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.continent.Continent;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainCategory;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -33,8 +37,16 @@ public class ClimateModule {
 	private Continent continent;
 	private ControlPoints controlPoints;
 	private Levels levels;
-	
+	/** Of a world whose biomes RTF manages; null in every other. */
+	@Nullable
+	private final ContinentalClimate continental;
+
 	public ClimateModule(Seed seed, Continent continent, WorldSettings.ControlPoints controlPoints, ClimateSettings climateSettings, Levels levels) {
+		this(seed, continent, controlPoints, climateSettings, levels, null);
+	}
+
+	ClimateModule(Seed seed, Continent continent, WorldSettings.ControlPoints controlPoints, ClimateSettings climateSettings, Levels levels, @Nullable ContinentalClimate continental) {
+		this.continental = continental;
 		int biomeSize = climateSettings.biomeShape.biomeSize;
 		
 		float tempScaler = (float) climateSettings.temperature.scale;
@@ -86,11 +98,43 @@ public class ClimateModule {
 		this.macroBiomeNoise = macroBiomeNoise;
 	}
 
+	/** Whether the beach of an island has the fixed climate of RTF's own; otherwise it has that of its place, like all other land. */
+	boolean fixesIslandBeaches() {
+		return this.continental == null;
+	}
+
 	public void apply(Cell cell, float x, float z, float originalX, float originalZ) {
 		this.apply(cell, x, z, originalX, originalZ, true);
 	}
 
-	public void apply(Cell cell, float x, float z, float originalX, float originalZ, boolean mask) {
+	/** The biome region of a place: its grid cell, its middle in region units, and the distances to the two nearest middles. */
+	private record Region(int cellX, int cellZ, float centerX, float centerZ, float edgeDistance, float edgeDistance2) {}
+
+	/** The land value of the region that {@link #applyCoast} asked for last. One thread owns it, for one climate. */
+	public static final class LastRegion {
+		private boolean known;
+		private int cellX, cellZ;
+		private float landValue;
+	}
+
+	private Region regionAt(float x, float z) {
+		return this.regionAt(x, z, null);
+	}
+
+	/** Only a border query needs the identity of the second point. Ties keep the original scan order. */
+	private static final class Second {
+		int cellX, cellZ;
+		float centerX, centerZ;
+
+		void set(int cellX, int cellZ, float centerX, float centerZ) {
+			this.cellX = cellX;
+			this.cellZ = cellZ;
+			this.centerX = centerX;
+			this.centerZ = centerZ;
+		}
+	}
+
+	private Region regionAt(float x, float z, @Nullable Second second) {
 		float ox = this.warpX.compute(x, z, 0) * this.warpStrength;
 		float oz = this.warpZ.compute(x, z, 0) * this.warpStrength;
 		x += ox;
@@ -115,6 +159,7 @@ public class ClimateModule {
 				float czf = cz + vec.y();
 				float distance = dist.apply(cxf - x, czf - z);
 				if (distance < edgeDistance) {
+					if (second != null) second.set(cellX, cellZ, centerX, centerZ);
 					edgeDistance2 = edgeDistance;
 					edgeDistance = distance;
 					centerX = cxf;
@@ -122,22 +167,74 @@ public class ClimateModule {
 					cellX = cx;
 					cellZ = cz;
 				} else if (distance < edgeDistance2) {
+					if (second != null) second.set(cx, cz, cxf, czf);
 					edgeDistance2 = distance;
 				}
 			}
 		}
-		cell.biomeRegionId = this.cellValue(this.seed , cellX, cellZ);
+		return new Region(cellX, cellZ, centerX, centerZ, edgeDistance, edgeDistance2);
+	}
+
+	@Nullable
+	Climate.Centres centres(Heightmap map, float x, float z) {
+		if (this.continental == null) return null;
+		Second second = new Second();
+		Region first = this.regionAt(x, z, second);
+		if (!(first.edgeDistance2 > 0.0F)) return null;
+		Climate.Centre nearest = this.continental.centre(map, first.cellX, first.cellZ, first.centerX, first.centerZ);
+		if (nearest == null) return null;
+		Climate.Centre other = this.continental.centre(map, second.cellX, second.cellZ, second.centerX, second.centerZ);
+		if (other == null) return null;
+		float edge = this.edgeValue(first.edgeDistance, first.edgeDistance2);
+		boolean before = first.cellX < second.cellX || first.cellX == second.cellX && first.cellZ < second.cellZ;
+		return new Climate.Centres(nearest, other, before ? edge : -edge);
+	}
+
+	private float landValue(Region region) {
+		// The managed climate rounds the middle to a block in its own way, so only it knows the value that apply takes.
+		if (this.continental != null) return this.continental.at(region.cellX, region.cellZ, region.centerX, region.centerZ).continentEdge();
+		int posX = NoiseUtil.floor(region.centerX / this.biomeFreq);
+		int posZ = NoiseUtil.floor(region.centerZ / this.biomeFreq);
+		return this.continent.getLandValue(posX, posZ);
+	}
+
+	/** Turns land into coast as {@link #apply} does with its mask, and writes nothing else. */
+	void applyCoast(Cell cell, float x, float z, LastRegion last) {
+		if (!canBecomeCoast(cell.terrain)) return;
+		Region region = this.regionAt(x, z);
+		if (!last.known || last.cellX != region.cellX || last.cellZ != region.cellZ) {
+			last.landValue = this.landValue(region);
+			last.cellX = region.cellX;
+			last.cellZ = region.cellZ;
+			last.known = true;
+		}
+		this.modifyTerrain(cell, last.landValue);
+	}
+
+	public void apply(Cell cell, float x, float z, float originalX, float originalZ, boolean mask) {
+		Region region = this.regionAt(x, z);
+		float centerX = region.centerX;
+		float centerZ = region.centerZ;
+		if (this.continental != null) {
+			ContinentalClimate.Place place = this.continental.at(region.cellX, region.cellZ, centerX, centerZ);
+			if (mask) {
+				cell.biomeRegionEdge = this.edgeValue(region.edgeDistance, region.edgeDistance2);
+				this.modifyTerrain(cell, place.continentEdge());
+			}
+			// Its warmth is that of the place at every height. The biomes are chosen by it, and would follow the contour lines otherwise.
+			place.write(cell);
+			return;
+		}
+		cell.biomeRegionId = this.cellValue(this.seed , region.cellX, region.cellZ);
 		cell.regionMoisture = this.moisture.compute(centerX, centerZ, 0);
 		cell.regionTemperature = this.temperature.compute(centerX, centerZ, 0);
 		cell.macroBiomeId = this.macroBiomeNoise.compute(centerX, centerZ, 0);
-		int posX = NoiseUtil.floor(centerX / this.biomeFreq);
-		int posZ = NoiseUtil.floor(centerZ / this.biomeFreq);
-		float continentEdge = this.continent.getLandValue(posX, posZ);
+		float continentEdge = this.landValue(region);
 		if (mask) {
-			cell.biomeRegionEdge = this.edgeValue(edgeDistance, edgeDistance2);
+			cell.biomeRegionEdge = this.edgeValue(region.edgeDistance, region.edgeDistance2);
 			this.modifyTerrain(cell, continentEdge);
 		}
-		cell.regionMoisture = this.modifyMoisture(cell.regionMoisture, continentEdge);
+		cell.regionMoisture = modifyMoisture(cell.regionMoisture, continentEdge);
 
 		cell.biome = BiomeType.get(cell.regionTemperature, cell.regionMoisture);
 		cell.regionTemperature = this.modifyTemp(cell.height, cell.regionTemperature, originalX, originalZ);
@@ -185,7 +282,7 @@ public class ClimateModule {
 		return temp;
 	}
 
-	private float modifyMoisture(float moisture, float continentEdge) {
+	static float modifyMoisture(float moisture, float continentEdge) {
 		float limit = 0.75F;
 		float range = 1.0F - limit;
 		if (continentEdge < limit) {
@@ -199,9 +296,13 @@ public class ClimateModule {
 		}
 	}
 
+	private static boolean canBecomeCoast(Terrain terrain) {
+		return terrain.isOverground() && !terrain.overridesCoast()
+			&& terrain != TerrainType.ISLAND && terrain != TerrainType.ISLAND_BEACH && terrain != TerrainType.ISLAND_MOUNTAINS;
+	}
+
 	private void modifyTerrain(Cell cell, float continentEdge) {
-		if (cell.terrain.isOverground() && !cell.terrain.overridesCoast() && continentEdge <= this.controlPoints.coastMarker()
-			&& cell.terrain != TerrainType.ISLAND && cell.terrain != TerrainType.ISLAND_BEACH && cell.terrain != TerrainType.ISLAND_MOUNTAINS) {
+		if (canBecomeCoast(cell.terrain) && continentEdge <= this.controlPoints.coastMarker()) {
 			cell.terrain = TerrainType.COAST;
 		}
 	}

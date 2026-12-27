@@ -48,7 +48,7 @@ class EditorMemoryAdviceTest {
 	}
 
 	private static String advice(String code, EditorMemory report) throws Exception {
-		FluvialCalcPanelTest.use(code);
+		GameLanguage.use(code);
 		return FluvialMessages.editorMemory(report, false).getString();
 	}
 
@@ -57,9 +57,9 @@ class EditorMemoryAdviceTest {
 		var report = report(tooBig(FluvialQuality.BALANCED, false, 6 * GIB), fits(FluvialQuality.BALANCED, true, 3 * GIB),
 			fits(FluvialQuality.FAST, false, 3 * GIB), fits(FluvialQuality.FAST, true, 2 * GIB), fits(FluvialQuality.DRAFT, false, 2 * GIB),
 			fits(FluvialQuality.DRAFT, true, 2 * GIB));
-		assertEquals("These settings need about 6 GB total, including headroom. You have 4 GB allocated. You can turn on Quick Hydrology, or set Quality to Fast.",
+		assertEquals("These settings need about 6 GB total, including headroom. You have 4 GB allocated. You can switch to Quick Hydrology, or set Quality to Fast.",
 			advice("en_us", report));
-		assertEquals("按当前设置，游戏共需约 6 GB 内存（含预留空间），目前已分配 4 GB。可开启“简化水文”，或将质量调为“快速”。", advice("zh_cn", report));
+		assertEquals("按当前设置，游戏共需约 6 GB 内存（含预留空间），目前已分配 4 GB。可改用“简化水文”，或将质量调为“快速”。", advice("zh_cn", report));
 	}
 
 	@Test
@@ -75,8 +75,8 @@ class EditorMemoryAdviceTest {
 		var bothChanges = report(tooBig(FluvialQuality.BALANCED, false, 6 * GIB), tooBig(FluvialQuality.BALANCED, true, 5 * GIB),
 			tooBig(FluvialQuality.FAST, false, 5 * GIB), fits(FluvialQuality.FAST, true, 3 * GIB), tooBig(FluvialQuality.DRAFT, false, 5 * GIB),
 			fits(FluvialQuality.DRAFT, true, 2 * GIB));
-		assertTrue(advice("en_us", bothChanges).endsWith("You can turn on Quick Hydrology and set Quality to Fast."), advice("en_us", bothChanges));
-		assertTrue(advice("zh_cn", bothChanges).endsWith("可开启“简化水文”并将质量调为“快速”。"));
+		assertTrue(advice("en_us", bothChanges).endsWith("You can switch to Quick Hydrology and set Quality to Fast."), advice("en_us", bothChanges));
+		assertTrue(advice("zh_cn", bothChanges).endsWith("可改用“简化水文”并将质量调为“快速”。"));
 
 		var unplanned = report(tooBig(FluvialQuality.BALANCED, false, 6 * GIB), new EditorMemory.Option(FluvialQuality.BALANCED, true, -1, FREE, -1),
 			tooBig(FluvialQuality.FAST, false, 5 * GIB));
@@ -98,17 +98,17 @@ class EditorMemoryAdviceTest {
 		assertTrue(advice("en_us", unknown).endsWith("Give the game more memory."), advice("en_us", unknown));
 	}
 
-	// With Quick Hydrology already on, a fitting full-mode plan at the same quality must not come back as "turn on Quick Hydrology".
+	// With Quick Hydrology already on, a fitting full-mode plan at the same quality must not come back as "switch to Quick Hydrology".
 	@Test
 	void quickHydrologyOnNeverAdvisesTurningItOn() throws Exception {
 		var report = report(tooBig(FluvialQuality.BALANCED, true, 5 * GIB), fits(FluvialQuality.BALANCED, false, 3 * GIB),
 			fits(FluvialQuality.FAST, true, 2 * GIB));
 		String english = advice("en_us", report);
 		assertTrue(english.endsWith("You have 4 GB allocated. You can set Quality to Fast."), english);
-		assertFalse(english.contains("turn on Quick Hydrology"), english);
+		assertFalse(english.contains("switch to Quick Hydrology"), english);
 		String chinese = advice("zh_cn", report);
 		assertTrue(chinese.endsWith("目前已分配 4 GB。可将质量调为“快速”。"), chinese);
-		assertFalse(chinese.contains("开启“简化水文”"), chinese);
+		assertFalse(chinese.contains("改用“简化水文”"), chinese);
 
 		var nothingLower = report(tooBig(FluvialQuality.FAST, true, 5 * GIB), fits(FluvialQuality.FAST, false, 3 * GIB),
 			tooBig(FluvialQuality.DRAFT, true, 4 * GIB + (512L << 20)));
@@ -121,13 +121,13 @@ class EditorMemoryAdviceTest {
 	@Test
 	void theEstimateRowOffersTheShortWordingWithTheSameNumbersAndAdvice() throws Exception {
 		var report = report(tooBig(FluvialQuality.BALANCED, false, 6 * GIB), fits(FluvialQuality.BALANCED, true, 3 * GIB));
-		FluvialCalcPanelTest.use("en_us");
+		GameLanguage.use("en_us");
 		var row = FluvialMessages.estimateRow(EditorAdmissionFixture.refusal(report)).stream().map(line -> line.getString()).toList();
-		assertEquals(List.of("These settings need about 6 GB total, including headroom. You have 4 GB allocated. You can turn on Quick Hydrology.",
-			"Needs about 6 GB, 4 GB allocated. You can turn on Quick Hydrology."), row);
+		assertEquals(List.of("These settings need about 6 GB total, including headroom. You have 4 GB allocated. You can switch to Quick Hydrology.",
+			"Needs about 6 GB, 4 GB allocated. You can switch to Quick Hydrology."), row);
 		assertEquals(row.getFirst(), FluvialMessages.describe(EditorAdmissionFixture.refusal(report), "").getString());
-		FluvialCalcPanelTest.use("zh_cn");
-		assertEquals("约需 6 GB 内存，已分配 4 GB。可开启“简化水文”。",
+		GameLanguage.use("zh_cn");
+		assertEquals("约需 6 GB 内存，已分配 4 GB。可改用“简化水文”。",
 			FluvialMessages.estimateRow(EditorAdmissionFixture.refusal(report)).getLast().getString());
 	}
 }

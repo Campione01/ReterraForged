@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,6 +29,9 @@ class RillLandmassStoreTest {
 		assertNull(olderEntry.rills());
 		try (var opened = open(olderRoot).open(olderEntry, 1)) {
 			assertEquals(RillPlan.EMPTY, opened.island().rills());
+			var foreign = RillPlan.readOrdered(1, true, true, i -> new RillPlan.Column(4096, 0, 0, 1));
+			assertThrows(IllegalArgumentException.class, () -> opened.island().withRills(foreign));
+			assertForeignStepsRefused(older, olderEntry, foreign);
 		}
 
 		var box = olderEntry.ownedBox();
@@ -70,6 +74,22 @@ class RillLandmassStoreTest {
 		assertThrows(StoredLandmassException.class, () -> reopened.commit(prepared));
 		assertFalse(Files.exists(companion));
 		assertEquals(entry.hash(), reopened.lookup(id).entry().hash());
+	}
+
+	private static void assertForeignStepsRefused(LandmassStore store, LandmassEntry parent, RillPlan foreign) throws Exception {
+		var hash = parent.storedForm().storedFormHash();
+		var key = RillPlanArtifact.key(parent.domainId(), hash, foreign);
+		byte[] frame = new RillPlanArtifact(key, parent.domainId(), hash).frame(foreign, LandmassStore.LIMITS);
+		Path path = store.directory().resolve(key.fileName());
+		Files.write(path, frame);
+		var entry = LandmassEntry.ready(parent.identityKey(), parent.domainId(), parent.origin(), parent.seededOrdinal(), parent.nodeBudget(),
+			parent.coarseLand(), parent.storedForm(), parent.lattice(), parent.ownedBox(), parent.enclosed(), parent.riverContinents(),
+			parent.descriptor(), key, parent.profile());
+		var failure = assertThrows(StoredLandmassException.class, () -> store.open(entry, 1));
+		assertEquals(StoredLandmassException.Reason.CORRUPT, failure.reason());
+		assertEquals(StoredLandmassException.Part.RILLS, failure.part());
+		assertTrue(failure.getMessage().contains("(4096, 0)"), failure::getMessage);
+		assertArrayEquals(frame, Files.readAllBytes(path));
 	}
 
 	private static LandmassStore create(Path root) throws Exception {

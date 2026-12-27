@@ -7,22 +7,26 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.RandomAccess;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 import org.jetbrains.annotations.Nullable;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 /** Immutable, world-block columns of a prepared landmass's rills. */
 public final class RillPlan {
 	public static final int MAXIMUM_PLANNED_COLUMNS = 640_000;
 	// Flip only the low word's sign bit so a signed long comparison orders signed x, then signed z.
 	private static final long Z_SIGN = 0x80000000L;
-	public static final RillPlan EMPTY = new RillPlan(new long[0], new int[0], true);
-	private static final RillPlan EMPTY_DECORATION = new RillPlan(EMPTY.columns.coordinates, EMPTY.columns.values, false);
+	private static final int DRY_TAG = 25;
+	public static final RillPlan EMPTY = new RillPlan(new long[0], new int[0], true, false);
+	private static final RillPlan EMPTY_DECORATION = new RillPlan(EMPTY.columns.coordinates, EMPTY.columns.values, false, false);
 
 	/** CREEK retains the original liquid rill. A tarn creek and the pool below its waterfall follow natural freezing. */
-	public enum Role { CREEK, PLUNGE, TARN_CREEK }
+	public enum Role { CREEK, PLUNGE, TARN_CREEK, WET_MEADOW, SPRING, DRY_GULLY }
 
-	/** The water grade is the pool surface at a plunge. The fluid settler supplies the sheet from above. */
+	/** At a plunge waterY is the pool surface. A dry cut has no surface for the water planner. */
 	public record Column(int x, int z, int bedY, int waterY, Role role) {
 		public Column(int x, int z, int bedY, int waterY) {
 			this(x, z, bedY, waterY, Role.CREEK);
@@ -31,25 +35,69 @@ public final class RillPlan {
 		public Column {
 			Objects.requireNonNull(role);
 			long depth = (long) waterY - bedY;
-			if (depth < 1 || depth > 5) throw new IllegalArgumentException("Rill water span is outside 1–5 blocks");
-			if (bedY < -2032 || waterY > 2031) throw new IllegalArgumentException("Rill heights are outside the Minecraft dimension range");
+			if (role == Role.DRY_GULLY) {
+				if (depth != 0 && waterY != RillPlanner.Site.NO_WATER) throw new IllegalArgumentException("A dry gully cannot contain water");
+				waterY = RillPlanner.Site.NO_WATER;
+			} else if (depth < 1 || depth > 5) throw new IllegalArgumentException("Rill water span is outside 1–5 blocks");
+			if (bedY < -2032 || bedY > 2031 || waterY > 2031) throw new IllegalArgumentException("Rill heights are outside the Minecraft dimension range");
+		}
+
+		public boolean isWet() {
+			return this.role != Role.DRY_GULLY;
+		}
+
+		/** Five depths for each wet role, one code for a dry floor. The stored codes are independent of enum order. */
+		public int stepTag() {
+			int depth = this.waterY - this.bedY;
+			return switch (this.role) {
+				case CREEK -> depth - 1;
+				case PLUNGE -> 5 + depth - 1;
+				case TARN_CREEK -> 10 + depth - 1;
+				case WET_MEADOW -> 15 + depth - 1;
+				case SPRING -> 20 + depth - 1;
+				case DRY_GULLY -> DRY_TAG;
+			};
+		}
+
+		public static Column fromStep(int x, int z, int bed, int tag) {
+			if (tag == DRY_TAG) return new Column(x, z, bed, bed, Role.DRY_GULLY);
+			if (tag < 0 || tag >= DRY_TAG) throw new IllegalArgumentException("Unknown rill step tag");
+			Role role = switch (tag / 5) {
+				case 0 -> Role.CREEK;
+				case 1 -> Role.PLUNGE;
+				case 2 -> Role.TARN_CREEK;
+				case 3 -> Role.WET_MEADOW;
+				default -> Role.SPRING;
+			};
+			return new Column(x, z, bed, bed + tag % 5 + 1, role);
 		}
 	}
 
 	private final Columns columns;
 	private final boolean wetColumns;
 	private final boolean special;
+	private final boolean steps;
+	private final int minStepZ, maxStepZ;
 
-	private RillPlan(long[] coordinates, int[] values, boolean wetColumns) {
+	private RillPlan(long[] coordinates, int[] values, boolean wetColumns, boolean steps) {
 		this.columns = new Columns(coordinates, values);
 		this.wetColumns = wetColumns;
+		this.steps = steps;
 		boolean tagged = false;
-		for (int value : values) {
-			if (value % 3 != 0) {
+		int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+		for (int i = 0; i < values.length; i++) {
+			if (values[i] >>> 12 >= 5) {
 				tagged = true;
-				break;
+				if (!steps) break;
+			}
+			if (steps) {
+				int z = (int) (coordinates[i] ^ Z_SIGN);
+				minZ = Math.min(minZ, z);
+				maxZ = Math.max(maxZ, z);
 			}
 		}
+		this.minStepZ = minZ;
+		this.maxStepZ = maxZ;
 		if (!wetColumns && tagged) throw new IllegalArgumentException("A decoration plan cannot carry river-column roles");
 		this.special = tagged;
 	}
@@ -78,7 +126,7 @@ public final class RillPlan {
 		for (index = 1; index < count; index++) {
 			if (coordinates[index - 1] == coordinates[index]) throw new IllegalArgumentException("Duplicate rill column");
 		}
-		return new RillPlan(coordinates, values, wet);
+		return new RillPlan(coordinates, values, wet, wet && RiverPieces.CREEKS.on());
 	}
 
 	@FunctionalInterface
@@ -88,6 +136,12 @@ public final class RillPlan {
 
 	/** A saved plan already has canonical order. Fill its final arrays once, without sorting malformed input. */
 	public static RillPlan readOrdered(int count, boolean wet, ColumnReader reader) throws IOException {
+		return readOrdered(count, wet, false, reader);
+	}
+
+	/** Preserve the representation in the header when a stored plan is copied under different solve switches. */
+	public static RillPlan readOrdered(int count, boolean wet, boolean steps, ColumnReader reader) throws IOException {
+		if (steps && (!wet || count == 0)) throw new IllegalArgumentException("Rill steps require a nonempty river-column plan");
 		if (count == 0) return wet ? EMPTY : EMPTY_DECORATION;
 		long[] coordinates = new long[count];
 		int[] values = new int[count];
@@ -99,31 +153,20 @@ public final class RillPlan {
 			}
 			values[index] = pack(column);
 		}
-		return new RillPlan(coordinates, values, wet);
+		return new RillPlan(coordinates, values, wet, steps);
 	}
 
 	private static long key(Column column) {
 		return (long) column.x << 32 | Integer.toUnsignedLong(column.z);
 	}
 
-	// At most 4064 bed heights, five depths and three roles. The full range fits an unsigned short.
+	// Twelve bed bits leave the three original wet roles within an unsigned short. New steps need one more bit.
 	static int pack(Column column) {
-		int role = switch (column.role) {
-			case CREEK -> 0;
-			case PLUNGE -> 1;
-			case TARN_CREEK -> 2;
-		};
-		return ((column.bedY + 2032) * 5 + column.waterY - column.bedY - 1) * 3 + role;
+		return column.stepTag() << 12 | (column.bedY + 2032);
 	}
 
 	static Column unpack(long key, int packed) {
-		int bed = packed / 15 - 2032;
-		Role role = switch (packed % 3) {
-			case 0 -> Role.CREEK;
-			case 1 -> Role.PLUNGE;
-			default -> Role.TARN_CREEK;
-		};
-		return new Column((int) (key >> 32), (int) key, bed, bed + packed / 3 % 5 + 1, role);
+		return Column.fromStep((int) (key >> 32), (int) key, (packed & 4095) - 2032, packed >>> 12);
 	}
 
 	private static long arrayBytes(int count, int width) {
@@ -151,7 +194,7 @@ public final class RillPlan {
 		return retainedBytes(columns);
 	}
 
-	/** Includes both shells for any decoded plan. The reader checks its own format limit. */
+	/** Includes the plan shell with both z extrema and the columns shell. The reader checks its own format limit. */
 	public static long retainedBytes(int columns) {
 		return columns == 0 ? 0 : Math.addExact(48L + 64L, bytes(columns));
 	}
@@ -169,6 +212,7 @@ public final class RillPlan {
 	public static long actualBuilderBytes(int columns) {
 		checkPlannedColumns(columns);
 		if (columns == 0) return 0;
+		boolean steps = RiverPieces.CREEKS.on();
 		long peak = 0, coordinates = 0, packed = 0;
 		int capacity = 0;
 		while (capacity < columns) {
@@ -177,7 +221,7 @@ public final class RillPlan {
 			long next = arrayBytes(capacity, Long.BYTES);
 			peak = Math.max(peak, Math.addExact(Math.addExact(coordinates, packed), next));
 			coordinates = next;
-			next = arrayBytes(capacity, Short.BYTES);
+			next = arrayBytes(capacity, steps ? Integer.BYTES : Short.BYTES);
 			peak = Math.max(peak, Math.addExact(Math.addExact(coordinates, packed), next));
 			packed = next;
 			long directory = arrayBytes(Builder.indexCapacity(capacity), Integer.BYTES);
@@ -187,7 +231,7 @@ public final class RillPlan {
 			long trimmed = arrayBytes(columns, Long.BYTES);
 			peak = Math.max(peak, Math.addExact(Math.addExact(coordinates, packed), trimmed));
 		}
-		return Math.max(peak, Math.addExact(bytes(columns), packed));
+		return steps && capacity == columns ? peak : Math.max(peak, Math.addExact(bytes(columns), packed));
 	}
 
 	private static final class Columns extends AbstractList<Column> implements RandomAccess {
@@ -244,8 +288,10 @@ public final class RillPlan {
 	static final class Builder implements AutoCloseable {
 		private static final int LIMIT = MAXIMUM_PLANNED_COLUMNS;
 		private final LongConsumer resize;
+		private final boolean steps = RiverPieces.CREEKS.on();
 		private long[] coordinates;
 		private short[] values;
+		private int[] stepValues;
 		private int[] slots;
 		private int count;
 		private boolean closed;
@@ -257,6 +303,7 @@ public final class RillPlan {
 		long bytes() {
 			long bytes = this.coordinates == null ? 0 : arrayBytes(this.coordinates.length, Long.BYTES);
 			if (this.values != null) bytes = Math.addExact(bytes, arrayBytes(this.values.length, Short.BYTES));
+			if (this.stepValues != null) bytes = Math.addExact(bytes, arrayBytes(this.stepValues.length, Integer.BYTES));
 			if (this.slots != null) bytes = Math.addExact(bytes, arrayBytes(this.slots.length, Integer.BYTES));
 			return bytes;
 		}
@@ -273,18 +320,34 @@ public final class RillPlan {
 			if (this.slots != null) {
 				int previous = this.slots[this.slot(coordinate)];
 				if (previous != 0) {
-					this.values[previous - 1] = (short) pack(column);
+					this.setValue(previous - 1, column);
 					return;
 				}
 			}
 			if (this.count == LIMIT) throw new IllegalStateException("More rill columns than surveyed sites");
 			if (this.coordinates == null || this.count == this.coordinates.length) this.grow();
 			this.coordinates[this.count] = coordinate;
-			this.values[this.count] = (short) pack(column);
+			this.setValue(this.count, column);
 			this.slots[this.slot(coordinate)] = ++this.count;
 		}
 
+		private void setValue(int index, Column column) {
+			int value = pack(column);
+			if (this.steps) {
+				this.stepValues[index] = value;
+			} else {
+				if (value >>> 12 >= 15) throw new IllegalArgumentException("A headwater role requires rill steps");
+				this.values[index] = (short) value;
+			}
+		}
+
 		int size() { return this.count; }
+
+		Column before(long key, int count) {
+			if (this.slots == null) return null;
+			int i = this.slots[this.slot(key ^ Z_SIGN)] - 1;
+			return i < 0 || i >= count ? null : unpack(key, this.steps ? this.stepValues[i] : Short.toUnsignedInt(this.values[i]));
+		}
 
 		/** Whether a column added after the first {@code from} ones lies in the block rectangle, bounds included. */
 		boolean plannedSince(int from, int minX, int maxX, int minZ, int maxZ) {
@@ -325,8 +388,13 @@ public final class RillPlan {
 			this.reserve(next, Long.BYTES);
 			this.coordinates = this.coordinates == null ? new long[next] : Arrays.copyOf(this.coordinates, next);
 			this.resize.accept(this.bytes());
-			this.reserve(next, Short.BYTES);
-			this.values = this.values == null ? new short[next] : Arrays.copyOf(this.values, next);
+			if (this.steps) {
+				this.reserve(next, Integer.BYTES);
+				this.stepValues = this.stepValues == null ? new int[next] : Arrays.copyOf(this.stepValues, next);
+			} else {
+				this.reserve(next, Short.BYTES);
+				this.values = this.values == null ? new short[next] : Arrays.copyOf(this.values, next);
+			}
 			this.resize.accept(this.bytes());
 			int index = indexCapacity(next);
 			this.reserve(index, Integer.BYTES);
@@ -352,13 +420,21 @@ public final class RillPlan {
 				this.coordinates = Arrays.copyOf(this.coordinates, this.count);
 				this.resize.accept(this.bytes());
 			}
-			this.reserve(this.count, Integer.BYTES);
-			int[] packed = new int[this.count];
-			for (int i = 0; i < packed.length; i++) packed[i] = Short.toUnsignedInt(this.values[i]);
+			int[] packed = this.stepValues;
+			if (packed == null || packed.length != this.count) {
+				this.reserve(this.count, Integer.BYTES);
+				if (this.steps) {
+					packed = Arrays.copyOf(this.stepValues, this.count);
+				} else {
+					packed = new int[this.count];
+					for (int i = 0; i < packed.length; i++) packed[i] = Short.toUnsignedInt(this.values[i]);
+				}
+			}
 			this.values = null;
+			this.stepValues = null;
 			this.resize.accept(RillPlan.bytes(this.count));
 			sort(this.coordinates, packed);
-			var result = new RillPlan(this.coordinates, packed, true);
+			var result = new RillPlan(this.coordinates, packed, true, this.steps);
 			this.coordinates = null;
 			this.closed = true;
 			return result;
@@ -374,6 +450,7 @@ public final class RillPlan {
 			this.closed = true;
 			this.coordinates = null;
 			this.values = null;
+			this.stepValues = null;
 			this.slots = null;
 			this.resize.accept(0);
 		}
@@ -386,6 +463,31 @@ public final class RillPlan {
 
 	public boolean hasSpecialRoles() {
 		return this.special;
+	}
+
+	public boolean usesSteps() {
+		return this.steps;
+	}
+
+	/** Signed order gives both x extremes. The z extremes can lie anywhere in a stepped plan. */
+	public boolean stepsWithin(int minX, int minZ, int maxX, int maxZ) {
+		if (!this.steps) return true;
+		long[] coordinates = this.columns.coordinates;
+		return (coordinates[0] >> 32) >= minX && (coordinates[coordinates.length - 1] >> 32) <= maxX
+			&& this.minStepZ >= minZ && this.maxStepZ <= maxZ;
+	}
+
+	/** Search the packed coordinates in x order without expanding the columns. */
+	public boolean mayWet(int minX, int minZ, int maxX, int maxZ) {
+		if (!this.wetColumns) return false;
+		long[] keys = this.columns.coordinates;
+		long first = (long) minX << 32 | Integer.toUnsignedLong(minZ ^ Integer.MIN_VALUE);
+		int index = Arrays.binarySearch(keys, first);
+		for (int i = index < 0 ? ~index : index; i < keys.length && (keys[i] >> 32) <= maxX; i++) {
+			int z = (int) (keys[i] ^ Z_SIGN);
+			if (z >= minZ && z <= maxZ && this.columns.values[i] >>> 12 != DRY_TAG) return true;
+		}
+		return false;
 	}
 
 	/** Ordered by x, then z, in signed world coordinates. */
@@ -401,6 +503,32 @@ public final class RillPlan {
 		long coordinate = (long) x << 32 | Integer.toUnsignedLong(z ^ Integer.MIN_VALUE);
 		int index = Arrays.binarySearch(this.columns.coordinates, coordinate);
 		return index < 0 ? null : this.columns.get(index);
+	}
+
+	/** Visit a placement row with its apron, in the plan's signed x then z order. */
+	public void visit(int minX, int minZ, int maxX, int maxZ, Consumer<Column> visitor) {
+		long[] keys = this.columns.coordinates;
+		int i = first(keys, 0, minX, minZ);
+		while (i < keys.length) {
+			long key = keys[i];
+			int x = (int) (key >> 32), z = (int) (key ^ Z_SIGN);
+			if (x > maxX) break;
+			if (z >= minZ && z <= maxZ) {
+				visitor.accept(this.columns.get(i));
+			} else if (i + 8 < keys.length && keys[i + 8] >> 32 == x) {
+				// Skip a long run along z without searching again for each isolated point.
+				if (z > maxZ && x == maxX) break;
+				i = first(keys, i + 1, z > maxZ ? x + 1 : x, minZ);
+				continue;
+			}
+			i++;
+		}
+	}
+
+	private static int first(long[] keys, int from, int x, int z) {
+		long coordinate = (long) x << 32 | Integer.toUnsignedLong(z ^ Integer.MIN_VALUE);
+		int index = Arrays.binarySearch(keys, from, keys.length, coordinate);
+		return index < 0 ? ~index : index;
 	}
 
 	@Override

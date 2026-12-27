@@ -102,7 +102,7 @@ final class DeltaLand {
 
     /** Bytes for one window with this many arms and the river, without the lines themselves. */
     static long bytes(double reach, int arms) {
-        long blocks = 2L * (long) Math.ceil(Math.max(400, 1.4 * reach + CELL)), squares = blocks / SQUARE * (blocks / SQUARE);
+        long blocks = 2L * DeltaSea.halfBlocks(reach), squares = blocks / SQUARE * (blocks / SQUARE);
         long cells = blocks / CELL * (blocks / CELL);
         // Beside the squares four planes of one bit per block, and the columns of the cells.
         return DeltaSquares.Planes.bytes(squares, arms) + DeltaSquares.Floor.bytes(squares)
@@ -233,11 +233,12 @@ final class DeltaLand {
             var arm = arms.get(a);
             if (!arm.children.isEmpty()) continue;
             var tail = tail(arm);
-            double[] x = Arrays.copyOf(tail == null ? arm.x : tail.x, tail == null ? arm.points : tail.x.length);
-            double[] z = Arrays.copyOf(tail == null ? arm.z : tail.z, x.length);
-            if (x.length < 2) continue;
-            int box = (int) (arm.width / 2 + 5), need = Math.max(2, (int) (2 * arm.width / DeltaArms.STEP)), free = 0, points = x.length;
-            for (int q = 0; q < points; q++) free = free(x[q], z[q], box) ? free + 1 : 0;
+            double[] x = tail == null ? arm.x : tail.x, z = tail == null ? arm.z : tail.z;
+            int points = tail == null ? arm.points : tail.x.length;
+            if (points < 2) continue;
+            int box = (int) (arm.width / 2 + 5), need = Math.max(2, (int) (2 * arm.width / DeltaArms.STEP)), free = 0;
+            // Only the uninterrupted stretch at the end counts towards the next step.
+            for (int q = points - 1; q >= 0 && free < need && free(x[q], z[q], box); q--) free++;
             if (free >= need) continue;
             double heading = StrictMath.atan2(z[points - 1] - z[points - 2], x[points - 1] - x[points - 2]);
             x = Arrays.copyOf(x, points + LEAD_STEPS);
@@ -275,9 +276,12 @@ final class DeltaLand {
         int i0 = (int) Math.floor((x - box - sea.x0) / SQUARE), i1 = (int) Math.floor((x + box - sea.x0) / SQUARE);
         int j0 = (int) Math.floor((z - box - sea.z0) / SQUARE), j1 = (int) Math.floor((z + box - sea.z0) / SQUARE);
         if (i0 < 0 || j0 < 0 || i1 >= side || j1 >= side) return true;
+        double limit = 0.03 * (i1 - i0 + 1) * (j1 - j0 + 1);
         int land = 0;
-        for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) if (squares.dry(j * side + i)) land++;
-        return land < 0.03 * (i1 - i0 + 1) * (j1 - j0 + 1);
+        for (int j = j0; j <= j1; j++) {
+            for (int i = i0; i <= i1; i++) if (squares.dry(j * side + i) && ++land >= limit) return false;
+        }
+        return true;
     }
 
     // ---- columns ----
@@ -288,20 +292,17 @@ final class DeltaLand {
         for (int pass = 1; ; pass++) {
             passes = pass;
             var made = columns();
-            if (made.failure != Failure.NONE) return made;
-            if (Math.abs(made.laid - volume) <= VOLUME_TOLERANCE * volume) return made;
-            var failed = new Laid(Failure.VOLUME, null, made.laid, 0, 0);
-            if (pass == PASSES) return failed;
+            if (made.failure != Failure.VOLUME || pass == PASSES) return made;
             // What the columns have more than the squares hardly depends on the scale: the bed of the old mouth, and ponds.
             double slope = pass == 1 ? 1.0 : (target - lastTarget) / (made.laid - lastLaid);
             lastTarget = target;
             lastLaid = made.laid;
             target += (slope > 0.2 && slope < 5.0 ? slope : 1.0) * (volume - made.laid);
-            if (target <= 0) return failed;
+            if (target <= 0) return made;
             // Another course may have had the squares since. The same plan again ends with the same lines and scale.
             if (!squares.held()) plan();
             double next = squares.scale(target, scale);
-            if (next == scale || next >= 0.99 * DeltaShape.MOST_SCALE) return failed;
+            if (next == scale || next >= 0.99 * DeltaShape.MOST_SCALE) return made;
             scale = next;
         }
     }
@@ -348,6 +349,8 @@ final class DeltaLand {
         var failure = fillPonds(pass, flood(pass.before, blocks), open);
         if (failure != Failure.NONE) return Laid.failed(failure);
         for (var line : lines.lines) if (line.kind != DeltaLines.Kind.RIVER && !passable(line, open)) return Laid.failed(Failure.ARM_CLOSED);
+        // Ponds count towards the volume. Naming the beds and counting the land do not.
+        if (Math.abs(pass.laid - volume) > VOLUME_TOLERANCE * volume) return new Laid(Failure.VOLUME, null, pass.laid, 0, 0);
         int mouths = setBeds(pass);
         return new Laid(Failure.NONE, pass.made, pass.laid, pass.land(), mouths);
     }
@@ -453,11 +456,17 @@ final class DeltaLand {
         void plain(int ci, int cj) {
             var known = today.known(ci, cj);
             int first = (cj * sea.blocks + ci) * CELL;
+            int wet = 0;
             for (int j = 0; j < CELL; j++) {
-                int wet = 0;
-                for (int i = 0; i < CELL; i++) {
-                    if (known != null ? DeltaToday.wet(known.kind[j * CELL + i])
-                        : sea.height[(cj * DeltaSquares.SIDE + j / SQUARE) * side + ci * DeltaSquares.SIDE + i / SQUARE] < seaLevel) wet |= 1 << i;
+                if (known != null) {
+                    wet = 0;
+                    for (int i = 0; i < CELL; i++) if (DeltaToday.wet(known.kind[j * CELL + i])) wet |= 1 << i;
+                } else if (j % SQUARE == 0) {
+                    int row = (cj * DeltaSquares.SIDE + j / SQUARE) * side + ci * DeltaSquares.SIDE;
+                    wet = 0;
+                    for (int s = 0; s < DeltaSquares.SIDE; s++) {
+                        if (sea.height[row + s] < seaLevel) wet |= ((1 << SQUARE) - 1) << (s * SQUARE);
+                    }
                 }
                 set(before, first + j * sea.blocks, wet);
                 set(after, first + j * sea.blocks, wet);
@@ -485,19 +494,23 @@ final class DeltaLand {
                 leave(cell, 0, first, CELL);
                 return;
             }
-            today.shoreNoise(sea.x0 + ci * CELL, sea.z0 + cj * CELL, 1.0, CELL, rough);
+            pieces(cell, first, count, sea.x0 + ci * CELL, sea.z0 + cj * CELL);
+        }
+
+        private void pieces(DeltaToday.Cell cell, int first, int count, int x, int z0) {
+            today.shoreNoise(x, z0, 1.0, CELL, rough);
             boolean plain = false;
             for (int j = 0; j < CELL; j += PIECE) {
                 for (int i = 0; i < CELL; i += PIECE) {
-                    int at = j * CELL + i, x0 = sea.x0 + ci * CELL + i, z0 = sea.z0 + cj * CELL + j;
-                    int here = piece(cell, at, x0, z0, count);
+                    int at = j * CELL + i;
+                    int here = piece(cell, at, x + i, z0 + j, count);
                     if (here < 0) {
                         leave(cell, at, first + j * sea.blocks + i, PIECE);
                         continue;
                     }
-                    if (!plain) today.plainNoise(sea.x0 + ci * CELL, sea.z0 + cj * CELL, 1.0, CELL, flat);
+                    if (!plain) today.plainNoise(x, z0, 1.0, CELL, flat);
                     plain = true;
-                    for (int z = 0; z < PIECE; z++) column(cell, at + z * CELL, x0, z0 + z, here);
+                    for (int z = 0; z < PIECE; z++) column(cell, at + z * CELL, x + i, z0 + j + z, here);
                 }
             }
         }
@@ -569,16 +582,26 @@ final class DeltaLand {
                     merged = merged == Double.NEGATIVE_INFINITY ? inside : DeltaShape.merge(merged, inside);
                 }
                 var arm = water < 0 ? null : lines.lines.get(water);
+                if (kind == DeltaToday.DRY && near < 0) {
+                    // The river keeps its banks. An arm cuts through a low spit before it.
+                    if (arm.kind == DeltaLines.Kind.RIVER) continue;
+                    beds.add(x, z, DeltaColumns.encode(DeltaColumns.ARM, DeltaShape.bed(arm, near)), water, along, true);
+                    after.set(bit);
+                    continue;
+                }
+                // Room can only lower the front. Away from the old mouth and the banks it may already lie below the floor.
+                if (near >= DeltaShape.BANK_BLOCKS && !DeltaToday.mouth(kind)) {
+                    double front = merged + rough[at] * uneven;
+                    if (front <= 0 && (kind == DeltaToday.DRY || DeltaShape.FRONT_TOP + DeltaShape.FRONT_SLOPE * front <= now)) {
+                        if (staysWater(kind, cell.height[at])) after.set(bit);
+                        continue;
+                    }
+                }
                 double inside = DeltaShape.inside(merged, rough[at], uneven, sea.room(x + 0.5, z + 0.5));
                 double added = DeltaShape.ground(inside, flat[at], near, arm == null ? 1.0 : arm.half,
                     arm == null ? 0.0 : DeltaShape.crest(arm, along, DeltaLand.this.reach));
                 if (kind == DeltaToday.DRY) {
-                    if (near < 0) {
-                        // The river keeps its banks; an arm cuts through a low spit before it.
-                        if (arm.kind == DeltaLines.Kind.RIVER) continue;
-                        beds.add(x, z, DeltaColumns.encode(DeltaColumns.ARM, DeltaShape.bed(arm, near)), water, along, true);
-                        after.set(bit);
-                    } else if (inside > 0 && now < Math.max(added, OLD_SHORE)) {
+                    if (inside > 0 && now < Math.max(added, OLD_SHORE)) {
                         // The reader raises only what is lower than this.
                         double joined = near < DeltaShape.BANK_BLOCKS ? Math.min(added, DeltaShape.bank(near)) : added;
                         made.put(x, z, DeltaColumns.encode(DeltaColumns.LAND, joined), 0.0);

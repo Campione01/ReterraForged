@@ -94,10 +94,17 @@ public final class TileCost {
 	private static final class Witness {
 		private final ByteBuffer buffer = ByteBuffer.allocate(4096);
 		private final MessageDigest digest;
+		private static final int RIVER_MARKS_VERSION = 2;
+		private MessageDigest riverMarks;
+		private final ByteBuffer riverEntry = ByteBuffer.allocate(7);
 
 		Witness() {
+			this.digest = newDigest();
+		}
+
+		private static MessageDigest newDigest() {
 			try {
-				this.digest = MessageDigest.getInstance("SHA-256");
+				return MessageDigest.getInstance("SHA-256");
 			} catch (NoSuchAlgorithmException impossible) {
 				throw new IllegalStateException(impossible);
 			}
@@ -110,14 +117,27 @@ public final class TileCost {
 			word(size.size());
 			word(size.border());
 			Cell[] cells = tile.getBacking();
+			boolean classified = false;
 			// Size.indexOf(x, z) is row-major. Include the whole apron and exclude any spare pool capacity.
 			for (int i = 0; i < size.arraySize(); i++) {
 				Cell cell = cells[i];
 				if (fields != Fields.MARKS) number(cell.height);
-				if (fields != Fields.HEIGHT) marks(cell);
+				if (fields != Fields.HEIGHT) {
+					marks(cell);
+					if (cell.fluvialClass != 0 || cell.fluvialWetland) {
+						classified |= cell.fluvialClass != 0;
+						if (this.riverMarks == null) this.riverMarks = newDigest();
+						this.riverEntry.clear().putInt(i).putShort(cell.fluvialClass).put((byte) (cell.fluvialWetland ? 1 : 0));
+						this.riverMarks.update(this.riverEntry.array());
+					}
+				}
 				if (fields == Fields.ALL) otherFields(cell);
 			}
+			// Only a classified tile carries the versioned suffix, including earlier wetland cells.
+			if (classified) word(RIVER_MARKS_VERSION);
 			flush();
+			if (classified) this.digest.update(this.riverMarks.digest());
+			else if (this.riverMarks != null) this.riverMarks.reset();
 			return HexFormat.of().formatHex(this.digest.digest());
 		}
 

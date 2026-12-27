@@ -16,7 +16,7 @@ final class ValleyGradeProjection {
     private ValleyGradeProjection() {}
 
     static void project(HydrologyInput in, ErosionState state, FlowRouting flow, ChannelNetwork net,
-                        float[] dz, float[] floor, byte[] flags, byte[] extra) {
+                        float[] dz, float[] floor, byte[] flags, byte[] extra, boolean anotherPack) {
         if (state.epochWriteMask == null || flow == null || extra == null) return;
         // HydrologySolver builds the stored header from a copy of in.read.
         // Use that same derived flag before either pack exists.
@@ -47,7 +47,7 @@ final class ValleyGradeProjection {
                 if (held && profile && "1".equals(System.getenv("RTF_A9_EVICT"))) pending.cache().clear();
                 Memo memo = held ? pending.cache().get() : null;
                 if (memo != null && memo.matches(in, state, flow, read)) stats.previous = memo;
-                else if (!held) {
+                else if (!held && anotherPack) {
                     lease.reserveRequired("valley-memo", Memo.MAX_BYTES);
                     held = true;
                     stats.capture = new Memo(in, state, flow, read);
@@ -298,12 +298,15 @@ final class ValleyGradeProjection {
         static final long LIMIT = 384 * PAGE;
         private final BlockCompositionAssembly.Lease lease;
         private long used, peak;
+        private java.util.ArrayDeque<ValleyWindow> spare;
+        private long idle;
 
         Workspace(BlockCompositionAssembly.Lease lease) { this.lease = lease; }
 
         void claim(long bytes) {
             long total = Math.addExact(used, bytes);
             if (total > LIMIT) throw new IllegalStateException("Valley workspace exceeds admission limit: " + total);
+            if (idle > 0) trim(peak - total);
             if (total > peak) {
                 long next = Math.ceilDiv(total, PAGE) * PAGE;
                 lease.reserveRequired("valley-work", next - peak);
@@ -316,12 +319,40 @@ final class ValleyGradeProjection {
 
         long used() { return used; }
 
+        /** Discovery and the groups read the same frozen inputs. Keep their idle windows only inside
+         * unused, already reserved pages. Intervening claims always have first use of that space. */
+        void offer(java.util.ArrayDeque<ValleyWindow> windows) {
+            spare = windows;
+            idle = 0;
+            for (var window : windows) idle += ValleyWindow.bytes(window.radius);
+            trim(peak - used);
+        }
+
+        private void trim(long room) {
+            while (idle > 0 && idle > room) idle -= ValleyWindow.bytes(spare.removeFirst().radius);
+        }
+
+        long take(java.util.ArrayDeque<ValleyWindow> windows, long room) {
+            if (spare == null) return 0;
+            trim(room);
+            long bytes = idle;
+            windows.addAll(spare);
+            spare.clear();
+            spare = null;
+            idle = 0;
+            return bytes;
+        }
+
         void restore(long mark) {
             if (used < mark) throw new IllegalStateException("Valley workspace below caller's charge");
+            spare = null;
+            idle = 0;
             used = mark;
         }
 
         void close() {
+            spare = null;
+            idle = 0;
             if (peak > 0) lease.releaseReserved("valley-work", peak);
         }
     }

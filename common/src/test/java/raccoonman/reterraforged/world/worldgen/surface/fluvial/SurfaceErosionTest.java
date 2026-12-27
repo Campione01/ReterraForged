@@ -1,7 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -13,6 +15,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import com.mojang.serialization.JsonOps;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -26,28 +30,48 @@ import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
+import raccoonman.reterraforged.concurrent.SimpleResource;
+import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SurfaceSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Steepness;
 import raccoonman.reterraforged.world.worldgen.feature.ColumnDecorator;
+import raccoonman.reterraforged.world.worldgen.feature.DecorateSnowTestAccess;
+import raccoonman.reterraforged.world.worldgen.feature.SnowErosion;
 import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
+import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 
 /** Every row of the surface page, from the preset's value to the blocks of a generated chunk. */
 @SuppressWarnings("deprecation")
 class SurfaceErosionTest {
-	private static final int DEPTH = 32;
+	/** Rock counts from this depth to that of {@link #DEPTH}. */
+	private static final int SOIL = 3, DEPTH = 32;
 	// The noise adds up to this much to a height, in 255ths, and to a slope.
 	private static final float HEIGHT_NOISE = 6.0F, SLOPE_NOISE = 3.0F / 255.0F;
 	private static final int NEVER = 100_000;
@@ -67,7 +91,7 @@ class SurfaceErosionTest {
 	@BeforeAll
 	static void generate() throws Exception {
 		TestContexts.bootstrapMinecraft();
-		var preset = TestContexts.preset().forNewWorld();
+		var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.SURFACE_SETTINGS);
 		context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, true);
 		preset.miscellaneous().erosionDecorator = false;
 		terrain = new StrataTerrainFixture(context);
@@ -220,6 +244,216 @@ class SurfaceErosionTest {
 	}
 
 	@Test
+	void dropletPacksIgnoreThePhacelleThresholdInPlacementAndIdentity() {
+		var older = context.preset;
+		try {
+			var preset = context.preset = older.copy();
+			preset.miscellaneous().erosionDecorator = true;
+			erosion().screeSteepness = 0.4F;
+			var original = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset).getOrThrow().getAsJsonObject();
+			String whole = PresetFingerprints.whole(preset), admission = PresetFingerprints.forAdmission(preset);
+			var pack = original.deepCopy();
+			var values = pack.getAsJsonObject("surface").getAsJsonObject("erosion");
+			values.addProperty("screeValue", 1);
+			var decoded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, pack).getOrThrow();
+			assertEquals(0.55F, decoded.surface().erosion().screeValue);
+			assertEquals(whole, PresetFingerprints.whole(decoded));
+			assertEquals(admission, PresetFingerprints.forAdmission(decoded));
+			values.addProperty("screeValue", "unused");
+			assertEquals(whole, PresetFingerprints.whole(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, pack).getOrThrow()));
+
+			erosion().screeValue = 1;
+			assertEquals(original.toString(), Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset).getOrThrow().toString());
+			var cell = new Cell();
+			cell.height = context.levels.scale(90);
+			cell.gradient = 0.5F;
+			cell.sediment = 0.003F;
+			cell.terrain = TerrainType.FLATS;
+			assertEquals(SurfaceErosion.Ground.SCREE, SurfaceErosion.of(context).at(0, 0, cell));
+			preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
+			cell.sediment = 0.8F;
+			assertEquals(SurfaceErosion.Ground.KEEP, SurfaceErosion.of(context).at(0, 0, cell));
+			var saved = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset).getOrThrow();
+			assertEquals(1.0F, Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow().surface().erosion().screeValue);
+		} finally {
+			context.preset = older;
+		}
+	}
+
+	@Test
+	void screeValueIsOptionalAndSurvivesACopy() {
+		var codec = SurfaceSettings.CODEC;
+		var json = codec.encodeStart(JsonOps.INSTANCE, TestContexts.preset().surface()).getOrThrow().getAsJsonObject();
+		var settings = json.getAsJsonObject("erosion");
+		assertFalse(settings.has("screeValue"));
+		var original = codec.parse(JsonOps.INSTANCE, json).getOrThrow();
+		assertEquals(0.55F, original.erosion().screeValue);
+		assertEquals(json.toString(), codec.encodeStart(JsonOps.INSTANCE, original.copy()).getOrThrow().toString());
+		settings.addProperty("screeValue", 0.3F);
+		var custom = codec.parse(JsonOps.INSTANCE, json).getOrThrow().copy();
+		assertEquals(0.3F, custom.erosion().screeValue);
+		assertEquals(json, codec.encodeStart(JsonOps.INSTANCE, custom).getOrThrow());
+		settings.addProperty("screeValue", -0.1F);
+		assertTrue(codec.parse(JsonOps.INSTANCE, json).error().isPresent());
+		settings.addProperty("screeValue", 1.1F);
+		assertTrue(codec.parse(JsonOps.INSTANCE, json).error().isPresent());
+	}
+
+	@Test
+	void phacelleNeedsAPositiveDepositAndTheFinishedSlopeAwayFromBanks() {
+		var older = context.preset;
+		try {
+			context.preset = older.copy().forNewWorld();
+			context.preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
+			context.preset.miscellaneous().erosionDecorator = true;
+			int x = pos.getMinBlockX(), z = pos.getMinBlockZ();
+			var above = new BlockPos(x, 81, z);
+			var top = Blocks.GRASS_BLOCK.defaultBlockState();
+			var cell = new Cell();
+			cell.terrain = TerrainType.FLATS;
+			cell.height = context.levels.scale(90);
+			cell.gradient = 0.4F;
+			cell.sediment = 0.3F;
+			var noise = Noises.white(context.generator.getHeightmap().climate().randomSeed(), 1);
+			erosion().screeSteepness = cell.gradient + noise.compute(x, z, 1) * 0.05F;
+			erosion().screeValue = cell.sediment + noise.compute(x, z, 2) * 0.05F;
+			assertEquals(SurfaceErosion.Ground.KEEP, SurfaceErosion.of(context).at(x, z, cell), "equal deposit");
+			erosion().screeValue = Math.nextDown(erosion().screeValue);
+			var surface = SurfaceErosion.of(context);
+			assertEquals(SurfaceErosion.Ground.SCREE, surface.ground(cell, top, biome(Biomes.PLAINS), above), "equal slope");
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(cell, top, biome(Biomes.SNOWY_PLAINS), above));
+			cell.fluvialBankBaseHeight = cell.height;
+			cell.fluvialBankBaseGradient = 0.1F;
+			assertEquals(SurfaceErosion.Ground.SCREE, surface.at(x, z, cell), "deposit follows the finished slope");
+			cell.fluvialBankBaseGradient = cell.gradient;
+			cell.gradient = 0.1F;
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.at(x, z, cell), "a flat finish does not qualify");
+			cell.gradient = 0.4F;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.at(x, z, cell));
+			cell.fluvialLandform = FluvialLandform.NONE;
+			erosion().rockSteepness = 0.2F;
+			surface = SurfaceErosion.of(context);
+			assertEquals(SurfaceErosion.Ground.SCREE, surface.at(x, z, cell), "scree covers otherwise exposed rock");
+			assertEquals(SurfaceErosion.Ground.SCREE, surface.ground(cell, Blocks.STONE.defaultBlockState(), biome(Biomes.PLAINS), above));
+			cell.riverMask = Math.nextDown(1.0F);
+			assertEquals(SurfaceErosion.Ground.ROCK, surface.at(x, z, cell), "legacy valley keeps its rock");
+			cell.riverMask = 1;
+			cell.fluvialLandform = FluvialLandform.BANK;
+			cell.fluvialGorgeWall = true;
+			assertEquals(SurfaceErosion.Ground.ROCK, surface.at(x, z, cell), "gorge bank keeps its beds");
+			cell.fluvialGorgeWall = false;
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.at(x, z, cell));
+			cell.fluvialLandform = FluvialLandform.NONE;
+			erosion().rockSteepness = NEVER;
+			erosion().screeValue = 0;
+			surface = SurfaceErosion.of(context);
+			for (float mark : new float[] { -0.5F, -0.0001F, 0 }) {
+				cell.sediment = mark;
+				assertEquals(SurfaceErosion.Ground.KEEP, surface.at(x, z, cell), "mark " + mark);
+			}
+		} finally {
+			context.preset = older;
+		}
+	}
+
+	@Test
+	void phacelleKeepsTwoBlocksClearOfFluvialWater() {
+		var preset = context.preset.copy().forNewWorld();
+		preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
+		preset.miscellaneous().erosionDecorator = true;
+		preset.surface().erosion().screeSteepness = 0.4F;
+		var channel = new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return x == 0; }
+			@Override public void mark(Cell cell, float x, float z) { cell.fluvialLandform = FluvialLandform.CHANNEL; }
+			@Override public boolean compose(Cell cell, float x, float z) {
+				cell.height = 70 / 256F;
+				cell.fluvialWaterLevel = 72 / 256F;
+				return true;
+			}
+		};
+		var world = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42, TestContexts.TILE_SIZE,
+			TestContexts.BATCH_COUNT, false, channel);
+		try {
+			var surface = SurfaceErosion.of(world);
+			var cell = new Cell();
+			cell.height = world.levels.scale(80);
+			cell.terrain = TerrainType.FLATS;
+			cell.sediment = cell.gradient = 1;
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.at(2, 0, cell));
+			assertEquals(SurfaceErosion.Ground.SCREE, surface.at(3, 0, cell));
+		} finally {
+			world.close();
+		}
+	}
+
+	@Test
+	void phacelleCoversOnlyTwoBlocksOfBareRockAndLeavesSnowInPlace() {
+		context.preset.miscellaneous().erosionDecorator = false;
+		var chunk = surface();
+		var preset = context.preset.copy().forNewWorld();
+		preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
+		preset.miscellaneous().erosionDecorator = true;
+		preset.miscellaneous().naturalSnowDecorator = true;
+		preset.miscellaneous().smoothLayerDecorator = true;
+		preset.surface().erosion().rockSteepness = 0.65F;
+		preset.surface().erosion().screeSteepness = 0.4F;
+		var world = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42, TestContexts.TILE_SIZE,
+			TestContexts.BATCH_COUNT, false, null);
+		try {
+			var marked = columns.subList(0, 5);
+			TestTiles.edit(world, tile -> {
+				for (var c : marked) {
+					Cell cell = tile.lookup(c.x, c.z).reset();
+					cell.terrain = TerrainType.MOUNTAINS_1;
+					cell.height = world.levels.scale(c.top);
+					cell.gradient = 1;
+					cell.sediment = 1;
+				}
+				var bank = marked.get(1);
+				tile.lookup(bank.x, bank.z).riverMask = 0.8F;
+				var exposed = marked.get(4);
+				tile.lookup(exposed.x, exposed.z).sediment = 0;
+			});
+			var stone = Blocks.GRANITE.defaultBlockState();
+			for (var c : marked) {
+				for (int i = 0; i < 3; i++) chunk.setBlockState(new BlockPos(c.x, c.top - i, c.z), stone, false);
+			}
+			var snow = marked.get(2);
+			chunk.setBlockState(new BlockPos(snow.x, snow.top, snow.z), Blocks.SNOW_BLOCK.defaultBlockState(), false);
+			var exposed = marked.get(4);
+			var snowTop = new BlockPos(exposed.x, exposed.top, exposed.z);
+			chunk.setBlockState(snowTop, Blocks.SNOW_BLOCK.defaultBlockState(), false);
+			var bare = marked.get(3);
+			chunk.setBlockState(new BlockPos(bare.x, bare.top, bare.z), Blocks.GRASS_BLOCK.defaultBlockState(), false);
+			var warm = rainy(1.4F, 0.1F);
+			SurfaceErosion.apply(world, chunk, new BiomeManager((x, y, z) -> warm, 0), stone);
+			var hit = marked.getFirst();
+			Cell cell = world.cache.provideAtChunk(pos.x, pos.z).lookup(hit.x, hit.z);
+			var surface = SurfaceErosion.of(world);
+			var above = new BlockPos(hit.x, hit.top + 1, hit.z);
+			var material = surface.screeAt(cell, stone, warm, above);
+			assertFalse(material.is(Blocks.MOSS_BLOCK));
+			assertEquals(material, block(chunk, hit, 0));
+			assertEquals(material, block(chunk, hit, 1));
+			assertEquals(stone, block(chunk, hit, 2));
+			assertEquals(stone, block(chunk, marked.get(1), 0));
+			assertTrue(block(chunk, snow, 0).is(Blocks.SNOW_BLOCK));
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(cell, stone, biome(Biomes.SNOWY_SLOPES), above));
+			assertFalse(SnowErosion.of(world).bares(hit.x, hit.z, cell));
+			assertEquals(RockBeds.stoneAt(world, new BlockPos(bare.x, bare.top - 2, bare.z)), block(chunk, bare, 2));
+			var dry = world.cache.provideAtChunk(pos.x, pos.z).lookup(exposed.x, exposed.z);
+			assertEquals(SurfaceErosion.Ground.ROCK, surface.at(exposed.x, exposed.z, dry));
+			assertTrue(chunk.getBlockState(snowTop).is(Blocks.SNOW_BLOCK), "snow stays even without a deposit");
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(dry, Blocks.GRASS_BLOCK.defaultBlockState(),
+				biome(Biomes.SNOWY_SLOPES), snowTop.above()));
+			assertFalse(SnowErosion.of(world).bares(exposed.x, exposed.z, dry));
+		} finally {
+			world.close();
+		}
+	}
+
+	@Test
 	void withTheNaturalSnowRockAndScreeShowWhereItSnowsButNoCoarseDirt() {
 		context.preset.miscellaneous().naturalSnowDecorator = true;
 		mixedGround();
@@ -303,6 +537,89 @@ class SurfaceErosionTest {
 	}
 
 	@Test
+	void inANewWorldTheScreeIsAMixtureInTheSamePlacesAndGravelWhereItIsSnowy() {
+		mixedGround();
+		context.preset.miscellaneous().naturalSnowDecorator = true;
+		var older = context.preset;
+		var plains = biome(Biomes.PLAINS);
+		var gravel = erodedIn(plains, false);
+		assertNull(context.screeMaterials(), "a world of older rules");
+		try {
+			context.preset = TestContexts.withRules(older, WorldRules.SCREE_MATERIALS);
+			var erosion = SurfaceErosion.of(context);
+			var materials = context.screeMaterials();
+			var mixed = erodedIn(plains, false);
+			var snowy = erodedIn(biome(Biomes.SNOWY_PLAINS), false);
+			assertSame(materials, context.screeMaterials(), "made once for all chunks");
+			var cells = context.cache.provideAtChunk(pos.x, pos.z).getChunkReader(pos.x, pos.z);
+			int scree = 0;
+			for (Column column : columns) {
+				var cell = cells.getCell(column.x, column.z);
+				var above = new BlockPos(column.x, column.top + 1, column.z);
+				if (erosion.ground(cell, column.blocks.getFirst(), plains, above) != SurfaceErosion.Ground.SCREE) {
+					assertEquals(block(gravel, column, 1).is(Blocks.GRAVEL), block(mixed, column, 1).is(Blocks.GRAVEL), column.toString());
+					continue;
+				}
+				for (int below = 0; below < 2; below++) {
+					assertEquals(Blocks.GRAVEL.defaultBlockState(), block(gravel, column, below), column.toString());
+					assertEquals(erosion.screeAt(cell, column.blocks.getFirst(), plains, above), block(mixed, column, below), column.toString());
+					assertEquals(Blocks.GRAVEL.defaultBlockState(), block(snowy, column, below), column.toString());
+				}
+				if (!block(mixed, column, 0).is(Blocks.GRAVEL)) scree++;
+			}
+			assertTrue(scree > 0, "nothing but gravel");
+		} finally {
+			context.preset = older;
+		}
+	}
+
+	@Test
+	void mossGrowsOnScreeOnlyWhereItIsCoolOrMoist() {
+		var older = context.preset;
+		try {
+			context.preset = TestContexts.withRules(older, WorldRules.SCREE_MATERIALS);
+			context.preset.miscellaneous().erosionDecorator = true;
+			var erosion = SurfaceErosion.of(context);
+			var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+			var cell = new Cell();
+			// The temperature and the rain of a hot shrubland and of a cool one, as mods have them.
+			var chaparral = rainy(1.6F, 0.4F);
+			var heath = rainy(0.4F, 0.3F);
+			int places = 90_000, moss = 0, andesite = 0, tuff = 0, gravel = 0, dirt = 0;
+			for (int i = 0; i < places; i++) {
+				var above = new BlockPos(i % 300 * 7, 80, i / 300 * 7);
+				cell.biome = BiomeType.TAIGA;
+				var cool = erosion.screeAt(cell, grass, biome(Biomes.FOREST), above);
+				assertEquals(cool, erosion.screeAt(cell, grass, heath, above), "little rain, but cool");
+				cell.biome = BiomeType.SAVANNA;
+				var hot = erosion.screeAt(cell, grass, biome(Biomes.FOREST), above);
+				cell.biome = BiomeType.TROPICAL_RAINFOREST;
+				assertEquals(cool, erosion.screeAt(cell, grass, biome(Biomes.JUNGLE), above), "warm, but moist");
+				assertEquals(hot, erosion.screeAt(cell, grass, biome(Biomes.SAVANNA), above), "a biome without rain");
+				assertEquals(hot, erosion.screeAt(cell, grass, biome(Biomes.PLAINS), above), "dry grassland in a moist cell");
+				assertEquals(hot, erosion.screeAt(cell, grass, chaparral, above), "a hot biome with some rain");
+				if (cool.is(Blocks.MOSS_BLOCK)) {
+					moss++;
+					assertTrue(hot.is(Blocks.GRAVEL) || hot.is(Blocks.COARSE_DIRT), hot + " in place of moss");
+				} else {
+					assertEquals(cool, hot);
+					if (cool.is(Blocks.ANDESITE)) andesite++;
+					else if (cool.is(Blocks.TUFF)) tuff++;
+					else if (cool.is(Blocks.GRAVEL)) gravel++;
+					else dirt++;
+				}
+			}
+			String parts = gravel + " gravel, " + dirt + " coarse dirt, " + andesite + " andesite, " + tuff + " tuff, " + moss + " moss";
+			System.out.println("[scree] " + parts);
+			for (int seventh : new int[] { gravel, dirt, moss }) assertEquals(1 / 7F, seventh / (float) places, 0.04F, parts);
+			assertEquals(2 / 7F, andesite / (float) places, 0.06F, parts);
+			assertTrue(tuff > andesite, parts);
+		} finally {
+			context.preset = older;
+		}
+	}
+
+	@Test
 	void snowOnTheGroundNeverTurnsToCoarseDirt() {
 		erosion().dirtMin = 0;
 		erosion().dirtSteepness = -1;
@@ -344,6 +661,38 @@ class SurfaceErosionTest {
 		}
 	}
 
+	/** The erosion alone, over ground of the older layers, so that every block it changes shows. */
+	@Test
+	void whereTheRockLiesInBedsEachHeightOfBareRockShowsItsOwn() {
+		erosion().rockMin = 0;
+		var older = context.preset;
+		try {
+			context.preset.miscellaneous().erosionDecorator = false;
+			ProtoChunk bare = surface(), plain = surface();
+			context.preset = TestContexts.withRules(older, WorldRules.ROCK_BEDS);
+			context.preset.miscellaneous().erosionDecorator = true;
+			SurfaceErosion.apply(context, bare, terrain.biomeManager(bare), terrain.settings.defaultBlock());
+			context.preset.miscellaneous().plainStoneErosion = true;
+			SurfaceErosion.apply(context, plain, terrain.biomeManager(plain), terrain.settings.defaultBlock());
+			int otherThanBelow = 0;
+			for (Column column : columns) {
+				assertRock(plain, column, true);
+				int rock = SOIL;
+				while (!column.blocks.get(rock).is(RTFBlockTags.ROCK)) rock++;
+				for (int i = 0; i < rock; i++) {
+					var before = column.blocks.get(i);
+					var bed = RockBeds.stoneAt(context, new BlockPos(column.x, column.top - i, column.z));
+					assertEquals(before.isAir() || !before.getFluidState().isEmpty() ? before : bed, block(bare, column, i), i + " under " + column);
+				}
+				assertSameFrom(rock, bare, column);
+				if (block(bare, column, 0) != column.blocks.get(rock)) otherThanBelow++;
+			}
+			assertTrue(otherThanBelow > 20, otherThanBelow + " columns with another rock than the uppermost below the soil");
+		} finally {
+			context.preset = older;
+		}
+	}
+
 	@Test
 	void theErosionSwitchDecidesOverAllOfThem() {
 		erosion().rockMin = 0;
@@ -352,6 +701,173 @@ class SurfaceErosionTest {
 		assertNull(SurfaceErosion.of(null));
 		var chunk = surface();
 		for (Column column : columns) assertUntouched(chunk, column);
+	}
+
+	@Test
+	void theRiverBankSlopeEndsAtWaterAndOnlyTheSurfaceSettingsExposeRock() {
+		context.preset.miscellaneous().erosionDecorator = true;
+		erosion().rockSteepness = 0.5F;
+		var erosion = SurfaceErosion.of(context);
+		var flat = bank(0, true, FluvialLandform.BANK, FluvialLandform.CHANNEL);
+		var steep = bank(4, true, FluvialLandform.BANK, FluvialLandform.CHANNEL);
+		// Eight neighbours across the water, four uphill. The river is six blocks deep.
+		assertEquals(10 * context.levels.scale(8 * 7), flat.gradient);
+		assertEquals(10 * context.levels.scale(8), flat.fluvialBankBaseGradient);
+		assertEquals(10 * context.levels.scale(8 + 4 * 4), steep.fluvialBankBaseGradient);
+		assertEquals(SurfaceErosion.Ground.KEEP, erosion.at(7, 7, flat));
+		assertEquals(SurfaceErosion.Ground.ROCK, erosion.at(7, 7, steep));
+		steep.fluvialBlock = new BlockFacts.Column(7, 7, context.levels.scale(steep.height), Round6Contracts.NO_Y,
+			Round6Contracts.WetKind.DRY, Round6Contracts.Material.ALLUVIAL_PLAIN, 2, 0, false, 0, null, List.of());
+		assertEquals(SurfaceErosion.Ground.ROCK, erosion.at(7, 7, steep), "also over a stored material");
+		var old = bank(4, false, FluvialLandform.BANK, FluvialLandform.CHANNEL);
+		assertEquals(steep.gradient, old.gradient);
+		assertEquals(0.0F, old.fluvialBankBaseGradient);
+		assertEquals(SurfaceErosion.Ground.KEEP, erosion.at(7, 7, old));
+		erosion().rockSteepness = NEVER;
+		assertEquals(SurfaceErosion.Ground.KEEP, SurfaceErosion.of(context).at(7, 7, steep));
+	}
+
+	@Test
+	void finalScreeCannotOpenTheWaterSealAboveACave() {
+		context.preset.miscellaneous().erosionDecorator = true;
+		erosion().screeSteepness = 0.3F;
+		var bank = bank(0, true, FluvialLandform.BANK, FluvialLandform.CHANNEL);
+		bank.height = context.levels.scale(71);
+		bank.fluvialBankBaseGradient = 0.5F;
+		bank.sediment = 0.004F;
+		var plains = biome(Biomes.PLAINS);
+		var chunk = new FreezeTestChunk(new ChunkPos(0, 0), plains);
+		chunk.setPersistedStatus(ChunkStatus.NOISE);
+		var seal = new BlockPos(7, 70, 7);
+		var stone = Blocks.STONE.defaultBlockState();
+		chunk.setBlockState(seal.east().below(), stone, false);
+		chunk.setBlockState(seal.east(), Blocks.WATER.defaultBlockState(), false);
+		chunk.setBlockState(seal.above(), Blocks.GRAVEL.defaultBlockState(), false);
+		chunk.setBlockState(seal, Blocks.ANDESITE.defaultBlockState(), false);
+		chunk.setBlockState(seal.below(5), stone, false);
+		var plan = new WaterPlan(0, 0);
+		plan.setSeal(7 * 16 + 7, 70, 70);
+		FluvialWaterPlacement.closeSeals(chunk, plan, stone);
+		assertEquals(SurfaceErosion.Ground.SCREE, SurfaceErosion.of(context).ground(bank,
+			chunk.getBlockState(seal.above()), plains, seal.above(2)));
+		onBankTile(bank, () -> SurfaceErosion.apply(context, chunk, new BiomeManager((x, y, z) -> plains, 0), stone));
+		assertTrue(chunk.getBlockState(seal.above()).is(Blocks.GRAVEL));
+		assertEquals(stone, chunk.getBlockState(seal));
+		assertTrue(chunk.getBlockState(seal.east()).is(Blocks.WATER));
+		for (int i = 1; i <= 4; i++) assertTrue(chunk.getBlockState(seal.below(i)).isAir());
+	}
+
+	private static void onBankTile(Cell bank, Runnable pass) {
+		var cells = new Cell[256];
+		Arrays.setAll(cells, i -> new Cell());
+		cells[7 * 16 + 7].copyFrom(bank);
+		var saved = context.cache;
+		try (var tile = new Tile(0, 0, 0, 0, Size.blocks(0, 0), Size.chunks(0, 0),
+				new SimpleResource<>(cells, all -> {}), new SimpleResource<>(new Tile.Chunk[1], all -> {}))) {
+			context.cache = new TileCache(0, false, context.generator) {
+				@Override public Tile provide(int x, int z) { return tile; }
+			};
+			try {
+				pass.run();
+			} finally {
+				context.cache.close();
+				context.cache = saved;
+			}
+		}
+	}
+
+	@Test
+	void grassOnAWideHardLedgeWinsOverExposure() {
+		var saved = context.preset;
+		try {
+			context.preset = saved.copy().forNewWorld();
+			context.preset.miscellaneous().erosionDecorator = true;
+			erosion().rockSteepness = 0;
+			var cell = bank(4, true, FluvialLandform.BANK, FluvialLandform.CHANNEL);
+			var above = new BlockPos(7, context.levels.scale(cell.height) + 1, 7);
+			var surface = SurfaceErosion.of(context);
+			var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+			assertEquals(SurfaceErosion.Ground.ROCK, surface.ground(cell, grass, biome(Biomes.PLAINS), above));
+			cell.fluvialClass = ColumnClass.LEDGE;
+			assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(cell, grass, biome(Biomes.PLAINS), above));
+		} finally {
+			context.preset = saved;
+		}
+	}
+
+	@Test
+	void theApronUsesSurfaceScreeOnBothKindsOfErodibleGround() {
+		var saved = context.preset;
+		try {
+			var cell = bank(3, true, FluvialLandform.BANK, FluvialLandform.CHANNEL);
+			cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_LEAVE, ColumnClass.PLACE_SCREE, 0, 0);
+			var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+			var above = new BlockPos(7, context.levels.scale(cell.height) + 1, 7);
+			for (boolean slope : new boolean[]{false, true}) {
+				context.preset = saved.copy().forNewWorld();
+				context.preset.filters().erosion.phacelle = slope ? new FilterSettings.Phacelle() : null;
+				context.preset.miscellaneous().erosionDecorator = false;
+				assertNull(SurfaceErosion.of(context));
+				context.preset.miscellaneous().erosionDecorator = true;
+				context.preset.miscellaneous().naturalSnowDecorator = true;
+				var surface = SurfaceErosion.of(context);
+				assertEquals(SurfaceErosion.Ground.SCREE, surface.ground(cell, grass, biome(Biomes.PLAINS), above));
+				for (var key : List.of(Biomes.DESERT, Biomes.BADLANDS, Biomes.WOODED_BADLANDS, Biomes.ERODED_BADLANDS, Biomes.SNOWY_PLAINS)) {
+					assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(cell, grass, biome(key), above));
+				}
+				assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(cell, Blocks.BEDROCK.defaultBlockState(), biome(Biomes.PLAINS), above));
+				assertEquals(SurfaceErosion.Ground.KEEP, surface.ground(cell, grass, biome(Biomes.PLAINS), above.above()));
+			}
+		} finally {
+			context.preset = saved;
+		}
+	}
+
+	@Test
+	void aSteepRiverShoreKeepsItsSnowAndALakeKeepsItsShore() {
+		context.preset.miscellaneous().erosionDecorator = true;
+		erosion().rockSteepness = 0.5F;
+		var river = bank(4, true, FluvialLandform.SHORE, FluvialLandform.CHANNEL);
+		var lake = bank(4, true, FluvialLandform.SHORE, FluvialLandform.LAKE);
+		var above = new BlockPos(7, context.levels.scale(river.height) + 1, 7);
+		var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+		for (boolean natural : new boolean[] { false, true }) {
+			context.preset.miscellaneous().naturalSnowDecorator = natural;
+			var erosion = SurfaceErosion.of(context);
+			assertEquals(SurfaceErosion.Ground.KEEP, erosion.ground(lake, grass, biome(Biomes.PLAINS), above));
+			assertEquals(SurfaceErosion.Ground.ROCK, erosion.ground(river, grass, biome(Biomes.PLAINS), above));
+			assertEquals(SurfaceErosion.Ground.KEEP, erosion.ground(river, grass, biome(Biomes.SNOWY_PLAINS), above));
+			assertEquals(SurfaceErosion.Ground.KEEP, erosion.ground(river, Blocks.SNOW_BLOCK.defaultBlockState(), biome(Biomes.PLAINS), above));
+		}
+		var chunk = new FreezeTestChunk(new ChunkPos(0, 0), biome(Biomes.SNOWY_PLAINS));
+		chunk.setPersistedStatus(ChunkStatus.CARVERS);
+		chunk.setBlockState(above.below(), grass, false);
+		chunk.setBlockState(above, Blocks.SNOW.defaultBlockState(), false);
+		assertEquals(above.getY() - 1, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, 7, 7));
+		onBankTile(river, () -> DecorateSnowTestAccess.raise(context, chunk));
+		assertTrue(chunk.getBlockState(above).is(Blocks.SNOW));
+		assertEquals(grass, chunk.getBlockState(above.below()));
+	}
+
+	/** A bank one block above water, rising by the given number of blocks inland. */
+	private static Cell bank(int rise, boolean surface, byte shore, byte water) {
+		var size = Size.blocks(0, 0);
+		var cells = new Cell[size.arraySize()];
+		Arrays.setAll(cells, i -> new Cell());
+		try (var tile = new Tile(0, 0, 0, 0, size, Size.chunks(0, 0),
+			new SimpleResource<>(cells, all -> {}), new SimpleResource<>(new Tile.Chunk[1], all -> {}))) {
+			tile.iterate((cell, x, z) -> {
+				cell.fluvialFlags = surface ? Cell.RIVER_SURFACE : 0;
+				cell.fluvialLandform = x < 8 ? shore : water;
+				cell.height = context.levels.water(x < 8 ? 9 + (7 - x) * rise : 2);
+				if (x >= 8) cell.fluvialWaterLevel = context.levels.water(8);
+				else if (shore == FluvialLandform.BANK) cell.fluvialBankBaseHeight = context.levels.water(12);
+			});
+			Steepness.make(1, 10.0F, context.levels).visit(tile, tile.lookup(7, 7), 7, 7);
+			var result = new Cell();
+			tile.read(7, 7, result);
+			return result;
+		}
 	}
 
 	@Test
@@ -518,7 +1034,11 @@ class SurfaceErosionTest {
 	private static Holder<Biome> snowLine() {
 		int middle = columns.stream().map(Column::top).sorted().toList().get(columns.size() / 2) + 1;
 		// The game cools the air by 0.05 on 40 blocks above y 80, and snow falls below 0.15.
-		return Holder.direct(new Biome.BiomeBuilder().hasPrecipitation(true).temperature(0.15F + (middle - 80) * 0.05F / 40).downfall(0.5F)
+		return rainy(0.15F + (middle - 80) * 0.05F / 40, 0.5F);
+	}
+
+	private static Holder<Biome> rainy(float temperature, float downfall) {
+		return Holder.direct(new Biome.BiomeBuilder().hasPrecipitation(true).temperature(temperature).downfall(downfall)
 			.specialEffects(biome(Biomes.PLAINS).value().getSpecialEffects()).mobSpawnSettings(MobSpawnSettings.EMPTY).generationSettings(BiomeGenerationSettings.EMPTY).build());
 	}
 
@@ -576,7 +1096,7 @@ class SurfaceErosionTest {
 
 	/** The first rock at least three blocks down, or plain stone, reaches from there to the top, and nothing below it changed. */
 	private static void assertRock(ProtoChunk chunk, Column column, boolean plainStone) {
-		int first = 3;
+		int first = SOIL;
 		while (first < DEPTH && !column.blocks.get(first).is(RTFBlockTags.ROCK)) first++;
 		assertTrue(first < DEPTH, "no rock under " + column);
 		var expected = plainStone ? Blocks.STONE.defaultBlockState() : column.blocks.get(first);

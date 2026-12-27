@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,6 +47,16 @@ class RenderModeTest {
 		for (String key : new String[] { RTFTranslationKeys.GUI_BUTTON_RENDER_MODE, RTFTranslationKeys.GUI_LABEL_PREVIEW_SPAWN, RTFTranslationKeys.GUI_BUTTON_RENDER_MODE + ".tooltip" }) {
 			assertTrue(english.has(key), "en_us lacks " + key);
 			assertTrue(chinese.has(key), "zh_cn lacks " + key);
+		}
+	}
+
+	/** Only a frame of the same view has its biomes, whether it has come or is still being made; every other colour is painted from any frame. */
+	@Test
+	void aViewOfBiomesNeedsAFrameThatWasMadeForIt() {
+		for (RenderMode asked : RenderMode.values()) {
+			assertEquals(asked != RenderMode.BIOME_TYPE, RenderMode.BIOME_TYPE.needsFrame(asked), asked.name());
+			assertEquals(asked != RenderMode.BIOME_MOD, RenderMode.BIOME_MOD.needsFrame(asked), asked.name());
+			assertFalse(RenderMode.TEMPERATURE.needsFrame(asked), asked.name());
 		}
 	}
 

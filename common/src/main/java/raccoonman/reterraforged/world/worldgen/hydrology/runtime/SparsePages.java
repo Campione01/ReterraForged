@@ -10,8 +10,9 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay.ReadL
 
 /**
  * World-aligned pages addressed by two ints, created on demand. A read takes no lock and allocates nothing:
- * the table is an open-addressing array of immutable slots, written under the monitor and published by a volatile write; a
- * reader that misses a slot written a moment ago finds it under the monitor. Bounded tables retire the oldest unpinned pages.
+ * the table is an open-addressing array of slots whose place and page never change, written under the monitor and published by a volatile write; a
+ * reader that misses a slot written a moment ago finds it under the monitor. Bounded tables retire the unpinned pages that
+ * were read longest ago, counted in pages made since: a far view that walks away does not push out the land a player stands on.
  */
 final class SparsePages<P> {
 	@FunctionalInterface
@@ -19,10 +20,23 @@ final class SparsePages<P> {
 		P create(int pageX, int pageZ);
 	}
 
-	private record Slot<P>(int x, int z, P page) {
+	private static final class Slot<P> {
+		private final int x, z;
+		private final P page;
+		/** {@link SparsePages#made} at the last read. Readers write it without a lock; a value lost or a little late only ages the page. */
+		private int lastRead;
+
+		private Slot(int x, int z, P page, int made) {
+			this.x = x;
+			this.z = z;
+			this.page = page;
+			this.lastRead = made;
+		}
 	}
 
 	private volatile Slot<P>[] table = newTable(64);
+	/** Pages made so far in a bounded table, always 0 in others. So a page that is read all the time is written to once for each new page. */
+	private int made;
 	private int size;
 	private final int limit;
 	private final @Nullable ArrayDeque<Slot<P>> order;
@@ -58,6 +72,8 @@ final class SparsePages<P> {
 				return null;
 			}
 			if (slot.x == pageX && slot.z == pageZ) {
+				int made = this.made;
+				if (slot.lastRead != made) slot.lastRead = made;
 				return slot.page;
 			}
 		}
@@ -85,7 +101,8 @@ final class SparsePages<P> {
 				}
 				table = grown;
 			}
-			var slot = new Slot<>(pageX, pageZ, created);
+			if (this.order != null) this.made++;
+			var slot = new Slot<>(pageX, pageZ, created, this.made);
 			insert(table, slot);
 			this.size++;
 			this.table = table;
@@ -129,13 +146,11 @@ final class SparsePages<P> {
 	private void trim() {
 		if (this.order == null || this.size <= this.limit) return;
 		int remaining = this.size;
-		var iterator = this.order.iterator();
-		while (remaining > this.limit && iterator.hasNext()) {
-			var old = iterator.next();
-			if (!this.pins.containsKey(key(old.x, old.z))) {
-				iterator.remove();
-				remaining--;
-			}
+		while (remaining > this.limit) {
+			Slot<P> old = this.leastRecent();
+			if (old == null) break;
+			this.order.remove(old);
+			remaining--;
 		}
 		if (remaining == this.size) return;
 		int capacity = 64;
@@ -144,6 +159,20 @@ final class SparsePages<P> {
 		for (var kept : this.order) insert(replacement, kept);
 		this.size = remaining;
 		this.table = replacement;
+	}
+
+	/** Of the unpinned pages read longest ago the one that was made first, or null when all are pinned. */
+	private @Nullable Slot<P> leastRecent() {
+		Slot<P> least = null;
+		int age = -1;
+		for (var slot : this.order) {
+			int since = this.made - slot.lastRead;
+			if (since > age && !this.pins.containsKey(key(slot.x, slot.z))) {
+				least = slot;
+				age = since;
+			}
+		}
+		return least;
 	}
 
 	synchronized int size() {

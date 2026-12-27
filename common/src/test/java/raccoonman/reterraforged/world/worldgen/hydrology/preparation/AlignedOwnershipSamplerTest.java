@@ -191,6 +191,30 @@ class AlignedOwnershipSamplerTest {
 	}
 
 	@Test
+	void aSharedWetStepRejectsBothPathsAndADryBatchKeepsItsLanes() {
+		var context = CanonicalWorldFixture.context(TestContexts.preset(), 42, AlignedOwnershipSamplerTest::bridge, new AtomicInteger());
+		try {
+			var map = context.generator.getHeightmap();
+			var batch = new OwnershipRequestBatch(map, map.terrainBatch(256));
+			var wet = new boolean[256];
+			// Both approaches meet the same gap at (264,13). The other approach stays on the western bank.
+			batch.path(15, 264, 12, 272, 16, false, true);
+			batch.path(2, 264, 12, 256, 16, false, true);
+			batch.path(17, 0, 12, 0, 16, true, true);
+			batch.resolve(wet, () -> false);
+			assertTrue(wet[15] && wet[2]);
+			assertFalse(wet[17]);
+			wet[15] = false;
+			batch.path(15, 0, 4, 0, 0, true, true);
+			batch.resolve(wet, () -> false);
+			assertFalse(wet[15]);
+			assertTrue(wet[2]);
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
 	void landBlocksAnswerAsThePointSampler() {
 		var preset = TestContexts.preset();
 		preset.world().continent.continentScale = 600;

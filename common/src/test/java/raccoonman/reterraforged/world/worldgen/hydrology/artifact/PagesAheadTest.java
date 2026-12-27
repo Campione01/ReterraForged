@@ -1,6 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -9,10 +12,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
@@ -28,6 +33,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologySche
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.LiveWorkers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFactsStreamTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -346,18 +353,22 @@ class PagesAheadTest {
 		assertTrue(other.different());
 	}
 
-	private static AdaptiveFacts read(byte[] payload, HydrologyParallelism workers) throws IOException {
+	/** Holds the block rows of everySection. */
+	private static final StoredForm.Header LATTICE =
+		new StoredForm.Header(StoredForm.VERSION, -1024, -1024, 1024, 2400, 2, 63, new ReadParameters());
+
+	private static AdaptiveFacts read(byte[] payload, HydrologyParallelism workers, StoredForm.Header lattice) throws IOException {
 		try {
-			return AdaptiveSegments.reading(workers).deserialize(payload).facts();
+			return AdaptiveSegments.reading(workers, lattice).deserialize(payload).facts();
 		} finally {
 			requireLeft(FactsAhead.class);
 		}
 	}
 
 	/** The facts as they are read, or null when they are refused. */
-	private static AdaptiveFacts readUnlessRefused(byte[] payload, HydrologyParallelism workers) {
+	private static AdaptiveFacts readUnlessRefused(byte[] payload, HydrologyParallelism workers, StoredForm.Header lattice) {
 		try {
-			return read(payload, workers);
+			return read(payload, workers, lattice);
 		} catch (IOException | IllegalArgumentException | ArithmeticException refused) {
 			assertNotNull(refused.getMessage());
 			return null;
@@ -366,48 +377,209 @@ class PagesAheadTest {
 
 	@Test
 	void factsReadOnWorkersAreThoseOfTheSinglePass() throws IOException {
-		// The blocks begin in the first page, or behind it so that nobody can place the pages before the corridors are read.
+		// The blocks begin in the first page, or behind it so that nobody can place the pages before the corridors are read, or there are none.
 		for (var facts : List.of(AdaptiveFactsStreamTest.everySection(3, 600_000), AdaptiveFactsStreamTest.everySection(600_000, 200_000),
-				AdaptiveFactsStreamTest.runs(ROWS * 5 / 2, ROWS))) {
-			byte[] payload = AdaptiveSegments.CURRENT.serialize(new AdaptiveSegments.Value(VECTORS, facts));
-			var single = read(payload, HydrologyParallelism.direct());
+				AdaptiveFactsStreamTest.runs(ROWS * 5 / 2, ROWS), AdaptiveFactsStreamTest.withoutBlocks(1_000_000))) {
+			byte[] payload = OlderVectors.CODEC.serialize(new AdaptiveSegments.Value(VECTORS, facts));
 			assertTrue(facts.encodedBytes() > 2L * AdaptiveSegments.PAGE);
-			var helped = new Workers(false);
-			for (var workers : List.of(helped, new Workers(true), new Eager(), new LiveWorkers(scheduler, new Unsteady()))) {
-				var ahead = read(payload, workers);
-				assertArrayEquals(facts.encode(), ahead.encode());
-				assertEquals(single.bytes(), ahead.bytes());
-				assertEquals(facts.blockFacts().columns().size(), ahead.blockFacts().columns().size());
+			for (var lattice : new StoredForm.Header[] {null, LATTICE}) {
+				var single = read(payload, HydrologyParallelism.direct(), lattice);
+				var helped = new Workers(false);
+				for (var workers : List.of(helped, new Workers(true), new Eager(), new LiveWorkers(scheduler, new Unsteady()))) {
+					var ahead = read(payload, workers, lattice);
+					assertArrayEquals(facts.encode(), ahead.encode());
+					assertEquals(single.bytes(), ahead.bytes());
+					assertEquals(facts.blockFacts().columns().size(), ahead.blockFacts().columns().size());
+				}
+				assertTrue(helped.accepted.get() > 0);
 			}
-			assertTrue(helped.accepted.get() > 0);
 		}
 	}
 
 	@Test
 	void damagedFactsAreRefusedOnWorkersToo() throws IOException {
-		var facts = AdaptiveFactsStreamTest.everySection(3, 250_000);
-		byte[] payload = AdaptiveSegments.CURRENT.serialize(new AdaptiveSegments.Value(VECTORS, facts));
+		// One int after the other of the head, the leaves, the sections and two block rows.
+		damagedFactsAreRefused(AdaptiveFactsStreamTest.everySection(3, 250_000), 2, 0);
+		// And of the head, the leaves and the coast, then of the last corridor, the events and the landforms.
+		var facts = AdaptiveFactsStreamTest.withoutBlocks(500_000);
+		damagedFactsAreRefused(facts, 2, 0);
+		damagedFactsAreRefused(facts, 3, (int) (facts.encodedBytes() - AdaptiveSegments.PAGE & ~3) - 1200);
+	}
+
+	/** Changes the ints from this place on in the array of this index, which is a page. */
+	private static void damagedFactsAreRefused(AdaptiveFacts facts, int index, int from) throws IOException {
+		byte[] payload = OlderVectors.CODEC.serialize(new AdaptiveSegments.Value(VECTORS, facts));
 		var arrays = WIRE.deserialize(payload).arrays();
 		assertEquals(4, arrays.size(), "one named array, the size and two pages");
 		var workers = new Workers(false);
-		assertArrayEquals(facts.encode(), read(payload, workers).encode());
+		assertArrayEquals(facts.encode(), read(payload, workers, null).encode());
 		for (byte[] damaged : List.of(with(arrays, 3, broken(page(arrays, 3, 0))), with(arrays, 2, page(arrays, 2, 1)),
 				with(arrays, 2, repacked(arrays, 2, 0, 99)), with(arrays, 1, new long[] {facts.encodedBytes() + 1}),
 				with(arrays, 1, new long[] {facts.encodedBytes() - 1}), Arrays.copyOf(payload, payload.length - 10))) {
-			assertNull(readUnlessRefused(damaged, HydrologyParallelism.direct()));
-			assertNull(readUnlessRefused(damaged, workers));
+			for (var lattice : new StoredForm.Header[] {null, LATTICE}) {
+				assertNull(readUnlessRefused(damaged, HydrologyParallelism.direct(), lattice));
+				assertNull(readUnlessRefused(damaged, workers, lattice));
+			}
 		}
-		// One int after the other of the head, the leaves, the sections and two block rows. Some hold a value that may be another one.
+		// Some hold a value that may be another one.
 		int refused = 0;
-		for (int at = 0; at < 1200; at += 20) {
-			byte[] changed = with(arrays, 2, repacked(arrays, 2, at, -1));
-			var single = readUnlessRefused(changed, HydrologyParallelism.direct());
-			var ahead = readUnlessRefused(changed, workers);
-			assertEquals(single == null, ahead == null, "changed at " + at);
+		for (int at = from; at < from + 1200; at += 20) {
+			byte[] changed = with(arrays, index, repacked(arrays, index, at, -1));
+			var single = readUnlessRefused(changed, HydrologyParallelism.direct(), null);
 			if (single == null) refused++;
-			else assertArrayEquals(single.encode(), ahead.encode());
+			for (var ahead : Arrays.asList(readUnlessRefused(changed, workers, null), readUnlessRefused(changed, workers, LATTICE))) {
+				assertEquals(single == null, ahead == null, "changed at " + at);
+				if (single != null) assertArrayEquals(single.encode(), ahead.encode());
+			}
 		}
 		assertTrue(refused > 10, "refused " + refused);
+	}
+
+	/** The most bytes of unpacked rows that lie there at the start of a round of the owner, which gets no worker. */
+	private static long mostPassing(int rows, long limit) throws IOException {
+		var facts = AdaptiveFactsStreamTest.everySection(3, rows);
+		var arrays = WIRE.deserialize(OlderVectors.CODEC.serialize(new AdaptiveSegments.Value(VECTORS, facts))).arrays();
+		byte[] first = page(arrays, 2, 0);
+		var others = new ByteArrayOutputStream();
+		for (int page = 1; page < arrays.size() - 2; page++) {
+			byte[] packed = page(arrays, 2 + page, 0);
+			AdaptiveSegments.writeFrame(new DataOutputStream(others), page, packed, 0, packed.length);
+		}
+		var assembly = FactsAhead.begin(facts.encodedBytes(), first, LATTICE);
+		var most = new AtomicLong();
+		var workers = new Workers(true) {
+			@Override public void pausePoint() {
+				most.accumulateAndGet(assembly.passingBytes(), Math::max);
+			}
+		};
+		var read = FactsAhead.read(new DataInputStream(new ByteArrayInputStream(others.toByteArray())), facts.encodedBytes(), first, workers, assembly, limit);
+		assertArrayEquals(facts.encode(), read.encode());
+		// The rows have been let go. As many runs of 12 bytes lie behind them, in whole pages that stay.
+		assertEquals(12.0 * rows, assembly.passingBytes(), 1 << 19);
+		return most.get();
+	}
+
+	@Test
+	void theOwnerChecksRowsBeforeMoreOfThemThanTheLimitLieThere() throws IOException {
+		// One more page arrives before the owner looks again.
+		long limited = mostPassing(900_000, AdaptiveSegments.PAGE);
+		assertTrue(limited > AdaptiveSegments.PAGE && limited < 5L * AdaptiveSegments.PAGE / 2, limited + " bytes");
+		long unlimited = mostPassing(900_000, Long.MAX_VALUE);
+		assertTrue(unlimited > 7L * AdaptiveSegments.PAGE / 2, unlimited + " bytes");
+	}
+
+	@Test
+	void factsWithoutBlockRowsKeepTheirBytes() throws IOException {
+		var rows = AdaptiveFactsStreamTest.everySection(3, 5);
+		for (var facts : List.of(AdaptiveFacts.EMPTY, AdaptiveFactsStreamTest.runs(ROWS + 1, 0), rows.withoutRows())) {
+			var value = new AdaptiveSegments.Value(VECTORS, facts);
+			assertArrayEquals(OlderVectors.CODEC.serialize(value), AdaptiveSegments.CURRENT.serialize(value));
+		}
+		var value = new AdaptiveSegments.Value(VECTORS, rows);
+		assertFalse(Arrays.equals(OlderVectors.CODEC.serialize(value), AdaptiveSegments.CURRENT.serialize(value)));
+	}
+
+	/** Rows with other facts behind them and without any, in one frame and in several. */
+	@Test
+	void anyNumberOfWorkersWritesAndReadsTheSameFramesOfRows() throws IOException {
+		for (var facts : List.of(AdaptiveFactsStreamTest.rivers(), AdaptiveFactsStreamTest.everySection(3, 600_000), AdaptiveFactsStreamTest.unlike(5))) {
+			var value = new AdaptiveSegments.Value(VECTORS, facts);
+			byte[] single = AdaptiveSegments.CURRENT.serialize(value), older = OlderVectors.CODEC.serialize(value);
+			assertTrue(single.length < older.length);
+			for (var workers : List.of(new Workers(false), new Workers(true), new Eager(), new LiveWorkers(scheduler, new Unsteady()))) {
+				var grants = new ArrayList<Long>();
+				assertArrayEquals(single, AdaptiveSegments.checking(facts, grants::add, workers).serialize(value));
+				assertEquals(AdaptiveSegments.actualPageBytes(facts.encodedBytes(), false), Collections.max(grants));
+				assertEquals(0L, grants.getLast());
+				for (var lattice : new StoredForm.Header[] {null, AdaptiveFactsStreamTest.RIVER_LATTICE}) {
+					assertArrayEquals(facts.encode(), read(single, workers, lattice).encode());
+				}
+			}
+			for (byte[] payload : List.of(single, older)) {
+				var checked = both(facts, payload, "stored rows");
+				assertNull(checked.failure());
+				assertArrayEquals(single, checked.bytes());
+			}
+		}
+	}
+
+	@Test
+	void aFrameThatNeedsMoreThanItsShareGetsItAlone() throws IOException {
+		var facts = AdaptiveFactsStreamTest.unlike(400_000);
+		var value = new AdaptiveSegments.Value(VECTORS, facts);
+		byte[] single = AdaptiveSegments.CURRENT.serialize(value);
+		for (var workers : List.of(new Workers(false), new Workers(true))) {
+			var grants = new ArrayList<Long>();
+			assertArrayEquals(single, AdaptiveSegments.checking(facts, grants::add, workers).serialize(value));
+			long pages = AdaptiveSegments.actualPageBytes(facts.encodedBytes(), false);
+			assertTrue(Collections.max(grants) > pages, "no frame above its share");
+			// The share comes back behind each such frame.
+			assertEquals(pages, grants.get(grants.size() - 2));
+			assertEquals(0L, grants.getLast());
+			var checked = Outcome.of(facts, single, workers);
+			assertNull(checked.failure());
+			assertArrayEquals(single, checked.bytes());
+			// What is left is granted for the vectors.
+			assertEquals(checked.grants().getFirst(), checked.grants().getLast());
+			assertArrayEquals(facts.encode(), read(single, workers, AdaptiveFactsStreamTest.RIVER_LATTICE).encode());
+		}
+	}
+
+	@Test
+	void theFirstDamagedFrameOfRowsInOrderIsReported() throws IOException {
+		var facts = AdaptiveFactsStreamTest.rivers();
+		byte[] payload = AdaptiveSegments.CURRENT.serialize(new AdaptiveSegments.Value(VECTORS, facts));
+		var arrays = WIRE.deserialize(payload).arrays();
+		int[] counts = (int[]) arrays.get(1).values();
+		assertEquals(facts.blockFacts().columns().size(), counts[0]);
+		assertTrue(counts[1] > 2 && arrays.size() == 2 + counts[1] + 2, "one named array, the counts, the frames, the size and a page");
+		var swapped = new ArrayList<>(arrays);
+		Collections.swap(swapped, 2, 3);
+		var failures = new ArrayList<String>();
+		for (byte[] damaged : List.of(with(arrays, 3, page(arrays, 3, 1), 4, broken(page(arrays, 4, 0))),
+				with(arrays, 3, broken(page(arrays, 3, 0)), 4, page(arrays, 4, 1)), with(arrays, 2, page(arrays, 2, -1)), payload(swapped),
+				with(arrays, 1, new int[] {counts[0], counts[1] - 1}), with(arrays, 1, new int[] {counts[0], arrays.size()}),
+				with(arrays, 1, new int[] {0, counts[1]}), Arrays.copyOf(payload, payload.length / 2))) {
+			failures.add(refused(facts, damaged, "damage " + failures.size()));
+			for (var lattice : new StoredForm.Header[] {null, AdaptiveFactsStreamTest.RIVER_LATTICE}) {
+				assertNull(readUnlessRefused(damaged, HydrologyParallelism.direct(), lattice));
+				assertNull(readUnlessRefused(damaged, new Workers(false), lattice));
+			}
+		}
+		assertTrue(failures.stream().distinct().count() >= 5, failures::toString);
+		// Sound frames that are not those of the facts.
+		byte[] fewer = with(arrays, 1, new int[] {counts[0] - 1, counts[1]});
+		assertNull(readUnlessRefused(fewer, new Workers(false), AdaptiveFactsStreamTest.RIVER_LATTICE));
+		var others = AdaptiveFactsStreamTest.everySection(2, 200_000);
+		for (var other : List.of(both(facts, fewer, "fewer rows"), both(others, payload, "other rows"))) {
+			assertNull(other.failure());
+			assertTrue(other.different());
+		}
+	}
+
+	@Test
+	void aChangedByteOfTheRowsIsRefusedOrChangesNothing() throws IOException {
+		var facts = AdaptiveFactsStreamTest.everySection(2, 40);
+		byte[] payload = AdaptiveSegments.CURRENT.serialize(new AdaptiveSegments.Value(VECTORS, facts)), canonical = facts.encode();
+		String text = new String(payload, StandardCharsets.ISO_8859_1);
+		int start = text.indexOf(RowFrames.COUNTS) - 2, end = text.indexOf(AdaptiveSegments.SIZE);
+		assertTrue(start > 0 && end > start);
+		var workers = new Workers(false);
+		int refused = 0;
+		for (int at = start; at < end; at++) {
+			for (int bits : new int[] {1, 128, 255}) {
+				byte[] damaged = payload.clone();
+				damaged[at] ^= (byte) bits;
+				var checked = both(facts, damaged, "byte " + at);
+				for (var lattice : new StoredForm.Header[] {null, AdaptiveFactsStreamTest.RIVER_LATTICE}) {
+					var read = readUnlessRefused(damaged, workers, lattice);
+					if (read != null) assertArrayEquals(canonical, read.encode(), "byte " + at);
+					assertEquals(read == null, checked.failure() != null || checked.different(), "byte " + at);
+				}
+				if (checked.failure() != null) refused++;
+			}
+		}
+		assertTrue(refused > 2 * (end - start), refused + " of " + 3 * (end - start) + " refused");
 	}
 
 	private static String refused(AdaptiveFacts facts, byte[] payload, String name) {

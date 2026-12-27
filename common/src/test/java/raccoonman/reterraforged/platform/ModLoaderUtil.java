@@ -17,4 +17,9 @@ public class ModLoaderUtil {
 	public static @Nullable Path findModResource(String modId, String resource) {
 		return null;
 	}
+
+	/** One name shows that it is asked for; every other mod is one without a name. */
+	public static @Nullable String displayName(String modId) {
+		return modId.equals("region_mod") ? "The Region Mod" : null;
+	}
 }

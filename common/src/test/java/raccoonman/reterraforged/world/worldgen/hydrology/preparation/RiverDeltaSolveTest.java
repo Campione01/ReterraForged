@@ -9,9 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -24,12 +27,24 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
@@ -47,8 +62,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.DeltaColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialLandTemperature;
 
 /**
  * A landmass whose one large river comes to the head of a shallow bay, prepared in both modes with its delta and without. Everything is
@@ -71,6 +88,9 @@ class RiverDeltaSolveTest {
 	private static final double DEPOSITED_SHARE = 0.5 / 30.0;
 	/** Land lies beside an arm when it begins this near to the edge of its water: blocks, and a share of half its width. */
 	private static final double BESIDE_BLOCKS = 5.0, BESIDE_SHARE = 0.24;
+	/** What a level gives open country and the sea before their climate. Land lower than so many blocks above the sea can be a beach. */
+	private static final float LAND_EROSION = 0.1F, LAND_WEIRDNESS = 0.3F, SEA_CLIMATE = -1.1F;
+	private static final double COAST_BLOCKS = 6.0;
 
 	/** @param with the delta solved with one worker, {@code parallel} the same with sixteen, {@code without} a solve that builds none */
 	private record Solved(HydrologyInput input, LandmassPreparation.Computed with, LandmassPreparation.Computed parallel,
@@ -81,8 +101,11 @@ class RiverDeltaSolveTest {
 	@BeforeAll
 	static void solve() {
 		TestContexts.bootstrapMinecraft();
-		full = solve(ComputationProfile.STANDARD);
-		quick = solve(ComputationProfile.FAST);
+		// These byte comparisons are against the delta and mouth records of producers 27 and 28.
+		try (var line = raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.open()) {
+			full = solve(ComputationProfile.STANDARD);
+			quick = solve(ComputationProfile.FAST);
+		}
 	}
 
 	private static Solved solved(String mode) { return mode.equals("full") ? full : quick; }
@@ -363,14 +386,17 @@ class RiverDeltaSolveTest {
 		var joined = window.flood(river, at -> window.formAfter[at] == BlockSample.CHANNEL || window.formAfter[at] == BlockSample.DELTA_ARM);
 		for (int at = 0; at < window.after.length; at++) {
 			byte form = window.formAfter[at];
+			int x = window.x0 + at % window.width, z = window.z0 + at / window.width;
 			if (form == BlockSample.DELTA_ARM) {
 				arms++;
-				assertTrue(joined.get(at), "an arm is cut off from its river");
+				int column = at;
+				assertTrue(joined.get(at), () -> "an arm is cut off from its river at " + x + "," + z
+					+ ", width " + window.armWidth[column] + ", adjacent forms "
+					+ java.util.Arrays.toString(java.util.Arrays.stream(window.beside(column)).map(i -> window.formAfter[i]).toArray()));
 			}
-			int x = window.x0 + at % window.width, z = window.z0 + at / window.width;
 			if (window.raw[at] >= window.sea || Math.abs(x - SPECK_X) >= in.spacing / 2 || Math.abs(z - SPECK_Z) >= in.spacing / 2) continue;
 			water++;
-			assertTrue(form == BlockSample.DELTA_ARM || form == BlockSample.DELTA, "raw sea beside the speck");
+			assertTrue(form == BlockSample.DELTA_ARM || form == BlockSample.DELTA, () -> "raw sea beside the speck at " + x + "," + z);
 		}
 		int columns = arms, looked = water;
 		assertTrue(columns > 500, () -> "only " + columns + " columns of arms");
@@ -419,13 +445,133 @@ class RiverDeltaSolveTest {
 		assertTrue(volume <= most && volume > most / 3, () -> "a sediment of " + volume + " blocks, at most " + most + " for the whole land");
 	}
 
-	/** The bounds in the delta's code may only save work. One that no longer fits the noise it stands for can pass every other test here. */
+	/**
+	 * The bounds in the delta's code may only save work. One that no longer fits the noise it stands for can pass every other test here.
+	 * The second hash is that of the same landmass without the mouths of its deltas, as producer 27 stored it.
+	 */
 	@ParameterizedTest
 	@CsvSource({
-		"full, 8b007240593f5446a9f5c0d9e444bb5a9c967a49e44f04f7fa43d33105f6aa60",
-		"quick, 55ccde4ddc7f3391f1ac5bd46d84e919b866b7e57ad579dbebb621689a94e27b"})
-	void theDeltaIsTheSameToTheByte(String mode, String storedFormHash) {
+		"full, 65216091f8c8d3d8334ed82b7f5b62f93c015aaea114140ae4346a0f5ac7e883, 8b007240593f5446a9f5c0d9e444bb5a9c967a49e44f04f7fa43d33105f6aa60",
+		"quick, 45d1df7233876f66d0272c9e0375e8b4bf626c245afadd4ad20f415f7e89e745, 55ccde4ddc7f3391f1ac5bd46d84e919b866b7e57ad579dbebb621689a94e27b"})
+	void theDeltaIsTheSameToTheByte(String mode, String storedFormHash, String withoutMouths) {
+		assertEquals(withoutMouths, ContentHash.of(withoutMouths(solved(mode).with.coreResult().stored)));
 		assertEquals(storedFormHash, solved(mode).with.storedFormHash().value());
+	}
+
+	/** The form as producer 27 stored it: its deltas do not name their mouths. */
+	private static StoredForm withoutMouths(StoredForm form) {
+		var read = new ReadParameters();
+		form.header.read.asMap().forEach((name, value) -> {
+			if (!name.equals("deltaMouths")) read.set(name, String.valueOf(value));
+		});
+		var header = form.header;
+		var deltas = form.vectors.deltas;
+		return new StoredForm(new StoredForm.Header(header.version, header.originX, header.originZ, header.spacing, header.width, header.height,
+			header.seaLevel, read).withTerraceDrainage(header.terraceDrainage), form.tiles,
+			form.vectors.withDeltas(DeltaColumns.of(deltas.cells(), deltas.columns(), deltas.widths(), null, null)), form.captures, form.adaptiveFacts());
+	}
+
+	/** What a level shows of a delta, the same as single places and in tiles: the climate and height of its new land, and biomes. */
+	private record Shown(List<Climate.TargetPoint> climate, List<Float> heights, Set<ResourceKey<Biome>> land, Set<ResourceKey<Biome>> wideArms,
+		Set<ResourceKey<Biome>> narrowArms, Set<ResourceKey<Biome>> coast) {}
+
+	private static Shown show(StoredForm stored, int units, Window window, float temperature) {
+		return show(stored, units, window, temperature, false);
+	}
+
+	/**
+	 * @param temperature of the whole world, from 0 for the coldest to 1
+	 * @param flat whether all of its land is a coast too low to be anything but beach
+	 */
+	private static Shown show(StoredForm stored, int units, Window window, float temperature, boolean flat) {
+		var preset = preset();
+		preset.climate().temperature.min = preset.climate().temperature.max = temperature;
+		var table = VanillaRegistries.createLookup().lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+			.getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+		var biomes = MultiNoiseBiomeSource.createFromPreset(table);
+		int[] box = RealisticFluvialOverlay.ownedBox(stored);
+		var shown = new Shown(new ArrayList<>(), new ArrayList<>(), new HashSet<>(), new HashSet<>(), new HashSet<>(), new HashSet<>());
+		try (var reader = new FluvialReader(stored)) {
+			var overlay = new RealisticFluvialOverlay(List.of(new RealisticFluvialOverlay.Island(reader, box[0], box[1], box[2], box[3])), units);
+			overlay.bindLandTemperature(FluvialLandTemperature.of(biomes));
+			// Ground that is no valley, so that its biome is not a river's.
+			var context = CanonicalWorldFixture.context(preset, SEED, (x, z, cell, water) -> {
+				boolean land = bay(x, z, cell, water);
+				if (flat && land) {
+					cell.terrain = TerrainType.COAST;
+					cell.height = Math.min(cell.height, water + BLOCK);
+				}
+				cell.erosion = land ? LAND_EROSION : SEA_CLIMATE;
+				cell.weirdness = land ? LAND_WEIRDNESS : SEA_CLIMATE;
+				return land;
+			}, new AtomicInteger(), overlay);
+			try {
+				var heightmap = context.generator.getHeightmap();
+				var places = new Climate.TargetPoint[window.after.length];
+				var cell = new Cell();
+				// Every single place before the first tile: once there is one, it answers for its places.
+				for (int at = 0; at < places.length; at++) {
+					byte form = window.formAfter[at];
+					boolean coast = form == BlockSample.NONE && window.raw[at] > window.sea + COAST_BLOCKS;
+					if (form != BlockSample.DELTA && form != BlockSample.DELTA_ARM && !coast) continue;
+					assertFalse(context.lookup.applyCell(cell.reset(), window.x0 + at % window.width, window.z0 + at / window.width, false, true));
+					var climate = climate(cell, heightmap);
+					(coast ? shown.coast : form == BlockSample.DELTA ? shown.land
+						: window.armWidth[at] < FluvialMarks.RIVER_BIOME_MIN_WIDTH ? shown.narrowArms : shown.wideArms)
+						.add(biomes.getNoiseBiome(climate).unwrapKey().orElseThrow());
+					if (!coast) places[at] = climate;
+				}
+				for (int at = 0; at < places.length; at++) {
+					if (places[at] == null) continue;
+					int x = window.x0 + at % window.width, z = window.z0 + at / window.width;
+					assertTrue(context.lookup.applyCell(cell.reset(), x, z, true, true));
+					assertEquals(places[at], climate(cell, heightmap), () -> "a tile beside a single place at " + x + ", " + z);
+					if (window.formAfter[at] != BlockSample.DELTA) continue;
+					shown.climate.add(places[at]);
+					shown.heights.add(cell.height);
+				}
+			} finally {
+				context.close();
+			}
+		}
+		return shown;
+	}
+
+	private static Climate.TargetPoint climate(Cell cell, Heightmap heightmap) {
+		return Climate.target(CellSampler.Field.TEMPERATURE.read(cell, heightmap), CellSampler.Field.MOISTURE.read(cell, heightmap),
+			CellSampler.Field.CONTINENT.read(cell, heightmap), CellSampler.Field.EROSION.read(cell, heightmap), 0.0F,
+			CellSampler.Field.WEIRDNESS.read(cell, heightmap));
+	}
+
+	/** The game has no swamp in its coldest climates. Wide arms stay frozen river, and so does all of a delta that producer 27 stored. */
+	@ParameterizedTest
+	@ValueSource(strings = {"full", "quick"})
+	void inTheColdestClimateNewLandHasTheBiomeOfTheLandAtTheMouth(String mode) {
+		var solved = solved(mode);
+		StoredForm named = solved.with.coreResult().stored, unnamed = withoutMouths(named);
+		int units = solved.with.unitsPerNormalized();
+		var window = new Window(solved);
+		var before = show(unnamed, units, window, 0.0F);
+		assertEquals(Set.of(Biomes.FROZEN_RIVER), before.land);
+		assertEquals(Set.of(Biomes.FROZEN_RIVER), before.narrowArms);
+		var now = show(named, units, window, 0.0F);
+		assertEquals(1, now.land.size(), () -> "one biome for the whole delta: " + now.land);
+		assertFalse(now.land.contains(Biomes.FROZEN_RIVER));
+		assertTrue(now.coast.containsAll(now.land), () -> now.land + " beside " + now.coast);
+		assertEquals(now.land, now.narrowArms);
+		// Quick builds only narrow arms in this bay.
+		assertEquals(mode.equals("full") ? Set.of(Biomes.FROZEN_RIVER) : Set.of(), now.wideArms);
+		assertEquals(before.heights, now.heights);
+
+		var flat = show(named, units, window, 0.0F, true);
+		assertEquals(1, flat.land.size(), () -> "one biome for the whole delta: " + flat.land);
+		assertFalse(flat.land.contains(Biomes.FROZEN_RIVER));
+		assertEquals(flat.land, flat.narrowArms);
+		assertEquals(now.wideArms, flat.wideArms);
+
+		var mild = show(named, units, window, 0.5F);
+		assertEquals(Set.of(Biomes.SWAMP), mild.land);
+		assertEquals(show(unnamed, units, window, 0.5F), mild);
 	}
 
 	@ParameterizedTest
@@ -459,6 +605,11 @@ class RiverDeltaSolveTest {
 		var plain = solved.without.coreResult().stored;
 		assertThrows(IllegalArgumentException.class, () -> new StoredForm(with.header, with.tiles, plain.vectors));
 		assertThrows(IllegalArgumentException.class, () -> new StoredForm(plain.header, plain.tiles, with.vectors));
+		var unnamed = withoutMouths(with);
+		assertThrows(IllegalArgumentException.class, () -> new StoredForm(with.header, with.tiles, unnamed.vectors));
+		assertThrows(IllegalArgumentException.class, () -> new StoredForm(unnamed.header, with.tiles, with.vectors));
+		var writtenBefore = StoredFormFiles.write(store, SEED, ArtifactFingerprint.hashUtf8("before"), identity, "1".repeat(32), units, identity, unnamed);
+		assertEquals(unnamed.vectors.deltas, StoredFormFiles.read(store, ArtifactLimits.PREVIEW, writtenBefore.raster(), writtenBefore.vectors()).vectors.deltas);
 
 		var terrain = CanonicalWorldFixture.context(preset(), SEED, RiverDeltaSolveTest::bay, new AtomicInteger());
 		try (var raster = RasterContainer.open(store.directory().resolve(written.raster().fileName()), written.raster(), codecs, ArtifactLimits.PREVIEW)) {

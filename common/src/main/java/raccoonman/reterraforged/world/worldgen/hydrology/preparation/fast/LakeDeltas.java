@@ -9,6 +9,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickRiverColumns;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SedimentTransport;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
@@ -21,25 +23,33 @@ final class LakeDeltas {
 		int nodes;
 		double volume;
 		double inletVolume;
+		private LakeFanBeds fans;
+
+		void finish(FlowRouting flow, LakeRouting.Basins basins, ErosionParameters params) {
+			if (fans == null) return;
+			fans.settle(flow, basins, params, this);
+			fans = null;
+		}
 	}
 
 	private LakeDeltas() {
 	}
 
 	static Report deposit(ErosionState terrain, FlowRouting flow, ErosionParameters p, RowParallel rows,
-		SolveControl control, @Nullable LakeWaterBalance.Baseline baseline) {
+			SolveControl control, @Nullable LakeWaterBalance.Baseline baseline, @Nullable QuickRiverColumns shared, boolean reroute) {
 		var report = new Report();
 		if (!p.sediment) return report;
 
-		float[] delivery = deliveredSediment(terrain, flow, p, rows, control, baseline);
+		if (reroute) flow.seedArea(terrain, rows, 1.0);
+		float[] delivery = deliveredSediment(terrain, flow, p, rows, control, baseline, shared, reroute);
 		if (baseline != null) baseline.finish();
 		if (terrain.lakeCount == 0 || p.lakeFillShare == 0.0) return report;
 		// Only the neighbour lookup spans the lattice. The inlet queue and budgets use lake-sized arrays.
-		int[] cellAt = new int[terrain.lattice.size];
+		int[] cellAt = shared == null ? new int[terrain.lattice.size] : shared.lakeCells();
 		int count = 0;
 		for (int i = 0; i < cellAt.length; i++) {
 			if ((i & 0xffff) == 0) control.check();
-			if (terrain.lakeId.get(i) >= 0) cellAt[i] = ++count;
+			cellAt[i] = (terrain.flags[i] & NodeFlags.LAKE) != 0 ? ++count : 0;
 		}
 		var delta = new Deposition(terrain, p, cellAt, count, delivery, control);
 		delta.deposit(report);
@@ -48,10 +58,11 @@ final class LakeDeltas {
 
 	/** Rain-weighted routing already determines the cut and the carrying capacity of each dry link. */
 	private static float[] deliveredSediment(ErosionState terrain, FlowRouting flow, ErosionParameters p, RowParallel rows,
-		SolveControl control, @Nullable LakeWaterBalance.Baseline baseline) {
-		float[] load = new float[terrain.lattice.size];
+		SolveControl control, @Nullable LakeWaterBalance.Baseline baseline, @Nullable QuickRiverColumns shared, boolean reroute) {
+		float[] load = shared == null ? new float[terrain.lattice.size] : shared.sediment();
 		float[] area = flow.area;
 		float[] runoff = terrain.runoff;
+		byte[] flags = terrain.flags;
 		long[] affected = baseline == null ? null : baseline.affected;
 		float[] donorSums = baseline == null ? null : baseline.donorSums;
 		double cellArea = terrain.lattice.cellArea();
@@ -68,13 +79,17 @@ final class LakeDeltas {
 				}
 				int node = flow.stack[q];
 				int next = flow.receiver[node];
-				if (next >= 0 && terrain.lakeId.get(node) < 0) {
+				// Quick has whole outlet trees. Pass the local-first sum on before the baseline
+				// replaces it with the donor-first sum. Both additions follow reverse DFS.
+				if (reroute && next >= 0) area[next] += area[node];
+				if (next >= 0 && (flags[node] & NodeFlags.LAKE) == 0) {
 					double incoming = load[node];
-					double cut = Math.max(0.0, Math.min(terrain.lastDrop.get(node), terrain.z0[node] - terrain.z[node]));
+					float loss = terrain.z0[node] - terrain.z[node];
+					double cut = loss <= 0 ? 0.0 : Math.max(0.0, Math.min(terrain.lastDrop.get(node), loss));
 					double carried = incoming + cut;
 					if (carried > 0.0) {
 						double settled = settleDry(terrain, flow, p, perCell, node, next, incoming, carried);
-						if (terrain.active(next) && (terrain.lakeId.get(next) < 0 || area[node] >= p.channelHeadArea)) {
+						if ((flags[next] & NodeFlags.BASE) == 0 && ((flags[next] & NodeFlags.LAKE) == 0 || area[node] >= p.channelHeadArea)) {
 							load[next] += (float) (carried - settled);
 						}
 					}
@@ -186,6 +201,8 @@ final class LakeDeltas {
 		}
 
 		void deposit(Report report) {
+			// Keep the surveyed accommodation and the spill budget independent of
+			// the shape of the underwater deposit, including in a retreating lake.
 			int[] queue = new int[nodes.length - 1];
 			int tail = 0;
 			for (int cell = 1; cell < nodes.length; cell++) {
@@ -227,6 +244,9 @@ final class LakeDeltas {
 					distance[next] = distance[cell] + 1;
 					queue[tail++] = next;
 				}
+			}
+			if (report.nodes > 0 && RiverPieces.LAKES.on()) {
+				report.fans = new LakeFanBeds(terrain, bed, nodes, source, distance, queue, supply, control);
 			}
 		}
 	}

@@ -17,6 +17,40 @@ public class ExactProfileAssemblyTest {
         assertEquals(expected, compile(form, publication, SolveControl.NONE));
     }
 
+    /** The certified shore at z=31 makes both 32-block tiles along the channel FULL. */
+    public static StoredForm shoreChannel() {
+        var plain = river(2);
+        var v = plain.vectors;
+        var vectors = ChannelVectors.of(v.start, new float[]{100, 100, 100}, new float[]{8, 31, 54},
+            v.water, v.depth, new float[]{3, 3, 3}, v.order, v.receiving, v.end, new float[]{76}, new int[]{1},
+            v.indexOriginX, v.indexOriginZ, v.cellsX, v.cellsZ, v.cellStart, v.cellSegment);
+        var shore = new LakeShoreRefinement(List.of(new LakeShoreRefinement.WetColumn(112, 31, 75, 74, 76, 0)));
+        var form = new StoredForm(plain.header, plain.tiles, vectors).withLandformFacts(plain.landformFacts())
+            .withAdaptiveFacts(shore, List.of()).withRiverTable(RiverTable.neutral(vectors, plain.header.read.freeboard));
+        form.header.read.riverSurface = true;
+        return form;
+    }
+
+    public static void measureShoreChannel(StoredForm form, PublicationSurvey survey) {
+        try (var columns = compile(form, survey, SolveControl.NONE).columns()) {
+            for (int z : new int[]{16, 48}) {
+                for (int x = 99; x <= 101; x++) assertTrue(columns.containsKey(BlockWindow.key(x, z)));
+                assertFalse(columns.containsKey(BlockWindow.key(102, z)));
+                var section = columns.get(columns.search(BlockWindow.key(101, z))).section();
+                assertEquals(2.0, section.leftExtent());
+                assertEquals(2.0, section.rightExtent());
+            }
+        }
+    }
+
+    public static BlockFacts isolatedEdit(PublicationSurvey survey, int x, int z) {
+        try (var rows = new BlockCompositionAssembly.Rows(new ExactProfileAssembly.Active(), BlockCompositionAssembly.Lease.none())) {
+            rows.put(BlockWindow.key(x, z), new BlockFacts.Column(x, z, 80, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY,
+                Round6Contracts.Material.BASE, 0, Round6Contracts.NO_KEY, false, Round6Contracts.NO_KEY, null, List.of()));
+            return GeometryRows.pack(rows, survey, SolveControl.NONE);
+        }
+    }
+
     @Test
     void crossingASegmentBoundaryRestoresItsAxisBeforeTheOrderedRewalk() {
         var form = river();

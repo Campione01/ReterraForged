@@ -280,6 +280,25 @@ public final class StreamPowerIncision {
     private StreamPowerIncision() {
     }
 
+    static float bounded(ErosionState st, ErosionParameters p, int i, double grade, float current) {
+        if (p.maxIncision < Double.POSITIVE_INFINITY) grade = Math.max(grade, Math.min(current, st.z0[i] - p.maxIncision));
+        return st.floorAt(i, (float) grade, current);
+    }
+
+    /** Downstream boundary for the gorge survey. Samples only the candidate trunk, without booking any excavation. */
+    static java.util.function.IntToDoubleFunction projected(ErosionState st, FlowRouting flow, ErosionParameters p) {
+        var pass = new Pass(st, flow, p, null, null, null);
+        return i -> {
+            int r = flow.receiver[i];
+            double d = st.lattice.distance[flow.direction[i]], zr = st.z[r], zi = st.z[i];
+            double grade = zi;
+            if (flow.area[i] >= p.channelHeadArea) grade = pass.uniform(i, d, zr, zi);
+            float y = bounded(st, p, i, grade, (float) zi);
+            y = (float) Math.min(y, zr + st.slopeLimit(i, r, d, p) * d);
+            return y <= zr ? Math.min(zi, zr + p.epsilon) : y;
+        };
+    }
+
     public static Report apply(ErosionState st, FlowRouting routing, ErosionParameters p, Report report, RowParallel parallel) {
         return apply(st, routing, p, report, parallel, null, null);
     }
@@ -436,14 +455,22 @@ public final class StreamPowerIncision {
             boolean channel = routing.area[i] >= p.channelHeadArea;
             CutReceipt receipt = geology == null || geology.trace == null ? null : geology.trace.select(i);
             cut.stepRate = kdt;
-            if (channel) zNew = geology == null ? uniform(i, d, zr, zi) : layered(i, r, d, zr, zi, cut, trial, receipt);
+            int gorge = st.gorges == null ? -1 : st.gorges.index(i);
+            if (st.gorges != null && (st.flags[i] & NodeFlags.LAKE_OUTLET) != 0 && st.gorges.sill(i)) {
+                st.lastDrop.set(i, 0);
+                return;
+            }
+            if (gorge >= 0) zNew = st.gorges.height(gorge);
+            else if (channel) zNew = geology == null ? uniform(i, d, zr, zi) : layered(i, r, d, zr, zi, cut, trial, receipt);
             double ordinary = zNew;
-            if (p.maxIncision < Double.POSITIVE_INFINITY) zNew = Math.max(zNew, Math.min(zi, st.z0[i] - p.maxIncision));
             // The slope limit comes after the lake floor: a sill undercut beyond its stable slope collapses and the lake
             // then drains through it at the next re-conditioning.
-            float beforeSlope = st.floorAt(i, (float) zNew, (float) zi);
-            float zf = limit(i, r, d, zr, beforeSlope, cut), afterSlope = zf;
-            if (zf <= zr) zf = (float) Math.min(zi, zr + p.epsilon);
+            float beforeSlope = bounded(st, p, i, zNew, (float) zi);
+            float zf = gorge >= 0 ? beforeSlope : limit(i, r, d, zr, beforeSlope, cut), afterSlope = zf;
+            // A restored shoulder can meet the height of its first unedited donor. Continue the
+            // strict D8 grade up that link as well. The receiver is already final in this pass.
+            if (zf <= zr) zf = st.gorges != null && (gorge >= 0 || zi <= zr)
+                ? Math.nextUp((float) zr) : (float) Math.min(zi, zr + p.epsilon);
             // The receiver already reflects its accepted cross-section. Book
             // only the cut that fits both banks, including any proposed wall collapse.
             if (capacity != null && zf < capacity.minimum(i)) {
@@ -454,7 +481,7 @@ public final class StreamPowerIncision {
             if (measure) cut.collapse += Math.max(0.0, (double) beforeSlope - zf);
             if (receipt != null && receipt.layers != null) geology.trace.accept(receipt, i, r, d, zi, ordinary, beforeSlope,
                 afterSlope, capacity == null ? Double.NEGATIVE_INFINITY : capacity.minimum(i), zf, cut.stepRate);
-            double drop = zi - zf;
+            double drop = st.gorges != null && zf > zi ? 0 : zi - zf;
             st.lastDrop.set(i, (float) drop);
             if (sites != null && (float) drop > 0 && channel) sites[cut.from + cut.sites++] = i;
             if (drop > cut.maxDrop) cut.maxDrop = drop;

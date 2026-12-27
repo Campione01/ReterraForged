@@ -2,6 +2,9 @@ package raccoonman.reterraforged.world.worldgen.cell.terrain.populator;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -61,6 +64,20 @@ public final class IslandGenerationPolicy {
 		return selection > 1.0F - chance;
 	}
 
+	public static void classifyShore(Cell cell, Levels levels, ControlPoints points) {
+		if (cell.height <= levels.water) {
+			if (isIslandTerrain(cell.terrain)) {
+				cell.terrain = TerrainType.SHALLOW_OCEAN;
+				cell.continentEdge = points.shallowOcean;
+			}
+		} else if (cell.terrain == TerrainType.ISLAND_BEACH
+				|| (cell.terrain == TerrainType.SHALLOW_OCEAN && cell.continentEdge >= points.shallowOcean)) {
+			// The inclusive ocean/coast endpoint is ambiguous in the multi-noise search.
+			cell.terrain = TerrainType.ISLAND_BEACH;
+			cell.continentEdge = Math.max(cell.continentEdge, points.beach);
+		}
+	}
+
 	public static boolean isIslandTerrain(Terrain terrain) {
 		return terrain == TerrainType.ISLAND
 			|| terrain == TerrainType.ISLAND_BEACH
@@ -68,7 +85,7 @@ public final class IslandGenerationPolicy {
 			|| terrain == TerrainType.MUSHROOM_FIELDS;
 	}
 
-	private static boolean isMushroomEligible(Terrain terrain) {
+	static boolean isMushroomEligible(Terrain terrain) {
 		return terrain == TerrainType.ISLAND || terrain == TerrainType.ISLAND_MOUNTAINS;
 	}
 }

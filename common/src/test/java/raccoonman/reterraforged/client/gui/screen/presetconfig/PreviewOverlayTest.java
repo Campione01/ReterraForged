@@ -58,7 +58,7 @@ class PreviewOverlayTest {
 		FluvialOverlayRegistry.Registration registration = FluvialOverlayRegistry.global().register(counting, SEED, FluvialOverlayRegistry.OVERWORLD, preset, null);
 		try {
 			assertTrue(FluvialOverlayRegistry.global().lookup(preset, SEED) == counting, "the overlay is registered for this preset and seed");
-			GeneratorContext context = PresetEditorPage.makePreviewContext(preset, TestContexts.noise(preset), SEED, PreviewScale.MAP_TILE_FACTOR, 2, Runnable::run, null);
+			GeneratorContext context = PreviewTerrain.makeContext(preset, TestContexts.noise(preset), SEED, 2, Runnable::run, null);
 			try {
 				assertNull(context.fluvialOverlay());
 				context.generator.generateZoomed(0, 0, 4, false).join();
@@ -83,7 +83,7 @@ class PreviewOverlayTest {
 	void theEditorBuildsContextsOnlyThroughTheOverloadsWithAnOverlay() throws Exception {
 		int explicit = 0;
 		List<String> implicit = new ArrayList<>();
-		for (String name : List.of("PresetEditorPage", "PresetEditorPage$Preview", "PresetEditorPage$Preview3D", "PresetConfigScreen")) {
+		for (String name : List.of("PreviewTerrain", "PreviewTerrain$Request", "PreviewCanvas", "MapPreview", "IsometricPreview", "PreviewPanel", "EditorHydrology", "PresetConfigScreen")) {
 			ClassNode node = new ClassNode();
 			try (InputStream input = PreviewOverlayTest.class.getResourceAsStream("/raccoonman/reterraforged/client/gui/screen/presetconfig/" + name + ".class")) {
 				assertNotNull(input, name);

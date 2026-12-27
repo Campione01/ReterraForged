@@ -24,6 +24,7 @@ import com.mojang.datafixers.util.Pair;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelReader;
@@ -34,15 +35,20 @@ import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.RTFChunkGenerator;
 import raccoonman.reterraforged.world.worldgen.feature.SnowLayers;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverPlants;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LevelStructureLocateService;
 import raccoonman.reterraforged.world.worldgen.structure.locate.WantedStructures;
+import raccoonman.reterraforged.world.worldgen.util.WorldGenTracker;
+import raccoonman.reterraforged.world.worldgen.util.WorldGenTracker.Stage;
 
 @Mixin(ChunkGenerator.class)
 abstract class MixinChunkGenerator implements RTFChunkGenerator {
@@ -159,9 +165,43 @@ abstract class MixinChunkGenerator implements RTFChunkGenerator {
 		}
 	}
 
+	@WrapMethod(method = "createStructures", require = 0)
+	private void reterraforged$structures(RegistryAccess registries, ChunkGeneratorStructureState state,
+			StructureManager structures, ChunkAccess chunk, StructureTemplateManager templates, Operation<Void> original) {
+		WorldGenTracker tracker = WorldGenTracker.of(state);
+		long start = tracker == null ? 0 : tracker.begin();
+		boolean success = false;
+		try {
+			original.call(registries, state, structures, chunk, templates);
+			success = true;
+		} finally {
+			if (tracker != null) {
+				if (success) tracker.end(Stage.STRUCTURES, start, chunk);
+				else tracker.failed();
+			}
+		}
+	}
+
+	@WrapMethod(method = "applyBiomeDecoration", require = 0)
+	private void reterraforged$features(WorldGenLevel level, ChunkAccess chunk, StructureManager structures, Operation<Void> original) {
+		WorldGenTracker tracker = WorldGenTracker.of(level);
+		long start = tracker == null ? 0 : tracker.begin();
+		boolean success = false;
+		try {
+			original.call(level, chunk, structures);
+			success = true;
+		} finally {
+			if (tracker != null) {
+				if (success) tracker.end(Stage.FEATURES, start, chunk);
+				else tracker.failed();
+			}
+		}
+	}
+
 	// After every feature of every mod, so the snow is final. The terrain tile is dropped only later in the same chunk step.
 	@Inject(method = "applyBiomeDecoration", at = @At("TAIL"))
 	private void reterraforged$raiseSnowLayers(WorldGenLevel level, ChunkAccess chunk, StructureManager structures, CallbackInfo callback) {
+		RiverPlants.decorate(level, chunk);
 		SnowLayers.raise(level, chunk);
 	}
 }

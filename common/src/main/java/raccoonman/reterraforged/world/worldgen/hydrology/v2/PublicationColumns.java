@@ -101,23 +101,33 @@ public final class PublicationColumns implements AutoCloseable {
         }
     }
 
-    public void consume(int x, int z, double blocks) {
-        if (retained == 0) throw new IllegalStateException("Closed publication columns");
+    private int find(long key, int hash) {
         if (!indexed) reindex();
-        long key = BlockWindow.key(x, z), bits = Double.doubleToRawLongBits(blocks);
-        int hash = hash(key);
         if (size != 0) {
             int bucket = hash & bucketMask;
             int link = pages[bucket >>> SHIFT].heads[bucket & MASK];
             while (link != 0) {
                 int slot = link - 1, at = slot & MASK;
                 Page page = pages[slot >>> SHIFT];
-                if (page.keys[at] == key) {
-                    page.values[at] = bits;
-                    return;
-                }
+                if (page.keys[at] == key) return slot;
                 link = page.links[at];
             }
+        }
+        return -1;
+    }
+
+    public boolean recorded(int x, int z) {
+        long key = BlockWindow.key(x, z);
+        return find(key, hash(key)) >= 0;
+    }
+
+    public void consume(int x, int z, double blocks) {
+        if (retained == 0) throw new IllegalStateException("Closed publication columns");
+        long key = BlockWindow.key(x, z), bits = Double.doubleToRawLongBits(blocks);
+        int hash = hash(key), slot = find(key, hash);
+        if (slot >= 0) {
+            pages[slot >>> SHIFT].values[slot & MASK] = bits;
+            return;
         }
         int next = Math.incrementExact(size);
         if (size > lastSlot) grow();
@@ -380,7 +390,7 @@ public final class PublicationColumns implements AutoCloseable {
         // As with Packer.finish, emit only material rows. SolveBackends attaches the
         // canonical unattached runs separately, after the final placement pass.
         var material = share && facts.unattachedBounds() != null ? BlockFacts.of(facts.columns()) : facts;
-        try (var shared = share ? new PageMerge(material, count, lease) : null;
+        try (var shared = share ? new PageMerge(material, count, lease, GeometryRows.enabled(reader.header().read)) : null;
              var output = share ? null : new BlockFacts.Packer(count, lease, "block-material")) {
             if (lanes != null) mergeRuns(facts, reader, quantizer, control, shared, lanes, report);
             else mergeRows(facts, reader, quantizer, control, descriptions, shared, output, report);

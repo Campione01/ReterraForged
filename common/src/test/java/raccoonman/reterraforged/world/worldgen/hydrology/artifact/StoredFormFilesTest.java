@@ -6,9 +6,11 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -60,6 +62,7 @@ class StoredFormFilesTest {
 	private static final String CUT = "fecfa7aa17d89b9d71eb6d3adfaeafd7b10973551816969a9a8c25ce5c8ba253";
 
 	@Test
+	@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 	void frozenIslandRoundTripsAndSamplesMatch(@TempDir Path directory) throws Exception {
 		verify(directory, new SyntheticIsland(7, 63, 3072, 3072, 2700), ISLAND, true);
 	}
@@ -80,6 +83,7 @@ class StoredFormFilesTest {
 	}
 
 	@Test
+	@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 	void frozenCutLandmassRoundTripsAndSamplesMatch(@TempDir Path directory) throws Exception {
 		verify(directory, new SyntheticIsland(11, 63, 400, 3072, 2700), CUT, false);
 	}
@@ -260,9 +264,12 @@ class StoredFormFilesTest {
 		var store = codecStore(directory);
 		var keys = writeFixture(store, original);
 		Path vectorsPath = store.directory().resolve(keys.vectors().fileName());
-		byte[] published = StoredFormFiles.vectorsFile(keys, "1".repeat(32), original, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW,
-			HydrologyParallelism.direct());
-		assertArrayEquals(Files.readAllBytes(vectorsPath), published, "world publisher and preview writer encode the same captures");
+		Path published = directory.resolve("published");
+		try (var file = FileChannel.open(published, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+			StoredFormFiles.writeVectorsFile(file, keys, "1".repeat(32), original, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW,
+				HydrologyParallelism.direct());
+		}
+		assertArrayEquals(Files.readAllBytes(vectorsPath), Files.readAllBytes(published), "world publisher and preview writer encode the same captures");
 		var decoded = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, keys.raster(), keys.vectors());
 		assertNotNull(decoded.captures);
 		assertArrayEquals(new int[] {20, 25}, decoded.captures.step);
@@ -381,12 +388,7 @@ class StoredFormFilesTest {
 		assertEquals(fixed + 2 * block, StoredFormFiles.aprioriEnvelopeBytes(ArtifactLimits.PREVIEW));
 		assertEquals(fixed + 2 * StoredFormFiles.arrayBytes(65536), StoredFormFiles.actualEnvelopeBytes(0, 0));
 		assertEquals(fixed + block + StoredFormFiles.arrayBytes(90001), StoredFormFiles.actualEnvelopeBytes(90001, 1 << 22));
-		long length = ArtifactStreams.HEADER_BYTES + 101L;
-		assertEquals(StoredFormFiles.arrayBytes(2 * length) + StoredFormFiles.arrayBytes(length),
-			StoredFormFiles.actualMaterializedBytes(101));
-		assertTrue(StoredFormFiles.aprioriMaterializedBytes(ArtifactLimits.TEST) >= StoredFormFiles.actualMaterializedBytes(101));
 		assertThrows(IllegalArgumentException.class, () -> StoredFormFiles.actualEnvelopeBytes(-1, 1024));
-		assertThrows(ArithmeticException.class, () -> StoredFormFiles.actualMaterializedBytes(Integer.MAX_VALUE));
 	}
 
 	@Test
@@ -642,6 +644,13 @@ class StoredFormFilesTest {
 			// River deltas: fixed steps, shares and weights that are only read.
 			"DeltaMouths.java:STEPS", "DeltaMouths.java:STEP_NODES", "DeltaToday.java:ROUGH_WAVES", "DeltaToday.java:ROUGH_WEIGHTS",
 			"RiverDeltas.java:ARM_SHARES",
+			// Valley floors and fans: their size by the width of the river, only read.
+			"FloorShape.java:RIVER_BLOCKS", "FloorShape.java:LEAST_FLOOR", "FloorShape.java:GREATEST_FLOOR", "FloorShape.java:LEAST_MILD_FLOOR",
+			"RiverFans.java:STREAM_BLOCKS", "RiverFans.java:LEAST_RADIUS", "RiverFans.java:GREATEST_RADIUS", "RiverFans.java:GREATEST_HEIGHT",
+			// Candidate distances and angles in the fixed order in which a tributary tries them.
+			"CourseAngles.java:RUNS", "CourseAngles.java:TANGENTS", "CourseAngles.java:LAST",
+			// The lake contour builds its spline weights once for twelve fixed offsets, independent of every lake.
+			"LakeBasin.java:WEIGHTS",
 			// The empty list of a mask without regained shore: it has no element to change.
 			"EpochWriteMask.java:NO_SHORE");
 		Set<String> orderings = Set.of("ActiveChannelSelection.java:ORDER", "AdaptiveLeafContacts.java:ORDER",
@@ -695,6 +704,16 @@ class StoredFormFilesTest {
 							String initializer = variable.getInitializer() == null ? "" : variable.getInitializer().toString();
 							// Sentinels with no arrays attached: the unchecked terrace and the plate of a panel with no dry column.
 							boolean sentinel = switch (field) {
+								case "CourseLand.java:NONE" -> flags.contains(Modifier.PRIVATE) && declaredType.toString().equals("double[]")
+									&& variable.getInitializer() instanceof com.sun.source.tree.NewArrayTree empty
+									&& empty.getInitializers() != null && empty.getInitializers().isEmpty();
+								case "CourseLog.java:LABEL", "CourseLog.java:ENDS" -> flags.contains(Modifier.PRIVATE)
+									&& declaredType.toString().equals("String[]")
+									&& variable.getInitializer() instanceof com.sun.source.tree.NewArrayTree names
+									&& names.getInitializers() != null && names.getInitializers().stream().map(entry ->
+										entry instanceof com.sun.source.tree.LiteralTree literal ? literal.getValue() : null).toList().equals(
+											field.endsWith(":LABEL") ? List.of("small", "medium", "large")
+												: List.of("floor", "height", "lakeOrSea", "terrace", "otherRiver", "join"));
 								case "TerraceDrainage.java:UNCHECKED" -> flags.contains(Modifier.PRIVATE)
 									&& declaredType.toString().equals("TerraceDrainage") && initializer.equals("new TerraceDrainage(null, null)");
 								case "RegionalSpill.java:NONE" -> type.getKind() == Tree.Kind.RECORD && type.getSimpleName().contentEquals("Plate")
@@ -756,8 +775,10 @@ class StoredFormFilesTest {
 								&& switch (field) {
 									case "AdaptiveFlatRanks.java:INT", "FloorRecord.java:PAGE_AT", "SparseWords.java:PAGE_AT" -> initializer.equals(
 										"MethodHandles.arrayElementVarHandle(int[].class)");
-									case "AdaptivePackedArcWindow.java:WORD" -> initializer.equals(
+									case "AdaptivePackedArcWindow.java:WORD", "FlowRouting.java:FALLING" -> initializer.equals(
 										"MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN)");
+									case "FlowRouting.java:RISING" -> initializer.equals(
+										"MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN)");
 									default -> false;
 								};
 							assertTrue(declaredType.getKind() == Tree.Kind.PRIMITIVE_TYPE || declaredType.toString().equals("String")

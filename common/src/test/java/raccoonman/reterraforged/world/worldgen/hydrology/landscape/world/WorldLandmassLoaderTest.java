@@ -329,7 +329,8 @@ class WorldLandmassLoaderTest {
 		assertEquals(WorldRecord.CANONICAL_WORLD_RULE_VERSION, record.canonicalWorldRuleVersion());
 		assertEquals(fixture.preset.fluvialErosion().quality.nodeBudget(), record.initialNodeBudget(), "the world record notes the preset's quality at creation");
 		assertTrue(opened.settings().followsPreset(), "a new world's exploration follows the preset's quality");
-		assertEquals(LandmassWorldSettings.defaults(), opened.settings());
+		assertEquals(LandmassWorldSettings.defaults().withFastMode(LandmassWorldSettings.FastMode.FAST), opened.settings(),
+			"Follow Exploration saves Quick at creation unless the preset requests full exploration");
 		LandmassEntry seeded = opened.seeded().get(0);
 		assertEquals(List.of(new WorldRecord.Seeded(domainId, seeded.hash())), record.seeded());
 		WorldFluvialManifest.IslandEntryV3 island = files.manifest.island(0);

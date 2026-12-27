@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
+import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles.arrayBytes;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.BitSet;
@@ -19,6 +21,8 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.FilterBorders;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.PhacelleErosion;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.PlacementChunks;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.PlacementHeights;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileCost;
@@ -48,12 +52,23 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 	private static final int EROSION_BRUSH_BYTES = 512;
 	private static final long COASTAL_WORKSPACE = 32L << 20;
 
-	record Layout(int tileSize, int borderChunks, int batchCount) {
+	record Layout(int tileSize, int borderChunks, int batchCount, int filterRadius) {
+		Layout(int tileSize, int borderChunks, int batchCount) {
+			this(tileSize, borderChunks, batchCount, 0);
+		}
+
 		Layout {
-			if (tileSize < 1 || tileSize > PerformanceConfig.MAX_TILE_SIZE || borderChunks < 0 || borderChunks > 2
+			if (tileSize < 1 || tileSize > PerformanceConfig.MAX_TILE_SIZE || borderChunks < 0
+					|| borderChunks > (filterRadius > 0 ? 3 : 2)
 					|| batchCount < 1) {
 				throw new IllegalArgumentException("Invalid placement tile layout");
 			}
+		}
+
+		// Layout text is part of SurfaceView and of the finite-proof fingerprint.
+		@Override public String toString() {
+			return "Layout[tileSize=" + tileSize + ", borderChunks=" + borderChunks + ", batchCount=" + batchCount
+				+ (filterRadius == 0 ? "" : ", filterRadius=" + filterRadius) + "]";
 		}
 
 		Size blocks() {
@@ -68,6 +83,17 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 			int side = this.blocks().size();
 			long tileBytes = (long) side * side * Float.BYTES;
 			return (int) Math.clamp(bytes / tileBytes, 1L, limit);
+		}
+
+		/** Only the first lane funds the shared chunks. Sparse pages need a whole core beside the padded planes. */
+		int sharedChunks(GeneratorContext terrain, long laneBytes, int tiles) {
+			Size blocks = this.blocks();
+			long planes = PlacementHeights.laneBytes(blocks.total(), terrain.preset.filters().erosion.isPhacelle());
+			long core = arrayBytes((long) Float.BYTES * blocks.size() * blocks.size());
+			long cells = (long) blocks.arraySize() * CELL_BYTES;
+			long cache = Math.clamp(laneBytes - planes - core, 0L, cells);
+			long demand = (long) tiles * Size.chunks(this.tileSize, this.borderChunks).arraySize();
+			return (int) Math.min(demand, cache / PlacementChunks.CHUNK_BYTES);
 		}
 	}
 
@@ -169,7 +195,8 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 		/** What {@link #tileWorkspaceBytes} grants beyond the cached tiles and this renderer. The cells it counts are never allocated. */
 		private long spareBytes() {
 			long cache = (long) this.layout.cacheTiles() * this.layout.blocks().size() * this.layout.blocks().size() * Float.BYTES;
-			return tileWorkspaceBytes(this.terrain, this.layout) - cache - PlacementHeights.laneBytes(this.layout.blocks().total())
+			return tileWorkspaceBytes(this.terrain, this.layout) - cache
+				- PlacementHeights.laneBytes(this.layout.blocks().total(), this.terrain.preset.filters().erosion.isPhacelle())
 				- (long) this.chunks() * PlacementChunks.CHUNK_BYTES;
 		}
 
@@ -239,8 +266,9 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 			tileSize = defaults.tileSize();
 			batchCount = defaults.batchCount();
 		}
-		int border = Math.clamp(terrain.preset.filters().erosion.dropletLifetime / 16, 1, 2);
-		return new Layout(tileSize, border, batchCount);
+		var filters = terrain.preset.filters();
+		return new Layout(tileSize, FilterBorders.chunks(filters), batchCount,
+			filters.erosion.isPhacelle() ? PhacelleErosion.requiredRadius(filters) : 0);
 	}
 
 	private static int setting(Properties properties, String key, int fallback) {
@@ -262,7 +290,8 @@ final class NativeAdaptivePlacementBase implements AutoCloseable {
 	static long tileWorkspaceBytes(GeneratorContext terrain, Layout layout) {
 		var blocks = layout.blocks();
 		int side = blocks.size();
-		int brush = terrain.preset.filters().erosion.dropletsPerChunk > 0 ? EROSION_BRUSH_BYTES : 0;
+		var erosion = terrain.preset.filters().erosion;
+		int brush = erosion.isPhacelle() ? 6 * Float.BYTES : erosion.dropletsPerChunk > 0 ? EROSION_BRUSH_BYTES : 0;
 		long cache = (long) layout.cacheTiles() * side * side * Float.BYTES;
 		return (long) blocks.arraySize() * (CELL_BYTES + brush) + cache;
 	}

@@ -2,6 +2,7 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -10,7 +11,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
 
 import org.jetbrains.annotations.Nullable;
@@ -20,7 +20,6 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
@@ -29,9 +28,10 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.TestFonts;
 import raccoonman.reterraforged.client.gui.Tooltips;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette.StatusTone;
-import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
+import raccoonman.reterraforged.client.gui.widget.Label;
+import raccoonman.reterraforged.client.gui.widget.WidgetList;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /**
@@ -211,41 +211,40 @@ class DatapackExportTest {
 	}
 
 	@Test
-	void theExportButtonIsGreyedOutWhileTheZipIsWrittenAndTheListDecidesItAfterwards() throws IOException {
-		var page = new ExportListPage();
-		var screen = new TestScreen(this.background::add, this.client::add, page);
-		page.select(screen);
-		screen.exportInBackground(OUTPUT, entry(), () -> page.readAgain(screen));
-		screen.frame();
-		assertFalse(page.export.active, "Export is greyed out while the zip is written");
-		assertFalse(screen.nextButton.active || screen.doneButton.active || screen.cancelButton.active, "with the footer");
+	void everythingIsGreyedOutWhileTheZipIsWrittenAndComesBackAsItWas() throws IOException {
+		var screen = new TestScreen(this.background::add, this.client::add);
+		screen.exportInBackground(OUTPUT, entry(), () -> this.events.add("list read again"));
+		var rows = screen.frame();
+		assertTrue(screen.locked());
+		assertTrue(rows.stream().noneMatch(row -> row.active), "no setting can change while the zip is written");
 		this.background.removeFirst().run();
-		screen.frame();
-		assertFalse(page.export.active, "until the client thread hears the export ended");
+		assertTrue(screen.frame().stream().noneMatch(row -> row.active), "until the client thread hears the export ended");
 		this.client.removeFirst().run();
-		screen.frame();
-		assertFalse(page.export.active, "the list read again has no selection, so Export stays grey");
-		assertFalse(screen.nextButton.active || screen.doneButton.active, "and so do >> and Done");
-		assertTrue(screen.cancelButton.active, "the screen can be left again");
+		assertSame(rows.getFirst(), screen.frame().getFirst(), "the same controls");
+		assertFalse(screen.locked());
+		assertTrue(EditorStandIn.row(rows, RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR).active);
+		assertFalse(EditorStandIn.row(rows, RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR).active, "a control that could not be used before stays grey");
 	}
 
 	@Test
-	void afterAFailedExportTheExportButtonComesBackForTheSelectedPreset() throws IOException {
-		var page = new ExportListPage();
-		var screen = new TestScreen(this.background::add, this.client::add, page);
+	void afterAFailedExportEverythingComesBack() throws IOException {
+		var screen = new TestScreen(this.background::add, this.client::add);
 		screen.writer = () -> {
 			throw new IOException("disk full");
 		};
-		page.select(screen);
-		screen.exportInBackground(OUTPUT, entry(), () -> page.readAgain(screen));
-		screen.frame();
-		assertFalse(page.export.active);
+		screen.exportInBackground(OUTPUT, entry(), () -> this.events.add("list read again"));
+		assertTrue(screen.frame().stream().noneMatch(row -> row.active));
 		this.background.removeFirst().run();
 		this.client.removeFirst().run();
-		screen.frame();
-		assertTrue(page.export.active, "the preset is still selected and can be exported again");
-		assertTrue(screen.nextButton.active && screen.doneButton.active && screen.cancelButton.active);
+		assertTrue(EditorStandIn.row(screen.frame(), RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR).active);
+		assertTrue(screen.shouldCloseOnEsc());
 		assertEquals(List.of("exporting " + OUTPUT, "failed " + OUTPUT + ": disk full"), this.events);
+	}
+
+	private static PresetEntry withoutErosion() {
+		var preset = TestContexts.preset();
+		preset.miscellaneous().erosionDecorator = false;
+		return new PresetEntry(Component.literal("Mine"), preset, false, (button) -> {});
 	}
 
 	private static PresetEntry entry() {
@@ -313,20 +312,21 @@ class DatapackExportTest {
 		@Nullable
 		DatapackExport.Writer writer;
 
-		TestScreen(java.util.concurrent.Executor background, java.util.concurrent.Executor client) {
-			this(background, client, new ListPage());
-		}
+		private final SettingsPanel settings = new SettingsPanel(this, new EditorHydrology(this));
+		private final WidgetList<AbstractWidget> list;
 
-		TestScreen(java.util.concurrent.Executor background, java.util.concurrent.Executor client, Page page) {
-			super(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), background, client, page);
+		TestScreen(java.util.concurrent.Executor background, java.util.concurrent.Executor client) {
+			super(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), background, client, withoutErosion());
 			this.width = 400;
 			this.height = 300;
-			this.init();
+			this.settings.show(EditorTab.SURFACE);
+			this.list = this.settings.init(null, EditorLayout.of(400, 300));
 		}
 
-		// What render does first in every frame.
-		void frame() {
-			this.updateFooter();
+		// What render does first in every frame. Returns the settings of the list, without the headings.
+		List<AbstractWidget> frame() {
+			this.settings.update(this.locked());
+			return this.list.children().stream().map(WidgetList.Entry::getWidget).filter(row -> !(row instanceof Label)).toList();
 		}
 
 		@Override
@@ -350,54 +350,6 @@ class DatapackExportTest {
 		@Override
 		void show(Screen screen) {
 			this.shown.add(screen == null ? "parent" : screen);
-		}
-	}
-
-	// The preset list as far as Export goes: its button, and the selection it clears when it reads the list again.
-	private static final class ExportListPage extends ListPage {
-		Button export;
-
-		@Override
-		public void init() {
-			this.export = Button.builder(Component.literal("Export"), (button) -> {}).build();
-		}
-
-		@Override
-		public List<? extends AbstractWidget> lockedControls() {
-			return List.of(this.export);
-		}
-
-		void select(PresetConfigScreen screen) {
-			this.export.active = true;
-			screen.nextButton.active = true;
-			screen.doneButton.active = true;
-		}
-
-		void readAgain(PresetConfigScreen screen) {
-			this.export.active = false;
-			screen.nextButton.active = false;
-			screen.doneButton.active = false;
-		}
-	}
-
-	private static class ListPage implements Page {
-		@Override
-		public Component title() {
-			return Component.literal("list");
-		}
-
-		@Override
-		public void init() {
-		}
-
-		@Override
-		public Optional<Page> previous() {
-			return Optional.empty();
-		}
-
-		@Override
-		public Optional<Page> next() {
-			return Optional.empty();
 		}
 	}
 }

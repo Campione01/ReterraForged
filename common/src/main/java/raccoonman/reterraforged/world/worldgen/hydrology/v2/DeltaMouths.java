@@ -77,7 +77,7 @@ final class DeltaMouths {
         for (int k = 0; k < rivers.outlet().length; k++) {
             if (rivers.outlet()[k] >= 0 && vectors.end[k] == ChannelVectors.END_OCEAN) order.add(k);
         }
-        order.sort(Comparator.<Integer>comparingDouble(k -> -rivers.discharge()[k]).thenComparing(k -> k));
+        order.sort(Comparator.<Integer>comparingDouble(k -> -rivers.discharge()[k]).thenComparingInt(vectors::sourceStream));
         var claimed = new HashSet<Integer>();
         var found = new ArrayList<Mouth>();
         for (int k : order) {

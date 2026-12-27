@@ -1,6 +1,7 @@
 MIT License
 
 Copyright (c) 2023 ReTerraForged
+Copyright (c) 2026 FreeTerraForged Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +20,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Exception — Mozilla Public License, version 2.0
+
+The following source file and its modifications are covered by the MPL 2.0:
+common/src/main/java/raccoonman/reterraforged/world/worldgen/densityfunction/tile/filter/PhacelleErosion.java
+
+Phacelle erosion by Rune Skovbo Johansen (runevision) and the 2026
+FreeTerraForged Contributors, adapted for ReTerraForged.
+Source: https://www.shadertoy.com/view/wXcfWn
+Upstream: FreeTerraForged revision 9055574501ad0caa4ab7869d56ef0b7fdda64521
+
+The corresponding source for this exact build is available at no charge
+inside the jar at META-INF/licenses/Phacelle/PhacelleErosion.java.
+See LICENSE-MPL-2.0.txt here or META-INF/licenses/LICENSE-MPL-2.0.txt
+inside the jar. Preserve the source notices when redistributing changes.

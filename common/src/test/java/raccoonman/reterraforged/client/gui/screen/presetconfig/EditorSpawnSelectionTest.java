@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
@@ -21,11 +22,17 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialRe
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 
 class EditorSpawnSelectionTest {
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+	}
+
 	@Test
 	void spawnLandUsesBothStrictTerrainThresholdsAtTheExactBlock() {
 		int x = 24668, z = 18354;
@@ -50,7 +57,7 @@ class EditorSpawnSelectionTest {
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		var initial = RealisticPreparation.draft(preset, 42);
 		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", initial.seed(), initial.inputFingerprint(), initial.settingsFingerprint(),
-			initial.islands(), initial.policy(), initial.fastMode(), initial.rillsEnabled(), initial.timeBudgetSeconds()));
+			initial.islands(), initial.policy(), initial.fastMode(), initial.rillsEnabled(), initial.timeBudgetSeconds(), initial.filterFingerprint()));
 		var redraws = new AtomicInteger();
 		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
 		try {
@@ -63,14 +70,14 @@ class EditorSpawnSelectionTest {
 			coordinator.frameShown(true, "content");
 			assertEquals(FluvialPreviewState.READY, coordinator.state());
 			Runnable update = () -> coordinator.updateDraft(true, RealisticPreparation.draft(preset, 42));
-			PresetEditorPage.selectSpawn(preset, 24668, 18354, update, coordinator::drawnIdentity, redraws::incrementAndGet);
+			EditorHydrology.selectSpawn(preset, 24668, 18354, update, coordinator::drawnIdentity, redraws::incrementAndGet);
 			assertEquals(FluvialPreviewState.STALE, coordinator.state());
 			assertNull(coordinator.readyResult(RealisticPreparation.draft(preset, 42)));
-			PresetEditorPage.selectSpawn(preset, 24668, 18355, update, coordinator::drawnIdentity, redraws::incrementAndGet);
+			EditorHydrology.selectSpawn(preset, 24668, 18355, update, coordinator::drawnIdentity, redraws::incrementAndGet);
 			assertEquals(FluvialPreviewState.READY, coordinator.state());
 			assertSame(held, coordinator.readyResult(RealisticPreparation.draft(preset, 42)));
 			assertEquals(2, redraws.get());
-			PresetEditorPage.selectSpawn(preset, 24668, 18356, update, coordinator::drawnIdentity, redraws::incrementAndGet);
+			EditorHydrology.selectSpawn(preset, 24668, 18356, update, coordinator::drawnIdentity, redraws::incrementAndGet);
 			assertEquals(2, redraws.get(), "moving to more land does not regenerate an unchanged overlay");
 		} finally {
 			coordinator.close();
@@ -81,7 +88,7 @@ class EditorSpawnSelectionTest {
 	void flatSelectionLeavesTheRealisticCoordinatorUntouched() {
 		var preset = Presets.makeRTFDefault();
 		preset.rivers().hydrologyMode = HydrologyMode.FLAT;
-		assertFalse(PresetEditorPage.selectSpawn(preset, -2, 4,
+		assertFalse(EditorHydrology.selectSpawn(preset, -2, 4,
 			() -> { throw new AssertionError("updated REALISTIC draft"); },
 			() -> { throw new AssertionError("queried REALISTIC overlay"); },
 			() -> { throw new AssertionError("redrew REALISTIC preview"); }));

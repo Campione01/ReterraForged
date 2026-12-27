@@ -26,12 +26,15 @@ public final class ChannelVectors {
     public static final byte END_CLOSED = 3;
     /** Revision 5c, stream kinds. Relict reaches are streams with one level on all their vertices, listed after the active
      * streams. An OPEN_BRANCH ends on a vertex of its parent at that vertex's level (receiving = parent, end = END_JOIN);
-     * the others are closed (receiving -1, END_CLOSED). A WETLAND with depth 0 and a PALEOCHANNEL carry no water. */
+     * the others are closed (receiving -1, END_CLOSED). A WETLAND with depth 0, a PALEOCHANNEL and a DRY_RIVER carry no water. */
     public static final byte KIND_ACTIVE = 0;
     public static final byte KIND_OPEN_BRANCH = 1;
     public static final byte KIND_OXBOW = 2;
     public static final byte KIND_WETLAND = 3;
     public static final byte KIND_PALEOCHANNEL = 4;
+    /** A river of its own whose bed is dry: listed after the active streams, without a parent, with levels and an end like theirs. Only in
+     * a landmass with a river table. */
+    public static final byte KIND_DRY_RIVER = 5;
 
     public final int streamCount;
     public final int[] start;
@@ -44,8 +47,8 @@ public final class ChannelVectors {
     /** Stream this one joins, -1 at an ocean or lake mouth. */
     public final int[] receiving;
     public final byte[] end;
-    /** Revision 5c, per stream, all three null when the form has no relict reach: kind (KIND_*), the active stream a
-     * relict was cut from (-1 for active streams), its age as a share of the planform run (0 for active streams). */
+    /** Revision 5c, per stream, all three null when the form has neither a relict reach nor a dry river: kind (KIND_*), the
+     * stream a relict was cut from (-1 for active streams and dry rivers), its age as a share of the planform run (0 for these). */
     public final byte[] kind;
     public final int[] parent;
     public final float[] age;
@@ -67,13 +70,29 @@ public final class ChannelVectors {
     /** The finished columns of the river deltas, null without one. Only the reader of the finished landmass lays them over its columns. */
     public final DeltaColumns deltas;
 
+    /** Grain, bars, banks and types along the streams, null in a landmass without them. */
+    public final RiverTable table;
+    /** Geometry of this index, also on the reference pack made before the river rows are attached. */
+    final boolean tableIndex;
+
     // Only build() owns all its arrays from construction through publication. Constructors
     // accepting caller-owned arrays cannot assume that they stay frozen between readers.
     final ReaderCache readerCache;
     static final class ReaderCache {
-        volatile FluvialReader.Derived latest;
+        volatile ReaderDerived latest;
         FluvialReader.Account account;
-        long bytes() { return 32; }
+        final int[] source;
+
+        ReaderCache() { this(null); }
+        ReaderCache(int[] source) { this.source = source; }
+
+        long bytes() { return 32 + (source == null ? 0 : AdaptiveLeaves.arrayBytes(4L * source.length)); }
+    }
+
+    /** Solve only. Splitting a river leaves its lattice nodes on the original network stream. Decoded vectors have their own numbering. */
+    public int sourceStream(int stream) {
+        return stream < 0 || readerCache == null || readerCache.source == null || stream >= readerCache.source.length
+            ? stream : readerCache.source[stream];
     }
 
     ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order, int[] receiving,
@@ -94,15 +113,17 @@ public final class ChannelVectors {
                    byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes, double originX,
                    double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder) {
         this(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel, lakeNodes,
-            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null, null);
+            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null, null, null, false);
     }
 
     private ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
                    int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes,
                    double originX, double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder,
-                   ReaderCache readerCache, DeltaColumns deltas) {
+                   ReaderCache readerCache, DeltaColumns deltas, RiverTable table, boolean tableIndex) {
+        this.tableIndex = tableIndex;
         this.readerCache = readerCache;
         this.deltas = deltas;
+        this.table = table;
         if (shoulder != null && shoulder.length != x.length) throw new IllegalArgumentException("gorge shoulder shape");
         this.shoulder = shoulder;
         this.kind = kind;
@@ -144,10 +165,12 @@ public final class ChannelVectors {
     }
 
     /**
-     * As above with the relict arrays of revision 5c (all three null, or all three one entry per stream): kinds 0 .. 4, the
-     * active streams first; a relict names an active stream as its parent and has one level on all its vertices; an
+     * As above with the relict arrays of revision 5c (all three null, or all three one entry per stream): kinds 0 .. 5, the
+     * active streams first; a closed relict may also name a dry river as its parent. A relict has one level on all its vertices; an
      * OPEN_BRANCH has receiving = parent and END_JOIN and ends on a parent vertex at its stored level.
      * Every other relict has receiving -1 and END_CLOSED. Active streams use END_JOIN, END_OCEAN or END_LAKE.
+     * A DRY_RIVER has no parent and age 0, its level never rises downstream; it joins an active stream or another dry river, or ends in
+     * the sea, in a lake or closed, then with receiving -1.
      */
     public static ChannelVectors of(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
                                     int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel,
@@ -173,8 +196,13 @@ public final class ChannelVectors {
                 continue;
             }
             relicts = true;
+            if (kind[s] == KIND_DRY_RIVER) {
+                requireDryRiver(s, start, water, receiving, end, kind, parent, age);
+                continue;
+            }
             int p = parent[s];
-            if (kind[s] < KIND_ACTIVE || kind[s] > KIND_PALEOCHANNEL || p < 0 || p >= streams || kind[p] != KIND_ACTIVE) {
+            if (kind[s] < KIND_ACTIVE || kind[s] > KIND_PALEOCHANNEL || p < 0 || p >= streams
+                || kind[p] != KIND_ACTIVE && (kind[p] != KIND_DRY_RIVER || kind[s] == KIND_OPEN_BRANCH)) {
                 throw new IllegalArgumentException("relict " + s);
             }
             boolean open = kind[s] == KIND_OPEN_BRANCH;
@@ -204,7 +232,49 @@ public final class ChannelVectors {
     /** The same vectors with these river deltas, null for none. What readers derive from the streams stays shared. */
     public ChannelVectors withDeltas(DeltaColumns columns) {
         return columns == deltas ? this : new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
-            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, readerCache, columns);
+            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, readerCache, columns, table, tableIndex);
+    }
+
+    /** The same vectors with this river table, null for none. It belongs to these streams. Readers derive from it, so they share nothing
+     * with those of the vectors before. */
+    public ChannelVectors withTable(RiverTable rows) {
+        if (rows != null) rows.requireLines(this);
+        return withBoundTable(rows);
+    }
+
+    // Only for a table just derived from these lines or checked by withTable.
+    ChannelVectors withBoundTable(RiverTable rows) {
+        return rows == table ? this : new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
+            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder,
+            readerCache == null ? null : new ReaderCache(readerCache.source), deltas, rows, tableIndex || rows != null);
+    }
+
+    private static void requireDryRiver(int s, int[] start, float[] water, int[] receiving, byte[] end, byte[] kind, int[] parent,
+                                        float[] age) {
+        int into = receiving[s];
+        boolean joins = end[s] == END_JOIN;
+        if (parent[s] != -1 || age[s] != 0.0f || end[s] < END_JOIN || end[s] > END_CLOSED
+            || (joins ? into < 0 || into >= kind.length || into == s || kind[into] != KIND_ACTIVE && kind[into] != KIND_DRY_RIVER : into != -1)) {
+            throw new IllegalArgumentException("dry river " + s);
+        }
+        for (int q = start[s] + 1; q < start[s + 1]; q++) {
+            if (!(water[q] <= water[q - 1])) throw new IllegalArgumentException("dry river level " + s);
+        }
+    }
+
+    /** Whether a stream is stored as a {@link #KIND_DRY_RIVER}. */
+    public boolean hasDryRivers() {
+        if (kind != null) for (byte k : kind) if (k == KIND_DRY_RIVER) return true;
+        return false;
+    }
+
+    /** Whether the bed of this stream is dry: a dry river, a paleochannel, or a wetland without depth. */
+    public boolean isDry(int stream) {
+        return kind != null && dry(kind[stream], start[stream + 1] > start[stream] && !(depth[start[stream]] > 0.0f));
+    }
+
+    private static boolean dry(byte kind, boolean shallow) {
+        return kind == KIND_PALEOCHANNEL || kind == KIND_DRY_RIVER || kind == KIND_WETLAND && shallow;
     }
 
     private static boolean endsOnParent(int[] start, float[] x, float[] z, float[] water, int s, int parent) {
@@ -233,7 +303,8 @@ public final class ChannelVectors {
     public long bytes() {
         return 4L * (start.length + x.length * 5L + order.length * 2L + lakeLevel.length + lakeNodes.length + cellStart.length
             + cellSegment.length) + end.length + (kind == null ? 0L : kind.length * 9L)
-            + (shoulder == null ? 0L : 4L * shoulder.length) + (deltas == null ? 0L : deltas.bytes());
+            + (shoulder == null ? 0L : 4L * shoulder.length) + (deltas == null ? 0L : deltas.bytes())
+            + (table == null ? 0L : table.bytes());
     }
 
     // At admission neither an area ratio nor THIN_MAX_LENGTH bounds the resampled
@@ -292,6 +363,8 @@ public final class ChannelVectors {
         long streams = retainedBytes(vectors.x.length, vectors.streamCount, vectors.lakeCount, vectors.shoulder != null,
             vectors.kind != null, vectors.readerCache != null,
             actualVectorIndexBytes(vectors.cellStart.length - 1, vectors.cellSegment.length));
+        if (vectors.readerCache != null) streams += vectors.readerCache.bytes() - 32;
+        if (vectors.table != null) streams = Math.addExact(streams, vectors.table.bytes());
         return vectors.deltas == null ? streams : Math.addExact(streams, vectors.deltas.bytes());
     }
 
@@ -327,6 +400,17 @@ public final class ChannelVectors {
 
     static double bankReach(ReadParameters rp, double w, double halfWidth) {
         return halfWidth + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks) + rp.waterSearch + 1.0;
+    }
+
+    /** Twice the ordinary shore reach, where the overlay stops using the distance. One extra block covers the ring. */
+    static final double OLD_SHORE = 2 * new ReadParameters().lakeShoreReach;
+
+    static boolean oldChannel(boolean tableIndex, byte kind) {
+        return tableIndex && kind != KIND_ACTIVE && kind != KIND_DRY_RIVER;
+    }
+
+    static double oldReach(ReadParameters rp, double width, boolean dry) {
+        return RiverSection.halfWidth(width, rp.minHalfWidth) + (dry ? 1 : OLD_SHORE + 1);
     }
 
     /** Float stations used by both the writer and terminal checks. The latter vary depth as they cut the bed. */
@@ -426,6 +510,7 @@ public final class ChannelVectors {
                 if (q + 1 < full) pinned.set(q + 1);
             }
         }
+        if (RiverPieces.MOUTHS.on() && RiverPieces.TYPES.on()) DryRivers.pin(net.streams, fullStart, pinned);
         if (net.params.c4Hydraulics) {
             for (int s = 0; s < active; s++) {
                 var stream = net.streams.get(s);
@@ -443,6 +528,16 @@ public final class ChannelVectors {
             int r = receiving[s];
             if (r < 0) continue;
             int lastQ = fullStart[s + 1] - 1;
+            if (s < active && net.streams.get(s).forkStation >= 0) {
+                int fork = fullStart[r] + net.streams.get(s).forkStation;
+                pinned.set(fork);
+                int first = fullStart[s];
+                // Thinning can turn a gradual arc into two straight reaches meeting at a corner.
+                for (int q = first + 1; q < lastQ; q++) pinned.set(q);
+                fwater[first] = fwater[fork];
+                // The parent's stored running minimum can be lower than the drawn start of the arm.
+                for (int q = first + 1; q <= lastQ && fwater[q] > fwater[first]; q++) fwater[q] = fwater[first];
+            }
             for (int q = fullStart[r]; q < fullStart[r + 1]; q++) {
                 if (fx[q] == fx[lastQ] && fz[q] == fz[lastQ]) pinned.set(q);
             }
@@ -487,17 +582,29 @@ public final class ChannelVectors {
         for (int k = 0; k < st.lakeCount; k++) lakeLevel[k] = st.lakeLevel[k];
         for (int i = st.lakeId.next(0); i < st.lattice.size; i = st.lakeId.next(i + 1)) lakeNodes[st.lakeId.get(i)]++;
 
+        boolean table = rp.riverTable || RiverPieces.table();
         Lattice lat = st.lattice;
         int cellsX = (int) Math.ceil((lat.width - 1) * lat.spacing / INDEX_CELL) + 1;
         int cellsZ = (int) Math.ceil((lat.height - 1) * lat.spacing / INDEX_CELL) + 1;
+        return index(rp, start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel, lakeNodes, originX, originZ,
+            cellsX, cellsZ, shoulder, table, null, null);
+    }
+
+    static ChannelVectors index(ReadParameters rp, int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width,
+                                int[] order, int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel,
+                                int[] lakeNodes, double originX, double originZ, int cellsX, int cellsZ, float[] shoulder,
+                                boolean table, int[] source, RiverTable rows) {
+        int streams = order.length;
         int[] count = new int[Math.addExact(Math.multiplyExact(cellsX, cellsZ), 1)];
         for (int pass = 0; pass < 2; pass++) {
             int direction = pass == 0 ? 1 : -1;
             int[] seg = pass == 1 ? new int[count[cellsX * cellsZ]] : null;
             for (int s = pass == 0 ? 0 : streams - 1; s >= 0 && s < streams; s += direction) {
                 int first = start[s], last = start[s + 1] - 2;
+                boolean old = kind != null && oldChannel(table, kind[s]);
                 for (int q = pass == 0 ? first : last; q >= first && q <= last; q += direction) {
-                    double r = reach(rp, Math.max(width[q], width[q + 1]));
+                    double widest = RiverSection.widest(width, q, table);
+                    double r = old ? oldReach(rp, widest, dry(kind[s], !(depth[first] > 0))) : reach(rp, widest);
                     int ax = Math.max(0, (int) Math.floor((Math.min(x[q], x[q + 1]) - r - originX) / INDEX_CELL));
                     int bx = Math.min(cellsX - 1, (int) Math.floor((Math.max(x[q], x[q + 1]) + r - originX) / INDEX_CELL));
                     int az = Math.max(0, (int) Math.floor((Math.min(z[q], z[q + 1]) - r - originZ) / INDEX_CELL));
@@ -518,7 +625,7 @@ public final class ChannelVectors {
                 System.arraycopy(count, 1, count, 0, count.length - 1);
                 count[count.length - 1] = seg.length;
                 return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel,
-                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache(), null);
+                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache(source), null, rows, table);
             }
         }
         throw new IllegalStateException();

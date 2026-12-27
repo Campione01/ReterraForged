@@ -87,7 +87,7 @@ final class PlacementRows {
 		Size blocks = layout.blocks(), padded = Size.chunks(layout.tileSize(), layout.borderChunks());
 		int side = blocks.size(), width = lastX - firstX + 1;
 		long left = bytes - KEPT * width * arrayBytes((long) Float.BYTES * side * side);
-		long lane = PlacementHeights.laneBytes(blocks.total());
+		long lane = PlacementHeights.laneBytes(blocks.total(), terrain.preset.filters().erosion.isPhacelle());
 		if (left < lane) return null;
 		int lanes = (int) Math.min(Math.min(workers.threads(), width), left / lane);
 		// The chunks of two rows of tiles. Fewer mean that some are sampled again.

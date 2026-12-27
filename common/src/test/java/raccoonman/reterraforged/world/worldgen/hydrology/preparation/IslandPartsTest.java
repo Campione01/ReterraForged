@@ -2,28 +2,42 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
+
 import static org.junit.jupiter.api.Assertions.*;
+import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles.arrayBytes;
 
 class IslandPartsTest {
+	// GraphAdmissionFixture reads the preset's registries even when no terrain is sampled.
+	@BeforeAll
+	static void bootstrap() { TestContexts.bootstrapMinecraft(); }
+
 	@Test
 	void fastStackExcessIncludesAllSimultaneousColumnsAndRetiresWithoutRechecking() {
 		int nodes = 73 * 73;
-		long coarse = SolveBackends.FAST_BYTES_PER_NODE * (long) nodes, stack = 2_216_544L;
-		long extra = stack + 40L * nodes - coarse;
+		long coarse = SolveBackends.FAST_BYTES_PER_NODE * (long) nodes;
+		long traversal = FlowRouting.stackGrowthBytes(nodes) + 10L * Float.BYTES * nodes;
+		long extra = traversal - coarse;
+		long starts = RiverPieces.STARTS.on() ? arrayBytes(Long.BYTES * Math.ceilDiv((long) nodes, Long.SIZE)) : 0;
 		try (var fixture = new GraphAdmissionFixture((34L << 20) + extra)) {
 			var owner = (LandmassPreparation.HeapAllowance) fixture.publication();
-			var sink = owner.fastGrants(nodes);
 			long base = fixture.reservations.reserved();
+			var sink = owner.fastGrants(nodes);
+			// The start mask and the traversal pages take turns in the same window.
+			assertEquals(base + starts, fixture.reservations.reserved());
 			sink.accept(coarse - 1);
-			assertEquals(base, fixture.reservations.reserved());
-			sink.accept(40L * nodes + stack);
+			assertEquals(base + starts, fixture.reservations.reserved());
+			sink.accept(traversal);
 			assertEquals(base + extra, fixture.reservations.reserved());
-			assertThrows(LandmassPreparation.HeapRefusal.class, () -> sink.accept(40L * nodes + stack + 1));
+			assertThrows(LandmassPreparation.HeapRefusal.class, () -> sink.accept(traversal + 1));
 			fixture.free.set(0);
 			sink.accept(0);
-			assertEquals(base, fixture.reservations.reserved());
+			assertEquals(base + starts, fixture.reservations.reserved());
 		}
 	}
 

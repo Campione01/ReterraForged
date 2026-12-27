@@ -1,7 +1,18 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.hermite;
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.menger;
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.rounded;
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.segmentsCross;
+import static raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.spline;
+
 import java.util.ArrayList;
 import java.util.List;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.Grid;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.Line;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.MeshBuffer;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PlanformGeometry.Rows;
 
 /**
  * The planform evolution of one stream (see {@link Planform}). The drawn line is cut into active windows between fixed
@@ -10,7 +21,7 @@ import java.util.List;
  * that area and node position follow a vertex wherever it moves, and their position along the valley (v, the nearest vertex
  * of the unmeandered line): the activity of a vertex is that of its place in the valley, and its level is the level the
  * stream has at that place, taken as a running minimum down the window, so it never rises and never stands above the
- * valley floor the line has moved onto.
+ * valley floor the line has moved onto. Everything about the ground is asked of a {@link PlanformLand}.
  */
 final class PlanformStream {
     /** Activity below this does not open a window. */
@@ -18,7 +29,11 @@ final class PlanformStream {
     /** Both neck points of a cutoff need at least this activity. */
     static final double ACT_CUT = 0.05;
 
-    final Planform.Run run;
+    final PlanformLand land;
+    final int iterations;
+    /** The line moves over the relief before the erosion: its new vertices are traced to the drawn ones and its cutoffs do
+     * not count. */
+    final boolean oldSurface;
     final Planform.Parameters p;
     final ChannelNetwork.Parameters np;
     final int k;
@@ -34,176 +49,16 @@ final class PlanformStream {
     double widest;
     final List<Line> lines = new ArrayList<>();
     Grid fixed;
+    private Grid moving;
+    private final CourseSearch candidates = new CourseSearch();
+    private final MeshBuffer buffer;
     boolean[] inWindow;
-
-    /** One active window: the coarse evolving polyline between two fixed anchors (drawn vertices a and b). */
-    static final class Line {
-        int a, b;
-        int m;
-        double[] x, z, t;
-        /** Per vertex: the nearest vertex of the unmeandered line (followed as the vertex moves). */
-        int[] v;
-        /** Per vertex, refreshed after every re-mesh: width, activity x heterogeneity, level, the largest distance from
-         * the unmeandered line (the funnel), and how freely the vertex may be straightened (0 at the anchors). */
-        double[] wv, ev, lv, fv, mv;
-        boolean[] hold;
-        /** Points of the drawn line one mesh step beyond either anchor: the neighbours of the end vertices. */
-        double px, pz, qx, qz;
-        /** Upstream memory arriving at vertex 0, from the fixed line above the window. */
-        double lag0;
-        double refWidth;
-        boolean cut;
-        /** The window ended shorter than drawn without a cutoff: it is handed on as revision 4 drew it. */
-        boolean asDrawn;
-        double[] cw, cs, lag, nx, nz, arcL;
-        boolean[] gone;
-        /** Hand-over to 5d: the lattice nodes the window's band has lain on so far. */
-        final NodeSet swept = new NodeSet();
-
-        void ensure(int size) {
-            if (x != null && x.length >= size) return;
-            int cap = Math.max(size, x == null ? 64 : x.length * 2);
-            x = grow(x, cap);
-            z = grow(z, cap);
-            t = grow(t, cap);
-            v = v == null ? new int[cap] : java.util.Arrays.copyOf(v, cap);
-            wv = new double[cap];
-            ev = new double[cap];
-            lv = new double[cap];
-            fv = new double[cap];
-            mv = new double[cap];
-            cw = new double[cap];
-            cs = new double[cap];
-            lag = new double[cap];
-            nx = new double[cap];
-            nz = new double[cap];
-            arcL = new double[cap];
-            hold = hold == null ? new boolean[cap] : java.util.Arrays.copyOf(hold, cap);
-            gone = new boolean[cap];
-        }
-
-        static double[] grow(double[] a, int cap) {
-            double[] b = new double[cap];
-            if (a != null) System.arraycopy(a, 0, b, 0, a.length);
-            return b;
-        }
-    }
-
-    /** A set of lattice nodes (open addressing; node + 1 is stored, 0 is an empty slot). */
-    static final class NodeSet {
-        int[] keys = new int[256];
-        int size;
-
-        void add(int node) {
-            if (2 * (size + 1) > keys.length) {
-                int[] old = keys;
-                keys = new int[old.length * 2];
-                size = 0;
-                for (int v : old) if (v != 0) put(v);
-            }
-            put(node + 1);
-        }
-
-        private void put(int v) {
-            int mask = keys.length - 1;
-            int slot = (v * 0x9E3779B1) >>> (32 - Integer.numberOfTrailingZeros(keys.length));
-            while (keys[slot] != 0) {
-                if (keys[slot] == v) return;
-                slot = (slot + 1) & mask;
-            }
-            keys[slot] = v;
-            size++;
-        }
-    }
-
-    /** Points in square cells, for neighbour queries within one cell size. */
-    static final class Grid {
-        final double cell;
-        int[] head;
-        int[] next = new int[256];
-        int[] cx = new int[256];
-        int[] cz = new int[256];
-        double[] x = new double[256];
-        double[] z = new double[256];
-        int[] line = new int[256];
-        int[] index = new int[256];
-        int count;
-        int mask;
-
-        Grid(double cell, int expected) {
-            this.cell = cell;
-            int size = 64;
-            while (size < expected * 2) size <<= 1;
-            head = new int[size];
-            mask = size - 1;
-            java.util.Arrays.fill(head, -1);
-        }
-
-        static int hash(int cx, int cz) {
-            int h = cx * 0x9E3779B1 + cz * 0x85EBCA6B;
-            h ^= h >>> 15;
-            return h;
-        }
-
-        int cellOf(double v) {
-            return (int) Math.floor(v / cell);
-        }
-
-        void add(double px, double pz, int ln, int idx) {
-            add(cellOf(px), cellOf(pz), px, pz, ln, idx);
-        }
-
-        void addSegment(double ax, double az, double bx, double bz, int ln, int idx) {
-            for (int cz = cellOf(Math.min(az, bz)); cz <= cellOf(Math.max(az, bz)); cz++) {
-                for (int cx = cellOf(Math.min(ax, bx)); cx <= cellOf(Math.max(ax, bx)); cx++) {
-                    add(cx, cz, ax, az, ln, idx);
-                }
-            }
-        }
-
-        private void add(int ccx, int ccz, double px, double pz, int ln, int idx) {
-            if (count == next.length) {
-                int cap = count * 2;
-                next = java.util.Arrays.copyOf(next, cap);
-                cx = java.util.Arrays.copyOf(cx, cap);
-                cz = java.util.Arrays.copyOf(cz, cap);
-                x = java.util.Arrays.copyOf(x, cap);
-                z = java.util.Arrays.copyOf(z, cap);
-                line = java.util.Arrays.copyOf(line, cap);
-                index = java.util.Arrays.copyOf(index, cap);
-            }
-            if (count * 2 > head.length) rehash();
-            int e = count++;
-            x[e] = px;
-            z[e] = pz;
-            line[e] = ln;
-            index[e] = idx;
-            cx[e] = ccx;
-            cz[e] = ccz;
-            int h = hash(ccx, ccz) & mask;
-            next[e] = head[h];
-            head[h] = e;
-        }
-
-        private void rehash() {
-            head = new int[head.length * 2];
-            mask = head.length - 1;
-            java.util.Arrays.fill(head, -1);
-            for (int e = 0; e < count; e++) {
-                int h = hash(cx[e], cz[e]) & mask;
-                next[e] = head[h];
-                head[h] = e;
-            }
-        }
-
-        int first(int ccx, int ccz) {
-            return head[hash(ccx, ccz) & mask];
-        }
-    }
 
     PlanformStream(Planform.Run run, int k, int seed, double[][] axis, double[][] drawn, Planform.StreamResult res) {
         this.axis = axis;
-        this.run = run;
+        this.land = new PlanformLand.OnLattice(run, k, drawn);
+        this.iterations = run.iterations;
+        this.oldSurface = run.oldSurface;
         this.p = run.p;
         this.np = run.np;
         this.k = k;
@@ -211,14 +66,30 @@ final class PlanformStream {
         this.d = drawn;
         this.res = res;
         this.n = drawn[0].length;
+        this.buffer = new MeshBuffer();
     }
 
-    double[][] run() {
-        if (n < 8 || run.iterations <= 0) return d;
+    PlanformStream(CourseLand land, int river, int seed, double[][] drawn, MeshBuffer buffer) {
+        this.buffer = buffer;
+        this.axis = land.axis;
+        this.land = land;
+        this.p = land.parameters;
+        this.np = land.rules.network;
+        this.iterations = p.iterations;
+        this.oldSurface = false;
+        this.k = river;
+        this.seed = seed;
+        this.d = drawn;
+        this.res = new Planform.StreamResult();
+        this.n = axis[0].length;
+    }
+
+    boolean prepare() {
+        if (n < 8 || iterations <= 0) return false;
         arc = ChannelNetwork.arc(d);
         w0 = new double[n];
         for (int q = 0; q < n; q++) {
-            w0[q] = run.baseWidth(d[3][q]);
+            w0[q] = land.width(q);
             widest = Math.max(widest, w0[q]);
         }
         act = activity();
@@ -227,7 +98,7 @@ final class PlanformStream {
             res.beforeZ = d[1].clone();
         }
         windows();
-        if (lines.isEmpty()) return d;
+        if (lines.isEmpty()) return false;
         res.evolved = true;
         res.windows = lines.size();
         for (Line l : lines) res.activeBefore += arc[l.b] - arc[l.a];
@@ -242,16 +113,26 @@ final class PlanformStream {
             if (inside && q > lines.get(li).a) continue;
             fixed.add(d[0][q], d[1][q], -1, q);
         }
-        int total = run.iterations;
+        return true;
+    }
+
+    void evolve() {
+        double cell = pairHold(widest, widest);
+        int total = iterations;
         for (int it = 1; it <= total; it++) {
-            for (Line l : lines) step(l);
+            for (Line l : lines) if (!(land instanceof GorgeLand gorge && gorge.stopped(l))) step(l);
             if (it % p.searchEvery == 0 || it == total) {
-                if (run.swept != null) for (Line l : lines) sweep(l);
+                for (Line l : lines) land.passes(l);
                 search(it, cell);
-                for (Line l : lines) remesh(l);
+                for (Line l : lines) if (!(land instanceof GorgeLand gorge && gorge.stopped(l))) remesh(l);
             }
         }
         if (p.joinWidths > 0.0) for (Line l : lines) join(l);
+    }
+
+    double[][] run() {
+        if (!prepare()) return d;
+        evolve();
         // A window that cut no loop and ends no longer than it was drawn has only lost bends: it keeps the drawing.
         for (int li = 0; li < lines.size(); li++) {
             Line l = lines.get(li);
@@ -266,51 +147,14 @@ final class PlanformStream {
             res.activeBefore -= arc[l.b] - arc[l.a];
         }
         if (res.keptAsDrawn == lines.size()) return d;
-        if (crosses(cell)) {
+        if (crosses(pairHold(widest, widest))) {
             res.reverted = true;
             res.cutoffs.clear();
             return d;
         }
-        double[][] out = assemble();
-        if (run.swept != null) for (Line l : lines) {
-            if (l.asDrawn) continue;
-            sweep(l);
-            for (int v : l.swept.keys) if (v != 0) run.swept[v - 1] = 1;
-        }
-        res.line = out;
-        if (run.oldSurface) {
-            res.cutoffs.clear();
-        } else if (run.deferRelicts) {
-            if (!res.cutoffs.isEmpty()) res.relictWidths = w0;
-        } else {
-            relicts(out);
-        }
-        return out;
-    }
-
-    /** Hand-over to 5d: adds the nodes of this stream's cell within half the band's width plus half a lattice spacing of
-     * the window's coarse line to the window's set. */
-    private void sweep(Line l) {
-        double s = run.spacing;
-        for (int i = 0; i + 1 < l.m; i++) {
-            double ax = l.x[i], az = l.z[i], bx = l.x[i + 1], bz = l.z[i + 1];
-            double r = 0.5 * Math.max(l.wv[i], l.wv[i + 1]) + 0.5 * s;
-            int u0 = Math.max(0, (int) Math.ceil((Math.min(ax, bx) - r - run.gridX) / s));
-            int u1 = Math.min(run.width - 1, (int) Math.floor((Math.max(ax, bx) + r - run.gridX) / s));
-            int v0 = Math.max(0, (int) Math.ceil((Math.min(az, bz) - r - run.gridZ) / s));
-            int v1 = Math.min(run.height - 1, (int) Math.floor((Math.max(az, bz) + r - run.gridZ) / s));
-            double dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
-            for (int v = v0; v <= v1; v++) {
-                for (int u = u0; u <= u1; u++) {
-                    int node = v * run.width + u;
-                    if (run.owner[node] != k) continue;
-                    double px = run.gridX + u * s - ax, pz = run.gridZ + v * s - az;
-                    double t = len2 > 0.0 ? Math.max(0.0, Math.min(1.0, (px * dx + pz * dz) / len2)) : 0.0;
-                    double ex = px - t * dx, ez = pz - t * dz;
-                    if (ex * ex + ez * ez <= r * r) l.swept.add(node);
-                }
-            }
-        }
+        res.line = assemble();
+        land.leave(lines, w0, res);
+        return res.line;
     }
 
     // ----------------------------------------------------------------------------------------------------- activity
@@ -324,7 +168,8 @@ final class PlanformStream {
     private double[] activity() {
         double[] raw = new double[n];
         double[] quarter = new double[n];
-        double[][] nrm = ChannelNetwork.normals(d);
+        boolean course = land instanceof CourseLand;
+        double[][] nrm = course ? null : ChannelNetwork.normals(d);
         double total = arc[n - 1];
         boolean survey = p.survey;
         if (survey) {
@@ -333,37 +178,36 @@ final class PlanformStream {
             res.surveyRock = new double[n];
             res.surveyAlluvial = new double[n];
         }
-        double[] fpSum = new double[n + 1];
-        for (int q = 0; q < n; q++) fpSum[q + 1] = fpSum[q] + d[4][q];
+        double[] fpSum = course ? null : new double[n + 1];
+        if (!course) for (int q = 0; q < n; q++) fpSum[q + 1] = fpSum[q] + d[4][q];
         for (int q = 0; q < n; q++) {
             double w = w0[q];
             double lambda = np.meanderWavelengthWidths * w;
             quarter[q] = p.gateSmoothWavelengths * lambda;
             double slope = ChannelNetwork.slopeOver(d[2], arc, q, lambda);
+            if (land instanceof CourseLand stations) {
+                raw[q] = stations.activity(q, slope);
+                if (w >= 24 && slope < 0.01 && !(stations instanceof GorgeLand)) {
+                    // A broad floodplain can erode on one side alone. A high bank opposite it still limits each move.
+                    double plain = Planform.smooth((stations.left[q] + stations.right[q]) / w - 6);
+                    double free = Planform.smooth((Math.max(stations.freeLeft[q], stations.freeRight[q]) / w - 2) / 3);
+                    raw[q] *= 1 + 2 * plain * free * Planform.smooth((0.01 - slope) / 0.006);
+                }
+                continue;
+            }
             double gs = np.meanderMaxSlope > 0.0 ? ChannelNetwork.clamp01((np.meanderMaxSlope - slope) / (0.25 * np.meanderMaxSlope)) : 0.0;
             double gw = ChannelNetwork.clamp01((w - 0.75 * p.minWidth) / (0.5 * p.minWidth));
-            int node = run.nodeAt(d[0][q], d[1][q]);
-            double gr = node < 0 ? 0.0 : ChannelNetwork.clamp01((run.rock[node] - p.rockHard) / (p.rockSoft - p.rockHard));
+            double gr = land.softness(q);
             int lo = Math.max(0, q - 6);
             int hi = Math.min(n - 1, q + 6);
             double fp = (fpSum[hi + 1] - fpSum[lo]) / (hi - lo + 1);
-            double ga = ChannelNetwork.clamp01((fp - 0.5 * p.alluvialShare) / (0.5 * p.alluvialShare));
-            if (run.oldSurface) {
-                gr = 1.0;
-                ga = 1.0;
-            }
+            double ga = land.looseness(fp);
             double g = gs * gw * gr * ga;
-            if (run.eligible != null) {
-                byte[] gate = run.eligible[k];
-                int i = (int) Math.floor(d[5][q] + 0.5);
-                if (i < 0 || i >= gate.length || gate[i] == 0 || w < 8.0) g = 0.0;
-            }
-            if (run.pinnedVertices != null && run.pinnedVertices[k] != null && run.pinnedVertices[k][q]) g = 0.0;
+            if (!land.mayMove(q) || land.pinned(q)) g = 0.0;
             double belt = Double.NaN;
             if (g > 0.0 || survey) {
-                double max = Math.min(p.corridorMaxNodes * run.spacing, Math.max(p.corridorMinBlocks, p.corridorWidths * w));
-                double left = run.reach(k, d[0][q], d[1][q], nrm[0][q], nrm[1][q], max);
-                double right = run.reach(k, d[0][q], d[1][q], -nrm[0][q], -nrm[1][q], max);
+                double left = land.floor(q, nrm[0][q], nrm[1][q]);
+                double right = land.floor(q, -nrm[0][q], -nrm[1][q]);
                 belt = (left + right) / w;
                 g *= ChannelNetwork.clamp01((belt - p.beltMinWidths) / (p.beltFullWidths - p.beltMinWidths));
             }
@@ -375,11 +219,13 @@ final class PlanformStream {
                 res.surveyAlluvial[q] = ga;
             }
         }
-        double[] a = ChannelNetwork.envelope(raw, arc, quarter);
+        boolean alluvial = course && !(land instanceof GorgeLand);
+        double[] a = alluvial ? CourseFilters.average(raw, arc, w0) : ChannelNetwork.envelope(raw, arc, quarter);
         for (int q = 0; q < n; q++) {
+            if (alluvial && (land.softness(q) == 0 || w0[q] < p.minWidth)) a[q] = 0;
             a[q] *= Planform.smooth(Math.min(arc[q], total - arc[q]) / (p.taperWidths * w0[q]));
         }
-        for (double f : run.junctions[k]) {
+        for (double f : land.junctions()) {
             // The vertices a tributary may join (param f .. f + 2, one node of margin either way) do not move.
             int qa = -1;
             int qb = -1;
@@ -402,9 +248,7 @@ final class PlanformStream {
                 a[q] *= Planform.smooth(s);
             }
         }
-        if (run.pinnedVertices != null && run.pinnedVertices[k] != null) {
-            for (int q = 0; q < a.length; q++) if (run.pinnedVertices[k][q]) a[q] = 0.0;
-        }
+        for (int q = 0; q < a.length; q++) if (land.pinned(q)) a[q] = 0.0;
         a[0] = 0.0;
         a[n - 1] = 0.0;
         if (survey) res.surveyActivity = a.clone();
@@ -428,6 +272,13 @@ final class PlanformStream {
             }
             double wRef = w0[(a + b) >>> 1];
             if (arc[b] - arc[a] < p.minWindowWavelengths * np.meanderWavelengthWidths * wRef) continue;
+            if (land instanceof CourseLand stations && !(land instanceof GorgeLand)) {
+                double mobile = 0;
+                for (int i = a + 1; i < b; i++) {
+                    if (stations.mayMove(i)) mobile += act[i] * (arc[i] - arc[i - 1]);
+                }
+                if (mobile < 0.5 * np.meanderWavelengthWidths * wRef) continue;
+            }
             lines.add(mesh(a, b, wRef));
         }
     }
@@ -437,17 +288,17 @@ final class PlanformStream {
 
     /** True when a vertex a tributary may join lies in a .. b. */
     private boolean pinned(int a, int b) {
-        if (run.pinnedVertices != null && run.pinnedVertices[k] != null) {
-            for (int q = a; q <= b; q++) if (run.pinnedVertices[k][q]) return true;
-        }
-        for (double f : run.junctions[k]) {
+        for (int q = a; q <= b; q++) if (land.pinned(q)) return true;
+        for (double f : land.junctions()) {
             for (int q = a; q <= b; q++) if (d[5][q] >= f - 1.0 && d[5][q] <= f + 3.0) return true;
         }
         return false;
     }
 
     double meshAt(double t) {
-        return Math.max(p.minMesh, p.meshWidths * Planform.lerp(w0, t));
+        double w = Planform.lerp(w0, t);
+        if (land instanceof CourseLand && !(land instanceof GorgeLand) && w < 8) return Math.min(w, 6.4);
+        return Math.max(p.minMesh, p.meshWidths * w);
     }
 
     /** Point of the drawn line at arc s (x, z, fractional vertex index); beyond either end the line continues as its
@@ -479,7 +330,7 @@ final class PlanformStream {
         out[2] = i + f;
     }
 
-    private Line mesh(int a, int b, double wRef) {
+    Line mesh(int a, int b, double wRef) {
         Line l = new Line();
         l.a = a;
         l.b = b;
@@ -554,20 +405,7 @@ final class PlanformStream {
             } else if (i == l.m - 1) {
                 v = l.b;
             } else {
-                double best = axisDistance(v, l.x[i], l.z[i]);
-                for (int moves = 0; moves < 4096; moves++) {
-                    double up = v > l.a ? axisDistance(v - 1, l.x[i], l.z[i]) : Double.MAX_VALUE;
-                    double down = v < l.b ? axisDistance(v + 1, l.x[i], l.z[i]) : Double.MAX_VALUE;
-                    if (down < best && down <= up) {
-                        v++;
-                        best = down;
-                    } else if (up < best) {
-                        v--;
-                        best = up;
-                    } else {
-                        break;
-                    }
-                }
+                v = nearest(axis, l, v, l.x[i], l.z[i]);
             }
             l.v[i] = v;
             if (d[2][v] < level) level = d[2][v];
@@ -576,7 +414,7 @@ final class PlanformStream {
             if (e > 0.0 && p.heterogeneity != 0.0) {
                 e *= Math.max(0.0, 1.0 + p.heterogeneity * (2.0 * ValueNoise.at(noiseSeed, l.x[i] / scale, l.z[i] / scale) - 1.0));
             }
-            l.ev[i] = e;
+            l.ev[i] = l.plugs == null ? e : e * l.plugs.softness(l.x[i], l.z[i]);
             l.fv[i] = 0.5 * l.wv[i] + p.funnelSlope * Math.min(arc[v] - arc[l.a], arc[l.b] - arc[v]);
         }
         double along = 0.0;
@@ -615,51 +453,31 @@ final class PlanformStream {
         refresh(l);
     }
 
-    /** Vertices i0 + 1 .. i1 - 1 onto the cubic from vertex i0 (direction ax, az) to vertex i1 (direction bx, bz), each at
-     * the share of the stretch it had along the line. */
-    private static void hermite(Line l, int i0, int i1, double ax, double az, double bx, double bz, double[] along) {
-        double cx = l.x[i1] - l.x[i0];
-        double cz = l.z[i1] - l.z[i0];
-        double chord = Math.sqrt(cx * cx + cz * cz);
-        double la = Math.sqrt(ax * ax + az * az);
-        double lb = Math.sqrt(bx * bx + bz * bz);
-        double span = along[i1] - along[i0];
-        if (!(chord > 0.0) || !(la > 0.0) || !(lb > 0.0) || !(span > 0.0)) return;
-        // Both directions along the chord: the stretch already runs straight into its anchor (a straight line stays exact).
-        if (Math.abs(ax * cz - az * cx) <= 1e-12 * la * chord && Math.abs(bx * cz - bz * cx) <= 1e-12 * lb * chord) return;
-        double m0x = ax / la * chord, m0z = az / la * chord, m1x = bx / lb * chord, m1z = bz / lb * chord;
-        double x0 = l.x[i0], z0 = l.z[i0], x1 = l.x[i1], z1 = l.z[i1];
-        for (int i = i0 + 1; i < i1; i++) {
-            double u = (along[i] - along[i0]) / span;
-            double u2 = u * u;
-            double u3 = u2 * u;
-            double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
-            double h10 = u3 - 2.0 * u2 + u;
-            double h01 = -2.0 * u3 + 3.0 * u2;
-            double h11 = u3 - u2;
-            l.x[i] = h00 * x0 + h10 * m0x + h01 * x1 + h11 * m1x;
-            l.z[i] = h00 * z0 + h10 * m0z + h01 * z1 + h11 * m1z;
+    static int nearest(double[][] axis, Line l, int v, double x, double z) {
+        double best = axisDistance(axis, v, x, z);
+        for (int moves = 0; moves < 4096; moves++) {
+            double up = v > l.a ? axisDistance(axis, v - 1, x, z) : Double.MAX_VALUE;
+            double down = v < l.b ? axisDistance(axis, v + 1, x, z) : Double.MAX_VALUE;
+            if (down < best && down <= up) {
+                v++;
+                best = down;
+            } else if (up < best) {
+                v--;
+                best = up;
+            } else {
+                break;
+            }
         }
+        return v;
     }
 
-    private double axisDistance(int v, double x, double z) {
+    private static double axisDistance(double[][] axis, int v, double x, double z) {
         double dx = axis[0][v] - x;
         double dz = axis[1][v] - z;
         return dx * dx + dz * dz;
     }
 
     // ----------------------------------------------------------------------------------------------------- migration
-
-    static double menger(double ax, double az, double qx, double qz, double bx, double bz) {
-        double ux = qx - ax;
-        double uz = qz - az;
-        double vx = bx - qx;
-        double vz = bz - qz;
-        double wx = bx - ax;
-        double wz = bz - az;
-        double den = Math.sqrt(ux * ux + uz * uz) * Math.sqrt(vx * vx + vz * vz) * Math.sqrt(wx * wx + wz * wz);
-        return den > 0.0 ? 2.0 * (ux * vz - uz * vx) / den : 0.0;
-    }
 
     /**
      * The driving curvature c / (1 + (c / sharpBend)^2): the dimensionless curvature itself in gentle bends, largest at
@@ -680,42 +498,26 @@ final class PlanformStream {
         int m = l.m;
         double[] x = l.x;
         double[] z = l.z;
-        for (int i = 0; i < m; i++) {
-            double ax = i > 0 ? x[i - 1] : l.px;
-            double az = i > 0 ? z[i - 1] : l.pz;
-            double bx = i < m - 1 ? x[i + 1] : l.qx;
-            double bz = i < m - 1 ? z[i + 1] : l.qz;
-            l.cw[i] = menger(ax, az, x[i], z[i], bx, bz) * l.wv[i];
-        }
+        PlanformGeometry.curvatures(l);
         double memory = l.lag0;
-        for (int i = 0; i < m; i++) {
-            double c = i > 0 && i < m - 1 ? 0.25 * l.cw[i - 1] + 0.5 * l.cw[i] + 0.25 * l.cw[i + 1] : l.cw[i];
-            l.cs[i] = c;
-            double ax = i > 0 ? x[i - 1] : l.px;
-            double az = i > 0 ? z[i - 1] : l.pz;
-            double len = Math.sqrt((x[i] - ax) * (x[i] - ax) + (z[i] - az) * (z[i] - az));
-            double a = len / (p.lagWidths * l.wv[i]);
-            memory = (memory + a * bend(c)) / (1.0 + a);
-            l.lag[i] = memory;
-        }
-        l.nx[0] = x[0];
-        l.nz[0] = z[0];
         l.nx[m - 1] = x[m - 1];
         l.nz[m - 1] = z[m - 1];
-        for (int i = 1; i < m - 1; i++) {
+        for (int i = 0; i < m - 1; i++) {
+            double c = i > 0 ? 0.25 * l.cw[i - 1] + 0.5 * l.cw[i] + 0.25 * l.cw[i + 1] : l.cw[i];
+            double w = l.wv[i], a = l.arcL[i] / (p.lagWidths * w);
+            double drive = bend(c);
+            memory = (memory + a * drive) / (1.0 + a);
             l.nx[i] = x[i];
             l.nz[i] = z[i];
             double e = l.ev[i];
-            if (l.hold[i]) continue;
-            double w = l.wv[i];
+            if (i == 0 || l.hold[i]) continue;
             double tx = x[i + 1] - x[i - 1];
             double tz = z[i + 1] - z[i - 1];
-            double tl = Math.sqrt(tx * tx + tz * tz);
+            double tl = l.chord[i];
             if (tl == 0.0) continue;
             // Two straightening terms beside the bend model: the part of the curvature that only this vertex has (a zigzag
             // of the mesh), and what a bend is tighter than tightBend. Together they never carry a vertex more than half
             // way to the chord of its neighbours, so they cannot overshoot whatever the spacing.
-            double c = l.cs[i];
             double over = c > p.tightBend ? c - p.tightBend : c < -p.tightBend ? c + p.tightBend : 0.0;
             // The straightening does not wait for the bank to be erodible: where the activity fades (toward an anchor, a
             // junction, harder rock) a bend the moving part leaves behind must still be able to open.
@@ -723,7 +525,7 @@ final class PlanformStream {
             double sag = 0.5 * Math.abs((x[i] - x[i - 1]) * tz - (z[i] - z[i - 1]) * tx) / tl;
             if (straighten > sag) straighten = sag;
             else if (straighten < -sag) straighten = -sag;
-            double move = straighten + p.rate * w * e * (p.local * bend(c) + p.lagged * l.lag[i]);
+            double move = straighten + p.rate * w * e * (p.local * drive + p.lagged * memory);
             if (move == 0.0) continue;
             double cap = p.maxStepWidths * w;
             if (move > cap) move = cap;
@@ -732,7 +534,7 @@ final class PlanformStream {
             double sign = move > 0.0 ? -1.0 : 1.0;
             double ux = sign * -tz / tl;
             double uz = sign * tx / tl;
-            double room = run.room(k, x[i], z[i], ux, uz, w);
+            double room = land.room(l, i, ux, uz);
             if (room == 0.0) continue;
             // The funnel: near an anchor a vertex may not leave the unmeandered line by more than half a width plus
             // funnelSlope times its distance from the anchor along the valley; moves back toward that line are free.
@@ -773,15 +575,66 @@ final class PlanformStream {
      * line) is held until the next search, so the line cannot cross itself.
      */
     private void search(int iteration, double cell) {
-        int count = 0;
-        for (Line l : lines) count += l.m;
-        Grid grid = new Grid(cell, count);
+        Grid grid = indexMesh(cell);
+        candidates.begin();
+        int heldCount = 0;
         for (int li = 0; li < lines.size(); li++) {
             Line l = lines.get(li);
+            int base = l.searchBase;
+            boolean any = false;
+            // The chord column is free until the next step. A failed gate already seen upstream
+            // holds this vertex only if it does not start a cutoff of its own.
+            for (int i = 1; i < l.m - 1; i++) {
+                double wi = l.wv[i];
+                candidates.collect(grid, fixed, grid.cx[base + i], grid.cz[base + i], li, base, i);
+                double reach = pairHold(wi, widest);
+                double limit = reach * reach;
+                int best = partner(l, i, wi, limit);
+                boolean held = candidates.held;
+                if (!held && best < 0) held = blocked(grid, li, l, i, wi, limit);
+                if (best >= 0) {
+                    if (land instanceof GorgeLand gorge) {
+                        gorge.stop(l);
+                        break;
+                    }
+                    if (candidates.canCut) {
+                        cut(l, i, best, candidates.bestDistance, iteration);
+                        for (int j = i + 1; j < best; j++) if (l.hold[j]) heldCount--;
+                        any = true;
+                        i = best - 1;
+                        continue;
+                    }
+                    held = true;
+                    if (!l.hold[best]) heldCount++;
+                    l.hold[best] = true;
+                }
+                if (held && !l.hold[i]) {
+                    l.hold[i] = true;
+                    heldCount++;
+                }
+            }
+            if (any) compact(l);
+        }
+        res.held = Math.max(res.held, heldCount);
+    }
+
+    private Grid indexMesh(double cell) {
+        int count = 0;
+        for (Line l : lines) count += l.m;
+        if (moving == null) moving = new Grid(cell, count);
+        else {
+            moving.count = 0;
+            java.util.Arrays.fill(moving.head, -1);
+        }
+        Grid grid = moving;
+        for (int li = 0; li < lines.size(); li++) {
+            Line l = lines.get(li);
+            l.searchBase = grid.count;
             l.arcL[0] = 0.0;
             for (int i = 0; i < l.m; i++) {
                 l.hold[i] = false;
                 l.gone[i] = false;
+                l.chord[i] = 0;
                 if (i > 0) {
                     double dx = l.x[i] - l.x[i - 1];
                     double dz = l.z[i] - l.z[i - 1];
@@ -790,77 +643,71 @@ final class PlanformStream {
                 grid.add(l.x[i], l.z[i], li, i);
             }
         }
-        for (int li = 0; li < lines.size(); li++) {
-            Line l = lines.get(li);
-            boolean any = false;
-            for (int i = 1; i < l.m - 1; i++) {
-                double wi = l.wv[i];
-                int cxi = grid.cellOf(l.x[i]);
-                int czi = grid.cellOf(l.z[i]);
-                int best = -1;
-                double bestD = 0.0;
-                boolean held = false;
-                for (int dz = -1; dz <= 1; dz++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        for (int e = grid.first(cxi + dx, czi + dz); e >= 0; e = grid.next[e]) {
-                            if (grid.cx[e] != cxi + dx || grid.cz[e] != czi + dz) continue;
-                            int lj = grid.line[e];
-                            int j = grid.index[e];
-                            Line o = lines.get(lj);
-                            if (lj == li && (j == i || l.gone[j])) continue;
-                            double ex = grid.x[e] - l.x[i];
-                            double ez = grid.z[e] - l.z[i];
-                            double dist = Math.sqrt(ex * ex + ez * ez);
-                            double wj = o.wv[j];
-                            if (dist >= pairHold(wi, wj)) continue;
-                            double between;
-                            if (lj == li) between = Math.abs(l.arcL[j] - l.arcL[i]);
-                            else if (lj > li) between = l.arcL[l.m - 1] - l.arcL[i] + arc[o.a] - arc[l.b] + o.arcL[j];
-                            else between = l.arcL[i] + arc[l.a] - arc[o.b] + o.arcL[o.m - 1] - o.arcL[j];
-                            if (between < p.neckArcRatio * dist || between < p.neckArcWidths * 0.5 * (wi + wj)) continue;
-                            if (lj != li) {
-                                held = true;
-                                continue;
-                            }
-                            if (j > i && dist < pairNeck(wi, wj)) {
-                                if (j > best) {
-                                    best = j;
-                                    bestD = dist;
-                                }
-                            } else if (!cuttable(l, Math.min(i, j), Math.max(i, j))) {
-                                held = true;
-                            }
-                        }
-                        for (int e = fixed.first(fixed.cellOf(l.x[i]) + dx, fixed.cellOf(l.z[i]) + dz); e >= 0; e = fixed.next[e]) {
-                            if (fixed.cx[e] != fixed.cellOf(l.x[i]) + dx || fixed.cz[e] != fixed.cellOf(l.z[i]) + dz) continue;
-                            int q = fixed.index[e];
-                            double ex = fixed.x[e] - l.x[i];
-                            double ez = fixed.z[e] - l.z[i];
-                            double dist = Math.sqrt(ex * ex + ez * ez);
-                            if (dist >= pairHold(wi, w0[q])) continue;
-                            double between = q <= l.a ? l.arcL[i] + arc[l.a] - arc[q] : l.arcL[l.m - 1] - l.arcL[i] + arc[q] - arc[l.b];
-                            if (between < p.neckArcRatio * dist || between < p.neckArcWidths * 0.5 * (wi + w0[q])) continue;
-                            held = true;
-                        }
-                    }
-                }
-                if (best >= 0) {
-                    if (cuttable(l, i, best)) {
-                        cut(l, i, best, bestD, iteration);
-                        any = true;
-                        i = best - 1;
-                        continue;
-                    }
-                    l.hold[i] = true;
-                    l.hold[best] = true;
-                }
-                if (held) l.hold[i] = true;
+        return grid;
+    }
+
+    /** Furthest downstream neck and the holds due to failed gates at this vertex. */
+    private int partner(Line l, int i, double wi, double limit) {
+        int best = -1;
+        candidates.held = l.chord[i] != 0;
+        double x = l.x[i], z = l.z[i], here = l.arcL[i];
+        for (int at = 0; at < candidates.movingCount; at++) {
+            int j = candidates.moving(at) - l.searchBase;
+            if (j <= i && j != 0) continue;
+            double wj = l.wv[j], between = Math.abs(l.arcL[j] - here);
+            if (between < p.neckArcWidths * 0.5 * (wi + wj)) continue;
+            double ex = l.x[j] - x, ez = l.z[j] - z;
+            double squared = ex * ex + ez * ez;
+            if (squared >= limit) continue;
+            double hold = pairHold(wi, wj);
+            // Only reject strictly beyond the squared bound. At the boundary the
+            // original comparison with the rounded square root still decides.
+            if (squared > hold * hold) continue;
+            double dist = Math.sqrt(squared);
+            if (dist >= hold || between < p.neckArcRatio * dist) continue;
+            boolean neck = j > i && dist < pairNeck(wi, wj);
+            boolean passes = cuttable(l, Math.min(i, j), Math.max(i, j));
+            if (neck && j > best) {
+                best = j;
+                candidates.bestDistance = dist;
+                candidates.canCut = passes;
             }
-            if (any) compact(l);
+            if (!passes) {
+                if (j > i) l.chord[j] = 1;
+                if (!neck) candidates.held = true;
+            }
         }
-        int held = 0;
-        for (Line l : lines) for (int i = 0; i < l.m; i++) if (l.hold[i]) held++;
-        res.held = Math.max(res.held, held);
+        return best;
+    }
+
+    /** Another window or a fixed reach can hold this vertex but never cut it. Stop at the first hold. */
+    private boolean blocked(Grid grid, int li, Line l, int i, double wi, double limit) {
+        for (int at = candidates.otherStart; at < candidates.otherEnd(); at++) {
+            int e = candidates.moving(at);
+            double ex = grid.x[e] - l.x[i], ez = grid.z[e] - l.z[i];
+            double squared = ex * ex + ez * ez;
+            if (squared >= limit) continue;
+            int lj = grid.line[e];
+            Line o = lines.get(lj);
+            int j = e - o.searchBase;
+            double wj = o.wv[j];
+            double between = lj > li ? l.arcL[l.m - 1] - l.arcL[i] + arc[o.a] - arc[l.b] + o.arcL[j]
+                : l.arcL[i] + arc[l.a] - arc[o.b] + o.arcL[o.m - 1] - o.arcL[j];
+            if (between < p.neckArcWidths * 0.5 * (wi + wj)) continue;
+            double dist = Math.sqrt(squared);
+            if (dist < pairHold(wi, wj) && between >= p.neckArcRatio * dist) return true;
+        }
+        for (int at = 0; at < candidates.fixedCount; at++) {
+            int q = candidates.fixed(at);
+            double ex = d[0][q] - l.x[i], ez = d[1][q] - l.z[i];
+            double squared = ex * ex + ez * ez;
+            if (squared >= limit) continue;
+            double dist = Math.sqrt(squared);
+            if (dist >= pairHold(wi, w0[q])) continue;
+            double between = q <= l.a ? l.arcL[i] + arc[l.a] - arc[q] : l.arcL[l.m - 1] - l.arcL[i] + arc[q] - arc[l.b];
+            if (between >= p.neckArcRatio * dist && between >= p.neckArcWidths * 0.5 * (wi + w0[q])) return true;
+        }
+        return false;
     }
 
     /** The gates of a cutoff from vertex i to vertex j of one window, the distance and arc tests apart. */
@@ -868,11 +715,7 @@ final class PlanformStream {
         if (act[l.v[i]] < ACT_CUT || act[l.v[j]] < ACT_CUT) return false;
         double drop = l.lv[i] - l.lv[j];
         if (drop > p.cutoffMaxDrop) return false;
-        // The shortcut crosses the neck: its middle must be floor of this stream (no wall, lake or other stream).
-        double x = 0.5 * (l.x[i] + l.x[j]);
-        double z = 0.5 * (l.z[i] + l.z[j]);
-        int node = run.nodeAt(x, z);
-        return node >= 0 && run.owner[node] == k && run.clear[node] > 0f;
+        return land.neck(l, i, j);
     }
 
     private void cut(Line l, int i, int j, double dist, int iteration) {
@@ -893,6 +736,11 @@ final class PlanformStream {
         c.loopZ = java.util.Arrays.copyOfRange(l.z, i, j + 1);
         c.loopT = java.util.Arrays.copyOfRange(l.t, i, j + 1);
         res.cutoffs.add(c);
+        if (land instanceof CourseLand stations) stations.log.trial(c, stations);
+        if (land instanceof CourseLand) {
+            if (l.plugs == null) l.plugs = new CoursePlugs();
+            l.plugs.leave(c);
+        }
         for (int q = i + 1; q < j; q++) l.gone[q] = true;
         l.cut = true;
     }
@@ -934,49 +782,11 @@ final class PlanformStream {
 
     // ----------------------------------------------------------------------------------------------------- mesh
 
-    /** Point at parameter u of the uniform Catmull-Rom segment from vertex i to vertex i + 1 of a polyline of m vertices. */
-    static void spline(double[] x, double[] z, int m, int i, double u, double px, double pz, double qx, double qz, double[] out) {
-        double x0 = i > 0 ? x[i - 1] : px;
-        double z0 = i > 0 ? z[i - 1] : pz;
-        double x3 = i + 2 < m ? x[i + 2] : qx;
-        double z3 = i + 2 < m ? z[i + 2] : qz;
-        double u2 = u * u;
-        double u3 = u2 * u;
-        out[0] = 0.5 * (2.0 * x[i] + (x[i + 1] - x0) * u + (2.0 * x0 - 5.0 * x[i] + 4.0 * x[i + 1] - x3) * u2
-            + (3.0 * x[i] - x0 - 3.0 * x[i + 1] + x3) * u3);
-        out[1] = 0.5 * (2.0 * z[i] + (z[i + 1] - z0) * u + (2.0 * z0 - 5.0 * z[i] + 4.0 * z[i + 1] - z3) * u2
-            + (3.0 * z[i] - z0 - 3.0 * z[i + 1] + z3) * u3);
-    }
-
-    /**
-     * Point at parameter u of the uniform cubic B-spline segment between vertex i and vertex i + 1 (control points i - 1
-     * to i + 2): the rounding of the coarse line. It does not pass through the vertices but its curvature is continuous,
-     * and it lies on the inner side of every bend by about a twentieth of a width.
-     */
-    static void rounded(double[] x, double[] z, int m, int i, double u, double px, double pz, double qx, double qz, double[] out) {
-        double x0 = i > 0 ? x[i - 1] : px;
-        double z0 = i > 0 ? z[i - 1] : pz;
-        double x3 = i + 2 < m ? x[i + 2] : qx;
-        double z3 = i + 2 < m ? z[i + 2] : qz;
-        double u2 = u * u;
-        double u3 = u2 * u;
-        double r = 1.0 - u;
-        double b0 = r * r * r;
-        double b1 = 3.0 * u3 - 6.0 * u2 + 4.0;
-        double b2 = -3.0 * u3 + 3.0 * u2 + 3.0 * u + 1.0;
-        out[0] = (b0 * x0 + b1 * x[i] + b2 * x[i + 1] + u3 * x3) / 6.0;
-        out[1] = (b0 * z0 + b1 * z[i] + b2 * z[i + 1] + u3 * z3) / 6.0;
-    }
-
     /** Keeps the spacing near the mesh width: vertices closer than 0.6 of it to the one before are dropped, gaps over 1.4 filled. */
-    private void remesh(Line l) {
+    void remesh(Line l) {
         int m = l.m;
-        double[] ox = java.util.Arrays.copyOf(l.x, m);
-        double[] oz = java.util.Arrays.copyOf(l.z, m);
-        double[] ot = java.util.Arrays.copyOf(l.t, m);
-        int[] ov = java.util.Arrays.copyOf(l.v, m);
-        boolean[] oh = java.util.Arrays.copyOf(l.hold, m);
-        double[] pt = new double[2];
+        buffer.capture(l);
+        double[] ox = buffer.x, oz = buffer.z, ot = buffer.t;
         int out = 1;
         int last = 0;
         for (int j = 1; j < m; j++) {
@@ -985,31 +795,37 @@ final class PlanformStream {
             double len = Math.sqrt(dx * dx + dz * dz);
             double target = meshAt(0.5 * (ot[last] + ot[j]));
             if (j < m - 1 && len < 0.6 * target) continue;
-            if (len > 1.4 * target && j == last + 1) {
-                int parts = (int) Math.ceil(len / target);
-                for (int s = 1; s < parts; s++) {
-                    double u = (double) s / parts;
-                    spline(ox, oz, m, last, u, l.px, l.pz, l.qx, l.qz, pt);
-                    l.ensure(out + 2);
-                    l.x[out] = pt[0];
-                    l.z[out] = pt[1];
-                    l.t[out] = ot[last] + u * (ot[j] - ot[last]);
-                    l.v[out] = ov[last];
-                    l.hold[out] = oh[last] || oh[j];
-                    out++;
-                }
-            }
+            if (len > 1.4 * target && j == last + 1) out = fillGap(l, last, out, (int) Math.ceil(len / target));
             l.ensure(out + 2);
-            l.x[out] = ox[j];
-            l.z[out] = oz[j];
-            l.t[out] = ot[j];
-            l.v[out] = ov[j];
-            l.hold[out] = oh[j];
+            // Only the prefix below out has been written, even when the line grew.
+            if (out != j) {
+                l.x[out] = ox[j];
+                l.z[out] = oz[j];
+                l.t[out] = ot[j];
+                l.v[out] = buffer.v[j];
+                l.hold[out] = buffer.hold[j];
+            }
             out++;
             last = j;
         }
         l.m = out;
         refresh(l);
+    }
+
+    private int fillGap(Line l, int last, int out, int parts) {
+        int j = last + 1;
+        for (int s = 1; s < parts; s++) {
+            double u = (double) s / parts;
+            spline(buffer.x, buffer.z, l.m, last, u, l.px, l.pz, l.qx, l.qz, buffer.point);
+            l.ensure(out + 2);
+            l.x[out] = buffer.point[0];
+            l.z[out] = buffer.point[1];
+            l.t[out] = buffer.t[last] + u * (buffer.t[j] - buffer.t[last]);
+            l.v[out] = buffer.v[last];
+            l.hold[out] = buffer.hold[last] || buffer.hold[j];
+            out++;
+        }
+        return out;
     }
 
     /** True when a coarse evolved segment crosses a non-neighbour on the evolved or drawn line. */
@@ -1065,31 +881,7 @@ final class PlanformStream {
         return false;
     }
 
-    static boolean segmentsCross(double ax, double az, double bx, double bz, double cx, double cz, double dx, double dz) {
-        double d1 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
-        double d2 = (bx - ax) * (dz - az) - (bz - az) * (dx - ax);
-        double d3 = (dx - cx) * (az - cz) - (dz - cz) * (ax - cx);
-        double d4 = (dx - cx) * (bz - cz) - (dz - cz) * (bx - cx);
-        return ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
-    }
-
     // ----------------------------------------------------------------------------------------------------- output
-
-    static final class Rows {
-        double[][] v = new double[6][256];
-        int m;
-
-        void add(double x, double z, double water, double area, double fp, double param) {
-            if (m == v[0].length) for (int a = 0; a < 6; a++) v[a] = java.util.Arrays.copyOf(v[a], m * 2);
-            v[0][m] = x;
-            v[1][m] = z;
-            v[2][m] = water;
-            v[3][m] = area;
-            v[4][m] = fp;
-            v[5][m] = param;
-            m++;
-        }
-    }
 
     /**
      * The stream as handed on: drawn vertices outside the windows exactly as they came, each window as its coarse line
@@ -1098,7 +890,7 @@ final class PlanformStream {
      */
     private double[][] assemble() {
         Rows r = new Rows();
-        ArrayList<Double> originalVertex = run.oldSurface ? new ArrayList<>() : null;
+        ArrayList<Double> originalVertex = oldSurface ? new ArrayList<>() : null;
         int cursor = 0;
         double[] pt = new double[2];
         double[] axisArc = ChannelNetwork.arc(axis);
@@ -1143,7 +935,7 @@ final class PlanformStream {
             int cuts = 0;
             for (Planform.Cutoff c : res.cutoffs) if (c.loopT[0] >= l.a && c.loopT[0] <= l.b) cuts++;
             res.windowInfo.add(new double[] { l.a, l.b, first, r.m - 1, l.refWidth, axisArc[l.b] - axisArc[l.a], arc[l.b] - arc[l.a],
-                after, run.oldSurface ? 0 : cuts });
+                after, oldSurface ? 0 : cuts });
             moved(l);
             cursor = l.b;
         }
@@ -1173,485 +965,5 @@ final class PlanformStream {
             res.movedSum += span * dist;
             res.movedMax = Math.max(res.movedMax, dist);
         }
-    }
-
-    // ----------------------------------------------------------------------------------------------------- relicts
-
-    /**
-     * Relict reaches from the cutoff records, youngest first. A loop is rounded like the line; its points are dropped on
-     * lake, sea or wall nodes, within (half band + bank zone of the stream line at its widest drawn width + own half width
-     * + 1) of the stream line as it ends, and within (half band + bank zone + own half width + 1) of a younger relict; runs of at least relictMinWidths widths are kept. A
-     * cut younger than openAge whose downstream neck is still within one width of the line keeps its downstream end and
-     * joins the line on a vertex (open branch, at that vertex level). The others: fill = age / relictLife; from 1 on the
-     * loop has no form left and gives no relict; dryness = fill / rain decides oxbow lake, wetland or dry paleochannel;
-     * the level of a wetted one is the downstream neck level at the cut, at most the lowest ground along the piece
-     * (centre and both band edges) less the freeboard.
-     */
-    static void finishRelicts(Planform.Run run, int stream, Planform.StreamResult res) {
-        if (res.relictWidths == null) return;
-        PlanformStream rewriter = new PlanformStream(run, stream, 0, null, res.line, res);
-        rewriter.w0 = res.relictWidths;
-        for (double width : rewriter.w0) rewriter.widest = Math.max(rewriter.widest, width);
-        rewriter.relicts(res.line);
-        res.relictWidths = null;
-    }
-
-    private void relicts(double[][] out) {
-        if (res.cutoffs.isEmpty()) return;
-        int m = out[0].length;
-        double cell = Math.max(16.0, 2.5 * widest + 8.0);
-        Grid lineGrid = new Grid(cell, m);
-        for (int q = 0; q < m; q++) lineGrid.add(out[0][q], out[1][q], 0, q);
-        Grid younger = new Grid(cell, 256);
-        List<double[]> youngerWidth = new ArrayList<>();
-        double[] pt = new double[2];
-        List<Planform.Relict> found = new ArrayList<>();
-        for (int ci = res.cutoffs.size() - 1; ci >= 0; ci--) {
-            Planform.Cutoff c = res.cutoffs.get(ci);
-            int cm = c.loopX.length;
-            double ax = 2.0 * c.loopX[0] - c.loopX[1];
-            double az = 2.0 * c.loopZ[0] - c.loopZ[1];
-            double bx = 2.0 * c.loopX[cm - 1] - c.loopX[cm - 2];
-            double bz = 2.0 * c.loopZ[cm - 1] - c.loopZ[cm - 2];
-            Rows dense = new Rows();
-            dense.add(c.loopX[0], c.loopZ[0], 0, Planform.lerp(w0, c.loopT[0]), 0, 0);
-            for (int i = 0; i + 1 < cm; i++) {
-                double dx = c.loopX[i + 1] - c.loopX[i];
-                double dz = c.loopZ[i + 1] - c.loopZ[i];
-                int parts = Math.max(1, (int) Math.ceil(Math.sqrt(dx * dx + dz * dz) / p.outSpacing));
-                for (int s = 1; s <= parts; s++) {
-                    double u = (double) s / parts;
-                    rounded(c.loopX, c.loopZ, cm, i, u, ax, az, bx, bz, pt);
-                    dense.add(pt[0], pt[1], 0, Planform.lerp(w0, c.loopT[i] + u * (c.loopT[i + 1] - c.loopT[i])), 0, 0);
-                }
-            }
-            int dm = dense.m;
-            double[] rx = dense.v[0];
-            double[] rz = dense.v[1];
-            double[] rw = dense.v[3];
-            boolean[] keep = new boolean[dm];
-            boolean[] soft = new boolean[dm];
-            int[] nearest = new int[dm];
-            java.util.Arrays.fill(nearest, -1);
-            for (int i = 0; i < dm; i++) {
-                int node = run.nodeAt(rx[i], rz[i]);
-                if (node < 0 || (run.flags[node] & (NodeFlags.WALL | NodeFlags.LAKE | NodeFlags.BASE)) != 0) continue;
-                nearest[i] = -1;
-                double nd = Double.MAX_VALUE;
-                boolean clipped = false;
-                boolean other = false;
-                int gx = lineGrid.cellOf(rx[i]);
-                int gz = lineGrid.cellOf(rz[i]);
-                for (int dz = -1; dz <= 1; dz++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        for (int e = lineGrid.first(gx + dx, gz + dz); e >= 0; e = lineGrid.next[e]) {
-                            if (lineGrid.cx[e] != gx + dx || lineGrid.cz[e] != gz + dz) continue;
-                            int q = lineGrid.index[e];
-                            double ex = out[0][q] - rx[i];
-                            double ez = out[1][q] - rz[i];
-                            double dist = Math.sqrt(ex * ex + ez * ez);
-                            if (dist < nd || (dist == nd && q < nearest[i])) {
-                                nd = dist;
-                                nearest[i] = q;
-                            }
-                            // the widest the band can be drawn there (the width variation of revision 4)
-                            double wa = (1.0 + np.widthVariation) * run.baseWidth(out[3][q]);
-                            if (dist < 0.5 * wa + run.bankZone(wa) + 0.5 * rw[i] + 1.0) clipped = true;
-                        }
-                        for (int e = younger.first(gx + dx, gz + dz); e >= 0; e = younger.next[e]) {
-                            if (younger.cx[e] != gx + dx || younger.cz[e] != gz + dz) continue;
-                            double wy = youngerWidth.get(younger.line[e])[younger.index[e]];
-                            double ex = younger.x[e] - rx[i];
-                            double ez = younger.z[e] - rz[i];
-                            if (Math.sqrt(ex * ex + ez * ez) < 0.5 * wy + run.bankZone(wy) + 0.5 * rw[i] + 1.0) other = true;
-                        }
-                    }
-                }
-                clipped |= other;
-                keep[i] = !clipped;
-                soft[i] = clipped && !other;
-            }
-            shortClips(keep, soft, rx, rz, rw, p.outSpacing);
-            double age = (double) (run.iterations - c.iteration) / run.iterations;
-            if (!(age < p.relictLife)) continue;
-            // An open branch: young, and the line still passes the downstream neck.
-            int tail = -1;
-            int join = -1;
-            if (age <= p.openAge) {
-                int e = dm - 1;
-                // The attached suffix may recover only points clipped by the active bank alone.
-                while (e >= 0 && !keep[e] && soft[e]) e--;
-                if (e >= 0 && keep[e] && nearest[dm - 1] >= 0) {
-                    int q = nearest[dm - 1];
-                    double ex = out[0][q] - rx[dm - 1];
-                    double ez = out[1][q] - rz[dm - 1];
-                    if (Math.sqrt(ex * ex + ez * ez) <= c.width) {
-                        tail = e;
-                        join = q;
-                    }
-                }
-            }
-            List<Planform.Relict> pieces = new ArrayList<>();
-            int i = 0;
-            while (i < dm) {
-                if (!keep[i]) {
-                    i++;
-                    continue;
-                }
-                int from = i;
-                while (i < dm && keep[i]) i++;
-                int to = i - 1;
-                boolean open = tail >= 0 && to == tail;
-                int count = to - from + 1 + (open ? dm - 1 - tail + 1 : 0);
-                double[] x = new double[count];
-                double[] z = new double[count];
-                double[] w = new double[count];
-                int o = 0;
-                for (int q = from; q <= to; q++, o++) {
-                    x[o] = rx[q];
-                    z[o] = rz[q];
-                    w[o] = rw[q];
-                }
-                if (open) {
-                    for (int q = tail + 1; q < dm; q++, o++) {
-                        x[o] = rx[q];
-                        z[o] = rz[q];
-                        w[o] = rw[q];
-                    }
-                    x[o] = out[0][join];
-                    z[o] = out[1][join];
-                    w[o] = rw[dm - 1];
-                }
-                double length = 0.0;
-                for (int q = 1; q < count; q++) length += Math.sqrt((x[q] - x[q - 1]) * (x[q] - x[q - 1]) + (z[q] - z[q - 1]) * (z[q] - z[q - 1]));
-                if (length < p.relictMinWidths * c.width) continue;
-                Planform.Relict rel = new Planform.Relict();
-                rel.stream = k;
-                rel.cutoff = c.index;
-                rel.age = age;
-                rel.x = x;
-                rel.z = z;
-                rel.width = w;
-                rel.length = length;
-                rel.depth = new double[count];
-                int mid = run.nodeAt(x[count / 2], z[count / 2]);
-                double rain = mid >= 0 ? run.rain[mid] : 1.0;
-                rel.fill = age / p.relictLife;
-                double dryness = rel.fill / rain;
-                if (open) {
-                    rel.kind = Planform.OPEN_BRANCH;
-                    rel.joinVertex = join;
-                    rel.level = out[2][join];
-                } else {
-                    rel.kind = dryness < p.oxbowFill ? Planform.OXBOW : dryness < p.wetlandFill ? Planform.WETLAND : Planform.PALEOCHANNEL;
-                    rel.level = c.level;
-                }
-                double lowest = Double.MAX_VALUE;
-                for (int q = 0; q < count; q++) {
-                    int a = Math.max(0, q - 1);
-                    int b = Math.min(count - 1, q + 1);
-                    double tx = x[b] - x[a];
-                    double tz = z[b] - z[a];
-                    double tl = Math.sqrt(tx * tx + tz * tz);
-                    lowest = Math.min(lowest, groundAt(x[q], z[q]));
-                    if (tl > 0.0) {
-                        double e = 0.5 * w[q] + 1.0;
-                        lowest = Math.min(lowest, groundAt(x[q] - tz / tl * e, z[q] + tx / tl * e));
-                        lowest = Math.min(lowest, groundAt(x[q] + tz / tl * e, z[q] - tx / tl * e));
-                    }
-                }
-                if (rel.kind != Planform.OPEN_BRANCH) rel.level = Math.min(rel.level, lowest - np.freeboard);
-                // Q9: one block of water only in a closed hollow. A wetland the ground no longer holds near the level it
-                // was cut at is no hollow: dry ground with a wetland surface (depth 0).
-                boolean dryWetland = rel.kind == Planform.WETLAND && c.level - rel.level > p.wetlandMaxLower;
-                for (int q = 0; q < count; q++) {
-                    double full = run.depthOf(w[q]);
-                    rel.depth[q] = rel.kind == Planform.WETLAND ? (dryWetland ? 0.0 : 1.0)
-                        : rel.kind == Planform.PALEOCHANNEL ? Math.max(1.0, Math.min(2.0, p.grooveShare * full)) : full;
-                }
-                pieces.add(rel);
-            }
-            for (Planform.Relict rel : pieces) {
-                int id = youngerWidth.size();
-                youngerWidth.add(rel.width);
-                for (int q = 0; q < rel.x.length; q++) younger.add(rel.x[q], rel.z[q], id, q);
-            }
-            // Pieces of one loop upstream first; loops oldest first in the result.
-            for (int q = pieces.size() - 1; q >= 0; q--) found.add(pieces.get(q));
-        }
-        for (int q = found.size() - 1; q >= 0; q--) res.relicts.add(found.get(q));
-    }
-
-    /**
-     * A clip shorter than one band width does not split a loop. A clip is known to one vertex spacing: its length is the
-     * distance between the kept vertices around it less one spacing, the band width the mean of theirs. The vertices of
-     * such a clip are kept where all are soft (clipped by the bank zone of the line alone); else the clip is widened at
-     * its downstream end until it is as long as the band is wide. Pieces a clip leaves have a spacing of ground between.
-     */
-    static void shortClips(boolean[] keep, boolean[] soft, double[] x, double[] z, double[] w, double spacing) {
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            int lo = -1;
-            for (int i = 0; i < keep.length && !changed; i++) {
-                if (!keep[i]) continue;
-                if (lo >= 0 && i > lo + 1 && Math.hypot(x[i] - x[lo], z[i] - z[lo]) - spacing < 0.5 * (w[lo] + w[i])) {
-                    boolean all = true;
-                    for (int q = lo + 1; q < i; q++) all &= soft[q];
-                    if (all) {
-                        for (int q = lo + 1; q < i; q++) keep[q] = true;
-                    } else {
-                        keep[i] = false;
-                        soft[i] = false;
-                    }
-                    changed = true;
-                }
-                lo = i;
-            }
-        }
-    }
-
-    private double groundAt(double x, double z) {
-        return run.nodeAt(x, z) < 0 ? Double.MAX_VALUE : run.ground(x, z);
-    }
-
-    static Planform.EpochMigration migrateEpoch(Round6Contracts.EpochKey key, Planform.EpochReach reach,
-            Planform.Parameters p, double activity, int iterations, Planform.EpochCorridor corridor) {
-        int n = reach.size();
-        if (iterations <= 0 || p.rate == 0 || p.migration == 0 || n < 3) {
-            return new Planform.EpochMigration(key, reach, reach, 0, 0, 0, false);
-        }
-        double[] x = new double[n], z = new double[n], nx = new double[n], nz = new double[n];
-        double[] cap = new double[n], spent = new double[n], curvature = new double[n];
-        for (int i = 0; i < n; i++) {
-            x[i] = reach.x(i);
-            z[i] = reach.z(i);
-            if (i > 0 && i + 1 < n && reach.anchor(i) == Round6Contracts.NO_KEY) {
-                cap[i] = Math.min(0.08 * reach.fullWidth(i),
-                    0.25 * Math.min(reach.segmentLength(i - 1), reach.segmentLength(i)));
-            }
-        }
-        for (int it = 0; it < iterations; it++) {
-            for (int i = 1; i + 1 < n; i++) {
-                curvature[i] = menger(x[i - 1], z[i - 1], x[i], z[i], x[i + 1], z[i + 1]) * reach.fullWidth(i);
-            }
-            double memory = 0.0;
-            boolean moved = false;
-            System.arraycopy(x, 0, nx, 0, n);
-            System.arraycopy(z, 0, nz, 0, n);
-            for (int i = 1; i + 1 < n; i++) {
-                double width = reach.fullWidth(i);
-                double local = 0.25 * curvature[i - 1] + 0.5 * curvature[i] + 0.25 * curvature[i + 1];
-                double a = Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]) / (p.lagWidths * width);
-                memory = (memory + a * epochBend(local, p.sharpBend)) / (1.0 + a);
-                if (spent[i] >= cap[i] || reach.looseCover(i) <= 0 || reach.bankResistance(i) >= 0.85) continue;
-                double tx = x[i + 1] - x[i - 1], tz = z[i + 1] - z[i - 1], tangent = Math.hypot(tx, tz);
-                if (!(tangent > 0)) continue;
-                double excess = local - Math.clamp(local, -p.tightBend, p.tightBend);
-                double straighten = -p.zigzag * (curvature[i] - local) - p.tightPenalty * excess;
-                double bank = (1.0 - reach.bankResistance(i)) * Math.min(1.0, reach.looseCover(i));
-                double move = p.rate * p.migration * activity * width * bank *
-                    (straighten + p.local * epochBend(local, p.sharpBend) + p.lagged * memory);
-                double room = cap[i] - spent[i];
-                double roundingRoom = Math.max(0.0, room - 2 * Math.max(Math.ulp(x[i]), Math.ulp(z[i])));
-                move = Math.clamp(move, -roundingRoom, roundingRoom);
-                if (move == 0.0) continue;
-                double dx = move * tz / tangent, dz = -move * tx / tangent;
-                double fraction = corridor.permittedMove(reach.reach, i, x[i], z[i], dx, dz);
-                if (!(fraction >= 0 && fraction <= 1)) throw new IllegalArgumentException("Invalid corridor move fraction");
-                nx[i] = x[i] + fraction * dx;
-                nz[i] = z[i] + fraction * dz;
-                double actual = Math.hypot(nx[i] - x[i], nz[i] - z[i]);
-                if (actual > room) {
-                    nx[i] = x[i];
-                    nz[i] = z[i];
-                    continue;
-                }
-                spent[i] += actual;
-                moved |= actual > 0;
-            }
-            if (!moved) break;
-            double[] xs = x, zs = z;
-            x = nx; z = nz; nx = xs; nz = zs;
-        }
-        int count = 0;
-        double max = 0.0, ratio = 0.0;
-        for (int i = 1; i + 1 < n; i++) {
-            double displacement = Math.hypot(x[i] - reach.x(i), z[i] - reach.z(i));
-            if (displacement == 0.0) continue;
-            count++;
-            max = Math.max(max, spent[i]);
-            ratio = Math.max(ratio, spent[i] / cap[i]);
-        }
-        if (count == 0) return new Planform.EpochMigration(key, reach, reach, 0, 0, 0, false);
-        if (!legalEpochLine(reach, corridor, x, z)) {
-            return new Planform.EpochMigration(key, reach, reach, 0, 0, 0, true);
-        }
-        return new Planform.EpochMigration(key, reach, reach.moved(x, z), count, max, ratio, false);
-    }
-
-    private static double epochBend(double c, double sharp) {
-        double r = c / sharp;
-        return c / (1.0 + r * r);
-    }
-
-    static boolean legalEpochLine(Planform.EpochReach reach, Planform.EpochCorridor corridor) {
-        double[] x = new double[reach.size()], z = new double[reach.size()];
-        for (int i = 0; i < reach.size(); i++) {
-            x[i] = reach.x(i);
-            z[i] = reach.z(i);
-        }
-        return legalEpochLine(reach, corridor, x, z);
-    }
-
-    private static boolean legalEpochLine(Planform.EpochReach reach, Planform.EpochCorridor corridor,
-            double[] x, double[] z) {
-        double cell = 8.0;
-        for (int i = 0; i + 1 < x.length; i++) {
-            cell = Math.max(cell, Math.hypot(x[i + 1] - x[i], z[i + 1] - z[i]));
-        }
-        Grid lines = new Grid(cell, x.length);
-        for (int i = 0; i + 1 < x.length; i++) {
-            double ax = x[i], az = z[i], bx = x[i + 1], bz = z[i + 1];
-            if ((ax == bx && az == bz) || !corridor.permitsSegment(reach, i, i + 1, ax, az, bx, bz)) return false;
-            for (int cz = lines.cellOf(Math.min(az, bz)); cz <= lines.cellOf(Math.max(az, bz)); cz++) {
-                for (int cx = lines.cellOf(Math.min(ax, bx)); cx <= lines.cellOf(Math.max(ax, bx)); cx++) {
-                    for (int e = lines.first(cx, cz); e >= 0; e = lines.next[e]) {
-                        if (lines.cx[e] != cx || lines.cz[e] != cz) continue;
-                        int j = lines.index[e];
-                        if (j + 1 == i) {
-                            if (onLine(ax, az, bx, bz, x[j], z[j]) || onLine(x[j], z[j], ax, az, bx, bz)) return false;
-                            continue;
-                        }
-                        if (epochIntersects(ax, az, bx, bz, x[j], z[j], x[j + 1], z[j + 1])) return false;
-                    }
-                }
-            }
-            lines.addSegment(ax, az, bx, bz, 0, i);
-        }
-        return true;
-    }
-
-    static boolean onLine(double ax, double az, double bx, double bz, double x, double z) {
-        return (bx - ax) * (z - az) == (bz - az) * (x - ax)
-            && x >= Math.min(ax, bx) && x <= Math.max(ax, bx) && z >= Math.min(az, bz) && z <= Math.max(az, bz);
-    }
-
-    static boolean epochIntersects(double ax, double az, double bx, double bz,
-            double cx, double cz, double dx, double dz) {
-        return segmentsCross(ax, az, bx, bz, cx, cz, dx, dz) ||
-            onLine(ax, az, bx, bz, cx, cz) || onLine(ax, az, bx, bz, dx, dz) ||
-            onLine(cx, cz, dx, dz, ax, az) || onLine(cx, cz, dx, dz, bx, bz);
-    }
-
-    @FunctionalInterface
-    interface CutoffCommit {
-        /** Store the proposal's archive and replacement together with its shared event receipt. */
-        boolean accept(Planform.EpochReach shortened, Round6Contracts.Span former, int first, int last);
-    }
-
-    record CutoffReport(java.util.List<Planform.EpochReach> reaches, double eligibleBlocks, int attempted, int committed) {}
-
-    static CutoffReport cutoffEpoch(java.util.List<Planform.EpochReach> eligible, Planform.Parameters p,
-            Planform.EpochCorridor corridor, Round6Contracts.History history, CutoffCommit commit) {
-        var reaches = Planform.orderedEligible(eligible);
-        double eligibleBlocks = 0;
-        for (var reach : reaches) eligibleBlocks += reach.length();
-        int attempts = 0, committed = 0;
-        for (int at = 0; at < reaches.size(); at++) {
-            if (attempts >= 64 || history.committedCount() >= history.limits().shared()) break;
-            var reach = reaches.get(at);
-            if (reach.size() < 5) continue;
-            var geometry = new NeckGeometry(reach, p);
-            for (int i = 1; i + 3 < reach.size() && attempts < 64; i++) {
-                if (history.committedCount() >= history.limits().shared()) break;
-                int j = geometry.partner(reach, p, i);
-                if (j < 0) continue;
-                if (!history.recordAttempt(Round6Contracts.EventKind.CUTOFF)) {
-                    return new CutoffReport(java.util.List.copyOf(reaches), eligibleBlocks, attempts, committed);
-                }
-                attempts++;
-                if (!legalShortcut(reach, p, corridor, i, j)) continue;
-                var shortened = reach.withoutBend(i, j);
-                int before = history.committedCount();
-                if (!commit.accept(shortened, reach.formerBend(i, j), i, j)) {
-                    if (history.committedCount() != before) throw new IllegalStateException("Refused cutoff consumed event budget");
-                    continue;
-                }
-                if (history.committedCount() != before + 1 ||
-                    history.event(before).kind() != Round6Contracts.EventKind.CUTOFF) {
-                    throw new IllegalStateException("Accepted cutoff has no shared event receipt");
-                }
-                reaches.set(at, shortened);
-                reach = shortened;
-                geometry = new NeckGeometry(reach, p);
-                committed++;
-            }
-        }
-        return new CutoffReport(java.util.List.copyOf(reaches), eligibleBlocks, attempts, committed);
-    }
-
-    private static final class NeckGeometry {
-        final double[] arc;
-        final int[] anchorCount;
-        final Grid positions;
-
-        NeckGeometry(Planform.EpochReach reach, Planform.Parameters p) {
-            arc = new double[reach.size()];
-            anchorCount = new int[reach.size() + 1];
-            double widest = 0;
-            for (int i = 0; i < reach.size(); i++) {
-                if (i > 0) arc[i] = arc[i - 1] + reach.segmentLength(i - 1);
-                anchorCount[i + 1] = anchorCount[i] + (reach.anchor(i) >= 0 ? 1 : 0);
-                widest = Math.max(widest, reach.fullWidth(i));
-            }
-            positions = new Grid(Math.max(1.0, neckLimit(p, widest)), reach.size());
-            for (int i = 1; i + 1 < reach.size(); i++) positions.add(reach.x(i), reach.z(i), 0, i);
-        }
-
-        int partner(Planform.EpochReach reach, Planform.Parameters p, int i) {
-            int cx = positions.cellOf(reach.x(i)), cz = positions.cellOf(reach.z(i)), partner = -1;
-            for (int dz = -1; dz <= 1; dz++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    for (int e = positions.first(cx + dx, cz + dz); e >= 0; e = positions.next[e]) {
-                        if (positions.cx[e] != cx + dx || positions.cz[e] != cz + dz) continue;
-                        int j = positions.index[e];
-                        if (j <= i + 1 || j <= partner || anchorCount[j] != anchorCount[i + 1]) continue;
-                        double width = 0.5 * (reach.fullWidth(i) + reach.fullWidth(j));
-                        double neck = Math.hypot(reach.x(j) - reach.x(i), reach.z(j) - reach.z(i));
-                        double length = arc[j] - arc[i];
-                        if (neck > 0 && neck < neckLimit(p, width) && length - neck >= width &&
-                            length >= p.neckArcRatio * neck && length >= p.neckArcWidths * width) partner = j;
-                    }
-                }
-            }
-            return partner;
-        }
-    }
-
-    private static double neckLimit(Planform.Parameters p, double width) {
-        return Math.max(p.neckWidths * width, width + p.neckGap);
-    }
-
-    private static boolean legalShortcut(Planform.EpochReach reach, Planform.Parameters p,
-            Planform.EpochCorridor corridor, int first, int last) {
-        double ax = reach.x(first), az = reach.z(first), bx = reach.x(last), bz = reach.z(last);
-        double drop = reach.water(first) - reach.water(last);
-        if (reach.looseCover(first) < 0.25 || reach.looseCover(last) < 0.25 || reach.bankResistance(first) >= 0.85 ||
-            reach.bankResistance(last) >= 0.85 || drop < 0 || drop > p.cutoffMaxDrop ||
-            drop > 0.10 * Math.hypot(bx - ax, bz - az) ||
-            !corridor.permitsSegment(reach, first, last, ax, az, bx, bz)) return false;
-        for (int j = 0; j + 1 < reach.size(); j++) {
-            if (j >= first && j < last) continue;
-            if (j == first - 1 || j == last) {
-                int away = j < first ? j : j + 1;
-                int shared = j < first ? first : last;
-                int opposite = j < first ? last : first;
-                if (onLine(ax, az, bx, bz, reach.x(away), reach.z(away)) ||
-                    onLine(reach.x(shared), reach.z(shared), reach.x(away), reach.z(away),
-                        reach.x(opposite), reach.z(opposite))) return false;
-            } else if (epochIntersects(ax, az, bx, bz, reach.x(j), reach.z(j), reach.x(j + 1), reach.z(j + 1))) return false;
-        }
-        return true;
     }
 }

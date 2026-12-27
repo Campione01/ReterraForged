@@ -12,6 +12,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GorgeRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
@@ -41,6 +42,7 @@ final class LakeRouting {
 		});
 		if (!pits.isEmpty()) throw pits.firstEntry().getValue();
 		Basins basins = connect(terrain, flow, control, true);
+		GorgeRouting.keep(terrain, flow);
 		flow.buildStack(terrain, rows);
 		return basins;
 	}
@@ -60,10 +62,10 @@ final class LakeRouting {
 			starts[lake + 1]++;
 			int root = spill[lake];
 			if (root < 0 || terrain.z[i] < terrain.z[root]) {
-				if (root >= 0) flow.receiver[root] = -1;
+				if (root >= 0) flow.receiver[root] = flow.direction[root] = -1;
 				spill[lake] = i;
 			} else {
-				flow.receiver[i] = -1;
+				flow.receiver[i] = flow.direction[i] = -1;
 			}
 			if (joinShore) {
 				for (int delta : offset) nearLake.set(i + delta);

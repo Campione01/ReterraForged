@@ -366,11 +366,9 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 		if (v.kind == null) return null;
 		boolean[] dry = null;
 		for (int s = 0; s < v.streamCount; s++) {
-			byte kind = v.kind[s];
-			int a = v.start[s], b = v.start[s + 1];
-			if (kind == ChannelVectors.KIND_PALEOCHANNEL || kind == ChannelVectors.KIND_WETLAND && b > a && !(v.depth[a] > 0.0F)) {
+			if (v.isDry(s)) {
 				if (dry == null) dry = new boolean[v.x.length];
-				for (int q = a; q < b; q++) dry[q] = true;
+				for (int q = v.start[s]; q < v.start[s + 1]; q++) dry[q] = true;
 			}
 		}
 		return dry;

@@ -13,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
+import java.util.function.IntToLongFunction;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -23,6 +24,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactSerializer;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.DomainArtifactSerializer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CoarseLandObservations;
@@ -36,7 +38,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 public final class GeodesicOwnershipCodec implements ArtifactSerializer<GeodesicOwnership> {
 	public static final int SEMANTIC_VERSION = GeodesicOwnership.RULE_VERSION;
 	public static final int MAXIMUM_BYTES = 512 * 1024 * 1024;
-	private static final int MAGIC = 0x47454F46, VERSION = 1;
+	private static final int MAGIC = 0x47454F46;
+	/** Form 1 lists every node with its source and distance. This build reads it and writes form 2, the runs of the nodes. */
+	private static final int NODE_ROWS_VERSION = 1, VERSION = 2;
+	private static final int SOURCE_BYTES = Long.BYTES + Integer.BYTES;
+	/** A run is three numbers of at least one byte: its steps in x and z from the start of the run before, and its nodes. */
+	private static final int LEAST_RUN_BYTES = 3;
+	/** The counts that size a read end before this offset of the payload. */
+	private static final int PREFIX_BYTES = 512;
 	private static final int MAX_NODES = CanonicalLandmassResolver.Limits.PRODUCTION.maxFineRegionNodes();
 	private static final int MAX_OBSERVATION_SIDE = Math.ceilDiv(CanonicalLandmassResolver.Limits.PRODUCTION.maxExtentBlocks() + 1536, 256) + 3;
 	private static final DomainArtifactSerializer DESCRIPTORS = new DomainArtifactSerializer();
@@ -70,7 +79,7 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 		this.requireBinding(ownership);
 		var region = ownership.region();
 		var observations = ownership.coarseObservations();
-		long tableBytes = regionTableBytes(region.coarseSourceCount(), region.nodeCount());
+		long tableBytes = regionTableBytes(region);
 		DataOutputStream out = new DataOutputStream(stream);
 		out.writeInt(MAGIC); out.writeInt(VERSION); out.writeInt(SEMANTIC_VERSION);
 		out.writeLong(this.seed); out.writeUTF(this.preset.value()); out.write(ownership.key().fingerprint().bytes());
@@ -79,6 +88,7 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 		out.writeInt(ownership.isolatedOwner() == null ? -1 : 0);
 		out.writeInt(observations.minX()); out.writeInt(observations.minZ()); out.writeInt(observations.width()); out.writeInt(observations.height());
 		out.writeInt(observations.wordCount());
+		out.writeInt(region.runCount());
 		if (out.size() + 8L * observations.wordCount() + tableBytes > MAXIMUM_BYTES) {
 			throw new IOException("Geodesic geometry exceeds its format bound");
 		}
@@ -93,9 +103,12 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 			if ((i & 1023) == 0) check();
 			out.writeLong(region.coarseSource(i)); out.writeInt(ownership.sourceOwnerOrdinal(i));
 		}
-		for (int i = 0; i < region.nodeCount(); i++) {
-			if ((i & 1023) == 0) check();
-			out.writeLong(region.node(i)); out.writeInt(region.sourceOrdinalAtNode(i)); out.writeInt(region.distanceStepsAtNode(i));
+		long previous = 0;
+		for (int run = 0; run < region.runCount(); run++) {
+			if ((run & 1023) == 0) check();
+			long start = region.runStart(run);
+			writeVarInt(out, stepX(previous, start)); writeVarInt(out, stepZ(previous, start)); writeVarInt(out, region.runNodes(run));
+			previous = start;
 		}
 	}
 
@@ -112,7 +125,7 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 		DataInputStream input = new DataInputStream(frame);
 		try {
 			if (input.readInt() != MAGIC) throw new ProtectedGeometryException("Not geodesic ownership geometry");
-			requireVersion(input.readInt(), VERSION, "format");
+			boolean rows = readForm(input);
 			requireVersion(input.readInt(), SEMANTIC_VERSION, "rule");
 			long seed = input.readLong();
 			IslandDomainFingerprint preset = new IslandDomainFingerprint(input.readUTF());
@@ -122,9 +135,10 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 			HydrologyBounds bounds = readBounds(input);
 			int nodes = input.readInt(), sources = input.readInt(), ownerCount = input.readInt(), isolated = input.readInt();
 			int minX = input.readInt(), minZ = input.readInt(), width = input.readInt(), height = input.readInt(), words = input.readInt();
-			long tableBytes = regionTableBytes(sources, nodes);
-			if (nodes < 1 || nodes > MAX_NODES || sources < 0 || sources > nodes || ownerCount < 0 || ownerCount > Math.max(1, sources)
-				|| isolated < -1 || isolated > 0 || isolated == 0 && (sources != 0 || ownerCount != 1)
+			int runs = rows ? nodes : input.readInt();
+			long tableBytes = leastRegionTableBytes(rows, sources, nodes, runs);
+			if (nodes < 1 || nodes > MAX_NODES || runs < 1 || runs > nodes || sources < 0 || sources > nodes
+				|| ownerCount < 0 || ownerCount > Math.max(1, sources) || isolated < -1 || isolated > 0 || isolated == 0 && (sources != 0 || ownerCount != 1)
 				|| width < 1 || height < 1 || width > MAX_OBSERVATION_SIDE || height > MAX_OBSERVATION_SIDE
 				|| words != Math.ceilDiv((long) width * height, Long.SIZE)
 				|| 8L * words + Integer.BYTES * (long) ownerCount + tableBytes > frame.remaining()) {
@@ -141,11 +155,17 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 				owners.add(readDescriptor(input, length));
 			}
 			int[] sourceOwners = new int[sources];
-			NodeTable table = new NodeTable(input, nodes);
-			GeodesicLandRegion region = GeodesicLandRegion.restore(nodes, sources,
-				i -> { if ((i & 1023) == 0) check(); return table.readLong(); },
-				i -> { long source = readLong(input); sourceOwners[i] = readInt(input); return source; },
-				i -> table.readInt(), i -> table.readInt(), ignored -> { });
+			IntToLongFunction sourceAt = i -> { long source = readLong(input); sourceOwners[i] = readInt(input); return source; };
+			GeodesicLandRegion region;
+			if (rows) {
+				NodeTable table = new NodeTable(input, nodes);
+				region = GeodesicLandRegion.restore(nodes, sources, i -> { if ((i & 1023) == 0) check(); return table.readLong(); }, sourceAt,
+					i -> table.readInt(), i -> table.readInt(), ignored -> { });
+			} else {
+				RunTable table = new RunTable(input);
+				region = GeodesicLandRegion.restoreMask(nodes, sources, runs, sourceAt,
+					i -> { if ((i & 1023) == 0) check(); return table.readStart(); }, i -> table.readNodes());
+			}
 			if (!bounds.equals(region.bounds())) throw new IOException("Geodesic bounds or trailing data is invalid");
 			if (frame.remaining() != 0) {
 				if (input.read() == -1) throw new EOFException();
@@ -170,6 +190,17 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 		return MAXIMUM_BYTES;
 	}
 
+	/** Verifies the envelope that a store holds under this codec's key, and returns the heap in bytes that reading it in full takes. */
+	public long requiredReadHeapBytes(HydrologyArtifactStore artifacts) throws IOException {
+		var prefix = new ByteArrayOutputStream(PREFIX_BYTES) {
+			@Override public synchronized void write(byte[] bytes, int offset, int length) {
+				super.write(bytes, offset, Math.min(length, PREFIX_BYTES - this.size()));
+			}
+		};
+		var envelope = artifacts.verifyRequired(Objects.requireNonNull(this.expected), prefix);
+		return this.requiredReadHeapBytes(envelope, prefix.toByteArray());
+	}
+
 	/** Envelope/prefix-only admission before typed restore allocates the geometry and its workspaces. */
 	public long requiredReadHeapBytes(ArtifactStreams.Header envelope, byte[] prefix) throws IOException {
 		long raw = envelope.uncompressedLength(), encoded = ArtifactStreams.HEADER_BYTES + (long) envelope.encodedLength();
@@ -178,21 +209,24 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 		DataInputStream input = new DataInputStream(frame);
 		try {
 			if (input.readInt() != MAGIC) throw new ProtectedGeometryException("Not geodesic ownership geometry");
-			requireVersion(input.readInt(), VERSION, "format"); requireVersion(input.readInt(), SEMANTIC_VERSION, "rule");
+			boolean rows = readForm(input);
+			requireVersion(input.readInt(), SEMANTIC_VERSION, "rule");
 			if (input.readLong() != this.seed || !input.readUTF().equals(this.preset.value())) throw new ProtectedGeometryException("Geodesic prefix belongs to another terrain world");
 			ArtifactKey declared = new ArtifactKey(ArtifactKind.DOMAIN, SEMANTIC_VERSION, fingerprint(input));
 			if (!declared.equals(envelope.key()) || this.expected != null && !this.expected.equals(declared)) throw new ProtectedGeometryException("Geodesic prefix has another key");
 			readBounds(input);
 			int nodes = input.readInt(), sources = input.readInt(), owners = input.readInt(), isolated = input.readInt();
 			input.readInt(); input.readInt();
-			int width = input.readInt(), height = input.readInt(), words = input.readInt();
-			long descriptors = raw - (prefix.length - frame.remaining()) - 8L * words - regionTableBytes(sources, nodes) - 4L * owners;
-			if (nodes < 1 || nodes > MAX_NODES || sources < 0 || sources > nodes || owners < 0 || owners > Math.max(1, sources)
+			int width = input.readInt(), height = input.readInt(), words = input.readInt(), runs = rows ? nodes : input.readInt();
+			// The part of the run table above its least size counts as descriptors, which are charged fourfold.
+			long descriptors = raw - (prefix.length - frame.remaining()) - 8L * words - leastRegionTableBytes(rows, sources, nodes, runs) - 4L * owners;
+			if (nodes < 1 || nodes > MAX_NODES || runs < 1 || runs > nodes || sources < 0 || sources > nodes || owners < 0 || owners > Math.max(1, sources)
 				|| isolated < -1 || isolated > 0 || isolated == 0 && (sources != 0 || owners != 1)
 				|| width < 1 || height < 1 || width > MAX_OBSERVATION_SIDE || height > MAX_OBSERVATION_SIDE
 				|| words != Math.ceilDiv((long) width * height, Long.SIZE) || descriptors < 0) throw new IOException("Invalid geodesic prefix counts");
+			long region = (rows ? 21L * nodes + 8L * sources : GeodesicLandRegion.restoreMaskBytes(nodes, sources, runs)) + 4L * sources;
 			// Primitive restore/closure workspaces, descriptor copies and object overhead, and source-free D7 nearest lookup.
-			long restore = Math.max(21L * nodes + 12L * sources, 16L * nodes + 16L * sources)
+			long restore = Math.max(region, 16L * nodes + 16L * sources)
 				+ 4L * descriptors + 1024L * owners + 16L * words + (sources == 0 ? 8L << 20 : 0L) + (128L << 10);
 			return Math.max(3L * encoded + raw, encoded + raw + restore) + (8L << 20);
 		} catch (IllegalArgumentException invalid) {
@@ -221,8 +255,77 @@ public final class GeodesicOwnershipCodec implements ArtifactSerializer<Geodesic
 		return descriptor;
 	}
 
-	private static long regionTableBytes(int sources, int nodes) {
-		return 12L * sources + (long) NodeTable.ROW_BYTES * nodes;
+	/** Whether the payload lists its nodes in rows. */
+	private static boolean readForm(DataInputStream input) throws IOException {
+		int version = input.readInt();
+		if (version == NODE_ROWS_VERSION) return true;
+		requireVersion(version, VERSION, "format");
+		return false;
+	}
+
+	/** What {@link #writeTo} writes of a region behind the owners, exactly. */
+	static long regionTableBytes(GeodesicLandRegion region) {
+		long bytes = (long) SOURCE_BYTES * region.coarseSourceCount(), previous = 0;
+		for (int run = 0; run < region.runCount(); run++) {
+			long start = region.runStart(run);
+			bytes += varIntBytes(stepX(previous, start)) + varIntBytes(stepZ(previous, start)) + varIntBytes(region.runNodes(run));
+			previous = start;
+		}
+		return bytes;
+	}
+
+	private static long leastRegionTableBytes(boolean rows, int sources, int nodes, int runs) {
+		return (long) SOURCE_BYTES * sources + (rows ? (long) NodeTable.ROW_BYTES * nodes : (long) LEAST_RUN_BYTES * runs);
+	}
+
+	private static int stepX(long previous, long start) { return HydrologyDomainDescriptor.unpackX(start) - HydrologyDomainDescriptor.unpackX(previous); }
+
+	/** z starts over in every row, so its step has a sign. */
+	private static int stepZ(long previous, long start) {
+		return foldSign(HydrologyDomainDescriptor.unpackZ(start) - HydrologyDomainDescriptor.unpackZ(previous));
+	}
+
+	/** Moves the sign into the lowest bit, so that a small number of either sign takes few bytes. */
+	static int foldSign(int value) { return value << 1 ^ value >> 31; }
+	static int unfoldSign(int folded) { return folded >>> 1 ^ -(folded & 1); }
+
+	private static int varIntBytes(int value) { return (38 - Integer.numberOfLeadingZeros(value | 1)) / 7; }
+
+	/** Seven bits a byte, the lowest first. The top bit says that another byte follows. */
+	static void writeVarInt(DataOutputStream out, int value) throws IOException {
+		for (; (value & ~0x7F) != 0; value >>>= 7) out.writeByte(value & 0x7F | 0x80);
+		out.writeByte(value);
+	}
+
+	/** @throws IllegalArgumentException when the number is longer than any that {@link #writeVarInt} writes */
+	static int readVarInt(DataInputStream input) throws IOException {
+		int value = 0;
+		for (int shift = 0; shift < Integer.SIZE; shift += 7) {
+			int part = input.readUnsignedByte();
+			value |= (part & 0x7F) << shift;
+			if (part < 0x80) return value;
+		}
+		throw new IllegalArgumentException("a number of the run table does not end");
+	}
+
+	/** Reads what {@link #writeVarInt} wrote for the runs. The region refuses what is no run of it. */
+	private static final class RunTable {
+		private final DataInputStream input;
+		private int x, z;
+
+		RunTable(DataInputStream input) { this.input = input; }
+
+		long readStart() {
+			this.x += this.read();
+			this.z += unfoldSign(this.read());
+			return HydrologyDomainDescriptor.pack(this.x, this.z);
+		}
+
+		int readNodes() { return this.read(); }
+
+		private int read() {
+			try { return readVarInt(this.input); } catch (IOException failure) { throw new UncheckedIOException(failure); }
+		}
 	}
 
 	/**

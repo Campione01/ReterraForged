@@ -87,7 +87,7 @@ public final class RelictFixtures {
     }
 
     static void parameters() {
-        ReadParameters rp = new ReadParameters();
+        ReadParameters rp = ReadParameters.stored();
         boolean off = !rp.asMap().containsKey("bendAsymmetry") && !rp.asMap().containsKey("lakeStrip") && rp.asMap().size() == 23;
         rp.set("bendAsymmetry", "0.5").set("lakeStrip", "2");
         boolean on = Double.valueOf(0.5).equals(rp.asMap().get("bendAsymmetry")) && Double.valueOf(2.0).equals(rp.asMap().get("lakeStrip"))
@@ -427,7 +427,7 @@ public final class RelictFixtures {
         HydrologyInput in = GateFixtures.input(island, 1, false, null, null);
         HydrologySolver.Detailed base = HydrologySolver.solveDetailed(in, false);
         report("island without the stage: no relict arrays, the pinned hash", base.result.stored.vectors.kind == null && base.result.stored.vectors.parent == null
-            && base.result.stored.vectors.age == null && base.result.contentHash.equals(GateFixtures.PINNED_ISLAND), base.result.contentHash);
+            && base.result.stored.vectors.age == null && GateFixtures.legacyHash(base.result.stored).equals(GateFixtures.PINNED_ISLAND), base.result.contentHash);
         HydrologyInput aged = GateFixtures.input(island, 1, false, null, null);
         for (String[] kv : ISLAND_PLANFORM) aged.network.set(kv[0], kv[1]);
         HydrologySolver.Detailed d = HydrologySolver.solveDetailed(aged, false);
@@ -479,7 +479,7 @@ public final class RelictFixtures {
             // the vectors the solver built break the rules of their own stored form
             otherAge = hash;
         }
-        report("content hash: covers the relict arrays", !hash.equals(otherAge) && hash.equals(ContentHash.of(d.result.stored)) && hash.equals(PINNED_ISLAND_RELICTS),
+        report("content hash: covers the relict arrays", !hash.equals(otherAge) && hash.equals(ContentHash.of(d.result.stored)) && GateFixtures.legacyHash(d.result.stored).equals(PINNED_ISLAND_RELICTS),
             hash);
         // every wetted relict block of the island at its stream's level; none on a lake cell; no dry neighbour below it
         FluvialReader r = d.result.reader();

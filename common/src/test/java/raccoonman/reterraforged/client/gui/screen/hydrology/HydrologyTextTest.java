@@ -31,7 +31,11 @@ class HydrologyTextTest {
 		{ "tab.landmasses", "\u9646\u5757 (%s)", "Landmasses (%s)" },
 		{ "tab.queue", "\u8bf7\u6c42 (%s)", "Requests (%s)" },
 		{ "count.unavailable", "\u6682\u4e0d\u53ef\u7528", "Unavailable" },
-		{ "queue.add", "\u6dfb\u52a0\u8bf7\u6c42", "Add request" },
+		{ "compute.full", "完整计算", "Compute Full" },
+		{ "compute.quick", "简化计算", "Compute Quick" },
+		{ "fastMode", "新陆块：%s", "New Landmasses: %s" },
+		{ "queue.pointMode", "位置 %s, %s · %s", "At %s, %s · %s" },
+		{ "queue.circleMode", "位置 %s, %s · 半径 %s · %s", "At %s, %s · R %s · %s" },
 		{ "pregenerate.disabled", "\u4ec5\u672a\u8ba1\u7b97\u7684\u9646\u5757\u53ef\u6392\u961f\u8ba1\u7b97\u3002", "Only uncomputed landmasses can be queued." },
 		{ "result.QUEUED", "\u5df2\u6dfb\u52a0\u8bf7\u6c42", "Request added" },
 		{ "result.ALREADY_QUEUED", "\u5df2\u6709\u76f8\u540c\u8bf7\u6c42", "Already requested" },
@@ -160,6 +164,20 @@ class HydrologyTextTest {
 			key(HydrologyText.qualityMode(HydrologySnapshot.Quality.FAST, HydrologySnapshot.Quality.FAST)));
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_POINT, key(HydrologyText.request(new HydrologyControlRequest.RequestKey(1, 2, 0))));
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_CIRCLE, key(HydrologyText.request(new HydrologyControlRequest.RequestKey(1, 2, 3))));
+	}
+
+	@Test
+	void aWaitingRequestNamesTheModeItWasAskedForWith() {
+		Component quick = Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_MODE_QUICK), full = Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_MODE_FULL);
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_POINT_MODE, 1, 2, quick), request(0, HydrologySnapshot.FastMode.FAST));
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_CIRCLE_MODE, 1, 2, 3, full), request(3, HydrologySnapshot.FastMode.STANDARD));
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_POINT, 1, 2), request(0, HydrologySnapshot.FastMode.PRESET));
+		assertEquals(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_CIRCLE, 1, 2, 3), request(3, HydrologySnapshot.FastMode.PRESET));
+	}
+
+	private static Component request(int radius, HydrologySnapshot.FastMode mode) {
+		return HydrologyText.request(new HydrologySnapshot.Pending(new HydrologyControlRequest.RequestKey(1, 2, radius), HydrologySnapshot.RequestState.QUEUED,
+			HydrologySnapshot.Reason.NONE, 0, 0, mode));
 	}
 
 	@Test

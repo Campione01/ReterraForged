@@ -86,11 +86,22 @@ public class FluvialOverlayRegistry {
 
 	/**
 	 * The overlay of a registered level whose preset is this instance or encodes to the same canonical JSON, and whose seed has these
-	 * low 32 bits (contexts take an int seed). Null when the preset is not REALISTIC (checked first, without touching the registry),
+	 * low 32 bits. Null when the preset is not REALISTIC (checked first, without touching the registry),
 	 * when nothing matches, or when the matches hold different overlays.
 	 */
 	@Nullable
 	public FluvialOverlay lookup(Preset preset, int seed) {
+		return this.lookup(preset, seed, false);
+	}
+
+	/** Matches the entire world seed, even when only one world with its low word is registered. */
+	@Nullable
+	public FluvialOverlay lookup(Preset preset, long seed) {
+		return this.lookup(preset, seed, true);
+	}
+
+	@Nullable
+	private FluvialOverlay lookup(Preset preset, long seed, boolean exact) {
 		if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
 			return null;
 		}
@@ -98,7 +109,7 @@ public class FluvialOverlayRegistry {
 		boolean ambiguous = false;
 		String fingerprint = null;
 		for (Registration registration : this.entries) {
-			if ((int) registration.seed != seed) {
+			if ((exact ? registration.seed : (int) registration.seed) != seed) {
 				continue;
 			}
 			FluvialOverlay overlay = registration.overlay();

@@ -129,8 +129,9 @@ public final class EditorSpawnParityProbe {
 				boolean storedLand = result.ownsAnchor(x, z);
 				if (storedLand) inside++;
 				boolean editorLand = RealisticPreparation.selectedSpawnLand(editorSampler, x, z);
-				var chosen = new FluvialDraft(draft.seed(),
-					draft.inputFingerprint(), draft.settingsFingerprint(), x, z, true);
+				var chosen = new FluvialDraft(draft.seed(), draft.inputFingerprint(), draft.settingsFingerprint(), x, z,
+					SpawnType.USER_SELECTED, draft.islands(), draft.policy(), draft.fastMode(), draft.rillsEnabled(),
+					draft.timeBudgetSeconds(), draft.filterFingerprint());
 				boolean accepted = result.acceptsSpawn(chosen);
 				if (editorLand != expected || accepted != (expected && storedLand)) {
 					if (disagreements++ < 10) System.out.printf("EDITOR_SPAWN_DIFF x=%d z=%d start_land=%s editor_land=%s held=%s stored=%s%n",

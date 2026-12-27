@@ -8,13 +8,13 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 /**
- * Wrapped lines of one paragraph drawn in list rows, {@link #LINES_PER_ROW} to a row. A settings list row is 25 high, so a paragraph
- * given one row per line reads as separate entries. The lines of consecutive rows sit on one lattice, half a row apart, from the top
- * of each row: a short last row continues the paragraph at the same spacing instead of being centred away from it.
+ * Wrapped lines of one paragraph drawn in list rows, {@link #LINES_PER_ROW} to a row. A row of the settings is as high as two lines, so a
+ * paragraph given one row per line reads as separate entries. The lines sit half a row apart from the top of each row: a short last row
+ * continues the paragraph at the same spacing instead of being centred away from it.
  */
 public class ParagraphLabel extends Label {
-	/** The pitch of the settings list's rows (BisectedPage's slot height). */
-	public static final int ROW_PITCH = 25;
+	/** From one line of a row to the next. The rows are 22 or 23 apart, so the first line of the next one follows 11 or 12 below the last. */
+	public static final int LINE_PITCH = 11;
 	/** The lines one row holds. */
 	public static final int LINES_PER_ROW = 2;
 
@@ -29,9 +29,9 @@ public class ParagraphLabel extends Label {
 		return this.lines;
 	}
 
-	/** Where line {@code index} of a row starting at {@code rowTop} goes: 0 and 12 in a row, so rows continue 13 apart. */
+	/** Where line {@code index} of a row starting at {@code rowTop} goes. */
 	public static int lineTop(int rowTop, int index) {
-		return rowTop + index * ROW_PITCH / LINES_PER_ROW;
+		return rowTop + index * LINE_PITCH;
 	}
 
 	@Override

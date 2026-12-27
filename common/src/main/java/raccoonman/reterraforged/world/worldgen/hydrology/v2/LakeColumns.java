@@ -6,18 +6,17 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader
 
 /** The lakes of the stored raster as one block column sees them: its own water, the shore around it and the distance. */
 final class LakeColumns {
-    /** A FILLED corner less than this above a lake's level counts as that lake's surface in the outline, blocks. */
-    private static final double FLAT_AT_LEVEL = 0.5;
-
     private LakeColumns() {}
 
     /**
      * Lake of a wetted lake cell at the fractions (fu, fv) of the lattice cell whose first node is e00, or -1. The lake is that of the nearest lake corner of the
-     * cell (first in row order on ties); the cell is wetted where the bilinear interpolation of g over the cell's corners is
-     * negative, g = zFinal - level on that lake's corners and max(zFinal - level, 0) on every other corner.
+     * cell (first in row order on ties). The cell is wet below the zero crossing of the four shore heights.
      */
     static int lakeWet(FluvialReader r, StoredForm.Tile t, int e00, double fu, double fv) {
-        ChannelVectors v = r.v;
+        return lakeWet(r.v, t, e00, fu, fv, r.rp.floorShore);
+    }
+
+    private static int lakeWet(ChannelVectors v, StoredForm.Tile t, int e00, double fu, double fv, boolean floorShore) {
         if (t.lake == null) return -1;
         int best = -1;
         double bestD = Double.POSITIVE_INFINITY;
@@ -35,22 +34,12 @@ final class LakeColumns {
         if (best < 0) return -1;
         double level = v.lakeLevel[best];
         if (Double.isNaN(level)) return -1;
-        double g00 = cornerG(t, e00, best, level);
-        double g10 = cornerG(t, e00 + 1, best, level);
-        double g01 = cornerG(t, e00 + StoredForm.EDGE, best, level);
-        double g11 = cornerG(t, e00 + StoredForm.EDGE + 1, best, level);
+        double g00 = ShoreCurve.corner(t, e00, best, level, floorShore);
+        double g10 = ShoreCurve.corner(t, e00 + 1, best, level, floorShore);
+        double g01 = ShoreCurve.corner(t, e00 + StoredForm.EDGE, best, level, floorShore);
+        double g11 = ShoreCurve.corner(t, e00 + StoredForm.EDGE + 1, best, level, floorShore);
         double g = (g00 * (1.0 - fu) + g10 * fu) * (1.0 - fv) + (g01 * (1.0 - fu) + g11 * fu) * fv;
         return g < 0.0 ? best : -1;
-    }
-
-    private static double cornerG(StoredForm.Tile t, int e, int lake, double level) {
-        double g = t.zFinal[e] * StoredForm.Z_QUANTUM - level;
-        int f = t.flags[e];
-        if ((f & StoredForm.LAKE) != 0 && t.lake[e] == lake + 1) return g;
-        // A filled flat at the level (for example an epsilon-graded breach path across the lake) is lake surface: without
-        // this its nodes, a hair above the level, would stand as single dry blocks in the water.
-        if ((f & StoredForm.FILLED) != 0) return g - FLAT_AT_LEVEL;
-        return Math.max(g, 0.0);
     }
 
     /** Highest level of the lakes with a node in the 4 x 4 support, or -infinity. */
@@ -71,9 +60,10 @@ final class LakeColumns {
 
     /** Lattice lake used by neighbouring floor and inlet rules. Certified shore facts affect their own columns. */
     static int lakeAt(FluvialReader r, int x, int z, StoredForm.Tile hint) {
-        StoredForm.Header h = r.h;
-        TileSource tiles = r.tiles;
-        double invSpacing = r.invSpacing;
+        return lakeAt(r.h, r.v, r.tiles, r.invSpacing, x, z, hint);
+    }
+
+    static int lakeAt(StoredForm.Header h, ChannelVectors v, TileSource tiles, double invSpacing, int x, int z, StoredForm.Tile hint) {
         double u = (x - h.originX) * invSpacing;
         double v0 = (z - h.originZ) * invSpacing;
         int iu = (int) Math.floor(u);
@@ -81,16 +71,64 @@ final class LakeColumns {
         if (iu < 0 || iv < 0 || iu >= h.width || iv >= h.height) return -1;
         int tx = iu / StoredForm.TILE;
         int tz = iv / StoredForm.TILE;
-        StoredForm.Tile t = hint.tx == tx && hint.tz == tz ? hint : tiles.tile(tx, tz);
+        StoredForm.Tile t = hint != null && hint.tx == tx && hint.tz == tz ? hint : tiles.tile(tx, tz);
         if (t == null) return -1;
         int ox = tx * StoredForm.TILE - StoredForm.APRON_LO;
         int oz = tz * StoredForm.TILE - StoredForm.APRON_LO;
         int nearest = ((int) Math.floor(v0 + 0.5) - oz) * StoredForm.EDGE + ((int) Math.floor(u + 0.5) - ox);
         if ((t.flags[nearest] & StoredForm.OWNED) == 0) return -1;
-        return lakeWet(r, t, (iv - oz) * StoredForm.EDGE + (iu - ox), u - iu, v0 - iv);
+        return lakeWet(v, t, (iv - oz) * StoredForm.EDGE + (iu - ox), u - iu, v0 - iv, h.read.floorShore);
     }
 
     private static final int SCALAR_SHORE = -2;
+
+    // Where the whole support is water or land there is no shore to displace.
+    // The falloff uses the same upper slope as the ground-controlled crossing.
+    static double flatShore(FluvialReader r, StoredForm.Tile hint, int x, int z) {
+        int i = (int) Math.floor((x - r.h.originX) * r.invSpacing);
+        int j = (int) Math.floor((z - r.h.originZ) * r.invSpacing);
+        if (i < 0 || j < 0 || i >= r.h.width || j >= r.h.height) return 0;
+        int tx = i / StoredForm.TILE, tz = j / StoredForm.TILE;
+        var tile = hint.tx == tx && hint.tz == tz ? hint : r.tiles.tile(tx, tz);
+        if (tile == null || tile.lake == null) return 0;
+        int first = (j % StoredForm.TILE + StoredForm.APRON_LO - 1) * StoredForm.EDGE + i % StoredForm.TILE + StoredForm.APRON_LO - 1;
+        int id = 0;
+        double rim = Double.NEGATIVE_INFINITY;
+        for (int b = 0; b < 4; b++) {
+            int row = first + b * StoredForm.EDGE;
+            for (int a = row; a < row + 4; a++) {
+                int lake = tile.lake[a];
+                if (lake == 0) rim = Math.max(rim, tile.zFinal[a] * StoredForm.Z_QUANTUM);
+                else if (id == 0) id = lake;
+                else if (lake != id) return 0;
+            }
+        }
+        if (id == 0 || !Double.isFinite(rim)) return 0;
+        double slope = (rim - r.v.lakeLevel[id - 1]) * r.invSpacing;
+        return contourShare(r, id - 1) * Planform.smooth((0.28 - slope) / 0.20);
+    }
+
+    static double contourShare(FluvialReader r, int lake) {
+        double span = Math.sqrt(r.v.lakeNodes[lake]) * r.h.spacing;
+        return Planform.smooth((span - LakeMargin.POND) / 192);
+    }
+
+    static boolean steep(FluvialReader r, int x, int z, StoredForm.Tile hint, int lake) {
+        int i = (int) Math.floor((x - r.h.originX) * r.invSpacing);
+        int j = (int) Math.floor((z - r.h.originZ) * r.invSpacing);
+        if (i < 0 || j < 0 || i >= r.h.width || j >= r.h.height) return true;
+        int tx = i / StoredForm.TILE, tz = j / StoredForm.TILE;
+        var t = hint.tx == tx && hint.tz == tz ? hint : r.tiles.tile(tx, tz);
+        if (t == null || t.lake == null) return true;
+        int at = (j % StoredForm.TILE + StoredForm.APRON_LO) * StoredForm.EDGE + i % StoredForm.TILE + StoredForm.APRON_LO;
+        double level = r.v.lakeLevel[lake];
+        for (int k = 0; k < 4; k++) {
+            int e = at + (k & 1) + (k >> 1) * StoredForm.EDGE;
+            if (t.lake[e] != 0 && t.lake[e] != lake + 1) return true;
+            if (ShoreCurve.corner(t, e, lake, level, r.rp.floorShore) >= 0.28 * r.h.spacing) return true;
+        }
+        return false;
+    }
     private static final int OFFSET_MASK = 1023;
 
     // At a seam even a speculative probe past the first hit could decode
@@ -111,7 +149,7 @@ final class LakeColumns {
         int left = x & ~15, top = z & ~15;
         double reach = Math.clamp(rp.lakeShoreReach, 1.0, 16.0);
         int hash = (x >> 4) * 0x9e3779b9 + (z >> 4) * 0x85ebca6b;
-        ShorePatch patch = shorePatches[hash >>> 26];
+        ShorePatch patch = shorePatches[(hash >>> 26) & (shorePatches.length - 1)];
         synchronized (patch) {
             if (patch.x != left || patch.z != top || patch.reach != reach) {
                 int halo = (int) reach;
@@ -132,10 +170,11 @@ final class LakeColumns {
 
     private static void fillShore(FluvialReader r, ShorePatch patch, int left, int top, int halo, double reach, StoredForm.Tile tile) {
         int span = 16 + 2 * halo;
+        LakeBasin.Surface basin = r.rp.lakeEnds ? LakeBasin.raster(r, left, top) : null;
         for (int row = 0; row < span; row++) {
             long wet = 0;
             for (int col = 0; col < span; col++) {
-                if (lakeAt(r, left - halo + col, top - halo + row, tile) >= 0) wet |= 1L << col;
+                if (shoreLake(r, left - halo + col, top - halo + row, tile, basin) >= 0) wet |= 1L << col;
             }
             patch.wet[row] = wet;
         }
@@ -149,11 +188,19 @@ final class LakeColumns {
                 remaining ^= hit;
                 for (; hit != 0; hit &= hit - 1) {
                     int col = Integer.numberOfTrailingZeros(hit);
-                    int lake = lakeAt(r, left + col + OFFSET_X[k], top + row + OFFSET_Z[k], tile);
+                    int lake = shoreLake(r, left + col + OFFSET_X[k], top + row + OFFSET_Z[k], tile, basin);
                     patch.nearest[16 * row + col] = (lake << 10) | k;
                 }
             }
         }
+    }
+
+    private static int shoreLake(FluvialReader r, int x, int z, StoredForm.Tile tile, LakeBasin.Surface basin) {
+        if (basin != null) {
+            int value = basin.raster[(z - basin.top) * LakeBasin.SIDE + x - basin.left];
+            if (value >= 0) return value - 1;
+        }
+        return lakeAt(r, x, z, tile);
     }
 
     // Use the same wetted columns as the lower shore constraint. A lake at
@@ -167,7 +214,7 @@ final class LakeColumns {
         for (int k = from; k < OFFSET_D.length && OFFSET_D[k] <= rp.lakeShoreReach; k++) {
             int id = first == SCALAR_SHORE ? lakeAt(r, x + OFFSET_X[k], z + OFFSET_Z[k], t) : first >>> 10;
             if (id < 0) continue;
-            return DryBankCut.contact(surface, v.lakeLevel[id] + rp.freeboard,
+            return DryBankCut.contact(surface, v.lakeLevel[id] + (rp.lakeEnds ? 0.0 : rp.freeboard),
                 OFFSET_D[k] - 1, rp.lakeShoreReach, rp.sideWallSlope);
         }
         return 0;
@@ -237,7 +284,7 @@ final class LakeColumns {
      */
     static boolean lowerChannelNear(FluvialReader r, int x, int z, double level, BlockSample out) {
         ReadParameters rp = r.rp;
-        if (!channelBandNear(r, x, z)) return false;
+        if (!channelBandNear(r, x, z, rp.lakeStrip)) return false;
         double limit = level - FluvialReader.LAKE_STRIP_DROP;
         double own = ChannelBanks.channelWater(r, x, z, out, true);
         if (own > Double.NEGATIVE_INFINITY && own < limit) return true;
@@ -272,29 +319,31 @@ final class LakeColumns {
             double reach = Math.max(v.width[last], 2.0 * rp.minHalfWidth);
             if (v.water[last] != level || !rp.c4Hydraulics && rx * rx + rz * rz > reach * reach) continue;
             double t = ChannelBanks.parameterOn(r.v, q, x, z);
+            // An upstream cap must not carry its deeper section past the next chord.
+            if (rp.lakeEnds && t == 1 && q + 1 < last && ChannelBanks.parameterOn(v, q + 1, x, z) > 0) continue;
             if (rp.c4Hydraulics && arcAt[last] - (arcAt[q] + t * (arcAt[q + 1] - arcAt[q])) > 48.0 + reach) continue;
             double dx = v.x[q] + t * (v.x[q + 1] - v.x[q]) - x;
             double dz = v.z[q] + t * (v.z[q + 1] - v.z[q]) - z;
-            double width = v.width[q] + t * (v.width[q + 1] - v.width[q]);
-            double half = Math.max(rp.minHalfWidth, 0.5 * width);
+            double half = RiverSection.halfWidth(RiverSection.width(v, q, t), rp.minHalfWidth);
             double r2 = (dx * dx + dz * dz) / (half * half);
-            if (r2 >= 1.0 || r.effectiveLevel(q, t) != level
-                    || lakeAt(r, Math.round(v.x[last]), Math.round(v.z[last]), tile) != lake) continue;
-            double depth = v.depth[q] + t * (v.depth[q + 1] - v.depth[q]);
-            double edge = Math.min(rp.edgeDepth, depth);
-            bed = Math.min(bed, level - (edge + (depth - edge) * (1.0 - r2 * r2)));
+            if (r2 >= 1.0 && (v.table == null || Math.sqrt(dx * dx + dz * dz) - half
+                >= RiverSection.recess(r, q, t, x, z, RiverSection.width(v, q, t)))) continue;
+            if (RiverSection.landAt(r, q, t, x, z) || r.effectiveLevel(q, t) != level
+                    || lakeAt(r, Math.round(v.x[last]), Math.round(v.z[last]), tile) != lake
+                    || LakeEnds.drowned(r, stream)) continue;
+            double incoming = r2 >= 1.0 ? level - 1 : RiverSection.bed(r, q, t, level, r2, x, z);
+            bed = Math.min(bed, LakeEnds.arrival(r, q, t, r2, level, incoming, bed, null));
         }
         return bed;
     }
 
     /** A lower channel may be indexed only in a cell reached by a neighbouring strip sample. */
-    private static boolean channelBandNear(FluvialReader r, int x, int z) {
+    static boolean channelBandNear(FluvialReader r, int x, int z, double strip) {
         ChannelVectors v = r.v;
         ReadParameters rp = r.rp;
         boolean[] dryAt = r.dryAt;
         double dx = x - v.indexOriginX;
         double dz = z - v.indexOriginZ;
-        double strip = rp.lakeStrip;
         int cell = ChannelVectors.INDEX_CELL;
         int minX = Math.max(0, (int) Math.floor((dx - strip) / cell));
         int maxX = Math.min(v.cellsX - 1, (int) Math.floor((dx + strip) / cell));
@@ -314,8 +363,8 @@ final class LakeColumns {
                     double t = len2 > 0.0 ? Math.max(0.0, Math.min(1.0, ((x - x0) * ex + (z - z0) * ez) / len2)) : 0.0;
                     double px = x0 + t * ex - x;
                     double pz = z0 + t * ez - z;
-                    double halfWidth = Math.max(0.5 * Math.max(v.width[q], v.width[q + 1]), rp.minHalfWidth);
-                    if (Math.sqrt(px * px + pz * pz) - halfWidth < strip + 1.0) return true;
+                    double halfWidth = RiverSection.halfWidth(RiverSection.widest(v, q), rp.minHalfWidth);
+                    if (Math.sqrt(px * px + pz * pz) - halfWidth < strip + 1.0 + (v.table != null ? 3 : 0)) return true;
                 }
             }
         }

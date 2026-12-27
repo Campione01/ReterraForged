@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,6 +48,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 
 class FluvialFreezePolicyTest {
 	private static final Levels LEVELS = new Levels(256, 63);
@@ -205,6 +208,108 @@ class FluvialFreezePolicyTest {
 
 	private static FreezeTestChunk newFreezeChunk(ChunkPos pos) {
 		return new FreezeTestChunk(pos, biomes.getOrThrow(Biomes.PLAINS));
+	}
+
+	@Test
+	void snowyBanksKeepOneIceBlockAndTheExposedMiddleResistsVanillaFreeze() {
+		var snow = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		var manager = new BiomeManager((x, y, z) -> snow, 0L);
+		var freezer = FluvialWaterPlacement.freezer(manager);
+		Cell river = new Cell();
+		Cell dry = new Cell();
+		river.height = LEVELS.scale(189);
+		river.fluvialLandform = FluvialLandform.CHANNEL;
+		river.fluvialWaterLevel = LEVELS.scale(192);
+		river.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_COARSE_GRAVEL, ColumnClass.PLACE_BED, ColumnClass.BAND_NONE, 0);
+		// The west bank is outside the chunk. Neither end of the chunk is a bank.
+		FluvialWaterPlanner.ColumnSampler strip = (x, z) -> x >= 0 && x <= 4 ? river : dry;
+		var legacy = FluvialWaterPlanner.plan(LEVELS, strip, 0, 0, freezer);
+		river.fluvialFlags = Cell.RIVER_SURFACE;
+		var plan = FluvialWaterPlanner.plan(LEVELS, strip, 0, 0, freezer);
+		assertSameGeometry(legacy, plan);
+		var chunk = newFreezeChunk(new ChunkPos(0, 0));
+		FluvialWaterPlacement.apply(chunk, manager, plan, Blocks.STONE.defaultBlockState());
+		var field = chunk.reader();
+		for (int z = 0; z < WaterPlan.CHUNK_SIZE; z++) {
+			for (int x = 0; x <= 4; x++) {
+				int column = WaterPlan.column(x, z);
+				boolean rim = x == 0 || x == 4;
+				var water = new BlockPos(x, 192, z);
+				assertEquals(WaterPlan.ICE, cap(legacy, x, z));
+				assertTrue(chunk.getBlockState(water).is(rim ? Blocks.ICE : Blocks.WATER), water.toString());
+				assertTrue(chunk.getBlockState(water.below()).is(Blocks.WATER));
+				assertEquals(!rim, plan.keepsLiquid(column));
+				assertEquals(rim, FluvialFreezePolicy.allowsVanillaFreeze(field, water));
+			}
+		}
+		assertTrue(snow.value().shouldFreeze(field, new BlockPos(1, 192, 7), true), "vanilla would advance the rim");
+	}
+
+	@Test
+	void onlySmallStillPoolsCanFreezeAcrossTheChannel() {
+		var snow = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		var manager = new BiomeManager((x, y, z) -> snow, 0L);
+		var cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler pools = (x, z) -> {
+			cell.reset();
+			if (z < 6 || z > 10) return cell;
+			cell.height = LEVELS.scale(189);
+			cell.fluvialWaterLevel = LEVELS.scale(192);
+			cell.fluvialLandform = x == 5 ? FluvialLandform.LAKE : FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			if (x == 4) cell.fluvialFlags |= Cell.MOUTH_WATER;
+			cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_COARSE_GRAVEL, ColumnClass.PLACE_POOL, ColumnClass.BAND_NONE, 0);
+			cell.fluvialReach = (short) (x == 2 || x == 5 ? RiverDeposit.MEDIUM : x == 3 ? RiverDeposit.LARGE : 0);
+			return cell;
+		};
+		var plan = FluvialWaterPlanner.plan(LEVELS, pools, 0, 0, FluvialWaterPlacement.freezer(manager));
+		assertEquals(WaterPlan.ICE, cap(plan, 1, 8));
+		for (int x : new int[] { 2, 3 }) {
+			assertEquals(WaterPlan.ICE, cap(plan, x, 6));
+			assertEquals(WaterPlan.SOURCE, cap(plan, x, 8));
+			assertTrue(plan.keepsLiquid(WaterPlan.column(x, 8)));
+		}
+		assertTrue(plan.keepsLiquid(WaterPlan.column(4, 6)), "mouth veto includes the bank");
+		assertEquals(WaterPlan.ICE, cap(plan, 5, 8), "lake climate still controls the whole lake");
+		var taiga = biomes.getOrThrow(Biomes.TAIGA);
+		var alpine = FluvialWaterPlacement.freezer(new BiomeManager((x, y, z) -> taiga, 0L));
+		var green = FluvialWaterPlanner.plan(LEVELS, pools, 0, 0, alpine);
+		assertTrue(green.keepsLiquid(WaterPlan.column(1, 8)), "a pool still needs a snowy base climate");
+		assertTrue(green.keepsLiquid(WaterPlan.column(2, 6)), "a bank still needs a snowy base climate");
+	}
+
+	@Test
+	void neitherNarrowRunsNorTheLipAndFootOfAFallCloseWithIce() {
+		var cell = new Cell();
+		var plan = FluvialWaterPlanner.plan(LEVELS, (x, z) -> {
+			cell.reset();
+			if (z < 4 || z > 5) return cell;
+			int top = x < 8 ? 90 : 80;
+			cell.height = LEVELS.scale(x < 8 ? 70 : 76);
+			cell.fluvialWaterLevel = LEVELS.scale(top);
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			int place = x < 5 ? ColumnClass.PLACE_BED : ColumnClass.PLACE_POOL;
+			cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_ROCK, place, ColumnClass.BAND_NONE, 0);
+			return cell;
+		}, 0, 0, (x, y, z) -> true);
+		for (int z : new int[] { 4, 5 }) {
+			assertTrue(plan.keepsLiquid(WaterPlan.column(2, z)), "two rims would close this narrow run");
+			assertEquals(WaterPlan.ICE, cap(plan, 6, z), "still pool above the lip");
+			assertEquals(WaterColumnType.WATERFALL, plan.type(WaterPlan.column(7, z)));
+			assertTrue(plan.waterTop(WaterPlan.column(8, z)) > plan.surface(WaterPlan.column(8, z)));
+			for (int x : new int[] { 7, 8 }) {
+				int column = WaterPlan.column(x, z);
+				assertTrue(plan.keepsLiquid(column), "a pool mark cannot freeze a fall");
+				for (byte block : plan.profile(column)) assertNotEquals(WaterPlan.ICE, block);
+			}
+		}
+	}
+
+	private static byte cap(WaterPlan plan, int x, int z) {
+		byte[] blocks = plan.profile(WaterPlan.column(x, z));
+		assertTrue(blocks.length > 0, "missing water at " + x + "," + z);
+		return blocks[blocks.length - 1];
 	}
 
 	@Test

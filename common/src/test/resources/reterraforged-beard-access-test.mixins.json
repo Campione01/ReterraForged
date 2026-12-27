@@ -1,0 +1,8 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "raccoonman.reterraforged.test.beardaccess.mixin",
+	"compatibilityLevel": "JAVA_17",
+	"mixins": ["PieceAccessor","BiomeInvoker"],
+	"injectors": {"defaultRequire": 1}
+}

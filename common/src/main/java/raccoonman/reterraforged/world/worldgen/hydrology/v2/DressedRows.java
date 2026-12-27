@@ -36,7 +36,7 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts.wi
  */
 final class DressedRows extends BlockFacts.LogicalRows {
     /** The canonical bytes of a dressed bed. */
-    private static final int BED_BYTES = SECTION_ROW + LAYER_BYTES;
+    private final int bedBytes;
     /** A bed: its key in two halves, the solid and the water level, the number of its station. */
     private static final int BED_INTS = 5;
     /** A station: the geometry source, bank and valley floor as two halves, both extents as raw bits. */
@@ -57,7 +57,8 @@ final class DressedRows extends BlockFacts.LogicalRows {
     }
 
     private DressedRows(Writer writer, Packed others) {
-        super(writer.size, (long) BED_BYTES * writer.bedCount + others.length, writer.bytes + others.bytes);
+        super(writer.size, (long) writer.bedBytes * writer.bedCount + others.length, writer.bytes + others.bytes, null, others.geometryOnly);
+        bedBytes = writer.bedBytes;
         pages = writer.pages;
         beds = writer.beds;
         stations = writer.stations;
@@ -108,7 +109,29 @@ final class DressedRows extends BlockFacts.LogicalRows {
         var section = new Section((int) (levels >>> 32), (int) levels, Double.longBitsToDouble(source[from + 2]),
             Double.longBitsToDouble(source[from + 3]));
         return new Column(BlockWindow.x(key), BlockWindow.z(key), solid, page[at + 3], WetKind.RIVER, Material.BED_GRAVEL, 1, geometry,
-            false, geometry, section, List.of(), List.of(new Layer(Material.BED_GRAVEL, geometry, solid, solid)), true);
+            false, geometry, section, List.of(), bedBytes == SECTION_ROW ? List.of()
+                : List.of(new Layer(Material.BED_GRAVEL, geometry, solid, solid)), true);
+    }
+
+    /** Compare the station and the implied gravel layer without expanding a second copy of this bed. */
+    boolean sameFields(int i, Column row, boolean promoted) {
+        int number = bedsBefore(i);
+        if (!isBed(i)) return StoredRowMatch.same(others, i - number, row, promoted);
+        int[] page = beds[number >>> ROW_SHIFT];
+        int at = (number & ROW_MASK) * BED_INTS, solid = page[at + 2], station = page[at + 4];
+        long[] source = stations[station >>> ROW_SHIFT];
+        int from = (station & ROW_MASK) * STATION_LONGS;
+        long geometry = source[from];
+        if (row.solidTopY() != solid || row.waterTopY() != page[at + 3] || row.wet() != WetKind.RIVER
+            || row.material() != Material.BED_GRAVEL || row.materialDepth() != 1 || row.materialSource() != geometry
+            || row.geometrySource() != geometry || row.bareBedrock() || row.sectionOnly() == promoted || row.materialOnly()
+            || !row.faces().isEmpty() || row.section() == null
+            || !StoredRowMatch.section(row.section(), source[from + 1], source[from + 2], source[from + 3])) return false;
+        if (bedBytes == SECTION_ROW) return row.layers().isEmpty();
+        if (row.layers().size() != 1) return false;
+        Layer layer = row.layers().getFirst();
+        return layer.material() == Material.BED_GRAVEL && layer.source() == geometry
+            && layer.topY() == solid && layer.bottomY() == solid;
     }
 
     @Override Column find(int x, int z) {
@@ -118,7 +141,7 @@ final class DressedRows extends BlockFacts.LogicalRows {
 
     @Override long boundary(int row) {
         int before = bedsBefore(row);
-        return (long) BED_BYTES * before + others.boundary(row - before);
+        return (long) bedBytes * before + others.boundary(row - before);
     }
 
     @Override void emit(RowStream out, int from, int to) throws IOException {
@@ -145,11 +168,11 @@ final class DressedRows extends BlockFacts.LogicalRows {
         long[] source = stations[station >>> ROW_SHIFT];
         int from = (station & ROW_MASK) * STATION_LONGS;
         long geometry = source[from];
-        stream.next(BED_BYTES).putInt(page[at]).putInt(page[at + 1]).putInt(solid).putInt(page[at + 3])
+        var bytes = stream.next(bedBytes).putInt(page[at]).putInt(page[at + 1]).putInt(solid).putInt(page[at + 3])
             .put((byte) WetKind.RIVER.code).put((byte) Material.BED_GRAVEL.code).putInt(1).putLong(geometry)
-            .putLong(geometry).put((byte) flags).putInt(0).putInt(1)
-            .putLong(source[from + 1]).putLong(source[from + 2]).putLong(source[from + 3])
-            .put((byte) Material.BED_GRAVEL.code).putLong(geometry).putInt(solid).putInt(solid);
+            .putLong(geometry).put((byte) flags).putInt(0).putInt(bedBytes == SECTION_ROW ? 0 : 1)
+            .putLong(source[from + 1]).putLong(source[from + 2]).putLong(source[from + 3]);
+        if (bedBytes != SECTION_ROW) bytes.put((byte) Material.BED_GRAVEL.code).putLong(geometry).putInt(solid).putInt(solid);
     }
 
     private int words() { return Math.ceilDiv(size(), Long.SIZE); }
@@ -201,10 +224,15 @@ final class DressedRows extends BlockFacts.LogicalRows {
         private long bytes, previous;
         private boolean closed;
 
-        Writer(int count, Lease lease) {
+        private final int bedBytes;
+
+        Writer(int count, Lease lease) { this(count, lease, false); }
+
+        Writer(int count, Lease lease, boolean geometry) {
+            bedBytes = geometry ? SECTION_ROW : SECTION_ROW + LAYER_BYTES;
             this.lease = lease;
             this.count = count;
-            others = new Packer(count, lease, PART);
+            others = new Packer(count, lease, PART, geometry);
             try {
                 int groups = Math.ceilDiv(count, PAGE_ROWS);
                 long charge = FIXED + 3 * references(groups) + Lease.array(4L * FIRST_SLOTS);
@@ -253,6 +281,24 @@ final class DressedRows extends BlockFacts.LogicalRows {
         Packer other(long key) {
             next(key, key, 1, 0);
             return others;
+        }
+
+        void geometry(Column row) {
+            long key = row.key();
+            if (!row.sectionOnly()) {
+                other(key).add(GeometryRows.project(row));
+                return;
+            }
+            next(key, key, 1, 1L << size);
+            int[] page = openBeds();
+            int to = (bedCount++ & ROW_MASK) * BED_INTS;
+            var s = row.section();
+            page[to] = (int) (key >>> 32);
+            page[to + 1] = (int) key;
+            page[to + 2] = row.solidTopY();
+            page[to + 3] = row.waterTopY();
+            page[to + 4] = station(row.geometrySource(), RowShapes.pair(s.bankY(), s.valleyFloorY()),
+                Double.doubleToRawLongBits(s.leftExtent()), Double.doubleToRawLongBits(s.rightExtent()));
         }
 
         /** Adds SurfaceMaterial.description of a row that does not override its placement. */
@@ -398,7 +444,7 @@ final class DressedRows extends BlockFacts.LogicalRows {
 
         BlockFacts finish() {
             if (closed || size != count) throw new IllegalArgumentException("missing exact block columns");
-            var rest = others.finishUpTo();
+            var rest = others.finishUpTo(bedBytes == SECTION_ROW);
             closed = true;
             // Nothing below can fail. A table without a bed needs no directory.
             retire(bedCount == 0 ? bytes : Lease.array(4L * slots.length));

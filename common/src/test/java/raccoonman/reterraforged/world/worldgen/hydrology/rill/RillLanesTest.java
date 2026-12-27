@@ -55,10 +55,12 @@ class RillLanesTest {
 		var metrics = expected.metrics();
 		assertTrue(metrics.fittedSources() > 30 && metrics.fittedSources() < metrics.eligibleSources(), metrics::toString);
 		assertTrue(metrics.fittedChains() > 0 && metrics.fittedChains() < metrics.candidateChains(), metrics::toString);
-		assertTrue(metrics.fittedOutlets() > 0 && metrics.fittedOutlets() < metrics.requiredOutlets(), metrics::toString);
+		// Each group has a regular spill and a lower tarn spill. Both can now use the receiving river's
+		// level banks, so every outlet must fit. The lake chains still exercise refusals.
+		int repeats = Island.STRIPS / Island.KINDS.length;
+		assertEquals(2 * repeats, metrics.requiredOutlets(), metrics::toString);
+		assertEquals(metrics.requiredOutlets(), metrics.fittedOutlets(), metrics::toString);
 		assertTrue(expected.plan().hasSpecialRoles(), "a tarn spillway was fitted");
-		// The result of the planner at de176f75, before routes were fitted ahead.
-		assertEquals("52d87aa72c3d85aff3199830ffe55bab3773b2c1c0d27581edf6150c29401648", digest(expected));
 
 		var coordinatorSites = new AtomicInteger();
 		var laneSites = new AtomicInteger();
@@ -76,6 +78,8 @@ class RillLanesTest {
 			assertTrue(laneSites.get() + coordinatorSites.get() > serialSites.get());
 		}
 		assertEquals(island.coarseBytes() + expected.plan().bytes(), grants.getLast().longValue());
+		// Pin the serial plan including the newly connected outlets. All three lane counts must first match it in full.
+		assertEquals("b400773e36a337bc7d2336206fb4da7fa7aeaeeabb565a48311371128e497dda", digest(expected), metrics::toString);
 	}
 
 	@Test

@@ -30,14 +30,27 @@ final class StoreFiles {
 
 	/** An unforced stage is suitable only for a derived file that can be rebuilt from a checkpoint. */
 	static Path stage(Path directory, String finalName, byte[] bytes, @Nullable Runnable halfWritten, boolean force) throws IOException {
-		Path temporary = directory.resolve(finalName + "." + UUID.randomUUID() + TEMPORARY_SUFFIX);
-		try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+		return stage(directory, finalName, channel -> {
 			int half = bytes.length / 2;
 			write(channel, ByteBuffer.wrap(bytes, 0, half));
 			if (halfWritten != null) {
 				halfWritten.run();
 			}
 			write(channel, ByteBuffer.wrap(bytes, half, bytes.length - half));
+		}, force);
+	}
+
+	@FunctionalInterface
+	interface Content {
+		/** Writes the whole file into an empty one, which it neither forces nor closes. */
+		void write(FileChannel channel) throws IOException;
+	}
+
+	/** The same for a file that is not held in memory. */
+	static Path stage(Path directory, String finalName, Content content, boolean force) throws IOException {
+		Path temporary = directory.resolve(finalName + "." + UUID.randomUUID() + TEMPORARY_SUFFIX);
+		try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+			content.write(channel);
 			if (force) channel.force(true);
 		} catch (IOException | RuntimeException | Error failure) {
 			discard(temporary, failure);

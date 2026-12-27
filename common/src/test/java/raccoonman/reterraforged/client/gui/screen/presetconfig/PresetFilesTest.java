@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -169,8 +170,10 @@ class PresetFilesTest {
 		assertFalse(PresetFiles.isTemporary(DIRECTORY.resolve("tmp.json")));
 	}
 
+	/** A preset as the list reads it from {@link #TARGET}. */
 	private static PresetEntry entry() {
-		Preset preset = TestContexts.preset();
-		return new PresetEntry(Component.literal("Mine"), preset, false, (button) -> {});
+		PresetEntry entry = new PresetEntry(Component.literal("Mine"), TestContexts.preset(), false, (button) -> {});
+		entry.setFile(TARGET, FileTime.fromMillis(0L));
+		return entry;
 	}
 }

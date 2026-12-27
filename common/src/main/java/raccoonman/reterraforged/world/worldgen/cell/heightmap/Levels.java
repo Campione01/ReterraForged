@@ -1,5 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeTrials;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 
 public class Levels {
@@ -13,7 +16,24 @@ public class Levels {
     public float water;
     private float elevationRange;
     
-    public Levels(int height, int seaLevel) {
+	public final boolean coastByWaterLine;
+	public final BiomeTrials biomeRules;
+	/** The local filter needs the whole pre-composition valley mask, including cuts without a landform. */
+	public final boolean protectValleySides;
+
+	public Levels(Preset preset) {
+		this(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel,
+			preset.rulesVersion() >= WorldRules.COAST_BY_WATER_LINE, preset.filters().erosion.isPhacelle(), BiomeTrials.of(preset));
+	}
+
+	public Levels(int height, int seaLevel) {
+		this(height, seaLevel, false, false, BiomeTrials.NONE);
+	}
+
+	private Levels(int height, int seaLevel, boolean coastByWaterLine, boolean protectValleySides, BiomeTrials biomeRules) {
+		this.biomeRules = biomeRules;
+		this.protectValleySides = protectValleySides;
+		this.coastByWaterLine = coastByWaterLine;
         this.worldHeight = Math.max(1, height);
         this.unit = NoiseUtil.div(1, this.worldHeight);
         this.waterLevel = seaLevel;

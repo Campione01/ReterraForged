@@ -87,7 +87,7 @@ public final class GateFixtures {
         HydrologySolver.Detailed one = solve(island, 0.0, 1, false);
         HydrologySolver.Detailed many = solve(island, 0.0, 8, false);
         String h1 = one.result.contentHash;
-        report("island hash 1 thread = pinned", h1.equals(PINNED_ISLAND), h1);
+        report("island hash 1 thread = pinned", legacyHash(one.result.stored).equals(PINNED_ISLAND), h1);
         report("island hash 8 threads = 1 thread", many.result.contentHash.equals(h1), many.result.contentHash);
         checks(one.result.statistics);
         quantisation(one);
@@ -120,7 +120,7 @@ public final class GateFixtures {
         HydrologySolver.Detailed cut1 = solve(edge, 0.0, 1, false);
         HydrologySolver.Detailed cut8 = solve(edge, 0.0, 8, false);
         String hc = cut1.result.contentHash;
-        report("cut hash 1 thread = pinned", hc.equals(PINNED_CUT), hc);
+        report("cut hash 1 thread = pinned", legacyHash(cut1.result.stored).equals(PINNED_CUT), hc);
         report("cut hash 8 threads = 1 thread", cut8.result.contentHash.equals(hc), cut8.result.contentHash);
         @SuppressWarnings("unchecked")
         Map<String, Object> out = (Map<String, Object>) cut1.result.statistics.get("11_outside");
@@ -173,6 +173,21 @@ public final class GateFixtures {
         else failures.add(name);
     }
 
+    // Delta14 selected the legacy bank equation outside the stored header. Recreate that wire format
+    // only for comparisons to its archived hashes. The live reader and the worker comparisons keep their full keys.
+    static String legacyHash(StoredForm form) {
+        var h = form.header;
+        var read = ReadParameters.stored();
+        h.read.asMap().forEach((name, value) -> {
+            if (!name.equals("bankCut") || ((Number) value).intValue() != DryBankCut.LEGACY.ordinal()) {
+                read.set(name, value.toString());
+            }
+        });
+        var header = new StoredForm.Header(h.version, h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, read)
+            .withTerraceDrainage(h.terraceDrainage).withDrainageJoins(h.drainageJoins);
+        return ContentHash.of(new StoredForm(header, form.tiles, form.vectors, form.captures, form.adaptiveFacts()));
+    }
+
     static void coverage() {
         java.util.Set<String> e = new java.util.HashSet<>();
         for (String[] p : EROSION) e.add(p[0]);
@@ -182,7 +197,7 @@ public final class GateFixtures {
         for (String[] p : READ) r.add(p[0]);
         report("fixture names every erosion parameter", e.equals(ErosionParameters.builder().build().asMap().keySet()), "");
         report("fixture names every network parameter", n.equals(new ChannelNetwork.Parameters().asMap().keySet()), "");
-        report("fixture names every read parameter", r.equals(new ReadParameters().asMap().keySet()), "");
+        report("fixture names every read parameter", r.equals(ReadParameters.stored().asMap().keySet()), "");
     }
 
     static HydrologySolver.Detailed solve(SyntheticIsland island, double unused, int threads, boolean allOutside) {
@@ -2690,7 +2705,7 @@ public final class GateFixtures {
             if (Float.floatToRawIntBits(zf[i]) != Float.floatToRawIntBits(base[i])) off++;
         }
         boolean ok = touched != null && off == 0 && untouched == FORCING_B_ADDITIVE_UNTOUCHED && d.solve.upliftPitFixes == FORCING_B_ADDITIVE_RAISED
-            && d.result.contentHash.equals(FORCING_B_ADDITIVE_HASH) && d8.contentHash.equals(d.result.contentHash) && !d.result.contentHash.equals(hashA);
+            && legacyHash(d.result.stored).equals(FORCING_B_ADDITIVE_HASH) && d8.contentHash.equals(d.result.contentHash) && !d.result.contentHash.equals(hashA);
         report("revision 5 default forcing, B additive 0.85: untouched active nodes end bit-equal to their RTF height; untouched "
             + FORCING_B_ADDITIVE_UNTOUCHED + ", rounding-pit raises " + FORCING_B_ADDITIVE_RAISED + " and the hash pinned; 8 threads = 1 thread", ok,
             "untouched " + untouched + ", not bit-equal " + off + ", raised " + d.solve.upliftPitFixes + ", hash " + d.result.contentHash
@@ -3384,12 +3399,12 @@ public final class GateFixtures {
             && b[2] == 0 && on.solve.settleRounds >= 2 && on.solve.pits.localPits == 0 && on.solve.pits.floodRaised == 0,
             b[0] + " lakes, " + b[1] + " above the limit, " + b[2] + " above their rim, " + on.solve.settleRounds + " rounds, "
                 + on.solve.settleLowered + " nodes lowered, " + on.solve.settleLakeUpdates + " re-floods");
-        report("outlet fixture hash 1 thread = pinned", on.result.contentHash.equals(PINNED_OUTLET), on.result.contentHash);
+        report("outlet fixture hash 1 thread = pinned", legacyHash(on.result.stored).equals(PINNED_OUTLET), on.result.contentHash);
         report("outlet fixture: 4 threads = 1 thread", on4.result.contentHash.equals(on.result.contentHash), on4.result.contentHash);
         // The round cap stops the settling silently; with a cap of 2 (the fixture needs 4) it must stop after exactly 2 rounds.
         HydrologySolver.Detailed cap2 = outletSolve("2", 1);
         report("outlet settling: the round cap holds (lakeSettleRounds 2: 2 rounds, pinned hash)", cap2.solve.settleRounds == 2
-            && cap2.result.contentHash.equals(PINNED_OUTLET_CAP2), cap2.solve.settleRounds + " rounds, " + cap2.result.contentHash);
+            && legacyHash(cap2.result.stored).equals(PINNED_OUTLET_CAP2), cap2.solve.settleRounds + " rounds, " + cap2.result.contentHash);
     }
 
     /** Revision 3: the new parameters' defaults (the mod takes them from the builder and from new ReadParameters()). */
@@ -3412,7 +3427,7 @@ public final class GateFixtures {
         HydrologyResult r = HydrologySolver.solve(input(island, 1, false, null, null));
         boolean skipped = "not requested".equals(r.statistics.get("statistics")) && !r.statistics.containsKey("1_pits")
             && !r.statistics.containsKey("11_outside") && r.statistics.get("8_timing") instanceof Map;
-        report("statistics: solve(in) computes none, same content hash", skipped && r.contentHash.equals(PINNED_ISLAND),
+        report("statistics: solve(in) computes none, same content hash", skipped && legacyHash(r.stored).equals(PINNED_ISLAND),
             String.valueOf(r.statistics.keySet()));
     }
 
@@ -3755,7 +3770,7 @@ public final class GateFixtures {
         };
         HydrologySolver.Detailed d = solve(island, 4, false, null, f);
         report("threads: the solve uses the caller's thread factory, same result", made.get() >= 4
-            && d.result.contentHash.equals(PINNED_ISLAND), made.get() + " threads made");
+            && legacyHash(d.result.stored).equals(PINNED_ISLAND), made.get() + " threads made");
     }
 
     private static int[] index(int cells) {

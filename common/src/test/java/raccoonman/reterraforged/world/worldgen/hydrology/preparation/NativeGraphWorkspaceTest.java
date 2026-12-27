@@ -103,6 +103,11 @@ class NativeGraphWorkspaceTest {
 		if (belt) AdaptiveMaterialAdmissionTest.solveThroughBelt(input.withAdaptiveEpoch(adaptive), 0);
 		else HydrologySolver.solveForPreparation(input.withAdaptiveEpoch(adaptive));
 		assertEquals(3 + 2 * p.steps, increments.size());
+		long afterRoute = working.deferredBytes(tiles, rills, false);
+		working.untilPack(adaptive.surface()).endRouting();
+		assertEquals(afterRoute, working.deferredBytes(tiles, rills, false));
+		working.release();
+		assertEquals(65L * 65 * 228 / 2 + rills, working.deferredBytes(tiles, rills, false));
 		assertEquals(belt ? 86_912L - 3_296 : Long.MAX_VALUE, increments.getLast(), "a dry belt only needs remaining stack growth");
 		long stack = 86_912L - 3_296; // pre-guarantee maximum less the live directory and two pages
 		long masks = 5L * 48;

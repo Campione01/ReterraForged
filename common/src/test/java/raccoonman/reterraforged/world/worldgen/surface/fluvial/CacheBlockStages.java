@@ -2,6 +2,8 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import java.util.List;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.data.worldgen.SurfaceRuleData;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -11,6 +13,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
+import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 import raccoonman.reterraforged.world.worldgen.surface.StrataBiomeExclusions;
 import raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule;
 
@@ -32,15 +35,21 @@ final class CacheBlockStages {
 		this.context = context;
 		this.terrain = terrain;
 		// StrataRule.apply asks the same before it makes its source.
-		FixtureRule strata = sc -> StrataRule.isOn(context.preset) ? strata(inputs, sc) : (x, y, z) -> null;
+		FixtureRule strata = sc -> StrataRule.isOn(context.preset) ? strata(inputs, sc, context.rockBeds()) : (x, y, z) -> null;
 		var sequence = SurfaceRules.sequence(SurfaceRuleData.overworld(), strata);
 		rules = sc -> FluvialSurfaceRule.wrap(sequence.apply(sc), context, sc.chunk, terrain.settings.defaultBlock(), sc.biomeGetter);
 	}
 
 	// JUnit has neither the mixed-in RandomState nor SurfaceSystem. Bind the real per-chunk Source
 	// to the seeded preset layers. The vanilla-only biome registry contains no strata exclusions.
-	private static SurfaceRules.SurfaceRule strata(StrataInputs inputs, SurfaceRules.Context sc) {
+	private static SurfaceRules.SurfaceRule strata(StrataInputs inputs, SurfaceRules.Context sc, @Nullable RockBeds beds) {
 		try {
+			if (beds != null) {
+				var ctor = Class.forName(StrataRule.class.getName() + "$BedSource").getDeclaredConstructor(StrataRule.class,
+					SurfaceRules.Context.class, Noise.class, List.class, StrataBiomeExclusions.class, RockBeds.class);
+				ctor.setAccessible(true);
+				return (SurfaceRules.SurfaceRule) ctor.newInstance(inputs.rule, sc, inputs.selector, inputs.soils, null, beds);
+			}
 			var ctor = Class.forName(StrataRule.class.getName() + "$Source").getDeclaredConstructor(StrataRule.class,
 				SurfaceRules.Context.class, Noise.class, List.class, StrataBiomeExclusions.class);
 			ctor.setAccessible(true);

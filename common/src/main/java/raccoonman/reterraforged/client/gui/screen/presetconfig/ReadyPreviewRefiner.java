@@ -15,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.concurrent.ThreadPools;
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 
@@ -61,6 +62,11 @@ final class ReadyPreviewRefiner implements AutoCloseable {
 	 */
 	ReadyPreviewJob start(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, boolean geometry, float originX,
 		float originZ, float step, int size, BooleanSupplier current) {
+		return this.start(ready, mode, geometry, originX, originZ, step, size, current, null);
+	}
+
+	ReadyPreviewJob start(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, boolean geometry, float originX,
+		float originZ, float step, int size, BooleanSupplier current, @Nullable CompletableFuture<? extends CellLookup> climate) {
 		this.stop();
 		if (ready == null || !current.getAsBoolean()) {
 			this.pending = ReadyPreviewJob.settled(null);
@@ -77,7 +83,7 @@ final class ReadyPreviewRefiner implements AutoCloseable {
 			} else if (source.blocking()) {
 				job.settle(ReadyPreviewFacts.render(ready, mode, originX, originZ, step, size, current));
 			} else {
-				job.begin(source.source(), opened);
+				job.begin(source.source(), opened, climate);
 			}
 		}, this.workers).exceptionally(failure -> {
 			job.fail(failure);

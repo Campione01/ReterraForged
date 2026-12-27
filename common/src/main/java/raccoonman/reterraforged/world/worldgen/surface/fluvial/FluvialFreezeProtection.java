@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import java.util.Arrays;
+import java.util.BitSet;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -32,6 +33,23 @@ public final class FluvialFreezeProtection {
 	public interface Slot {
 		@Nullable FluvialFreezeProtection reterraforged$freezeProtection();
 		void reterraforged$setFreezeProtection(@Nullable FluvialFreezeProtection protection);
+	}
+
+	/** Sea water comes from the noise stage, even where the river has no placement plan. */
+	static final class Mouth {
+		private final BitSet columns = new BitSet(WaterPlan.COLUMNS);
+
+		void record(int localX, int localZ) {
+			this.columns.set(WaterPlan.column(localX, localZ));
+		}
+
+		void protect(ChunkAccess chunk, int seaTop) {
+			ChunkPos origin = chunk.getPos();
+			BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+			for (int i = this.columns.nextSetBit(0); i >= 0; i = this.columns.nextSetBit(i + 1)) {
+				add(chunk, pos.set(origin.getBlockX(i % WaterPlan.CHUNK_SIZE), seaTop, origin.getBlockZ(i / WaterPlan.CHUNK_SIZE)));
+			}
+		}
 	}
 
 	static void add(ChunkAccess chunk, BlockPos water) {

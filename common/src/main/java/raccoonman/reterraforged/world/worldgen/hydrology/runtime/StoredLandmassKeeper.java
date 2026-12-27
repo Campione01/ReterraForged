@@ -233,49 +233,69 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 		return this.recall(plan, rechecked, false);
 	}
 
-	HeapReservations.Reservation reserveReadback(HeapReservations account, LandmassSource.Computed computed, Runnable releaseCaches) {
-		return LandmassPreparation.reserveReadback(account, publicationBytes(computed), this.freeHeap, this.admission, releaseCaches);
+	/** Test hook: without waiting out a shortage. */
+	LandmassPreparation.Readback reserveReadback(HeapReservations account, String domainId, LandmassSource.Computed computed, Runnable releaseCaches) {
+		return LandmassPreparation.reserveReadback(account, publicationBytes(computed, this.store.hasEntry(domainId)), this.freeHeap, this.admission,
+			releaseCaches);
 	}
 
-	HeapReservations.Reservation reserveReadback(HeapReservations account, LandmassSource.Computed computed, Runnable releaseCaches,
+	LandmassPreparation.Readback reserveReadback(HeapReservations account, String domainId, LandmassSource.Computed computed, Runnable releaseCaches,
 		LandmassSource.Work work) {
-		return LandmassPreparation.reserveReadback(account, publicationBytes(computed), this.freeHeap, this.admission, releaseCaches,
-			work::cancelled, work::waiter);
+		return LandmassPreparation.reserveReadback(account, publicationBytes(computed, this.store.hasEntry(domainId)), this.freeHeap, this.admission,
+			releaseCaches, work::cancelled, work::waiter);
 	}
 
-	static long publicationBytes(LandmassSource.Computed computed) {
+	/**
+	 * The room for writing a landmass and checking the files, in bytes of heap. What the opening needs beyond it is asked for when the
+	 * files are there: {@link #openingBytes}.
+	 *
+	 * @param entryThere whether the store already has an entry of the landmass, which somebody else wrote since the solve began
+	 */
+	static long publicationBytes(LandmassSource.Computed computed, boolean entryThere) {
 		// The fresh heap reading already excludes the solved product. Reserve the
-		// largest additional live set through commit and open before beginCommit.
+		// largest additional live set through the commit before beginCommit.
 		var form = computed.stored();
 		var raster = RasterContainer.actualPublicationBytes(form, LandmassStore.LIMITS);
 		var vectors = StoredFormFiles.actualPublicationBytes(form, LandmassStore.LIMITS);
 		long write = Math.max(raster.write(), vectors.write());
 		if (!computed.geometry().isEmpty()) write = Math.max(write, StoredFormFiles.aprioriEnvelopeBytes(LandmassStore.LIMITS));
 
-		// verifyContent decodes the vectors first, then all tiles, then hashes the
-		// complete form. Only its index survives into the companion write. It runs when
-		// the store already has this landmass of another profile. The check of files just
-		// written keeps no second copy and stays below it.
-		long tiles = Math.max(raster.read(), Math.addExact(raster.columns(), vectors.hash()));
-		long verify = Math.addExact(raster.index(), Math.addExact(vectors.retained(), tiles));
+		// The check of files just written keeps no second copy of tiles or facts. An entry
+		// that is there already, of another profile, is read in full instead: verifyContent
+		// decodes the vectors first, then all tiles, then hashes the complete form. Only the
+		// index survives into the companion write.
+		long verify = StoredFormFiles.actualVerificationBytes(form, LandmassStore.LIMITS);
+		if (entryThere) {
+			long tiles = Math.max(raster.read(), Math.addExact(raster.columns(), vectors.hash()));
+			verify = Math.max(verify, Math.addExact(raster.index(), Math.addExact(vectors.retained(), tiles)));
+		}
 		long peak = Math.max(write, Math.max(raster.opening(), verify));
-		long companion = 0;
 		var rills = computed.rills();
 		if (rills != null) {
 			int count = rills.columns().size();
 			boolean roles = rills.hasSpecialRoles();
-			long frame = RillPlanArtifact.actualMaterializedBytes(count, roles, true);
-			long restore = RillPlanArtifact.actualFramedReadBytes(count, roles);
-			peak = Math.max(peak, Math.addExact(raster.index(), frame));
-			peak = Math.max(peak, Math.addExact(raster.lead(), restore));
-			companion = RillPlan.retainedBytes(count);
+			peak = Math.max(peak, Math.addExact(raster.index(), RillPlanArtifact.actualMaterializedBytes(count, roles, true)));
+			peak = Math.max(peak, Math.addExact(raster.lead(), RillPlanArtifact.actualFramedReadBytes(count, roles)));
 		}
+		return peak;
+	}
 
-		// The final open repeats the same vector decode while holding the lead and
-		// restored companion. It builds a cache directory and reader, without tiles.
+	/** The room for opening a landmass that has just been stored, in bytes of heap, with its block rows as the check of the file counted them. */
+	static long openingBytes(LandmassSource.Computed computed, StoredFormFiles.RowsRoom rows) {
+		// The lead is read first, then the companion. The vectors are decoded while both are
+		// held. The reader and a cache directory are built then, without tiles.
+		var form = computed.stored();
+		var raster = RasterContainer.actualPublicationBytes(form, LandmassStore.LIMITS);
+		var vectors = StoredFormFiles.actualOpeningBytes(form, LandmassStore.LIMITS, rows);
 		long directory = 2 * arrayBytes(form.tiles.length) + arrayBytes(8L * form.tiles.length);
-		long reopen = Math.max(vectors.decode(), Math.addExact(directory, vectors.reader()));
-		return Math.max(peak, Math.addExact(raster.lead(), Math.addExact(companion, reopen)));
+		long held = raster.lead(), peak = raster.opening();
+		var rills = computed.rills();
+		if (rills != null) {
+			int count = rills.columns().size();
+			peak = Math.max(peak, Math.addExact(held, RillPlanArtifact.actualFramedReadBytes(count, rills.hasSpecialRoles())));
+			held = Math.addExact(held, RillPlan.retainedBytes(count));
+		}
+		return Math.max(peak, Math.addExact(held, Math.max(vectors.decode(), Math.addExact(directory, vectors.reader()))));
 	}
 
 	static long columnBytes(Object column) {
@@ -291,6 +311,12 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 
 	@Override
 	public Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers) throws IOException, Conflict {
+		return this.keep(plan, nodeBudget, computed, workers, OpeningRoom.UNLIMITED);
+	}
+
+	@Override
+	public Kept keep(LandmassSource.Plan plan, int nodeBudget, LandmassSource.Computed computed, int workers, OpeningRoom room)
+		throws IOException, Conflict {
 		PreparedLandmass prepared = new PreparedLandmass(new PreparedLandmass.Details(plan.id(), nodeBudget, computed.enclosed(), computed.riverContinents(),
 			coarseLand(plan), plan.identity()), computed.stored(), computed.storedFormHash(), computed.inputContentHash(),
 			computed.rills(), computed.profile());
@@ -302,15 +328,18 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 			} finally {
 				compression.closeAndAwait();
 			}
-			boolean recalled = !result.entryWritten();
-			Kept kept = this.open(result.entry(), recalled, workers);
-			if (recalled) this.opened.increment();
-			else this.committed.increment();
-			if (result.entryWritten() && !result.rasterWritten()) {
+			if (!result.entryWritten()) {
+				Kept kept = this.open(result.entry(), true, workers);
+				this.opened.increment();
+				return kept;
+			}
+			this.committed.increment();
+			if (!result.rasterWritten()) {
 				this.completed.increment();
 			}
-			return kept;
+			return this.openStored(result, computed, workers, room);
 		} catch (IOException | RuntimeException failure) {
+			if (failure instanceof LandmassUnavailableException refused && refused.landmassStored()) throw refused;
 			checkMemoryFailure(failure);
 			throw failure;
 		} catch (StoredLandmassException unusable) {
@@ -319,6 +348,18 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 				throw new Conflict(unusable.detail(), unusable);
 			}
 			return this.damaged(plan, unusable);
+		}
+	}
+
+	/** A shortage of memory from here on concerns the opening alone, and says so. */
+	private Kept openStored(LandmassStore.Committed stored, LandmassSource.Computed computed, int workers, OpeningRoom room)
+		throws StoredLandmassException {
+		try {
+			room.atLeast(openingBytes(computed, Objects.requireNonNull(stored.rows())));
+			return this.open(stored.entry(), false, workers);
+		} catch (StoredLandmassException | RuntimeException failure) {
+			if (!LandmassStore.isMemoryFailure(failure)) throw failure;
+			throw LandmassUnavailableException.opening(memoryFailure(failure.getMessage(), failure));
 		}
 	}
 

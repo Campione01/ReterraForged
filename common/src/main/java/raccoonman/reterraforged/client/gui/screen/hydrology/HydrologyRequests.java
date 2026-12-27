@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 
 /**
@@ -25,7 +26,8 @@ final class HydrologyRequests {
 	/** The most queued pregenerations kept for their final answer; the oldest is forgotten first. */
 	static final int MAX_QUEUED = 256;
 
-	record Queued(HydrologyControlRequest.RequestKey key, long sessionId) {
+	/** @param mode the way to compute it was asked for with, or {@code PRESET} for none */
+	record Queued(HydrologyControlRequest.RequestKey key, HydrologySnapshot.FastMode mode, long sessionId) {
 	}
 
 	/**
@@ -71,10 +73,10 @@ final class HydrologyRequests {
 	}
 
 	/** Keeps a request the server queued. A retry the server accepts for the same request takes over its final answer. */
-	void keep(long id, HydrologyControlRequest.RequestKey key, long sessionId) {
+	void keep(long id, HydrologyControlRequest.Pregenerate request, long sessionId) {
 		this.follow();
-		this.queued.values().removeIf(other -> other.key().equals(key));
-		this.queued.put(id, new Queued(key, sessionId));
+		this.queued.values().removeIf(other -> other.key().equals(request.key()));
+		this.queued.put(id, new Queued(request.key(), request.mode(), sessionId));
 		Iterator<Long> oldest = this.queued.keySet().iterator();
 		while (this.queued.size() > MAX_QUEUED) {
 			oldest.next();

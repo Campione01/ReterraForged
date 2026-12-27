@@ -29,7 +29,7 @@ public class BiomeSettings {
 	private static final Codec<String> MOD_ID = Codec.STRING.validate(id -> !id.isEmpty() && ResourceLocation.isValidNamespace(id)
 		? DataResult.success(id) : DataResult.error(() -> "Not a mod id: " + id));
 
-	private static final Codec<BiomeSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+	public static final Codec<BiomeSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 		PresetCodecs.omittedAtDefault(Codec.BOOL, "enabled", true).forGetter((o) -> o.enabled),
 		PresetCodecs.omittedAtDefault(SIZE_PERCENT).forGetter((o) -> o.sizePercent),
 		PresetCodecs.omittedAtDefault(Codec.unboundedMap(MOD_ID, ModSettings.CODEC), "mods", Map.of()).forGetter(BiomeSettings::changedMods)

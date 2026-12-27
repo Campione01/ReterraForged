@@ -52,6 +52,7 @@ class FluvialStructureHookShapeTest {
 
 		assertEquals(Type.getInternalName(FluvialStructureFootprint.class),
 			((MethodInsnNode) hook.instructions.get(callIndex(hook, "overlapsWater"))).owner);
+		assertTrue(callIndex(hook, "covered") < callIndex(hook, "overlapsWater"));
 		assertTrue(callIndex(hook, "overlapsWater") < callIndex(hook, "setReturnValue"));
 		assertTrue(Arrays.stream(hook.instructions.toArray()).anyMatch(insn -> insn instanceof FieldInsnNode field
 			&& field.owner.equals(Type.getInternalName(StructureStart.class)) && field.name.equals("INVALID_START")));

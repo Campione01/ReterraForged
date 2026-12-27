@@ -5,7 +5,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 public final class PreviewSession implements AutoCloseable {
 	private long generation;
@@ -36,6 +38,23 @@ public final class PreviewSession implements AutoCloseable {
 				});
 			}
 		};
+	}
+
+	// Work on a frame that still needs the context the frame came from: tracked in place of the frame, it keeps the context open until
+	// it is done, and a cancel reaches the frame through it.
+	public <F, T> CompletableFuture<T> then(long generation, CompletableFuture<F> frame, Executor delegate, Function<F, T> work) {
+		return this.then(generation, frame, CompletableFuture.completedFuture(null), delegate, (made, nothing) -> work.apply(made));
+	}
+
+	// The same with something else that the work needs. It serves more than this frame, so a cancel does not reach it.
+	public <F, U, T> CompletableFuture<T> then(long generation, CompletableFuture<F> frame, CompletableFuture<U> other, Executor delegate, BiFunction<F, U, T> work) {
+		CompletableFuture<T> made = frame.thenCombineAsync(other, work, this.executor(generation, delegate));
+		made.whenComplete((value, error) -> {
+			if (made.isCancelled()) {
+				frame.cancel(true);
+			}
+		});
+		return made;
 	}
 
 	public <T> CompletableFuture<T> track(long generation, CompletableFuture<T> future) {

@@ -107,6 +107,7 @@ public class FlowChunkPagesTest {
         try (var rows = new RowParallel(1)) {
             check(flow, rows, ledger, 2);
             flow.receiver[root + 256] = root + 255;
+            FlowLinks.directions(flow, GRID);
             ledger.limit = ledger.live + PAGE - 1;
             assertThrows(Refused.class, () -> flow.buildStack(state(), rows));
             assertEquals(DIRECTORY + 2 * PAGE, flow.retainedStackScratchBytes());
@@ -136,6 +137,7 @@ public class FlowChunkPagesTest {
         });
         Arrays.fill(flow.receiver, -1);
         flow.receiver[41] = 40;
+        FlowLinks.directions(flow, grid);
         try (var rows = new RowParallel(1)) {
             assertSame(failure, assertThrows(OutOfMemoryError.class, () -> {
                 try {
@@ -188,6 +190,7 @@ public class FlowChunkPagesTest {
         try (var rows = new RowParallel(1)) {
             check(flow, rows, ledger, 2);
             flow.receiver[root + 3] = root + 2;
+            FlowLinks.directions(flow, GRID);
             assertSame(failure, assertThrows(OutOfMemoryError.class, () -> flow.buildStack(state(), rows)));
             assertEquals(2 * PAGE, ledger.cancelled);
             assertEquals(DIRECTORY + 2 * PAGE, flow.retainedStackScratchBytes());
@@ -222,6 +225,7 @@ public class FlowChunkPagesTest {
 
     private static void check(FlowRouting flow, RowParallel rows, Ledger ledger, int pages) {
         var expected = oldWalk(flow.receiver);
+        FlowLinks.directions(flow, GRID);
         flow.buildStack(state(), rows);
         assertEquals(expected.roots, flow.outletCount);
         assertEquals(expected.starts.length - 1, flow.chunkCount);

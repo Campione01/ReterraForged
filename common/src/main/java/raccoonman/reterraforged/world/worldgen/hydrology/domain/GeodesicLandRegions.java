@@ -72,7 +72,8 @@ public final class GeodesicLandRegions {
 	private long indexVersion;
 	private final java.util.concurrent.atomic.LongAdder builds = new java.util.concurrent.atomic.LongAdder(), samples = new java.util.concurrent.atomic.LongAdder(),
 		discoveryNanos = new java.util.concurrent.atomic.LongAdder(), multisourceNanos = new java.util.concurrent.atomic.LongAdder(),
-		yieldedFloods = new java.util.concurrent.atomic.LongAdder(), duplicateFloods = new java.util.concurrent.atomic.LongAdder();
+		yieldedFloods = new java.util.concurrent.atomic.LongAdder(), duplicateFloods = new java.util.concurrent.atomic.LongAdder(),
+		batchSamples = new java.util.concurrent.atomic.LongAdder();
 	private volatile @org.jetbrains.annotations.Nullable java.util.function.Consumer<FloodStage> probe;
 
 	/** The caller binds this cache to one stable world; sampler contexts are provided only for active misses. */
@@ -99,7 +100,7 @@ public final class GeodesicLandRegions {
 	public void samplingPool(@org.jetbrains.annotations.Nullable java.util.concurrent.Executor pool, int ring) { this.grid.samplingPool(pool, ring); }
 
 	/** Terrain samples the shared 16-grid LAND bits have taken (each grid node is sampled once per world while it is kept). */
-	public long terrainSamples() { return this.grid.terrainSamples(); }
+	public long terrainSamples() { return this.grid.terrainSamples() + this.batchSamples.sum(); }
 
 	/** The pool that takes sampling without blocking, or null. */
 	@org.jetbrains.annotations.Nullable java.util.concurrent.Executor samplingPool() { return this.grid.pool(); }
@@ -132,6 +133,18 @@ public final class GeodesicLandRegions {
 		/** The node's LAND bit, sampled through {@code sampler} on this thread when nobody has stored it. */
 		public boolean land(int gridX, int gridZ, TerrainSurfaceSampler sampler) {
 			return GeodesicLandRegions.this.grid.land(this.cursor, gridX, gridZ, sampler, null, this.scratch);
+		}
+
+		/**
+		 * The LAND around a block, for the searches of one lookup.
+		 *
+		 * @param spreadBlocks how far from that block another may lie that is searched from
+		 * @param reachBlocks the radius of each search
+		 * @param terrain LAND at a node whose bit is not stored yet; it stores the bit
+		 * @param check called often; it throws when the lookup has to stop
+		 */
+		public LandDisk disk(int blockX, int blockZ, int spreadBlocks, int reachBlocks, NearestCoarseLand.GridLand terrain, Runnable check) {
+			return new LandDisk(GeodesicLandRegions.this.grid, blockX, blockZ, spreadBlocks, reachBlocks, terrain, check);
 		}
 	}
 
@@ -566,8 +579,8 @@ public final class GeodesicLandRegions {
 	}
 
 	/**
-	 * One region's search, node by node. With a thread-safe terrain the region is closed tile by tile instead, before the coarse guard is asked:
-	 * the guard reads LAND all over the region, which a pool has then sampled. A region over a limit is searched node by node to the end, so
+	 * One region's search, node by node. With a thread-safe terrain or the player's checkpointed heightmap we close it by tiles before
+	 * the coarse guard reads LAND across the region. A region over a limit is searched node by node to the end, so
 	 * its refusal and the land remembered with it are always that search's.
 	 */
 	private final class Search implements LandTileFlood.Owner {
@@ -606,7 +619,7 @@ public final class GeodesicLandRegions {
 		}
 
 		void close() {
-			boolean byTiles = this.work.terrain != null;
+			boolean byTiles = this.work.terrain != null || FloodSamples.checked(this.work.sampler);
 			for (int head = 0; head < this.count;) {
 				// Every node at this distance has been discovered before any node in the layer is expanded.
 				int layerEnd = this.count;
@@ -654,12 +667,19 @@ public final class GeodesicLandRegions {
 			RuntimeException noHeap = null;
 			try {
 				if (tiles.close(this.seedX, this.seedZ)) {
+					// A small flood can finish below the first reporting step. Refusal here still lets the guard run.
+					if (!this.guarded) {
+						long held = before + LandTileFlood.workspaceBytes(tiles.tiles());
+						if (held > this.reported) report(held);
+					}
 					this.closed = tiles;
 					return null;
 				}
 			} catch (RuntimeException failure) {
 				if (this.guarded || failure != this.heapRefusal) throw failure;
 				noHeap = failure;
+			} finally {
+				GeodesicLandRegions.this.batchSamples.add(tiles.releaseSamples());
 			}
 			report(before);
 			return noHeap;
@@ -730,17 +750,18 @@ public final class GeodesicLandRegions {
 			return nearest;
 		}
 
-		/** The guard has a workspace of its own. The heap account sees it beside {@code before}, what was reported before the tiles were closed. */
+		/** The guard can borrow the future label space. Both the node search and the closed tiles are still live. */
 		private void guard(long nearest, long before) {
 			long searched = this.reported;
-			if (searched != before) report(before);
+			long held = before + (this.closed == null ? 0L : LandTileFlood.workspaceBytes(this.closed.tiles()));
+			if (searched != held) report(held);
 			check(this.work.cancelled);
 			long start = System.nanoTime();
 			try { this.work.nearestCoarseGuard.accept(nearest); }
 			finally { this.guardNanos = System.nanoTime() - start; }
 			this.guarded = true;
 			check(this.work.cancelled);
-			if (searched != before) report(searched);
+			if (searched != held) report(searched);
 		}
 
 		private void accept(long point) {

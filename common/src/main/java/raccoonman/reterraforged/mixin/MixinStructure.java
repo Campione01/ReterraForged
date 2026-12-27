@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.mixin;
 
+import java.util.Optional;
 import java.util.function.Predicate;
 
 import org.spongepowered.asm.mixin.Mixin;
@@ -32,6 +33,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.structure.FluvialStructureFootprint;
+import raccoonman.reterraforged.world.worldgen.structure.PresetStructurePlacement;
 import raccoonman.reterraforged.world.worldgen.structure.StructureProbe;
 import raccoonman.reterraforged.world.worldgen.structure.locate.StructureLocate;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
@@ -81,21 +83,32 @@ public class MixinStructure {
 		return cell.terrain.isCoast() || cell.terrain == TerrainType.ISLAND_BEACH || cell.terrain.isShallowOcean();
 	}
 
-	@Inject(
-		at = @At("HEAD"), 
-		method = "isValidBiome",
-		cancellable = true
-	)
-    private static void isValidBiome(GenerationStub generationStub, GenerationContext generationContext, CallbackInfoReturnable<Boolean> callback) {
-		if (StructureLocate.asksForColumn(generationContext.chunkGenerator())) return;
-		RegistryAccess registry = generationContext.registryAccess();
-		RegistryLookup<StructureRule> structureRules = registry.lookupOrThrow(RTFRegistries.STRUCTURE_RULE);
-		for(StructureRule structureRule : structureRules.listElements().map(Holder::value).toList()) {
-			if(!structureRule.test(generationContext.randomState(), generationStub.position())) {
-				callback.setReturnValue(false);
+	@Inject(method = "findValidGenerationPoint", at = @At("RETURN"), cancellable = true)
+	private void reterraforged$structureRules(GenerationContext generation, CallbackInfoReturnable<Optional<GenerationStub>> callback) {
+		if (StructureLocate.asksForColumn(generation.chunkGenerator()) || callback.getReturnValue().isEmpty()
+				|| !((Object) generation.randomState() instanceof RTFRandomState random)) return;
+		GeneratorContext context = random.generatorContext();
+		if (context == null || !PresetStructurePlacement.usesStructureRules(context.preset, (Structure) (Object) this)) return;
+
+		RegistryLookup<StructureRule> rules = generation.registryAccess().lookupOrThrow(RTFRegistries.STRUCTURE_RULE);
+		var position = callback.getReturnValue().get().position();
+		if (rules.listElements().anyMatch(rule -> !rule.value().test(generation.randomState(), position))) {
+			callback.setReturnValue(Optional.empty());
+		}
+	}
+
+	@ModifyVariable(method = "generate", at = @At("HEAD"), argsOnly = true, require = 0)
+	private Predicate<Holder<Biome>> reterraforged$trackCover(Predicate<Holder<Biome>> validBiome, RegistryAccess registry,
+			ChunkGenerator generator, BiomeSource biomes, RandomState randomState) {
+		if ((Object) randomState instanceof RTFRandomState rtf) {
+			GeneratorContext context = rtf.generatorContext();
+			if (context != null && context.fluvialOverlay() != null
+					&& PresetStructurePlacement.checksCover(context.preset, registry, (Structure) (Object) this)) {
+				return new PresetStructurePlacement.CoverCheck(validBiome);
 			}
 		}
-    }
+		return validBiome;
+	}
 
 	// The start already contains its final pieces, and ChunkGenerator has yet to register it.
 	@Inject(method = "generate", at = @At("RETURN"), cancellable = true)
@@ -104,7 +117,8 @@ public class MixinStructure {
 			LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome, CallbackInfoReturnable<StructureStart> callback) {
 		if ((Object) randomState instanceof RTFRandomState rtf) {
 			GeneratorContext context = rtf.generatorContext();
-			if (context != null && FluvialStructureFootprint.overlapsWater(callback.getReturnValue(), context.fluvialOverlay())) {
+			if (context != null && callback.getReturnValue().isValid() && !PresetStructurePlacement.covered(validBiome)
+					&& FluvialStructureFootprint.overlapsWater(callback.getReturnValue(), context.fluvialOverlay())) {
 				callback.setReturnValue(StructureStart.INVALID_START);
 			}
 		}

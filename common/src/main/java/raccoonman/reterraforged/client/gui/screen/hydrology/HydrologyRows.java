@@ -151,11 +151,20 @@ final class HydrologyRows {
 	 */
 	static int head(GuiGraphics graphics, Font font, int left, int top, int width, StatusTone tone, int icon, Component name, Component state, int stateColor) {
 		icon(FluvialCanvas.of(graphics, font), tone, icon, left + ICON_X, top + LINE_TOP);
-		int stateWidth = Math.min(font.width(state), width / 2);
+		int stateWidth = stateWidth(font, width, state);
 		int textLeft = left + TEXT_X;
-		graphics.drawString(font, fit(font, name, width - TEXT_X - 8 - stateWidth), textLeft, top + LINE_TOP, HydrologyPalette.TEXT, false);
+		graphics.drawString(font, fit(font, name, nameRoom(font, width, state)), textLeft, top + LINE_TOP, HydrologyPalette.TEXT, false);
 		graphics.drawString(font, fit(font, state, stateWidth), left + width - 4 - stateWidth, top + LINE_TOP, stateColor, false);
 		return textLeft;
+	}
+
+	private static int stateWidth(Font font, int width, Component state) {
+		return Math.min(font.width(state), width / 2);
+	}
+
+	/** The room a row of this width has for its name in front of its state word. */
+	static int nameRoom(Font font, int width, Component state) {
+		return width - TEXT_X - 8 - stateWidth(font, width, state);
 	}
 
 	/** Draws a state's icon: its own cell of the sheet when it has one ({@link HydrologyPalette#icon}), else its tone's. */
@@ -513,16 +522,18 @@ final class HydrologyRows {
 
 			@Override
 			public Component getNarration() {
-				return Component.translatable("narrator.select", CommonComponents.joinForNarration(HydrologyText.request(this.pending.key()),
+				return Component.translatable("narrator.select", CommonComponents.joinForNarration(HydrologyText.request(this.pending),
 					HydrologyText.requestState(this.pending.state()), pendingLine(this.pending)));
 			}
 
 			@Override
 			public void render(GuiGraphics graphics, int index, int top, int left, int width, int height, int mouseX, int mouseY, boolean hovered, float partialTick) {
-				Font font = Minecraft.getInstance().font;
+				Minecraft minecraft = Minecraft.getInstance();
+				Font font = minecraft.font;
 				StatusTone tone = HydrologyPalette.requestTone(this.pending.state());
-				int textLeft = head(graphics, font, left, top, width, tone, -1, HydrologyText.request(this.pending.key()), HydrologyText.requestState(this.pending.state()),
-					HydrologyPalette.band(tone).text());
+				Component request = HydrologyText.request(this.pending);
+				Component state = HydrologyText.requestState(this.pending.state());
+				int textLeft = head(graphics, font, left, top, width, tone, -1, request, state, HydrologyPalette.band(tone).text());
 				int lineLeft = textLeft;
 				if (this.pending.matched() > 0) {
 					progressBar(FluvialCanvas.of(graphics, font), textLeft, top + BAR_TOP, BAR_WIDTH, this.pending.settled() * 1000 / this.pending.matched());
@@ -530,6 +541,10 @@ final class HydrologyRows {
 				}
 				graphics.drawString(font, fit(font, pendingLine(this.pending), left + width - 4 - lineLeft), lineLeft, top + SECOND_LINE_TOP,
 					secondLineColor(hovered || PendingList.this.getSelected() == this), false);
+				// The way to compute stands last, so a narrow column cuts it first.
+				if (hovered && minecraft.screen != null && font.width(request) > nameRoom(font, width, state)) {
+					minecraft.screen.setTooltipForNextRenderPass(request);
+				}
 			}
 		}
 	}

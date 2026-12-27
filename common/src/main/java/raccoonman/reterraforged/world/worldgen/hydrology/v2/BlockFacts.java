@@ -21,7 +21,7 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contrac
 
 /** Sparse exact-block columns and native ownership spans. Geometry identities refer to the stored point facts. */
 public final class BlockFacts {
-    private static final int BARE_BED = 1;
+    static final int BARE_BED = 1;
     static final int SECTION = 1 << 1;
     static final int SECTION_ONLY = 1 << 2;
     static final int MATERIAL_ONLY = 1 << 3;
@@ -219,8 +219,11 @@ public final class BlockFacts {
     }
 
     private static Material material(ByteBuffer[] pages, long at) {
-        return code(octet(pages, at), MATERIALS, m -> m.code);
+        return material(octet(pages, at));
     }
+
+    static Material material(int code) { return code(code, MATERIALS, m -> m.code); }
+    static WetKind wet(int code) { return code(code, WET_KINDS, w -> w.code); }
 
     private static final class Faces extends AbstractList<Face> implements RandomAccess {
         private final ByteBuffer[] pages;
@@ -352,6 +355,8 @@ public final class BlockFacts {
         private final long[] bases, last;
         final long length, bytes;
         private final int count;
+        /** The geometry writer or decoder already supplied the canonical surface descriptions. */
+        final boolean geometryOnly;
         /** Where all rows lie, or null when nobody has looked. */
         final Extent extent;
         private final long coordinator = Thread.currentThread().threadId();
@@ -362,11 +367,15 @@ public final class BlockFacts {
             offsets = new Object[0];
             bases = last = new long[0];
             length = bytes = count = 0;
+            geometryOnly = false;
             extent = null;
         }
 
-        Packed(int count, long length, long charge) {
-            this.extent = null;
+        Packed(int count, long length, long charge) { this(count, length, charge, null, false); }
+
+        Packed(int count, long length, long charge, Extent extent, boolean geometryOnly) {
+            this.geometryOnly = geometryOnly;
+            this.extent = extent;
             this.count = count;
             this.length = length;
             this.bytes = charge;
@@ -375,14 +384,15 @@ public final class BlockFacts {
             bases = last = null;
         }
 
-        Packed(Packer builder) {
+        Packed(Packer builder, Extent extent, boolean geometryOnly) {
             data = builder.data;
             offsets = builder.offsets;
             bases = builder.bases;
             last = builder.last;
             length = builder.position;
             count = builder.size;
-            extent = builder.extent;
+            this.extent = extent;
+            this.geometryOnly = geometryOnly;
             bytes = builder.bytes;
         }
 
@@ -509,7 +519,7 @@ public final class BlockFacts {
             List<Face> faceList = faces == 0 ? List.of() : new Faces(data, start, faces, solid);
             List<Layer> layerList = layers == 0 ? List.of() : new Layers(data, start + (long) faces * FACE_BYTES, layers, solid);
             return new Column(BlockWindow.x(key), BlockWindow.z(key), solid, integer(data, at + 12),
-                code(octet(data, at + 16), WET_KINDS, w -> w.code), material(data, at + 17),
+                wet(octet(data, at + 16)), material(data, at + 17),
                 integer(data, at + 18), wide(data, at + 22), (flags & BARE_BED) != 0, wide(data, at + 30), section,
                 detached ? snapshot(faceList) : faceList, detached ? snapshot(layerList) : layerList,
                 (flags & SECTION_ONLY) != 0, (flags & MATERIAL_ONLY) != 0);
@@ -613,7 +623,6 @@ public final class BlockFacts {
         private ByteBuffer current;
         private int cursor, size;
         private boolean wideInput;
-        private Extent extent;
         private long bytes, previous;
         long position;
         private boolean closed;
@@ -741,7 +750,7 @@ public final class BlockFacts {
 
         private void index(long key, long end) {
             if (size >= count) throw new IllegalArgumentException("too many exact block columns");
-            if (size != 0 && previous >= key) throw new IllegalArgumentException("duplicate or unordered exact block columns");
+            if (size != 0 && previous >= key) throw unordered();
             int group = size >>> ROW_SHIFT, row = size & ROW_MASK;
             if (row == 0) bases[group] = position;
             // Every synthetic placement has only the 47-byte header. If a wider row
@@ -817,8 +826,7 @@ public final class BlockFacts {
                     : ByteBuffer.wrap(Arrays.copyOf(pages[page].array(), length));
                 allocated(Math.addExact(PAGE_VIEW, Lease.array(length)));
             }
-            this.extent = extent;
-            return finish();
+            return finish(extent, false);
         }
 
         /** Adds rows of a described page without their bytes, which place() brings in later. The page has so many rows in all. */
@@ -973,18 +981,20 @@ public final class BlockFacts {
             }
         }
 
-        BlockFacts finish() {
+        BlockFacts finish() { return finish(null, false); }
+
+        BlockFacts finish(Extent extent, boolean geometryOnly) {
             if (closed || size != count) throw new IllegalArgumentException("missing exact block columns");
-            BlockFacts result = count == 0 ? EMPTY : new BlockFacts(new Packed(this), null, null);
+            BlockFacts result = count == 0 ? EMPTY : new BlockFacts(new Packed(this, extent, geometryOnly), null, null);
             closed = true;
             return result;
         }
 
         /** The rows of a writer whose count was an upper limit. */
-        Packed finishUpTo() {
+        Packed finishUpTo(boolean geometryOnly) {
             if (closed) throw new IllegalStateException("closed exact block writer");
             closed = true;
-            return new Packed(this);
+            return new Packed(this, null, geometryOnly);
         }
 
         @Override public void close() {
@@ -1002,8 +1012,10 @@ public final class BlockFacts {
         private final long owner = Thread.currentThread().threadId();
         private Column previous;
 
-        LogicalRows(int count, long length, long charge) {
-            super(count, length, charge);
+        LogicalRows(int count, long length, long charge) { super(count, length, charge); }
+
+        LogicalRows(int count, long length, long charge, Extent extent, boolean geometryOnly) {
+            super(count, length, charge, extent, geometryOnly);
         }
 
         abstract Column find(int x, int z);
@@ -1043,7 +1055,7 @@ public final class BlockFacts {
         }
 
         @Override void write(DataOutputStream out, AdaptiveFacts.Range range) throws IOException {
-            for (int i = 0; i < size(); i++) writeCanonical(get(i), out);
+            for (Column row : this) writeCanonical(row, out);
         }
     }
 
@@ -1137,7 +1149,7 @@ public final class BlockFacts {
             // canonical row bodies are external, without page padding or a second copy.
             long charge = materialCacheBytes(count);
             lease.reserveRequired("material-cache", charge);
-            var view = new SegmentRows(new Packed(output), segment, charge, owner);
+            var view = new SegmentRows(new Packed(output, null, false), segment, charge, owner);
             lease.allocated("material-cache", charge);
             try {
                 long at = 0;
@@ -1364,10 +1376,8 @@ public final class BlockFacts {
     }
 
     void requireCompatible(StoredForm.Header header) {
-        if (columns.extent instanceof Extent all) {
-            // The lattice is a rectangle, so it holds every column when it holds these two corners.
-            requireInLattice(header, all.minX(), all.minZ());
-            requireInLattice(header, all.maxX(), all.maxZ());
+        if (columns.extent != null) {
+            if (!inLattice(header, columns.extent)) throw outsideLattice();
         } else {
             for (int i = 0; i < columns.size(); i++) {
                 long key = columns.key(i);
@@ -1381,10 +1391,21 @@ public final class BlockFacts {
     }
 
     private static void requireInLattice(StoredForm.Header header, int x, int z) {
+        if (!inLattice(header, x, z)) throw outsideLattice();
+    }
+
+    private static IllegalArgumentException outsideLattice() {
+        return new IllegalArgumentException("exact block facts lie outside the stored lattice");
+    }
+
+    private static boolean inLattice(StoredForm.Header header, int x, int z) {
         double u = (x - header.originX) / header.spacing, v = (z - header.originZ) / header.spacing;
-        if (!(0 <= u && u < header.width && 0 <= v && v < header.height)) {
-            throw new IllegalArgumentException("exact block facts lie outside the stored lattice");
-        }
+        return 0 <= u && u < header.width && 0 <= v && v < header.height;
+    }
+
+    /** The lattice is a rectangle, so it holds every column of the box when it holds two opposite corners. */
+    static boolean inLattice(StoredForm.Header header, Extent all) {
+        return inLattice(header, all.minX(), all.minZ()) && inLattice(header, all.maxX(), all.maxZ());
     }
 
     /** Retained charge, including page tails and directories. Ownership-only views share the runs. */
@@ -1416,8 +1437,9 @@ public final class BlockFacts {
         }
     }
 
-    static BlockFacts read(FactsInput input) throws IOException {
-        return BlockSection.read(input);
+    /** With the lattice of the landmass its rows are kept for lookups by position, with null in their canonical bytes. */
+    static BlockFacts read(FactsInput input, StoredForm.Header lattice) throws IOException {
+        return BlockSection.read(input, lattice);
     }
 
     /** These rows with the runs that lie behind them in a stored section, from their count to the end. */
@@ -1445,8 +1467,12 @@ public final class BlockFacts {
         return new IllegalArgumentException("invalid exact block material counts or flags");
     }
 
-    /** Throws unless the bytes at this address are what a writer makes of a valid column. */
-    static void checkStoredRow(ByteBuffer[] data, long at) {
+    static IllegalArgumentException unordered() {
+        return new IllegalArgumentException("duplicate or unordered exact block columns");
+    }
+
+    /** The row at this address, whose spans stay views of the bytes. Throws unless these are what a writer makes of a valid column. */
+    static Column storedRow(ByteBuffer[] data, long at) {
         Column row = Packed.expand(data, at, false);
         Face previous = null;
         for (int i = 0, n = row.faces().size(); i < n; i++) {
@@ -1460,6 +1486,7 @@ public final class BlockFacts {
             checkLayer(lastTop, layer, row.solidTopY());
             lastTop = layer.topY();
         }
+        return row;
     }
 
     private static <T> T code(int found, T[] values, ToIntFunction<T> code) {

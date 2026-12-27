@@ -1,8 +1,17 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
@@ -15,6 +24,47 @@ class DryMaterialTest {
         public int solidTopY(double ground) { return (int) ground; }
         public int waterTopY(double water) { return (int) Math.floor(water); }
     };
+
+    @Test
+    void drySlopeKeepsItsLandformFromPublicationToThePreview(@TempDir Path directory) throws IOException {
+        int n = WIDTH * WIDTH;
+        var read = new ReadParameters();
+        read.riverSurface = true;
+        var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 4, WIDTH, WIDTH, 64, read);
+        var flags = new byte[n];
+        var cover = new byte[n];
+        var ground = new float[n];
+        Arrays.fill(flags, (byte) StoredForm.OWNED);
+        Arrays.fill(ground, 80);
+        cover[SLOPE] = cover[SLOPE + 1] = 8;
+        var tiles = StoredForm.buildTiles(header, new float[n], ground, flags, new short[n], new byte[n], cover, new byte[n], null);
+        int side = 1 + (int) Math.ceil((WIDTH - 1) * header.spacing / ChannelVectors.INDEX_CELL);
+        var vectors = ChannelVectors.of(new int[]{0}, new float[0], new float[0], new float[0], new float[0], new float[0],
+            new int[0], new int[0], new byte[0], new float[0], new int[0], 0, 0, side, side, new int[side * side + 1], new int[0]);
+        var form = new StoredForm(header, tiles, vectors).withRiverTable(RiverTable.neutral(vectors, 1));
+        var state = new ErosionState(new Lattice(WIDTH, WIDTH, 4), ground, flags, ground, ground, 64);
+        state.alluvium = new float[n];
+        state.alluvium[SLOPE] = state.alluvium[SLOPE + 1] = 2;
+        state.finalSlopeCover = Map.of(SLOPE, new ErosionState.SlopeCover(Material.TALUS, 2, 80, 2),
+            SLOPE + 1, new ErosionState.SlopeCover(Material.COLLUVIAL_SLOPE, 2, 80, 2));
+        var rows = BlockCompositionAssembly.compile(form, state, (x, z) -> 80.25, QUANTIZER, SolveControl.NONE);
+        var key = ArtifactFingerprint.hashUtf8("dry slope");
+        var store = new HydrologyArtifactStore(directory, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+        var files = StoredFormFiles.write(store, 42, key, key, "a".repeat(32), 256, key, form.withBlockFacts(rows.facts()));
+        var loaded = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, files.raster(), files.vectors());
+        var id = new PreviewProjection.Identity("slope", 0);
+        var request = new PreviewProjection.Request(PreviewProjection.Status.READY, id);
+        try (var reader = new FluvialReader(loaded)) {
+            for (int x : new int[]{32, 36}) {
+                var expected = x == 32 ? Material.TALUS : Material.COLLUVIAL_SLOPE;
+                assertEquals(expected, reader.exactColumn(x, 32).material());
+                var pixel = new PreviewProjection.Pixel();
+                assertTrue(PreviewProjection.sample(id, request, (a, b) -> 80.25, reader, QUANTIZER, x, 32, pixel));
+                assertEquals(expected, pixel.legend());
+                assertEquals(80, pixel.solidY());
+            }
+        }
+    }
 
     @Test
     void dryDepositsAndIndependentSlopesSurviveReopeningWithoutPlacingGroundOrWater() {

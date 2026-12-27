@@ -31,7 +31,7 @@ public record IslandDomainFingerprint(String value) {
 		JsonObject encoded = PresetFingerprinting.encode(preset);
 		JsonObject relevant = new JsonObject();
 		relevant.addProperty("domainFingerprintVersion", VERSION);
-		relevant.add("world", legacy ? PresetFingerprinting.domainWorld(encoded) : PresetFingerprinting.currentWorld(encoded, preset));
+		relevant.add("world", legacy ? PresetFingerprinting.domainWorld(encoded, preset) : PresetFingerprinting.currentWorld(encoded, preset));
 		PresetFingerprinting.copy(encoded, relevant, "terrain");
 		PresetFingerprinting.copyIsland(encoded, relevant, islandMode);
 		if (!legacy && IslandGenerationPolicy.isEnhanced(preset.island())) {

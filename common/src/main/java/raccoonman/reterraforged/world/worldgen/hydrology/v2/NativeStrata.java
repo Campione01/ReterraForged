@@ -25,7 +25,7 @@ public final class NativeStrata {
     public record Model(double hardRate, boolean weakRetreat, String sideCut, boolean layered) {
         public static Model active() {
             return new Model(StreamPowerIncision.Geology.HARD_RATE, BankCapacity.WEAK_RETREAT,
-                DryBankCut.MODE.name(), layeredIncision());
+                DryBankCut.MODE.name() + (DryBankCut.VERTICES < 0 ? "" : "/" + DryBankCut.VERTICES), layeredIncision());
         }
     }
 
@@ -145,6 +145,17 @@ public final class NativeStrata {
         Recipe recipe = recipes[select(x, z)];
         out.blocks = recipe.blocks;
         out.ids = recipe.ids;
+        layers(recipe, x, z, top, out.boundaries, 0);
+        return out;
+    }
+
+    /** A channel head checks just the bed. It need not retain a column of layer boundaries. */
+    Material blockAt(int x, int z, int top, int bed) {
+        Recipe recipe = recipes[select(x, z)];
+        return recipe.blocks[layers(recipe, x, z, top, null, bed)];
+    }
+
+    private int layers(Recipe recipe, int x, int z, int top, int[] boundaries, int bed) {
         // Perlin.compute uses its constructor seed and ignores the per-group and per-layer
         // shifts. Evaluate once, but keep each float multiplication before normalizing.
         float field = perlin(x * frequency, z * frequency, BASE_SEED + 3, 3);
@@ -153,9 +164,10 @@ public final class NativeStrata {
         int y = top;
         for (int i = 0; i < recipe.weights.length; i++) {
             y -= Math.round((field * recipe.weights[i] / sum) * top);
-            out.boundaries[i] = y;
+            if (boundaries != null) boundaries[i] = y;
+            else if (bed > y) return i;
         }
-        return out;
+        return recipe.blocks.length - 1;
     }
 
     /** Fill with column(x, z, top, out) before querying. Layer indices run from the surface down. */

@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -25,8 +26,12 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.FluvialTransportIdentity;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialTransportTestBootstrap;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 
@@ -47,6 +52,35 @@ class FluvialTransportIdentitiesTest {
 		standard.fluvialErosion().quality = FluvialQuality.DETAILED;
 		assertNotEquals(legacyHash, PresetFingerprints.forAdmission(standard));
 		assertFastPreferenceExcluded(standard);
+	}
+
+	@Test
+	void worldAndTransportAgreeOnEachProducersTerrain() throws Exception {
+		var preset = Presets.makeRTFDefault().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.miscellaneous().strataRegionSize = 713;
+		var active = active(preset);
+		var strata = FluvialInputFingerprint.strata(preset, active.seed(), ignored -> {});
+		var compact = FluvialInputFingerprint.forProducer(preset, strata, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION);
+		int kinds = StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
+		var extended = FluvialTransportIdentities.World.forProducer(preset, active, kinds);
+		assertNotEquals(compact, extended.transport().terrain());
+		assertEquals(FluvialInputFingerprint.forProducer(preset, strata, kinds), extended.repository().inputFingerprint());
+		assertEquals(extended.repository().inputFingerprint(), extended.transport().terrain());
+		for (int producer : List.of(StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION,
+			StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION)) {
+			var world = FluvialTransportIdentities.World.forProducer(preset, extended.transport(), producer);
+			assertEquals(FluvialRepository.Identity.ofWorld(preset, active.seed(), producer), world.repository());
+			assertEquals(compact, world.repository().inputFingerprint());
+			assertEquals(compact, world.transport().terrain());
+			assertEquals(world.repository().settingsFingerprint(), world.transport().shaping());
+			assertEquals(extended, FluvialTransportIdentities.World.forProducer(preset, world.transport(), kinds));
+			var wrong = extended.transport().withShaping(world.transport().shaping());
+			for (var pair : List.of(List.of(wrong, world.transport()), List.of(world.transport(), wrong))) {
+				var failure = assertThrows(FluvialOverlayUnavailableException.class, () -> FluvialTransportIdentities.requireMatch(pair.get(0), pair.get(1)));
+				assertEquals(FluvialOverlayUnavailableException.BindingMismatch.Field.PRESET, failure.bindingMismatch());
+			}
+		}
 	}
 
 	@Test
@@ -119,23 +153,24 @@ class FluvialTransportIdentitiesTest {
 		var settings = IslandModeFingerprintTest.withPinnedSurface(Presets.makeRTFDefault());
 		settings.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		settings.fluvialErosion().runoffProfile = profile;
+		settings.miscellaneous().mountainBiomeUsage = 0.4F;
 		var file = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, settings).getOrThrow().getAsJsonObject();
 		file.addProperty("rulesVersion", 1);
 		var world = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, file).getOrThrow();
-		var identity = active(world);
+		var identity = FluvialTransportIdentities.World.forProducer(world, active(world), StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION).transport();
 		assertEquals(List.of(preset, terrain, islands, noises), List.of(identity.preset().value(), identity.terrain().value(),
 			IslandDomainFingerprint.from(world).value(), identity.noiseRegistry().value()));
 	}
 
-	/** Its rule is above {@link WorldRules#CURRENT}. A landscape that carried its settings would be refused by the version that brings the rule. */
+	/** Where the settings apply, the climate and with it the landscape follows the size and nothing else of them. */
 	@Test
-	void theBiomeManagementBelongsToNoIdentity() throws IOException {
+	void theBiomeManagementCountsOnlyWhileItIsOnAndOnlyByItsSize() throws IOException {
 		var changedMod = Map.of("minecraft", new BiomeSettings.ModSettings(false, 300, Set.of()));
 		for (var profile : FluvialRunoffProfile.values()) {
 			var old = Presets.makeRTFDefault();
 			old.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 			old.fluvialErosion().runoffProfile = profile;
-			for (var world : List.of(old, old.forNewWorld())) {
+			for (var world : List.of(old, TestContexts.withRules(old, WorldRules.BIOME_MANAGEMENT - 1))) {
 				String rules = profile + " rules " + world.rulesVersion();
 				var off = world.withBiomes(new BiomeSettings(false, 100, Map.of()));
 				var ignored = world.withBiomes(new BiomeSettings(true, 200, changedMod));
@@ -143,6 +178,29 @@ class FluvialTransportIdentitiesTest {
 				assertEquals(active(world), active(ignored), rules);
 				assertEquals(PresetFingerprints.forAdmission(world), PresetFingerprints.forAdmission(ignored), rules);
 			}
+
+			var on = TestContexts.withRules(old, WorldRules.BIOME_MANAGEMENT);
+			var off = on.withBiomes(new BiomeSettings(false, 100, Map.of()));
+			assertNotEquals(active(on).terrain(), active(off).terrain(), profile + " off");
+			assertNotEquals(active(on).preset(), active(off).preset(), profile + " off");
+			assertEquals(IslandDomainFingerprint.from(on), IslandDomainFingerprint.from(off), profile + " islands know no climate");
+			assertEquals(active(off), active(on.withBiomes(new BiomeSettings(false, 200, changedMod))), profile + " off with other settings");
+			assertEquals(active(on), active(on.withBiomes(new BiomeSettings(true, 100, changedMod))), profile + " mods");
+			assertNotEquals(active(on).terrain(), active(on.withBiomes(new BiomeSettings(true, 150, Map.of()))).terrain(), profile + " size");
+			var otherBelts = on.copy();
+			otherBelts.climate().temperature.seedOffset++;
+			assertNotEquals(active(on).terrain(), active(otherBelts).terrain(), profile + " belts");
+			var otherRain = on.copy();
+			otherRain.climate().moisture.seedOffset++;
+			assertNotEquals(active(on).terrain(), active(otherRain).terrain(), profile + " rain");
+			var otherCaves = on.copy();
+			otherCaves.climate().biomeShape.undergroundBiomeSize = 777;
+			otherCaves.climate().biomeShape.undergroundBiomeVerticalSize = 33;
+			otherCaves.climate().biomeShape.undergroundBiomeCoverage = 1;
+			otherCaves.climate().biomeShape.undergroundBiomeClimateInfluence = 0;
+			otherCaves.climate().biomeShape.undergroundBiomeBanding = false;
+			assertEquals(active(on), active(otherCaves), profile + " biomes of the caves");
+			assertEquals(PresetFingerprints.forAdmission(on), PresetFingerprints.forAdmission(otherCaves), profile + " biomes of the caves");
 		}
 	}
 

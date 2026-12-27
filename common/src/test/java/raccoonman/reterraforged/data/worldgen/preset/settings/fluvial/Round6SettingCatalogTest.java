@@ -59,8 +59,6 @@ class Round6SettingCatalogTest {
 		assertEquals(new DecimalRange(2.0 / 3.0, 1.5, 1.0), parameter(Key.VALLEY_WIDTH));
 		assertEquals(new DecimalRange(0.25, 2.0, 1.0), parameter(Key.LAKE_AMOUNT));
 		assertEquals(new IntegerRange(Integer.MIN_VALUE, Integer.MAX_VALUE, 1, 0), parameter(Key.EVOLUTION_SEED));
-		assertEquals(new Choice<>(List.of("follows_exploration", "precomputed_set_only"), "follows_exploration",
-			"reterraforged.gui.fluvial.world_policy."), parameter(Key.WORLD_POLICY));
 		assertEquals(new IntegerRange(0, Integer.MAX_VALUE, 1, 0), parameter(Key.TIME_BUDGET_SECONDS));
 	}
 
@@ -74,8 +72,12 @@ class Round6SettingCatalogTest {
 		assertSlider(Key.VALLEY_WIDTH, "valleyWidth", Page.MAIN, Layer.EVOLUTION);
 		assertSlider(Key.LAKE_AMOUNT, "lakeAmount", Page.MAIN, Layer.BASE_FLOW);
 		assertSlider(Key.EVOLUTION_SEED, "evolutionSeed", Page.MAIN, Layer.BASE_FLOW);
-		assertControl(Key.WORLD_POLICY, "fluvialErosion.worldPolicy", Home.PRESET, Page.MAIN, Section.WORLD_CREATION,
-			Layer.MANIFEST, "reterraforged.gui.fluvial.world_policy");
+		// One choice of the editor writes both of these, so neither has a control of its own.
+		for (Key key : List.of(Key.WORLD_POLICY, Key.EXPLORE_IN_FULL)) {
+			assertEquals(Home.PRESET, FluvialSettingCatalog.descriptor(key).home(), key.name());
+			assertFalse(FluvialSettingCatalog.descriptor(key).editable(), key.name());
+		}
+		assertEquals(Layer.MANIFEST, Key.WORLD_POLICY.firstLayer());
 		assertControl(Key.TIME_BUDGET_SECONDS, "preparation.timeBudgetSeconds", Home.PREPARE_REQUEST, Page.ADVANCED,
 			Section.PREPARATION, Layer.NONE, "reterraforged.gui.fluvial.prepare.time_budget");
 	}
@@ -89,8 +91,9 @@ class Round6SettingCatalogTest {
 		assertEquals(new Pending(12), FluvialSettingCatalog.status(Key.LANDSCAPE_AGE, Set.of(Key.SEDIMENT)));
 		for (Key key : FluvialSettingCatalog.ROUND6_FIELDS) {
 			assertEquals(new Active(), FluvialSettingCatalog.status(key, Set.of(key), ComputationProfile.STANDARD, true));
-			assertEquals(new Inactive(InactiveReason.BYPASSED_IN_FAST),
-				FluvialSettingCatalog.status(key, Set.of(key), ComputationProfile.FAST, true));
+			// Channel starts read the density in Quick Hydrology too.
+			assertEquals(key == Key.DENSITY ? new Active() : new Inactive(InactiveReason.BYPASSED_IN_FAST),
+				FluvialSettingCatalog.status(key, Set.of(key), ComputationProfile.FAST, true), key.name());
 		}
 		for (var profile : List.of(ComputationProfile.STANDARD, ComputationProfile.FAST)) {
 			assertEquals(new Active(), FluvialSettingCatalog.status(Key.EROSION_STRENGTH, Set.of(), profile, true));

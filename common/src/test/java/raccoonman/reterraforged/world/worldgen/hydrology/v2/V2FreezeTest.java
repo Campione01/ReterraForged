@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 
 import raccoonman.reterraforged.test.TestJvm;
 import raccoonman.reterraforged.test.TestDeadlines;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 
@@ -41,12 +42,14 @@ public class V2FreezeTest {
 	}
 
 	@Test
+	@DisplayName("Legacy delta14 gate fixtures retain their pinned land and read hashes")
 	public void gateFixturesPass() throws Exception {
 		assertFixture(runFixture("GateFixtures", 2048), "GateFixtures", 246,
 			"PASS restricted lake profile and interior 0.5 map to the tie-study parameters");
 	}
 
 	@Test
+	@DisplayName("Legacy delta14 revision mains retain their original river rules")
 	public void revisedFixtureMainsPass() throws Exception {
 		checkFixture("D210SeamFixture", 0, "PASS R1 aligned seam", "PASS R1 translated vertical seam",
 			"PASS R1 corner seam", "PASS R1 real alternate outlet", "PASS R1 terrace seam");
@@ -108,9 +111,10 @@ public class V2FreezeTest {
 	private String runFixture(String name, int heapMiB, String... arguments) throws Exception {
 		// The standalone fixtures may call System.exit, so each runs in its own JVM.
 		List<String> command = TestJvm.command("v2-freeze-" + name, heapMiB);
-		// These historical mains pin the legacy bench, rock-apron and wider-side
-		// equations. Current section reads have their own versioned producer pins.
+		// These mains pin the pre-producer-29 solver as well as the old bank equations.
+		// Set both on the child JVM only. The current river table changes even the stored header.
 		command.add("-Drtf.fluvial.sideCut=legacy");
+		for (var piece : RiverPieces.values()) command.add("-Drtf.fluvial." + piece.key() + "=false");
 		command.add("-cp");
 		command.add(System.getProperty("java.class.path"));
 		command.add(FIXTURES + name);

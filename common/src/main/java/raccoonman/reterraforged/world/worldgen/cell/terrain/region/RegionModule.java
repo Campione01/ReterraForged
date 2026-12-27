@@ -197,6 +197,29 @@ public class RegionModule implements CellPopulator {
                 this.cellValue(this.seed, cellX, cellZ), siteX / this.frequency, siteZ / this.frequency);
     }
 
+    /**
+     * How near the closest other site lies to the one of a region, in a straight line and as a share of the region size.
+     *
+     * @param centerX the region's {@link Cell#terrainRegionCenterX}, as this module writes it
+     */
+    public float distanceToNextSite(float centerX, float centerZ) {
+        // A site lies 0 to 0.7 behind the corner of its cell. From the middle of that a rounded centre still finds the cell.
+        int xi = Math.round(centerX * this.frequency - 0.35F);
+        int zi = Math.round(centerZ * this.frequency - 0.35F);
+        Vec2f own = NoiseUtil.cell(this.seed, xi, zi);
+        float closest = Float.MAX_VALUE;
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dz == 0) continue;
+                Vec2f vec = NoiseUtil.cell(this.seed, xi + dx, zi + dz);
+                float x = dx + (vec.x() - own.x()) * 0.7F;
+                float z = dz + (vec.y() - own.y()) * 0.7F;
+                closest = Math.min(closest, x * x + z * z);
+            }
+        }
+        return (float) Math.sqrt(closest);
+    }
+
     float distanceTo(float px, float py, int cellX, int cellY) {
         Vec2f vec = NoiseUtil.cell(this.seed, cellX, cellY);
         float vecX = cellX + vec.x() * 0.7F;

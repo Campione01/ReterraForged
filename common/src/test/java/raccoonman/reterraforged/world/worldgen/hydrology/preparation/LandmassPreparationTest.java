@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
+import it.unimi.dsi.fastutil.Hash;
+import it.unimi.dsi.fastutil.HashCommon;
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -62,6 +64,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveMaterialAdmissionTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
@@ -1791,8 +1794,13 @@ class LandmassPreparationTest {
 			long asked = most.get(), reserved = FullModeWorkspace.quick(input, computed.lattice());
 			long forecast = withoutDeltas(() -> FullModeWorkspace.quick(input, computed.lattice()));
 			assertTrue(asked <= forecast, () -> asked + " bytes asked for, " + forecast + " foreseen");
-			// The mask promises a little more land and lakes than there are. The traversals alone ask for three times this bound.
-			assertTrue(forecast - asked < 1L << 20, () -> "only " + asked + " bytes asked for, " + forecast + " foreseen");
+			// The mask cannot tell which lake beds will dry. The forecast allows every donor's discharge to survive
+			// the last resize, but a solve only allocates the map on retreat. Keep the original margin for land and lakes.
+			int land = LandCounts.reach(plan.descriptor(), computed.lattice());
+			int slots = HashCommon.arraySize(land, Hash.DEFAULT_LOAD_FACTOR);
+			long retreat = RiverPieces.STARTS.on() ? dischargeBytes(slots, regions) + dischargeBytes(slots / 2, regions) : 0;
+			assertTrue(forecast - asked - retreat < 1L << 20, () -> "only " + asked + " bytes asked for, " + forecast
+				+ " foreseen including " + retreat + " for retreat");
 			// No river comes to this coast, but the mask does not show that: the forecast has room for one delta.
 			assertTrue(reserved >= forecast && reserved <= forecast + RiverDeltas.mostBytes(computed.lattice().spacing()));
 			assertTrue(reserved <= FullModeMemoryForecast.MODEL.estimate(input).bytes());
@@ -1802,6 +1810,11 @@ class LandmassPreparationTest {
 			regions = new HeapRegions(8L * nodes);
 			before = asked;
 		}
+	}
+
+	private static long dischargeBytes(int slots, HeapRegions regions) {
+		// The int keys and float discharges both have a slot for the zero key.
+		return regions.array(Integer.BYTES * (slots + 1L)) + regions.array(Float.BYTES * (slots + 1L));
 	}
 
 	@Test

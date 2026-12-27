@@ -19,7 +19,7 @@ import com.mojang.serialization.JsonOps;
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings.ModSettings;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
-/** The group biomes: it applies in no world while its rule is above {@link WorldRules#CURRENT}, and is written only where something was changed. */
+/** The group biomes: on in every new world and in no older one, and written only where something was changed. */
 class BiomeSettingsCodecTest {
 	@BeforeAll
 	static void bootstrapMinecraft() {
@@ -27,7 +27,7 @@ class BiomeSettingsCodecTest {
 	}
 
 	@Test
-	void untouchedSettingsAreNotWrittenAndApplyInNoWorld() {
+	void untouchedSettingsAreNotWrittenAndAreOnInNewWorldsOnly() {
 		Preset old = Presets.makeRTFDefault();
 		old.biomes().mods.put("minecraft", new ModSettings());
 		assertFalse(encode(old).has(BiomeSettings.KEY));
@@ -35,7 +35,11 @@ class BiomeSettingsCodecTest {
 
 		Preset made = old.forNewWorld();
 		assertFalse(encode(made).has(BiomeSettings.KEY));
-		assertFalse(decode(encode(made)).managesBiomes());
+		assertTrue(decode(encode(made)).managesBiomes());
+
+		JsonObject before = encode(made);
+		before.addProperty(WorldRules.KEY, WorldRules.BIOME_MANAGEMENT - 1);
+		assertFalse(decode(before).managesBiomes(), "a world made by the rules before");
 	}
 
 	@Test

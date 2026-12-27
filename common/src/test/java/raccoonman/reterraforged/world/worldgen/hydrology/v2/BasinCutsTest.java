@@ -31,17 +31,22 @@ class BasinCutsTest {
                 int[] receiver = forest(round);
                 System.arraycopy(receiver, 0, plain.receiver, 0, receiver.length);
                 System.arraycopy(receiver, 0, cut.receiver, 0, receiver.length);
+                FlowLinks.directions(plain, GRID);
+                FlowLinks.directions(cut, GRID);
+                byte[] direction = plain.direction.clone();
                 if (round == 3) {
                     cut.releaseStackScratch();
                     // The directory is granted. The first pages are asked for when the donors are already hidden.
                     lease.refused = lease.calls + 2;
                     assertThrows(IllegalStateException.class, () -> cut.buildStack(state, many));
                     assertArrayEquals(receiver, cut.receiver);
+                    assertArrayEquals(direction, cut.direction);
                 }
                 plain.buildStack(state, one);
                 cut.buildStack(state, many);
                 String at = "round " + round;
                 assertArrayEquals(receiver, cut.receiver, at);
+                assertArrayEquals(direction, cut.direction, at);
                 assertEquals(state.activeCount + plain.outletCount, plain.stackSize, at);
                 assertEquals(plain.stackSize, cut.stackSize, at);
                 assertEquals(plain.outletCount, cut.outletCount, at);

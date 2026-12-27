@@ -39,11 +39,11 @@ class TooLargeIslandsNoticeTest {
 		RealisticPreparation preparation = new RealisticPreparation(scratch);
 		try {
 			var result = preparation.new ServiceResult(null, prepared, new FluvialRepository.Opened(null, null, manifest), preset.copy(), null);
-			assertEquals(2, PresetEditorPage.tooLargeIslands(result));
+			assertEquals(2, FluvialNotices.tooLargeIslands(result));
 			var none = preparation.new ServiceResult(null, new FluvialPreparationResult(scratch, manifest, List.of(), 0L), new FluvialRepository.Opened(null, null,
 				manifest), preset.copy(), null);
-			assertEquals(0, PresetEditorPage.tooLargeIslands(none), "no notice without too-large islands");
-			assertEquals(0, PresetEditorPage.tooLargeIslands(null));
+			assertEquals(0, FluvialNotices.tooLargeIslands(none), "no notice without too-large islands");
+			assertEquals(0, FluvialNotices.tooLargeIslands(null));
 		} finally {
 			preparation.close();
 		}
@@ -70,9 +70,9 @@ class TooLargeIslandsNoticeTest {
 		try {
 			var result = preparation.new ServiceResult(null, new FluvialPreparationResult(scratch, manifest, List.of(), 0L, skipped),
 				new FluvialRepository.Opened(null, null, manifest), preset.copy(), null);
-			assertEquals(2, PresetEditorPage.uncertifiedCounts(result).quickHydrology());
-			assertEquals(1, PresetEditorPage.tooLargeIslands(result));
-			var summary = (net.minecraft.network.chat.contents.TranslatableContents) PresetEditorPage.skippedNotice(result).getContents();
+			assertEquals(2, FluvialNotices.uncertifiedCounts(result).quickHydrology());
+			assertEquals(1, FluvialNotices.tooLargeIslands(result));
+			var summary = (net.minecraft.network.chat.contents.TranslatableContents) FluvialNotices.skippedNotice(result).getContents();
 			assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_NOTICES, summary.getKey());
 			assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_TOO_LARGE_ISLAND,
 				((net.minecraft.network.chat.contents.TranslatableContents) ((net.minecraft.network.chat.Component) summary.getArgs()[0]).getContents()).getKey());
@@ -81,9 +81,9 @@ class TooLargeIslandsNoticeTest {
 			assertEquals(List.of(2), List.of(uncertified.getArgs()));
 			var none = preparation.new ServiceResult(null, new FluvialPreparationResult(scratch, manifest, List.of(), 0L), new FluvialRepository.Opened(null, null,
 				manifest), preset.copy(), null);
-			assertEquals(0, PresetEditorPage.uncertifiedCounts(none).quickHydrology());
-			org.junit.jupiter.api.Assertions.assertNull(PresetEditorPage.skippedNotice(none), "no strip without a skipped island");
-			assertEquals(0, PresetEditorPage.uncertifiedCounts(null).quickHydrology());
+			assertEquals(0, FluvialNotices.uncertifiedCounts(none).quickHydrology());
+			org.junit.jupiter.api.Assertions.assertNull(FluvialNotices.skippedNotice(none), "no strip without a skipped island");
+			assertEquals(0, FluvialNotices.uncertifiedCounts(null).quickHydrology());
 		} finally {
 			preparation.close();
 		}
@@ -94,15 +94,15 @@ class TooLargeIslandsNoticeTest {
 	void aSkippedNeighbourAndATimeLimitDeferralAreBothInTheSummary() {
 		var late = new FluvialPreparationDispatch.DeferredIsland("a".repeat(32), 512, 0, raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality.DRAFT);
 		var dispatch = new FluvialPreparationDispatch(3, 1, 60, FluvialPreparationDispatch.StopReason.TIME_BUDGET_EXHAUSTED, List.of(late), false);
-		var summary = PresetEditorPage.summaryNotice(0, 1, 0, dispatch);
+		var summary = FluvialNotices.summaryNotice(0, 1, 0, dispatch);
 		var keys = new java.util.ArrayList<String>();
 		collect(summary, keys);
 		assertEquals(List.of(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_NOTICES, raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_NOTICES,
 			raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLAND, raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_DEFERRED_TIME_BUDGET,
 			raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_SEARCH_STOPPED), keys);
-		org.junit.jupiter.api.Assertions.assertNull(PresetEditorPage.summaryNotice(0, 0, 0, null));
+		org.junit.jupiter.api.Assertions.assertNull(FluvialNotices.summaryNotice(0, 0, 0, null));
 		assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_DEFERRED_TIME_BUDGET,
-			((net.minecraft.network.chat.contents.TranslatableContents) PresetEditorPage.summaryNotice(0, 0, 0,
+			((net.minecraft.network.chat.contents.TranslatableContents) FluvialNotices.summaryNotice(0, 0, 0,
 				new FluvialPreparationDispatch(3, 1, 60, FluvialPreparationDispatch.StopReason.TIME_BUDGET_EXHAUSTED, List.of(late))).getContents()).getKey());
 	}
 
@@ -118,10 +118,10 @@ class TooLargeIslandsNoticeTest {
 
 	@Test
 	void oneUncertifiedIslandAndSeveralHaveTheirOwnSentencesInBothLanguages() throws Exception {
-		var one = (net.minecraft.network.chat.contents.TranslatableContents) PresetEditorPage.uncertifiedNotice(1).getContents();
+		var one = (net.minecraft.network.chat.contents.TranslatableContents) FluvialNotices.uncertifiedNotice(1).getContents();
 		assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLAND, one.getKey());
 		assertEquals(0, one.getArgs().length);
-		var two = (net.minecraft.network.chat.contents.TranslatableContents) PresetEditorPage.uncertifiedNotice(2).getContents();
+		var two = (net.minecraft.network.chat.contents.TranslatableContents) FluvialNotices.uncertifiedNotice(2).getContents();
 		assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_UNCERTIFIED_ISLANDS, two.getKey());
 		assertEquals(List.of(2), List.of(two.getArgs()));
 		for (String language : List.of("en_us", "zh_cn")) {
@@ -138,10 +138,10 @@ class TooLargeIslandsNoticeTest {
 	/** Review m4: one island is "1 island was", several are "N islands were", in both languages. */
 	@Test
 	void oneIslandAndSeveralHaveTheirOwnSentencesInBothLanguages() throws Exception {
-		var one = (net.minecraft.network.chat.contents.TranslatableContents) PresetEditorPage.tooLargeNotice(1).getContents();
+		var one = (net.minecraft.network.chat.contents.TranslatableContents) FluvialNotices.tooLargeNotice(1).getContents();
 		assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_TOO_LARGE_ISLAND, one.getKey());
 		assertEquals(0, one.getArgs().length);
-		var two = (net.minecraft.network.chat.contents.TranslatableContents) PresetEditorPage.tooLargeNotice(2).getContents();
+		var two = (net.minecraft.network.chat.contents.TranslatableContents) FluvialNotices.tooLargeNotice(2).getContents();
 		assertEquals(raccoonman.reterraforged.client.data.RTFTranslationKeys.GUI_FLUVIAL_TOO_LARGE_ISLANDS, two.getKey());
 		assertEquals(List.of(2), List.of(two.getArgs()));
 		for (String language : List.of("en_us", "zh_cn")) {

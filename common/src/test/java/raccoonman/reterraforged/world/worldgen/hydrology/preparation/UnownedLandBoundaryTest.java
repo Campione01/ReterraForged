@@ -21,6 +21,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainReso
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelStarts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
@@ -109,6 +110,8 @@ class UnownedLandBoundaryTest {
 	private static HydrologyInput input(LatticeSampler.SampledLattice sampled) {
 		var input = SolveBackends.input(sampled.lattice(), sampled.sampled(), context.preset.fluvialErosion(), SEED, 1, SolveControl.NONE, null);
 		input.network.areaChannel = 64.0 * SPACING * SPACING;
+		// Scale the density-based trunk threshold to the same 64 lattice cells on this small island.
+		ChannelStarts.configure(input.network, 650_000.0 / input.network.areaChannel, null, null);
 		return input;
 	}
 

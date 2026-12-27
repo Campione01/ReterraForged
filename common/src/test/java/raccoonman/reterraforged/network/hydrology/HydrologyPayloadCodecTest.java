@@ -68,7 +68,7 @@ class HydrologyPayloadCodecTest {
 
 	@Test
 	void payloadIdsAndVersionAreStable() {
-		assertEquals("7", HydrologyPayloads.PROTOCOL_VERSION);
+		assertEquals("8", HydrologyPayloads.PROTOCOL_VERSION);
 		assertEquals("reterraforged:hydrology/status_request_v1", HydrologyStatusRequestV1.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/control_request_v1", HydrologyControlRequestV1.TYPE.id().toString());
 		assertEquals("reterraforged:hydrology/update_v1", HydrologyUpdateV1.TYPE.id().toString());
@@ -98,9 +98,11 @@ class HydrologyPayloadCodecTest {
 		}
 		for (var mode : HydrologySnapshot.FastMode.values()) {
 			roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.SetFastMode(mode)), CONTROL_TAG, 7);
+			roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.PregenerateLandmass(LANDMASS_ID, mode)), CONTROL_TAG, 4);
+			roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.Pregenerate(RADIUS, mode)), CONTROL_TAG, 5);
 		}
 		int idControlBytes = roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.PregenerateLandmass(LANDMASS_ID)), CONTROL_TAG, 4);
-		assertEquals(33, idControlBytes);
+		assertEquals(34, idControlBytes);
 		assertTrue(idControlBytes <= HydrologyLimits.MAX_REQUEST_BYTES);
 		roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.Pregenerate(POINT)), CONTROL_TAG, 5);
 		roundTrip(HydrologyControlRequestV1.CODEC, control(new HydrologyControlRequest.Pregenerate(RADIUS)), CONTROL_TAG, 5);
@@ -153,8 +155,6 @@ class HydrologyPayloadCodecTest {
 	@Test
 	void snapshotRoundTripsForGuestsAndWithEveryCollectionFull() {
 		HydrologySnapshot guest = new HydrologySnapshot(ACTIVITY, null, List.of(), null, false, List.of(), List.of());
-		// The activity's thirteenth count, the islets, took the guest page from 69 to 73 bytes and the full one from 7706 to 7710;
-		// the fourteenth, the landmasses unavailable for now, to 77 and 7714.
 		assertEquals(77, roundTrip(HydrologyUpdateV1.CODEC, update(guest), UPDATE_TAG, 0));
 
 		List<Landmass> entries = IntStream.range(0, HydrologyLimits.MAX_STATUS_ROWS)
@@ -164,7 +164,8 @@ class HydrologyPayloadCodecTest {
 				1_000_000, 1_800_000_000_000L, 1_800_000_009_000L, 9000, cycle(Reason.values(), i), cycle(Origin.values(), i)))
 			.toList();
 		List<Pending> pending = IntStream.range(0, HydrologyLimits.MAX_PENDING_ROWS)
-			.mapToObj(i -> new Pending(new RequestKey(i, -i, i * 16), cycle(RequestState.values(), i), cycle(Reason.values(), i), 40, i))
+			.mapToObj(i -> new Pending(new RequestKey(i, -i, i * 16), cycle(RequestState.values(), i), cycle(Reason.values(), i), 40, i,
+				cycle(HydrologySnapshot.FastMode.values(), i)))
 			.toList();
 		List<State> ownerStates = IntStream.range(0, HydrologyLimits.MAX_TILE_OWNERS).mapToObj(i -> cycle(State.values(), i)).toList();
 		List<HydrologyMapTile.States> tileStates = IntStream.range(0, HydrologyLimits.MAX_TILES)
@@ -172,7 +173,7 @@ class HydrologyPayloadCodecTest {
 			.toList();
 		HydrologySnapshot full = new HydrologySnapshot(ACTIVITY, SETTINGS, entries, LANDMASS_ID, true, pending, tileStates);
 		int size = roundTrip(HydrologyUpdateV1.CODEC, update(full), UPDATE_TAG, 0);
-		assertEquals(7714, size);
+		assertEquals(7730, size);
 		assertTrue(size <= HydrologyLimits.MAX_UPDATE_BYTES);
 
 		var fast = new Settings(10_000, 0, 20, 8, 20, 32, 2, Quality.PRESET, Quality.BALANCED, 1_000_000,
@@ -265,6 +266,7 @@ class HydrologyPayloadCodecTest {
 	void rejectsMalformedControlTagsBoundsAndTruncatedIds() {
 		HydrologyControlRequestV1 valid = control(new HydrologyControlRequest.Pregenerate(RADIUS));
 		malformed(HydrologyControlRequestV1.CODEC, valid, buf -> buf.setByte(CONTROL_TAG, 255));
+		malformed(HydrologyControlRequestV1.CODEC, valid, buf -> buf.setByte(buf.writerIndex() - 1, 255));
 		malformed(HydrologyControlRequestV1.CODEC, valid, buf -> buf.setLong(Long.BYTES, 0));
 		malformed(HydrologyControlRequestV1.CODEC, valid, buf -> buf.setInt(CONTROL_BODY, HydrologyLimits.WORLD_LIMIT + 1));
 		malformed(HydrologyControlRequestV1.CODEC, valid, buf -> buf.setInt(CONTROL_BODY + 2 * Integer.BYTES, HydrologyLimits.MAX_RADIUS + 1));

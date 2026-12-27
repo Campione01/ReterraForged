@@ -2,29 +2,38 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast;
 
 import java.util.function.LongConsumer;
 
+import it.unimi.dsi.fastutil.Hash;
+import it.unimi.dsi.fastutil.HashCommon;
+import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 /** FAST traversals borrow private pages. The published downstream-first stack
  * is a permanent routing column and remains valid after the pages return. */
 final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 	/** At valley width 1, where the rings of large islands take 4. */
 	private static final long RINGS_BYTES_PER_LAND_NODE = 8;
+	/** Map object and references, separate from the two primitive arrays. */
+	static final long RETREAT_MAP_BYTES = 128;
 
 	private FastRealistic.StackOwner owner;
 	private final Sizes sizes;
 	private final FlowRouting flow;
 	private final long fixed;
-	private long columns, stack, pending, planing;
+	private final boolean sharing;
+	private long columns, stack, pending, planing, retreat;
+	private ErosionState retreatState;
 	/** Lake nodes before the update at hand, and the most that an update has flooded again. Its lists keep their size. */
 	private int members, flooded;
 
 	StackWorkspace(HydrologyInput input, ErosionState state) {
 		this.owner = input.control instanceof FastRealistic.StackOwner account ? account : null;
+		this.sharing = RiverPieces.TYPES.on();
 		this.sizes = new Sizes(ErosionSolver.regions(input.control));
 		this.flow = new FlowRouting(state.lattice, this.owner == null ? FlowRouting.Lease.NONE : this);
 		this.fixed = this.owner == null ? 0 : this.sizes.fixed(input, state);
@@ -35,8 +44,13 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 
 	private long lakeColumns(ErosionState state) { return Math.addExact(this.fixed, this.sizes.lakes(state)); }
 
+	private void publish(long columns, long scratch, long retained) {
+		long borrowed = Math.addExact(scratch, retained);
+		this.owner.fastStackBytes(borrowed == 0 ? 0L : Math.addExact(columns, borrowed));
+	}
+
 	private void transition(long columns) {
-		if (this.stack != 0 && columns != this.columns) this.owner.fastStackBytes(Math.addExact(columns, this.stack));
+		if ((this.stack != 0 || this.retreat != 0) && columns != this.columns) publish(columns, this.stack, this.retreat);
 		this.columns = columns;
 	}
 
@@ -103,8 +117,10 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		// Its retreat queue and pool directory survive the stack rebuild.
 		int lakes = basins.spills().length;
 		int members = basins.nodes().length;
-		long scratch = Math.max(this.sizes.words(members), this.sizes.longs(lakes) + Sizes.curves(members, this.flow.chunkCount));
-		long live = lakeColumns(state) + this.sizes.basins(lakes, members) + scratch + this.sizes.longs(lakes);
+		long live = lakeColumns(state) + this.sizes.basins(lakes, members) + this.sizes.settling(lakes, members, this.flow.chunkCount);
+		if (state.lakeBedFill != null && RiverPieces.LAKES.on()) live += this.sizes.fanColumns(members);
+		// The flood's parent survives as the next node list. The float and mark reuse fixed slope and rock.
+		if (this.sharing) live += this.sizes.words(state.lattice.size);
 		if (baseline != null) {
 			// finish() has released affected and donorSums. There are at most
 			// FlowRouting.CHUNKS order arrays, independent of lattice area.
@@ -114,18 +130,61 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		transition(live);
 	}
 
+	/** Discharge survives the traversal pages, planing and any fan reroute. */
+	Int2FloatOpenHashMap retreat(ErosionState state) {
+		this.retreatState = state;
+		if (this.owner == null) return new Int2FloatOpenHashMap();
+		resizeRetreat(RETREAT_MAP_BYTES + this.sizes.discharge(Retreat.INITIAL_SLOTS));
+		return new Retreat(this);
+	}
+
+	private void resizeRetreat(long bytes) {
+		publish(this.columns, Math.addExact(this.stack, this.planing), bytes);
+		this.retreat = bytes;
+	}
+
+	void releaseRetreat() {
+		if (this.retreatState == null) return;
+		this.retreatState.retreatedDischarge = null;
+		this.retreatState = null;
+		if (this.retreat != 0) resizeRetreat(0);
+	}
+
+	private static final class Retreat extends Int2FloatOpenHashMap {
+		private static final long serialVersionUID = 1L;
+		private static final int INITIAL_SLOTS = HashCommon.arraySize(Hash.DEFAULT_INITIAL_SIZE, Hash.DEFAULT_LOAD_FACTOR);
+		private final transient StackWorkspace workspace;
+
+		Retreat(StackWorkspace workspace) {
+			super(Hash.DEFAULT_INITIAL_SIZE, Hash.DEFAULT_LOAD_FACTOR);
+			this.workspace = workspace;
+		}
+
+		@Override protected void rehash(int capacity) {
+			// The old keys and values remain live until both replacements are installed.
+			this.workspace.resizeRetreat(Math.addExact(this.workspace.retreat, this.workspace.sizes.discharge(capacity)));
+			try {
+				super.rehash(capacity);
+			} finally {
+				this.workspace.resizeRetreat(RETREAT_MAP_BYTES + this.workspace.sizes.discharge(this.n));
+			}
+		}
+	}
+
 	/** Once the pages of the traversals have gone. */
 	void beforePlaning(ErosionState state, LakeRouting.Basins basins) {
 		if (this.owner == null) return;
 		this.columns = lakeColumns(state) + this.sizes.basins(state.lakeCount, basins.nodes().length);
-		planing(this.sizes.planing(state.lattice.size));
+		long scratch = this.sizes.planing(state.lattice.size);
+		if (this.sharing) scratch -= this.sizes.words(state.lattice.size) + this.sizes.flags(state.lattice.size);
+		planing(scratch);
 	}
 
 	/** What the lists of the pass take, or give back with a minus sign. Its workers ask for it. */
 	synchronized void planing(long bytes) {
 		if (this.owner == null) return;
 		long next = Math.addExact(this.planing, bytes);
-		this.owner.fastStackBytes(next == 0 ? 0L : Math.addExact(this.columns, next));
+		publish(this.columns, next, this.retreat);
 		this.planing = next;
 	}
 
@@ -134,7 +193,7 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 	@Override public void reserveRequired(long bytes) {
 		if (this.owner == null) return;
 		if (this.pending != 0) throw new IllegalStateException("FAST stack reservation still pending");
-		this.owner.fastStackBytes(Math.addExact(this.columns, Math.addExact(this.stack, bytes)));
+		publish(this.columns, Math.addExact(this.stack, bytes), this.retreat);
 		this.pending = bytes;
 	}
 
@@ -160,7 +219,7 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 	}
 
 	private void publishRemaining() {
-		this.owner.fastStackBytes(this.stack == 0 ? 0L : Math.addExact(this.columns, this.stack));
+		publish(this.columns, this.stack, this.retreat);
 	}
 
 	void finishTraversal() {
@@ -170,6 +229,7 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 	@Override public void close() {
 		finishTraversal();
 		if (this.planing != 0) planed();
+		releaseRetreat();
 		// Retained preview routing must not hold the preparation owner.
 		this.owner = null;
 	}
@@ -182,6 +242,8 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		if (!(input.control instanceof FastRealistic.StackOwner owner)) return bytes -> {};
 		var sizes = new Sizes(ErosionSolver.regions(input.control));
 		long columns = sizes.fixed(input, state) + sizes.lakes(state) + sizes.words(state.lattice.size) + sizes.flags(state.lattice.size);
+		// The start mask is made after the traversals and survives while the courses borrow above the coarse grant.
+		columns += FastPreparation.startBytes(state.lattice.size, sizes.regions());
 		for (var stream : network.streams) {
 			columns += sizes.words(stream.nodes.length);
 			for (double[] row : ChannelNetwork.profile(stream)) columns += sizes.longs(row.length);
@@ -214,8 +276,23 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		long evolution = sizes.evolution(n, lakeNodes);
 		long rebuilding = lakes + evolution + Math.max(sizes.regained(n, lakeNodes, 0, lakeNodes), sizes.pools(lakeNodes, lakeNodes, chunks));
 		long deposit = lakes + sizes.deposit(n, land, chunks, lakeNodes, lakeNodes);
-		long traversing = Math.max(evolution + sizes.update(n, lakeNodes, 0, lakeNodes), Math.max(rebuilding, deposit)) + FlowRouting.stackGrowthBytes(n, land);
-		return fixed + Math.max(traversing, lakes + sizes.planing(n) + rings(land, valleyWidth));
+		long traversal = Math.max(evolution + sizes.update(n, lakeNodes, 0, lakeNodes), Math.max(rebuilding, deposit));
+		long planing = lakes + sizes.planing(n) + rings(land, valleyWidth);
+		long settling = lakes + sizes.settling(lakeNodes, lakeNodes, chunks) + sizes.words(n) + sizes.orders(land, chunks);
+		if (lakeNodes > 0 && RiverPieces.LAKES.on()) {
+			settling += sizes.fanColumns(lakeNodes);
+			traversal = Math.max(traversal, settling);
+		}
+		if (lakeNodes > 0 && land > 0 && RiverPieces.STARTS.on()) {
+			// Each donor is zeroed on its first visit. Only the last resize can hold two tables of this size.
+			int slots = Retreat.INITIAL_SLOTS;
+			while (slots < (1 << 30) && land > HashCommon.maxFill(slots, Hash.DEFAULT_LOAD_FACTOR)) slots *= 2;
+			long retained = RETREAT_MAP_BYTES + sizes.discharge(slots);
+			long overlap = slots == Retreat.INITIAL_SLOTS ? 0 : sizes.discharge(slots / 2);
+			traversal = Math.max(traversal, settling + retained + overlap);
+			planing += retained;
+		}
+		return fixed + Math.max(traversal + FlowRouting.stackGrowthBytes(n, land), planing);
 	}
 
 	/** Forecast of the lists of a planing pass. A ring grows with the square of its radius, but its margin beyond the floor never narrows. */
@@ -262,6 +339,18 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		}
 
 		long basins(int lakes, int members) { return words(lakes) + words(lakes + 1L) + words(members); }
+
+		// Both primitive arrays have an extra slot for the zero key.
+		long discharge(int slots) { return 2 * words(slots + 1L); }
+
+		long settling(int lakes, int members, int chunks) {
+			return longs(lakes) + Math.max(words(members), longs(lakes) + curves(members, chunks));
+		}
+
+		// The same lake-sized columns and queue pass from deposition to the final bed.
+		private long fanColumns(int members) {
+			return 3 * words(members + 1L) + longs(members + 1L) + words(members);
+		}
 
 		/** Entries of the flood's queue: lake nodes and the dry ones around them, each at most once. */
 		private static long queued(int n, int nodes) { return Math.min(n, 9L * nodes); }
@@ -313,13 +402,16 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 
 		long pools(int lakes, int members, int chunks) { return 2 * longs(lakes) + curves(members, chunks) + words(13) + longs(13); }
 
-		long deposit(int n, int stackSize, int chunks, int lakes, int members) {
+		long orders(int stackSize, int chunks) {
 			// Chunk order lists grow up to their own stack length. Across workers,
 			// even the old and new lists together have at most twice that payload.
-			long orders = longs(chunks) + words(chunks) + 2L * (4L * stackSize + 48L * chunks);
+			return longs(chunks) + words(chunks) + 2L * (4L * stackSize + 48L * chunks);
+		}
+
+		long deposit(int n, int stackSize, int chunks, int lakes, int members) {
 			long delivery = words(n) + longs(Math.ceilDiv(n, Long.SIZE));
-			long delta = 2 * words(n) + 3 * words(members + 1L) + longs(members + 1L) + words(members) + 2 * words(lakes) + longs(lakes);
-			return orders + words(n) + Math.max(delivery, delta);
+			long delta = 2 * words(n) + fanColumns(members) + 2 * words(lakes) + longs(lakes);
+			return orders(stackSize, chunks) + words(n) + Math.max(delivery, delta);
 		}
 	}
 }

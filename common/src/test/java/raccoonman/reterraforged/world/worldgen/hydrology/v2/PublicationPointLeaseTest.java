@@ -83,11 +83,16 @@ class PublicationPointLeaseTest {
         return state;
     }
 
-    // PointDetail holds two samples. Each adds 80 reserved bytes for the SECTION
-    // bounds (eight doubles and two segment ids) and support centre/flag, with padding, and four
-    // channel windows with room for 32 segments: two rows of ids and six bounds each.
-    private static final long WINDOWS = 64 + 4 * (208 + 2 * 160 + 1568);
-    private static final long INITIAL = 144 + 2 * (480 + 2 * 64 + 160 + WINDOWS) + 80 + 5 * 96 + 128 + 2 * 96;
+    // Each BlockSample can retain its own RiverSill, so both samples reserve a reference and a 16-byte-aligned
+    // object with a header, a reader reference, five ints and two doubles, even before the first crest.
+    private static final long SILL = 8 + ((16 + 8 + 5 * Integer.BYTES + 2 * Double.BYTES + 15) & ~15L);
+    // Four windows each hold two rows of segment ids and six bounds per segment.
+    private static final long WINDOWS = AdaptiveLeaves.arrayBytes(4L * 8) + 4 * (208
+        + 2 * AdaptiveLeaves.arrayBytes(32L * Integer.BYTES) + AdaptiveLeaves.arrayBytes(32L * 6 * Double.BYTES));
+    private static final long SAMPLE = 480 + 2 * AdaptiveLeaves.arrayBytes(4L * Double.BYTES)
+        + AdaptiveLeaves.arrayBytes(32L * Integer.BYTES) + WINDOWS + SILL;
+    static final long INITIAL_POINT_BYTES = 144 + 2 * SAMPLE + 80 + 5 * AdaptiveLeaves.arrayBytes(8L * 8)
+        + 128 + 2 * AdaptiveLeaves.arrayBytes(8L * 8);
 
     private static long valleyBytes() {
         return 32 + 80 + 5 * 96 + PointMembershipIndex.capacity(9, 1, 9, false);
@@ -108,8 +113,8 @@ class PublicationPointLeaseTest {
         assertEquals(2, lease.reader.grants.size(), "composition and profile readers");
         assertTrue(lease.reader.grants.getLast() <= FluvialReader.publicationReaderBytes(form));
         assertEquals(List.of(), lease.index.grants);
-        assertEquals(List.of(INITIAL), lease.detail.grants);
-        assertEquals(List.of(INITIAL), lease.detail.retired);
+        assertEquals(List.of(INITIAL_POINT_BYTES), lease.detail.grants);
+        assertEquals(List.of(INITIAL_POINT_BYTES), lease.detail.retired);
         lease.assertDrained();
     }
 
@@ -140,8 +145,8 @@ class PublicationPointLeaseTest {
         var failure = assertThrows(IllegalStateException.class,
             () -> SurfaceMaterial.finish(overlappingValleys(), state(), edits(), lease, levels, SolveControl.NONE));
         assertEquals("output", failure.getMessage());
-        assertEquals(List.of(INITIAL, INITIAL + 5 * 160), lease.detail.held);
-        assertEquals(List.of(5 * 96L, INITIAL + 5 * (160 - 96)), lease.detail.retired);
+        assertEquals(List.of(INITIAL_POINT_BYTES, INITIAL_POINT_BYTES + 5 * 160), lease.detail.held);
+        assertEquals(List.of(5 * 96L, INITIAL_POINT_BYTES + 5 * (160 - 96)), lease.detail.retired);
         lease.assertPointsClosed();
     }
 
@@ -243,12 +248,12 @@ class PublicationPointLeaseTest {
             assertEquals(List.of(build), index.grants);
             assertEquals(List.of(retained), index.held);
             assertEquals(List.of(retained), index.retired);
-            long expanded = INITIAL + 5 * (160 - 96);
-            var overlap = List.of(INITIAL, INITIAL + 5 * 160, expanded + 2 * 160);
+            long expanded = INITIAL_POINT_BYTES + 5 * (160 - 96);
+            var overlap = List.of(INITIAL_POINT_BYTES, INITIAL_POINT_BYTES + 5 * 160, expanded + 2 * 160);
             assertEquals(overlap, detail.grants);
             assertEquals(overlap, detail.held);
             assertEquals(List.of(5 * 96L, 2 * 96L, expanded + 2 * (160 - 96)), detail.retired);
-            assertEquals(INITIAL + build, pointPeak);
+            assertEquals(INITIAL_POINT_BYTES + build, pointPeak);
             assertEquals(FluvialReader.publicationPointBytes(form), pointPeak);
         }
 

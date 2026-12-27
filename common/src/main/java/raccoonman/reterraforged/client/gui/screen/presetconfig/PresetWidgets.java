@@ -1,8 +1,10 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -55,6 +57,10 @@ final class PresetWidgets {
 	public static Slider createIntSlider(int initial, int min, int max, String text, Slider.Callback callback) {
 		return createSlider(initial, min, max, text, Format.INT, callback);
 	}
+
+	public static Slider createPercentSlider(int initial, int min, int max, String text, Slider.Callback callback) {
+		return createSlider(initial, min, max, text, Format.PERCENT, callback);
+	}
 	
 	public static <T extends Enum<T>> CycleButton<T> createCycle(T[] values, T initial, String text, CycleButton.OnValueChange<T> callback) {
 		return createEnumCycle(ImmutableList.copyOf(values), initial, Optional.of(text), callback);
@@ -65,6 +71,15 @@ final class PresetWidgets {
 	}
 
 	public static <T extends Enum<T>> CycleButton<T> createEnumCycle(Collection<T> values, T initial, Optional<String> text, CycleButton.OnValueChange<T> callback) {
+		return createEnumCycle(CycleButton.ValueListSupplier.create(values), initial, text, callback);
+	}
+
+	/** @param alternative whether the button goes through the other values, asked at every click */
+	public static <T extends Enum<T>> CycleButton<T> createEnumCycle(BooleanSupplier alternative, List<T> values, List<T> otherValues, T initial, String text, CycleButton.OnValueChange<T> callback) {
+		return createEnumCycle(CycleButton.ValueListSupplier.create(alternative, values, otherValues), initial, Optional.of(text), callback);
+	}
+
+	private static <T extends Enum<T>> CycleButton<T> createEnumCycle(CycleButton.ValueListSupplier<T> values, T initial, Optional<String> text, CycleButton.OnValueChange<T> callback) {
 		CycleButton.Builder<T> builder = CycleButton.<T>builder((value) -> Component.translatable(RTFTranslationKeys.enumValue(value))).withValues(values).withInitialValue(initial);
 		if (text.isEmpty()) {
 			builder = builder.displayOnlyValue();
@@ -86,6 +101,11 @@ final class PresetWidgets {
 		return builder.withTooltip(tooltip(text)).create(-1, -1, -1, -1, text.map(Component::translatable).orElse(null), callback);
 	}
 	
+	/** A choice whose values bring their own names. */
+	static <T> CycleButton<T> createNamedCycle(Collection<T> values, T initial, String text, Function<T, Component> name, CycleButton.OnValueChange<T> callback) {
+		return CycleButton.builder(name).withValues(values).withInitialValue(initial).withTooltip(tooltip(Optional.of(text))).create(-1, -1, -1, -1, Component.translatable(text), callback);
+	}
+
 	// The game's own On and Off, in every language, as vanilla options show them.
 	public static CycleButton<Boolean> createToggle(boolean initial, String text, CycleButton.OnValueChange<Boolean> callback) {
 		return CycleButton.booleanBuilder(CommonComponents.OPTION_ON, CommonComponents.OPTION_OFF).withInitialValue(initial).withTooltip(tooltip(Optional.of(text))).create(-1, -1, -1, -1, Component.translatable(text), callback);

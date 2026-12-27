@@ -256,11 +256,11 @@ final class GateFixtures5b {
     static void run(SyntheticIsland island, HydrologySolver.Detailed off) {
         HydrologySolver.Detailed offSet = HydrologySolver.solveDetailed(input(island, 1, OFF));
         report("5b off set (sediment false, alluviumMax 0, hillslopeRhoMax 0, lakeKeepMargin 0; the rest at defaults) = revision 5a: pinned island hash, no 5b raster",
-            offSet.result.contentHash.equals(GateFixtures.PINNED_ISLAND) && noRasters(offSet.result.stored), offSet.result.contentHash);
+            GateFixtures.legacyHash(offSet.result.stored).equals(GateFixtures.PINNED_ISLAND) && noRasters(offSet.result.stored), offSet.result.contentHash);
         HydrologySolver.Detailed on = HydrologySolver.solveDetailed(input(island, 1, new String[0][]));
         HydrologySolver.Detailed on8 = HydrologySolver.solveDetailed(input(island, 8, new String[0][]));
         String h = on.result.contentHash;
-        report("5b on: island hash 1 thread = pinned", h.equals(PINNED_ISLAND_5B), h);
+        report("5b on: island hash 1 thread = pinned", GateFixtures.legacyHash(on.result.stored).equals(PINNED_ISLAND_5B), h);
         report("5b on: island hash 8 threads = 1 thread", on8.result.contentHash.equals(h), on8.result.contentHash);
         ledger(on);
         layer(on);
@@ -338,7 +338,7 @@ final class GateFixtures5b {
             if (filled[id] > 0.0) withFill++;
             if (filled[id] > SedimentTransport.lakeCap(p, n[id], volume[id]) * (1.0 + 1e-5) + 1e-6) over++;
         }
-        boolean ok = h.equals(PINNED_ISLAND_5B_B85A) && d8.contentHash.equals(h) && ledger && d.solve.upliftOutsideNotEqual == 0
+        boolean ok = GateFixtures.legacyHash(d.result.stored).equals(PINNED_ISLAND_5B_B85A) && d8.contentHash.equals(h) && ledger && d.solve.upliftOutsideNotEqual == 0
             && high == 0 && over == 0 && withFill > 0 && GateFixtures.passFlag(d.result.statistics, "13_lakeExits") && d.solve.upliftRelevels == RELEVELS_5B_B85A;
         report("5b under forcing B additive 0.85: hash pinned, 8 threads = 1; ledger closed (unresolved lakes' refusals carried to their exits, none exported); outside the zone bit-equal to RTF; every lake fill keeps "
             + "lakeFillDepth of water and every lake within its caps after the rescales; no lake's outflow above its level (" + RELEVELS_5B_B85A + " re-levellings)", ok,

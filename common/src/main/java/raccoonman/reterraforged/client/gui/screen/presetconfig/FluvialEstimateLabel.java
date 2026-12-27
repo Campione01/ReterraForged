@@ -52,6 +52,11 @@ final class FluvialEstimateLabel extends Label {
 		this.setTooltipDelay(DETAILS_DELAY);
 	}
 
+	/** Whether the row has something to say now; without it there need be no row. */
+	boolean speaks() {
+		return this.session.memoryAdvice() != null || !FluvialEstimateText.candidates(this.session.state(), this.session.forecast()).isEmpty();
+	}
+
 	/** The lines the row shows, the whole text they come from, and whether they had to be cut to fit. */
 	record Fitted(List<String> lines, String whole, boolean cut) {
 		static final Fitted NONE = new Fitted(List.of(), "", false);

@@ -3,6 +3,8 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 import java.util.Arrays;
 import java.util.BitSet;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
+
 /**
  * The surface-stage plan for the 16 x 16 columns of one chunk: where water goes, how it is placed, and which air must become
  * solid so the water cannot run out. Columns are indexed localX + 16 * localZ. Filled by {@link FluvialWaterPlanner}.
@@ -139,6 +141,17 @@ public final class WaterPlan {
 	public int waterTop(int column) {
 		if (this.profile == null) return hasWater(column) ? this.high[column] : this.bed[column];
 		return this.bed[column] + (this.profile[column] == null ? 0 : this.profile[column].length);
+	}
+
+	/**
+	 * The {@link #waterTop} of a water column where a boat could float or fall, {@link ChunkCurrent#NO_SURFACE} where it is ice or lies
+	 * outside minY to maxY, both included.
+	 */
+	int openSurface(int column, int minY, int maxY) {
+		byte[] blocks = this.profile[column];
+		if (blocks == null || blocks.length == 0 || blocks[blocks.length - 1] == ICE) return ChunkCurrent.NO_SURFACE;
+		int y = this.bed[column] + blocks.length;
+		return y >= minY && y <= maxY ? y : ChunkCurrent.NO_SURFACE;
 	}
 
 	public static final byte SOURCE = FluvialWaterSettler.SOURCE, FALLING = FluvialWaterSettler.FALLING, ICE = FluvialWaterSettler.ICE;

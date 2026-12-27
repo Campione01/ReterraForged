@@ -1143,16 +1143,40 @@ public class HydrologyScreen extends Screen {
 		return detail(row, neighbor, owner, this.zone);
 	}
 
+	private Button computeButton(HydrologySnapshot.FastMode mode) {
+		return Button.builder(Component.translatable(mode == HydrologySnapshot.FastMode.FAST ? RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_QUICK
+			: RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_FULL), button -> this.computeSelected(mode)).build();
+	}
+
+	private void refreshPair(Button full, Button quick, boolean operator) {
+		this.refreshCompute(full, RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_FULL_TOOLTIP, operator);
+		this.refreshCompute(quick, RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_QUICK_TOOLTIP, operator);
+	}
+
 	// Compute is for a landmass not computed yet, one request at a time; its tooltip says so when it cannot be used.
-	private void refreshCompute(Button compute, boolean operator) {
+	private void refreshCompute(Button compute, String help, boolean operator) {
 		compute.active = operator && this.selectedState() == HydrologySnapshot.State.UNCOMPUTED
 			&& !this.controls.waiting(HydrologyControlRequest.PregenerateLandmass.class);
 		tooltip(compute, compute.active || this.controls.waiting(HydrologyControlRequest.PregenerateLandmass.class)
-			? RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_TOOLTIP : RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED);
+			? help : RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED);
 	}
 
-	private void computeSelected() {
-		if (this.selectedId != null) this.send(new HydrologyControlRequest.PregenerateLandmass(this.selectedId));
+	private void computeSelected(HydrologySnapshot.FastMode mode) {
+		if (this.selectedId != null) this.send(new HydrologyControlRequest.PregenerateLandmass(this.selectedId, mode));
+	}
+
+	/** Puts the buttons of the two ways to compute side by side. */
+	private static void placePair(Button full, Button quick, int x, int y, int width) {
+		int half = (width - 4) / 2;
+		full.setRectangle(half, HydrologyLayout.ROW, x, y);
+		quick.setRectangle(width - 4 - half, HydrologyLayout.ROW, x + half + 4, y);
+	}
+
+	/** Whether both buttons of {@link #placePair} show their whole labels in this width. */
+	private boolean pairFits(int width) {
+		int longest = Math.max(this.font.width(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_FULL)),
+			this.font.width(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_QUICK)));
+		return longest + SettingsTab.BUTTON_TEXT_INSET <= (width - 4) / 2;
 	}
 
 	/** The key of the tooltip a button whose tooltip follows the selection carries now, or null for none. */
@@ -1367,15 +1391,18 @@ public class HydrologyScreen extends Screen {
 
 	/** The stacked screen's map: the map, its legend in two columns, the selected landmass and what to do with it, or the point to queue. */
 	final class MapTab extends Panel {
-		final Button compute;
 		final Button viewDetail;
+		final Button computeFull;
+		final Button computeQuick;
 		final Button confirm;
+		// The line about the selected landmass; the two about a point to queue take the row of View details as well, which is hidden then.
 		private Rect info = Rect.EMPTY;
 
 		MapTab() {
-			this.compute = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE), button -> HydrologyScreen.this.computeSelected()).build());
 			this.viewDetail = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_VIEW_DETAIL),
 				button -> HydrologyScreen.this.openTab(HydrologyScreen.this.landmassTab)).build());
+			this.computeFull = this.add(HydrologyScreen.this.computeButton(HydrologySnapshot.FastMode.STANDARD));
+			this.computeQuick = this.add(HydrologyScreen.this.computeButton(HydrologySnapshot.FastMode.FAST));
 			this.confirm = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_CONFIRM_POINT), button -> this.confirm()).build());
 		}
 
@@ -1398,21 +1425,22 @@ public class HydrologyScreen extends Screen {
 			Rect aside = HydrologyScreen.this.layout.aside();
 			Rect legend = HydrologyScreen.this.layout.legend();
 			int y = aside.bottom() - HydrologyLayout.ROW;
-			int half = (aside.width() - 4) / 2;
-			this.compute.setRectangle(half, HydrologyLayout.ROW, aside.x(), y);
-			this.viewDetail.setRectangle(aside.width() - 4 - half, HydrologyLayout.ROW, aside.x() + half + 4, y);
+			int detailY = y - 4 - HydrologyLayout.ROW;
+			placePair(this.computeFull, this.computeQuick, aside.x(), y, aside.width());
+			this.viewDetail.setRectangle(aside.width(), HydrologyLayout.ROW, aside.x(), detailY);
 			this.confirm.setRectangle(aside.width(), HydrologyLayout.ROW, aside.x(), y);
-			this.info = new Rect(aside.x(), legend.bottom() + 8, aside.width(), y - 4 - legend.bottom() - 8);
+			this.info = new Rect(aside.x(), legend.bottom() + 8, aside.width(), detailY - 4 - legend.bottom() - 8);
 		}
 
 		@Override
 		void refresh(boolean operator) {
 			boolean picking = HydrologyScreen.this.pickMode;
-			HydrologyScreen.this.refreshCompute(this.compute, operator);
+			HydrologyScreen.this.refreshPair(this.computeFull, this.computeQuick, operator);
 			this.viewDetail.active = HydrologyScreen.this.selectedDetail() != null;
 			this.confirm.active = HydrologyScreen.this.point != null;
-			this.compute.visible = operator && !picking;
 			this.viewDetail.visible = operator && !picking;
+			this.computeFull.visible = operator && !picking;
+			this.computeQuick.visible = operator && !picking;
 			this.confirm.visible = operator && picking;
 		}
 
@@ -1425,7 +1453,6 @@ public class HydrologyScreen extends Screen {
 				HydrologyScreen.this.setTooltipForNextRenderPass(HydrologyLegend.tooltip());
 			}
 			graphics.fill(this.info.x(), legend.bottom() + 4, this.info.right(), legend.bottom() + 5, HydrologyPalette.RULE);
-			int line = HydrologyScreen.this.layout.line();
 			int y = this.info.y() + 1;
 			if (HydrologyScreen.this.pickMode) {
 				graphics.drawString(font, HydrologyRows.fit(font, Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_FORM), this.info.width()), this.info.x(), y,
@@ -1433,7 +1460,7 @@ public class HydrologyScreen extends Screen {
 				int[] point = HydrologyScreen.this.point;
 				Component where = point == null ? Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_MAP_HINT_POINT)
 					: Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_POINT, point[0], point[1]);
-				graphics.drawString(font, HydrologyRows.fit(font, where, this.info.width()), this.info.x(), y + line, point == null ? HydrologyPalette.TEXT_NOTE
+				graphics.drawString(font, HydrologyRows.fit(font, where, this.info.width()), this.info.x(), y + HydrologyScreen.this.layout.line(), point == null ? HydrologyPalette.TEXT_NOTE
 					: HydrologyPalette.TEXT_DIM, false);
 				return;
 			}
@@ -1444,9 +1471,6 @@ public class HydrologyScreen extends Screen {
 				return;
 			}
 			HydrologyScreen.this.drawDetailHead(graphics, detail, this.info.x(), y, this.info.width());
-			if (!detail.lines().isEmpty()) {
-				HydrologyScreen.this.drawDetailLine(graphics, detail.lines().getFirst(), this.info.x(), y + line, this.info.width());
-			}
 			if (this.info.contains(mouseX, mouseY)) {
 				HydrologyScreen.this.setTooltipForNextRenderPass(detailTooltip(detail));
 			}
@@ -1458,7 +1482,8 @@ public class HydrologyScreen extends Screen {
 		final Button previous;
 		final Button next;
 		final Button showOnMap;
-		final Button compute;
+		final Button computeFull;
+		final Button computeQuick;
 		private Rect area = Rect.EMPTY;
 		private Rect detail = Rect.EMPTY;
 		private Rect pager = Rect.EMPTY;
@@ -1474,7 +1499,8 @@ public class HydrologyScreen extends Screen {
 			this.next = this.add(Button.builder(Component.literal(">"), button -> HydrologyScreen.this.changePage(true)).size(HydrologyLayout.ROW, HydrologyLayout.ROW)
 				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PAGE_NEXT))).build());
 			this.showOnMap = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_SHOW_ON_MAP), button -> HydrologyScreen.this.showSelectedOnMap()).build());
-			this.compute = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE), button -> HydrologyScreen.this.computeSelected()).build());
+			this.computeFull = this.add(HydrologyScreen.this.computeButton(HydrologySnapshot.FastMode.STANDARD));
+			this.computeQuick = this.add(HydrologyScreen.this.computeButton(HydrologySnapshot.FastMode.FAST));
 		}
 
 		@Override
@@ -1496,9 +1522,11 @@ public class HydrologyScreen extends Screen {
 			this.area = area;
 			int row = HydrologyLayout.ROW;
 			int buttonsY = area.bottom() - row;
-			int half = (area.width() - 4) / 2;
-			this.showOnMap.setRectangle(half, row, area.x(), buttonsY);
-			this.compute.setRectangle(area.width() - 4 - half, row, area.x() + half + 4, buttonsY);
+			// Half the row for the two ways to compute, or two thirds of it where half would cut their labels.
+			int show = (area.width() - 4) / 2;
+			if (!HydrologyScreen.this.pairFits(area.width() - 4 - show)) show = (area.width() - 8) / 3;
+			this.showOnMap.setRectangle(show, row, area.x(), buttonsY);
+			placePair(this.computeFull, this.computeQuick, area.x() + show + 4, buttonsY, area.width() - 4 - show);
 			if (!this.shortTab()) {
 				// The list keeps the whole rows that fit above the fixed block; the pager sits right under it and the details take the rest.
 				this.list.place(area.x(), area.y(), area.width(), area.height() - BOTTOM_BLOCK);
@@ -1540,7 +1568,7 @@ public class HydrologyScreen extends Screen {
 			boolean placed = HydrologyScreen.this.model.row(selected) != null || HydrologyScreen.this.model.preparationNeighbor(selected) != null;
 			this.showOnMap.active = placed;
 			tooltip(this.showOnMap, selected == null ? RTFTranslationKeys.GUI_HYDROLOGY_SHOW_ON_MAP_DISABLED : null);
-			HydrologyScreen.this.refreshCompute(this.compute, operator);
+			HydrologyScreen.this.refreshPair(this.computeFull, this.computeQuick, operator);
 		}
 
 		// The creation rows of neighbours follow the live rows of the first page only.
@@ -1614,7 +1642,8 @@ public class HydrologyScreen extends Screen {
 		final EditBox x;
 		final EditBox z;
 		final EditBox radius;
-		final Button queue;
+		final Button queueFull;
+		final Button queueQuick;
 		// The stacked screen picks the point on its map tab.
 		@Nullable
 		final Button pickOnMap;
@@ -1633,8 +1662,10 @@ public class HydrologyScreen extends Screen {
 			this.x = this.add(this.number(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_X, true));
 			this.z = this.add(this.number(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_Z, true));
 			this.radius = this.add(this.number(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_RADIUS, false));
-			this.queue = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_ADD), button -> this.submit())
-				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_ADD_TOOLTIP))).build());
+			this.queueFull = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_FULL), button -> this.submit(HydrologySnapshot.FastMode.STANDARD))
+				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_FULL_TOOLTIP))).build());
+			this.queueQuick = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_QUICK), button -> this.submit(HydrologySnapshot.FastMode.FAST))
+				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_QUICK_TOOLTIP))).build());
 			this.pickOnMap = HydrologyScreen.this.layout.stacked() ? this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_PICK_ON_MAP), button -> {
 				HydrologyScreen.this.pickMode = true;
 				HydrologyScreen.this.openTab(Objects.requireNonNull(HydrologyScreen.this.mapTab));
@@ -1667,14 +1698,14 @@ public class HydrologyScreen extends Screen {
 			}
 		}
 
-		private void submit() {
+		private void submit(HydrologySnapshot.FastMode mode) {
 			HydrologyControlRequest.RequestKey key = parse(this.x.getValue(), this.z.getValue(), this.radius.getValue());
 			if (key == null) {
 				HydrologyScreen.this.localFeedback = new HydrologyControls.Feedback(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_INVALID),
 					HydrologyControls.Tone.REFUSED, HydrologyScreen.this.clock.getAsLong());
 				return;
 			}
-			HydrologyScreen.this.send(new HydrologyControlRequest.Pregenerate(key));
+			HydrologyScreen.this.send(new HydrologyControlRequest.Pregenerate(key, mode));
 		}
 
 		@Override
@@ -1727,9 +1758,9 @@ public class HydrologyScreen extends Screen {
 			for (EditBox box : boxes) box.moveCursorToStart(false);
 			if (this.pickOnMap != null) {
 				this.pickOnMap.setRectangle(MAP_BUTTON, row, area.x(), addY);
-				this.queue.setRectangle(area.width() - MAP_BUTTON - 4, row, area.x() + MAP_BUTTON + 4, addY);
+				placePair(this.queueFull, this.queueQuick, area.x() + MAP_BUTTON + 4, addY, area.width() - MAP_BUTTON - 4);
 			} else {
-				this.queue.setRectangle(area.width(), row, area.x(), addY);
+				placePair(this.queueFull, this.queueQuick, area.x(), addY, area.width());
 			}
 		}
 
@@ -1750,7 +1781,9 @@ public class HydrologyScreen extends Screen {
 			this.x.setEditable(operator);
 			this.z.setEditable(operator);
 			this.radius.setEditable(operator);
-			this.queue.active = operator && !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.Pregenerate.class);
+			boolean free = operator && !HydrologyScreen.this.controls.waiting(HydrologyControlRequest.Pregenerate.class);
+			this.queueFull.active = free;
+			this.queueQuick.active = free;
 		}
 
 		@Override
@@ -1784,7 +1817,7 @@ public class HydrologyScreen extends Screen {
 		final HydrologySlider startAhead;
 		final HydrologySlider busy;
 		final HydrologySlider idle;
-		// The world's FAST and quality selectors: each press sends the next value and the button shows the server's value.
+		// How new landmasses are computed, and the quality: each press sends the next value and the button shows the server's value.
 		final Button fastMode;
 		final Button quality;
 		// Idle generation as the server reports it (runtime_status_v2). A change sends all four together (idle_settings_v2), and
@@ -1936,22 +1969,21 @@ public class HydrologyScreen extends Screen {
 		private void sendFastMode() {
 			HydrologySnapshot.Settings settings = HydrologyScreen.this.model.settings();
 			if (settings != null) {
-				HydrologyScreen.this.send(new HydrologyControlRequest.SetFastMode(nextFastMode(settings.fastMode())));
+				HydrologyScreen.this.send(new HydrologyControlRequest.SetFastMode(otherMode(settings.effectiveFastMode())));
 			}
 		}
 
-		/** The selector a press asks for: Preset, then off, then on, then Preset again. */
-		static HydrologySnapshot.FastMode nextFastMode(HydrologySnapshot.FastMode mode) {
-			HydrologySnapshot.FastMode[] modes = HydrologySnapshot.FastMode.values();
-			return modes[(mode.ordinal() + 1) % modes.length];
+		/** The way to compute a press asks for: the one not in force. */
+		static HydrologySnapshot.FastMode otherMode(HydrologySnapshot.FastMode effective) {
+			return effective == HydrologySnapshot.FastMode.FAST ? HydrologySnapshot.FastMode.STANDARD : HydrologySnapshot.FastMode.FAST;
 		}
 
-		/** The selector as the server holds it, a dash before it reports one, and a note while earlier work keeps the setting it started with. */
+		/** The way to compute in force, a dash before the server reports one, and a note while earlier work keeps the one it started with. */
 		static Component fastModeMessage(@Nullable HydrologySnapshot.Settings settings) {
 			if (settings == null) {
 				return Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.UNKNOWN);
 			}
-			var message = Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.fastMode(settings.fastMode(), settings.effectiveFastMode()));
+			var message = Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.mode(settings.effectiveFastMode()));
 			if (settings.pendingFastMode() != null) {
 				message.append(" · ").append(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE_PENDING));
 			}
@@ -1982,10 +2014,8 @@ public class HydrologyScreen extends Screen {
 		/** Whether both selectors' longest settled labels fit side by side at these widths, so neither has to scroll. */
 		static boolean selectorsFit(ToIntFunction<Component> width, int fastWidth, int qualityWidth) {
 			int fast = 0;
-			for (HydrologySnapshot.FastMode mode : HydrologySnapshot.FastMode.values()) {
-				for (HydrologySnapshot.FastMode effective : List.of(HydrologySnapshot.FastMode.STANDARD, HydrologySnapshot.FastMode.FAST)) {
-					fast = Math.max(fast, width.applyAsInt(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.fastMode(mode, effective))));
-				}
+			for (HydrologySnapshot.FastMode effective : List.of(HydrologySnapshot.FastMode.STANDARD, HydrologySnapshot.FastMode.FAST)) {
+				fast = Math.max(fast, width.applyAsInt(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_FAST_MODE, HydrologyText.mode(effective))));
 			}
 			int quality = 0;
 			for (HydrologySnapshot.Quality mode : HydrologySnapshot.Quality.values()) {

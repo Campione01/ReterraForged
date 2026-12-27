@@ -56,27 +56,36 @@ class RasterContainerTest {
 	private static final int NODES = EDGE * EDGE;
 	private static final int[] PRESENT = {0, 1, 5};
 	private static final int LAST = PRESENT[PRESENT.length - 1];
-	private static final Header HEADER = new Header(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION,
-		DOMAIN, -192.25, 384.5, 12.0, 257, 129, 63.5,
-		List.of(new ReadParameter("waterSearch", 16.0), new ReadParameter("edgeDepth__", -0.0)),
-		192, 128, 2, 3, 3, 2, ArtifactFingerprint.hashUtf8("stored"), ArtifactFingerprint.hashUtf8("input"));
+	private static final Header HEADER = header(StoredFormFiles.PROD_ALGORITHM_VERSION);
 
 	@TempDir
 	Path directory;
 
+	private static Header header(int producer) {
+		return new Header(StoredFormFiles.STORED_FORM_VERSION, producer, DOMAIN, -192.25, 384.5, 12.0, 257, 129, 63.5,
+			List.of(new ReadParameter("waterSearch", 16.0), new ReadParameter("edgeDepth__", -0.0)),
+			192, 128, 2, 3, 3, 2, ArtifactFingerprint.hashUtf8("stored"), ArtifactFingerprint.hashUtf8("input"));
+	}
+
+	/** Heights stand as they are in the rasters of 0.0.11 and before, and as differences from their neighbours in those of this build. */
 	@Test
 	void rasterMatchesWireLayoutAndRewritesByteForByte() throws IOException {
-		Fixture fixture = fixture();
-		byte[] header = referenceHeader();
+		rasterMatchesWireLayoutAndRewritesByteForByte(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, false);
+		rasterMatchesWireLayoutAndRewritesByteForByte(StoredFormFiles.PROD_ALGORITHM_VERSION, true);
+	}
+
+	private void rasterMatchesWireLayoutAndRewritesByteForByte(int producer, boolean predicted) throws IOException {
+		Fixture fixture = fixture(header(producer));
+		byte[] header = referenceHeader(producer);
 		assertArrayEquals(header, Arrays.copyOf(fixture.payload(), header.length));
 		ByteArrayInputStream input = new ByteArrayInputStream(fixture.payload());
-		assertEquals(HEADER, RasterContainer.readHeader(input));
+		assertEquals(header(producer), RasterContainer.readHeader(input));
 		assertEquals(header.length, fixture.payload().length - input.available());
 		assertTrue(header.length <= RasterContainer.MAXIMUM_HEADER_BYTES);
 		assertEquals(CompressionCodec.NONE, assertEnvelopeAccepted(fixture.envelope(), RASTER, fixture.payload()));
 
 		try (RasterContainer raster = open(fixture.path())) {
-			assertEquals(HEADER, raster.header());
+			assertEquals(header(producer), raster.header());
 			long offset = header.length + 6 * INDEX_ENTRY;
 			for (int i = 0; i < fixture.tiles().length; i++) {
 				TileMetadata entry = metadata(raster, i);
@@ -90,10 +99,10 @@ class RasterContainerTest {
 				assertTrue(entry.present());
 				assertEquals(offset, entry.offset());
 				byte[] blob = frame(fixture.payload(), entry);
-				byte[] raw = referenceTile(expected);
+				byte[] raw = referenceTile(expected, predicted);
 				assertEquals(crc(blob), entry.crc32c());
 				assertArrayEquals(raw, inflate(blob));
-				assertArrayEquals(deflate(raw), blob);
+				assertArrayEquals(deflate(raw, predicted ? 6 : 1), blob);
 				assertTileEquals(expected, readTile(raster, i));
 				offset += blob.length;
 			}
@@ -647,7 +656,9 @@ class RasterContainerTest {
 		assertThrows(IllegalArgumentException.class, () -> new NamedArray("booleanFlag", new boolean[] {true}));
 	}
 
-	private Fixture fixture() throws IOException {
+	private Fixture fixture() throws IOException { return fixture(HEADER); }
+
+	private Fixture fixture(Header header) throws IOException {
 		Tile[] tiles = new Tile[6];
 		short[] dz = new short[NODES];
 		Random random = new Random(31415);
@@ -667,18 +678,20 @@ class RasterContainerTest {
 		lake[2 * EDGE + 2] = 4;
 		tiles[LAST] = new Tile(new short[NODES], lakeFlags, new short[NODES], lake);
 		Path path = this.directory.resolve("fixture.raster");
-		RasterContainer.write(path, RASTER, HEADER, (x, z) -> tiles[z * 3 + x], LIMITS);
+		RasterContainer.write(path, RASTER, header, (x, z) -> tiles[z * 3 + x], LIMITS);
 		byte[] envelope = Files.readAllBytes(path);
 		return new Fixture(path, envelope, ArtifactEnvelope.decode(envelope, RASTER, CODECS, LIMITS), tiles, referenceHeader().length);
 	}
 
-	private static byte[] referenceHeader() throws IOException {
+	private static byte[] referenceHeader() throws IOException { return referenceHeader(StoredFormFiles.PROD_ALGORITHM_VERSION); }
+
+	private static byte[] referenceHeader(int producer) throws IOException {
 		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 		try (DataOutputStream out = new DataOutputStream(bytes)) {
 			out.writeInt(0x52544652);
 			out.writeInt(RasterContainer.SEMANTIC_VERSION);
 			out.writeInt(StoredFormFiles.STORED_FORM_VERSION);
-			out.writeInt(StoredFormFiles.PROD_ALGORITHM_VERSION);
+			out.writeInt(producer);
 			out.writeUTF(DOMAIN);
 			out.writeDouble(-192.25);
 			out.writeDouble(384.5);
@@ -698,16 +711,33 @@ class RasterContainerTest {
 		return bytes.toByteArray();
 	}
 
-	private static byte[] referenceTile(Tile tile) throws IOException {
+	private static byte[] referenceTile(Tile tile) throws IOException { return referenceTile(tile, true); }
+
+	private static byte[] referenceTile(Tile tile, boolean predicted) throws IOException {
 		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 		try (DataOutputStream out = new DataOutputStream(bytes)) {
 			out.writeByte((tile.zFinal() == null ? 0 : 1) | (tile.lake() == null ? 0 : 2));
 			for (short value : tile.dz()) out.writeShort(value);
 			out.write(tile.flags());
-			if (tile.zFinal() != null) for (short value : tile.zFinal()) out.writeShort(value);
+			if (tile.zFinal() != null && predicted) out.write(referenceDifferences(tile.zFinal()));
+			else if (tile.zFinal() != null) for (short value : tile.zFinal()) out.writeShort(value);
 			if (tile.lake() != null) for (short value : tile.lake()) out.writeShort(value);
 		}
 		return bytes.toByteArray();
+	}
+
+	/** Of each height the west one, or the north one in the first column, plus the slope from north-west to north; 0 before the first. */
+	private static byte[] referenceDifferences(short[] heights) {
+		byte[] bytes = new byte[2 * NODES];
+		for (int i = 0; i < NODES; i++) {
+			int guess = i == 0 ? 0 : i < EDGE ? heights[i - 1] : i % EDGE == 0 ? heights[i - EDGE]
+				: heights[i - 1] + heights[i - EDGE] - heights[i - EDGE - 1];
+			int difference = Math.floorMod(heights[i] - guess + 32768, 65536) - 32768;
+			int coded = difference < 0 ? -2 * difference - 1 : 2 * difference;
+			bytes[i] = (byte) (coded / 256);
+			bytes[NODES + i] = (byte) (coded % 256);
+		}
+		return bytes;
 	}
 
 	private static Vectors vectors() {
@@ -827,9 +857,11 @@ class RasterContainerTest {
 		}
 	}
 
-	private static byte[] deflate(byte[] raw) throws IOException {
+	private static byte[] deflate(byte[] raw) throws IOException { return deflate(raw, 6); }
+
+	private static byte[] deflate(byte[] raw, int level) throws IOException {
 		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-		Deflater deflater = new Deflater(1);
+		Deflater deflater = new Deflater(level);
 		try (var output = new DeflaterOutputStream(bytes, deflater)) {
 			output.write(raw);
 		} finally {

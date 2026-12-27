@@ -23,12 +23,7 @@ final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
         dry = new BitSet(vectors.x.length);
         if (vectors.kind != null) {
             for (int i = 0; i < vectors.streamCount; i++) {
-                int from = vectors.start[i], to = vectors.start[i + 1];
-                byte kind = vectors.kind[i];
-                if (kind == ChannelVectors.KIND_PALEOCHANNEL
-                        || (kind == ChannelVectors.KIND_WETLAND && from < to && !(vectors.depth[from] > 0))) {
-                    dry.set(from, to);
-                }
+                if (vectors.isDry(i)) dry.set(vectors.start[i], vectors.start[i + 1]);
             }
         }
     }
@@ -51,6 +46,7 @@ final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
         int streams = net.streams.size() + net.relicts.size();
         int vertices = 0;
         long refs = 0;
+        boolean table = read.riverTable || RiverPieces.table();
         for (int s = 0; s < streams; s++) {
             in.control().check();
             double[] x, z, widths;
@@ -72,7 +68,9 @@ final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
             // raw link can survive thinning, but a combined chord is bounded.
             float max = 0;
             for (double width : widths) max = Math.max(max, (float) width);
-            double band = 2 * ChannelVectors.reach(read, max);
+            // The final chord may skip any intermediate station during thinning.
+            double band = 2 * (s >= net.streams.size() && ChannelVectors.oldChannel(table, net.relicts.get(s - net.streams.size()).kind) ? ChannelVectors.oldReach(read, Math.nextUp(max), false)
+                : ChannelVectors.reach(read, table ? Math.nextUp(max) : max));
             for (int k = 1; k < x.length; k++) {
                 if ((k & 4095) == 0) in.control().check();
                 double bx = x[k], bz = z[k];
@@ -178,7 +176,7 @@ final class ValleyWater implements TerraceDrainage.ParallelHeightSource {
             for (int k = v.cellStart[cz * v.cellsX + x0], end = v.cellStart[cz * v.cellsX + x1 + 1]; k < end; k++) {
                 int q = v.cellSegment[k];
                 if (dry.get(q)) continue;
-                double reach = Math.max(minHalfWidth, Math.max(v.width[q], v.width[q + 1]) * 0.5) + 1;
+                double reach = Math.max(minHalfWidth, RiverSection.widest(v, q) * 0.5) + 1;
                 if (Math.max(v.x[q], v.x[q + 1]) + reach >= west && Math.min(v.x[q], v.x[q + 1]) - reach <= east
                         && Math.max(v.z[q], v.z[q + 1]) + reach >= north && Math.min(v.z[q], v.z[q + 1]) - reach <= south) {
                     return false;

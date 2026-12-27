@@ -17,12 +17,16 @@ import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.biome.territory.ManagedClimate;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentHooks;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBClimateSampler;
@@ -62,6 +66,7 @@ public final class FluvialWaterPlacement {
 			return null;
 		}
 		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(biomes), facts);
+		if (facts.mouth != null) facts.mouth.protect(chunk, context.levels.waterY);
 		return plan.isEmpty() ? null : plan;
 	}
 
@@ -104,14 +109,36 @@ public final class FluvialWaterPlacement {
 		}
 		var facts = new BedFacts(chunk.getPos(), overlay);
 		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(beyond), facts);
+		if (facts.mouth != null) facts.mouth.protect(chunk, context.levels.waterY);
 		if (plan.isEmpty()) {
 			return false;
 		}
 		boolean changed = apply(chunk, beyond, plan, stone, facts);
+		if (CurrentHooks.records(context.preset)) {
+			CurrentHooks.store(chunk, currents(overlay, plan, facts.places, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1));
+		}
 		if (chunk instanceof FluvialPlanSlot slot && hasSeals(plan)) {
 			slot.reterraforged$setWaterPlan(plan);
 		}
 		return changed;
+	}
+
+	/** The currents on the open water of the chunk's channels. The overlay is asked for these columns alone. */
+	private static ChunkCurrent currents(FluvialOverlay overlay, WaterPlan plan, @Nullable byte[] places, int minY, int maxY) {
+		byte[] flows = places;
+		Object scratch = null;
+		for (int column = 0; column < WaterPlan.COLUMNS; column++) {
+			if (!plan.hasWater(column) || plan.landform(column) != FluvialLandform.CHANNEL
+					|| plan.openSurface(column, minY, maxY) == ChunkCurrent.NO_SURFACE) {
+				if (flows != null) flows[column] = 0;
+				continue;
+			}
+			if (flows == null) flows = new byte[WaterPlan.COLUMNS];
+			if (scratch == null) scratch = overlay.newScratch();
+			flows[column] = overlay.plannedRiverFlow(plan.minBlockX() + column % WaterPlan.CHUNK_SIZE,
+				plan.minBlockZ() + column / WaterPlan.CHUNK_SIZE, plan.surface(column), flows[column], scratch);
+		}
+		return flows == null ? ChunkCurrent.EMPTY : ChunkCurrent.of(flows, column -> plan.openSurface(column, minY, maxY));
 	}
 
 	/**
@@ -134,6 +161,10 @@ public final class FluvialWaterPlacement {
 		DensityFunction regionFunction = region.get(stateSampler);
 		if (regionFunction != null) {
 			region.set(sampler, regionFunction.mapAll(visitor));
+		}
+		ManagedClimate managed = ManagedClimate.of(stateSampler);
+		if (managed != null) {
+			managed.applyTo(sampler, visitor);
 		}
 		return sampler;
 	}
@@ -181,7 +212,8 @@ public final class FluvialWaterPlacement {
 	 * default block, so the column stands at the floor the reader gives. The read layer lowers valleys to a block or two above the
 	 * sea, where cavities the noise stage leaves deep under RTF's own ground come near the surface and fill with sea water. A cavity
 	 * under a solid roof is left alone. The floor is read from the chunk's tile (the heights the noise stage built from), whatever
-	 * the cache holds; wetted columns and the overlay's sea are left alone.
+	 * the cache holds. Dry gullies open to their exact floor here, even in a chunk without a water plan.
+	 * Wetted columns and the overlay's sea are left alone.
 	 *
 	 * @return the number of blocks filled
 	 */
@@ -210,6 +242,9 @@ public final class FluvialWaterPlacement {
 			int floor = WaterSurfaceResolver.floorY(cell, context.levels);
 			if (floor <= context.levels.waterY) {
 				continue;
+			}
+			if (cell.fluvialRill != null && !cell.fluvialRill.isWet()) {
+				FluvialRillPlacement.openGully(chunk, pos, x, z, floor, context.levels.scale(cell.height), stone);
 			}
 			for (int y = Math.min(floor, maxY); y >= minY; y--) {
 				BlockState state = chunk.getBlockState(pos.set(x, y, z));
@@ -300,7 +335,11 @@ public final class FluvialWaterPlacement {
 		Cell scratch = new Cell();
 		return FluvialWaterPlanner.plan(context.levels, (x, z) -> {
 			lookup.applyCell(scratch.reset(), x, z, false, false);
+			if (facts != null && scratch.fluvialSurface()) facts.surface(x, z, scratch);
 			if (facts != null && scratch.fluvialBlock != null) facts.record(x, z, scratch.fluvialBlock);
+			if (facts != null && scratch.fluvialLandform == FluvialLandform.CHANNEL && scratch.fluvialClass != 0) {
+				facts.place(x, z, ColumnClass.place(scratch.fluvialClass));
+			}
 			return scratch;
 		}, minBlockX, minBlockZ, freezer);
 	}
@@ -309,6 +348,29 @@ public final class FluvialWaterPlacement {
 		private final int x0, z0;
 		private final FluvialOverlay overlay;
 		private BlockFacts.Column[] columns;
+		private java.util.BitSet dressed;
+		private FluvialFreezeProtection.Mouth mouth;
+		// Reused as the flow bytes after settling, so a classified channel needs no second placement read.
+		private byte[] places;
+
+		void surface(int x, int z, Cell cell) {
+			int dx = x - this.x0, dz = z - this.z0;
+			if (dx < 0 || dx >= WaterPlan.CHUNK_SIZE || dz < 0 || dz >= WaterPlan.CHUNK_SIZE) return;
+			if (cell.fluvialMouthWater() && cell.fluvialLandform == FluvialLandform.SEA) {
+				if (this.mouth == null) this.mouth = new FluvialFreezeProtection.Mouth();
+				this.mouth.record(dx, dz);
+			}
+			if (!FluvialLandform.holdsWater(cell.fluvialLandform)) return;
+			if (this.dressed == null) this.dressed = new java.util.BitSet(WaterPlan.COLUMNS);
+			this.dressed.set(WaterPlan.column(dx, dz));
+		}
+
+		void place(int x, int z, int place) {
+			int dx = x - this.x0, dz = z - this.z0;
+			if (dx < 0 || dx >= WaterPlan.CHUNK_SIZE || dz < 0 || dz >= WaterPlan.CHUNK_SIZE) return;
+			if (this.places == null) this.places = new byte[WaterPlan.COLUMNS];
+			this.places[WaterPlan.column(dx, dz)] = (byte) place;
+		}
 
 		BedFacts(ChunkPos pos, FluvialOverlay overlay) {
 			this.x0 = pos.getMinBlockX();
@@ -405,6 +467,8 @@ public final class FluvialWaterPlacement {
 				}
 			}
 			int bed = plan.bed(column);
+			// Surface rules replace stone. A gravel prefill here would hide the classified bed from them.
+			if (facts != null && facts.dressed != null && facts.dressed.get(column)) continue;
 			var exact = facts == null ? null : facts.at(column);
 			if (exact != null && bed >= minY && exact.solidTopY() == bed && exact.waterTopY() <= maxY
 					&& exact.waterTopY() == plan.surface(column)) {

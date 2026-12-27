@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.FloodStage;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandGridWorkers;
 
 /**
  * Review 2, mutant N11, which made the first touch twice as long with every test green: the sampling workers look ahead of a
@@ -38,6 +39,7 @@ class CanonicalSourceLookAheadTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+		LandGridWorkers.all();
 	}
 
 	/** An islet of 96 by 96 blocks around (128, 128), touching no node of the 256-block grid. */

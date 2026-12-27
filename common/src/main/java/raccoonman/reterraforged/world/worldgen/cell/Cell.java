@@ -76,13 +76,21 @@ public class Cell {
     public float fluvialWaterLevel;
     public byte fluvialTerraceLevel;
     public boolean fluvialGorgeWall;
-    // The filtered terrain before a dry active bank was composed, for ordinary rock exposure.
+    // A creek keeps the gradient of the hillside. Other dressed banks measure down to the water surface.
     public float fluvialBankBaseHeight = Float.NaN;
     public float fluvialBankBaseGradient;
     // A lake cell far enough inside its lake to take the river climate (FluvialMarks.afterClimate).
     public boolean fluvialRiverClimate;
     // New land of a delta, or an arm of it too narrow for the river biome: wetland whatever climate makes of it (FluvialMarks.afterClimate).
     public boolean fluvialWetland;
+    // Grain, place, band and strength of a column at a river, see ColumnClass. 0 without a river table.
+    public short fluvialClass;
+    /** Surface decisions from the owning landmass. A reach is local to this column and is never saved. */
+    public static final byte RIVER_SURFACE = 1, MOUTH_WATER = 2, CREEK_SIDE = 4, RIVER_PLANTS = 8, BLUFF = 16;
+    public byte fluvialFlags;
+    public short fluvialReach;
+    /** On wet channels WetBed shares the five dry-bank bits and the top three flag bits. */
+    public byte fluvialGrowth;
     // The exact bed and water top of a narrow overlay channel, sampled at its block coordinates.
     // Height retains the baseline terrain used by the coarse density and climate samplers.
     public @Nullable RillPlan.Column fluvialRill;
@@ -143,9 +151,25 @@ public class Cell {
         this.fluvialBankBaseGradient = other.fluvialBankBaseGradient;
         this.fluvialRiverClimate = other.fluvialRiverClimate;
         this.fluvialWetland = other.fluvialWetland;
+        this.fluvialClass = other.fluvialClass;
+        this.fluvialFlags = other.fluvialFlags;
+        this.fluvialReach = other.fluvialReach;
+        this.fluvialGrowth = other.fluvialGrowth;
         this.fluvialRill = other.fluvialRill;
         this.fluvialBlock = other.fluvialBlock;
         this.fluvialLakeLandBiome = other.fluvialLakeLandBiome;
+    }
+
+    public boolean fluvialSurface() {
+        return (this.fluvialFlags & RIVER_SURFACE) != 0;
+    }
+
+    public boolean fluvialPlants() {
+        return (this.fluvialFlags & RIVER_PLANTS) != 0;
+    }
+
+    public boolean fluvialMouthWater() {
+        return (this.fluvialFlags & MOUTH_WATER) != 0;
     }
 
     public Cell reset() {

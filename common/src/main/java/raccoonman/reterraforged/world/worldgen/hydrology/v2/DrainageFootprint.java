@@ -30,6 +30,56 @@ final class DrainageFootprint {
     }
     record Selection(List<Frame> frames, int rasterFrames, int vectorFrames, int bandFrames) {}
 
+    /** Independent frame counts for the two packs of one solve. Creeks are drawn after certification. */
+    record RiverFrames(int neutralRows, int rows, int oldReach, int starts) {}
+
+    static RiverFrames riverFrames(StoredForm before, StoredForm after, TerraceDrainage.BlockBase base) {
+        var grid = Grid.lattice(after.header);
+        var marks = new Marks(base, grid.domain(), null);
+        var a = before.vectors;
+        var b = after.vectors;
+        int halo = vectorHalo(before.header.read, after.header.read);
+        double freeboard = after.header.read.freeboard;
+        markRiverCauses(b, a, halo, freeboard, marks, true);
+        if (a.table != b.table || a.tableIndex != b.tableIndex) markRiverCauses(a, b, halo, freeboard, marks, false);
+        int edge = StoredForm.EDGE, apron = StoredForm.APRON_LO;
+        for (int i = 0; i < after.tiles.length; i++) {
+            var old = before.tiles[i];
+            var now = after.tiles[i];
+            if (old == now || old != null && now != null && old.flags == now.flags) continue;
+            int ix = i % after.header.tilesX * StoredForm.TILE, iz = i / after.header.tilesX * StoredForm.TILE;
+            for (int z = iz; z < Math.min(iz + StoredForm.TILE, after.header.height); z++) {
+                for (int x = ix; x < Math.min(ix + StoredForm.TILE, after.header.width); x++) {
+                    int q = (z - iz + apron) * edge + x - ix + apron;
+                    int diff = (old == null ? 0 : old.flags[q]) ^ (now == null ? 0 : now.flags[q]);
+                    if ((diff & StoredForm.CHANNEL) != 0) marks.add(grid.nodes(x, z, x, z), START, true);
+                }
+            }
+        }
+        return new RiverFrames(marks.count(NEUTRAL), marks.count(ROWS), marks.count(REACH), marks.count(START));
+    }
+
+    private static final int NEUTRAL = 1, ROWS = 2, REACH = 4, START = 8;
+
+    private static void markRiverCauses(ChannelVectors v, ChannelVectors other, int halo, double freeboard, Marks marks,
+                                        boolean formed) {
+        var neutral = v.withTable(null);
+        byte[] causes = new byte[v.streamCount];
+        for (int s = 0; s < causes.length; s++) {
+            if (formed && !RiverTable.sameShape(neutral, s, v, s, freeboard)) causes[s] |= NEUTRAL;
+            if (s < other.streamCount && !RiverTable.sameShape(v, s, other, s, freeboard)) causes[s] |= ROWS;
+            if (v.tableIndex != other.tableIndex && ChannelVectors.oldChannel(true, kind(v, s))) causes[s] |= REACH;
+        }
+        var grid = Grid.vectors(v);
+        for (int c = 0; c + 1 < v.cellStart.length; c++) {
+            int cause = 0;
+            for (int k = v.cellStart[c]; k < v.cellStart[c + 1]; k++) cause |= causes[v.streamOf(v.cellSegment[k])];
+            if (cause == 0) continue;
+            int x = c % v.cellsX, z = c / v.cellsX;
+            marks.add(grid.cells(x, z, x + 1, z + 1).grow(halo), cause, true);
+        }
+    }
+
     private DrainageFootprint() {}
 
     static Selection select(StoredForm before, StoredForm after, TerraceDrainage.BlockBase base) {
@@ -68,6 +118,11 @@ final class DrainageFootprint {
         for (String name : List.of("cliffBands", "layerThickness", "cliffSlope", "talusSlope", "riserWidth", "lakeMinWeight")) {
             old.remove(name);
             now.remove(name);
+        }
+        if (a.c4Hydraulics) {
+            // Index geometry and row shapes are compared with the streams they can affect.
+            old.remove("riverTable");
+            now.remove("riverTable");
         }
         return old.equals(now);
     }
@@ -216,12 +271,16 @@ final class DrainageFootprint {
         return (corners(tile.flags, q) & StoredForm.OWNED) != 0;
     }
 
+    private static int vectorHalo(ReadParameters ar, ReadParameters br) {
+        // lowerChannelNear reads the neighbours' own vector cells. A crowded channel ring does the same at distance one.
+        return Math.max(ar.sideReach > 0.0 || br.sideReach > 0.0 ? 1 : 0, (int) Math.max(ar.lakeStrip, br.lakeStrip));
+    }
+
     private static void markVectors(StoredForm before, StoredForm after, Marks marks) {
         ChannelVectors a = before.vectors, b = after.vectors;
         if (a == b) return;
         ReadParameters ar = before.header.read, br = after.header.read;
-        // lowerChannelNear reads the neighbours' own vector cells. A crowded channel ring does the same at distance one.
-        int halo = Math.max(ar.sideReach > 0.0 || br.sideReach > 0.0 ? 1 : 0, (int) Math.max(ar.lakeStrip, br.lakeStrip));
+        int halo = vectorHalo(ar, br);
         if (a.cellsX != b.cellsX || a.cellsZ != b.cellsZ || !same(a.indexOriginX, b.indexOriginX) || !same(a.indexOriginZ, b.indexOriginZ)) {
             markOccupiedCells(a, halo, marks);
             markOccupiedCells(b, halo, marks);
@@ -230,7 +289,7 @@ final class DrainageFootprint {
         Grid grid = Grid.vectors(a);
         var profilePairs = new HashMap<Long, Boolean>();
         for (int c = 0; c + 1 < a.cellStart.length; c++) {
-            if (sameCell(a, b, c, profilePairs)) continue;
+            if (sameCell(a, b, c, profilePairs, br.freeboard)) continue;
             markVectorCell(grid, a, c, halo, marks);
         }
     }
@@ -248,16 +307,19 @@ final class DrainageFootprint {
         if (!cell.empty()) marks.add(cell.grow(halo), VECTOR, false);
     }
 
-    private static boolean sameCell(ChannelVectors a, ChannelVectors b, int c, Map<Long, Boolean> profilePairs) {
+    private static boolean sameCell(ChannelVectors a, ChannelVectors b, int c, Map<Long, Boolean> profilePairs, double freeboard) {
         int old = a.cellStart[c], now = b.cellStart[c], length = a.cellStart[c + 1] - old;
         if (length != b.cellStart[c + 1] - now) return false;
         int lastA = -1, lastB = -1;
         for (int i = 0; i < length; i++) {
             int aq = a.cellSegment[old + i], bq = b.cellSegment[now + i];
             int as = a.streamOf(aq), bs = b.streamOf(bq);
-            if ((as != lastA) != (bs != lastB) || kind(a, as) != kind(b, bs) || dry(a, as) != dry(b, bs)
+            // Even identical cell lists can cover different tapers at a relict shore.
+            if (a.tableIndex != b.tableIndex && ChannelVectors.oldChannel(true, kind(a, as))) return false;
+            if ((as != lastA) != (bs != lastB) || kind(a, as) != kind(b, bs) || a.isDry(as) != b.isDry(bs)
                 || aq - a.start[as] != bq - b.start[bs] || !sameEndpoint(a, b, aq, bq) || !sameEndpoint(a, b, aq + 1, bq + 1)) return false;
-            if (as != lastA && !dry(a, as) && !profilePairs.computeIfAbsent(key(as, bs), k -> sameProfile(a, b, as, bs))) return false;
+            if (as != lastA && !profilePairs.computeIfAbsent(key(as, bs),
+                k -> (a.isDry(as) || sameProfile(a, b, as, bs)) && RiverTable.sameShape(a, as, b, bs, freeboard))) return false;
             lastA = as;
             lastB = bs;
         }
@@ -284,16 +346,11 @@ final class DrainageFootprint {
         return v.kind == null ? ChannelVectors.KIND_ACTIVE : v.kind[stream];
     }
 
-    private static boolean dry(ChannelVectors v, int stream) {
-        byte kind = kind(v, stream);
-        return kind == ChannelVectors.KIND_PALEOCHANNEL || kind == ChannelVectors.KIND_WETLAND && !(v.depth[v.start[stream]] > 0.0f);
-    }
-
     private static void markBands(StoredForm before, StoredForm after, Grid grid, Marks marks) {
         ReadParameters a = before.header.read, b = after.header.read;
         // A section fixes the height of a wall before its bands are read. They only choose its material.
         boolean amount = !same(a.cliffBands, b.cliffBands)
-            && !(DryBankCut.sections(before.vectors) && DryBankCut.sections(after.vectors));
+            && !(a.cut(before.vectors) == DryBankCut.SECTION && b.cut(after.vectors) == DryBankCut.SECTION);
         boolean slopes = !same(a.cliffSlope, b.cliffSlope) || !same(a.talusSlope, b.talusSlope);
         boolean layers = !same(a.layerThickness, b.layerThickness);
         boolean gorge = slopes || layers;
@@ -316,12 +373,10 @@ final class DrainageFootprint {
             for (int k = v.cellStart[c]; k < v.cellStart[c + 1]; k++) {
                 int q = v.cellSegment[k];
                 boolean entrenched = Float.isFinite(shoulder(v, q)) && Float.isFinite(shoulder(v, q + 1));
-                if ((entrenched ? !gorge : !ordinary) || dry(v, v.streamOf(q))) continue;
-                double w0 = v.width[q], w1 = w0 + (double) (v.width[q + 1] - v.width[q]);
-                double halfWidth = Math.max(0.5 * Math.max(w0, w1), read.minHalfWidth);
-                double bank = Math.max(Math.max(read.bankBlendWidths * w0, read.bankBlendWidths * w1), read.minBankBlocks);
+                if ((entrenched ? !gorge : !ordinary) || v.isDry(v.streamOf(q))) continue;
+                double widest = Math.max(v.width[q], RiverSection.width(v, q, 1.0));
                 // segmentSide is reached only inside the streamSide cap. Keep the index's one-block rounding guard.
-                double radius = halfWidth + bank + read.sideReach + 1.0;
+                double radius = RiverSection.halfWidth(widest, read.minHalfWidth) + RiverSection.bankZone(read, widest) + read.sideReach + 1.0;
                 if (near(v, q, cell, radius) && hasBandSupport(form, lattice, cell, q, radius, !entrenched)) {
                     marks.add(cell, BAND, false);
                     break;
@@ -484,6 +539,12 @@ final class DrainageFootprint {
                     }
                 }
             }
+        }
+
+        int count(int cause) {
+            int count = 0;
+            for (var mark : frames.values()) if ((mark.causes & cause) != 0) count++;
+            return count;
         }
 
         Selection selection() {

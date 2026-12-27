@@ -97,7 +97,9 @@ public final class StoredWorldExpressionTest {
 		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "055d32e948cfcf26f03cfa6ab625f1f31e42e62737beeb6890bcd6ec6f78c7c6",
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "64a5bcb14755f185dff4f38dfd2b0e48cb5bb69a7a688ce3bef9447236a2ffaf",
 		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "f661eed600e6273e8f4d267a02765dc0c1c33c5e7edaab50c0137a5adca63ff4",
-		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "ef5f17674ff019602c66e0850d89e14db9b4e0132cb7309414ab02f62e5db75c");
+		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "ef5f17674ff019602c66e0850d89e14db9b4e0132cb7309414ab02f62e5db75c",
+		StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "c284fea3f4b2e041ed6ed7a377afd18bd9ae61114c867ba08fa3e8b0b28ebb21",
+		StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "7133adecb7c1ad7d0338b5accc42ebe91c90688fef09cb9e9ba5e3e1b0b001b3");
 	// Keep the historical LEGACY expression immutable. The same verified payload
 	// rekeyed for the current reader uses the SECTION expression.
 	private static final Map<Integer, String> OVERLAY_SHA256 = Map.of(
@@ -105,7 +107,9 @@ public final class StoredWorldExpressionTest {
 		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
-		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
+		StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
+		StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
 	private static final String BUMP = "bump PROD_ALGORITHM_VERSION first, then regenerate: ";
 	private static final int STORE_VERSION_OFFSET = 2 * Integer.BYTES;
@@ -160,6 +164,7 @@ public final class StoredWorldExpressionTest {
 	 * Regeneration must reproduce the archived payload and world expression through the current writer.
 	 */
 	@Test
+	@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 	void theGeneratorReproducesTheCommittedBundle(@TempDir Path scratch) throws Exception {
 		TestContexts.bootstrapMinecraft();
 		Path output = scratch.resolve("regenerated");
@@ -177,12 +182,13 @@ public final class StoredWorldExpressionTest {
 			HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.PREVIEW);
 		// Round 6 adds the production shaping controls to the settings identity.
 		var settingsFingerprint = FluvialInputFingerprint.settings(preset().fluvialErosion());
-		var written = StoredFormFiles.write(expectedStore, historicalManifest.worldSeed(), historicalManifest.inputFingerprint(),
+		var terrain = FluvialInputFingerprint.from(preset());
+		var written = StoredFormFiles.write(expectedStore, historicalManifest.worldSeed(), terrain,
 			settingsFingerprint, island.domainId(), header.unitsPerNormalized(), header.inputContentHash(), original.withCurrentVersion());
 		var currentIsland = new WorldFluvialManifest.IslandEntryV3(0, island.domainId(), written.raster().fingerprint(), written.vectors().fingerprint(),
 			written.storedFormHash(), island.originX(), island.originZ(), island.width(), island.height(), island.spacing(),
 			island.ownedMinX(), island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(), island.enclosed(), island.riverContinents());
-		var currentManifest = WorldFluvialManifest.V3.create(historicalManifest.worldSeed(), historicalManifest.inputFingerprint(),
+		var currentManifest = WorldFluvialManifest.V3.create(historicalManifest.worldSeed(), terrain,
 			settingsFingerprint, new WorldFluvialManifest.IslandEntryV3[] { currentIsland });
 		expectedStore.write(currentManifest.key(), currentManifest, new WorldFluvialManifestSerializer.V3(currentManifest.key(),
 			currentManifest.worldSeed(), currentManifest.inputFingerprint(), currentManifest.settingsFingerprint()), CompressionCodec.DEFLATE);
@@ -318,7 +324,8 @@ public final class StoredWorldExpressionTest {
 			var manifest = readManifest(reference, binding);
 			var preset = preset();
 			var descriptor = CanonicalRepositoryFiles.resolve(preset, syntheticNoises(preset), SEED, BlockPos.ZERO);
-			var adapted = CanonicalRepositoryFiles.rekeyHistorical(reference, manifest, FluvialRepository.Identity.of(preset, SEED), descriptor,
+			var adapted = CanonicalRepositoryFiles.rekeyHistorical(reference, manifest, FluvialRepository.Identity.of(preset, SEED),
+				FluvialRepository.Identity.ofWorld(preset, SEED, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION).inputFingerprint(), descriptor,
 				world.resolveSibling(world.getFileName() + "-canonical-preview"), preset.fluvialErosion().quality.nodeBudget());
 			Path canonicalPack = world.resolveSibling(world.getFileName() + "-canonical-pack");
 			var request = new FluvialOverlayRequest(world, null, WorldFluvialBinding.DIMENSION_ID, SEED, preset, syntheticNoises(preset));

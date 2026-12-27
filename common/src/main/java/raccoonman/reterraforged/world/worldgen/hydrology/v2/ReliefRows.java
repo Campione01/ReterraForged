@@ -71,17 +71,39 @@ final class ReliefRows {
      */
     static void solve(ReliefPanel[] panels, int count, ValleySection section, int spacing, int parts, ReliefCrew crew,
                       long held, long spare) {
+        solve(panels, count, section, spacing, parts, crew, held, spare, null);
+    }
+
+    /** The same panels open on a new group of anchors. Only the unused portion of the row grant survives a group. */
+    static ReliefRow[] solve(ReliefPanel[] panels, int count, ValleySection section, int spacing, int parts, ReliefCrew crew,
+                             long held, long spare, ReliefRow[] previous) {
+        int initial = parts;
+        long flood = 8L * panels[0].edge * panels[0].edge;
         for (boolean done = false; !done; parts *= 2) {
             long each = ReliefRow.bytes(panels[0].edge, parts, spacing);
             int rows = (int) Math.clamp((held + Math.max(0, spare)) / each, 1, crew.lanes);
             long more = Math.max(0, rows * each - held);
+            int keep = (int) Math.min(panels.length, Math.max(0, held - rows * each) / flood);
+            for (int i = keep; i < panels.length; i++) panels[i].lendFlood();
             crew.borrow(more);
-            done = new ReliefRows(panels, count, rows, parts, section, spacing, crew).run();
+            var group = new ReliefRows(panels, count, rows, parts, section, spacing, crew);
+            if (previous != null) {
+                group.spares = previous.length;
+                System.arraycopy(previous, 0, group.spare, 0, group.spares);
+                previous = null;
+            }
+            done = group.run();
             crew.giveBack(more);
+            if (done && parts == initial) {
+                // The next label pass needs both integer planes of every panel again.
+                int reuse = (int) Math.min(group.spares, Math.max(0, held - panels.length * flood) / each);
+                return reuse == 0 ? null : Arrays.copyOf(group.spare, reuse);
+            }
             if (!done && ReliefRow.bytes(panels[0].edge, 2 * parts, spacing) == each) {
                 throw new IllegalStateException("A relief row does not fit into the room of its whole panel");
             }
         }
+        return null;
     }
 
     private ReliefRows(ReliefPanel[] panels, int count, int rows, int parts, ValleySection section, int spacing,

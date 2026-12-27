@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.biome;
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
+import raccoonman.reterraforged.world.worldgen.biome.territory.ManagedClimate;
 
 public interface RTFClimateSampler {
 	void setSpawnSearchCenter(BlockPos center);
@@ -22,6 +23,15 @@ public interface RTFClimateSampler {
 
 	@Nullable
 	default SpawnLand getSpawnLand() {
+		return null;
+	}
+
+	default void setManagedClimate(@Nullable ManagedClimate climate) {
+	}
+
+	/** Set where RTF shares out the land or only keeps the rain of the caves: a biome source that is asked with this sampler then answers by it. */
+	@Nullable
+	default ManagedClimate getManagedClimate() {
 		return null;
 	}
 

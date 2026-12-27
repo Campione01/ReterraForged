@@ -9,18 +9,27 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PointMaterialV2;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ValueNoise;
+import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 
 /** Dresses exact material spans and keeps the dimension's rock on exposed hard bands. */
 public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
@@ -39,6 +48,7 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 	@Nullable
 	private final ChunkAccess chunk;
 	private final Cell cell = new Cell();
+	private final RiverPatchField patches = new RiverPatchField(true);
 	private final int[] cardinal = new int[4];
 	private final BlockPos.MutableBlockPos above = new BlockPos.MutableBlockPos();
 	@Nullable
@@ -52,6 +62,17 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 	private int top;
 	@Nullable
 	private IntPredicate hard;
+	@Nullable
+	private Block deposit;
+	private boolean keepSnow;
+	private boolean bluff;
+	@Nullable
+	private Tile.Chunk tile;
+	@Nullable
+	private GeneratorContext context;
+	private int seed;
+	private Cell land;
+	private int known, red;
 
 	public static SurfaceRules.SurfaceRule wrap(SurfaceRules.SurfaceRule base, GeneratorContext context, ChunkPos chunk, BlockState rock) {
 		return wrap(base, context, chunk, rock, null, null);
@@ -72,8 +93,11 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		if (overlay == null || !overlay.intersects(pos.getMinBlockX(), pos.getMinBlockZ(), pos.getMaxBlockX(), pos.getMaxBlockZ())) {
 			return base;
 		}
-		return new FluvialSurfaceRule(base, rock, overlay, context.levels,
+		var rule = new FluvialSurfaceRule(base, rock, overlay, context.levels,
 			(cell, x, z) -> context.lookup.applyCell(cell, x, z, true, false), chunk, biomes);
+		rule.seed = (int) context.worldSeed();
+		rule.context = context;
+		return rule;
 	}
 
 	FluvialSurfaceRule(SurfaceRules.SurfaceRule base, BlockState rock, FluvialOverlay overlay, Levels levels, ColumnReader columns) {
@@ -98,6 +122,23 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		if (!this.loaded || this.x != x || this.z != z) {
 			this.loadFace(x, z);
 		}
+		if (this.bluff) {
+			if (y > this.top || y <= this.bottom || material != null && (material.is(Blocks.BEDROCK)
+					|| material.is(Blocks.SNOW_BLOCK) || material.is(Blocks.POWDER_SNOW) || material.is(Blocks.SNOW))) return material;
+			if (y == this.top && this.deposit != null) return RiverCover.supported(this.deposit, this.chunk, this.above, x, y, z);
+			BlockState bed = RockBeds.stoneAt(this.context, this.above.set(x, y, z));
+			return bed == null ? this.rock : bed;
+		}
+		if (this.deposit != null) {
+			if (y != this.top && y != this.top - 1) return material;
+			if (material != null && material.is(Blocks.BEDROCK)) return material;
+			if (this.keepSnow && material != null
+					&& (material.is(Blocks.SNOW_BLOCK) || material.is(Blocks.POWDER_SNOW) || material.is(Blocks.SNOW))) {
+				return material;
+			}
+			if (y == this.top) return RiverCover.supported(this.deposit, this.chunk, this.above, x, y, z);
+			return RiverCover.under(this.deposit, this.chunk, this.above, x, y, z);
+		}
 		if (this.exact != null && (material == null || !material.is(Blocks.BEDROCK))) {
 			BlockState placed = this.exactMaterial(y);
 			if (placed != null) return placed;
@@ -115,7 +156,43 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		this.loaded = true;
 		this.hard = null;
 		this.exact = null;
-		int floor = this.floorY(x, z);
+		this.deposit = null;
+		if (this.context != null && this.context.cache != null && this.chunk != null) {
+			if (this.tile == null) this.tile = this.context.cache.provideAtChunk(x >> 4, z >> 4).getChunkReader(x >> 4, z >> 4);
+			this.tile.read(x, z, this.cell);
+		} else {
+			this.columns.read(this.cell.reset(), x, z);
+		}
+		// The ledge has one cap. The full measured drop under a riser exposes rock.
+		this.bluff = (this.cell.fluvialFlags & Cell.BLUFF) != 0;
+		if (this.bluff) {
+			short marks = this.cell.fluvialClass;
+			this.top = WaterSurfaceResolver.floorY(this.cell, this.levels);
+			this.bottom = this.top - Math.max(1, ColumnClass.strength(marks));
+			if ((marks & ColumnClass.LEDGE) != 0) {
+				boolean turf = this.cell.biome != BiomeType.DESERT && ValueNoise.at(this.seed, x / 4.0, z / 4.0) > 0.37;
+				this.deposit = turf ? Blocks.GRASS_BLOCK : Blocks.COARSE_DIRT;
+			} else if (ColumnClass.place(marks) == ColumnClass.PLACE_SCREE) {
+				this.deposit = Blocks.GRAVEL;
+			}
+			return;
+		}
+		if (RiverCover.applies(this.cell)) {
+			boolean wet = RiverCover.wet(this.cell);
+			if (!wet && RiverDeposit.highDeposit(this.cell.fluvialReach, this.cell.fluvialClass) && !CreekCover.special(this.cell)) return;
+			this.keepSnow = !FluvialLandform.holdsWater(this.cell.fluvialLandform);
+			this.top = WaterSurfaceResolver.floorY(this.cell, this.levels);
+			this.above.set(x, this.top, z);
+			boolean ownership = !wet || ColumnClass.place(this.cell.fluvialClass) == ColumnClass.PLACE_FAN;
+			var local = ownership && this.biomes != null ? this.biomes.apply(this.above) : null;
+			if (this.cell.biome == BiomeType.DESERT && !(wet && ColumnClass.sill(this.cell.fluvialClass))
+					&& this.badlands(x, z)) this.cell.fluvialReach |= RiverDeposit.BADLANDS;
+			var beds = wet && this.context != null && (RiverDeposit.bedReach(this.cell.fluvialReach, WetBed.cover(this.cell))
+				& RiverDeposit.KARST) != 0 ? this.context.rockBeds() : null;
+			this.deposit = RiverCover.top(this.cell, this.levels, this.seed, this.above, local, beds, this.patches);
+			return;
+		}
+		int floor = this.levels.scale(this.cell.height);
 		boolean gorge = this.cell.fluvialGorgeWall;
 		boolean terrace = this.cell.fluvialTerraceLevel != 0;
 		var placed = this.cell.fluvialBlock;
@@ -151,6 +228,22 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 			this.bottom = neighbour;
 			this.hard = this.overlay.hardFaceLayers(x, z, gorge);
 		}
+	}
+
+	// The terrain recipe called badlands can lie in any climate. Ask the original land biome once per desert quart.
+	private boolean badlands(int x, int z) {
+		if (this.context == null) return false;
+		int bit = 1 << ((x & 15) / 4 + (z & 12));
+		if ((this.known & bit) == 0) {
+			var source = this.overlay.landTemperature();
+			if (source == null) return false;
+			if (this.land == null) this.land = new Cell();
+			var heights = this.context.generator.getHeightmap();
+			heights.applyLand(this.land.reset(), (x & ~3) + 2, (z & ~3) + 2, true);
+			if (source.badlands(FluvialMarks.landClimate(this.land, heights))) this.red |= bit;
+			this.known |= bit;
+		}
+		return (this.red & bit) != 0;
 	}
 
 	private int contact(int x, int z) {

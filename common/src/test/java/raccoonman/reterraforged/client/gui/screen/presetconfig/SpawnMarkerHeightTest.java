@@ -29,11 +29,11 @@ class SpawnMarkerHeightTest {
 			new int[SIZE * SIZE], solid, fluid, new float[SIZE * SIZE]);
 		var cell = new Cell();
 		cell.height = 0.2F;
-		assertEquals(LEVELS.scale(90), PresetEditorPage.columnHeight(grid, cell, LEVELS, false, 2, 1),
+		assertEquals(LEVELS.scale(90), PreviewFrame.columnHeight(grid, cell, LEVELS, false, 2, 1),
 			"a READY column: its solid top, neither the tile's surface nor the water above it");
-		assertEquals(LEVELS.scale(90), PresetEditorPage.columnHeight(grid, null, LEVELS, false, 2, 1), "also on a draft without a tile");
-		assertEquals(0.2F, PresetEditorPage.columnHeight(grid, cell, LEVELS, false, 0, 0), "a column the result did not place: the tile's surface");
-		assertEquals(0.2F, PresetEditorPage.columnHeight(null, cell, LEVELS, false, 2, 1), "without READY facts: the tile's surface");
-		assertTrue(Float.isNaN(PresetEditorPage.columnHeight(grid, null, LEVELS, false, 0, 0)), "nothing to stand on");
+		assertEquals(LEVELS.scale(90), PreviewFrame.columnHeight(grid, null, LEVELS, false, 2, 1), "also on a draft without a tile");
+		assertEquals(0.2F, PreviewFrame.columnHeight(grid, cell, LEVELS, false, 0, 0), "a column the result did not place: the tile's surface");
+		assertEquals(0.2F, PreviewFrame.columnHeight(null, cell, LEVELS, false, 2, 1), "without READY facts: the tile's surface");
+		assertTrue(Float.isNaN(PreviewFrame.columnHeight(grid, null, LEVELS, false, 0, 0)), "nothing to stand on");
 	}
 }

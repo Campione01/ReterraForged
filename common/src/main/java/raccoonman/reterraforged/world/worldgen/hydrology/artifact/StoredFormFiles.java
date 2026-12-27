@@ -3,10 +3,13 @@ package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer.ReadParameter;
@@ -21,6 +24,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochHistoryFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LandformFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileSource;
@@ -37,8 +41,13 @@ public final class StoredFormFiles {
 	public static final int BANK_AND_LAKE_PROD_ALGORITHM_VERSION = 25;
 	/** The producer of the release 0.0.10, whose worlds this build opens. */
 	public static final int NATURAL_RIVERS_PROD_ALGORITHM_VERSION = 26;
+	/** The producer of the release 0.0.11, whose worlds this build opens. */
 	public static final int RIVER_DELTAS_PROD_ALGORITHM_VERSION = 27;
-	public static final int PROD_ALGORITHM_VERSION = RIVER_DELTAS_PROD_ALGORITHM_VERSION;
+	/** Producer 28 of release 0.0.12 introduced {@link PredictedHeights}. */
+	public static final int COMPACT_FILES_PROD_ALGORITHM_VERSION = 28;
+	/** The first producer whose terrain input also names the rock settings of river beds. */
+	public static final int RIVER_KINDS_PROD_ALGORITHM_VERSION = 29;
+	public static final int PROD_ALGORITHM_VERSION = RIVER_KINDS_PROD_ALGORITHM_VERSION;
 	public static final int COVERAGE_PROD_ALGORITHM_VERSION = 19;
 	public static final int PORTABLE_PROD_ALGORITHM_VERSION = 18;
 	public static final int BLOCK_PROD_ALGORITHM_VERSION = 17;
@@ -58,10 +67,20 @@ public final class StoredFormFiles {
 	private static final List<String> RELICT_ORDER = List.of("kind", "parent", "age");
 	private static final List<String> SHOULDER_ORDER = List.of("shoulder");
 	private static final List<String> DELTA_ORDER = List.of("deltaCells", "deltaColumns", "deltaWidths");
+	private static final List<String> DELTA_MOUTH_ORDER = List.of("deltaMouths", "deltaCellMouths");
+	private static final List<String> RIVER_COLUMN_ORDER = riverColumns(false);
+	private static final List<String> RIVER_TYPE_ORDER = List.of("riverTypeRow", "riverType", "riverTypeStrength");
+	private static final List<String> RIVER_TABLE_ORDER = Stream.of(RIVER_COLUMN_ORDER, RIVER_TYPE_ORDER).flatMap(List::stream).toList();
+	private static final List<String> SECOND_ISLAND_ORDER = riverColumns(true);
+	static final String SURFACE_ROWS = "riverSurfaceRows";
 	private static final List<String> TERRACE_ORDER = List.of("terraceColumns", "terraceStrengths");
 	private static final String ADAPTIVE_FACTS = "adaptiveFacts";
-	private static final List<List<String>> OPTIONAL_GROUPS = List.of(RELICT_ORDER, SHOULDER_ORDER, DELTA_ORDER, TERRACE_ORDER, CAPTURE_ORDER,
-		List.of(ADAPTIVE_FACTS));
+	private static final List<List<String>> OPTIONAL_GROUPS = List.of(RELICT_ORDER, SHOULDER_ORDER, DELTA_ORDER, DELTA_MOUTH_ORDER,
+		RIVER_TABLE_ORDER, SECOND_ISLAND_ORDER, List.of(SURFACE_ROWS), TERRACE_ORDER, CAPTURE_ORDER, List.of(ADAPTIVE_FACTS));
+
+	private static List<String> riverColumns(boolean second) {
+		return Arrays.stream(RiverTable.Column.values()).filter(column -> column.second() == second).map(RiverTable.Column::storedName).toList();
+	}
 
 	/** Absolute capacity of the current synchronous operation, excluding caller-owned inputs. */
 	@FunctionalInterface
@@ -97,20 +116,6 @@ public final class StoredFormFiles {
 		return framing + Math.max(2 * serial, input + Math.max(serial, transfer));
 	}
 
-	/** Extra only for vectorsFile / ArtifactStreams.encode. Do not add to the streamed store path. */
-	public static long aprioriMaterializedBytes(ArtifactLimits limits) {
-		return actualMaterializedBytes(Math.min(limits.maximumEncodedBytes(), Integer.MAX_VALUE - ArtifactStreams.HEADER_BYTES));
-	}
-
-	public static long actualMaterializedBytes(long encoded) {
-		if (encoded < 0) throw new IllegalArgumentException("negative encoded length");
-		long length = Math.toIntExact(Math.addExact(encoded, ArtifactStreams.HEADER_BYTES));
-		// ByteArrayOutputStream doubles or takes the required size. The previous
-		// capacity at a grow is smaller than the final length. toByteArray copies once.
-		long capacity = Math.min(Integer.MAX_VALUE, Math.multiplyExact(2L, length));
-		return Math.addExact(arrayBytes(capacity), arrayBytes(length));
-	}
-
 	/** Reopened named primitive columns including capture copies, not the frozen source.
 	 * In a valid frame each of at most 256 arrays costs its wire payload plus <=47 B.
 	 * CaptureTable.fromColumns can duplicate at most that entire set. */
@@ -129,7 +134,10 @@ public final class StoredFormFiles {
 			+ ChannelVectors.actualVectorIndexBytes(v.cellStart.length - 1, v.cellSegment.length);
 		if (v.deltas != null) {
 			columns += arrayBytes(4L * v.deltas.cells().length) + arrayBytes(2L * v.deltas.columns().length) + arrayBytes(v.deltas.cellCount());
+			if (v.deltas.mouths() != null) columns += arrayBytes(4L * v.deltas.mouths().length) + arrayBytes(2L * v.deltas.cellMouths().length);
 		}
+		if (v.table != null) columns = Math.addExact(columns, v.table.bytes());
+		if (form.header.read.riverSurface) columns += arrayBytes(Integer.BYTES);
 		if (form.header.terraceDrainage != null) {
 			long[] keys = StoredFormCoreAccess.terraceKeys(form.header.terraceDrainage);
 			int count = keys == null ? 0 : keys.length;
@@ -139,46 +147,78 @@ public final class StoredFormFiles {
 		return columns;
 	}
 
-	/** Gameplay writes a complete vectors file and restores independent facts. The
-	 * preparing writer streams its output and borrows facts during verification. */
-	public record PublicationBytes(long write, long decode, long retained, long reader, long hash) {}
+	/** Gameplay streams its files. Beside an older entry it restores independent facts
+	 * and tiles as well, with the block rows as one table. */
+	public record PublicationBytes(long write, long retained, long hash) {}
 
 	public static PublicationBytes actualPublicationBytes(StoredForm form, ArtifactLimits limits) {
-		long captures = form.captures == null ? 0 : 8 * arrayBytes(4L * form.captures.size());
-		long named = Math.subtractExact(actualVectorReadbackBytes(form), captures);
 		var facts = form.adaptiveFacts();
-		long logical = AdaptiveFacts.actualEncodedBytes(facts);
-		long plain = Math.min(vectorPayloadBound(named, logical), limits.maximumInflatedVectorBytes());
-		long encoded = Math.min(RasterContainer.compressedBound(plain),
-			Math.min(limits.maximumEncodedBytes(), Integer.MAX_VALUE - ArtifactStreams.HEADER_BYTES));
-		// A grow can hold the old and new backing arrays during compression. The same
-		// two-array bound covers toByteArray after the serializer has returned.
-		long stream = Math.addExact(actualEnvelopeBytes(0, 0), AdaptiveSegments.actualPageBytes(logical, false));
-		long write = Math.addExact(actualMaterializedBytes(encoded), stream);
-
-		// PageReader operates after the named arrays and before CaptureTable.fromColumns.
-		// Its input buffer and decoded facts remain live through the last page.
-		long pages = AdaptiveSegments.actualPageBytes(logical, true);
-		if (logical != 0) pages = Math.addExact(pages, arrayBytes(8192)); // FactsInput's buffered stream
-		if (logical > AdaptiveSegments.PAGE) pages = Math.max(pages, FactsAhead.bytes(facts, logical));
-		long read = Math.addExact(actualEnvelopeBytes(encoded, plain), pages);
-		long restored = Math.addExact(named, decodedFactsBytes(facts));
-		long table = captures == 0 ? 0 : Math.addExact(captures, 80L);
-		long decode = Math.addExact(restored, Math.max(read, Math.addExact(192L, table)));
-		// Four one-element scalar arrays retire when the ChannelVectors object takes
-		// their place. The reader drops the capture table after validation as well.
-		long columns = Math.addExact(Math.subtractExact(restored, 2 * arrayBytes(8) + 2 * arrayBytes(4)), 192L);
-		long retained = Math.addExact(columns, captures == 0 ? 0 : 80L);
-		long reader = Math.addExact(Math.subtractExact(columns, captures),
-			FluvialReader.actualReaderBytes(form.vectors, form.header.read, true));
-		return new PublicationBytes(write, decode, retained, reader, hashBytes(form));
+		long write = Math.addExact(actualEnvelopeBytes(0, 0),
+			AdaptiveSegments.actualPageBytes(AdaptiveFacts.actualEncodedBytes(facts), false));
+		long columns = channelBytes(Math.addExact(namedBytes(form), decodedFactsBytes(facts)));
+		long retained = Math.addExact(columns, captureBytes(form) == 0 ? 0 : 80L);
+		return new PublicationBytes(write, retained, hashBytes(form));
 	}
 
-	private static long vectorPayloadBound(long named, long logical) {
+	/**
+	 * What the block rows of a stored landmass take when it is opened for play, in bytes of heap.
+	 *
+	 * @param kept the rows as they stay
+	 * @param reading the most that is needed beside them until the last row is read
+	 */
+	public record RowsRoom(long kept, long reading) {
+		/** Of a landmass without block rows. */
+		public static final RowsRoom NONE = new RowsRoom(0, 0);
+	}
+
+	/** What the vectors take while a stored landmass is opened for play: until they are decoded, and until its reader is built. */
+	public record OpeningBytes(long decode, long reader) {}
+
+	/** The room is that of the block rows in the file, which the check of the written file has counted. */
+	public static OpeningBytes actualOpeningBytes(StoredForm form, ArtifactLimits limits, RowsRoom rows) {
+		long captures = captureBytes(form), named = namedBytes(form);
+		var facts = form.adaptiveFacts();
+		long plain = Math.min(vectorPayloadBound(named, facts, AdaptiveFacts.actualEncodedBytes(facts)), limits.maximumInflatedVectorBytes());
+		long encoded = Math.min(RasterContainer.compressedBound(plain),
+			Math.min(limits.maximumEncodedBytes(), Integer.MAX_VALUE - ArtifactStreams.HEADER_BYTES));
+		long envelope = actualEnvelopeBytes(encoded, plain);
+
+		// The rows come first and stay. PageReader operates after the named arrays and before
+		// CaptureTable.fromColumns. Its input buffer and decoded facts remain live through the last page.
+		var rest = facts.withoutRows();
+		long logical = AdaptiveFacts.actualEncodedBytes(rest);
+		long pages = AdaptiveSegments.actualPageBytes(logical, true);
+		if (logical != 0) pages = Math.addExact(pages, arrayBytes(8192)); // FactsInput's buffered stream
+		if (logical > AdaptiveSegments.PAGE) pages = Math.max(pages, FactsAhead.bytes(rest, logical));
+		long withRows = Math.addExact(named, rows.kept()), restored = Math.addExact(withRows, decodedFactsBytes(rest));
+		long table = captures == 0 ? 0 : Math.addExact(captures, 80L);
+		long decode = Math.max(Math.addExact(withRows, Math.addExact(envelope, rows.reading())),
+			Math.addExact(restored, Math.max(Math.addExact(envelope, pages), Math.addExact(192L, table))));
+		// The reader drops the capture table after validation.
+		long reader = Math.addExact(Math.subtractExact(channelBytes(restored), captures),
+			FluvialReader.actualReaderBytes(form.vectors, form.header.read, true));
+		return new OpeningBytes(decode, reader);
+	}
+
+	private static long captureBytes(StoredForm form) {
+		return form.captures == null ? 0 : 8 * arrayBytes(4L * form.captures.size());
+	}
+
+	private static long namedBytes(StoredForm form) {
+		return Math.subtractExact(actualVectorReadbackBytes(form), captureBytes(form));
+	}
+
+	/** Four one-element scalar arrays retire when the ChannelVectors object takes their place. */
+	private static long channelBytes(long restored) {
+		return Math.addExact(Math.subtractExact(restored, 2 * arrayBytes(8) + 2 * arrayBytes(4)), 192L);
+	}
+
+	private static long vectorPayloadBound(long named, AdaptiveFacts facts, long logical) {
 		// Every ordinary array's 32-byte heap header covers its ASCII name, type
 		// and length. The adaptive size field and each page descriptor fit in 32 B.
 		long plain = Math.addExact(named, VectorsArtifactSerializer.MAXIMUM_HEADER_BYTES + Integer.BYTES);
 		if (logical == 0) return plain;
+		if (!facts.blockFacts().columns().isEmpty()) plain = Math.addExact(plain, RowFrames.payloadBound(logical));
 		long full = (logical - 1) / AdaptiveSegments.PAGE;
 		long tail = logical - full * AdaptiveSegments.PAGE;
 		long last = Math.min(AdaptiveSegments.MAX_ENCODED, RasterContainer.compressedBound(tail));
@@ -265,6 +305,7 @@ public final class StoredFormFiles {
 		long largest = Math.max((long) StoredForm.EDGE * StoredForm.EDGE, Math.max(v.start.length, v.x.length));
 		largest = Math.max(largest, Math.max(v.cellStart.length, v.cellSegment.length));
 		largest = Math.max(largest, Math.max(v.lakeCount, form.captures == null ? 0 : form.captures.size()));
+		if (v.table != null) largest = Math.max(largest, v.table.types.firstRow().length);
 		long hashPayload = 4L * largest;
 		if (v.deltas != null) hashPayload = Math.max(hashPayload, 2L * v.deltas.columns().length);
 		if (form.header.terraceDrainage != null) {
@@ -414,10 +455,13 @@ public final class StoredFormFiles {
 		};
 	}
 
-	/** The complete vectors file of a stored form: the DEFLATE envelope, byte for byte what {@link #write} stores, for any number of workers. */
-	public static byte[] vectorsFile(Written keys, String domainId, StoredForm form, ArtifactCompressionRegistry codecs,
+	/**
+	 * Writes the complete vectors file of a stored form into this empty file: the DEFLATE envelope, byte for byte what {@link #write}
+	 * stores, for any number of workers. The caller owns the channel and durability.
+	 */
+	public static void writeVectorsFile(FileChannel file, Written keys, String domainId, StoredForm form, ArtifactCompressionRegistry codecs,
 		ArtifactLimits limits, HydrologyParallelism workers) throws IOException {
-		return ArtifactStreams.encode(keys.vectors(), encodeVectors(domainId, keys.raster().fingerprint(), form),
+		ArtifactStreams.write(file, keys.vectors(), encodeVectors(domainId, keys.raster().fingerprint(), form),
 			AdaptiveSegments.checking(form.adaptiveFacts(), GrantObserver.NONE, workers), codecs.require(CompressionCodec.DEFLATE), limits);
 	}
 
@@ -427,7 +471,7 @@ public final class StoredFormFiles {
 			HydrologyArtifactCodecs.production(), limits)) {
 			var header = readHeader(raster.header());
 			return readForm(raster.header(), raster::readTile, header,
-				readStoredVectors(store, rasterKey, vectorsKey, raster.header(), header, HydrologyParallelism.direct()), () -> false);
+				readStoredVectors(store, rasterKey, vectorsKey, raster.header(), header, HydrologyParallelism.direct(), null), () -> false);
 		}
 	}
 
@@ -452,6 +496,15 @@ public final class StoredFormFiles {
 	/** The workers only read pages and tiles ahead. Verdict and first failure are the same without them, and so is the bound of the grant. */
 	public static StoredForm verificationView(HydrologyArtifactStore store, RasterContainer raster, Written files,
 			StoredForm original, BooleanSupplier cancelled, GrantObserver grant, HydrologyParallelism workers) throws IOException {
+		return checkWritten(store, raster, files, original, cancelled, grant, workers).view();
+	}
+
+	/** Files that hold the form they were written from: its view, and what their block rows take when so many workers open them for play. */
+	public record CheckedFiles(StoredForm view, RowsRoom rows) {}
+
+	/** The same check as {@link #verificationView}, which also counts the block rows as an open landmass keeps them. */
+	public static CheckedFiles checkWritten(HydrologyArtifactStore store, RasterContainer raster, Written files,
+			StoredForm original, BooleanSupplier cancelled, GrantObserver grant, HydrologyParallelism workers) throws IOException {
 		checkCancelled(cancelled);
 		var header = readHeader(raster.header());
 		requireVectorsKey(files.raster(), files.vectors(), raster.header());
@@ -463,6 +516,7 @@ public final class StoredFormFiles {
 				vectors += arrayBytes(4L * java.lang.reflect.Array.getLength(column.values()));
 			}
 		}
+		if (original.vectors.table != null) vectors += original.vectors.table.derivedBytes();
 		grant.resize(vectors);
 		var decoded = validateVectors(value, files.raster(), raster.header(), header);
 		long retained = vectors;
@@ -490,7 +544,7 @@ public final class StoredFormFiles {
 		}
 		grant.resize(retained);
 		checkCancelled(cancelled);
-		return view;
+		return new CheckedFiles(view, codec.rowsRoom());
 	}
 
 	/** One caller-owned bundle stream, with its exact expected envelope and size bounds. */
@@ -542,12 +596,13 @@ public final class StoredFormFiles {
 	}
 
 	public static void requireReadableProducer(String format, int storedVersion, int algorithm) throws UnsupportedArtifactVersionException {
-		// Keep producers 22, 25 and 26. Versions 23 and 24 were unpublished and have no compatible reader.
+		// Keep producers 22 and 25 through 28. Versions 23 and 24 were unpublished and have no compatible reader.
 		if (storedVersion == STORED_FORM_VERSION
 				&& (algorithm == BLOCK_PROD_ALGORITHM_VERSION || algorithm == PORTABLE_PROD_ALGORITHM_VERSION
 					|| algorithm == COVERAGE_PROD_ALGORITHM_VERSION || algorithm == SEGMENTED_PROD_ALGORITHM_VERSION
 						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION || algorithm == BANK_AND_LAKE_PROD_ALGORITHM_VERSION
-						|| algorithm == NATURAL_RIVERS_PROD_ALGORITHM_VERSION)) return;
+						|| algorithm == NATURAL_RIVERS_PROD_ALGORITHM_VERSION || algorithm == RIVER_DELTAS_PROD_ALGORITHM_VERSION
+						|| algorithm == COMPACT_FILES_PROD_ALGORITHM_VERSION)) return;
 		int expectedAlgorithm = switch (storedVersion) {
 			case StoredForm.LEGACY_VERSION -> LEGACY_PROD_ALGORITHM_VERSION;
 			case StoredForm.ADAPTIVE_VERSION -> ADAPTIVE_PROD_ALGORITHM_VERSION;
@@ -573,7 +628,7 @@ public final class StoredFormFiles {
 			throw new RequiredArtifactException("Unsupported fluvial stored form tiling " + header.tile() + " / " + header.apronLow()
 				+ " / " + header.apronHigh());
 		}
-		var read = new ReadParameters();
+		var read = ReadParameters.stored();
 		try {
 			for (ReadParameter parameter : header.readParameters()) {
 				read.set(parameter.name(), Double.toString(parameter.value()));
@@ -581,7 +636,8 @@ public final class StoredFormFiles {
 		} catch (IllegalArgumentException failure) {
 			throw new RequiredArtifactException("Invalid fluvial raster read parameter", failure);
 		}
-		if (!readParameters(read).equals(header.readParameters())) {
+		if (header.prodAlgorithmVersion() < RIVER_KINDS_PROD_ALGORITHM_VERSION && read.extendedPlacement()
+				|| read.riverPlants && !read.riverSurface || !readParameters(read).equals(header.readParameters())) {
 			throw new RequiredArtifactException("Fluvial raster read parameters do not match the frozen schema");
 		}
 		return new StoredForm.Header(header.storedFormVersion(), header.originX(), header.originZ(), header.spacing(), header.width(), header.height(),
@@ -590,7 +646,7 @@ public final class StoredFormFiles {
 
 	public static ChannelVectors readVectors(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
 		RasterContainer.Header header) throws IOException {
-		return readStoredVectors(store, rasterKey, vectorsKey, header, readHeader(header), HydrologyParallelism.direct()).channels();
+		return readStoredVectors(store, rasterKey, vectorsKey, header, readHeader(header), HydrologyParallelism.direct(), null).channels();
 	}
 
 	/** Reader state apart from the tiles, which may be loaded lazily. */
@@ -609,27 +665,32 @@ public final class StoredFormFiles {
 		return readReaderData(store, rasterKey, vectorsKey, raster, header, HydrologyParallelism.direct());
 	}
 
-	/** The workers only shorten the wait: the data and every refusal of a damaged file are the same without them. */
+	/**
+	 * The workers only shorten the wait: the data and every refusal of a damaged file are the same without them. The facts are for a
+	 * reader, which asks their block rows for single positions.
+	 */
 	public static ReaderData readReaderData(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
 		RasterContainer.Header raster, StoredForm.Header header, HydrologyParallelism workers) throws IOException {
-		var decoded = readStoredVectors(store, rasterKey, vectorsKey, raster, header, workers);
+		var decoded = readStoredVectors(store, rasterKey, vectorsKey, raster, header, workers, header);
 		return new ReaderData(StoredFormCoreAccess.withTerrace(header, decoded.terrace()), decoded.channels(), decoded.adaptiveFacts());
 	}
 
+	/** The lattice, or null, is that of AdaptiveFacts.readFrom. */
 	private static StoredVectors readStoredVectors(HydrologyArtifactStore store, ArtifactKey rasterKey, ArtifactKey vectorsKey,
-		RasterContainer.Header header, StoredForm.Header coreHeader, HydrologyParallelism workers) throws IOException {
+		RasterContainer.Header header, StoredForm.Header coreHeader, HydrologyParallelism workers, StoredForm.Header lattice) throws IOException {
 		requireVectorsKey(rasterKey, vectorsKey, header);
-		return validateVectors(store.readRequired(vectorsKey, vectorsCodec(header, workers)), rasterKey, header, coreHeader);
+		return validateVectors(store.readRequired(vectorsKey, vectorsCodec(header, workers, lattice)), rasterKey, header, coreHeader);
 	}
 
 	private static AdaptiveSegments vectorsCodec(RasterContainer.Header header) {
-		return vectorsCodec(header, HydrologyParallelism.direct());
+		return vectorsCodec(header, HydrologyParallelism.direct(), null);
 	}
 
-	private static AdaptiveSegments vectorsCodec(RasterContainer.Header header, HydrologyParallelism workers) {
+	private static AdaptiveSegments vectorsCodec(RasterContainer.Header header, HydrologyParallelism workers, StoredForm.Header lattice) {
 		return switch (header.prodAlgorithmVersion()) {
 			case SEGMENTED_PROD_ALGORITHM_VERSION, CONFLUENCE_PROD_ALGORITHM_VERSION, BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
-				NATURAL_RIVERS_PROD_ALGORITHM_VERSION, PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers);
+				NATURAL_RIVERS_PROD_ALGORITHM_VERSION, RIVER_DELTAS_PROD_ALGORITHM_VERSION,
+				COMPACT_FILES_PROD_ALGORITHM_VERSION, PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
 			default -> AdaptiveSegments.HISTORICAL;
 		};
 	}
@@ -660,7 +721,22 @@ public final class StoredFormFiles {
 		if (deltas >= 0 != coreHeader.read.riverDeltas) {
 			throw new RequiredArtifactException("Fluvial vectors and raster disagree about river deltas");
 		}
-		ChannelVectors decoded = decodeVectors(vectors.arrays(), names.indexOf("kind"), names.indexOf("shoulder"), deltas);
+		int mouths = names.indexOf(DELTA_MOUTH_ORDER.getFirst());
+		if (mouths >= 0 != coreHeader.read.deltaMouths) {
+			throw new RequiredArtifactException("Fluvial vectors and raster disagree about the mouths of river deltas");
+		}
+		int table = names.indexOf(RIVER_TABLE_ORDER.getFirst());
+		int islands = names.indexOf(SECOND_ISLAND_ORDER.getFirst());
+		if (table >= 0 != coreHeader.read.riverTable || islands >= 0 && table < 0) {
+			throw new RequiredArtifactException("Fluvial vectors and raster disagree about the river table");
+		}
+		int surface = names.indexOf(SURFACE_ROWS);
+		if (surface >= 0 != coreHeader.read.riverSurface || surface >= 0 && (table < 0
+				|| !(vectors.arrays().get(surface).values() instanceof int[] count) || count.length != 1
+				|| count[0] != value.facts().blockFacts().columns().size() || names.contains(ADAPTIVE_FACTS))) {
+			throw new RequiredArtifactException("Fluvial vectors and raster disagree about river surface rows");
+		}
+		ChannelVectors decoded = decodeVectors(vectors.arrays(), names.indexOf("kind"), names.indexOf("shoulder"), deltas, mouths, table, islands);
 		double cellsX = Math.ceil((header.width() - 1) * header.spacing() / ChannelVectors.INDEX_CELL) + 1;
 		double cellsZ = Math.ceil((header.height() - 1) * header.spacing() / ChannelVectors.INDEX_CELL) + 1;
 		if (decoded.indexOriginX != header.originX() || decoded.indexOriginZ != header.originZ()
@@ -724,10 +800,14 @@ public final class StoredFormFiles {
 	}
 
 	static Vectors chunkedArrays(String domainId, ArtifactFingerprint raster, StoredForm form) {
-		return encodeVectors(domainId, raster, form).vectors();
+		return encodeVectors(domainId, raster, form, 0).vectors();
 	}
 
 	private static AdaptiveSegments.Value encodeVectors(String domainId, ArtifactFingerprint raster, StoredForm form) {
+		return encodeVectors(domainId, raster, form, form.blockFacts().columns().size());
+	}
+
+	private static AdaptiveSegments.Value encodeVectors(String domainId, ArtifactFingerprint raster, StoredForm form, int rows) {
 		ChannelVectors vectors = form.vectors;
 		List<NamedArray> arrays = new ArrayList<>(VECTOR_ORDER.size());
 		appendArrays(arrays, VECTOR_ORDER,
@@ -737,6 +817,17 @@ public final class StoredFormFiles {
 		if (vectors.kind != null) appendArrays(arrays, RELICT_ORDER, vectors.kind, vectors.parent, vectors.age);
 		if (vectors.shoulder != null) appendArrays(arrays, SHOULDER_ORDER, vectors.shoulder);
 		if (vectors.deltas != null) appendArrays(arrays, DELTA_ORDER, vectors.deltas.cells(), vectors.deltas.columns(), vectors.deltas.widths());
+		if (vectors.deltas != null && vectors.deltas.mouths() != null) {
+			appendArrays(arrays, DELTA_MOUTH_ORDER, vectors.deltas.mouths(), vectors.deltas.cellMouths());
+		}
+		if (vectors.table != null) {
+			byte[][] columns = vectors.table.columns();
+			int first = RIVER_COLUMN_ORDER.size();
+			appendArrays(arrays, RIVER_COLUMN_ORDER, (Object[]) columns);
+			appendArrays(arrays, RIVER_TYPE_ORDER, vectors.table.types.firstRow(), vectors.table.types.type(), vectors.table.types.strength());
+			if (columns.length > first) appendArrays(arrays, SECOND_ISLAND_ORDER, (Object[]) Arrays.copyOfRange(columns, first, columns.length));
+			if (form.header.read.riverSurface) arrays.add(new NamedArray(SURFACE_ROWS, new int[] {rows}));
+		}
 		if (form.header.terraceDrainage != null) {
 			long[] keys = StoredFormCoreAccess.terraceKeys(form.header.terraceDrainage);
 			byte[] strengths = StoredFormCoreAccess.terraceStrengths(form.header.terraceDrainage);
@@ -802,7 +893,16 @@ public final class StoredFormFiles {
 		}
 	}
 
-	private static ChannelVectors decodeVectors(List<NamedArray> a, int relicts, int shoulder, int deltas) throws IOException {
+	private static ChannelVectors decodeTable(List<NamedArray> a, ChannelVectors lines, int table, int islands) {
+		int first = RIVER_COLUMN_ORDER.size(), types = table + first;
+		byte[][] columns = new byte[islands < 0 ? first : first + SECOND_ISLAND_ORDER.size()][];
+		for (int i = 0; i < columns.length; i++) columns[i] = array(a, i < first ? table + i : islands + i - first, byte[].class);
+		return RiverTable.attach(lines, columns, array(a, types, int[].class), array(a, types + 1, byte[].class),
+			array(a, types + 2, byte[].class));
+	}
+
+	private static ChannelVectors decodeVectors(List<NamedArray> a, int relicts, int shoulder, int deltas, int mouths, int table, int islands)
+		throws IOException {
 		try {
 			double[] originX = array(a, 11, double[].class);
 			double[] originZ = array(a, 12, double[].class);
@@ -827,8 +927,11 @@ public final class StoredFormFiles {
 				relicts < 0 ? null : array(a, relicts + 2, float[].class), array(a, 9, float[].class), array(a, 10, int[].class),
 				originX[0], originZ[0], cellsX[0], cellsZ[0], cellStart, cellSegment);
 			vectors = StoredFormCoreAccess.withShoulder(vectors, shoulder < 0 ? null : array(a, shoulder, float[].class));
+			if (table >= 0) vectors = decodeTable(a, vectors, table, islands);
+			else if (vectors.hasDryRivers()) throw new IllegalArgumentException("dry river without a river table");
 			return deltas < 0 ? vectors : vectors.withDeltas(
-				DeltaColumns.of(array(a, deltas, int[].class), array(a, deltas + 1, short[].class), array(a, deltas + 2, byte[].class)));
+				DeltaColumns.of(array(a, deltas, int[].class), array(a, deltas + 1, short[].class), array(a, deltas + 2, byte[].class),
+					mouths < 0 ? null : array(a, mouths, int[].class), mouths < 0 ? null : array(a, mouths + 1, short[].class), table >= 0));
 		} catch (IllegalArgumentException | IndexOutOfBoundsException failure) {
 			throw new RequiredArtifactException("Invalid fluvial vector arrays", failure);
 		}

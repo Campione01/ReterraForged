@@ -112,6 +112,10 @@ public final class FluvialWorldBinding {
 		}
 		FluvialOverlaySource.Loaded loaded;
 		try {
+			if (this.source instanceof WorldFluvialRepositoryLoader loader && server instanceof MinecraftServer minecraft
+				&& minecraft.isDedicatedServer() && !minecraft.getWorldData().overworldData().isInitialized()) {
+				loader.prepareDedicatedSpawn(request);
+			}
 			loaded = this.source.open(request);
 		} catch (FluvialOverlayUnavailableException unavailable) {
 			throw new IllegalStateException("Cannot generate " + request.dimension() + ": its REALISTIC landscape is unavailable (" + unavailable.getMessage()

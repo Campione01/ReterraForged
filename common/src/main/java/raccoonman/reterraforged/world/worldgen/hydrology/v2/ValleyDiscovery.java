@@ -198,8 +198,8 @@ class ValleyDiscovery {
         lanes = null;
         for (var window : idle) free += ValleyWindow.bytes(window.radius);
         assert free + spares * small == scratch : "The search ends with " + free + " free bytes";
-        idle.clear();
         crew.giveBack(borrowed);
+        stats.workspace.offer(idle);
         stats.prefilled += columns;
         if (stats.log) {
             System.err.println("RTF_PITS_DISCOVERY origin=" + section.origin() + " seeds=" + n + " lanes=" + count

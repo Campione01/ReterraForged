@@ -1,9 +1,13 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
+import java.util.List;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -13,18 +17,30 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickSolveMemoryTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /** Natural river courses in a quick solve, on land with rivers and lakes and the sea around it. */
+@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 class FastCoursesTest {
 	private static final int SIDE = 420;
 
 	@Test
 	void everyTributaryEndsOnItsReceiverAndNoWaterRises() {
-		var solved = FastPreparation.solveDetailed(island(4));
+		checkRivers(false);
+	}
+
+	@Test
+	void tributariesFollowTheirMovingReceiversOnTheValleyFloor() {
+		checkRivers(true);
+	}
+
+	private static void checkRivers(boolean bends) {
+		var solved = courses(bends, () -> FastPreparation.solveDetailed(island(4)));
 		var network = solved.network();
 		assertTrue(network.params.naturalCourses);
 		int joins = 0;
@@ -51,11 +67,65 @@ class FastCoursesTest {
 	}
 
 	@Test
+	void anyNumberOfWorkersMovesTheSameRivers() {
+		String one = courses(true, () -> FastPreparation.solve(island(1))).contentHash;
+		assertEquals(one, courses(true, () -> FastPreparation.solve(island(4))).contentHash);
+		assertEquals(one, courses(true, () -> FastPreparation.solve(island(8))).contentHash);
+	}
+
+	private static <T> T courses(boolean bends, Supplier<T> solve) {
+		return bends ? with(RiverPieces.FLOORS, () -> with(RiverPieces.BENDS, solve)) : solve.get();
+	}
+
+	@Test
 	void sedimentAtAMouthLeavesTheSeaBesideIt() {
 		var input = lowShore();
 		var solved = FastPreparation.solve(input);
 		assertEquals(0, dryColumnsOfTheSea(input, solved.reader()));
 		assertTrue(dryColumnsOfTheSea(input, withoutSediment(solved)) > 0, "the sediment of this island reaches no column of the sea");
+	}
+
+	@Test
+	void theLawOfTheFullModeMakesTheLargerRiversWiderAndDeeper() {
+		var usual = FastPreparation.solveDetailed(island(4)).network();
+		var sized = with(RiverPieces.WIDTHS, () -> FastPreparation.solveDetailed(island(4))).network();
+		assertTrue(!usual.params.widthLaw && sized.params.widthLaw && !sized.params.c4Hydraulics);
+		assertEquals(usual.streams.size(), sized.streams.size());
+		int larger = 0;
+		for (int k = 0; k < usual.streams.size(); k++) {
+			var before = usual.streams.get(k);
+			var after = sized.streams.get(k);
+			assertArrayEquals(before.nodes, after.nodes, "the law draws no other rivers");
+			int a = before.mouthVertex, b = after.mouthVertex;
+			// 5.06 blocks by the coefficients is a catchment of 400,000, where the full mode makes a river 6 wide and 2.3 deep.
+			if (before.baseWidth[a] < 5.06) continue;
+			assertEquals(1.186, after.baseWidth[b] / before.baseWidth[a], 0.001);
+			assertTrue(after.water[b] - after.bed[b] > 1.25 * (before.water[a] - before.bed[a]));
+			larger++;
+		}
+		assertTrue(larger > 0, "no river is large enough");
+	}
+
+	@Test
+	void aGorgeWithoutItsFloorAndCourseStopsBothSolves() {
+		var input = lowShore();
+		for (Supplier<?> solve : List.<Supplier<?>>of(() -> FastPreparation.solve(input), () -> HydrologySolver.solve(input))) {
+			var refused = with(RiverPieces.GORGES, () -> assertThrows(IllegalStateException.class, solve::get));
+			assertTrue(refused.getMessage().contains("rtf.fluvial.gorges"), refused.getMessage());
+		}
+	}
+
+	static <T> T with(RiverPieces piece, Supplier<T> solve) {
+		if (piece == RiverPieces.FLOORS && !RiverPieces.BENDS.on()) {
+			return with(RiverPieces.BENDS, () -> with(piece, solve));
+		}
+		String property = "rtf.fluvial." + piece.key(), given = System.setProperty(property, "true");
+		try {
+			return solve.get();
+		} finally {
+			if (given == null) System.clearProperty(property);
+			else System.setProperty(property, given);
+		}
 	}
 
 	private static HydrologyInput island(int workers) {

@@ -168,7 +168,7 @@ public final class FluvialPreparationRefusedException extends IOException {
 
 	static FluvialPreparationRefusedException fullModeTooLarge() {
 		return new FluvialPreparationRefusedException(Kind.FULL_MODE_TOO_LARGE,
-			"This continent is too large for full mode. Turn on Quick Hydrology or reduce Continent Scale.");
+			"This continent is too large for full mode. Switch to Quick Hydrology or reduce Continent Scale.");
 	}
 
 	static FluvialPreparationRefusedException noCoastalBasin(String coreReason) {

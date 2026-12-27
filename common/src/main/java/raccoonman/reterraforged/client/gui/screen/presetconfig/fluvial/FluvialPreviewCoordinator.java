@@ -8,10 +8,14 @@ import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import org.jetbrains.annotations.Nullable;
 
+import com.google.common.base.Suppliers;
+
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
@@ -32,6 +36,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	private final Executor callbacks;
 	private final LongSupplier clock;
 	private final Consumer<String> failureLog, refusalLog;
+	private String preset = "";
+	// Since the last draft; what the state says is still about the preset before.
+	private boolean anotherPreset;
+	private String startedPreset = "";
 	private String startedQuality = "UNKNOWN";
 	private FluvialPreviewState state = FluvialPreviewState.NO_RESULT;
 	private long stateRevision;
@@ -60,10 +68,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	@Nullable
 	private Throwable failure;
 	@Nullable
-	private CancellationOutcome cancellationOutcome;
-	@Nullable
 	private Runnable drawnChanged;
 	private long publishingSince;
+	// The previews a new result waits for.
+	private boolean awaits2D = true, awaits3D = true;
 	private boolean closed;
 
 	public FluvialPreviewCoordinator(Executor callbacks, LongSupplier clock) {
@@ -92,6 +100,24 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		this.drawnChanged = listener;
 	}
 
+	/**
+	 * Which preset the drafts from now on belong to, by a name that stays while it is edited. A result that was computed for another one is
+	 * no old result of this preset: where it does not fit, there is none.
+	 */
+	public synchronized void editing(String preset) {
+		if (preset.equals(this.preset)) return;
+		this.preset = preset;
+		this.anotherPreset = true;
+	}
+
+	/** A preset has another name now, with its first file or a new one. What was computed for it stays its own, and none of whichever gets the old name. */
+	public synchronized void renamed(String from, String to) {
+		if (this.preset.equals(from)) this.preset = to;
+		if (this.startedPreset.equals(from)) this.startedPreset = to;
+		if (this.result != null && this.result.preset.equals(from)) this.result.preset = to;
+		if (this.pending != null && this.pending.preset.equals(from)) this.pending.preset = to;
+	}
+
 	/** Called on every setting change and preview regeneration with the current hydrology mode and draft. */
 	public void updateDraft(boolean realistic, @Nullable FluvialDraft draft) {
 		this.updateDraft(realistic, draft, null);
@@ -108,9 +134,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		if (this.state.busy() || !realistic) {
 			return;
 		}
-		if (!wasEnabled) {
-			this.setState(this.result == null ? FluvialPreviewState.NO_RESULT : this.evaluate());
-		} else if (this.state == FluvialPreviewState.READY || this.state == FluvialPreviewState.STALE) {
+		boolean another = this.anotherPreset;
+		this.anotherPreset = false;
+		if (!wasEnabled || another || this.state == FluvialPreviewState.READY || this.state == FluvialPreviewState.STALE
+			|| this.state == FluvialPreviewState.NO_RESULT && this.result != null) {
 			this.setState(this.evaluate());
 		}
 	}
@@ -163,12 +190,12 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		long run = ++this.generation;
 		FluvialDraft frozen = this.draft;
 		this.startedDraft = frozen;
+		this.startedPreset = this.preset;
 		this.startedQuality = computation.quality();
 		this.startedPlacement = this.placement;
 		this.setState(FluvialPreviewState.COMPUTING);
 		this.error = "";
 		this.failure = null;
-		this.cancellationOutcome = null;
 		this.progress = FluvialProgressSnapshot.idle();
 		this.timedProgress = this.progress;
 		this.startedAt = this.clock.getAsLong();
@@ -198,7 +225,6 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		this.startedDraft = this.draft;
 		this.startedQuality = quality;
 		this.startedPlacement = this.placement;
-		this.cancellationOutcome = null;
 		this.progress = FluvialProgressSnapshot.idle();
 		this.timedProgress = this.progress;
 		this.failComputation("START", refusal);
@@ -230,7 +256,22 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		boolean current = held.result.identity().contentHash().equals(identity);
 		if (threeDimensional) held.shown3D = current;
 		else held.shown2D = current;
-		if (!held.shown2D || !held.shown3D) return;
+		this.settleFrames(held);
+	}
+
+	/**
+	 * Which previews are on display, both to begin with. A new result is published as soon as these have drawn it: one that is not on display
+	 * draws nothing, and would hold the result back until the time limit. Client thread.
+	 */
+	public synchronized void setPreviewsOnDisplay(boolean twoDimensional, boolean threeDimensional) {
+		if (!twoDimensional && !threeDimensional) throw new IllegalArgumentException("One preview has to be on display");
+		this.awaits2D = twoDimensional;
+		this.awaits3D = threeDimensional;
+		if (this.pending != null || this.awaitingFrames()) this.settleFrames(this.pending != null ? this.pending : this.result);
+	}
+
+	private void settleFrames(Held held) {
+		if (this.awaits2D && !held.shown2D || this.awaits3D && !held.shown3D) return;
 		if (this.pending != null) this.publish(null);
 		else held.notice = null;
 	}
@@ -273,7 +314,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	public synchronized void tick() {
 		if (this.pending != null && this.clock.getAsLong() - this.publishingSince > PUBLICATION_TIMEOUT_MILLIS) {
 			String before = this.drawnIdentity();
-			var timeout = new PreviewTimeout(!this.pending.shown2D, !this.pending.shown3D);
+			var timeout = new PreviewTimeout(this.awaits2D && !this.pending.shown2D, this.awaits3D && !this.pending.shown3D);
 			if (this.pending.result.verifiedForPublication()) {
 				org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").info("REALISTIC preview pending: mode={} quality={} {}",
 					this.startedDraft.fastMode() ? "QUICK" : "FULL", this.startedQuality, timeout.getMessage());
@@ -290,6 +331,17 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	public synchronized FluvialOverlay drawnOverlay() {
 		Held drawn = this.drawn();
 		return drawn == null ? null : drawn.overlay;
+	}
+
+	/**
+	 * The same for one frame that shows biomes: its lakes lie in the land of the world to be made, which decides which of them freeze.
+	 *
+	 * @param land asked once at most, on one of the threads that make the frame; may give null
+	 */
+	@Nullable
+	public synchronized FluvialOverlay drawnOverlay(Supplier<LandTemperature> land) {
+		FluvialOverlay overlay = this.drawnOverlay();
+		return overlay == null ? null : new RetainedOverlay(overlay, Suppliers.memoize(land::get));
 	}
 
 	/** The identity of {@link #drawnOverlay()}, which a frame reports back through {@link #frameShown}. */
@@ -321,11 +373,6 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			return null;
 		}
 		return this.result.result;
-	}
-
-	/** REALISTIC on and nothing current to show: the REALISTIC page masks its previews. */
-	public synchronized boolean masksPreview() {
-		return this.realisticEnabled && this.state != FluvialPreviewState.READY;
 	}
 
 	public synchronized FluvialPreviewState state() {
@@ -391,9 +438,9 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	}
 
 	/**
-	 * One reading for the mask, the held-result strip and the toast. The diagnostic accessors retain the original failure.
+	 * One reading for what is drawn over the preview. The diagnostic accessors retain the original failure.
 	 * {@code draftBound} marks a memory refusal, with or without a forecast: it explains only the draft and workspace it was
-	 * started for, and its toast only the editor visit it was queued in.
+	 * started for.
 	 */
 	public record Display(FluvialPreviewState state, String error, @Nullable Throwable failure, boolean draftBound,
 			@Nullable Throwable previewNotice) {
@@ -417,18 +464,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		return new Display(this.state, this.error, this.failure, draftBound, this.awaitingFrames() ? this.result.notice : null);
 	}
 
-	/** Takes the completed cancellation once. A held result that has since gone stale is not shown. */
-	@Nullable
-	public synchronized CancellationOutcome takeCancellationOutcome() {
-		CancellationOutcome outcome = this.cancellationOutcome;
-		this.cancellationOutcome = null;
-		if (outcome != null && outcome.previousResultShown() && !this.drawsPreviousResult()) {
-			return new CancellationOutcome(false);
-		}
-		return outcome;
-	}
-
-	public record CancellationOutcome(boolean previousResultShown) {
+	/** Whether the last failure is that of a Start with the settings as they are now. Another Start or another setting may well succeed. */
+	public synchronized boolean failedWithThisDraft() {
+		return this.realisticEnabled && !this.state.busy() && !this.error.isEmpty() && Objects.equals(this.startedDraft, this.draft)
+			&& Objects.equals(this.startedPlacement, this.placement);
 	}
 
 	/** The result previews draw now (READY or being published), for queries beyond the overlay; null otherwise. */
@@ -454,8 +493,9 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 
 	public record ReadyFacts(FluvialResult result, PreviewProjection.Identity identity) {}
 
+	/** Whether a result is held that was computed for this preset, or for exactly the same land. */
 	public synchronized boolean hasResult() {
-		return this.result != null;
+		return this.result != null && (this.result.preset.equals(this.preset) || this.draft != null && this.draft.sameIdentity(this.result.result.identity()));
 	}
 
 	@Override
@@ -465,7 +505,6 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 		this.closed = true;
 		this.generation++;
-		this.cancellationOutcome = null;
 		FluvialComputation.Job running = this.job;
 		this.job = null;
 		if (running != null) {
@@ -513,7 +552,6 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 				value.release();
 			}
 			this.finishWithoutResult(FluvialPreviewState.CANCELLED, "");
-			this.cancellationOutcome = new CancellationOutcome(this.drawsPreviousResult());
 		} else if (this.state != FluvialPreviewState.COMPUTING) {
 			if (value != null) {
 				value.release();
@@ -530,7 +568,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			this.failComputation(stage, failure == null
 				? new IllegalStateException("The computation returned no result") : failure);
 		} else {
-			this.pending = new Held(value, this.generation);
+			this.pending = new Held(value, this.generation, this.startedPreset);
 			this.publishingSince = this.clock.getAsLong();
 			this.setState(FluvialPreviewState.PUBLISHING);
 		}
@@ -540,11 +578,8 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	private void finishWithoutResult(FluvialPreviewState withoutPrevious, String message) {
 		this.job = null;
 		this.error = message;
-		this.setState(this.result == null ? withoutPrevious : this.evaluate());
-	}
-
-	private boolean drawsPreviousResult() {
-		return this.state == FluvialPreviewState.READY && this.drawnOverlay() != null;
+		FluvialPreviewState previous = this.evaluate();
+		this.setState(previous == FluvialPreviewState.NO_RESULT ? withoutPrevious : previous);
 	}
 
 	private void notifyIfDrawnChanged(String before) {
@@ -609,8 +644,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 	}
 
+	// What the held result is to the preset and the draft of now.
 	private FluvialPreviewState evaluate() {
-		return this.result != null && this.draft != null && matches(this.result.result, this.draft) ? FluvialPreviewState.READY : FluvialPreviewState.STALE;
+		if (!this.hasResult()) return FluvialPreviewState.NO_RESULT;
+		return this.draft != null && matches(this.result.result, this.draft) ? FluvialPreviewState.READY : FluvialPreviewState.STALE;
 	}
 
 	@Nullable
@@ -648,6 +685,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	private static final class Held {
 		final FluvialResult result;
 		final long generation;
+		private String preset;
 		@Nullable
 		final FluvialOverlay overlay;
 		private boolean shown2D;
@@ -656,9 +694,10 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		private Throwable notice;
 		private boolean released;
 
-		Held(FluvialResult result, long generation) {
+		Held(FluvialResult result, long generation, String preset) {
 			this.result = result;
 			this.generation = generation;
+			this.preset = preset;
 			FluvialOverlay overlay = result.overlay();
 			this.overlay = overlay == null ? null : new RetainedOverlay(overlay);
 		}
@@ -673,9 +712,15 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 
 	static final class RetainedOverlay implements FluvialOverlay {
 		private final FluvialOverlay delegate;
+		private final Supplier<LandTemperature> land;
 
 		RetainedOverlay(FluvialOverlay delegate) {
+			this(delegate, delegate::landTemperature);
+		}
+
+		RetainedOverlay(FluvialOverlay delegate, Supplier<LandTemperature> land) {
 			this.delegate = delegate;
+			this.land = land;
 		}
 
 		@Override
@@ -701,6 +746,11 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		@Override
 		public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 			return this.delegate.intersects(minX, minZ, maxX, maxZ);
+		}
+
+		@Override
+		public boolean mayWetRiver(int minX, int minZ, int maxX, int maxZ) {
+			return this.delegate.mayWetRiver(minX, minZ, maxX, maxZ);
 		}
 
 		@Override
@@ -755,8 +805,27 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 
 		@Override
+		@Nullable
+		public DeltaShore deltaShore(float x, float z) {
+			return this.delegate.deltaShore(x, z);
+		}
+
+		@Override
 		public boolean biomeRiverBeds(int x, int z) {
 			return this.delegate.biomeRiverBeds(x, z);
+		}
+
+		@Override public boolean riverSurface(int x, int z) { return this.delegate.riverSurface(x, z); }
+		@Override public boolean nearMouth(int x, int z) { return this.delegate.nearMouth(x, z); }
+
+		@Override
+		public byte riverFlow(int x, int z, Object scratch) {
+			return this.delegate.riverFlow(x, z, scratch);
+		}
+
+		@Override
+		public byte plannedRiverFlow(int x, int z, int waterY, int place, Object scratch) {
+			return this.delegate.plannedRiverFlow(x, z, waterY, place, scratch);
 		}
 
 		@Override
@@ -766,7 +835,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 
 		@Override
 		public LandTemperature landTemperature() {
-			return this.delegate.landTemperature();
+			return this.land.get();
 		}
 
 		@Override

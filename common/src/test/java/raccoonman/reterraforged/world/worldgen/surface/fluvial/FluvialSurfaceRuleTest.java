@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -41,9 +42,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFile
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
@@ -64,6 +68,34 @@ class FluvialSurfaceRuleTest {
 	static void bootstrap() {
 		SharedConstants.tryDetectVersion();
 		Bootstrap.bootStrap();
+	}
+
+	@Test
+	void aWholeColumnReadsOneFaceAndUnderwaterSandDoesNotAskForTheBankBiome() {
+		var registry = biomes(List.of(Biomes.PLAINS, Biomes.WOODED_BADLANDS, Biomes.SNOWY_BEACH));
+		int[] reads = new int[2];
+		var stone = Blocks.STONE.defaultBlockState();
+		var rule = new FluvialSurfaceRule((x, y, z) -> y == 81 ? Blocks.BEDROCK.defaultBlockState()
+			: y == 80 ? Blocks.SNOW_BLOCK.defaultBlockState() : stone, stone, new RealisticFluvialOverlay(List.of(), UNITS),
+			LEVELS, (cell, x, z) -> {
+				reads[0]++;
+				cell.height = LEVELS.scale(81);
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				cell.fluvialReach = RiverDeposit.DESERT;
+				cell.fluvialClass = ColumnClass.of(0, 0, 0, 1);
+				cell.fluvialLandform = x == 0 ? FluvialLandform.CHANNEL : FluvialLandform.BANK;
+				cell.fluvialWaterLevel = x == 0 ? LEVELS.scale(85) : 0;
+			}, null, pos -> {
+				reads[1]++;
+				return registry.getHolderOrThrow(Biomes.PLAINS);
+			});
+		for (int x = 0; x < 2; x++) {
+			assertTrue(rule.tryApply(x, 81, 0).is(Blocks.BEDROCK));
+			assertTrue(rule.tryApply(x, 80, 0).is(x == 0 ? Blocks.SANDSTONE : Blocks.SNOW_BLOCK));
+			for (int y = 79; y >= 0; y--) assertSame(stone, rule.tryApply(x, y, 0));
+			assertEquals(x + 1, reads[0]);
+			assertEquals(x, reads[1]);
+		}
 	}
 
 	@Test
@@ -129,6 +161,58 @@ class FluvialSurfaceRuleTest {
 					assertSame(palette, rule.tryApply(x, floor, z), column + " submerged top");
 				}
 			}
+		}
+	}
+
+	@Test
+	void aDryLooseSlopeKeepsItsBankBlockUnderAir() {
+		var biomes = biomes(List.of(Biomes.PLAINS, Biomes.WOODED_BADLANDS, Biomes.SNOWY_BEACH));
+		var chunk = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
+		var rule = new FluvialSurfaceRule((x, y, z) -> Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.STONE.defaultBlockState(),
+			new RealisticFluvialOverlay(List.of(), UNITS), LEVELS, (cell, x, z) -> {
+				cell.height = LEVELS.scale(80);
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				cell.fluvialBlock = new BlockFacts.Column(x, z, 80, Round6Contracts.NO_Y, WetKind.DRY,
+					x == 0 ? Material.TALUS : Material.COLLUVIAL_SLOPE, 1, Long.MAX_VALUE, false, Round6Contracts.NO_KEY,
+					null, List.of(), List.of(), false, true);
+			}, chunk, pos -> biomes.getHolderOrThrow(Biomes.PLAINS));
+		for (int x = 0; x < 2; x++) assertTrue(rule.tryApply(x, 80, 0).is(Blocks.COARSE_DIRT));
+	}
+
+	@Test
+	void aDryTreadUsesItsRemainingCoverAcrossTheChunkEdge() throws ReflectiveOperationException {
+		var read = new ReadParameters();
+		read.riverSurface = read.riverTable = read.c4Hydraulics = true;
+		var h = new StoredForm.Header(StoredForm.VERSION, 0, 0, SPACING, StoredForm.TILE, StoredForm.TILE, 62, read);
+		int n = StoredForm.EDGE * StoredForm.EDGE;
+		byte[] flags = new byte[n], cover = new byte[n];
+		Arrays.fill(flags, (byte) StoredForm.OWNED);
+		Arrays.fill(cover, (byte) (2 / StoredForm.ALLUVIUM_QUANTUM));
+		var tile = new StoredForm.Tile(0, 0, new short[n], null, flags, null, null, cover, null);
+		var table = RiverTable.of(new int[]{0}, new float[0], new float[0], new byte[RiverTable.Column.ISLAND2_AT.ordinal()][0],
+			new int[0], new byte[0], new byte[0]);
+		var form = new StoredForm(h, new StoredForm.Tile[]{tile}, vectors(false, 1).withTable(table));
+		var rows = new ArrayList<BlockFacts.Column>();
+		for (int z : new int[]{8, 9}) rows.add(new BlockFacts.Column(15, z, 80, Round6Contracts.NO_Y,
+			WetKind.DRY, Material.TERRACE_GRAVEL, 1, 7, false, 7, null, List.of()));
+		try (var reader = new FluvialReader(form.withBlockFacts(BlockFacts.of(rows)))) {
+			var overlay = new RealisticFluvialOverlay(List.of(new RealisticFluvialOverlay.Island(reader, 0, 0, 1023, 1023)), UNITS);
+			var biomes = biomes(List.of(Biomes.PLAINS, Biomes.WOODED_BADLANDS, Biomes.SNOWY_BEACH));
+			var chunk = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
+			FluvialSurfaceRule.ColumnReader columns = (cell, x, z) -> {
+				cell.height = LEVELS.scale(x == 16 ? 78 : z == 8 ? 80 : 81);
+				overlay.compose(cell, x, z);
+			};
+			var neighbour = new Cell();
+			columns.read(neighbour, 16, 8);
+			assertEquals(78, LEVELS.scale(neighbour.height));
+			var rule = new FluvialSurfaceRule((x, y, z) -> (y == 80 ? Blocks.GRASS_BLOCK : Blocks.STONE).defaultBlockState(),
+				Blocks.STONE.defaultBlockState(), overlay, LEVELS, columns, chunk, p -> biomes.getHolderOrThrow(Biomes.PLAINS));
+			assertTrue(rule.tryApply(15, 80, 8).is(Blocks.GRASS_BLOCK));
+			assertTrue(rule.tryApply(15, 79, 8).is(Blocks.SAND));
+			assertTrue(rule.tryApply(15, 78, 8).is(Blocks.STONE));
+			assertTrue(rule.tryApply(15, 79, 9).is(Blocks.STONE), "a one-block cut consumed the extra cover");
+			assertEquals(1, reader.exactColumn(15, 8).materialDepth(), "stored rows stay independent of the local ground");
 		}
 	}
 

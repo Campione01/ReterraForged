@@ -1,5 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.hydrology;
 
+import com.mojang.serialization.JsonOps;
+
+import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 
@@ -13,10 +16,16 @@ public final class PresetFingerprints {
 		return PresetFingerprinting.sha256(PresetFingerprinting.encode(preset));
 	}
 
-	/** Canonical world identity with the future preparation preference at its codec default. */
+	/** Canonical identity of the active erosion and smoothing passes, for filtered terrain only. */
+	public static String filters(FilterSettings settings) {
+		return PresetFingerprinting.sha256(FilterSettings.CODEC.encodeStart(JsonOps.INSTANCE, settings).getOrThrow());
+	}
+
+	/** Preparation and exploration preferences do not change the identity of existing landmasses. */
 	public static String forAdmission(Preset preset) {
 		var normalized = preset.fluvialErosion().copy();
 		normalized.fastMode = FluvialErosionSettings.DEFAULT_FAST_MODE;
+		normalized.exploreInFull = FluvialErosionSettings.DEFAULT_EXPLORE_IN_FULL;
 		return whole(preset.withFluvialErosion(normalized));
 	}
 }

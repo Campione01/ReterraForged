@@ -46,6 +46,14 @@ public final class TerrainBatch {
     }
 
     /**
+     * The inputs to the placement height filters. The locks and coast test need the terrain tag and region edge,
+     * including the ordinary island classification, but never the climate axes or beach noise.
+     */
+    public void placement(Cell[] cells, float[] x, float[] z, int n) {
+        kernel.sample(cells, x, z, n, false, false, null, true);
+    }
+
+    /**
      * filters without the beach noise, for callers that read only the ground.
      * On a GeometrySample erosion and weirdness are left out as well.
      */
@@ -53,10 +61,19 @@ public final class TerrainBatch {
         kernel.sample(cells, x, z, n, false, false);
     }
 
+    /** Raw LAND bits before shore shaping. Cells are reset scratch and their heights must not be reused. */
+    public void ownership(Cell[] cells, float[] x, float[] z, int n, boolean[] dry) {
+        kernel.ownership(cells, x, z, n, dry);
+    }
+
     /** Release borrowed arrays and invalidate lane-local data, keeping the allocated scratch. */
     public void reset() {
         kernel.reset();
     }
+
+	int scalarColumns() {
+		return counts == null ? -1 : counts.scalarColumns();
+	}
 
     /** Octaves of the last batch whose lanes all shared the gradients of one cell, or -1 if disabled. */
     public long rowCacheHits() {

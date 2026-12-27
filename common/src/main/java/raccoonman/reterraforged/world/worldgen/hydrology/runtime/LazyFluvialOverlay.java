@@ -8,6 +8,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -24,7 +25,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -49,9 +49,12 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.FrameTimingV2;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
@@ -62,6 +65,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationDispatch.DeferredIsland;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryNeed;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryVerdict.Ground;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.MemoryWaiter;
@@ -70,6 +74,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Ra
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PregenerationRequests;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 
@@ -132,7 +137,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private static final int PAGE = 1 << PAGE_SHIFT;
 	private static final Ready[] NO_READY = new Ready[0];
 	private static final CellView EMPTY_CELL = new CellView(NO_READY, null, null, null, null);
-	private static final int REGULAR = -1, UNOWNED = -2;
+	static final int REGULAR = -1, UNOWNED = -2;
 	private static final int OVERRIDE_SIDE = LandmassSource.CellDiscovery.OVERRIDE_SIDE;
 	private static final int OVERRIDE_SPACING = LandmassSource.CellDiscovery.OVERRIDE_SPACING;
 	private static final AtomicInteger OVERLAY_IDS = new AtomicInteger();
@@ -167,6 +172,10 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 		public LandmassSource.Plan plan() {
 			return this.plan;
+		}
+
+		@Nullable Ready ready() {
+			return this.state.get() instanceof Ready ready ? ready : null;
 		}
 
 		public CoarseMask coarseLand() {
@@ -236,7 +245,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		@Nullable HydrologySnapshot.Reason steppedDown;
 		/** Why the shortage behind it was final; null after any other failure. */
 		@Nullable Ground steppedDownFor;
-		/** Set for the running body once its result is being written: it can no longer be parked. */
+		/** Set for the running body once its result is being written: it can be parked only when that is stored. */
 		boolean committing;
 		/** The last refusal for memory was certain for its mode. */
 		boolean outOfReach;
@@ -298,12 +307,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			if (this.job != null && !this.wanted.waiting()) scheduler.releaseArrival(this.job, this.wanted);
 		}
 
-		synchronized void cancelManual(LandmassScheduler scheduler) {
-			if (!this.manual || this.done.getCount() == 0) return;
-			if (this.otherPriority == LandmassPriority.BLOCKING) return;
+		synchronized boolean cancelManual(LandmassScheduler scheduler) {
+			if (!this.manual || this.done.getCount() == 0) return false;
+			if (this.otherPriority == LandmassPriority.BLOCKING) return this.job != null && this.job.running();
 			this.otherFallback = false;
 			this.machineFallback = this.arrivals > 0;
-			if (this.arrivals == 0 && this.job != null) scheduler.cancelManual(this.job);
+			if (this.job == null) return false;
+			return this.arrivals > 0 ? this.job.running() : scheduler.cancelManual(this.job);
 		}
 
 		synchronized boolean needsDecision(boolean memory) {
@@ -333,7 +343,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			return this.otherPriority == null || this.otherPriority == LandmassPriority.IDLE;
 		}
 
-		synchronized void queue(LandmassScheduler scheduler, boolean resumable, boolean small, LandmassScheduler.Body body,
+		synchronized void queue(LandmassScheduler scheduler, CoarseMask mask, boolean resumable, boolean small, LandmassScheduler.Body body,
 				Consumer<Throwable> failed) {
 			if (this.manual && !this.machineFallback) {
 				// A shared keeper lookup finished after the manual request was cancelled.
@@ -342,6 +352,9 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			}
 			if (this.arrivalLookup && small && this.wanted == LandmassPriority.ARRIVAL) {
 				this.job = scheduler.submitSmallArrival(resumable, body, failed);
+			} else if (!this.manual && (this.wanted == LandmassPriority.IDLE || this.wanted == LandmassPriority.START_AHEAD)) {
+				var ahead = new AheadBudget(mask, () -> this.manual, now -> this.attempt != null && this.attempt.progress.finishesWithin(10_000, now));
+				this.job = scheduler.submitAhead(this.wanted, resumable, ahead, body, failed);
 			} else {
 				this.job = resumable ? scheduler.submitResumable(this.wanted, body, failed) : scheduler.submit(this.wanted, body, failed);
 			}
@@ -383,7 +396,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		}
 	}
 
-	private record ComputationSettings(int nodeBudget, ComputationProfile profile, boolean replayLegacyOrphan, boolean configuredFast) {
+	private record ComputationSettings(int nodeBudget, ComputationProfile profile, boolean replayLegacyOrphan, boolean configuredFast, boolean explicitMode) {
 	}
 
 	private record AttemptProgress(String stage, double fraction, int stagePermille, long remaining, long suffix, long reported) {
@@ -436,7 +449,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	// A landmass as composition reads it. Only a legacy plan is clipped to its coarse sites.
-	private static final class Ready {
+	static final class Ready {
+		final CellView point;
 		final Landmass landmass;
 		final LandmassKeeper.Kept kept;
 		final RealisticFluvialOverlay single;
@@ -461,6 +475,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			this.mask = landmass.coarseLand();
 			this.own = landmass.plan.identity() == null ? this.mask.field(rules.ownClip()) : null;
 			this.suppression = this.mask.field(rules.suppression());
+			this.point = new CellView(new Ready[]{this}, null, null, null, null);
 		}
 
 		boolean owns(float x, float z, int blockX, int blockZ) {
@@ -484,7 +499,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		}
 	}
 
-	private record ExactSlots(int cellSize, int[] starts, int[] owners, boolean[] regularSeaSuppression, @Nullable BitSet unattachedRuns,
+	record ExactSlots(int cellSize, int[] starts, int[] owners, boolean[] regularSeaSuppression, @Nullable BitSet unattachedRuns,
 		@Nullable BitSet savedUnattachedRuns) {
 		int runAt(int blockIndex) {
 			int found = Arrays.binarySearch(this.starts, blockIndex);
@@ -509,13 +524,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		}
 	}
 
-	private record DiscoveredCell(Landmass[] plans, @Nullable int[] overrides, @Nullable ExactSlots exact) {
+	record DiscoveredCell(Landmass[] plans, @Nullable int[] overrides, @Nullable ExactSlots exact) {
 		/** For a chunk step that has to go on without the lookup ({@link ServerStop}). It is never decided, so never published. */
 		static final DiscoveredCell LEFT_OUT = new DiscoveredCell(new Landmass[0], null, null);
 	}
 
 	/** Sparse override cells address the parallel explicit array; refused slots there are null, never regular fallback. */
-	private record CellView(Ready[] regular, @Nullable int[] overrides, @Nullable Ready[] explicit, @Nullable ExactSlots exact,
+	record CellView(Ready[] regular, @Nullable int[] overrides, @Nullable Ready[] explicit, @Nullable ExactSlots exact,
 		@Nullable DiscoveredCell invalidArrivalDecisions) {
 	}
 
@@ -588,12 +603,14 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	/**
 	 * Landmasses asked for without waiting: those with a coarse land node in the box of nodes, and, with a radius of 0 or more,
 	 * within that many blocks of the segment from (fromX, fromZ) to (toX, toZ), the nearest to its start first.
+	 *
+	 * @param nearPlayer the ground around a player or on their way: located before everything else that waits, whatever its priority
 	 */
 	record Wanted(int minGridX, int minGridZ, int maxGridX, int maxGridZ, int fromX, int fromZ, int toX, int toZ, int radius, LandmassPriority priority,
-		@Nullable String reason, int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, @Nullable String targetId) {
+		@Nullable String reason, int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, @Nullable String targetId, boolean nearPlayer) {
 		Wanted(int minGridX, int minGridZ, int maxGridX, int maxGridZ, int fromX, int fromZ, int toX, int toZ, int radius,
 			LandmassPriority priority, @Nullable String reason, int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ) {
-			this(minGridX, minGridZ, maxGridX, maxGridZ, fromX, fromZ, toX, toZ, radius, priority, reason, minBlockX, minBlockZ, maxBlockX, maxBlockZ, null);
+			this(minGridX, minGridZ, maxGridX, maxGridZ, fromX, fromZ, toX, toZ, radius, priority, reason, minBlockX, minBlockZ, maxBlockX, maxBlockZ, null, false);
 		}
 
 		Wanted(int minGridX, int minGridZ, int maxGridX, int maxGridZ, int fromX, int fromZ, int toX, int toZ, int radius,
@@ -610,6 +627,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private final int unitsPerNormalized;
 	private final int nodesBelow, nodesAbove;
 	private final Exploration exploration;
+	private final ManualRequestModes manualModes = new ManualRequestModes();
 	private final LandmassKeeper keeper;
 	private final LandmassScheduler scheduler;
 	private final HeapReservations reservations;
@@ -642,6 +660,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	// A page, an Island, or a caller holding only the channel vectors may outlive the resident list.
 	private final Map<Object, Long> retiredArrays = new WeakHashMap<>();
 	private final CopyOnWriteArrayList<Landmass> landmasses = new CopyOnWriteArrayList<>();
+	private final FluvialScratch scratch = new FluvialScratch();
 	// Arrival discovery has its own worker so a held background sweep cannot delay its first candidate.
 	private final ThreadPoolExecutor locator;
 	private final ThreadPoolExecutor arrivalLocator;
@@ -722,8 +741,9 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		this.settingsChanged();
 	}
 
+	/** Companion mods hook this method by its name and descriptor. */
 	private static ThreadPoolExecutor locator(String name) {
-		var executor = new ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(MAX_PENDING_REQUESTS), task -> {
+		var executor = new ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, new LocatorQueue(MAX_PENDING_REQUESTS), task -> {
 			Thread thread = new Thread(task, name);
 			thread.setDaemon(true);
 			thread.setPriority(Thread.NORM_PRIORITY - 1);
@@ -837,6 +857,14 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 				v.kind, v.parent, v.age, v.shoulder, v.lakeLevel, v.lakeNodes, v.cellStart, v.cellSegment, island.riverContinents()}) {
 			if (array != null) arrays.put(array, StoredLandmassKeeper.columnBytes(array));
 		}
+		var table = v.table;
+		if (table != null) {
+			arrays.put(table.columns(), table.derivedBytes() - StoredLandmassKeeper.columnBytes(table.start));
+			for (byte[] column : table.columns()) arrays.put(column, StoredLandmassKeeper.columnBytes(column));
+			for (Object array : new Object[] {table.start, table.types.firstRow(), table.types.type(), table.types.strength()}) {
+				arrays.put(array, StoredLandmassKeeper.columnBytes(array));
+			}
+		}
 		if (island.tiles() != null) arrays.put(island.tiles(), island.tiles().directoryBytes());
 	}
 
@@ -886,11 +914,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			if (this.nextFlight(landmass, failed, failed.retryPriority, null) == null) continue;
 			if (failed.retryPriority == LandmassPriority.IDLE && !this.idleLookupDecision().eligible()) continue;
 			try {
-				this.locator.execute(() -> {
+				this.locator.execute(LocatorQueue.Task.of(false, () -> {
 					if (this.closed || this.scheduler.paused() || this.reservations.underPressure()) return;
 					var flight = this.nextFlight(landmass, failed, failed.retryPriority, null);
 					if (flight != null && landmass.state.compareAndSet(failed, flight)) this.begin(landmass, flight);
-				});
+				}));
 			} catch (RejectedExecutionException busy) {
 				// Still Failed, so the next tick can offer it again.
 			}
@@ -902,7 +930,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private @Nullable Flight nextFlight(Landmass landmass, Failed failed, LandmassPriority priority, @Nullable String reason) {
 		long now = this.scheduler.wallNanos();
 		var settings = this.exploration.settings().get();
-		boolean due = failed.due(now, this.reservations, this.effectiveFastMode(settings), this.nodeBudget(landmass.plan, settings));
+		boolean due = failed.due(now, this.reservations, this.requestedFast(landmass, settings), this.nodeBudget(landmass.plan, settings));
 		if (!due && !failed.roomReturned(now, this.reservations)) return null;
 		var flight = this.newFlight(landmass, priority, reason, Demand.PREFETCH);
 		flight.before = failed;
@@ -946,6 +974,15 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		return this.idleDecision(System.nanoTime(), null);
 	}
 
+	int aheadLimit() {
+		return AheadBudget.PROCESSORS <= 4 ? 0 : Math.min(this.idleWorkerCap,
+			AheadBudget.workers(AheadBudget.PROCESSORS, this.exploration.busyWorkersNow()));
+	}
+
+	void approach(Collection<StartAhead.Player> players) {
+		this.scheduler.approach(players);
+	}
+
 	private IdleGenerationGate.Decision idleDecision(long nowNanos, @Nullable Thread coordinator) {
 		var frames = this.idleFrames;
 		var headroom = frames == null ? ClientFrameTelemetry.Headroom.UNOBSERVED : frames.telemetry().headroom(nowNanos);
@@ -976,7 +1013,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			if (this.settledDeferred.contains(target.domainId())) continue;
 			int x = target.anchorX(), z = target.anchorZ();
 			int cx = x >> this.cellShift, cz = z >> this.cellShift;
-			this.enqueue(new Wanted(cx, cz, cx, cz, x, z, x, z, -1, LandmassPriority.IDLE, "DEFERRED", x, z, x, z, target.domainId()));
+			this.enqueue(new Wanted(cx, cz, cx, cz, x, z, x, z, -1, LandmassPriority.IDLE, "DEFERRED", x, z, x, z, target.domainId(), false));
 		}
 	}
 
@@ -1255,6 +1292,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	@Override
+	public boolean mayWetRiver(int minX, int minZ, int maxX, int maxZ) {
+		return ResidentRivers.mayWet(this, this.cellShift, minX, minZ, maxX, maxZ);
+	}
+
+	@Override
 	public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 		int bx0 = block(minX), bz0 = block(minZ), bx1 = block(maxX), bz1 = block(maxZ);
 		int x0 = bx0 >> this.cellShift, z0 = bz0 >> this.cellShift, x1 = bx1 >> this.cellShift, z1 = bz1 >> this.cellShift;
@@ -1362,7 +1404,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 	@Override
 	public Outlook outlook(int minX, int minZ, int maxX, int maxZ) {
-		boolean fastMode = this.effectiveFastMode(this.exploration.settings().get());
+		var settings = this.exploration.settings().get();
 		boolean givenUp = false;
 		for (int cz = minZ >> this.cellShift; cz <= maxZ >> this.cellShift; cz++) {
 			for (int cx = minX >> this.cellShift; cx <= maxX >> this.cellShift; cx++) {
@@ -1374,7 +1416,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 				for (int i = 0; i < needed.size(); i++) {
 					Landmass landmass = needed.get(i);
 					if (selected != null && !selected.get(i) || decided(landmass)) continue;
-					if (!(landmass.state.get() instanceof Failed failed) || !failed.givenUp(this.reservations, fastMode)) return Outlook.OPEN;
+					if (!(landmass.state.get() instanceof Failed failed) || !failed.givenUp(this.reservations, this.requestedFast(landmass, settings))) return Outlook.OPEN;
 					givenUp = true;
 				}
 			}
@@ -1505,7 +1547,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		if (arrival) this.scheduler.foregroundLocation(true);
 		ThreadPoolExecutor executor = arrival ? this.arrivalLocator : this.locator;
 		try {
-			executor.execute(() -> {
+			executor.execute(LocatorQueue.Task.of(wanted.nearPlayer(), () -> {
 				try {
 					this.engage(wanted);
 				} catch (RuntimeException failure) {
@@ -1521,7 +1563,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 					this.pending.remove(wanted);
 					if (arrival) this.scheduler.foregroundLocation(false);
 				}
-			});
+			}));
 		} catch (RejectedExecutionException closing) {
 			this.pending.remove(wanted);
 			if (arrival) this.scheduler.foregroundLocation(false);
@@ -1589,12 +1631,12 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	/** Only the completed product decides a distant witness, including after the player switches computation profiles. */
-	private static boolean confirmed(@Nullable Ready candidate, @Nullable ExactSlots exact, int blockX, int blockZ) {
+	static boolean confirmed(@Nullable Ready candidate, @Nullable ExactSlots exact, int blockX, int blockZ) {
 		return candidate != null && (exact == null || !exact.unattachedAt(blockX, blockZ)
 			|| candidate.kept.island().reader().unattachedAt(blockX, blockZ));
 	}
 
-	private @Nullable Ready regularOwner(Ready[] candidates, float x, float z, int blockX, int blockZ) {
+	@Nullable Ready regularOwner(Ready[] candidates, float x, float z, int blockX, int blockZ) {
 		Ready best = null;
 		long bestNearby = -1L;
 		double bestFar = -1.0;
@@ -1699,7 +1741,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 	@Override
 	public void mark(Cell cell, float x, float z) {
-		this.mark(cell, x, z, this.newScratch());
+		this.mark(cell, x, z, this.scratch.get(this));
 	}
 
 	@Override
@@ -1712,7 +1754,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 	@Override
 	public boolean compose(Cell cell, float x, float z) {
-		return this.compose(cell, x, z, this.newScratch());
+		return this.compose(cell, x, z, this.scratch.get(this));
 	}
 
 	@Override
@@ -1735,9 +1777,40 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	@Override
+	@Nullable
+	public DeltaShore deltaShore(float x, float z) {
+		Ready owner = this.ownerAt(x, z);
+		return owner == null ? null : owner.single.deltaShore(x, z);
+	}
+
+	@Override
 	public boolean biomeRiverBeds(int x, int z) {
 		Ready owner = this.ownerAt(x, z);
 		return owner != null && owner.single.biomeRiverBeds(x, z);
+	}
+
+	@Override
+	public boolean riverSurface(int x, int z) {
+		Ready owner = this.ownerAt(x, z);
+		return owner != null && owner.single.riverSurface(x, z);
+	}
+
+	@Override
+	public boolean nearMouth(int x, int z) {
+		Ready owner = this.ownerAt(x, z);
+		return owner != null && owner.single.nearMouth(x, z);
+	}
+
+	@Override
+	public byte riverFlow(int x, int z, Object scratch) {
+		Ready owner = this.ownerAt(x, z);
+		return owner == null ? 0 : owner.single.riverFlow(x, z, scratch);
+	}
+
+	@Override
+	public byte plannedRiverFlow(int x, int z, int waterY, int place, Object scratch) {
+		Ready owner = this.ownerAt(x, z);
+		return owner == null ? 0 : owner.single.plannedRiverFlow(x, z, waterY, place, scratch);
 	}
 
 	@Override
@@ -1884,12 +1957,20 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		return settings.effectiveFastMode(this.source.presetFastMode());
 	}
 
+	private boolean requestedFast(Landmass landmass, LandmassWorldSettings settings) {
+		return this.requestedFast(this.manualModes.mode(landmass, this, false), settings);
+	}
+
+	private boolean requestedFast(FastMode mode, LandmassWorldSettings settings) {
+		return mode == FastMode.PRESET ? this.effectiveFastMode(settings) : mode == FastMode.FAST;
+	}
+
 	/** Queued work without a captured computation follows the new setting at start. */
 	public boolean hasEarlierFastModeInFlight(boolean configuredFast) {
 		for (Landmass landmass : this.landmasses) {
 			if (landmass.state.get() instanceof Flight flight) {
 				var captured = flight.computation;
-				if (captured != null && captured.configuredFast() != configuredFast) return true;
+				if (captured != null && !captured.explicitMode() && captured.configuredFast() != configuredFast) return true;
 			}
 		}
 		return false;
@@ -2057,7 +2138,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	@Nullable
-	private CellView published(int cellX, int cellZ) {
+	CellView published(int cellX, int cellZ) {
 		AtomicReferenceArray<CellView> page = this.cells.get(cellX >> PAGE_SHIFT, cellZ >> PAGE_SHIFT);
 		return page == null ? null : page.get(index(cellX, cellZ));
 	}
@@ -2066,7 +2147,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		return ((block & (CoarseLandBitmap.SPACING - 1)) + OVERRIDE_SPACING / 2) / OVERRIDE_SPACING;
 	}
 
-	private static int overrideAt(@Nullable int[] overrides, @Nullable ExactSlots exact, int blockX, int blockZ) {
+	static int overrideAt(@Nullable int[] overrides, @Nullable ExactSlots exact, int blockX, int blockZ) {
 		if (exact != null) return exact.at(blockX, blockZ);
 		return overrides == null ? REGULAR : overrides[overrideCoordinate(blockZ) * OVERRIDE_SIDE + overrideCoordinate(blockX)];
 	}
@@ -2154,6 +2235,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		HydrologySearch.checkTime();
 		CellView view = this.published(cx, cz);
 		if (view != null && view.invalidArrivalDecisions == null) return view;
+		if (minX == maxX && minZ == maxZ) {
+			CellView owned = ResidentRivers.point(this, this.landmasses,
+				view == null ? this.peekDiscovery(cx, cz) : view.invalidArrivalDecisions, minX, minZ);
+			if (owned != null) return owned;
+		}
 		if (!this.cellDiscovery) {
 			if (view == null) view = this.settledLegacyView(cx, cz);
 			if (view != null && view.invalidArrivalDecisions == null) return view;
@@ -2229,7 +2315,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		return Thread.currentThread().getThreadGroup() == ThreadPools.RTF_GROUP;
 	}
 
-	private @Nullable DiscoveredCell peekDiscovery(int cellX, int cellZ) {
+	@Nullable DiscoveredCell peekDiscovery(int cellX, int cellZ) {
 		var page = this.discovered.get(cellX >> PAGE_SHIFT, cellZ >> PAGE_SHIFT);
 		return page == null ? null : page.get(index(cellX, cellZ));
 	}
@@ -2823,12 +2909,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		else this.begin(landmass, flight);
 	}
 
-	private final class ArrivalStart implements Runnable {
+	private final class ArrivalStart extends LocatorQueue.Task {
 		private final Landmass landmass;
 		private final Flight flight;
 		private final ThreadPoolExecutor executor;
 
 		private ArrivalStart(Landmass landmass, Flight flight) {
+			super(false);
 			this.landmass = landmass;
 			this.flight = flight;
 			this.executor = flight.wanted.waiting() ? arrivalLocator : locator;
@@ -2866,6 +2953,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private void engage(Wanted wanted) {
 		if (this.locatorHeld(wanted)) return;
 		if (this.cellDiscovery) {
+			if (StartAhead.courseOrRing(wanted) && this.engageCoarse(wanted)) return;
 			if (wanted.targetId() != null) {
 				var found = this.discover(wanted.minGridX(), wanted.minGridZ(), wanted);
 				if (found == null || this.locatorHeld(wanted)) return;
@@ -2910,6 +2998,54 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			for (Landmass landmass : this.landmassesAt(node.gridX(), node.gridZ())) {
 				if (this.engage(landmass, wanted.priority(), wanted.reason()) && SEARCH_REQUEST.equals(wanted.reason())) return;
 			}
+		}
+	}
+
+	// Hints share the canonical identity with exact readers but never publish a partial answer to a cell.
+	private boolean engageCoarse(Wanted wanted) {
+		var hints = this.source.coarseHints();
+		if (hints == null) return false;
+		var engaged = new HashSet<String>();
+		for (var site : StartAhead.sites(wanted, this.rules.trigger())) {
+			if (this.locatorHeld(wanted)) break;
+			List<LandmassSource.Plan> plans = this.hintPlans(hints, site, wanted);
+			if (plans == null || !plans.isEmpty() && this.locatorHeld(wanted)) break;
+			for (var plan : plans) {
+				if (!engaged.add(plan.id())) continue;
+				Landmass landmass;
+				synchronized (this.locateLock) {
+					if (this.closed) return true;
+					this.reapRetiredIds();
+					landmass = this.knownLandmass(plan.id());
+					if (landmass == null) {
+						landmass = new Landmass(plan);
+						this.byId.put(plan.id(), new KnownLandmass(landmass, this.retiredIds));
+						this.landmasses.add(landmass);
+					}
+				}
+				this.engage(landmass, wanted.priority(), wanted.reason());
+			}
+		}
+		return true;
+	}
+
+	private @Nullable List<LandmassSource.Plan> hintPlans(LandmassSource.CoarseHints hints, StartAhead.Site site, Wanted wanted) {
+		if (wanted.priority() == LandmassPriority.IDLE) {
+			var scan = new IdleScan();
+			if (!LandmassScheduler.admitIdleLookup(scan)) return null;
+			try (var observation = HydrologyWorkers.observeCpu(this::chargeIdleCpu)) {
+				return hints.locate(site.x(), site.z(), scan::discarded, scan::beforeTerrainSample);
+			} finally {
+				scan.charge();
+				this.scheduler.endIdleLookup(scan);
+			}
+		}
+		try {
+			return hints.locate(site.x(), site.z(), this.stop::begun, null);
+		} catch (LandmassUnavailableException refused) {
+			if (this.locatorHeld(wanted) || !this.admitAgain(refused)) throw refused;
+			if (this.locatorHeld(wanted)) return null;
+			return this.source.retry(refused, () -> hints.locate(site.x(), site.z(), this.stop::begun, null));
 		}
 	}
 
@@ -3040,14 +3176,35 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	/** Offers an already located target to the normal shared flight, from the manual request worker. */
+	public void offerManual(Landmass landmass, HydrologyControlRequest.RequestKey key) {
+		this.manualModes.offered(key, landmass);
+		this.offerManual(landmass);
+	}
+
+	public void installManualRequests(PregenerationRequests requests) {
+		this.manualModes.replace(requests);
+	}
+
+	boolean intersectsManual(HydrologyControlRequest.RequestKey key, Landmass landmass) {
+		if (!this.cellDiscovery) return false;
+		var scan = this.manualScan(key);
+		return ManualRequestModes.intersects(key, landmass, this.cellShift, scan::touches);
+	}
+
 	public void offerManual(Landmass landmass) {
 		if (!this.closed && !this.scheduler.paused()) {
 			this.engage(landmass, LandmassPriority.PREGENERATION, null, Demand.MANUAL);
 		}
 	}
 
+	@Deprecated
 	public void cancelManual(Landmass landmass) {
-		if (landmass.state.get() instanceof Flight flight) flight.cancelManual(this.scheduler);
+		this.withdrawManual(landmass);
+	}
+
+	/** Withdraw manual demand and report only a computation that continues. */
+	public boolean withdrawManual(Landmass landmass) {
+		return landmass.state.get() instanceof Flight flight && flight.cancelManual(this.scheduler);
 	}
 
 	public final class ManualScan {
@@ -3095,6 +3252,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 					.limit(this.key.radius() == 0 ? 1L : this.distances.size())
 					.map(Map.Entry::getKey).toList();
 				this.distances.clear();
+				manualModes.resolved(this.key, this.targets);
 			}
 			return true;
 		}
@@ -3114,6 +3272,12 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			}
 		}
 
+		private boolean touches(int cx, int cz, Landmass landmass) {
+			this.distances.clear();
+			this.scanCell(cx, cz);
+			return this.distances.containsKey(landmass);
+		}
+
 		private void scanCell(int cx, int cz) {
 			int x = cx << cellShift, z = cz << cellShift;
 			int left = Math.max(x, this.minX), right = Math.min(x + cellSize - 1, this.maxX);
@@ -3130,12 +3294,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			boolean regular = false;
 			if (found.exact != null) {
 				ExactSlots exact = found.exact;
+				boolean full = manualModes.full(this.key);
 				for (int blockZ = top; blockZ <= bottom; blockZ++) {
 					int row = (blockZ - z) * cellSize;
 					int through = row + right - x;
 					for (int from = row + left - x, run = exact.runAt(from); from <= through; run++) {
 						int next = run + 1 < exact.starts.length ? Math.min(exact.starts[run + 1], through + 1) : through + 1;
-						int slot = requestedSlot(found, run);
+						int slot = full ? exact.owners[run] : requestedSlot(found, run);
 						if (slot == REGULAR) regular = true;
 						else if (slot >= 0 && !exact.regularSeaSuppression[run]) {
 							this.collectRun(found.plans[slot], x + from - row, x + next - 1 - row, blockZ);
@@ -3395,33 +3560,47 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	private void queue(Landmass landmass, Flight flight) {
-		flight.queue(this.scheduler, this.source.supportsInPlaceSuspension(), flight.arrivalLookup && smallArrival(landmass),
+		flight.queue(this.scheduler, landmass.coarseLand(), this.source.supportsInPlaceSuspension(), flight.arrivalLookup && smallArrival(landmass),
 			run -> this.compute(landmass, flight, run), failure -> this.fail(landmass, flight, failure));
 	}
 
 	// On a computation thread. A run that is told to stop ends with a CancellationException, which the scheduler understands. One that
 	// was refused for a shortage of the moment is parked if a player waits, and the body runs again; otherwise the flight fails for now.
+	// A landmass that was stored and could not be opened is from then on like any stored one: the body, or whoever asks next, reads it.
 	private void compute(Landmass landmass, Flight flight, LandmassScheduler.Run run) throws Exception {
 		long begun = System.nanoTime();
 		this.stats.flightBegins();
 		String result = "UNAVAILABLE";
 		Object state;
+		Attempt earlier = flight.attempt;
 		flight.committing = false;
 		flight.outOfReach = false;
 		flight.deferredFailure = null;
 		try (var computation = this.reservations.compute()) {
 			if (this.closed) throw new CancellationException("The REALISTIC overlay is closing");
 			LandmassKeeper.Kept kept = this.computeOrRecall(landmass, flight, run);
-			if (flight.attempt != null) landmass.computeNanos = System.nanoTime() - begun;
+			if (flight.attempt != earlier) landmass.computeNanos = System.nanoTime() - begun;
 			state = this.publishedState(landmass, kept);
 			result = result(kept);
 		} catch (CancellationException stopped) {
 			result = "STOPPED";
 			throw stopped;
 		} catch (LandmassUnavailableException failure) {
-			if (failure.memoryRefusal() && !flight.committing && flight.memory.waiter().waits() && flight.memory.mayFitLater(failure)) {
+			boolean stored = failure.landmassStored();
+			if (stored) {
+				landmass.computeNanos = System.nanoTime() - begun;
+				flight.computation = null;
+				flight.outOfReach = false;
+			}
+			boolean waits = failure.memoryRefusal() && (stored || !flight.committing) && flight.memory.waiter().waits();
+			if (waits && flight.memory.mayFitLater(failure)) {
 				result = "WAITING_FOR_MEMORY";
 				throw flight.memory.park(failure);
+			}
+			if (stored) {
+				// Whoever waits asks again. That read needs no room beforehand, so it also ends where this one never fits.
+				flight.deferredFailure = ComputationProfile.STANDARD;
+				if (!waits) LOGGER.info("REALISTIC landmass {} is opened when it is asked for again: {}", landmass.id(), failure.getMessage());
 			}
 			result = "UNAVAILABLE " + failure;
 			throw failure;
@@ -3446,10 +3625,11 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			// A writer may have committed, recovered or repaired the domain while this flight was queued.
 			LandmassWorldSettings current = this.exploration.settings().get();
 			boolean legacyOrphan = existing != null;
-			boolean configuredFast = this.effectiveFastMode(current);
+			FastMode mode = this.manualModes.mode(landmass, this, true);
+			boolean configuredFast = this.requestedFast(mode, current);
 			boolean fast = !legacyOrphan && !flight.standardRepair && !recall.standardRepair() && configuredFast;
 			settings = new ComputationSettings(this.nodeBudget(plan, current), fast ? ComputationProfile.FAST : ComputationProfile.STANDARD,
-				legacyOrphan, configuredFast);
+				legacyOrphan, configuredFast, mode != FastMode.PRESET);
 			flight.computation = settings;
 		}
 		LandmassKeeper.Conflict conflict = null;
@@ -3476,7 +3656,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 					attempt.progress = attempt.progress.committing(run.activeNanos());
 					LandmassKeeper.Kept kept;
 					if (outcome instanceof LandmassSource.Computed computed) {
-						kept = this.keeper.keep(plan, budget, computed, commitWorkers);
+						var room = solved.readback();
+						kept = this.keeper.keep(plan, budget, computed, commitWorkers, room == null ? LandmassKeeper.OpeningRoom.UNLIMITED : room::atLeast);
 						if (!kept.recalled()) landmass.timing = computed.timing();
 					} else {
 						kept = this.keeper.refuse(plan, budget, (LandmassSource.Refused) outcome);
@@ -3494,7 +3675,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		return conflicting(plan, Objects.requireNonNull(conflict));
 	}
 
-	private record Submission(LandmassSource.Outcome outcome, HeapReservations.@Nullable Reservation readback) implements AutoCloseable {
+	private record Submission(LandmassSource.Outcome outcome, LandmassPreparation.@Nullable Readback readback) implements AutoCloseable {
 		@Override public void close() {
 			if (this.readback != null) this.readback.close();
 		}
@@ -3506,13 +3687,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		LandmassSource.Outcome outcome = null;
 		try {
 			outcome = Objects.requireNonNull(this.source.compute(plan, work), "outcome");
-			HeapReservations.Reservation readback = null;
+			LandmassPreparation.Readback readback = null;
 			if (outcome instanceof LandmassSource.Computed computed) {
 				if (this.keeper instanceof StoredLandmassKeeper stored) {
-					readback = stored.reserveReadback(this.reservations, computed, this::release, work);
+					readback = stored.reserveReadback(this.reservations, plan.id(), computed, this::release, work);
 				} else if (this.keeper.canRecallEvicted() && this.source instanceof CanonicalLandmassSource canonical) {
 					// The world's logging keeper delegates to the attached store.
-					readback = canonical.reserveReadback(computed, this::release, work);
+					readback = canonical.reserveReadback(plan.id(), computed, this::release, work);
 				}
 			}
 			return new Submission(outcome, readback);

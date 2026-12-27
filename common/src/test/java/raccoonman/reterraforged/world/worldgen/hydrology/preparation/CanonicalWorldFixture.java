@@ -4,6 +4,8 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
@@ -12,8 +14,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.ErosionOverrides;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
@@ -79,6 +84,11 @@ public final class CanonicalWorldFixture {
 		return new FixtureContext(preset, TestContexts.noise(preset), seed, surface, closed);
 	}
 
+	/** As above under a landscape, with the cache and the lookup of a level over it. */
+	public static GeneratorContext context(Preset preset, long seed, Surface surface, AtomicInteger closed, FluvialOverlay overlay) {
+		return new FixtureContext(preset, TestContexts.noise(preset), seed, surface, closed, Objects.requireNonNull(overlay));
+	}
+
 	/** As above; {@code closing} runs when the context is being closed, before anything of it is released. */
 	public static GeneratorContext context(Preset preset, long seed, Land land, AtomicInteger closed, Runnable closing) {
 		var context = new FixtureContext(preset, TestContexts.noise(preset), seed, flat(land), closed);
@@ -103,7 +113,11 @@ public final class CanonicalWorldFixture {
 		private Runnable closing = () -> {};
 
 		FixtureContext(Preset preset, HolderGetter<Noise> noises, long seed, Surface surface, AtomicInteger closed) {
-			super(preset, noises, (int) seed, 3, 0, 2, null, null);
+			this(preset, noises, seed, surface, closed, null);
+		}
+
+		FixtureContext(Preset preset, HolderGetter<Noise> noises, long seed, Surface surface, AtomicInteger closed, @Nullable FluvialOverlay overlay) {
+			super(preset, noises, (int) seed, 3, 0, 2, null, overlay);
 			Objects.requireNonNull(surface);
 			this.closed = Objects.requireNonNull(closed);
 			this.original = this.generator;
@@ -118,7 +132,11 @@ public final class CanonicalWorldFixture {
 			}, (cell, x, z) -> {}, template.continent(), template.climate(), template.levels(), template.controlPoints(),
 				1.0F, template.beachNoise(), template.fakeWaterBiomeResolver());
 			this.fixtureFilters = new WorldFilters(this);
-			this.generator = new TileGenerator(heightmap, this.fixtureFilters, 3, 0, 2, null);
+			this.generator = new TileGenerator(heightmap, this.fixtureFilters, 3, 0, 2, overlay);
+			if (overlay != null) {
+				this.cache = new TileCache(3, false, this.generator);
+				this.lookup = new WorldLookup(this);
+			}
 		}
 
 		@Override

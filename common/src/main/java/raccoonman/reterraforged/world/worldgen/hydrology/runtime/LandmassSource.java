@@ -355,6 +355,14 @@ public interface LandmassSource extends AutoCloseable {
 	 */
 	List<Plan> locate(int gridX, int gridZ);
 
+	/** A source whose coarse LAND sites identify their owners without deciding the surrounding cells. */
+	@FunctionalInterface
+	interface CoarseHints {
+		List<Plan> locate(int gridX, int gridZ, BooleanSupplier discarded, @Nullable Runnable beforeTerrainSample);
+	}
+
+	default @Nullable CoarseHints coarseHints() { return null; }
+
 	/** The stable FAST preference of the terrain preset from which the source was made. */
 	default boolean presetFastMode() {
 		return false;

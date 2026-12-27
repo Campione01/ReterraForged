@@ -255,7 +255,7 @@ class HydrologyScreenTest {
 		assertFalse(screen.mapWidget().visible, "a guest sees no map");
 		for (TabButton tab : screen.tabButtons()) assertFalse(tab.visible, "a guest sees no tabs");
 		assertFalse(screen.landmassTab().list.visible, "a guest sees no list");
-		assertFalse(screen.landmassTab().compute.visible);
+		assertFalse(screen.landmassTab().computeFull.visible || screen.landmassTab().computeQuick.visible);
 		assertTrue(screen.pauseButton().visible, "the state stays readable");
 		assertFalse(screen.pauseButton().active);
 	}
@@ -269,14 +269,14 @@ class HydrologyScreenTest {
 		HydrologyRows.LandmassList.Row row = screen.landmassTab().list.getSelected();
 		assertNotNull(row);
 		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, row.landmass().id());
-		assertTrue(screen.landmassTab().compute.active, "a landmass that is not computed can be queued");
-		screen.landmassTab().compute.onPress();
-		HydrologyControlRequest.PregenerateLandmass sent = assertInstanceOf(HydrologyControlRequest.PregenerateLandmass.class, hook.controls.getLast().control());
-		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, sent.id());
+		assertTrue(screen.landmassTab().computeFull.active && screen.landmassTab().computeQuick.active, "a landmass that is not computed can be queued either way");
+		screen.landmassTab().computeFull.onPress();
+		assertEquals(new HydrologyControlRequest.PregenerateLandmass(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, HydrologySnapshot.FastMode.STANDARD),
+			hook.controls.getLast().control());
 
 		click(screen.mapWidget(), onMap(screen, 1)[0], onMap(screen, 1)[1]);
 		assertEquals(FixtureHydrologyScreenHook.READY_LANDMASS_ID, screen.landmassTab().list.getSelected().landmass().id());
-		assertFalse(screen.landmassTab().compute.active, "a ready landmass has nothing to compute");
+		assertFalse(screen.landmassTab().computeFull.active || screen.landmassTab().computeQuick.active, "a ready landmass has nothing to compute");
 	}
 
 	@Test
@@ -291,11 +291,11 @@ class HydrologyScreenTest {
 		assertNotNull(owner);
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_DETAIL_OTHER_PAGE,
 			((TranslatableContents) HydrologyScreen.detail(null, null, owner, ZoneId.of("UTC")).lines().getFirst().text().getContents()).getKey());
-		assertTrue(screen.landmassTab().compute.active, "an uncomputed landmass from another page can be queued");
+		assertTrue(screen.landmassTab().computeQuick.active, "an uncomputed landmass from another page can be queued");
 		assertFalse(screen.landmassTab().showOnMap.active, "its bounds are on the other page");
-		screen.landmassTab().compute.onPress();
-		HydrologyControlRequest.PregenerateLandmass sent = assertInstanceOf(HydrologyControlRequest.PregenerateLandmass.class, hook.controls.getLast().control());
-		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, sent.id());
+		screen.landmassTab().computeQuick.onPress();
+		assertEquals(new HydrologyControlRequest.PregenerateLandmass(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, HydrologySnapshot.FastMode.FAST),
+			hook.controls.getLast().control());
 	}
 
 	@Test
@@ -403,10 +403,12 @@ class HydrologyScreenTest {
 		assertEquals(Integer.toString(z), screen.queueTab().z.getValue());
 		assertEquals("0", screen.queueTab().radius.getValue());
 		screen.queueTab().radius.setValue("700");
-		screen.queueTab().queue.onPress();
-		HydrologyControlRequest.Pregenerate sent = assertInstanceOf(HydrologyControlRequest.Pregenerate.class, hook.controls.getLast().control());
-		assertEquals(new HydrologyControlRequest.RequestKey(x, z, 700), sent.key());
+		screen.queueTab().queueQuick.onPress();
+		var key = new HydrologyControlRequest.RequestKey(x, z, 700);
+		assertEquals(new HydrologyControlRequest.Pregenerate(key, HydrologySnapshot.FastMode.FAST), hook.controls.getLast().control());
 		assertEquals(FixtureHydrologyScreenHook.SESSION_ID, hook.controls.getLast().sessionId());
+		screen.queueTab().queueFull.onPress();
+		assertEquals(new HydrologyControlRequest.Pregenerate(key, HydrologySnapshot.FastMode.STANDARD), hook.controls.getLast().control());
 	}
 
 	@Test
@@ -417,7 +419,8 @@ class HydrologyScreenTest {
 		screen.queueTab().x.setValue("10");
 		screen.queueTab().z.setValue("10");
 		screen.queueTab().radius.setValue("4097");
-		screen.queueTab().queue.onPress();
+		screen.queueTab().queueFull.onPress();
+		screen.queueTab().queueQuick.onPress();
 		assertTrue(hook.controls.isEmpty());
 		assertEquals(null, HydrologyScreen.QueueTab.parse("1", "", "0"));
 		assertEquals(new HydrologyControlRequest.RequestKey(-5, 6, 0), HydrologyScreen.QueueTab.parse("-5", "6", ""));
@@ -745,7 +748,7 @@ class HydrologyScreenTest {
 		HydrologyRows.SelectionList<?> list = screen.landmassTab().list;
 		assertTrue((list.getHeight() - 4) / HydrologyRows.ROW_HEIGHT >= 6, "whole rows at 640x400: " + list.getHeight());
 		HydrologyLayout.Rect detail = screen.landmassTab().detailArea();
-		assertTrue(detail.y() > screen.landmassTab().previous.getBottom() && detail.bottom() < screen.landmassTab().compute.getY(), "between the pager and the buttons");
+		assertTrue(detail.y() > screen.landmassTab().previous.getBottom() && detail.bottom() < screen.landmassTab().computeFull.getY(), "between the pager and the buttons");
 		int pitch = HydrologyScreen.detailPitch(detail.height());
 		assertTrue((detail.height() - 9) / pitch >= 3, "the head and three lines at 640x400: " + detail);
 	}
@@ -766,7 +769,8 @@ class HydrologyScreenTest {
 		assertEquals(rect(726, 330, 20, 20), rect(landmasses.next));
 		assertEquals(rect(414, 361, 332, 51), landmasses.detailArea());
 		assertEquals(rect(414, 418, 164, 20), rect(landmasses.showOnMap));
-		assertEquals(rect(582, 418, 164, 20), rect(landmasses.compute));
+		assertEquals(rect(582, 418, 80, 20), rect(landmasses.computeFull));
+		assertEquals(rect(666, 418, 80, 20), rect(landmasses.computeQuick));
 
 		screen.selectTab(screen.queueTab());
 		var queue = screen.queueTab();
@@ -778,7 +782,8 @@ class HydrologyScreenTest {
 		}
 		assertTrue(queue.x.getX() > 414 && queue.x.getRight() + 6 <= queue.z.getX() && queue.z.getRight() + 6 <= queue.radius.getX() && queue.radius.getRight() == 746,
 			"three groups across the column");
-		assertEquals(rect(414, 418, 332, 20), rect(queue.queue));
+		assertEquals(rect(414, 418, 164, 20), rect(queue.queueFull));
+		assertEquals(rect(582, 418, 164, 20), rect(queue.queueQuick));
 		assertNull(queue.pickOnMap, "the map beside the column takes the point");
 
 		screen.selectTab(screen.settingsTab());
@@ -795,6 +800,14 @@ class HydrologyScreenTest {
 		assertFalse(settings.scrollable(), "no scrolling at 768 x 480");
 	}
 
+	@Test
+	void longerLabelsOfTheTwoWaysToComputeTakeTwoThirdsOfTheRow() {
+		var tab = this.open(new RecordingHook(), 768, 480, font(2)).landmassTab();
+		assertEquals(rect(414, 418, 108, 20), rect(tab.showOnMap));
+		assertEquals(rect(526, 418, 108, 20), rect(tab.computeFull));
+		assertEquals(rect(638, 418, 108, 20), rect(tab.computeQuick));
+	}
+
 	// At 427 x 240 the landmass tab folds its details away until something is selected; then two lines show over the buttons, the
 	// pager moves up and the list gives up a row.
 	@Test
@@ -808,7 +821,8 @@ class HydrologyScreenTest {
 		assertEquals(rect(397, 162, 20, 20), rect(tab.next));
 		assertEquals(0, tab.detailArea().height(), "no details to show");
 		assertEquals(rect(184, 186, 114, 20), rect(tab.showOnMap));
-		assertEquals(rect(302, 186, 115, 20), rect(tab.compute));
+		assertEquals(rect(302, 186, 55, 20), rect(tab.computeFull));
+		assertEquals(rect(361, 186, 56, 20), rect(tab.computeQuick));
 
 		tab.list.setSelected(tab.list.children().get(7));
 		screen.tick();
@@ -827,7 +841,8 @@ class HydrologyScreenTest {
 		assertEquals(rect(184, 70, 233, 52), rect(queue.list));
 		assertEquals(rect(184, 124, 233, 20), rect(queue.cancel));
 		assertEquals(156, queue.x.getY());
-		assertEquals(rect(184, 186, 233, 20), rect(queue.queue));
+		assertEquals(rect(184, 186, 114, 20), rect(queue.queueFull));
+		assertEquals(rect(302, 186, 115, 20), rect(queue.queueQuick));
 		assertEquals(417, queue.radius.getRight());
 	}
 
@@ -846,8 +861,9 @@ class HydrologyScreenTest {
 		assertEquals(mapTab, screen.currentTab(), "the map opens first");
 		assertTrue(screen.mapShown() && screen.mapWidget().visible);
 		assertEquals(rect(11, 71, 134, 134), rect(screen.mapWidget()));
-		assertEquals(rect(154, 186, 96, 20), rect(mapTab.compute));
-		assertEquals(rect(254, 186, 96, 20), rect(mapTab.viewDetail));
+		assertEquals(rect(154, 162, 196, 20), rect(mapTab.viewDetail));
+		assertEquals(rect(154, 186, 96, 20), rect(mapTab.computeFull));
+		assertEquals(rect(254, 186, 96, 20), rect(mapTab.computeQuick));
 		assertFalse(mapTab.confirm.visible);
 
 		screen.selectTab(screen.landmassTab());
@@ -860,10 +876,10 @@ class HydrologyScreenTest {
 		assertEquals(mapTab, screen.currentTab(), "show on map opens the map");
 		assertTrue(screen.mapWidget().visible);
 		assertEquals(14336.5D, screen.mapView().centerX(), 1e-9, "centred on the landmass");
-		assertTrue(mapTab.compute.active, "an uncomputed landmass can be queued from the map");
-		mapTab.compute.onPress();
-		HydrologyControlRequest.PregenerateLandmass sent = assertInstanceOf(HydrologyControlRequest.PregenerateLandmass.class, hook.controls.getLast().control());
-		assertEquals(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, sent.id());
+		assertTrue(mapTab.computeFull.active && mapTab.computeQuick.active, "an uncomputed landmass can be queued from the map either way");
+		mapTab.computeQuick.onPress();
+		assertEquals(new HydrologyControlRequest.PregenerateLandmass(FixtureHydrologyScreenHook.UNCOMPUTED_LANDMASS_ID, HydrologySnapshot.FastMode.FAST),
+			hook.controls.getLast().control());
 		assertTrue(mapTab.viewDetail.active);
 		mapTab.viewDetail.onPress();
 		assertEquals(screen.landmassTab(), screen.currentTab(), "View details opens the list");
@@ -872,11 +888,12 @@ class HydrologyScreenTest {
 		var queue = screen.queueTab();
 		assertNotNull(queue.pickOnMap);
 		assertEquals(rect(10, 186, 96, 20), rect(queue.pickOnMap));
-		assertEquals(rect(110, 186, 240, 20), rect(queue.queue));
+		assertEquals(rect(110, 186, 118, 20), rect(queue.queueFull));
+		assertEquals(rect(232, 186, 118, 20), rect(queue.queueQuick));
 		queue.pickOnMap.onPress();
 		assertEquals(mapTab, screen.currentTab());
 		assertTrue(screen.pickMode());
-		assertTrue(mapTab.confirm.visible && !mapTab.compute.visible && !mapTab.viewDetail.visible, "only Use point while picking");
+		assertTrue(mapTab.confirm.visible && !mapTab.computeFull.visible && !mapTab.computeQuick.visible && !mapTab.viewDetail.visible, "only Use point while picking");
 		assertFalse(mapTab.confirm.active, "no point yet");
 		HydrologyMapWidget map = screen.mapWidget();
 		double x = map.getX() + map.getWidth() / 2.0D + 3, y = map.getY() + map.getHeight() / 2.0D - 5;
@@ -892,7 +909,7 @@ class HydrologyScreenTest {
 
 		screen.selectTab(mapTab);
 		assertFalse(screen.pickMode(), "opening the map by its tab does not pick");
-		assertTrue(mapTab.compute.visible && !mapTab.confirm.visible);
+		assertTrue(mapTab.computeFull.visible && mapTab.computeQuick.visible && !mapTab.confirm.visible);
 	}
 
 	// A landmass picked on the stacked map before its list was ever opened is in view when View details opens the list.
@@ -924,18 +941,23 @@ class HydrologyScreenTest {
 		assertFalse(tab.showOnMap.active);
 		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_SHOW_ON_MAP_DISABLED, screen.tooltipKey(tab.showOnMap));
 		assertNotNull(tab.showOnMap.getTooltip());
-		assertFalse(tab.compute.active);
-		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED, screen.tooltipKey(tab.compute));
+		for (var compute : List.of(tab.computeFull, tab.computeQuick)) {
+			assertFalse(compute.active);
+			assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED, screen.tooltipKey(compute));
+		}
 		tab.list.setSelected(tab.list.children().get(7));
 		screen.tick();
-		assertTrue(tab.showOnMap.active && tab.compute.active);
+		assertTrue(tab.showOnMap.active && tab.computeFull.active && tab.computeQuick.active);
 		assertNull(screen.tooltipKey(tab.showOnMap));
 		assertNull(tab.showOnMap.getTooltip());
-		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_TOOLTIP, screen.tooltipKey(tab.compute));
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_FULL_TOOLTIP, screen.tooltipKey(tab.computeFull));
+		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_QUICK_TOOLTIP, screen.tooltipKey(tab.computeQuick));
 		tab.list.setSelected(tab.list.children().get(0));
 		screen.tick();
-		assertFalse(tab.compute.active, "a ready landmass has nothing to compute");
-		assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED, screen.tooltipKey(tab.compute));
+		for (var compute : List.of(tab.computeFull, tab.computeQuick)) {
+			assertFalse(compute.active, "a ready landmass has nothing to compute");
+			assertEquals(RTFTranslationKeys.GUI_HYDROLOGY_PREGENERATE_DISABLED, screen.tooltipKey(compute));
+		}
 	}
 
 	// The band reads the state and the counts that matter now; the rest wait in its tooltip, all twelve in two sections. The

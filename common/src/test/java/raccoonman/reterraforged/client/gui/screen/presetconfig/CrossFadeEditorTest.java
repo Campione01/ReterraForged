@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,22 +38,26 @@ class CrossFadeEditorTest {
 		assertEquals(6, preset.world().continent.continentNoiseOctaves);
 		String opened = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset).getOrThrow().toString();
 
-		AtomicInteger regenerations = new AtomicInteger();
-		Slider slider = WorldSettingsPage.continentNoiseOctavesSlider(preset.world().continent, regenerations::incrementAndGet);
+		var editor = new EditorStandIn(preset);
+		Slider slider = octaves(editor);
 		assertEquals(CommonComponents.optionNameValue(Component.translatable(RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_OCTAVES), Component.literal("6")), slider.getMessage());
 		// Releasing the slider where it opened writes its value back.
 		slider.applyValue();
 		assertEquals(6, preset.world().continent.continentNoiseOctaves);
-		assertEquals(1, regenerations.get());
+		assertEquals(List.of(SettingsHost.Change.MAP), editor.changes);
 		JsonObject saved = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset).getOrThrow().getAsJsonObject();
 		assertEquals(6, saved.getAsJsonObject("world").getAsJsonObject("continent").get("continentNoiseOctaves").getAsInt());
 		assertEquals(opened, saved.toString());
 
 		for (int octaves = 1; octaves <= 6; octaves++) {
 			preset.world().continent.continentNoiseOctaves = octaves;
-			WorldSettingsPage.continentNoiseOctavesSlider(preset.world().continent, () -> {}).applyValue();
+			octaves(editor).applyValue();
 			assertEquals(octaves, preset.world().continent.continentNoiseOctaves);
 		}
+	}
+
+	private static Slider octaves(EditorStandIn editor) {
+		return (Slider) EditorStandIn.row(EditorStandIn.rows(new WorldGroup(editor)), RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_OCTAVES);
 	}
 
 	@Test

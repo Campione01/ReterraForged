@@ -103,7 +103,7 @@ public final class ProvisionalLandmassSource implements LandmassSource {
 		this.noises = noises;
 		this.seed = seed;
 		this.workRoot = workRoot.toAbsolutePath().normalize();
-		this.probe = GeneratorContext.makeUncached(this.preset, noises, (int) seed, 3, 0, 2, null);
+		this.probe = GeneratorContext.makeUncached(this.preset, noises, seed, 3, 0, 2, null);
 		this.rule = new ProvisionalStartRule(TerrainSurfaceSampler.heightmap(this.probe.generator.getHeightmap()), seed, fingerprint);
 	}
 

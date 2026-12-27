@@ -11,21 +11,47 @@ class PublicationOutputBoundsTest {
 
     @Test
     void graphEnvelopeChargesTheFullWireDirectoryAndReservesOnlyTheBody() {
-        OutputBytes a = aprioriOutputBytes(island42()), b = aprioriOutputBytes(island29());
-        assertEquals(1_479_109_463L, a.segmentBytes());
-        assertEquals(1_392_701_515L, b.segmentBytes());
+        var a = graphEnvelope(island42());
+        var b = graphEnvelope(island29());
         assertEquals(1_606_847_136L, a.outputBytes());
         assertEquals(1_512_900_736L, b.outputBytes());
-        assertEquals(235_018_832L, a.otherBytes());
-        assertEquals(195_444_944L, b.otherBytes());
-        assertEquals(1_729_324_189_228L, a.assemblyBytes());
-        assertEquals(1_743_267_526_252L, b.assemblyBytes());
+        // The assembly peak includes the packed rows, but direct geometry needs no material read cache alongside them.
+        assertEquals(1_729_324_189_228L - BlockFacts.materialCacheBytes(columns(island42())), a.assemblyBytes());
+        assertEquals(1_743_267_526_252L - BlockFacts.materialCacheBytes(columns(island29())), b.assemblyBytes());
         assertFalse(a.covered(1792L << 20, a.segmentBytes(), 0, 0));
-        var spans = aprioriOutputBytes(new OutputDomain(15_190_321, 100, 724_886_627L, 9_604_161, 256));
-        assertEquals(a.segmentBytes() - 1204, spans.segmentBytes());
+        var spans = graphEnvelope(new OutputDomain(15_190_321, 100, 724_886_627L, 9_604_161, 256));
         assertTrue(spans.otherBytes() > a.otherBytes());
         assertFalse(aprioriOutputBytes(new OutputDomain(Integer.MAX_VALUE, 0, 1, 1, 128)).representable());
-        assertEquals(225L * 10, aprioriOutputBytes(new OutputDomain(10, 0, 10, 100, 128)).segmentBytes());
+        graphEnvelope(new OutputDomain(10, 0, 10, 100, 128));
+    }
+
+    private static long room(OutputDomain d) {
+        long runs = d.runs() == 0 ? 0 : Integer.BYTES + (long) BlockFacts.RUN_BYTES * d.runs();
+        return AdaptiveFacts.aprioriEncodedBytes() - AdaptiveFacts.Head.CURRENT_BYTES
+            - AdaptiveCoverage.encodedBytes(d.leaves()) - Integer.BYTES - runs;
+    }
+
+    private static int columns(OutputDomain d) {
+        return Math.toIntExact(Math.min(d.owned(), room(d) / BlockFacts.COLUMN_BYTES));
+    }
+
+    private static OutputBytes graphEnvelope(OutputDomain d) {
+        var graph = aprioriOutputBytes(d);
+        int columns = columns(d);
+        long parcels = Math.min(d.owned(), d.nodes() + 1L);
+        long settlement = 80 + 2 * Lease.array(Integer.BYTES * parcels) + 2 * Lease.array(Double.BYTES * parcels);
+        // Geometry goes straight into the final table, so only the runs and settlement survive beside it.
+        assertEquals(0, graph.segmentBytes());
+        assertTrue(graph.covered(graph.peakBytes(), 0, 0, 0));
+        assertEquals(settlement + BlockFacts.runBound(d.runs()), graph.otherBytes());
+        assertEquals(BlockFacts.packedBound(columns, room(d)), graph.outputBytes());
+
+        // An external material table still has to fit the same wire directory and reserves only its row bodies.
+        long body = Math.min(room(d), (long) BlockFacts.MAX_INPUT * columns);
+        var rows = new Assembled(columns, 0, body, 0, true);
+        assertEquals(body, actualOutputBytes(d, rows).segmentBytes());
+        assertFalse(actualOutputBytes(d, new Assembled(columns, 0, body + 1, 0, true)).representable());
+        return graph;
     }
 
     @Test

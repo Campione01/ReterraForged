@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Objects;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.*;
 
@@ -57,6 +58,7 @@ public final class PreviewProjection {
         final PointFacts point = new PointFacts();
         final PointMembershipIndex.Detail detail = new PointMembershipIndex.Detail();
         private FluvialReader.PointDetail production;
+        private BlockSample surface;
         Identity identity;
         int solidY, waterY;
         double erosionDepth, deposited, relictEdge;
@@ -69,6 +71,7 @@ public final class PreviewProjection {
 
         public void clear() {
             identity = null;
+            surface = null;
             point.reset(Double.NaN);
             detail.reset();
             solidY = waterY = NO_Y;
@@ -91,6 +94,9 @@ public final class PreviewProjection {
         public double relictEdge() { return relictEdge; }
         public Valley valley() { return valley; }
         public Material legend() { return legend; }
+
+        /** Read-only until the next sample. Null unless this point belongs to a landmass with river cover. */
+        public BlockSample surface() { return surface; }
     }
 
     static boolean sample(Snapshot snapshot, Request request, int x, int z, Pixel out) {
@@ -108,22 +114,45 @@ public final class PreviewProjection {
         return true;
     }
 
-    /** The reader uses the same exact solid/fluid projection as world placement. */
+    /** Provisional facts use a reconstructed raw height, without placement cuts. */
     public static boolean sample(Identity identity, Request request, RawBase base, FluvialReader reader,
                                  Quantizer quantizer, int x, int z, Pixel out) {
+        return sample(identity, request, base, reader, null, quantizer, x, z, out);
+    }
+
+    public static boolean sample(Identity identity, Request request, RawBase base, FluvialReader reader,
+                                 RillPlan placement, Quantizer quantizer, int x, int z, Pixel out) {
+        return sample(identity, request, base, reader, placement, false, quantizer, x, z, out);
+    }
+
+    public static boolean sample(Identity identity, Request request, RawBase base, FluvialReader reader,
+                                 RillPlan placement, boolean snowy, Quantizer quantizer, int x, int z, Pixel out) {
         out.clear();
         if (request.status != Status.READY || !identity.equals(request.identity)) return false;
         double raw = base.at(x, z);
         if (!Double.isFinite(raw)) return false;
         if (out.production == null) out.production = new FluvialReader.PointDetail();
-        reader.samplePoint(x, z, raw, out.point, out.production, quantizer);
+        reader.samplePoint(x, z, raw, out.point, out.production, quantizer, placement, snowy);
         if (!out.point.owned) return false;
         if (Double.doubleToLongBits(raw) != Double.doubleToLongBits(out.point.rawGround)) {
             throw new IllegalStateException("Point and preview have different post-filter inputs");
         }
         out.depositSource = out.production.depositSource;
+        if (reader.header().read.riverSurface) out.surface = out.production.materialSample();
         finish(identity, out, true);
         return true;
+    }
+
+    /** The plan supplies block tops directly, after the underlying column and its section have been read. */
+    static void applyRill(RillPlan.Column rill, PointFacts out, FluvialReader.PointDetail detail) {
+        if (rill == null) return;
+        out.ground = out.solidTopY = rill.bedY();
+        out.wet = rill.isWet() ? WetKind.RIVER : WetKind.DRY;
+        out.bedY = rill.isWet() ? rill.bedY() : NO_Y;
+        out.waterY = rill.isWet() ? rill.waterY() : NO_Y;
+        detail.channelWidth = Double.NaN;
+        detail.bed = rill.isWet() ? rill.bedY() : Double.NaN;
+        detail.water = rill.isWet() ? rill.waterY() : Double.NaN;
     }
 
     private static void finish(Identity identity, Pixel out, boolean production) {

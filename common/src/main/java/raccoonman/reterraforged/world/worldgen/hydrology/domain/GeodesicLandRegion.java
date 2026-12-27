@@ -1,6 +1,5 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.IntToLongFunction;
 import java.util.function.IntUnaryOperator;
@@ -13,24 +12,18 @@ public final class GeodesicLandRegion {
 	static final int RATIO = COARSE_SPACING / FINE_SPACING;
 	static final int MIN_GRID = Integer.MIN_VALUE / FINE_SPACING, MAX_GRID = Integer.MAX_VALUE / FINE_SPACING;
 	static final int[][] STEPS = {{-1, 0}, {0, -1}, {0, 1}, {1, 0}};
-	private static final long ROW = 1L << Integer.SIZE; // packed step between (x, z) and (x+1, z)
+	private static final long ROW = LandRuns.ROW;
 	private static final CanonicalLandmassResolver.Limits LIMITS = CanonicalLandmassResolver.Limits.PRODUCTION;
 
 	private final long[] sources;
-	/** The nodes in storage order, as runs of one x with consecutive z: the first node of each, and its index with the node count behind the last. */
-	private final long[] runStarts;
-	private final int[] runNodes;
-	/** The run of every {@link Runs#STRIDE}th node. */
-	private final int[] runAt;
+	private final LandRuns nodes;
 	private final Numbers labels, distances;
 	private final HydrologyBounds bounds;
 	private final int anchorX, anchorZ;
 
-	private GeodesicLandRegion(Runs nodes, long[] sources, int[] labels, int[] distances, HydrologyBounds bounds, long anchor) {
-		this.runStarts = Arrays.copyOf(nodes.starts, nodes.runs);
-		this.runNodes = Arrays.copyOf(nodes.firsts, nodes.runs + 1);
-		this.runNodes[nodes.runs] = nodes.count;
-		this.runAt = nodes.at;
+	/** Takes the tables over: one that cannot be packed stays the given array. */
+	GeodesicLandRegion(LandRuns nodes, long[] sources, int[] labels, int[] distances, HydrologyBounds bounds, long anchor) {
+		this.nodes = nodes;
 		this.sources = sources;
 		this.labels = Numbers.of(labels);
 		this.distances = Numbers.of(distances);
@@ -39,41 +32,23 @@ public final class GeodesicLandRegion {
 		this.anchorZ = z(anchor) * FINE_SPACING;
 	}
 
-	/** Takes the tables over: one that cannot be packed stays the given array. The nodes are ascending. */
-	static GeodesicLandRegion completed(long[] nodes, long[] sources, int[] labels, int[] distances, HydrologyBounds bounds, long anchor) {
-		var runs = new Runs(nodes.length);
-		for (long node : nodes) runs.add(node);
-		return new GeodesicLandRegion(runs, sources, labels, distances, bounds, anchor);
-	}
-
-	public int nodeCount() { return this.runNodes[this.runStarts.length]; }
+	LandRuns nodes() { return this.nodes; }
+	public int nodeCount() { return this.nodes.nodeCount(); }
 	/** Natural signed-long storage order of packed 16-GRID coordinates. */
-	public long node(int index) {
-		int run = this.runAt[Objects.checkIndex(index, nodeCount()) / Runs.STRIDE];
-		while (this.runNodes[run + 1] <= index) run++;
-		return this.runStarts[run] + (index - this.runNodes[run]);
-	}
+	public long node(int index) { return this.nodes.node(index); }
+	/** How many runs hold the nodes. A run is as many nodes of one x with consecutive z as there are, 0 never following -1. */
+	public int runCount() { return this.nodes.count(); }
+	/** The first node of a run, packed 16-GRID coordinates. Runs are in storage order. */
+	public long runStart(int run) { return this.nodes.start(run); }
+	/** The nodes of a run, at least one. */
+	public int runNodes(int run) { return this.nodes.first(run + 1) - this.nodes.first(run); }
 	public int coarseSourceCount() { return this.sources.length; }
 	/** Packed 256-GRID coordinates in signed (x,z) source preference order. */
 	public long coarseSource(int ordinal) { return this.sources[ordinal]; }
 	public int sourceOrdinalAtNode(int index) { return this.labels.get(index); }
 	public int distanceStepsAtNode(int index) { return this.distances.get(index); }
 	/** Returns -1 for a node not in this mask. Arguments are 16-grid coordinates, not blocks. */
-	public int indexOfFine(int gridX, int gridZ) {
-		long node = pack(gridX, gridZ);
-		int run = Arrays.binarySearch(this.runStarts, node);
-		if (run < 0) run = -run - 2; // the last run that starts before the node
-		return run < 0 ? -1 : indexIn(run, node);
-	}
-
-	/** The index of a node that no earlier run holds, or -1 when this run does not hold it either. */
-	private int indexIn(int run, long node) {
-		long ahead = node - this.runStarts[run];
-		int first = this.runNodes[run];
-		return ahead >= 0 && ahead < this.runNodes[run + 1] - first ? first + (int) ahead : -1;
-	}
-
-	private long lastNode(int run) { return this.runStarts[run] + (this.runNodes[run + 1] - this.runNodes[run] - 1); }
+	public int indexOfFine(int gridX, int gridZ) { return this.nodes.indexOf(pack(gridX, gridZ)); }
 	public HydrologyBounds bounds() { return this.bounds; }
 	public int anchorBlockX() { return this.anchorX; }
 	public int anchorBlockZ() { return this.anchorZ; }
@@ -92,27 +67,17 @@ public final class GeodesicLandRegion {
 	/** Reads each indexed table once into private storage, after enforcing fixed counts and reporting peak bytes to the caller. */
 	public static GeodesicLandRegion restore(int nodeCount, int sourceCount, IntToLongFunction nodeAt, IntToLongFunction sourceAt,
 		IntUnaryOperator labelAt, IntUnaryOperator distanceAt, LongConsumer requireBytes) {
-		if (nodeCount < 1 || nodeCount > LIMITS.maxFineRegionNodes() || sourceCount < 0 || sourceCount > nodeCount) {
-			throw malformed("invalid node/source count");
-		}
+		requireCounts(nodeCount, sourceCount);
 		requireBytes.accept(bytesFor(nodeCount, sourceCount) + 64L + 5L * nodeCount);
-		var nodes = new Runs(nodeCount);
-		long[] sources = new long[sourceCount];
+		var nodes = new LandRuns.Builder(nodeCount, 16);
 		int[] labels = new int[nodeCount], distances = new int[nodeCount];
 		long anchor = 0, previous = 0;
 		int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 		int zeroes = 0;
-		for (int i = 0; i < sourceCount; i++) {
-			long source = sourceAt.applyAsLong(i);
-			int min = MIN_GRID / RATIO, max = MAX_GRID / RATIO;
-			if (x(source) < min || x(source) > max || z(source) < min || z(source) > max
-				|| i > 0 && NearestCoarseLand.compareSigned(sources[i - 1], source) >= 0) throw malformed("invalid source order or coordinate");
-			sources[i] = source;
-		}
+		long[] sources = readSources(sourceCount, sourceAt);
 		for (int i = 0; i < nodeCount; i++) {
 			long node = nodeAt.applyAsLong(i);
-			if (x(node) < MIN_GRID || x(node) > MAX_GRID || z(node) < MIN_GRID || z(node) > MAX_GRID
-				|| i > 0 && previous >= node) throw malformed("invalid node order, duplicate or coordinate");
+			if (offGrid(node) || i > 0 && previous >= node) throw malformed("invalid node order, duplicate or coordinate");
 			nodes.add(node);
 			previous = node;
 			int label = labels[i] = labelAt.applyAsInt(i), distance = distances[i] = distanceAt.applyAsInt(i);
@@ -132,10 +97,84 @@ public final class GeodesicLandRegion {
 			minX = Math.min(minX, x(node)); minZ = Math.min(minZ, z(node));
 			maxX = Math.max(maxX, x(node)); maxZ = Math.max(maxZ, z(node));
 		}
-		if (zeroes != sourceCount || (long) (maxX - minX) * FINE_SPACING > LIMITS.maxExtentBlocks()
-			|| (long) (maxZ - minZ) * FINE_SPACING > LIMITS.maxExtentBlocks()) throw malformed("source missing or extent exceeded");
-		var region = new GeodesicLandRegion(nodes, sources, labels, distances, new HydrologyBounds(minX * FINE_SPACING, minZ * FINE_SPACING,
-			maxX * FINE_SPACING, maxZ * FINE_SPACING), anchor);
+		if (zeroes != sourceCount) throw missingSource();
+		return closed(nodes.build(), sources, labels, distances, blocks(minX, minZ, maxX, maxZ), anchor);
+	}
+
+	/**
+	 * Restores a region from its mask and its sources, which are checked like those of restored tables. They determine which source is nearest to
+	 * each node and how far it is, so both are walked again as when the region was found. Takes at most {@link #restoreMaskBytes}.
+	 *
+	 * @param runStartAt what {@link #runStart} gives, asked once per run and in order, each time before {@code runNodesAt}
+	 * @param runNodesAt what {@link #runNodes} gives, asked likewise
+	 */
+	public static GeodesicLandRegion restoreMask(int nodeCount, int sourceCount, int runCount, IntToLongFunction sourceAt,
+		IntToLongFunction runStartAt, IntUnaryOperator runNodesAt) {
+		requireCounts(nodeCount, sourceCount);
+		if (runCount < 1 || runCount > nodeCount) throw malformed("invalid run count");
+		long[] sources = readSources(sourceCount, sourceAt);
+		var runs = new LandRuns.Builder(nodeCount, runCount);
+		long anchor = 0, coarse = 0;
+		int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+		for (int run = 0; run < runCount; run++) {
+			long start = runStartAt.applyAsLong(run);
+			int nodes = runNodesAt.applyAsInt(run);
+			long last = start + nodes - 1;
+			if (nodes < 1 || nodes > nodeCount - runs.nodes() || offGrid(start) || offGrid(last) || x(last) != x(start) || runs.touches(start)) {
+				throw malformed("invalid run order, length or coordinate");
+			}
+			runs.addRun(start, nodes);
+			if (x(start) % RATIO == 0) coarse += Math.floorDiv(z(last), RATIO) - Math.floorDiv(z(start) - 1, RATIO);
+			if (run == 0 || NearestCoarseLand.compareSigned(start, anchor) < 0) anchor = start;
+			minX = Math.min(minX, x(start)); minZ = Math.min(minZ, z(start));
+			maxX = Math.max(maxX, x(start)); maxZ = Math.max(maxZ, z(last));
+		}
+		if (runs.nodes() != nodeCount) throw malformed("runs hold another number of nodes");
+		if (coarse != sourceCount) throw missingSource();
+		HydrologyBounds bounds = blocks(minX, minZ, maxX, maxZ);
+		LandRuns mask = runs.build();
+		for (long source : sources) if (mask.indexOf(fineOf(source)) < 0) throw missingSource();
+		if (!connected(mask)) throw malformed("disconnected region mask");
+		int[] labels = new int[nodeCount], distances = new int[nodeCount];
+		GeodesicLabels.spread(mask, sources, labels, distances, () -> false);
+		return new GeodesicLandRegion(mask, sources, labels, distances, bounds, anchor);
+	}
+
+	/**
+	 * The heap {@link #restoreMask} takes at its peak, the region included: beside the sources three ints a node, which are the two tables and the
+	 * queue of the walk or the two tables and their packed copies, and eight ints a run.
+	 */
+	public static long restoreMaskBytes(int nodes, int sources, int runs) {
+		return 1024L + 3L * Integer.BYTES * nodes + (long) Long.BYTES * sources + 8L * Integer.BYTES * runs + (long) Integer.BYTES * Math.ceilDiv(nodes, 64);
+	}
+
+	private static void requireCounts(int nodes, int sources) {
+		if (nodes < 1 || nodes > LIMITS.maxFineRegionNodes() || sources < 0 || sources > nodes) throw malformed("invalid node/source count");
+	}
+
+	private static long[] readSources(int count, IntToLongFunction sourceAt) {
+		long[] sources = new long[count];
+		for (int i = 0; i < count; i++) {
+			long source = sourceAt.applyAsLong(i);
+			int min = MIN_GRID / RATIO, max = MAX_GRID / RATIO;
+			if (x(source) < min || x(source) > max || z(source) < min || z(source) > max
+				|| i > 0 && NearestCoarseLand.compareSigned(sources[i - 1], source) >= 0) throw malformed("invalid source order or coordinate");
+			sources[i] = source;
+		}
+		return sources;
+	}
+
+	private static boolean offGrid(long node) { return x(node) < MIN_GRID || x(node) > MAX_GRID || z(node) < MIN_GRID || z(node) > MAX_GRID; }
+
+	private static HydrologyBounds blocks(int minX, int minZ, int maxX, int maxZ) {
+		if ((long) (maxX - minX) * FINE_SPACING > LIMITS.maxExtentBlocks() || (long) (maxZ - minZ) * FINE_SPACING > LIMITS.maxExtentBlocks()) {
+			throw missingSource();
+		}
+		return new HydrologyBounds(minX * FINE_SPACING, minZ * FINE_SPACING, maxX * FINE_SPACING, maxZ * FINE_SPACING);
+	}
+
+	private static GeodesicLandRegion closed(LandRuns nodes, long[] sources, int[] labels, int[] distances, HydrologyBounds bounds, long anchor) {
+		var region = new GeodesicLandRegion(nodes, sources, labels, distances, bounds, anchor);
 		region.verifyClosedMask();
 		return region;
 	}
@@ -151,21 +190,22 @@ public final class GeodesicLandRegion {
 	 * storage order, so one cursor each finds them; a row stores z = -1 last and z = 0 first, so that step needs a lookup.
 	 */
 	private boolean closedInStorageOrder() {
-		int runs = this.runStarts.length;
+		LandRuns nodes = this.nodes;
+		int runs = nodes.count();
 		int[] parent = new int[runs];
 		for (int run = 0; run < runs; run++) parent[run] = run;
 		int components = runs, firstRunOfRow = 0, westRun = 0, eastRun = 0;
 		for (int run = 0; run < runs; run++) {
-			long start = this.runStarts[run];
-			int first = this.runNodes[run], end = this.runNodes[run + 1], joinedWest = -1;
-			if (run > 0 && x(this.runStarts[run - 1]) != x(start)) firstRunOfRow = run;
+			long start = nodes.start(run);
+			int first = nodes.first(run), end = nodes.first(run + 1), joinedWest = -1;
+			if (run > 0 && x(nodes.start(run - 1)) != x(start)) firstRunOfRow = run;
 			for (int i = first; i < end; i++) {
 				long node = start + (i - first);
 				int z = z(node);
-				while (lastNode(westRun) < node - ROW) westRun++;
-				while (eastRun < runs && lastNode(eastRun) < node + ROW) eastRun++;
-				int fromWest = indexIn(westRun, node - ROW);
-				int fromEast = eastRun < runs ? indexIn(eastRun, node + ROW) : -1;
+				while (nodes.last(westRun) < node - ROW) westRun++;
+				while (eastRun < runs && nodes.last(eastRun) < node + ROW) eastRun++;
+				int fromWest = nodes.indexIn(westRun, node - ROW);
+				int fromEast = eastRun < runs ? nodes.indexIn(eastRun, node + ROW) : -1;
 				int below = z == 0 ? indexOfFine(x(node), -1) : i > first ? i - 1 : -1;
 				int above = z == -1 ? indexOfFine(x(node), 0) : i + 1 < end ? i + 1 : -1;
 				int evidence = evidence(i, fromWest) | evidence(i, below) | evidence(i, above) | evidence(i, fromEast);
@@ -187,6 +227,22 @@ public final class GeodesicLandRegion {
 		if (candidate != distance) return candidate < distance ? -1 : 0;
 		int label = this.labels.get(cell), other = this.labels.get(neighbour);
 		return other < label ? -1 : other == label ? 1 : 0;
+	}
+
+	/** Whether the runs are one 4-connected region. */
+	private static boolean connected(LandRuns nodes) {
+		int runs = nodes.count(), components = runs;
+		int[] parent = new int[runs];
+		for (int run = 0; run < runs; run++) parent[run] = run;
+		for (int run = 0, west = 0, firstRunOfRow = 0; run < runs; run++) {
+			long start = nodes.start(run), last = nodes.last(run);
+			if (x(start) != x(nodes.start(firstRunOfRow))) firstRunOfRow = run;
+			while (nodes.last(west) < start - ROW) west++;
+			for (int beside = west; nodes.start(beside) <= last - ROW; beside++) if (join(parent, run, beside)) components--;
+			// A row stores z = -1 last and z = 0 first.
+			if (z(last) == -1 && z(nodes.start(firstRunOfRow)) == 0 && join(parent, run, firstRunOfRow)) components--;
+		}
+		return components == 1;
 	}
 
 	private static boolean join(int[] parent, int a, int b) {
@@ -232,33 +288,8 @@ public final class GeodesicLandRegion {
 	static long pack(int x, int z) { return HydrologyDomainDescriptor.pack(x, z); }
 	static int x(long p) { return HydrologyDomainDescriptor.unpackX(p); }
 	static int z(long p) { return HydrologyDomainDescriptor.unpackZ(p); }
+	private static IllegalArgumentException missingSource() { return malformed("source missing or extent exceeded"); }
 	private static IllegalArgumentException malformed(String reason) { return new IllegalArgumentException("Invalid geodesic region: " + reason); }
-
-	/** Collects ascending nodes. The key after (x-1, -1) is (x, 0), which is no neighbour of it, so z = 0 always starts a run. */
-	private static final class Runs {
-		static final int STRIDE = 64;
-		private final int[] at;
-		private long[] starts = new long[16];
-		private int[] firsts = new int[16];
-		private int runs, count;
-		private long next;
-
-		Runs(int nodes) { this.at = new int[Math.ceilDiv(nodes, STRIDE)]; }
-
-		void add(long node) {
-			if (this.count == 0 || node != this.next || z(node) == 0) {
-				if (this.runs == this.starts.length) {
-					this.starts = Arrays.copyOf(this.starts, 2 * this.runs);
-					this.firsts = Arrays.copyOf(this.firsts, 2 * this.runs);
-				}
-				this.starts[this.runs] = node;
-				this.firsts[this.runs++] = this.count;
-			}
-			if (this.count % STRIDE == 0) this.at[this.count / STRIDE] = this.runs - 1;
-			this.count++;
-			this.next = node + 1;
-		}
-	}
 
 	/** One number from -1 up for every node, two bytes each unless one of them needs more. */
 	private static final class Numbers {

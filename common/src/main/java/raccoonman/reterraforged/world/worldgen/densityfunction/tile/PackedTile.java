@@ -16,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.fakewater.FakeWaterB
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverPlants;
 
 /**
  * A finished tile in a few arrays: every value of every cell bit for bit, but no border, which only the filters read. Whoever gets a cell
@@ -32,9 +33,12 @@ final class PackedTile extends Tile {
 		BIOME_REGION_EDGE = 17, MACRO_BIOME_ID = 18, RIVER_MASK = 19, CONTINENT_X = 20, CONTINENT_Z = 21, CONTINENT_CELL_X = 22,
 		CONTINENT_CELL_Z = 23, TERRAIN = 24, BIOME = 25, EROSION = 26, WEIRDNESS = 27, TEMPERATURE = 28, MOISTURE = 29, FAKE_WATER_BIOME = 30,
 		BEACH_NOISE = 31, FLUVIAL_WATER_LEVEL = 32, FLUVIAL_BANK_BASE_HEIGHT = 33, FLUVIAL_BANK_BASE_GRADIENT = 34, FLUVIAL_FLAGS = 35,
-		FLUVIAL_RILL = 36, FLUVIAL_BLOCK = 37, FLUVIAL_LAKE_LAND_BIOME = 38, VALUES = 39;
+		FLUVIAL_RILL = 36, FLUVIAL_BLOCK = 37, FLUVIAL_LAKE_LAND_BIOME = 38, FLUVIAL_CLASS = 39, VALUES = 40;
 	// The parts of FLUVIAL_FLAGS, which also holds the erosion mask.
 	private static final int EROSION_MASK = 1, GORGE_WALL = 2, RIVER_CLIMATE = 4, LANDFORM_SHIFT = 3, TERRACE_SHIFT = 11, WETLAND = 1 << 19;
+	private static final int SURFACE_SHIFT = 20;
+	// The column width uses at most 32 * VALUES bits. The sign bit is free for the chunk's decoration decision.
+	private static final long CLASSIFIED = Long.MIN_VALUE;
 	// In front of a row there is a long for each chunk with the bit where its columns begin and, in the high half, the bits of one column,
 	// and one for each value of the chunk with the lowest value and, in the high half, its first bit in the column and its width.
 	private static final int HEAD_BYTES = Long.BYTES * (1 + VALUES), WIDTH_BITS = 6, WIDTH_MASK = (1 << WIDTH_BITS) - 1;
@@ -43,6 +47,8 @@ final class PackedTile extends Tile {
 	private static final int COLUMNS = 16 * 16;
 	private static final BiomeType[] BIOMES = BiomeType.values();
 	private static final FakeWaterBiomeTarget[] FAKE_WATER_BIOMES = FakeWaterBiomeTarget.values();
+	// The biome code includes zero for null. Store growth above it so both cell bytes round-trip in full.
+	private static final int GROWTH_SHIFT = Integer.SIZE - Integer.numberOfLeadingZeros(FAKE_WATER_BIOMES.length);
 	private static final Object[] NO_FACTS = { null };
 
 	private final int border;
@@ -75,12 +81,18 @@ final class PackedTile extends Tile {
 				}
 				packer.putChunk(chunkX);
 				// Readers share the handles without a lock, so none is made after the tile is published.
-				this.getChunkReader(chunkX, chunkZ);
+				var chunk = this.getChunkReader(chunkX, chunkZ);
+				chunk.copySites(finished.getChunkReader(chunkX, chunkZ));
 			}
 			this.rows[chunkZ] = packer.endRow();
 		}
 		this.terrains = packer.terrains.toArray(Terrain[]::new);
 		this.facts = packer.facts.size() == 1 ? NO_FACTS : packer.facts.toArray();
+	}
+
+	@Override
+	boolean classified(int relX, int relZ) {
+		return (long) LONGS.get(this.rows[this.own(relZ) >> 4], head(this.own(relX))) < 0;
 	}
 
 	@Override
@@ -126,7 +138,9 @@ final class PackedTile extends Tile {
 		into.weirdness = decimal(row, head, column, WEIRDNESS);
 		into.temperature = decimal(row, head, column, TEMPERATURE);
 		into.moisture = decimal(row, head, column, MOISTURE);
-		into.fakeWaterBiome = named(FAKE_WATER_BIOMES, value(row, head, column, FAKE_WATER_BIOME));
+		int water = value(row, head, column, FAKE_WATER_BIOME);
+		into.fakeWaterBiome = named(FAKE_WATER_BIOMES, water & ((1 << GROWTH_SHIFT) - 1));
+		into.fluvialGrowth = (byte) (water >>> GROWTH_SHIFT);
 		into.beachNoise = decimal(row, head, column, BEACH_NOISE);
 		into.fluvialWaterLevel = decimal(row, head, column, FLUVIAL_WATER_LEVEL);
 		into.fluvialBankBaseHeight = decimal(row, head, column, FLUVIAL_BANK_BASE_HEIGHT);
@@ -136,11 +150,15 @@ final class PackedTile extends Tile {
 		into.fluvialGorgeWall = (flags & GORGE_WALL) != 0;
 		into.fluvialRiverClimate = (flags & RIVER_CLIMATE) != 0;
 		into.fluvialWetland = (flags & WETLAND) != 0;
+		into.fluvialFlags = (byte) (flags >>> SURFACE_SHIFT);
 		into.fluvialLandform = (byte) (flags >> LANDFORM_SHIFT);
 		into.fluvialTerraceLevel = (byte) (flags >> TERRACE_SHIFT);
 		into.fluvialRill = (RillPlan.Column) this.facts[value(row, head, column, FLUVIAL_RILL)];
 		into.fluvialBlock = (BlockFacts.Column) this.facts[value(row, head, column, FLUVIAL_BLOCK)];
 		into.fluvialLakeLandBiome = (Biome) this.facts[value(row, head, column, FLUVIAL_LAKE_LAND_BIOME)];
+		int section = value(row, head, column, FLUVIAL_CLASS);
+		into.fluvialClass = (short) section;
+		into.fluvialReach = (short) (section >>> 16);
 	}
 
 	@Override
@@ -163,6 +181,20 @@ final class PackedTile extends Tile {
 				scratch.terrain = this.terrains[value(row, head, column, TERRAIN)];
 				scratch.moisture = decimal(row, head, column, MOISTURE);
 			}
+			case TERRITORY -> scratch.macroBiomeId = decimal(row, head, column, MACRO_BIOME_ID);
+			case LAND -> {
+				scratch.fluvialClass = (short) value(row, head, column, FLUVIAL_CLASS);
+				scratch.height = decimal(row, head, column, HEIGHT);
+				scratch.fluvialWaterLevel = decimal(row, head, column, FLUVIAL_WATER_LEVEL);
+			}
+			case FORMATION -> {
+				scratch.terrain = this.terrains[value(row, head, column, TERRAIN)];
+				scratch.terrainRegionId = decimal(row, head, column, TERRAIN_REGION_ID);
+				scratch.terrainRegionCenterX = decimal(row, head, column, TERRAIN_REGION_CENTER_X);
+				scratch.terrainRegionCenterZ = decimal(row, head, column, TERRAIN_REGION_CENTER_Z);
+				scratch.fluvialWetland = (value(row, head, column, FLUVIAL_FLAGS) & WETLAND) != 0;
+			}
+			case WARMTH -> scratch.regionTemperature = decimal(row, head, column, REGION_TEMPERATURE);
 			// These three work out the fake water biome from height and terrain first.
 			case EROSION -> {
 				scratch.height = decimal(row, head, column, HEIGHT);
@@ -175,6 +207,7 @@ final class PackedTile extends Tile {
 				scratch.weirdness = decimal(row, head, column, WEIRDNESS);
 			}
 			case CONTINENT -> {
+				scratch.fluvialLandform = (byte) (value(row, head, column, FLUVIAL_FLAGS) >> LANDFORM_SHIFT);
 				scratch.height = decimal(row, head, column, HEIGHT);
 				scratch.terrain = this.terrains[value(row, head, column, TERRAIN)];
 				scratch.continentEdge = decimal(row, head, column, CONTINENT_EDGE);
@@ -253,7 +286,7 @@ final class PackedTile extends Tile {
 	/** The first bit of a column. */
 	private static int column(byte[] row, int head, int x, int z) {
 		long columns = (long) LONGS.get(row, head);
-		return (int) columns + ((z & 15) << 4 | x & 15) * (int) (columns >>> 32);
+		return (int) columns + ((z & 15) << 4 | x & 15) * (int) ((columns & ~CLASSIFIED) >>> 32);
 	}
 
 	private static int value(byte[] row, int head, int column, int value) {
@@ -282,6 +315,7 @@ final class PackedTile extends Tile {
 		final List<Object> facts = new ArrayList<>(Arrays.asList(NO_FACTS));
 		/** The chunk at hand, the columns of one value together. */
 		private final int[] values = new int[VALUES * COLUMNS];
+		private boolean classified;
 		/** The values that need bits: where they begin in {@link #values}, the lowest one and the width. */
 		private final int[] stored = new int[VALUES], lowest = new int[VALUES], width = new int[VALUES];
 		private final byte[] row;
@@ -330,17 +364,20 @@ final class PackedTile extends Tile {
 			to[WEIRDNESS * COLUMNS + column] = Float.floatToRawIntBits(cell.weirdness);
 			to[TEMPERATURE * COLUMNS + column] = Float.floatToRawIntBits(cell.temperature);
 			to[MOISTURE * COLUMNS + column] = Float.floatToRawIntBits(cell.moisture);
-			to[FAKE_WATER_BIOME * COLUMNS + column] = code(cell.fakeWaterBiome);
+			to[FAKE_WATER_BIOME * COLUMNS + column] = code(cell.fakeWaterBiome) | (cell.fluvialGrowth & 255) << GROWTH_SHIFT;
 			to[BEACH_NOISE * COLUMNS + column] = Float.floatToRawIntBits(cell.beachNoise);
 			to[FLUVIAL_WATER_LEVEL * COLUMNS + column] = Float.floatToRawIntBits(cell.fluvialWaterLevel);
 			to[FLUVIAL_BANK_BASE_HEIGHT * COLUMNS + column] = Float.floatToRawIntBits(cell.fluvialBankBaseHeight);
 			to[FLUVIAL_BANK_BASE_GRADIENT * COLUMNS + column] = Float.floatToRawIntBits(cell.fluvialBankBaseGradient);
 			to[FLUVIAL_FLAGS * COLUMNS + column] = (cell.erosionMask ? EROSION_MASK : 0) | (cell.fluvialGorgeWall ? GORGE_WALL : 0)
 				| (cell.fluvialRiverClimate ? RIVER_CLIMATE : 0) | (cell.fluvialLandform & 0xFF) << LANDFORM_SHIFT
-				| (cell.fluvialTerraceLevel & 0xFF) << TERRACE_SHIFT | (cell.fluvialWetland ? WETLAND : 0);
+				| (cell.fluvialTerraceLevel & 0xFF) << TERRACE_SHIFT | (cell.fluvialWetland ? WETLAND : 0)
+				| (cell.fluvialFlags & 255) << SURFACE_SHIFT;
+			this.classified |= cell.fluvialPlants() && RiverPlants.classified(cell);
 			to[FLUVIAL_RILL * COLUMNS + column] = cell.fluvialRill == null ? 0 : this.fact(cell.fluvialRill);
 			to[FLUVIAL_BLOCK * COLUMNS + column] = cell.fluvialBlock == null ? 0 : this.fact(cell.fluvialBlock);
 			to[FLUVIAL_LAKE_LAND_BIOME * COLUMNS + column] = cell.fluvialLakeLandBiome == null ? 0 : this.lakeLandBiome(cell.fluvialLakeLandBiome);
+			to[FLUVIAL_CLASS * COLUMNS + column] = (cell.fluvialClass & 0xFFFF) | cell.fluvialReach << 16;
 		}
 
 		/** Null is a terrain like any other. */
@@ -392,7 +429,9 @@ final class PackedTile extends Tile {
 				}
 				LONGS.set(this.row, head + Long.BYTES * (1 + value), low & 0xFFFFFFFFL | (long) place << 32);
 			}
-			LONGS.set(this.row, head, (this.at * (long) Byte.SIZE + this.bitCount) | (long) columnBits << 32);
+			LONGS.set(this.row, head, (this.at * (long) Byte.SIZE + this.bitCount) | (long) columnBits << 32
+				| (this.classified ? CLASSIFIED : 0));
+			this.classified = false;
 			this.putColumns(count);
 		}
 

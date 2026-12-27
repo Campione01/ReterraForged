@@ -46,8 +46,8 @@ public final class D223PlanformCrossingCases {
         if (actual != (legacy ? chord : crossings > 0)) throw new AssertionError(name + " guard");
     }
 
-    private static PlanformStream.Line chord(double[] x, double[] z, int first, int last, boolean retained) {
-        var line = new PlanformStream.Line();
+    private static PlanformGeometry.Line chord(double[] x, double[] z, int first, int last, boolean retained) {
+        var line = new PlanformGeometry.Line();
         line.a = first;
         line.b = last;
         line.m = 2;
@@ -58,6 +58,6 @@ public final class D223PlanformCrossingCases {
     }
 
     private static boolean crosses(double[] x, double[] z, int a, int b, int c, int d) {
-        return PlanformStream.segmentsCross(x[a], z[a], x[b], z[b], x[c], z[c], x[d], z[d]);
+        return PlanformGeometry.segmentsCross(x[a], z[a], x[b], z[b], x[c], z[c], x[d], z[d]);
     }
 }

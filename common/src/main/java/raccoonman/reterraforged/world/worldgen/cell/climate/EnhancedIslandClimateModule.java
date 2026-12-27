@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell.climate;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.ClimateSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
 import raccoonman.reterraforged.world.worldgen.biome.Humidity;
@@ -17,8 +19,13 @@ import raccoonman.reterraforged.world.worldgen.util.Seed;
  */
 final class EnhancedIslandClimateModule extends ClimateModule {
 
-	EnhancedIslandClimateModule(Seed seed, Continent continent, ControlPoints controlPoints, ClimateSettings climateSettings, Levels levels) {
-		super(seed, continent, controlPoints, climateSettings, levels);
+	EnhancedIslandClimateModule(Seed seed, Continent continent, ControlPoints controlPoints, ClimateSettings climateSettings, Levels levels, @Nullable ContinentalClimate continental) {
+		super(seed, continent, controlPoints, climateSettings, levels, continental);
+	}
+
+	@Override
+	void applyCoast(Cell cell, float x, float z, LastRegion last) {
+		if (cell.terrain != TerrainType.MUSHROOM_FIELDS) super.applyCoast(cell, x, z, last);
 	}
 
 	@Override

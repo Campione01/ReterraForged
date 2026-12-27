@@ -32,6 +32,12 @@ public class Slider extends AbstractSliderButton {
 		this.updateMessage();
 	}
     
+	/** Another end of the range. The slider stands at {@code actual}, or at the nearest end; it does not report that as a change. */
+	public void setMax(double max, float actual) {
+		this.max = Math.max(this.min, max);
+		this.setValue(this.getSliderValue(actual));
+	}
+
     public double getValue() {
     	return this.value;
     }
@@ -45,6 +51,7 @@ public class Slider extends AbstractSliderButton {
 	}
     
     public double getSliderValue(float value) {
+		if (this.max <= this.min) return 0.0D;
     	return (Mth.clamp(value, this.min, this.max) - this.min) / (this.max - this.min);
     }
     
@@ -76,12 +83,14 @@ public class Slider extends AbstractSliderButton {
     	INT {
 			@Override
 			public double scale(double input) {
-				return (int) input;
+				// The way to a position of the slider and back can end just below the whole number it began with.
+				double nearest = Math.rint(input);
+				return Math.abs(input - nearest) < 1.0E-6D ? nearest : (int) input;
 			}
 
 			@Override
 			public String getMessage(double input) {
-				return String.valueOf((int) input);
+				return String.valueOf((int) this.scale(input));
 			}
 		},
     	FLOAT {
@@ -93,6 +102,18 @@ public class Slider extends AbstractSliderButton {
 			@Override
 			public String getMessage(double input) {
 				return String.format("%.3f", input);
+			}
+		},
+		// Whole percent, to the nearest, so that a value set by its number comes back as that number.
+		PERCENT {
+			@Override
+			public double scale(double input) {
+				return Math.round(input);
+			}
+
+			@Override
+			public String getMessage(double input) {
+				return Math.round(input) + "%";
 			}
 		};
     	

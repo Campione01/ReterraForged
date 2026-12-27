@@ -298,7 +298,7 @@ public final class WorldFluvialBundleVerifier {
 		if (ref == null) return RillPlan.EMPTY;
 		try (var input = source.open(ref.key().fileName())) {
 			return ArtifactStreams.readVerified(input, ref.key(), codecs, bound(ref, limits),
-				new RillPlanArtifact(ref.key(), island.domainId(), island.storedFormHash()), header -> requireEnvelope(ref, header));
+				RillPlanArtifact.forLandmass(ref.key(), island.domainId(), island.storedFormHash(), island.ownedBox()), header -> requireEnvelope(ref, header));
 		}
 	}
 
@@ -363,10 +363,9 @@ public final class WorldFluvialBundleVerifier {
 			ArtifactKey rills = island.rills();
 			if (rills != null) {
 				try (var input = source.open(rills.fileName())) {
-					ArtifactStreams.readVerified(input, rills, codecs, limits, new RillPlanArtifact(rills, island.domainId(), island.storedFormHash()),
-						header -> {
-							if (header.codec() != CompressionCodec.NONE) throw new IOException("World fluvial rill envelope must use NONE");
-						});
+					ArtifactStreams.readVerified(input, rills, codecs, limits, RillPlanArtifact.forIsland(island), header -> {
+						if (header.codec() != CompressionCodec.NONE) throw new IOException("World fluvial rill envelope must use NONE");
+					});
 				}
 			}
 		}

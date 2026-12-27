@@ -117,7 +117,7 @@ class BankSectionReadTest {
     }
 
     /** A winding river of short links with a cascade, and a narrow one beside it that runs lower. */
-    private static FluvialReader windingRivers(ReadParameters rp, float level) {
+    private static FluvialReader windingRivers(ReadParameters rp, float level, boolean uneven) {
         int n = 44, small = 12;
         float[] x = new float[n + small], z = new float[n + small], water = new float[n + small], depth = new float[n + small];
         float[] width = new float[n + small];
@@ -140,7 +140,8 @@ class BankSectionReadTest {
         Arrays.setAll(pairs, i -> i % segments < n - 1 ? i % segments : i % segments + 1);
         var vectors = ChannelVectors.of(new int[]{0, n, n + small}, x, z, water, depth, width, new int[]{2, 1}, new int[]{-1, -1},
             new byte[]{ChannelVectors.END_OCEAN, ChannelVectors.END_OCEAN}, new float[0], new int[0], -64, -64, 4, 4, offsets, pairs);
-        return new FluvialReader(new StoredForm(new Header(VERSION, -64, -64, 8, 16, 16, 63, rp), new Tile[]{tile(-1)}, vectors));
+        var form = new StoredForm(new Header(VERSION, -64, -64, 8, 16, 16, 63, rp), new Tile[]{tile(-1)}, vectors);
+        return new FluvialReader(uneven ? form.withRiverTable(RiverSectionTest.uneven(vectors)) : form);
     }
 
     /** A river along z = -10 that falls from 126 to 94 blocks at x = 0, and another one beside it, along {@code higherZ} at 138. */
@@ -261,15 +262,21 @@ class BankSectionReadTest {
 
     @Test
     void anyOrderAndAnyReaderGivesTheSectionOfAllSegments() {
-        sectionOfAllSegments(false);
-        sectionOfAllSegments(true);
+        sectionOfAllSegments(false, false);
+        sectionOfAllSegments(true, false);
     }
 
-    private static void sectionOfAllSegments(boolean held) {
+    @Test
+    void banksOfDifferentHeightLeaveNoSegmentOut() {
+        sectionOfAllSegments(false, true);
+        sectionOfAllSegments(true, true);
+    }
+
+    private static void sectionOfAllSegments(boolean held, boolean uneven) {
         var rp = new ReadParameters();
         rp.c4Hydraulics = rp.confinedTerrainWrites = true;
         rp.heldBetweenRivers = held;
-        try (var high = windingRivers(rp, 120); var low = windingRivers(rp, 100)) {
+        try (var high = windingRivers(rp, 120, uneven); var low = windingRivers(rp, 100, uneven)) {
             var out = new BlockSample();
             var all = new BlockSample();
             int wet = 0, cut = 0, kept = 0;
@@ -289,7 +296,7 @@ class BankSectionReadTest {
                     double distance = Math.sqrt(dx * dx + dz * dz), half = Math.max(0.5 * w, rp.minHalfWidth), edge = distance - half;
                     double cap = rp.sideReach + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
                     nearestWater = Math.min(nearestWater, distance / half);
-                    double top = reader.sectionLevel(q, t) + rp.freeboard;
+                    double top = RiverSection.bankTop(reader, q, t, x, z, reader.sectionLevel(q, t), surface);
                     nearestEdge = Math.min(nearestEdge, edge);
                     if (edge >= cap) continue;
                     DryBankCut.include(all, rp, q, t, edge, surface, top, cap);
@@ -300,8 +307,8 @@ class BankSectionReadTest {
                     double parts = reader.sectionLevel(q, 0) - reader.sectionLevel(q, 1) > 1 ? Math.ceil(length) : 1, part = length / parts;
                     for (double start = 0; start < length - 1e-9; start += part) {
                         double weight = DryBankCut.nearness(beside, along - start, part) * (1 - edge * edge / (cap * cap));
-                        double foot = Math.max(start, Math.min(start + part, along)) / length;
-                        tops += weight * (reader.sectionLevel(q, Math.min(1, foot)) + rp.freeboard);
+                        double foot = Math.min(1, Math.max(start, Math.min(start + part, along)) / length);
+                        tops += weight * RiverSection.bankTop(reader, q, foot, x, z, reader.sectionLevel(q, foot), surface);
                         weights += weight;
                     }
                 }
@@ -367,7 +374,7 @@ class BankSectionReadTest {
             DryBankCut.include(out, rp, 2, 0, 2 + i, 150, 130, 16);
             assertEquals(0, out.highSegment);
             assertEquals(2, out.lowSegment);
-            y[i] = Math.max(out.highBound, DryBankCut.lower(out, i == 0 ? 99 : Double.NEGATIVE_INFINITY, rp));
+            y[i] = Math.max(out.highBound, DryBankCut.lower(out, i == 0 ? 100 : Double.NEGATIVE_INFINITY));
         }
         assertEquals(102, y[0], 1e-10);
         assertEquals(130 - 192.0 / 13, y[1], 1e-10);
@@ -386,7 +393,7 @@ class BankSectionReadTest {
             assertEquals(0, out.highSegment);
             assertEquals(2, out.lowSegment);
             double reverse = 130 - slope * 3 * 16 / 13;
-            assertEquals(reverse, DryBankCut.lower(out, Double.NEGATIVE_INFINITY, rp));
+            assertEquals(reverse, DryBankCut.lower(out, Double.NEGATIVE_INFINITY));
             assertEquals(slope == 4, reverse > out.highBound);
         }
     }
@@ -410,8 +417,8 @@ class BankSectionReadTest {
         var out = new BlockSample();
         DryBankCut.begin(out, 81);
         DryBankCut.include(out, rp, 0, 0, 0.25, 81, 63, 20);
-        assertEquals(17.625, DryBankCut.toe(out, rp, 81, 62));
-        assertEquals(0, DryBankCut.toe(out, rp, 81, 82));
+        assertEquals(17.625, DryBankCut.toe(out, 81, 63));
+        assertEquals(0, DryBankCut.toe(out, 81, 83));
         assertEquals(0, DryBankCut.contact(110, 63, 16, 16, 1.5));
         assertEquals(0.1875, DryBankCut.contact(110, 63, 15.5, 16, 1.5));
     }
@@ -431,7 +438,7 @@ class BankSectionReadTest {
         DryBankCut.include(out, rp, 0, 0, 1, 120, 105, 20);
         DryBankCut.include(out, rp, 1, 0, 14, 120, 45, 25);
         assertEquals(1, out.highSegment);
-        assertEquals(13.5, DryBankCut.toe(out, rp, 120, 104));
+        assertEquals(13.5, DryBankCut.toe(out, 120, 105));
     }
 
     @Test
@@ -444,12 +451,12 @@ class BankSectionReadTest {
         var out = new BlockSample();
         DryBankCut.begin(out, 160);
         DryBankCut.include(out, rp, 0, 0, 0, 160, 100, 24);
-        assertEquals(60, DryBankCut.section(out, rp, 160, 1, 99, complete, e, 0, 0, 8, header, (x,z) -> complete));
+        assertEquals(60, DryBankCut.section(out, rp, 160, 1, 100, complete, e, 0, 0, 8, header, (x,z) -> complete));
         // The first missing cell is across a tile seam, offset three. The
         // edge of its nearest-cell square is 2.5 mesh spacings from here.
         int adjacent = (64 + APRON_LO) * EDGE + 1 + APRON_LO;
         var boundary = tile(adjacent);
-        assertEquals(58.5, DryBankCut.section(out, rp, 160, 1, 99, complete, e, 0, 0, 8, header, (x,z) -> boundary));
+        assertEquals(58.5, DryBankCut.section(out, rp, 160, 1, 100, complete, e, 0, 0, 8, header, (x,z) -> boundary));
     }
 
     @Test
@@ -463,7 +470,7 @@ class BankSectionReadTest {
         DryBankCut.begin(out, 160);
         DryBankCut.include(out, rp, 0, 0, 0, 160, 100, 24);
         // Half a cell off the node, the missing square begins two spacings away.
-        assertEquals(46.5, DryBankCut.section(out, rp, 160, 1, 99, partial, e, -0.5, 0, 8, header, (x, z) -> partial));
+        assertEquals(46.5, DryBankCut.section(out, rp, 160, 1, 100, partial, e, -0.5, 0, 8, header, (x, z) -> partial));
     }
 
     @Test

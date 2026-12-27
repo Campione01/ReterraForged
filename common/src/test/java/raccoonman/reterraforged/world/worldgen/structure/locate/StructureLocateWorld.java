@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -70,6 +71,7 @@ import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.storage.LevelStorageSource;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
@@ -120,6 +122,14 @@ final class StructureLocateWorld implements AutoCloseable {
 	 * @param folder an empty one
 	 */
 	StructureLocateWorld(Path folder) throws Exception {
+		this(folder, true);
+	}
+
+	StructureLocateWorld(Path folder, boolean realistic) throws Exception {
+		this(folder, realistic, preset -> {});
+	}
+
+	StructureLocateWorld(Path folder, boolean realistic, Consumer<Preset> configure) throws Exception {
 		TestContexts.bootstrapMinecraft();
 		var packs = ServerPacksSource.createVanillaTrustedRepository();
 		packs.reload();
@@ -138,9 +148,10 @@ final class StructureLocateWorld implements AutoCloseable {
 			.forEach((name, members) -> tags.put(TagKey.create(Registries.BIOME, name), List.copyOf(members)));
 		biomes.bindTags(tags);
 
-		var preset = TestContexts.preset();
+		var preset = realistic ? TestContexts.preset() : TestContexts.preset().forNewWorld();
+		configure.accept(preset);
 		this.context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), (int) SEED, TestContexts.TILE_SIZE,
-			TestContexts.BATCH_COUNT, false, this.hydrology);
+			TestContexts.BATCH_COUNT, false, realistic ? this.hydrology : null);
 		this.nowhere = biomes.getHolderOrThrow(Biomes.THE_VOID);
 		var climates = new ArrayList<Pair<Climate.ParameterPoint, Holder<Biome>>>(this.registries.registryOrThrow(
 			Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD).parameters().values());

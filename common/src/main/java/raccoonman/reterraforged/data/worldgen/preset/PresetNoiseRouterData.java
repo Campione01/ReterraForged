@@ -54,8 +54,8 @@ public class PresetNoiseRouterData {
         ctx.register(remapKey(NoiseRouterData.RIDGES), RTFDensityFunctions.cell(CellSampler.Field.WEIRDNESS));
 
         DensityFunction height = NoiseRouterData.registerAndWrap(ctx, HEIGHT, RTFDensityFunctions.cell(CellSampler.Field.HEIGHT));
-        DensityFunction offset = NoiseRouterData.registerAndWrap(ctx, remapKey(NoiseRouterData.OFFSET), DensityFunctions.add(DensityFunctions.constant(NoiseRouterData.GLOBAL_OFFSET - 0.5F), DensityFunctions.mul(RTFDensityFunctions.clampToNearestUnit(height, properties.terrainScaler()), DensityFunctions.constant(2.0D))));
-        ctx.register(remapKey(NoiseRouterData.DEPTH), DensityFunctions.add(DensityFunctions.yClampedGradient(-worldDepth, worldHeight, yGradientRange(-worldDepth), yGradientRange(worldHeight)), offset));
+        DensityFunction offset = NoiseRouterData.registerAndWrap(ctx, remapKey(NoiseRouterData.OFFSET), offset(height, properties));
+        ctx.register(remapKey(NoiseRouterData.DEPTH), depth(offset, properties));
         ctx.register(remapKey(NoiseRouterData.BASE_3D_NOISE_OVERWORLD), DensityFunctions.zero());
         ctx.register(remapKey(NoiseRouterData.JAGGEDNESS), jaggednessPerformanceHack());
                 
@@ -106,6 +106,26 @@ public class PresetNoiseRouterData {
         DensityFunction oreGap = DensityFunctions.noise(noiseParams.getOrThrow(Noises.ORE_GAP));
         return new NoiseRouter(aquiferBarrier, aquiferFluidLevelFloodedness, aquiferFluidLevelSpread, aquiferLava, temperature, vegetation, NoiseRouterData.getFunction(densityFunctions, NoiseRouterData.CONTINENTS), NoiseRouterData.getFunction(densityFunctions, NoiseRouterData.EROSION), climateDepth(caves, depth, y, worldDepth), NoiseRouterData.getFunction(densityFunctions, NoiseRouterData.RIDGES), slideOverworld(DensityFunctions.add(initialDensity, DensityFunctions.constant(UNIT * -90)).clamp(-64.0, 64.0), -worldDepth), finalDensity, oreVeininess, oreVein, oreGap);
 	}
+
+    /**
+     * The depth in the climate of a world with this preset, for whoever has no router of it.
+     *
+     * @param height of the terrain, in a cell's units
+     */
+    public static DensityFunction climateDepth(Preset preset, DensityFunction height) {
+        WorldSettings.Properties properties = preset.world().properties;
+        int bottom = DimensionType.MIN_Y * 2, top = DimensionType.MAX_Y * 2;
+        return climateDepth(preset.caves(), depth(offset(height, properties), properties), DensityFunctions.yClampedGradient(bottom, top, bottom, top), properties.worldDepth);
+    }
+
+    private static DensityFunction offset(DensityFunction height, WorldSettings.Properties properties) {
+        return DensityFunctions.add(DensityFunctions.constant(NoiseRouterData.GLOBAL_OFFSET - 0.5F), DensityFunctions.mul(RTFDensityFunctions.clampToNearestUnit(height, properties.terrainScaler()), DensityFunctions.constant(2.0D)));
+    }
+
+    private static DensityFunction depth(DensityFunction offset, WorldSettings.Properties properties) {
+        int worldHeight = properties.worldHeight, worldDepth = properties.worldDepth;
+        return DensityFunctions.add(DensityFunctions.yClampedGradient(-worldDepth, worldHeight, yGradientRange(-worldDepth), yGradientRange(worldHeight)), offset);
+    }
 
     private static DensityFunction climateDepth(CaveSettings caves, DensityFunction depth, DensityFunction y, int worldDepth) {
         DensityFunction climateDepth = DensityFunctions.add(depth, DensityFunctions.constant(-0.205D));

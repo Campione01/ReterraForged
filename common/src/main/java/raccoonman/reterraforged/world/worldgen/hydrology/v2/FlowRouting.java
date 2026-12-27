@@ -1,5 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
+
 /**
  * Stage 1. Steepest-descent receivers with a fixed per-node dither between the steepest link and its steeper 45-degree
  * neighbour (against the 8-direction bias), the downstream-first stack and rain-weighted area.
@@ -7,15 +11,16 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
  * The stack is a depth-first walk from every outlet (base node with donors) in index order, so each outlet's basin is one
  * contiguous range. Outlets are grouped into a fixed number of chunks; chunks are independent drainage basins, so the
  * sequential passes (area, incision, repair) can run one chunk per task and still give the same bytes for any thread count.
- * Donors are found by scanning the 8 neighbours for a receiver pointing back, so no donor lists are built.
+ * Donors are found by asking the 8 neighbours for a direction pointing back, so no donor lists are built.
  */
 public final class FlowRouting {
     /** Fixed number of outlet chunks; independent of the thread count by design. */
     public static final int CHUNKS = 1024;
 
     private final Lattice lattice;
+    /** The node that takes the flow, -1 for none. Whoever changes it changes the direction with it. */
     public final int[] receiver;
-    /** Direction index of the receiver link, -1 for base nodes. */
+    /** Direction index of the receiver link, -1 without a receiver. {@link #buildStack} finds the links by the directions alone. */
     public byte[] direction;
     /** Nodes in downstream-to-upstream order: every node comes after its receiver. */
     public int[] stack;
@@ -32,6 +37,12 @@ public final class FlowRouting {
     int[] exitScratch;
     /** Great basins of this stack in parts. Only an epoch drainage chooses cuts. */
     final BasinCuts cuts = new BasinCuts();
+
+    private static final VarHandle RISING = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle FALLING = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
+    // Byte k holds the direction that leads back from direction k, the second time as the donors of a cut node have it.
+    private static final long BACK = 0x0302010007060504L, HIDDEN_BACK = BACK | BasinCuts.HIDDEN * 0x0101010101010101L;
+    private static final long LOW_BITS = 0x7f7f7f7f7f7f7f7fL;
 
     /** Index bands in which the outlets are collected in parallel (any number gives the same order). */
     private static final int ROOT_BANDS = 64;
@@ -251,41 +262,74 @@ public final class FlowRouting {
      * in parallel. {@code previousArea} may be null (no node is stable yet).
      */
     public void computeReceivers(ErosionState st, ErosionParameters p, float[] previousArea, int rowFrom, int rowTo) {
+        receivers(st, p, previousArea, rowFrom * lattice.width, rowTo * lattice.width);
+    }
+
+    /** A changed competing slope matters even when dither chose a different neighbour. */
+    public void routeFans(ErosionState st, ErosionParameters p, SolveControl control) {
+        routeFans(st, p, control, st.fans.raised);
+    }
+
+    void routeFans(ErosionState st, ErosionParameters p, SolveControl control, java.util.BitSet raised) {
+        for (int i = raised.nextSetBit(0); i >= 0; i = raised.nextSetBit(i + 1)) {
+            control.check();
+            if (canRouteFan(st, i)) receivers(st, p, null, i, i + 1);
+            for (int offset : lattice.offset) {
+                int donor = i + offset;
+                if ((p.dither > 0 || receiver[donor] == i) && !raised.get(donor) && canRouteFan(st, donor)) {
+                    receivers(st, p, null, donor, donor + 1);
+                }
+            }
+        }
+    }
+
+    // Keep settled lake trees, closed sinks and the inlets deliberately joined to a shore.
+    boolean canRouteFan(ErosionState st, int node) {
+        int next = receiver[node];
+        return next >= 0 && !NodeFlags.fixed(st.flags[node]) && (st.flags[next] & NodeFlags.LAKE) == 0;
+    }
+
+    private void receivers(ErosionState st, ErosionParameters p, float[] previousArea, int from, int to) {
         float[] z = st.z;
         byte[] flags = st.flags;
         int[] off = lattice.offset;
         double[] inv = lattice.inverseDistance;
         double dither = p.dither;
         double areaStable = p.areaStable;
-        int from = rowFrom * lattice.width;
-        int to = rowTo * lattice.width;
+        // The non-epoch belt is routed after the gorge flood has assigned its flat spills. The belt only
+        // cuts, so any link still level is part of that acyclic forest. Every other link will descend.
+        boolean gorgeSpills = previousArea != null && !p.epochFlow && st.gorges != null;
         for (int i = from; i < to; i++) {
             if ((flags[i] & NodeFlags.BASE) != 0) {
                 receiver[i] = -1;
                 direction[i] = -1;
                 continue;
             }
-            float zi = z[i];
-            int best = -1;
-            double bestSlope = 0.0;
-            for (int k = 0; k < 8; k++) {
-                double s = (zi - z[i + off[k]]) * inv[k];
-                if (s > bestSlope) {
-                    bestSlope = s;
-                    best = k;
-                }
-            }
+            if (gorgeSpills && receiver[i] >= 0 && z[i] == z[receiver[i]]) continue;
+            int best = downhill(p, i, z[i], z, i, off, inv, dither > 0.0 && (previousArea == null || previousArea[i] < areaStable));
             if (best < 0) throw new EpochDrainage.InvalidDrainage("node " + i + " has no lower neighbour (pit)");
-            if (dither > 0.0 && (previousArea == null || previousArea[i] < areaStable)) {
-                int left = (best + 7) & 7;
-                int right = (best + 1) & 7;
-                double sl = (zi - z[i + off[left]]) * inv[left];
-                double sr = (zi - z[i + off[right]]) * inv[right];
-                best = spread(p, i, best, bestSlope, sl, sr);
-            }
             receiver[i] = i + off[best];
             direction[i] = (byte) best;
         }
+    }
+
+    /** The same choice on a fan's private window and on the committed ground. Hash the lattice node in both. */
+    static int downhill(ErosionParameters p, int node, float zi, float[] z, int center, int[] off, double[] inv, boolean dither) {
+        int best = -1;
+        double bestSlope = 0.0;
+        for (int k = 0; k < 8; k++) {
+            double s = (zi - z[center + off[k]]) * inv[k];
+            if (s > bestSlope) {
+                bestSlope = s;
+                best = k;
+            }
+        }
+        if (best < 0 || !dither) return best;
+        int left = (best + 7) & 7;
+        int right = (best + 1) & 7;
+        double sl = (zi - z[center + off[left]]) * inv[left];
+        double sr = (zi - z[center + off[right]]) * inv[right];
+        return spread(p, node, best, bestSlope, sl, sr);
     }
 
     /** Builds the stack: outlets in index order, depth-first per outlet, chunks walked in parallel and concatenated in order. */
@@ -304,7 +348,7 @@ public final class FlowRouting {
         outletCount = count;
         int chunks = Math.max(1, Math.min(CHUNKS, rootCount));
         chunkCount = chunks;
-        int cut = cuts.detach(receiver, lattice, parallel.threads() <= 1 ? 0 : cutRoom(st, rootCount, chunks));
+        int cut = cuts.detach(direction, lattice, parallel.threads() <= 1 ? 0 : cutRoom(st, rootCount, chunks));
         try {
             // Each nonempty walk starts at two fixed slots. Workers only claim pages on overflow.
             int firstPages = rootCount == 0 ? 0 : 2 * (chunks + cut);
@@ -316,7 +360,7 @@ public final class FlowRouting {
                 else chunkLength[c] = walk(c, (int) ((long) rootCount * c / chunks), (int) ((long) rootCount * (c + 1) / chunks), -1);
             });
         } finally {
-            cuts.attach(receiver, lattice);
+            cuts.attach(direction, lattice);
         }
         trimPages();
         stackSize = cuts.place(chunks, chunkLength, chunkStart);
@@ -335,12 +379,26 @@ public final class FlowRouting {
         return x >= 0 && z >= 0 && x < lattice.width && z < lattice.height;
     }
 
-    private boolean hasDonor(int node, boolean border) {
-        for (int k = 0; k < 8; k++) {
-            if (border && !inside(lattice, node, k)) continue;
-            if (receiver[node + lattice.offset[k]] == node) return true;
+    /** The directions of the neighbours of a node: byte {@code k} is the one of the neighbour in direction {@code k}. */
+    private long around(int node, boolean border) {
+        byte[] direction = this.direction;
+        if (border) {
+            long links = 0;
+            for (int k = 0; k < 8; k++) {
+                links |= ((inside(lattice, node, k) ? direction[node + lattice.offset[k]] : -1) & 0xffL) << 8 * k;
+            }
+            return links;
         }
-        return false;
+        // Three bytes of three rows. The fourth byte of a load lies on the side where the lattice goes on.
+        int above = (int) RISING.get(direction, node - lattice.width - 1), same = (int) RISING.get(direction, node - 1);
+        int below = (int) FALLING.get(direction, node + lattice.width - 2);
+        return (long) above << 40 | (same & 0xffL) << 32 | (below & 0xffffffL) << 8 | same >>> 16 & 0xffL;
+    }
+
+    /** Bit {@code 8 * k + 7} for every direction {@code k} in which both words have the same byte. */
+    private static long same(long links, long wanted) {
+        long differs = links ^ wanted;
+        return ~((differs & LOW_BITS) + LOW_BITS | differs | LOW_BITS);
     }
 
     /** Outlets of the index band b of ROOT_BANDS equal bands, in index order. */
@@ -350,7 +408,8 @@ public final class FlowRouting {
         int len = 0, w = lattice.width, last = lattice.size - w;
         for (int i = from, x = from % w; i < to; i++, x++) {
             if (x == w) x = 0;
-            if (receiver[i] < 0 && hasDonor(i, x == 0 || x == w - 1 || i < w || i >= last)) stack[from + len++] = i;
+            if (direction[i] >= 0) continue;
+            if (same(around(i, x == 0 || x == w - 1 || i < w || i >= last), BACK) != 0) stack[from + len++] = i;
         }
         bandLength[b] = len;
     }
@@ -383,11 +442,11 @@ public final class FlowRouting {
         pending[PREVIOUS] = pending[NEXT] = -1;
         int full = 0, len = 0;
         int[] off = lattice.offset;
-        int w = lattice.width;
-        int h = lattice.height;
         for (int q = rootFrom; q < rootTo; q++) {
             int top = 0;
             pending[top++] = head < 0 ? stack[q] : head;
+            // Only an outlet can lie on the border of the lattice.
+            boolean border = head < 0 && lattice.onBorder(stack[q]);
             while (true) {
                 if (top == 0) {
                     if (pending[PREVIOUS] < 0) break;
@@ -395,8 +454,10 @@ public final class FlowRouting {
                     pending = pages[pendingPage];
                     top = PAGE;
                 }
-                int node = pending[--top], donorOf = node;
-                if (node == head) donorOf = ~node;
+                int node = pending[--top];
+                long links = around(node, border), donors;
+                border = false;
+                if (node == head) donors = same(links, HIDDEN_BACK);
                 else {
                     if (len == PAGE) {
                         out[NEXT] = overflowPage();
@@ -405,23 +466,14 @@ public final class FlowRouting {
                         len = 0;
                     }
                     out[len++] = node;
+                    donors = same(links, BACK);
+                    // Either all donors of a node are hidden or none is.
+                    if (donors == 0 && same(links, HIDDEN_BACK) != 0) cuts.meet(walk, node, full + len - 1);
                 }
-                boolean hidden = false;
-                boolean edge = receiver[node] < 0 && lattice.onBorder(node);
-                int x = node % w;
-                int zz = node / w;
                 // Push in reverse direction order so donors come off the pending stack in direction order.
-                for (int k = 7; k >= 0; k--) {
-                    if (edge) {
-                        int nx = x + Lattice.DX[k];
-                        int nz = zz + Lattice.DZ[k];
-                        if (nx < 0 || nz < 0 || nx >= w || nz >= h) continue;
-                    }
-                    int j = node + off[k], r = receiver[j];
-                    if (r != donorOf) {
-                        hidden |= r == ~node;
-                        continue;
-                    }
+                while (donors != 0) {
+                    int bit = 63 - Long.numberOfLeadingZeros(donors);
+                    donors ^= 1L << bit;
                     if (top == PAGE) {
                         // A popped page stays attached to this stack until the chunk is done.
                         if (pending[NEXT] < 0) {
@@ -434,9 +486,8 @@ public final class FlowRouting {
                         pending = pages[pendingPage];
                         top = 0;
                     }
-                    pending[top++] = j;
+                    pending[top++] = node + off[bit >>> 3];
                 }
-                if (hidden) cuts.meet(walk, node, full + len - 1);
             }
         }
         return full + len;
@@ -448,6 +499,18 @@ public final class FlowRouting {
     }
 
     void accumulateArea(ErosionState st, RowParallel parallel, double rainMultiplier) {
+        seedArea(st, parallel, rainMultiplier);
+        cuts.upstreamFirst(this, parallel, (c, from, to) -> {
+            for (int k = to - 1; k >= from; k--) {
+                int i = stack[k];
+                int r = receiver[i];
+                if (r >= 0) area[r] += area[i];
+            }
+        });
+    }
+
+    /** The local term, rounded before any donors arrive. Quick can add donors in the sediment traversal. */
+    public void seedArea(ErosionState st, RowParallel parallel, double rainMultiplier) {
         double cell = lattice.cellArea() * rainMultiplier;
         float[] runoff = st.runoff;
         byte[] flags = st.flags;
@@ -455,13 +518,6 @@ public final class FlowRouting {
         parallel.forRows(lattice.height, (a, b) -> {
             for (int i = a * w, e = b * w; i < e; i++) {
                 area[i] = (flags[i] & NodeFlags.BASE) != 0 ? 0f : (float) (cell * runoff[i]);
-            }
-        });
-        cuts.upstreamFirst(this, parallel, (c, from, to) -> {
-            for (int k = to - 1; k >= from; k--) {
-                int i = stack[k];
-                int r = receiver[i];
-                if (r >= 0) area[r] += area[i];
             }
         });
     }

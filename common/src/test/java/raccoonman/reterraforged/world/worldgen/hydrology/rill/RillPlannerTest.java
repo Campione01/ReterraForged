@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
@@ -26,6 +28,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner.Site;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlanner.Survey;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionSolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
@@ -35,6 +38,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
@@ -126,11 +130,17 @@ class RillPlannerTest {
 	@Test
 	void builderPeakIncludesTheLastPartialTrim() {
 		long[] peak = {0};
-		int columns = RillPlan.MAXIMUM_PLANNED_COLUMNS - 1;
+		int capacity = RillPlan.MAXIMUM_PLANNED_COLUMNS;
+		int columns = capacity - 1;
+		// The directory is gone during the trim, but both coordinate arrays and the full value array coexist.
+		// Creek steps use a seventeenth bit, so the builder now needs an int per step.
+		long coordinates = RillPlanner.arrayBytes((long) capacity * Long.BYTES);
+		long trimmed = RillPlanner.arrayBytes((long) columns * Long.BYTES);
+		long values = RillPlanner.arrayBytes((long) capacity * (RiverPieces.CREEKS.on() ? Integer.BYTES : Short.BYTES));
 		try (var builder = new RillPlan.Builder(bytes -> peak[0] = Math.max(peak[0], bytes))) {
 			for (int z = 0; z < columns; z++) builder.put(z, new RillPlan.Column(0, z, 80, 81));
 			var plan = builder.finish();
-			assertEquals(11_520_096L, peak[0]);
+			assertEquals(coordinates + trimmed + values, peak[0]);
 			assertEquals(peak[0], RillPlan.actualBuilderBytes(columns));
 			assertEquals(peak[0], RillPlan.aprioriBuilderBytes());
 			assertTrue(RillPlan.actualBuilderBytes(columns + 1) < peak[0]);
@@ -138,8 +148,9 @@ class RillPlannerTest {
 		}
 		assertEquals(0L, RillPlan.actualBuilderBytes(0));
 		assertEquals(0L, RillPlan.actualResultBytes(0));
-		assertEquals(7_680_176L, RillPlan.aprioriResultBytes());
-		assertThrows(IllegalArgumentException.class, () -> RillPlan.actualBuilderBytes(640_001));
+		// The immutable plan always stores ints and retains the plan and list shells.
+		assertEquals(48L + 64L + coordinates + RillPlanner.arrayBytes((long) capacity * Integer.BYTES), RillPlan.aprioriResultBytes());
+		assertThrows(IllegalArgumentException.class, () -> RillPlan.actualBuilderBytes(capacity + 1));
 	}
 
 	@Test
@@ -710,6 +721,246 @@ class RillPlannerTest {
 		assertEquals(1, alreadyWet.metrics().visibleOutlets());
 		assertEquals(0, alreadyWet.metrics().requiredOutlets());
 		assertTrue(alreadyWet.plan().isEmpty());
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void anOverflowFindsTheDrawnSegmentSixWidthsFromItsLatticeNode() {
+		Fixture fixture = new Fixture();
+		var solved = overflowFixture(fixture);
+		var river = solved.network.streams.getFirst();
+		double moved = 9 * SPACING - 6 * river.width[0];
+		river.x = new double[] { moved, moved };
+		Survey survey = overflowSurvey(100, 0, (int) moved);
+		String key = "rtf.fluvial." + RiverPieces.BENDS.key();
+		String before = System.setProperty(key, "false");
+		try {
+			// A lake overflow follows the surveyed receiving bank even when the bends pass did not draw it.
+			var withoutBends = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(1, withoutBends.metrics().requiredOutlets());
+			assertEquals(1, withoutBends.metrics().fittedOutlets());
+			System.setProperty(key, "true");
+			var result = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(withoutBends, result);
+			assertEquals(1, result.metrics().requiredOutlets());
+			assertEquals(1, result.metrics().fittedOutlets());
+			assertEquals(0, result.witnesses().outlet().toStream());
+			assertEquals((int) moved, result.witnesses().outlet().endX());
+			assertNull(result.plan().at((int) moved, Z));
+			assertAllColumnsContained(result, survey);
+		} finally {
+			if (before == null) System.clearProperty(key);
+			else System.setProperty(key, before);
+		}
+	}
+
+	@Test
+	void aLakeAndATarnCanEndOnTheirRiversForkButNotOnAnotherJoin() {
+		Fixture fixture = new Fixture();
+		var solved = overflowFixture(fixture);
+		var arm = new ChannelNetwork.Stream();
+		arm.nodes = new int[0];
+		arm.receivingStream = 0;
+		arm.joinStation = 1;
+		arm.x = new double[] { 72, 54, 54, 72 };
+		arm.z = new double[] { Z - 24, Z - 18, Z + 18, Z + 24 };
+		arm.width = new double[] { 3, 3, 3, 3 };
+		solved.network.streams.add(arm);
+		Survey straight = overflowSurvey(100, 1, 54);
+		Survey survey = (x, z) -> x == 53 && z == Z + 1 ? straight.at(54, z) : straight.at(x, z);
+		arm.forkStation = 0;
+		var result = RillPlanner.plan(fixture.input, solved, survey);
+		assertEquals(1, result.metrics().fittedOutlets());
+		assertEquals(1, result.witnesses().outlet().toStream());
+		assertAllColumnsContained(result, survey);
+		Survey foreign = (x, z) -> x == 53 && z == Z + 1 ? new Site(98, 100, -1, 2, true) : straight.at(x, z);
+		assertEquals(0, RillPlanner.plan(fixture.input, solved, foreign).metrics().fittedOutlets());
+
+		// Below the ordinary freeboard limit only the highland spillway can fit a path.
+		fixture.input.erodibility[node(5, ROW)] = Drivers.MOUNTAIN;
+		fixture.state.lakeLevel[0] = 72;
+		Survey highland = overflowSurvey(72, 1, 54);
+		var tarn = RillPlanner.plan(fixture.input, solved, highland);
+		assertEquals(1, tarn.metrics().fittedOutlets());
+		assertEquals(1, tarn.witnesses().outlet().toStream());
+		assertEquals(1, tarn.lakeConnections().getFirst().geometry().receiverPool().stream());
+		assertAllColumnsContained(tarn, highland);
+
+		arm.forkStation = -1;
+		assertEquals(1, RillPlanner.plan(fixture.input, solved, overflowSurvey(72, 0, 72)).metrics().fittedOutlets());
+		assertEquals(0, RillPlanner.plan(fixture.input, solved, overflowSurvey(72, 1, 72)).metrics().fittedOutlets());
+		arm.forkStation = 0;
+		arm.receivingStream = -1;
+		assertEquals(0, RillPlanner.plan(fixture.input, solved, overflowSurvey(72, 1, 72)).metrics().fittedOutlets());
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void onlyTheReceivingRiversDryBankCanCarryTheTarnSpill() {
+		var fixture = new Fixture();
+		fixture.lakes(true);
+		fixture.input.erodibility[node(5, ROW)] = Drivers.MOUNTAIN;
+		fixture.state.lakeLevel[0] = 72;
+		var solved = fixture.solve(1, null);
+		Survey water = overflowSurvey(72, 0, 54);
+		withPiece(RiverPieces.CREEKS, () -> {
+			Survey ownBank = (x, z) -> x == 53 && z == Z ? new Site(72, Site.NO_WATER, -1, 0, true) : water.at(x, z);
+			var result = RillPlanner.plan(fixture.input, solved, ownBank);
+			assertEquals(1, result.metrics().requiredOutlets());
+			assertEquals(1, result.metrics().fittedOutlets());
+			assertEquals(RillPlan.Role.TARN_CREEK, result.plan().at(53, Z).role());
+			assertEquals(54, result.witnesses().outlet().endX());
+			assertAllColumnsContained(result, ownBank);
+			Survey foreign = (x, z) -> x == 53 && z == Z ? new Site(72, Site.NO_WATER, -1, 1, true) : water.at(x, z);
+			var blocked = RillPlanner.plan(fixture.input, solved, foreign);
+			assertEquals(1, blocked.metrics().requiredOutlets());
+			assertEquals(0, blocked.metrics().fittedOutlets());
+			assertTrue(blocked.plan().isEmpty());
+		});
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void aNodeFreeJoinWitnessesOnlyItsOwnLakeEvenWhenItCoversTheDonor() {
+		var fixture = new Fixture();
+		fixture.lakes(true);
+		var solved = fixture.solve(1, null);
+		var join = new ChannelNetwork.Stream();
+		var reach = new ChannelNetwork.Reach();
+		reach.fromLake = 0;
+		reach.stream = solved.network.streams.size();
+		join.reaches = new int[] { solved.network.reaches.size() };
+		join.nodes = reach.nodes = new int[0];
+		join.receivingStream = 0;
+		join.joinStation = 0;
+		join.x = new double[] { 40, 48, 56 };
+		join.z = new double[] { Z, Z, Z };
+		join.width = new double[] { 2, 2, 2 };
+		solved.network.reaches.add(reach);
+		solved.network.streams.add(join);
+		Survey survey = (x, z) -> {
+			if (z != Z || x < 36 || x > 56) return dry(105, false);
+			return x < 40 ? new Site(97, 100, 0, -1, true) : new Site(98, 100, -1, reach.stream, true);
+		};
+		withPiece(RiverPieces.STARTS, () -> {
+			var connected = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(1, connected.metrics().visibleOutlets());
+			assertEquals(0, connected.metrics().requiredOutlets());
+			var contact = connected.lakeConnections().getFirst();
+			assertTrue(contact.alreadyWet());
+			assertEquals(39, contact.witness().startX());
+			assertEquals(40, contact.witness().endX());
+			assertEquals(reach.stream, contact.witness().toStream());
+			assertTrue(connected.plan().isEmpty());
+			reach.fromLake = 1;
+			var other = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(0, other.metrics().visibleOutlets());
+			assertEquals(1, other.metrics().requiredOutlets());
+			assertTrue(other.lakeConnections().isEmpty());
+		});
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void aWetContactFoundOnlyOnRetryIsCountedOnceAndAClosedLakeNeedsNone() {
+		var fixture = new Fixture();
+		fixture.lakes(true);
+		var solved = fixture.solve(1, null);
+		Survey survey = (x, z) -> {
+			if (x == 40 && z >= Z && z <= Z + 3 || z == Z + 3 && x > 40 && x < 48) return new Site(97, 100, 0, -1, true);
+			if (z == Z + 3 && x >= 48 && x <= 56) return new Site(98, 100, -1, 0, true);
+			return dry(105, false);
+		};
+		withPiece(RiverPieces.STARTS, () -> {
+			var result = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(1, result.metrics().visibleOutlets());
+			assertEquals(0, result.metrics().requiredOutlets());
+			assertEquals(0, result.metrics().fittedOutlets());
+			assertEquals(1, result.lakeConnections().size());
+			assertTrue(result.lakeConnections().getFirst().alreadyWet());
+			assertTrue(result.plan().isEmpty());
+			fixture.state.lakeOutlet[0] = -1;
+			var closed = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(0, closed.metrics().visibleOutlets());
+			assertEquals(0, closed.metrics().requiredOutlets());
+			assertTrue(closed.lakeConnections().isEmpty());
+		});
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void aRoundedDryDonorNeedsConnectedLakeWaterAtTheIndexedOutlet() {
+		var fixture = new Fixture();
+		fixture.lakes(true);
+		var solved = fixture.solve(1, null);
+		Survey survey = (x, z) -> {
+			if (z != Z || x < 40 || x > 56) return dry(104, false);
+			if (x == 40) return dry(101, true);
+			if (x <= 47) return new Site(98, 100, 0, -1, true);
+			if (x >= 54) return new Site(98, 100, -1, 0, true);
+			return dry(100, true);
+		};
+		withPiece(RiverPieces.STARTS, () -> {
+			var result = RillPlanner.plan(fixture.input, solved, survey);
+			assertEquals(1, result.metrics().fittedOutlets());
+			assertEquals(47, result.witnesses().outlet().startX());
+			assertEquals(54, result.witnesses().outlet().endX());
+			assertAllColumnsContained(result, survey);
+			var isolated = RillPlanner.plan(fixture.input, solved, (x, z) -> x == 45 ? dry(104, false) : survey.at(x, z));
+			assertEquals(1, isolated.metrics().requiredOutlets());
+			assertEquals(0, isolated.metrics().fittedOutlets());
+			assertTrue(isolated.plan().isEmpty());
+		});
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void waterCanLeaveThroughAChannelWithLevelBanksButNotAcrossALowerShelf() {
+		var fixture = new Fixture();
+		fixture.lakes(true);
+		var solved = fixture.solve(1, null);
+		Survey water = overflowSurvey(100, 0, 54);
+		withPiece(RiverPieces.CREEKS, () -> {
+			Survey level = (x, z) -> x == 49 && Math.abs(z - Z) == 1 ? dry(100, true) : water.at(x, z);
+			var result = RillPlanner.plan(fixture.input, solved, level);
+			assertEquals(1, result.metrics().fittedOutlets());
+			assertEquals(100, result.plan().at(49, Z).waterY());
+			assertNull(result.plan().at(49, Z - 1));
+			Survey low = (x, z) -> x == 49 && Math.abs(z - Z) == 1 ? dry(99, false) : water.at(x, z);
+			assertEquals(0, RillPlanner.plan(fixture.input, solved, low).metrics().fittedOutlets());
+		});
+	}
+
+	private static void withPiece(RiverPieces piece, Runnable check) {
+		String key = "rtf.fluvial." + piece.key();
+		String before = System.setProperty(key, "true");
+		try {
+			check.run();
+		} finally {
+			if (before == null) System.clearProperty(key);
+			else System.setProperty(key, before);
+		}
+	}
+
+	private static HydrologySolver.Detailed overflowFixture(Fixture fixture) {
+		fixture.lakes(true);
+		fixture.routing.area[node(7, ROW)] = fixture.routing.area[node(8, ROW)] = 0;
+		var solved = fixture.solve(1, null);
+		var river = solved.network.streams.getFirst();
+		assertEquals(node(9, ROW), river.nodes[0]);
+		river.x = new double[] { 72, 72 };
+		river.z = new double[] { Z - 24, Z + 24 };
+		river.width = new double[] { 3, 3 };
+		return solved;
+	}
+
+	private static Survey overflowSurvey(int level, int stream, int bank) {
+		return (x, z) -> {
+			if (z == Z && x >= 40 && x <= 42) return new Site(level - 2, level, 0, -1, true);
+			if (Math.abs(z - Z) <= 1 && x >= bank && x <= bank + 1) return new Site(level - 2, level, -1, stream, true);
+			if (z == Z && x >= 43 && x < bank) return dry(level, true);
+			return dry(level + 3, false);
+		};
 	}
 
 	@Test

@@ -63,7 +63,7 @@ public final class TerraceFixtures {
         check("floor step above 255 is stored without wrap", wide.step(0) == 300, "step " + wide.step(0));
     }
 
-    private static final class Valley {
+    static final class Valley {
         final Lattice grid = new Lattice(32, 26, 8);
         final ErosionState state;
         final FlowRouting routing = new FlowRouting(grid);
@@ -421,7 +421,7 @@ public final class TerraceFixtures {
         HydrologyInput in = GateFixtures.input(island, 1, false, null, null);
         in.read.set("riserWidth", "9");
         HydrologySolver.Detailed d = HydrologySolver.solveDetailed(in);
-        check("terraces off reproduces the pinned flat fixture", GateFixtures.PINNED_ISLAND.equals(d.result.contentHash)
+        check("terraces off reproduces the pinned flat fixture", GateFixtures.PINNED_ISLAND.equals(GateFixtures.legacyHash(d.result.stored))
             && d.state.floorRecord == null && d.network.terraces == null
             && d.result.stored.header.read.riserWidth == 5.0, d.result.contentHash);
     }

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -14,11 +15,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities.World;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
@@ -35,11 +39,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Fluvial
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 
 class SealedLandmassStoreTest {
 	private static final FluvialRepository.Identity REPOSITORY = StoreLandmasses.identity();
 	private static final ArtifactFingerprint BINDING = ArtifactFingerprint.hashUtf8("initial binding");
 	private static final IslandDomainFingerprint DOMAIN = new IslandDomainFingerprint(ArtifactFingerprint.hashUtf8("canonical domain").value());
+	private static final int OLDER_PRODUCER = StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
+	private static final ArtifactFingerprint OLDER_SETTINGS = ArtifactFingerprint.hashUtf8("the settings as that build hashed them");
 	@TempDir Path root;
 
 	@Test
@@ -106,41 +113,146 @@ class SealedLandmassStoreTest {
 	void anOlderWorldOpensOnlyWithTheSettingsOfItsBuild() throws Exception {
 		opensOnlyWithItsSettings(StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION);
 		opensOnlyWithItsSettings(StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION);
+		opensOnlyWithItsSettings(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION);
+		opensOnlyWithItsSettings(StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION);
 	}
 
 	private void opensOnlyWithItsSettings(int producer) throws Exception {
-		var settings = ArtifactFingerprint.hashUtf8("the settings as that build hashed them");
+		var settings = OLDER_SETTINGS;
 		var today = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
-		LandmassStore.OlderWorldSettings older = number -> number == producer ? settings : null;
+		IntFunction<World> older = projections(today, producer, settings);
 		Path root = this.root.resolve("older" + producer);
 		byte[] newer = LandmassStore.createSealed(root, REPOSITORY.withSettings(settings), StoreLandmasses.NODE_BUDGET,
 			new WorldRecord.Seal(today.withShaping(settings), BINDING)).finish().serialize();
 		// This build never writes the older settings.
-		assertOtherSettings(root, today, older);
+		assertOtherSettings(root, older);
 		byte[] record = begunBy(producer, newer);
 		Path recordFile = Files.write(LandmassStore.directory(root).resolve(WorldRecord.FILE_NAME), record);
-		LandmassStore store = LandmassStore.openSealed(root, REPOSITORY, DOMAIN, today, older, ignored -> {});
+		LandmassStore store = LandmassStore.openSealed(root, DOMAIN, older, ignored -> {});
 		assertEquals(producer, store.world().prodAlgorithmVersion());
 		assertEquals(REPOSITORY.withSettings(settings), store.identity());
 		assertArrayEquals(record, store.world().serialize());
 		assertArrayEquals(record, Files.readAllBytes(recordFile));
-		assertOtherSettings(root, today, number -> ArtifactFingerprint.hashUtf8("other settings"));
+		assertOtherSettings(root, projections(today, producer, ArtifactFingerprint.hashUtf8("other settings")));
 
 		// A development build with this build's rules, but still with the older number.
 		Path interim = this.root.resolve("interim" + producer);
 		byte[] current = LandmassStore.createSealed(interim, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(today, BINDING)).finish().serialize();
 		Files.write(LandmassStore.directory(interim).resolve(WorldRecord.FILE_NAME), begunBy(producer, current));
-		assertOtherSettings(interim, today, older);
+		assertOtherSettings(interim, older);
 	}
 
-	private static void assertOtherSettings(Path root, FluvialTransportIdentity today, LandmassStore.OlderWorldSettings older) {
+	/** The land geometry is on the disk long before its landmass, which the game may never finish and which may be refused. */
+	@Test
+	void anOlderWorldIsMarkedBeforeTheFirstGeometryOfThisBuild() throws Exception {
+		beginOlderWorld(this.root);
+		LandmassStore store = openOlderWorld(this.root);
+		var geometry = GeodesicCheckpointProcess.regions(REPOSITORY.seed(), DOMAIN).a();
+		Path mark = store.directory().resolve(NewerLandmassMark.FILE_NAME), file = store.directory().resolve(geometry.key().fileName());
+		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) {
+			assertTrue(index.findPoint(0, 0).isEmpty());
+			assertFalse(Files.exists(mark), "a world that is only read is not marked");
+
+			// A mark that cannot be written, then no geometry either.
+			Path obstacle = Files.createDirectories(mark.resolve("obstacle"));
+			assertThrows(IOException.class, () -> index.publish(geometry));
+			assertFalse(Files.exists(file));
+			Files.delete(obstacle);
+			Files.delete(mark);
+
+			index.probe(stage -> { throw new CancellationException("the game stops at " + stage); });
+			assertEquals("the game stops at GEOMETRY_VERIFIED", assertThrows(CancellationException.class, () -> index.publish(geometry)).getMessage());
+		}
+		assertTrue(Files.isRegularFile(file));
+		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, NewerLandmassMark.read(store.directory()));
+
+		Path current = this.root.resolve("current");
+		var today = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
+		LandmassStore.createSealed(current, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(today, BINDING)).finish();
+		LandmassStore own = LandmassStore.openSealed(current, REPOSITORY, DOMAIN, today, ignored -> {});
+		try (var index = own.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { index.publish(geometry); }
+		assertTrue(Files.isRegularFile(own.directory().resolve(geometry.key().fileName())));
+		assertFalse(Files.exists(own.directory().resolve(NewerLandmassMark.FILE_NAME)), "a world of this build needs no mark");
+	}
+
+	/** A page that is gone is built again without any new landmass, and the build that began the world would find a form it does not know. */
+	@Test
+	void anOlderWorldIsMarkedBeforeAPageIsBuiltAgain() throws Exception {
+		beginOlderWorld(this.root);
+		LandmassStore first = openOlderWorld(this.root);
+		var geometry = GeodesicCheckpointProcess.regions(REPOSITORY.seed(), DOMAIN).a();
+		try (var index = first.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { index.publish(geometry); }
+		// The older build that stored this geometry knew no mark.
+		Path mark = first.directory().resolve(NewerLandmassMark.FILE_NAME), page = GeodesicCheckpointProcess.page(first.directory(), 0, 0);
+		Files.delete(mark);
+
+		var land = GeodesicCheckpointProcess.A_START;
+		LandmassStore store = openOlderWorld(this.root);
+		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { assertTrue(index.findPoint(land.x(), land.z()).isPresent()); }
+		assertFalse(Files.exists(mark), "a world whose pages are only read is not marked");
+
+		Files.delete(page);
+		Path obstacle = Files.createDirectories(mark.resolve("obstacle"));
+		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) {
+			assertThrows(IOException.class, () -> index.findPoint(land.x(), land.z()));
+			assertFalse(Files.exists(page), "no mark, then no page");
+			Files.delete(obstacle);
+			Files.delete(mark);
+			assertTrue(index.findPoint(land.x(), land.z()).isPresent());
+		}
+		assertTrue(Files.isRegularFile(page));
+		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, NewerLandmassMark.read(store.directory()));
+	}
+
+	/** The geometry of a landmass can be a file of the build that began the world. Then no file of this build comes before the landmass. */
+	@Test
+	void anOlderWorldIsMarkedBeforeALandmassWhoseGeometryIsThereAlready() throws Exception {
+		beginOlderWorld(this.root);
+		LandmassStore first = openOlderWorld(this.root);
+		var geometry = GeodesicCheckpointProcess.regions(REPOSITORY.seed(), DOMAIN).a();
+		try (var index = first.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { index.publish(geometry); }
+		Path mark = first.directory().resolve(NewerLandmassMark.FILE_NAME);
+		Files.delete(mark);
+
+		LandmassStore store = openOlderWorld(this.root);
+		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { assertEquals(geometry.key(), index.publish(geometry)); }
+		assertFalse(Files.exists(mark));
+		store.probe((step, id) -> { throw new CancellationException("the game stops at " + step); });
+		PreparedLandmass prepared = StoreLandmasses.solve(0, 0);
+		var stopped = assertThrows(CancellationException.class,
+			() -> store.commit(prepared, List.of(geometry.key()), HydrologyParallelism.direct(), () -> false));
+		assertEquals("the game stops at BEGIN", stopped.getMessage());
+		assertEquals(LandmassStore.State.ABSENT, store.lookup(prepared.details().domainId()).state());
+		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, NewerLandmassMark.read(store.directory()));
+		var keys = StoredFormFiles.keys(REPOSITORY.seed(), REPOSITORY.inputFingerprint(), REPOSITORY.settingsFingerprint(),
+			prepared.details().domainId(), prepared.stored().header, prepared.storedFormHash());
+		for (var key : List.of(keys.raster(), keys.vectors())) assertFalse(Files.exists(store.directory().resolve(key.fileName())), key.fileName());
+	}
+
+	private static void beginOlderWorld(Path root) throws Exception {
+		byte[] record = LandmassStore.createSealed(root, REPOSITORY.withSettings(OLDER_SETTINGS), StoreLandmasses.NODE_BUDGET,
+			new WorldRecord.Seal(transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION).withShaping(OLDER_SETTINGS), BINDING)).finish().serialize();
+		Files.write(LandmassStore.directory(root).resolve(WorldRecord.FILE_NAME), begunBy(OLDER_PRODUCER, record));
+	}
+
+	private static LandmassStore openOlderWorld(Path root) throws Exception {
+		return LandmassStore.openSealed(root, DOMAIN,
+			projections(transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION), OLDER_PRODUCER, OLDER_SETTINGS), ignored -> {});
+	}
+
+	private static IntFunction<World> projections(FluvialTransportIdentity today, int producer, ArtifactFingerprint settings) {
+		return number -> number == StoredFormFiles.PROD_ALGORITHM_VERSION ? new World(REPOSITORY, today)
+			: number == producer ? new World(REPOSITORY.withSettings(settings), today.withShaping(settings)) : null;
+	}
+
+	private static void assertOtherSettings(Path root, IntFunction<World> projections) {
 		var failure = assertThrows(FluvialOverlayUnavailableException.class,
-			() -> LandmassStore.openSealed(root, REPOSITORY, DOMAIN, today, older, ignored -> {}));
+			() -> LandmassStore.openSealed(root, DOMAIN, projections, ignored -> {}));
 		assertEquals(Reason.BOUND_ELSEWHERE, failure.reason(), failure::getMessage);
 		assertEquals(BindingMismatch.Field.SETTINGS, failure.bindingMismatch());
 	}
 
-	private static byte[] begunBy(int producer, byte[] record) throws Exception {
+	static byte[] begunBy(int producer, byte[] record) throws Exception {
 		byte[] older = record.clone();
 		ByteBuffer.wrap(older).putInt(producerOffset(older) + Integer.BYTES, producer);
 		FineOnlyStoreTest.rehash(older);

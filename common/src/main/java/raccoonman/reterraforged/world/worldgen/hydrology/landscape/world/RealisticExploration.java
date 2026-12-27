@@ -117,8 +117,8 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 			List<StartAhead.Player> players = this.motion.sample(samples, this.ticks);
 			if (idleEnabled) {
 				if (players.isEmpty() && emptyWorldAnchor != null) players = List.of(emptyWorldAnchor);
-				if (!players.isEmpty()) this.landscape.startAhead().idlePlayers(players);
-			} else if (!players.isEmpty()) {
+				this.landscape.startAhead().idlePlayers(players);
+			} else {
 				this.landscape.startAhead().players(players);
 			}
 		}
@@ -316,7 +316,10 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 			ServerLevel level = player.serverLevel();
 			if (level.getServer() == server && this.sessionOf(level) == session) {
 				// A mirror shares the owner's block coordinates. A level change still resets motion.
-				samples.add(new PlayerMotion.Sample(player.getUUID(), level, player.getX(), player.getZ()));
+				var vehicle = player.getVehicle();
+				int view = vehicle == null || vehicle.getControllingPassenger() == player
+					? 16 * Math.max(2, Math.min(player.requestedViewDistance(), server.getPlayerList().getViewDistance())) : -1;
+				samples.add(new PlayerMotion.Sample(player.getUUID(), level, player.getX(), player.getZ(), view));
 				session.memoryNotice.tell(player, session.landscape.overlay());
 			} else if (warmNetherReturn && level.dimension() == Level.NETHER) {
 				BlockPos projected = WorldArrivals.projectedNetherExit(level, overworld, player.position());

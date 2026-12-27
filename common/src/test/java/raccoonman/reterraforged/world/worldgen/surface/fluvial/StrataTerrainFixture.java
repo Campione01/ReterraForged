@@ -45,6 +45,7 @@ import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseGeneratorSettings;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseRouterData;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
@@ -81,7 +82,8 @@ final class StrataTerrainFixture {
 		var table = new MultiNoiseBiomeSourceParameterList(MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD, biomes.asLookup());
 		var source = MultiNoiseBiomeSource.createFromPreset(Holder.direct(table));
 		if (ctx.fluvialOverlay() != null) ctx.fluvialOverlay().bindLandTemperature(FluvialLandTemperature.of(source));
-		settings = settings(ctx, vanilla);
+		// TestContexts.noise supplies the same bound noise values as the terrain context.
+		settings = bindMarkers(ctx, presetSettings(ctx.preset, (HolderLookup<Noise>) ctx.noiseLookup, vanilla));
 		generator = new NoiseBasedChunkGenerator(source, Holder.direct(settings));
 		height = LevelHeightAccessor.create(generator.getMinY(), generator.getGenDepth());
 		worldContext = new WorldGenerationContext(generator, height);
@@ -90,19 +92,21 @@ final class StrataTerrainFixture {
 		fluids = fluidPicker(ctx.preset.world().properties);
 	}
 
-	private static NoiseGeneratorSettings settings(GeneratorContext ctx, HolderLookup.Provider vanilla) {
-		// TestContexts.noise supplies the same bound noise values as the terrain context.
-		var noises = (HolderLookup<Noise>) ctx.noiseLookup;
+	/** The settings as the preset writes them into its datapack. */
+	static NoiseGeneratorSettings presetSettings(Preset preset, HolderLookup<Noise> noises, HolderLookup.Provider vanilla) {
 		var registries = new RegistrySetBuilder()
 			.add(Registries.NOISE, c -> vanilla.lookupOrThrow(Registries.NOISE).listElements().forEach(n -> c.register(n.key(), n.value())))
 			.add(RTFRegistries.NOISE, c -> noises.listElements().forEach(n -> c.register(n.key(), n.value())))
 			.add(Registries.DENSITY_FUNCTION, c -> {
 				vanilla.lookupOrThrow(Registries.DENSITY_FUNCTION).listElements().forEach(f -> c.register(f.key(), f.value()));
-				PresetNoiseRouterData.bootstrap(ctx.preset, c);
+				PresetNoiseRouterData.bootstrap(preset, c);
 			})
-			.add(Registries.NOISE_SETTINGS, c -> PresetNoiseGeneratorSettings.bootstrap(ctx.preset, c))
+			.add(Registries.NOISE_SETTINGS, c -> PresetNoiseGeneratorSettings.bootstrap(preset, c))
 			.build(RegistryAccess.EMPTY);
-		var base = registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+		return registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+	}
+
+	private static NoiseGeneratorSettings bindMarkers(GeneratorContext ctx, NoiseGeneratorSettings base) {
 		// Install MixinRandomState's two marker bindings before vanilla wires the seeded noises.
 		var router = base.noiseRouter().mapAll(function -> switch (function) {
 			case CellSampler.Marker marker -> new CellSampler(() -> ctx.lookup, marker.field());

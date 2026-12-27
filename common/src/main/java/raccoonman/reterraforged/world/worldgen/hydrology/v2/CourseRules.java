@@ -90,13 +90,29 @@ public final class CourseRules {
     /** Blocks from its water over which the reader lays the valley side of a river. */
     final double sideReach;
     final ChannelNetwork.Parameters network;
+    final CourseTerrain valley;
 
     CourseRules(ChannelNetwork.Parameters network, double nodeBlocks, ReadParameters read) {
+        this(network, nodeBlocks, read, null);
+    }
+
+    CourseRules(ChannelNetwork.Parameters network, double nodeBlocks, ReadParameters read, CourseTerrain valley) {
+        this.valley = valley;
         this.network = network;
         node = nodeBlocks;
         minHalfWidth = read.minHalfWidth;
         sideReach = read.sideReach;
     }
+
+    private CourseRules(CourseRules rules) {
+        network = rules.network;
+        node = rules.node;
+        minHalfWidth = rules.minHalfWidth;
+        sideReach = rules.sideReach;
+        valley = null;
+    }
+
+    CourseRules withoutMotion() { return new CourseRules(this); }
 
     /** Whether this JVM draws natural courses, the rule since producer 26. */
     public static boolean enabled() {
@@ -132,7 +148,16 @@ public final class CourseRules {
 
     /** Blocks before the end of a tributary over which it is led into a receiver of this width. */
     double join(double receiverWidth) {
+        return valley != null ? CourseApproach.length(receiverWidth) : ordinaryJoin(receiverWidth);
+    }
+
+    double ordinaryJoin(double receiverWidth) {
         return JOIN_WIDTHS * receiverWidth + JOIN_NODES * node;
+    }
+
+    double cut(double width) {
+        if (valley == null) return freeCut(width);
+        return Math.min(freeCut(width), width < 8 ? 1 : width < 24 ? 2 : MAX_FREE_CUT_BLOCKS);
     }
 
     double farArm(double width) {

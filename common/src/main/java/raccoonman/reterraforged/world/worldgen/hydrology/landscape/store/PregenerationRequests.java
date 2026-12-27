@@ -4,7 +4,10 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
+
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
 
 /**
  * {@code pregeneration.requests}: the landmasses a player asked to have computed ahead of exploration and that are not done yet.
@@ -19,11 +22,20 @@ public final class PregenerationRequests {
 	private static final String KIND = "reterraforged-pregeneration-requests";
 
 	/** The landmass at block (x, z), and with a radius above 0 every landmass with land within that many blocks of it. */
-	public record Request(int x, int z, int radiusBlocks) {
+	public record Request(int x, int z, int radiusBlocks, FastMode mode) {
+		public Request(int x, int z, int radiusBlocks) {
+			this(x, z, radiusBlocks, FastMode.PRESET);
+		}
+
 		public Request {
+			Objects.requireNonNull(mode);
 			if (radiusBlocks < 0) {
 				throw new IllegalArgumentException("A pregeneration radius is not negative");
 			}
+		}
+
+		private boolean sameArea(Request other) {
+			return this.x == other.x && this.z == other.z && this.radiusBlocks == other.radiusBlocks;
 		}
 	}
 
@@ -46,15 +58,22 @@ public final class PregenerationRequests {
 	}
 
 	public PregenerationRequests with(Request request) {
-		List<Request> next = new ArrayList<>(this.requests);
-		next.add(request);
+		List<Request> next = new ArrayList<>();
+		boolean replaced = false;
+		for (Request existing : this.requests) {
+			if (existing.sameArea(request)) {
+				if (!replaced) next.add(request);
+				replaced = true;
+			} else next.add(existing);
+		}
+		if (!replaced) next.add(request);
 		return new PregenerationRequests(next, this.unknown);
 	}
 
 	/** Removes the logical request, including any duplicate records from earlier writers. */
 	public PregenerationRequests without(Request request) {
 		List<Request> next = new ArrayList<>(this.requests);
-		next.removeIf(existing -> existing.equals(request));
+		next.removeIf(request::sameArea);
 		return new PregenerationRequests(next, this.unknown);
 	}
 
@@ -68,12 +87,18 @@ public final class PregenerationRequests {
 			List<Request> requests = new ArrayList<>();
 			List<StoreTextFile.Line> unknown = new ArrayList<>();
 			for (StoreTextFile.Line line : content.lines()) {
-				if (line.key().equals("request")) {
+				FastMode mode = switch (line.key()) {
+					case "request" -> FastMode.PRESET;
+					case "requestFull" -> FastMode.STANDARD;
+					case "requestQuick" -> FastMode.FAST;
+					default -> null;
+				};
+				if (mode != null) {
 					String[] parts = line.value().split(",", -1);
 					if (parts.length != 3) {
 						throw new IllegalArgumentException("a request is x,z,radius");
 					}
-					requests.add(new Request(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2])));
+					requests.add(new Request(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), mode));
 				} else {
 					unknown.add(line);
 				}
@@ -88,7 +113,12 @@ public final class PregenerationRequests {
 	void save(Path directory) throws IOException {
 		List<StoreTextFile.Line> lines = new ArrayList<>();
 		for (Request request : this.requests) {
-			lines.add(new StoreTextFile.Line("request", request.x() + "," + request.z() + "," + request.radiusBlocks()));
+			String key = switch (request.mode()) {
+				case PRESET -> "request";
+				case STANDARD -> "requestFull";
+				case FAST -> "requestQuick";
+			};
+			lines.add(new StoreTextFile.Line(key, request.x() + "," + request.z() + "," + request.radiusBlocks()));
 		}
 		lines.addAll(this.unknown);
 		StoreTextFile.write(directory.resolve(FILE_NAME), KIND, VERSION, lines);

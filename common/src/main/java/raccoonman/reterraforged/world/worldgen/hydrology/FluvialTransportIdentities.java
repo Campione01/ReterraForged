@@ -7,6 +7,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import org.jetbrains.annotations.Nullable;
+
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -43,6 +45,17 @@ public final class FluvialTransportIdentities {
 	private FluvialTransportIdentities() {}
 
 	public record StagedPreset(Preset preset, FluvialTransportIdentity identity) {}
+
+	/** Only terrain and shaping follow the producer. All other checks keep the active world's inputs. */
+	public record World(FluvialRepository.Identity repository, FluvialTransportIdentity transport) {
+		public static @Nullable World forProducer(Preset preset, FluvialTransportIdentity active, int producer) {
+			var repository = FluvialRepository.Identity.forProducer(preset, active.seed(), producer);
+			if (repository == null) return null;
+			var transport = new FluvialTransportIdentity(active.seed(), active.dimension(), active.preset(), repository.inputFingerprint(),
+				repository.settingsFingerprint(), active.noiseRegistry(), active.unitsPerNormalized(), active.seaLevel(), active.policy());
+			return new World(repository, transport);
+		}
+	}
 
 	/**
 	 * The directory of a registry's elements in a datapack. The running one is the loader's: NeoForge and Fabric patch

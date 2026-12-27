@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -24,14 +25,16 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.Archipelag
 import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 
 class InlandTerrainBoundsTest {
-    @Test
-    void certifiesAnActiveSubmergedIslandShelfAndRejectsRaisedIslandColumns() {
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void certifiesAnActiveSubmergedIslandShelfAndRejectsRaisedIslandColumns(boolean outline) {
         TestContexts.bootstrapMinecraft();
         var preset = TestContexts.preset();
         var levels = new Levels(256, 63);
         var settings = preset.island();
         settings.islandDensity = 0.9F;
-        var archipelago = new ArchipelagoPopulator(settings, levels, preset.world().controlPoints, 42);
+        if (outline) settings.generationMode = IslandGenerationMode.ENHANCED;
+		var archipelago = new ArchipelagoPopulator(settings, levels, preset.world().controlPoints, 42, outline);
         float floor = levels.water(-20);
         boolean shelf = false, island = false;
         var cell = new Cell.GeometrySample();
@@ -242,16 +245,22 @@ class InlandTerrainBoundsTest {
         }
     }
 
-    private enum Land { SHARP_BORDERS, CROSS_FADE, CROSS_FADE_OF_SCALED_MIXTURES }
+    private enum Land { SHARP_BORDERS, CROSS_FADE, CROSS_FADE_OF_SCALED_MIXTURES, REGIONAL_RELIEF }
 
     @ParameterizedTest
     @EnumSource(Land.class)
     void everyExactColumnLiesWithinTheProvedBounds(Land kind) {
         TestContexts.bootstrapMinecraft();
-        boolean scaled = kind == Land.CROSS_FADE_OF_SCALED_MIXTURES;
+        boolean scaled = kind == Land.CROSS_FADE_OF_SCALED_MIXTURES || kind == Land.REGIONAL_RELIEF;
         var preset = scaled ? TestContexts.withRules(TestContexts.preset(), WorldRules.MIXTURE_SCALES) : TestContexts.preset();
         preset.world().continent.continentSkipping = 0;
         preset.terrain().general.crossFadeRegionBorders = kind != Land.SHARP_BORDERS;
+		if (kind == Land.REGIONAL_RELIEF) {
+			preset.terrain().general.extendedRelief = true;
+			// Keep the same island settings as the scaled mixture case for the land proof count.
+			// Extended shelves with nonzero masks have a separate refusal test in EnhancedIslandsTest.
+			preset.terrain().general.regionalMountainVariation = 1.0F;
+		}
         if (scaled) {
             // This rule gives the mixtures of two landforms the scales of both.
             var terrain = preset.terrain();

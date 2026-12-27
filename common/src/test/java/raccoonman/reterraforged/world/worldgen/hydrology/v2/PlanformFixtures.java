@@ -244,7 +244,7 @@ public final class PlanformFixtures {
         for (int i = 0; i + 1 < n; i++) {
             for (int j = i + 2; j + 1 < n; j++) {
                 if (Math.abs(x[i] - x[j]) > 64.0 && Math.abs(x[i + 1] - x[j]) > 64.0) continue;
-                if (PlanformStream.segmentsCross(x[i], z[i], x[i + 1], z[i + 1], x[j], z[j], x[j + 1], z[j + 1])) count++;
+                if (PlanformGeometry.segmentsCross(x[i], z[i], x[i + 1], z[i + 1], x[j], z[j], x[j + 1], z[j + 1])) count++;
             }
         }
         return count;
@@ -560,15 +560,15 @@ public final class PlanformFixtures {
         boolean[] soft = new boolean[n];
         for (int q = 20; q <= 23; q++) soft[q] = true;
         boolean[] keep = clipped(n, 20, 22);
-        PlanformStream.shortClips(keep, soft.clone(), x, z, w, 2.5);
+        PlanformRelicts.shortClips(keep, soft.clone(), x, z, w, 2.5);
         report("short clip: three clipped vertices in a band 10 wide do not split the loop", kept(keep).equals("0-40"), kept(keep));
         keep = clipped(n, 20, 23);
-        PlanformStream.shortClips(keep, soft.clone(), x, z, w, 2.5);
+        PlanformRelicts.shortClips(keep, soft.clone(), x, z, w, 2.5);
         report("short clip: four clipped vertices split it, a spacing of ground between the bands", kept(keep).equals("0-19 24-40"), kept(keep));
         keep = clipped(n, 20, 22);
         boolean[] hard = soft.clone();
         hard[21] = false;
-        PlanformStream.shortClips(keep, hard, x, z, w, 2.5);
+        PlanformRelicts.shortClips(keep, hard, x, z, w, 2.5);
         report("short clip: with a vertex that cannot be kept the clip is widened downstream to the band width", kept(keep).equals("0-19 24-40"), kept(keep));
 
         Planform.Parameters p = on("rate", "0", "iterations", "40", "relictLife", "4");
@@ -1059,12 +1059,12 @@ public final class PlanformFixtures {
         HydrologySolver.Detailed base = HydrologySolver.solveDetailed(in, false);
         String baseDigest = digest(base.network);
         report("island: the core with the hook and no planform parameters gives the pinned island hash",
-            base.result.contentHash.equals(GateFixtures.PINNED_ISLAND), base.result.contentHash);
+            GateFixtures.legacyHash(base.result.stored).equals(GateFixtures.PINNED_ISLAND), base.result.contentHash);
         HydrologyInput zero = GateFixtures.input(island, 1, false, null, null);
         zero.network.set("planform.migration", "0");
         HydrologySolver.Detailed off = HydrologySolver.solveDetailed(zero, false);
         report("island: migration 0 is the parity run, content hash and every stream array bit for bit",
-            off.result.contentHash.equals(GateFixtures.PINNED_ISLAND) && digest(off.network).equals(baseDigest) && off.network.planformRun == null
+            GateFixtures.legacyHash(off.result.stored).equals(GateFixtures.PINNED_ISLAND) && digest(off.network).equals(baseDigest) && off.network.planformRun == null
                 && off.network.relicts.isEmpty(), off.result.contentHash);
         ChannelNetwork.Parameters np = GateFixtures.input(island, 1, false, null, null).network;
         np.set("planform.migration", "1");

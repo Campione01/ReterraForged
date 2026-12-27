@@ -56,6 +56,11 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
+	public boolean mayWetRiver(int minX, int minZ, int maxX, int maxZ) {
+		return this.owner().mayWetRiver(minX, minZ, maxX, maxZ);
+	}
+
+	@Override
 	public boolean owns(float x, float z) {
 		return this.owner().owns(x, z);
 	}
@@ -102,8 +107,27 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
+	@Nullable
+	public DeltaShore deltaShore(float x, float z) {
+		return this.owner().deltaShore(x, z);
+	}
+
+	@Override
 	public boolean biomeRiverBeds(int x, int z) {
 		return this.owner().biomeRiverBeds(x, z);
+	}
+
+	@Override public boolean riverSurface(int x, int z) { return this.owner().riverSurface(x, z); }
+	@Override public boolean nearMouth(int x, int z) { return this.owner().nearMouth(x, z); }
+
+	@Override
+	public byte riverFlow(int x, int z, Object scratch) {
+		return this.owner().riverFlow(x, z, scratch);
+	}
+
+	@Override
+	public byte plannedRiverFlow(int x, int z, int waterY, int place, Object scratch) {
+		return this.owner().plannedRiverFlow(x, z, waterY, place, scratch);
 	}
 
 	@Override

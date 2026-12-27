@@ -5,27 +5,25 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.ToIntFunction;
 
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialPanel;
 import raccoonman.reterraforged.client.gui.screen.LineBreaking;
 
 /**
- * The strip across the top of a preview: a held failure or a READY result's notice, in the state's colours with its icon, wrapped to
- * at most three lines at the language's line breaks. Text that needs more keeps the rest on the last line, which then scrolls, so
- * nothing is cut off.
+ * The strip across the top of a preview: a held failure or a READY result's notice, wrapped to at most three lines at the language's line
+ * breaks. Text that needs more keeps the rest on the last line, which then scrolls, so nothing is cut off.
  */
 final class PreviewStrip {
 	static final int MAX_LINES = 3;
-	static final int LINE_HEIGHT = FluvialPanel.STRIP_LINE;
-	static final int TEXT_LEFT = FluvialPanel.STRIP_TEXT_X;
-	static final int TEXT_RIGHT = 3;
-	static final int TEXT_TOP = FluvialPanel.STRIP_TEXT_TOP;
+	static final int LINE_HEIGHT = 11;
+	/** Between the text and the edges of the strip. */
+	static final int MARGIN = 4;
+	private static final int GLYPH_HEIGHT = 8;
 
 	private PreviewStrip() {
 	}
 
 	/** How wide the text may be in a strip this wide. */
 	static int textWidth(int width) {
-		return Math.max(1, width - TEXT_LEFT - TEXT_RIGHT);
+		return Math.max(1, width - 2 * MARGIN);
 	}
 
 	/** The lines to draw; only the last may be wider than {@code maxWidth}. */
@@ -43,8 +41,8 @@ final class PreviewStrip {
 		return lines;
 	}
 
-	/** The strip's height for this many lines: 15 for one line and 11 more for each further line. */
+	/** The strip's height for this many lines. */
 	static int height(int lines) {
-		return FluvialPanel.stripHeight(lines);
+		return 2 * MARGIN + (lines - 1) * LINE_HEIGHT + GLYPH_HEIGHT;
 	}
 }

@@ -61,8 +61,8 @@ final class ChannelBanks {
             double px = x0 + tt * ex - x;
             double pz = z0 + tt * ez - z;
             double d = Math.sqrt(px * px + pz * pz);
-            double w = v.width[q] + tt * (v.width[q + 1] - v.width[q]);
-            if (d - Math.max(0.5 * w, rp.minHalfWidth) >= rp.sideReach + bench(rp, w)) continue;
+            double w = RiverSection.width(v, q, tt);
+            if (d - RiverSection.halfWidth(w, rp.minHalfWidth) >= rp.sideReach + bench(rp, w)) continue;
             cap = Math.min(cap, cone(r, q, tt, x, z, out));
             if (tt < 1.0) cap = Math.min(cap, cone(r, q, 1.0, x, z, out));
         }
@@ -70,7 +70,7 @@ final class ChannelBanks {
     }
 
     /**
-     * The bound of {@link #floorCap} from the point at parameter t of segment q: its level + freeboard + leveeSlope per
+     * The bound of {@link #floorCap} from the point at parameter t of segment q: its level + bank + leveeSlope per
      * block of distance from its wetted edge (the cone), so a raised bank does not stand as a face above water beside it.
      * When the point belongs to the stream whose bank floor (out.floorTop, at out.floorE from its own edge) is bounded and
      * lies on the side of its channel (along it or beyond it, seen from the block), the bound is at least that stream's
@@ -92,9 +92,9 @@ final class ChannelBanks {
         double toward = px * out.floorDx + pz * out.floorDz;
         boolean own = streamAt[q] == out.floorStream;
         if (!own && toward > out.floorDx * out.floorDx + out.floorDz * out.floorDz) return Double.POSITIVE_INFINITY;
-        double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
-        double edge = Math.max(0.0, Math.sqrt(px * px + pz * pz) - Math.max(0.5 * w, rp.minHalfWidth));
-        double top = r.effectiveLevel(q, t) + rp.freeboard;
+        double edge = Math.max(0.0, Math.sqrt(px * px + pz * pz) - RiverSection.halfWidth(RiverSection.width(v, q, t), rp.minHalfWidth));
+        double level = r.effectiveLevel(q, t);
+        double top = level + RiverSection.sealRise(r, q, t, x, z, out.floorTop - level);
         double cone = top + rp.leveeSlope * edge;
         if (own) return toward < 0.0 ? cone : Math.max(cone, out.floorLevel);
         double bound = between(cone, top, edge, out);
@@ -117,7 +117,7 @@ final class ChannelBanks {
      * edge among those within their cap (nearQ at parameter nearT, distance nearE, width nearW), returned, and its valley
      * side, the largest lowering over its segments within their cap (amendment 2: before, the nearest segment's alone, so
      * the side jumped where the width changes within a few blocks). Each side refers to the stream's bank top at the
-     * nearest segment (its reference level + freeboard), so along a reach of one width the nearest segment's side is the
+     * nearest segment (its reference level + the bank there), so along a reach of one width the nearest segment's side is the
      * lowest and only the width (bench, bank zone, cap) differs between them. Amendment 3: the wider segments are read
      * (the stream's index entries kFrom .. kTo - 1 again) only where the widest within its cap (wideW) is {@link #wider}
      * than the nearest, and a wider segment's side refers to the higher of that bank top and its own (a wide pool
@@ -135,7 +135,7 @@ final class ChannelBanks {
         boolean floorHere = Math.max(0.0, nearE - bench(rp, nearW)) < rp.sideReach;
         boolean wider = wider(rp, nearW, wideW);
         double ref = r.referenceLevel(nearQ, nearT, nearE);
-        double top = ref + rp.freeboard;
+        double top = RiverSection.bankTop(r, nearQ, nearT, x, z, ref, hgt);
         if (!sections) {
             segmentSide(r, nearQ, nearT, nearE, nearW, top, hgt, bendAt == null ? 0.0 : r.bank(nearQ, nearT, x, z),
                 x, z, gorgeCandidates, out);
@@ -155,18 +155,20 @@ final class ChannelBanks {
                 double px = x0 + tt * ex - x;
                 double pz = z0 + tt * ez - z;
                 double d = Math.sqrt(px * px + pz * pz);
-                double w = v.width[q] + tt * (v.width[q + 1] - v.width[q]);
-                double hw = Math.max(0.5 * w, rp.minHalfWidth);
-                if (w > nearW && d >= hw && d - hw < rp.sideReach + Math.max(rp.bankBlendWidths * w, rp.minBankBlocks)) {
-                    segmentSide(r, q, tt, d - hw, w, Math.max(top, r.referenceLevel(q, tt, d - hw) + rp.freeboard), hgt,
+                double w = RiverSection.width(v, q, tt);
+                double hw = RiverSection.halfWidth(w, rp.minHalfWidth);
+                if (w > nearW && d >= hw && d - hw < RiverSection.sideReach(r, q, w)) {
+                    double other = RiverSection.bankTop(r, q, tt, x, z, r.referenceLevel(q, tt, d - hw), hgt);
+                    segmentSide(r, q, tt, d - hw, w, Math.max(top, other), hgt,
                         bendAt == null ? 0.0 : r.bank(q, tt, x, z), x, z, gorgeCandidates, out);
                 }
             }
         }
         // C4 takes the cardinal water seal below. All side cuts above still participate.
         if (rp.c4Hydraulics || !floorHere) return Double.NEGATIVE_INFINITY;
-        double zone = Math.max(rp.bankBlendWidths * nearW, rp.minBankBlocks);
-        double floor = nearE < zone ? ref + rp.freeboard * (1.0 - nearE / zone) : ref - rp.leveeSlope * (nearE - zone);
+        double bank = RiverSection.sealRise(r, nearQ, nearT, x, z, hgt - ref);
+        double zone = RiverSection.bankZone(rp, nearW);
+        double floor = nearE < zone ? ref + bank * (1.0 - nearE / zone) : ref - rp.leveeSlope * (nearE - zone);
         if (floor > out.floorTop) {
             out.floorTop = floor;
             out.floorE = nearE;
@@ -183,7 +185,8 @@ final class ChannelBanks {
      * reach a block of ground hgt ({@link #streamSide}): within sideReach of the bench (a bank floor), where its wider
      * segments are read,
      * or where the ground stands more than sideClimb x far above the bank top (beyond sideReach a segment's side reaches
-     * only so far); the bank top is at least sideLow + freeboard, so most blocks beyond sideReach need no reference level.
+     * only so far); the bank top is at least sideLow + the segment's lowest bank, so most blocks beyond sideReach need no
+     * reference level.
      */
     static boolean sideAt(FluvialReader r, int nearQ, double nearE, double nearW, double wideW, double hgt, boolean gorgeCandidates) {
         ChannelVectors v = r.v;
@@ -191,13 +194,14 @@ final class ChannelBanks {
         int[] streamAt = r.streamAt;
         double nearFar = Math.max(0.0, nearE - bench(rp, nearW));
         if ((gorgeCandidates && gorge(v, nearQ)) || nearFar < rp.sideReach || wider(rp, nearW, wideW)) return true;
-        boolean ordinary = hgt > r.sideLow[nearQ] + rp.freeboard + rp.sideClimb * nearFar;
+        double bank = RiverSection.lowestBank(r, nearQ);
+        boolean ordinary = hgt > r.sideLow[nearQ] + bank + rp.sideClimb * nearFar;
         if (r.pending == null) return ordinary;
         int s = streamAt[nearQ];
         StreamBends.Outlet head = r.pending[s];
         if (head == null) return ordinary;
         double low = r.sideBound(head.sum, 0, head.sum.length - 1, r.sampleStep[s], nearQ);
-        boolean kept = hgt > low + rp.freeboard + rp.sideClimb * nearFar;
+        boolean kept = hgt > low + bank + rp.sideClimb * nearFar;
         return ordinary != kept && r.isOutlet(s, head) ? kept : ordinary;
     }
 
@@ -206,7 +210,7 @@ final class ChannelBanks {
     private static boolean wider(ReadParameters rp, double nearW, double wideW) {
         double more = bench(rp, wideW) - bench(rp, nearW);
         return more > FluvialReader.WIDER_STEP
-            || Math.max(rp.bankBlendWidths * wideW, rp.minBankBlocks) - Math.max(rp.bankBlendWidths * nearW, rp.minBankBlocks) - more > FluvialReader.WIDER_STEP;
+            || RiverSection.bankZone(rp, wideW) - RiverSection.bankZone(rp, nearW) - more > FluvialReader.WIDER_STEP;
     }
 
     static boolean[] indexGorges(ChannelVectors v) {
@@ -229,7 +233,7 @@ final class ChannelBanks {
 
     /**
      * One segment's valley side in a dry block (revision 5a): at distance e from its wetted edge, width w there, under the
-     * stream's bank top (reference level + freeboard), for ground at hgt. The side counts its distance from the outer edge
+     * stream's bank top (reference level + bank), for ground at hgt. The side counts its distance from the outer edge
      * of the channel's bench ({@link #bench}); its reach beyond that is the ground's height above the bank top / sideClimb,
      * at least sideReach and at most sideReach + the bank zone - the bench (the channel index lists a segment for every
      * block within the bank zone + waterSearch of its wetted edge): a deep cut gets a wide side, a shallow one stays
@@ -248,18 +252,19 @@ final class ChannelBanks {
         byte[] kindAt = r.kindAt;
         boolean sections = r.sections;
         boolean entrenched = gorgeCandidates && gorge(v, q);
-        double zone = Math.max(rp.bankBlendWidths * w, rp.minBankBlocks);
-        double wide = bench(rp, w);
+        double zone = RiverSection.bankZone(rp, w);
+        boolean old = RiverSection.oldChannel(r, q);
+        double wide = old ? 0 : bench(rp, w);
         // Revision 5c: the outer bank of a bend has no bench.
         if (bank > 0.0) wide *= 1.0 - bank;
         if (entrenched) wide *= bank < 0.0 ? -bank : 0.0;
         double far = Math.max(0.0, e - wide);
-        double most = rp.sideClimb > 0.0 ? rp.sideReach + zone - wide : rp.sideReach;
+        double most = old ? ChannelVectors.OLD_SHORE : rp.sideClimb > 0.0 ? rp.sideReach + zone - wide : rp.sideReach;
         if (!sections && far >= most) return;
-        double reach = rp.sideReach;
+        double reach = old ? most : rp.sideReach;
         if (rp.sideClimb > 0.0 && hgt > top) reach = Math.min(most, Math.max(reach, (hgt - top) / rp.sideClimb));
         if (entrenched) reach = most;
-        if (sections) reach = DryBankCut.reach(hgt - top, rp.sideReach, rp.sideReach + zone, rp.sideWallSlope);
+        if (sections && !old) reach = DryBankCut.reach(hgt - top, rp.sideReach, rp.sideReach + zone, rp.sideWallSlope);
         double rise = sideRise(rp, far);
         // Revision 5c: steeper toward the wall slope on the outer bank, flatter on the inner one.
         if (bank > 0.0) rise += bank * Math.max(0.0, rp.sideWallSlope * far - rise);
@@ -309,7 +314,7 @@ final class ChannelBanks {
                 }
             }
         }
-        if (DryBankCut.MODE == DryBankCut.BOUNDED && DryBankCut.applies(v)) {
+        if (rp.cut(v) == DryBankCut.BOUNDED) {
             cut = DryBankCut.bounded(cut, e, rp.sideRadius, rp.sideReach);
         }
         if (cut > out.sideMost) {
@@ -329,16 +334,15 @@ final class ChannelBanks {
 
     // Stream/width and point geometry describe the hydraulic edge. Wall material
     // belongs to the constraint controlling the applied terrain, never a third side.
-    static void sectionMaterial(FluvialReader r, double surface, double ring, int x, int z, BlockSample out) {
+    static void sectionMaterial(FluvialReader r, double surface, double ringTop, int x, int z, BlockSample out) {
         ChannelVectors v = r.v;
-        ReadParameters rp = r.rp;
         double[] bendAt = r.bendAt;
-        boolean reverse = out.lowBound > out.highBound && out.lowBound == DryBankCut.lower(out, ring, rp);
+        boolean reverse = out.lowBound > out.highBound && out.lowBound == DryBankCut.lower(out, ringTop);
         int q = reverse ? out.lowSegment : out.highSegment;
         double t = reverse ? out.lowT : out.highT;
         double edge = reverse ? out.lowEdge : out.highEdge;
         double top = reverse ? out.lowTop : out.highTop;
-        double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
+        double w = RiverSection.width(v, q, t);
         segmentSide(r, q, t, edge, w, top, surface, bendAt == null ? 0 : r.bank(q, t, x, z), x, z, gorge(v, q), out);
     }
 
@@ -365,6 +369,9 @@ final class ChannelBanks {
         int bestQ = -1;
         double bestNd = Double.POSITIVE_INFINITY;
         double bestT = 0.0;
+        double distance = 3;
+        int bank = -1;
+        double at = 0, width = 0;
         int count = out.candidateCount;
         int from = 0;
         if (all) {
@@ -388,16 +395,27 @@ final class ChannelBanks {
             double px = x0 + tt * ex - x;
             double pz = z0 + tt * ez - z;
             double d = Math.sqrt(px * px + pz * pz);
-            double w = v.width[q] + tt * (v.width[q + 1] - v.width[q]);
-            double hw = Math.max(0.5 * w, rp.minHalfWidth);
-            double nd = d / hw;
+            double w = RiverSection.width(v, q, tt);
+            double half = RiverSection.halfWidth(w, rp.minHalfWidth);
+            double nd = d / half;
+            if (v.table != null && bestNd >= 1 && d - half < distance) {
+                bank = q;
+                at = tt;
+                width = w;
+                distance = d - half;
+            }
             if (nd < bestNd) {
                 bestNd = nd;
                 bestQ = q;
                 bestT = tt;
             }
         }
-        if (bestQ < 0 || !(bestNd < 1.0)) return Double.NEGATIVE_INFINITY;
+        // A nominal wet winner always owns its section. Otherwise the nearest bank owns the recess.
+        if (bestNd >= 1) {
+            if (bank < 0 || distance >= RiverSection.recess(r, bank, at, x, z, width)) return Double.NEGATIVE_INFINITY;
+            bestQ = bank;
+            bestT = at;
+        } else if (RiverSection.landAt(r, bestQ, bestT, x, z)) return Double.NEGATIVE_INFINITY;
         out.waterSegment = bestQ;
         out.waterParameter = bestT;
         return r.effectiveLevel(bestQ, bestT);

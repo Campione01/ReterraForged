@@ -90,6 +90,45 @@ public record Smoothing(float smoothingRadius, float smoothingRate, Modifier mod
 		}
 	}
 
+	// Both representations keep the post-erosion heights for the modifier. Each pass reads one frozen plane.
+	void frozen(Cell[] cells, float[] height, float[] strength, boolean[] masked, int side, int iterations,
+			float[] source, float[] target, Runnable check) {
+		float square = smoothingRadius * smoothingRadius;
+		if (!(square > 0) || smoothingRate == 0) return;
+		int radius = NoiseUtil.round(smoothingRadius + 0.5F);
+		if (cells == null) System.arraycopy(height, 0, source, 0, source.length);
+		else for (int i = 0; i < source.length; i++) source[i] = cells[i].height;
+		for (int pass = 0; pass < iterations; pass++) {
+			System.arraycopy(source, 0, target, 0, source.length);
+			for (int z = radius; z < side - radius; z++) {
+				if (check != null) check.run();
+				for (int x = radius; x < side - radius; x++) {
+					int i = z * side + x;
+					if (cells == null ? masked[i] : cells[i].erosionMask) continue;
+					float sum = 0, weights = 0;
+					for (int dz = -radius; dz <= radius; dz++) {
+						for (int dx = -radius; dx <= radius; dx++) {
+							int distance = dz * dz + dx * dx;
+							if (distance > square) continue;
+							float weight = 1.0F - distance / square;
+							sum += source[i + dz * side + dx] * weight;
+							weights += weight;
+						}
+					}
+					float delta = (source[i] - sum / weights) * smoothingRate;
+					float change = cells == null ? modifier.getValueModifier(height[i]) * strength[i] * delta
+						: modifier.modify(cells[i], delta);
+					target[i] = source[i] - change;
+				}
+			}
+			float[] swap = target;
+			target = source;
+			source = swap;
+		}
+		if (cells == null) System.arraycopy(source, 0, height, 0, height.length);
+		else for (int i = 0; i < source.length; i++) cells[i].height = source[i];
+	}
+
 	public static Smoothing make(FilterSettings.Smoothing settings, Levels levels) {
 		return new Smoothing(settings.smoothingRadius, settings.smoothingRate, Modifier.range(levels.ground(1), levels.ground(120)).invert());
 	}

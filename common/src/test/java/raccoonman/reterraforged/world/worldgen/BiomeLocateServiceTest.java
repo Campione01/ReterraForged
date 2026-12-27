@@ -418,6 +418,33 @@ class BiomeLocateServiceTest {
 		@Override public boolean shouldInformAdmins() { return false; }
 	}
 
+	@Test
+	void aGlanceOnlyPassesOverPlacesAndTheMatchIsThatOfTheWorld() {
+		var asked = new int[2];
+		// Swamp at a glance from 32 blocks away, in the world only from 96.
+		var ground = new BiomeSource() {
+			@Override
+			public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.Sampler sampler) {
+				boolean glance = HydrologySearch.glances();
+				asked[glance ? 0 : 1]++;
+				int blocks = 4 * Math.max(Math.abs(x - (INLAND.getX() >> 2)), Math.abs(z - (INLAND.getZ() >> 2)));
+				return blocks >= (glance ? 32 : 96) ? swamp : plains;
+			}
+
+			@Override protected Stream<Holder<Biome>> collectPossibleBiomes() { return biomes.possibleBiomes().stream(); }
+			@Override protected MapCodec<? extends BiomeSource> codec() { throw new AssertionError(); }
+		};
+		try (var search = HydrologySearch.openBiomeLocate(null, overlay, () -> false)) {
+			var found = BiomeLocate.nearest(ground, climate, LEVEL, question(INLAND, Set.of(swamp))).found();
+			assertEquals(96, Math.max(Math.abs(found.getFirst().getX() - INLAND.getX()), Math.abs(found.getFirst().getZ() - INLAND.getZ())));
+			assertTrue(asked[1] > 1);
+			asked[1] = 0;
+			assertNull(BiomeLocate.nearest(ground, climate, LEVEL, question(INLAND, absentOcean)).found());
+			assertEquals(0, asked[1]);
+			assertFalse(HydrologySearch.glances());
+		}
+	}
+
 	/** Notes the places it is asked for, and none of them is an ocean. */
 	private static final class Visited extends BiomeSource {
 		final LongArrayList places = new LongArrayList();

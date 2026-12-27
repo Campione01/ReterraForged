@@ -9,9 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -26,7 +26,6 @@ import com.mojang.serialization.JsonOps;
 
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.Choice;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
@@ -43,9 +42,8 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 
 /**
- * Love's item 11: the preset list's Export writes the REALISTIC result the editor computed, however the editor was left. Before,
- * only "<<" back to the list kept it; Escape, Cancel and Done closed the editor screen and its result with it. Every way out now
- * saves or asks as the exit protection does, and the result stays with Create World until Create World itself goes away.
+ * Love's item 11: Export writes the REALISTIC result the editor computed, however the editor or the preset was left. Every way out saves or
+ * asks as the exit protection does, and the result stays with Create World until Create World itself goes away.
  */
 class ExportAfterLeavingTest {
 	private static final Path DIRECTORY = Path.of("presets");
@@ -77,8 +75,9 @@ class ExportAfterLeavingTest {
 		preset.rivers().hydrologyMode = HydrologyMode.FLAT;
 		this.entry = new PresetEntry(Component.literal("Mine"), preset, false, (button) -> {});
 		this.storage.put(FILE, PresetFiles.text(PresetEntry.encode(preset)));
+		this.entry.setFile(FILE, FileTime.fromMillis(0L));
 		this.editor = this.screen();
-		this.editor.open(new WorldSettingsPage(this.editor, this.entry));
+		this.editor.edit(this.entry);
 		this.entry.getPreset().rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		this.result = this.compute(this.entry.getPreset(), "hash-1");
 	}
@@ -111,11 +110,9 @@ class ExportAfterLeavingTest {
 		return Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString(this.storage.text(FILE))).result().orElseThrow();
 	}
 
-	// Customize opened again on the same Create World: a new editor screen on the preset list.
+	// Customize opened again on the same Create World: a new editor screen.
 	private FluvialResult exportAfterReopening() {
-		TestScreen reopened = this.screen();
-		reopened.open(new ListPage());
-		return reopened.exportableResult(this.saved(), SEED);
+		return this.screen().exportableResult(this.saved(), SEED);
 	}
 
 	@Test
@@ -137,8 +134,7 @@ class ExportAfterLeavingTest {
 
 	@Test
 	void doneSavesAndKeepsTheResultForExport() {
-		assertTrue(this.editor.onDone());
-		this.editor.closeAfterDone();
+		this.editor.donePressed();
 		assertNull(this.editor.dialog, "Done saves without asking");
 		assertEquals(List.of("parent"), this.editor.shown);
 		assertEquals(0, this.result.released.get());
@@ -146,12 +142,12 @@ class ExportAfterLeavingTest {
 	}
 
 	@Test
-	void backToTheListThenSaveKeepsTheResultOnTheSameScreen() {
-		ListPage list = new ListPage();
-		this.editor.setPage(list);
+	void anotherPresetKeepsTheResultOnTheSameScreen() {
+		PresetEntry other = new PresetEntry(Component.literal("Other"), TestContexts.preset(), false, (button) -> {});
+		this.editor.choose(other);
 		this.editor.takeDialog().choose().accept(Choice.SAVE);
-		assertSame(list, this.editor.page(), "<< reaches the preset list");
-		assertSame(this.result, this.editor.exportableResult(this.saved(), SEED), "<< kept the result, as before");
+		assertSame(other, this.editor.editedEntry());
+		assertSame(this.result, this.editor.exportableResult(this.saved(), SEED), "the result of the saved preset is still there");
 	}
 
 	@Test
@@ -179,6 +175,10 @@ class ExportAfterLeavingTest {
 		Preset other = this.saved();
 		other.fluvialErosion().valleyWidth += 0.5F;
 		assertNull(this.screen().exportableResult(other, SEED), "settings never computed have no result");
+		Preset edited = this.saved();
+		edited.filters().smoothing.iterations++;
+		assertNull(this.screen().exportableResult(edited, SEED), "the saved filter must match the held result");
+		assertSame(this.result, this.exportAfterReopening());
 		assertNull(this.screen().exportableResult(this.saved(), SEED + 1), "nor has another seed");
 	}
 
@@ -189,7 +189,7 @@ class ExportAfterLeavingTest {
 		this.editor.takeDialog().choose().accept(Choice.SAVE);
 		TestScreen second = this.screen();
 		PresetEntry reopened = new PresetEntry(Component.literal("Mine"), this.saved(), false, (button) -> {});
-		second.open(new WorldSettingsPage(second, reopened));
+		second.edit(reopened);
 		reopened.getPreset().fluvialErosion().valleyWidth += 0.5F;
 		this.coordinator.updateDraft(true, RealisticPreparation.draft(reopened.getPreset(), SEED));
 		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
@@ -245,14 +245,6 @@ class ExportAfterLeavingTest {
 			this.height = 300;
 		}
 
-		void open(Page page) {
-			this.currentPage = page;
-		}
-
-		Page page() {
-			return this.currentPage;
-		}
-
 		PresetExitScreen.Request takeDialog() {
 			PresetExitScreen.Request request = this.dialog;
 			this.dialog = null;
@@ -292,27 +284,6 @@ class ExportAfterLeavingTest {
 		}
 	}
 
-	private static final class ListPage implements Page {
-		@Override
-		public Component title() {
-			return Component.literal("list");
-		}
-
-		@Override
-		public void init() {
-		}
-
-		@Override
-		public Optional<Page> previous() {
-			return Optional.empty();
-		}
-
-		@Override
-		public Optional<Page> next() {
-			return Optional.empty();
-		}
-	}
-
 	private static final class Job implements FluvialComputation.Job {
 		final CompletableFuture<FluvialResult> completion = new CompletableFuture<>();
 		boolean cancelled;
@@ -334,7 +305,7 @@ class ExportAfterLeavingTest {
 
 		Result(String hash, FluvialDraft draft) {
 			this.identity = new FluvialResultIdentity("manifest-" + hash, hash, draft.seed(), draft.inputFingerprint(), draft.settingsFingerprint(),
-				draft.islands(), draft.policy(), draft.fastMode(), draft.rillsEnabled(), draft.timeBudgetSeconds());
+				draft.islands(), draft.policy(), draft.fastMode(), draft.rillsEnabled(), draft.timeBudgetSeconds(), draft.filterFingerprint());
 		}
 
 		@Override

@@ -98,6 +98,7 @@ final class ArrivalDisplay {
 				RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_QUEUED_COUNTED_ETA, status, waited, leftMillis);
 			case SOLVING -> waiting(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_SOLVING, RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_SOLVING_COUNTED,
 				RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_SOLVING_COUNTED_ETA, status, waited, leftMillis);
+			case GENERATING -> Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_GENERATING, waited);
 			case READY -> Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_ARRIVAL_READY);
 			case TRANSFERRED -> null;
 			case CANCELLED -> switch (status.reason()) {

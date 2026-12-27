@@ -129,7 +129,7 @@ final class EpochPlanform {
         }
 
         history.eligibleLength(Planform.eligibleLength(eligible));
-        var cutoffs = PlanformStream.cutoffEpoch(eligible, p, cutoffCorridors(bindings), history,
+        var cutoffs = EpochPlanformMotion.cutoffEpoch(eligible, p, cutoffCorridors(bindings), history,
             (shortened, former, first, last) -> {
                 var current = next.get(shortened.reach);
                 var edge = bindings.get(shortened.reach).edge();
@@ -169,13 +169,13 @@ final class EpochPlanform {
             if (old != null && old.axis().basin == edge.basin() && old.span().from() == span.from() &&
                 old.span().to() == span.to() && old.axis().size() - 1 <= edge.sectionLimit()) {
                 var live = survey(prepared, edge, old.axis(), old.axis()::along);
-                if (live != null && PlanformStream.legalEpochLine(live, corridor)) {
+                if (live != null && EpochPlanformMotion.legalEpochLine(live, corridor)) {
                     route = new Route(live, pack(edge, live, old.span().spacing()), old.phase(), old.incision());
                 }
             }
             if (route == null && span.spacing() != 0) {
                 var live = survey(prepared, edge, span, span::along);
-                if (live != null && PlanformStream.legalEpochLine(live, corridor)) {
+                if (live != null && EpochPlanformMotion.legalEpochLine(live, corridor)) {
                     route = new Route(live, span, null, null);
                 }
             }

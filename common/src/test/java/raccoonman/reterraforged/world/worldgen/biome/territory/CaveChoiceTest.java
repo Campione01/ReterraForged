@@ -1,0 +1,182 @@
+package raccoonman.reterraforged.world.worldgen.biome.territory;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import org.junit.jupiter.api.Test;
+
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.HolderOwner;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.Climate.Parameter;
+import raccoonman.reterraforged.world.worldgen.biome.territory.SurfaceBiomes.Snapshot;
+
+/** The three cave biomes of the game as its own table has them, and one of a mod for cold land. */
+class CaveChoiceTest {
+	private static final Parameter ANY = Parameter.span(-1, 1), IN_THE_GROUND = Parameter.span(0.2F, 0.9F);
+	private static final String CRYSTALS = "cold_mod:crystals", DEEP_DARK = "minecraft:deep_dark", DRIPSTONE = "minecraft:dripstone_caves", LUSH = "minecraft:lush_caves";
+	private static final List<LandBiomes.Cave> CAVES = List.of(
+		cave(CRYSTALS, Climate.parameters(Parameter.span(-1, -0.45F), ANY, ANY, ANY, IN_THE_GROUND, ANY, 0)),
+		cave(DEEP_DARK, Climate.parameters(ANY, ANY, ANY, Parameter.span(-1, -0.375F), Parameter.point(1.1F), ANY, 0)),
+		cave(DRIPSTONE, Climate.parameters(ANY, ANY, Parameter.span(0.8F, 1), ANY, IN_THE_GROUND, ANY, 0)),
+		cave(LUSH, Climate.parameters(ANY, Parameter.span(0.7F, 1), ANY, ANY, IN_THE_GROUND, ANY, 0)));
+	private static final long SEED = 42;
+	private static final int SQUARE = 225, LAYER = 64, SQUARES = 100;
+	private static final Snapshot.Caves DEFAULT = new Snapshot.Caves(SQUARE, LAYER, 250, 750, true);
+	/** Warm and rather wet mountains. */
+	private static final Climate.TargetPoint CLIMATE = Climate.target(0.4F, 0.5F, 0.6F, -0.5F, 0, 0);
+
+	@Test
+	void aWorldKeepsItsCaves() {
+		// Worked out apart from this code. If one of them changes, caves that are generated later no longer fit those beside them.
+		List<String> expected = Arrays.asList(null, null, null, LUSH, DEEP_DARK, DEEP_DARK, null, DRIPSTONE, null, null, DEEP_DARK, null, null, null, LUSH, null,
+			DEEP_DARK, DEEP_DARK, null, DRIPSTONE, DRIPSTONE, null, DEEP_DARK, null, null, null, null, DRIPSTONE, DEEP_DARK, DEEP_DARK, null, DRIPSTONE);
+		CaveChoice choice = choice(DEFAULT);
+		assertEquals(expected, IntStream.range(0, 32).mapToObj(i -> name(choice, i * 225 - 3500, 40 - 30 * (i % 6), 100 - 450 * i, 90, CLIMATE)).toList());
+	}
+
+	@Test
+	void noneIsNearTheGroundAndFewerAreUnderIt() {
+		CaveChoice everywhere = choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 750, true));
+		for (int ground : new int[] {-40, 71, 300}) {
+			for (int i = 0; i < SQUARES; i++) {
+				for (int below = -20; below <= 29; below++) assertNull(name(everywhere, i * SQUARE, ground - below, 0, ground, CLIMATE), below + " blocks below the ground");
+				for (int below = 53; below < 200; below++) assertTrue(name(everywhere, i * SQUARE, ground - below, 0, ground, CLIMATE) != null, below + " blocks below the ground");
+			}
+			assertEquals(0.5, part(everywhere, ground - 41, ground, CLIMATE, biome -> biome != null), 0.02, "half way between");
+		}
+	}
+
+	@Test
+	void theCoverageIsThePartOfTheSquares() {
+		for (int coverage : new int[] {0, 250, 600, 1000}) {
+			assertEquals(coverage / 1000.0, part(choice(new Snapshot.Caves(SQUARE, LAYER, coverage, 750, true)), 0, 100, CLIMATE, biome -> biome != null), 0.015);
+		}
+	}
+
+	@Test
+	void theDeepDarkHasThreeTimesTheSquaresAtTheBottomUnderMountains() {
+		Climate.TargetPoint plains = Climate.target(0.4F, 0.5F, 0.6F, 0.2F, 0, 0);
+		int citiesY = -27, ground = citiesY + 141;
+		for (int coverage : new int[] {0, 100, 250, 500}) {
+			CaveChoice choice = choice(new Snapshot.Caves(SQUARE, LAYER, coverage, 750, true));
+			double squares = coverage / 1000.0;
+			assertEquals(Math.min(3 * squares, 1), part(choice, citiesY, ground, CLIMATE, DEEP_DARK::equals), 0.015, "of " + coverage);
+			assertEquals(squares, part(choice, citiesY, ground, plains, biome -> biome != null), 0.015, "under plains");
+			assertEquals(0, part(choice, citiesY, ground - 1, CLIMATE, DEEP_DARK::equals), "too near below the ground");
+			assertEquals(squares, part(choice, 0, 300, CLIMATE, biome -> biome != null), 0.015, "above the bottom");
+		}
+	}
+
+	/** Which part of many squares has one of these biomes at a height, or null for none. */
+	private static double part(CaveChoice choice, int blockY, int ground, Climate.TargetPoint climate, Predicate<String> biomes) {
+		return IntStream.range(0, SQUARES * SQUARES)
+			.filter(i -> biomes.test(name(choice, (i % SQUARES - SQUARES / 2) * SQUARE, blockY, (i / SQUARES - SQUARES / 2) * SQUARE, ground, climate))).count() / (double) (SQUARES * SQUARES);
+	}
+
+	@Test
+	void aSquareHasOneBiomeInALayerAndAnotherBelow() {
+		CaveChoice layered = choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 750, true)), single = choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 750, false));
+		// The upper layer ends 53 blocks below the ground. From 141 blocks on the choice is another one, so only the top of the lower layer is looked at.
+		int ground = 2 * LAYER + 53, lowest = ground - 140;
+		for (int square = -20; square < 20; square++) {
+			Set<String> lower = new HashSet<>(), upper = new HashSet<>(), withoutLayers = new HashSet<>();
+			for (int blockY = lowest; blockY < 2 * LAYER; blockY++) {
+				int blockX = square * SQUARE + blockY, blockZ = -square * SQUARE + SQUARE - 1 - blockY;
+				(blockY < LAYER ? lower : upper).add(name(layered, blockX, blockY, blockZ, ground, CLIMATE));
+				withoutLayers.add(name(single, blockX, blockY, blockZ, ground, CLIMATE));
+			}
+			assertEquals(1, lower.size(), lower.toString());
+			assertEquals(1, upper.size(), upper.toString());
+			assertNotEquals(lower, upper);
+			assertEquals(1, withoutLayers.size(), withoutLayers.toString());
+		}
+	}
+
+	@Test
+	void theDeepDarkIsFarBelowTheGroundOnly() {
+		CaveChoice choice = choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 0, true));
+		assertEquals(Set.of(CRYSTALS, DRIPSTONE, LUSH), found(choice, CLIMATE, 53, 140));
+		assertEquals(Set.of(CRYSTALS, DEEP_DARK, DRIPSTONE, LUSH), found(choice, CLIMATE, 141, 400));
+	}
+
+	@Test
+	void theClimateNarrowsTheChoice() {
+		Climate.TargetPoint wet = Climate.target(0.4F, 0.65F, 0.2F, 0.4F, 0, 0), cold = Climate.target(-0.7F, -0.7F, 0.2F, 0.4F, 0, 0);
+		assertEquals(Set.of(LUSH), found(choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 1000, true)), wet, 53, 140));
+		assertEquals(Set.of(CRYSTALS), found(choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 1000, true)), cold, 53, 140));
+		assertEquals(Set.of(LUSH, DRIPSTONE), found(choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 750, true)), wet, 53, 140), "the warm caves");
+		assertEquals(Set.of(CRYSTALS, DRIPSTONE), found(choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 750, true)), cold, 53, 140), "the cold one and the next best");
+	}
+
+	@Test
+	void aStructureSearchKnowsEveryBiomeThatCanBeThere() {
+		CaveChoice choice = choice(DEFAULT);
+		int without = 0;
+		for (int i = 0; i < SQUARES; i++) {
+			int blockX = i * SQUARE + 7, blockZ = -i * SQUARE;
+			Set<String> possible = new HashSet<>();
+			choice.addPossible(SEED, blockX, blockZ, biome -> possible.add(name(biome)));
+			for (int ground = 60; ground < 400; ground += 17) {
+				for (int y = -64; y < ground; y += 4) {
+					String found = name(choice, blockX, y, blockZ, ground, CLIMATE);
+					assertTrue(found == null || possible.contains(found), () -> found + " in " + possible);
+				}
+			}
+			if (possible.isEmpty()) without++;
+		}
+		assertNotEquals(0, without, "squares without caves");
+	}
+
+	private static Set<String> found(CaveChoice choice, Climate.TargetPoint climate, int from, int to) {
+		return IntStream.range(0, SQUARES).boxed().flatMap(i -> IntStream.rangeClosed(from, to).mapToObj(below -> name(choice, i * SQUARE, 300 - below, 0, 300, climate))).collect(Collectors.toSet());
+	}
+
+	private static String name(CaveChoice choice, int blockX, int blockY, int blockZ, int ground, Climate.TargetPoint climate) {
+		Holder<Biome> biome = choice.biome(SEED, blockX, blockY, blockZ, ground, climate);
+		return biome == null ? null : name(biome);
+	}
+
+	private static String name(Holder<Biome> biome) {
+		return biome.unwrapKey().orElseThrow().location().toString();
+	}
+
+	private static CaveChoice choice(Snapshot.Caves rule) {
+		return new CaveChoice(CAVES, rule, new Biomes());
+	}
+
+	private static LandBiomes.Cave cave(String name, Climate.ParameterPoint range) {
+		return new LandBiomes.Cave(ResourceKey.create(Registries.BIOME, ResourceLocation.parse(name)), List.of(range));
+	}
+
+	/** Knows every name; the choice never looks into a biome. */
+	private static final class Biomes implements HolderGetter<Biome>, HolderOwner<Biome> {
+		@Override
+		public Optional<Holder.Reference<Biome>> get(ResourceKey<Biome> key) {
+			return Optional.of(Holder.Reference.createStandAlone(this, key));
+		}
+
+		@Override
+		public Optional<HolderSet.Named<Biome>> get(TagKey<Biome> tag) {
+			return Optional.empty();
+		}
+	}
+}

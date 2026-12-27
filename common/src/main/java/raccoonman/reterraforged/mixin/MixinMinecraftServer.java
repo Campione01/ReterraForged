@@ -12,16 +12,19 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.progress.ChunkProgressListener;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.storage.ServerLevelData;
+import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.server.ExplorationHooks;
@@ -34,9 +37,35 @@ import raccoonman.reterraforged.world.worldgen.cell.biome.spawn.SpawnFinderFix;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SpawnIsland;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LevelStructureLocateService;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LocateTickAccounting;
+import raccoonman.reterraforged.world.worldgen.util.WorldGenTracker;
 
 @Mixin(MinecraftServer.class)
-class MixinMinecraftServer implements LocateTickAccounting.Host, LocateSearches.Host {
+class MixinMinecraftServer implements LocateTickAccounting.Host, LocateSearches.Host, WorldGenTracker.Host {
+	@Unique private final WorldGenTracker reterraforged$generation = new WorldGenTracker();
+
+	@Override
+	public WorldGenTracker reterraforged$generation() {
+		return this.reterraforged$generation;
+	}
+
+	@WrapMethod(method = "prepareLevels", require = 0)
+	private void reterraforged$measureSpawn(ChunkProgressListener listener, Operation<Void> original) {
+		if (!this.reterraforged$generation.enabled()) {
+			original.call(listener);
+			return;
+		}
+		long start = System.nanoTime();
+		original.call(listener);
+		this.reterraforged$generation.preparedSpawn(System.nanoTime() - start);
+	}
+
+	@ModifyExpressionValue(method = "runServer", require = 0,
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;initServer()Z"))
+	private boolean reterraforged$serverReady(boolean ready) {
+		if (ready) this.reterraforged$generation.serverReady();
+		return ready;
+	}
+
 	@Unique private @Nullable LocateTickAccounting reterraforged$locateTickAccounting;
 	@Unique private @Nullable LocateTickAccounting.ServerTickEvent reterraforged$locateServerTick;
 	@Unique private @Nullable LocateSearches reterraforged$locateSearches;
@@ -97,6 +126,8 @@ class MixinMinecraftServer implements LocateTickAccounting.Host, LocateSearches.
 		if (this.reterraforged$locateTickAccounting != null) {
 			this.reterraforged$locateTickAccounting.finish();
 		}
+		String report = this.reterraforged$generation.finish();
+		if (report != null) RTFCommon.LOGGER.info("{}", report);
 	}
 
 	@Inject(method = "reloadResources", at = @At("RETURN"))

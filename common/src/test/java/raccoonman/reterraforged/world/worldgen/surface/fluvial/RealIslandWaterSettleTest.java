@@ -12,21 +12,14 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import com.mojang.serialization.Lifecycle;
-
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.LevelHeightAccessor;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ProtoChunk;
-import net.minecraft.world.level.chunk.UpgradeData;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealIslandFixture;
@@ -44,9 +37,7 @@ class RealIslandWaterSettleTest {
 		RealIslandFixture f = RealIslandFixture.get();
 		BlockState stone = Blocks.STONE.defaultBlockState();
 		var vanilla = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME);
-		MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
-		biomes.register(Biomes.PLAINS, vanilla.getOrThrow(Biomes.PLAINS).value(), RegistrationInfo.BUILT_IN);
-		biomes.freeze();
+		var plains = vanilla.getOrThrow(Biomes.PLAINS);
 		BlockSample sample = new BlockSample();
 		Set<Long> wanted = new LinkedHashSet<>();
 		for (int z = f.box[1]; z <= f.box[3]; z += 4) {
@@ -89,7 +80,7 @@ class RealIslandWaterSettleTest {
 				Map<Long, ProtoChunk> chunks = new HashMap<>();
 				for (long key : wanted) {
 					ChunkPos pos = new ChunkPos(key);
-					ProtoChunk chunk = new ProtoChunk(pos, UpgradeData.EMPTY, LevelHeightAccessor.create(0, 256), biomes, null);
+					ProtoChunk chunk = new FreezeTestChunk(pos, plains);
 					BlockPos.MutableBlockPos block = new BlockPos.MutableBlockPos();
 					Cell cell = new Cell();
 					for (int column = 0; column < WaterPlan.COLUMNS; column++) {
@@ -120,10 +111,13 @@ class RealIslandWaterSettleTest {
 					return chunk == null || y < 0 || y > 255 ? null : chunk.getBlockState(new BlockPos(x, y, z));
 				};
 				for (ProtoChunk chunk : chunks.values()) {
+					// Use the same weather veto as the game. All water still undergoes the full flow and spread checks.
+					FluvialWaterPlanner.Freezer weather = (x, y, z) -> freezer.freezes(x, y, z)
+						&& !FluvialFreezeProtection.contains(chunk, new BlockPos(x, y, z));
 					for (int column = 0; column < WaterPlan.COLUMNS; column++) {
 						// Below sea level the noise stage's sea is not planned; it is checked where it touches planned water.
 						problems.addAll(FluidFixedPoint.check(world, chunk.getPos().getMinBlockX() + column % 16, chunk.getPos().getMinBlockZ() + column / 16,
-							f.levels.waterLevel, 254, freezer));
+							f.levels.waterLevel, 254, weather));
 					}
 				}
 				System.out.printf("[settle] real island (%s): %d water columns, %d above their planned top (falls, overflow), %d below it (drained); %d blocks the game would change%n",

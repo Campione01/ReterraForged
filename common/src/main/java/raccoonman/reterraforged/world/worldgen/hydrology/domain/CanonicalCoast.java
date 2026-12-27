@@ -24,8 +24,6 @@ public final class CanonicalCoast {
 	static final int WET = 1, OCEAN = 2;
 	/** Nodes a part of {@link #sampled} covers; a coast this long asks a few hundred questions. */
 	private static final int PART_NODES = 1 << 14;
-	/** One step in x between packed nodes. */
-	private static final long COLUMN = 1L << 32;
 
 	/** Asked in one fixed order on the describing thread: {@link #WET} and {@link #OCEAN} at an aligned block. */
 	@FunctionalInterface
@@ -33,7 +31,7 @@ public final class CanonicalCoast {
 
 	/** A neighbour of the region's node that is no node of it; {@code step} is an index of {@link GeodesicLandRegion#STEPS}. */
 	@FunctionalInterface
-	private interface OpenSide { void at(int node, int step); }
+	private interface OpenSide { void at(int index, long node, int step); }
 
 	static int observe(TerrainSurfaceSampler terrain, int blockX, int blockZ, TerrainSurfaceSampler.Sample sample) {
 		terrain.sample(blockX, blockZ, sample);
@@ -75,8 +73,8 @@ public final class CanonicalCoast {
 			answers.add((byte) side);
 			return side;
 		};
-		openSides(region, part * PART_NODES, (int) Math.min(region.nodeCount(), (part + 1L) * PART_NODES), (i, step) -> {
-			long bx = beside(region.node(i), step, 0), bz = beside(region.node(i), step, 1);
+		openSides(region, part * PART_NODES, (int) Math.min(region.nodeCount(), (part + 1L) * PART_NODES), (i, node, step) -> {
+			long bx = beside(node, step, 0), bz = beside(node, step, 1);
 			if (!representable(bx, bz)) return;
 			int side = recording.at((int) bx, (int) bz);
 			if ((side & WET) != 0) exteriorGuard((int) bx, (int) bz, step, side, recording);
@@ -90,31 +88,28 @@ public final class CanonicalCoast {
 
 	/** Visits the open sides of the nodes from {@code from} to before {@code to}, by node and then by step. */
 	private static void openSides(GeodesicLandRegion region, int from, int to, OpenSide side) {
-		int count = region.nodeCount();
-		int west = firstFrom(region, region.node(from) - COLUMN), east = firstFrom(region, region.node(from) + COLUMN);
-		for (int i = from; i < to; i++) {
-			long node = region.node(i);
+		LandRuns runs = region.nodes();
+		int run = runs.runOf(from), west = runs.runReaching(region.node(from) - LandRuns.ROW), east = runs.runReaching(region.node(from) + LandRuns.ROW);
+		for (int i = from; i < to;) {
+			while (runs.first(run + 1) <= i) run++;
+			int first = runs.first(run), last = runs.first(run + 1) - 1;
+			long node = runs.start(run) + (i - first);
 			// The columns beside this one are in the same order, so both neighbours only move forward.
-			while (west < i && region.node(west) < node - COLUMN) west++;
-			while (east < count && region.node(east) < node + COLUMN) east++;
+			while (runs.last(west) < node - LandRuns.ROW) west++;
+			while (east < runs.count() && runs.last(east) < node + LandRuns.ROW) east++;
+			// Nodes from this one on that have land beside them.
+			long landWest = runs.start(west) <= node - LandRuns.ROW ? runs.last(west) - (node - LandRuns.ROW) + 1 : 0;
+			long landEast = east < runs.count() && runs.start(east) <= node + LandRuns.ROW ? runs.last(east) - (node + LandRuns.ROW) + 1 : 0;
 			// z is stored unsigned: 0 and -1 are neighbours without being next to each other.
-			boolean north = z(node) == 0 ? region.indexOfFine(x(node), -1) >= 0 : i > 0 && region.node(i - 1) == node - 1;
-			boolean south = z(node) == -1 ? region.indexOfFine(x(node), 0) >= 0 : i + 1 < count && region.node(i + 1) == node + 1;
-			if (region.node(west) != node - COLUMN) side.at(i, 0);
-			if (!north) side.at(i, 1);
-			if (!south) side.at(i, 2);
-			if (east == count || region.node(east) != node + COLUMN) side.at(i, 3);
+			boolean north = i > first || z(node) == 0 && region.indexOfFine(x(node), -1) >= 0;
+			boolean south = i < last || z(node) == -1 && region.indexOfFine(x(node), 0) >= 0;
+			if (landWest == 0) side.at(i, node, 0);
+			if (!north) side.at(i, node, 1);
+			if (!south) side.at(i, node, 2);
+			if (landEast == 0) side.at(i, node, 3);
+			// Inside a run no side is open before the land on one of its two sides ends.
+			i += (int) Math.max(1, Math.min(last - i, Math.min(landWest, landEast)));
 		}
-	}
-
-	/** The index of the first node not below {@code node}, or the node count. */
-	private static int firstFrom(GeodesicLandRegion region, long node) {
-		int low = 0, high = region.nodeCount();
-		while (low < high) {
-			int mid = low + high >>> 1;
-			if (region.node(mid) < node) low = mid + 1; else high = mid;
-		}
-		return low;
 	}
 
 	static void describe(GeodesicLandRegion region, List<HydrologyDomainDescriptor> owners, IntUnaryOperator ownerAt,
@@ -126,8 +121,8 @@ public final class CanonicalCoast {
 			private long count;
 
 			@Override
-			public void at(int i, int step) {
-				long bx = beside(region.node(i), step, 0), bz = beside(region.node(i), step, 1);
+			public void at(int i, long node, int step) {
+				long bx = beside(node, step, 0), bz = beside(node, step, 1);
 				if (!representable(bx, bz)) return;
 				int side = shore.at((int) bx, (int) bz);
 				if ((side & WET) == 0) return;

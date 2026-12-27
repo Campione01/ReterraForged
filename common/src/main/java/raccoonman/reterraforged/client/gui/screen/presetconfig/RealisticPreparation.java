@@ -34,6 +34,7 @@ import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewFlowArea;
@@ -106,7 +107,7 @@ final class RealisticPreparation implements AutoCloseable {
 		boolean selected = spawn.spawnType == SpawnType.USER_SELECTED;
 		return new FluvialDraft(seed, FluvialInputFingerprint.from(preset).value(), FluvialInputFingerprint.settings(preset.fluvialErosion()).value(),
 			selected ? spawn.spawnX : 0, selected ? spawn.spawnZ : 0, spawn.spawnType, islands(preset), preset.fluvialErosion().worldPolicy,
-			preset.fluvialErosion().fastMode, preset.rivers().rillsEnabled, options.timeBudgetSeconds());
+			preset.fluvialErosion().fastMode, preset.rivers().rillsEnabled, options.timeBudgetSeconds(), PresetFingerprints.filters(preset.filters()));
 	}
 
 	/** The number of islands the service computes for this preset. */
@@ -266,7 +267,8 @@ final class RealisticPreparation implements AutoCloseable {
 			this.identity = new FluvialResultIdentity(prepared.manifestKey().fileName(), Long.toHexString(prepared.manifest().contentHash()), prepared.worldSeed(),
 				prepared.inputFingerprint().value(), preset == null ? prepared.settingsFingerprint().value() : FluvialInputFingerprint.settings(preset.fluvialErosion()).value(),
 				preset == null ? 1 : islands(preset), preset == null ? FluvialWorldPolicy.FOLLOWS_EXPLORATION : preset.fluvialErosion().worldPolicy,
-				preset != null && preset.fluvialErosion().fastMode, preset != null && preset.rivers().rillsEnabled, timeBudgetSeconds);
+				preset != null && preset.fluvialErosion().fastMode, preset != null && preset.rivers().rillsEnabled, timeBudgetSeconds,
+				preset == null ? "" : PresetFingerprints.filters(preset.filters()));
 			RealisticPreparation.this.pin(this, true);
 		}
 
@@ -324,7 +326,7 @@ final class RealisticPreparation implements AutoCloseable {
 
 		private boolean isExactSpawnLand(int x, int z) {
 			if (this.frozenPreset == null || this.frozenNoises == null) return false;
-			var context = GeneratorContext.makeUncached(this.frozenPreset, this.frozenNoises, (int) this.identity.seed(), 3, 0, 2, null);
+			var context = GeneratorContext.makeUncached(this.frozenPreset, this.frozenNoises, this.identity.seed(), 3, 0, 2, null);
 			try {
 				return selectedSpawnLand(TerrainSurfaceSampler.heightmap(context.generator.getHeightmap()), x, z);
 			} finally {
@@ -360,7 +362,7 @@ final class RealisticPreparation implements AutoCloseable {
 			if (!current.getAsBoolean() || this.frozenPreset == null || this.frozenNoises == null
 				|| !this.identity.manifestKey().equals(identity.snapshotKey())
 				|| !this.identity.contentHash().equals(identity.contentHash())) return null;
-			var terrain = GeneratorContext.makeUncached(this.frozenPreset, this.frozenNoises, (int) this.identity.seed(), 3, 0, 2, null);
+			var terrain = GeneratorContext.makeUncached(this.frozenPreset, this.frozenNoises, this.identity.seed(), 3, 0, 2, null);
 			try {
 				var base = new raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase(terrain, this.opened.overlay(), current);
 				return new ReadyPreviewFacts(this.opened.overlay().islands(), identity, current, terrain, base,

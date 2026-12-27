@@ -22,6 +22,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialSet
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 
@@ -40,7 +41,18 @@ public final class FluvialInputFingerprint {
 
 	/** The seed is already a separate key field. Hash the same ordered inputs the request will solve. */
 	public static ArtifactFingerprint from(Preset preset, NativeStrata.Input strata) {
-		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset), strata);
+		return forProducer(preset, strata, StoredFormFiles.PROD_ALGORITHM_VERSION);
+	}
+
+	/** A sealed world's producer selects the terrain projection independently of the switches of the running build. */
+	public static ArtifactFingerprint forProducer(Preset preset, NativeStrata.Input strata, int producer) {
+		boolean rock = switch (producer) {
+			case StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION -> false;
+			case StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION -> true;
+			default -> throw new IllegalArgumentException("Unknown terrain projection for producer " + producer);
+		};
+		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset), strata, rock);
 	}
 
 	public static NativeStrata.Input strata(Preset preset, long seed, Consumer<String> warning) {
@@ -88,11 +100,11 @@ public final class FluvialInputFingerprint {
 
 	/** The A7 input projection using the mode that the earlier preset actually selected. */
 	public static ArtifactFingerprint legacyFrom(Preset preset, IslandGenerationMode previousMode) {
-		return from(preset, 1, true, previousMode, null);
+		return from(preset, 1, true, previousMode, null, false);
 	}
 
 	private static ArtifactFingerprint from(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode,
-			NativeStrata.Input strata) {
+			NativeStrata.Input strata, boolean includeRock) {
 		JsonObject relevant = terrainProjection(preset, version, legacyProjection, islandMode);
 		if (usesClimateRunoff(preset)) {
 			String runoffPreset = legacyProjection ? climateRunoff(preset).value() : PresetFingerprinting.sha256(relevant);
@@ -100,6 +112,10 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("runoffPreset", runoffPreset);
 		}
 		relevant.addProperty("hydrologyMode", preset.rivers().hydrologyMode.getSerializedName());
+		// The lattice and runoff are raw. A READY result also carries placements made on filtered ground.
+		if (preset.rivers().hydrologyMode == HydrologyMode.REALISTIC && preset.filters().erosion.isPhacelle()) {
+			relevant.addProperty("phacellePlacement", PresetFingerprints.filters(preset.filters()));
+		}
 		// Absence unambiguously means the original scale and ordered catalogue. Preserve that exact
 		// preimage, including when the registry explicitly contains the four built-in groups.
 		if (!legacyProjection && !strata.standardLayout()) {
@@ -111,6 +127,15 @@ public final class FluvialInputFingerprint {
 			}
 			relevant.addProperty("strataRegionSize", strata.scale());
 			relevant.addProperty("orderedStrataTags", ArtifactFingerprint.hashUtf8(groups.toString()).value());
+		}
+		if (includeRock) {
+			// The kinds of the rivers ask for the rock as the world generates it. Its rules version and its seed are named elsewhere.
+			var surface = preset.miscellaneous();
+			JsonObject rock = new JsonObject();
+			rock.addProperty("strataRegionSize", surface.strataRegionSize);
+			rock.addProperty("strataDecorator", surface.strataDecorator);
+			rock.addProperty("oreCompatibleStoneOnly", surface.oreCompatibleStoneOnly);
+			relevant.add("rock", rock);
 		}
 		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
 	}
@@ -124,7 +149,7 @@ public final class FluvialInputFingerprint {
 		JsonObject encoded = PresetFingerprinting.encode(preset);
 		JsonObject relevant = new JsonObject();
 		relevant.addProperty("inputFingerprintVersion", version);
-		JsonObject world = legacyProjection ? PresetFingerprinting.domainWorld(encoded) : PresetFingerprinting.currentWorld(encoded, preset);
+		JsonObject world = legacyProjection ? PresetFingerprinting.domainWorld(encoded, preset) : PresetFingerprinting.currentWorld(encoded, preset);
 		if (version == INPUT_VERSION) {
 			var properties = preset.world().properties;
 			JsonObject identity = world.getAsJsonObject("properties");
@@ -180,10 +205,9 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("runoffProfile", settings.runoffProfile.getSerializedName());
 		}
 		overrides.values().forEach(relevant::addProperty);
-		if (forcing == ErosionForcing.PRODUCTION) {
-			var model = CanonicalSettingsFingerprint.modelOverrides(NativeStrata.Model.active());
-			if (model.size() != 0) relevant.add("strata", model);
-		}
+		var model = forcing == ErosionForcing.PRODUCTION ? CanonicalSettingsFingerprint.modelOverrides(NativeStrata.Model.active())
+			: CanonicalSettingsFingerprint.controlOverrides();
+		if (model.size() != 0) relevant.add("strata", model);
 		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
 	}
 

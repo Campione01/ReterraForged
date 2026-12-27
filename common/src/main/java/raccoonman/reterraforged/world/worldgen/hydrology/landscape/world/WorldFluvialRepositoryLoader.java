@@ -39,7 +39,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentit
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactStreams;
-import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
@@ -53,6 +52,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Canonic
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.WorldRecord;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.BindingMismatch;
@@ -514,6 +514,39 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
+	/** Creation only, before the dedicated server sets its initial spawn. Never repair a missing or incomplete import here. */
+	synchronized void prepareDedicatedSpawn(FluvialOverlayRequest request) throws FluvialOverlayUnavailableException {
+		Path root = requestRoot(request);
+		if (!needsSpawnPreparation(request, root)) return;
+		var identity = importIdentity(request, root);
+		Path scratch = null;
+		try {
+			Files.createDirectories(root.getParent());
+			scratch = Files.createTempDirectory(root.getParent(), ".spawn-");
+			LOGGER.info("Preparing the dedicated server's REALISTIC spawn island in {} mode", request.preset().fluvialErosion().fastMode ? "Quick" : "full");
+			long start = System.nanoTime();
+			var prepared = WorldFluvialBundleExporter.prepareSpawn(scratch, request, identity.transport());
+			this.installBundle(root, identity, prepared, request.preset().fluvialErosion().exploreInFull);
+			LOGGER.info("Prepared and installed the REALISTIC spawn island in {} seconds", (System.nanoTime() - start) / 1_000_000_000L);
+		} catch (IOException failure) {
+			throw damaged(root, "cannot prepare the initial spawn landscape: " + failure.getMessage(), failure);
+		} finally {
+			if (scratch != null) this.deleteStaging(scratch);
+		}
+	}
+
+	static boolean needsSpawnPreparation(FluvialOverlayRequest request, Path root) {
+		return request.noises() != null && Files.notExists(root, LinkOption.NOFOLLOW_LINKS)
+			&& Files.notExists(WorldInitializationReceipt.path(root), LinkOption.NOFOLLOW_LINKS)
+			&& request.resources().listResourceStacks("fluvial_bundle", id -> "reterraforged".equals(id.getNamespace())).isEmpty();
+	}
+
+	private void installBundle(Path root, ImportIdentity identity, BundleSource input, boolean exploreInFull) throws FluvialOverlayUnavailableException {
+		var source = new VerifiedBundleSource(input);
+		var bundle = validateBundle(source, root, identity, BundleCheckProgress.NONE);
+		this.importSnapshot(root, identity, source, bundle, initialExplorationMode(bundle.metadata(), exploreInFull));
+	}
+
 	private LandmassStore resolve(FluvialOverlayRequest request) throws FluvialOverlayUnavailableException {
 		if (!WorldFluvialBinding.DIMENSION_ID.equals(request.dimension())) {
 			throw new FluvialOverlayUnavailableException(Reason.MISSING, "No prepared REALISTIC landscape for dimension " + request.dimension());
@@ -524,12 +557,12 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		if (!committed && WorldInitializationReceipt.exists(root)) throw damaged(root, "the initialized landscape store is missing", null);
 		var identity = importIdentity(request, root);
 		if (!committed) {
-			var source = new VerifiedBundleSource(this.bundles.apply(request));
-			this.importSnapshot(root, identity, source, validateBundle(source, root, identity, BundleCheckProgress.NONE));
+			this.installBundle(root, identity, this.bundles.apply(request), request.preset().fluvialErosion().exploreInFull);
 		}
 		try {
-			var store = LandmassStore.openSealed(root, identity.repository(), identity.domain(), identity.transport(),
-				producer -> CanonicalSettingsFingerprint.ofWorld(request.preset().fluvialErosion(), producer), this.warn);
+			var store = LandmassStore.openSealed(root, identity.domain(), producer -> producer == StoredFormFiles.PROD_ALGORITHM_VERSION
+				? new FluvialTransportIdentities.World(identity.repository(), identity.transport())
+				: FluvialTransportIdentities.World.forProducer(request.preset(), identity.transport(), producer), this.warn);
 			boolean pending = WorldInitializationReceipt.require(root, store.world(), true);
 			this.reads.proof(root, store);
 			if (pending) WorldInitializationReceipt.publish(root);
@@ -547,7 +580,16 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 		}
 	}
 
-	private void importSnapshot(Path root, ImportIdentity identity, VerifiedBundleSource source, VerifiedBundle bundle)
+	// A world snapshot can carry an explicit in-game override. Never derive exploration from the prepared islands.
+	private static FastMode initialExplorationMode(WorldFluvialBundleVerifier.VerifiedV4 verified, boolean exploreInFull) {
+		var manifest = verified.manifest();
+		FastMode saved = verified.canonical().fastMode();
+		if (manifest.identity().policy() == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY) return saved;
+		if (manifest.source() == WorldFluvialManifestV4.Source.WORLD_SNAPSHOT && saved != FastMode.PRESET) return saved;
+		return exploreInFull ? FastMode.STANDARD : FastMode.FAST;
+	}
+
+	private void importSnapshot(Path root, ImportIdentity identity, VerifiedBundleSource source, VerifiedBundle bundle, FastMode explorationMode)
 		throws FluvialOverlayUnavailableException {
 		var selected = bundle.binding();
 		var verified = bundle.metadata();
@@ -580,7 +622,7 @@ public final class WorldFluvialRepositoryLoader implements FluvialOverlaySource 
 				}
 				creation.seed(bundle.seeds().get(ordinal++));
 			}
-			creation.finish(verified.canonical().fastMode());
+			creation.finish(explorationMode);
 			Path proof = Files.createDirectory(staging.resolve(IMPORT_PROOF));
 			Files.write(proof.resolve(WorldFluvialBinding.FILE_NAME), selected.encoded(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
 			String manifest = selected.binding().manifestKey().fileName();

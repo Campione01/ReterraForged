@@ -1,22 +1,36 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSchedulerTest.await;
 
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import raccoonman.reterraforged.test.TestDeadlines;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
+import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainId;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainIntegrity;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 
 @ExtendWith(TestDeadlines.class)
 class LocatorArrivalPriorityTest {
@@ -77,6 +91,99 @@ class LocatorArrivalPriorityTest {
 		}
 		assertEquals(0, stopped.getCount(), "closing must stop both active locator calls");
 		assertEquals(0, overlay.pendingRequests(), "closing must dismiss the queued requests");
+	}
+
+	/** Which request asked for a cell, by where the cell is: a player stands at 0, 0 with a ring of 1,536 blocks and moves east. */
+	private static String asker(int gridX, int gridZ) {
+		if (gridX >= 100) return Integer.toString(gridX);
+		if (Math.abs(gridX) == 6 && Math.abs(gridZ) == 6) return "neighbours";
+		long dx = Math.max(0, Math.max(gridX * 256, -gridX * 256 - 255)), dz = Math.max(0, Math.max(gridZ * 256, -gridZ * 256 - 255));
+		return dx * dx + dz * dz <= 1536 * 1536 ? "ring" : "way";
+	}
+
+	private static HydrologyDomainDescriptor island() {
+		var kind = LandmassKind.COARSE;
+		var preset = new IslandDomainFingerprint(ArtifactFingerprint.hashUtf8("locator").value());
+		var bounds = new HydrologyBounds(0, 0, 0, 0).expand(kind.spacing());
+		var sampling = bounds.expand(2 * kind.spacing());
+		long[] land = {HydrologyDomainDescriptor.pack(0, 0)}, none = {};
+		return new HydrologyDomainDescriptor(HydrologyDomainId.create(1, preset, 0, 0, kind.identityVersion()), 1, preset, kind.identityVersion(), 0, 0, bounds, sampling,
+			kind.spacing(), 16, 2, land, none, none,
+			HydrologyDomainIntegrity.hash(1, preset.value(), kind.identityVersion(), 0, 0, bounds, sampling, kind.spacing(), 16, 2, land, none, none));
+	}
+
+	/** With idle generation, as a new world has it, and without. */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
+	void theGroundOfAPlayerIsLocatedBeforeWhatWaitsAndTheRestInItsOrder(boolean idle) throws Exception {
+		var identity = island();
+		var plan = new LandmassSource.Plan(identity.id().value(), HydrologyDomainDescriptor.pack(0, 0), CoarseMask.of(identity.coarseSpacing(), identity.coarseLandMask()),
+			new LandmassSource.Refused("FIXTURE", "a computation would take the idle allowance"), identity);
+		var entered = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var located = new CopyOnWriteArrayList<String>();
+		var source = new LandmassSource() {
+			@Override public boolean supportsCellDiscovery() { return true; }
+
+			@Override
+			public CellDiscovery discoverCell(int gridX, int gridZ, int reach) {
+				String asker = asker(gridX, gridZ);
+				if (located.isEmpty() || !located.getLast().equals(asker)) located.add(asker);
+				entered.countDown();
+				try {
+					release.await();
+				} catch (InterruptedException cancelled) {
+					Thread.currentThread().interrupt();
+					throw new CancellationException("closing the locator");
+				}
+				return new CellDiscovery(gridX == 0 && gridZ == 0 ? List.of(plan) : List.of(), null);
+			}
+
+			@Override public List<Plan> locate(int gridX, int gridZ) { throw new AssertionError("the fixture requires cell discovery"); }
+			@Override public Outcome compute(Plan plan, Work work) { throw new AssertionError("a refused landmass is not computed"); }
+		};
+		var settings = LandmassWorldSettings.defaults().withStartAheadBlocks(1536);
+		assertTrue(settings.idleGenerationEnabled() && settings.idleNeighbourCount() > 0, "what a new world has");
+		try (var overlay = new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false), source, LocalSeaRules.PROVISIONAL, 256,
+			Exploration.inMemory(1).withSettings(() -> settings))) {
+			var ticks = new AtomicInteger();
+			try {
+				request(overlay, 100, LandmassPriority.FAR_VIEW);
+				assertTrue(TestDeadlines.await(entered, 4, TimeUnit.SECONDS), "the first request must hold the locator");
+				request(overlay, 101, LandmassPriority.FAR_VIEW);
+				// A search for structures asks with this priority; it is no player's way.
+				request(overlay, 102, LandmassPriority.START_AHEAD);
+				var search = new FutureTask<>(() -> {
+					try (var scope = HydrologySearch.open(overlay, true)) {
+						return assertThrows(HydrologySearch.Unavailable.class, () -> overlay.requireSearchReady(103 * CoarseLandBitmap.SPACING, 0));
+					}
+				});
+				Thread.ofPlatform().daemon().start(search);
+				TestDeadlines.get(search, 4, TimeUnit.SECONDS);
+				long now = System.nanoTime();
+				for (int left = IdleGenerationGate.REQUIRED_TICKS; left > 0; left--) tick(overlay, ticks, now - left * 20_000_000L);
+				var ahead = new StartAhead(overlay);
+				var player = List.of(new StartAhead.Player(0.0, 0.0, 20.0, 0.0));
+				if (idle) ahead.idlePlayers(player);
+				else ahead.players(player);
+				request(overlay, 104, LandmassPriority.FAR_VIEW);
+				assertEquals(List.of("100"), located, "a request that runs is not stopped");
+				assertEquals(idle ? 8 : 7, overlay.pendingRequests());
+			} finally {
+				release.countDown();
+			}
+			await(() -> {
+				tick(overlay, ticks, System.nanoTime());
+				return overlay.pendingRequests() == 0;
+			}, "all requests have been located");
+			assertEquals(idle ? List.of("100", "ring", "way", "101", "102", "103", "neighbours", "104")
+				: List.of("100", "ring", "way", "101", "102", "103", "104"), located);
+		}
+	}
+
+	private static void tick(LazyFluvialOverlay overlay, AtomicInteger ticks, long at) {
+		overlay.completedIdleTick(ticks.incrementAndGet(), at, 8_000_000L, 50_000_000L, 1);
 	}
 
 	@Test

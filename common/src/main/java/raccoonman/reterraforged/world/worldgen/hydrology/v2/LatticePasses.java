@@ -14,6 +14,24 @@ final class LatticePasses {
 
     private LatticePasses() {}
 
+    /** In ascending node order, a tie keeps the first exit. Only nodes feeding that very exit
+     * compete to be the start of its stream. A larger exit discards all earlier contenders. */
+    static int[] outlets(SparseIds lake, int size, int[] receiver, float[] area, int[] exit) {
+        int[] from = new int[exit.length];
+        if (exit.length == 0) return from;
+        Arrays.fill(from, -1);
+        for (int i = lake.next(0); i < size; i = lake.next(i + 1)) {
+            int id = lake.get(i), to = receiver[i];
+            if (id < 0 || to < 0 || lake.get(to) == id) continue;
+            int best = exit[id];
+            if (best < 0 || area[to] > area[best]) {
+                exit[id] = to;
+                from[id] = i;
+            } else if (best == to && area[i] > area[from[id]]) from[id] = i;
+        }
+        return from;
+    }
+
     /** The indices from 0 to before {@code count} the test accepts, ascending. The test runs on workers and only reads. */
     static int[] matching(int count, RowParallel workers, IntPredicate test) {
         var parts = new IntArrayList[Math.ceilDiv(count, LIST_NODES)];

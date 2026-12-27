@@ -21,6 +21,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.IslandDomainReso
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelStarts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
@@ -71,6 +72,8 @@ class SeparatedLandBoundaryTest {
 
 		var input = SolveBackends.input(lattice, sampled.sampled(), context.preset.fluvialErosion(), SEED, 1, SolveControl.NONE, null);
 		input.network.areaChannel = 16.0 * 24 * 24;
+		// Scale the density-based trunk threshold to the same 16 lattice cells on this small island.
+		ChannelStarts.configure(input.network, 650_000.0 / input.network.areaChannel, null, null);
 		var result = HydrologySolver.solveDetailed(input, false);
 		assertFalse(result.frozen.get(mouth), "the mouth is not frozen");
 		assertTrue(result.partition.foreignEndingChannels().isEmpty());

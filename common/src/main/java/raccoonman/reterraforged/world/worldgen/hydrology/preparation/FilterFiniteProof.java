@@ -32,7 +32,7 @@ final class FilterFiniteProof {
         var terrain = key.surface().revision().identity().terrain();
         this.supported = key.proofVersion() == FiniteProofKey.VERSION
             && key.surface().context().filterVersion().equals(FiniteProofKey.filterVersion())
-            && key.inputs() != null && key.inputs().equals(FiniteProofKey.Inputs.capture(context))
+            && key.inputs() instanceof FiniteProofKey.Inputs && key.inputs().equals(FiniteProofKey.Inputs.capture(context))
             && terrain.scaleBits() == Double.doubleToRawLongBits(map.levels().worldHeight)
             && terrain.seed() == context.seed.root()
             && context.fluvialOverlay() == null && overlay instanceof RealisticFluvialOverlay
@@ -44,9 +44,10 @@ final class FilterFiniteProof {
         var l = map.levels();
         return context.generator.getHeightmap() == map && context.levels == l
             && key.inputs() != null && key.inputs().current(map, context.preset.filters())
-            && l.worldHeight == 256 && l.waterY == 62 && l.water == 62 / 256F && l.unit == 1 / 256F
-            && l.ground == 63 / 256F && l.ground(15) == 78 / 256F
-            && l.ground(1) == 64 / 256F && l.ground(120) == 183 / 256F;
+            && (!(key.inputs() instanceof FiniteProofKey.Inputs)
+                || l.worldHeight == 256 && l.waterY == 62 && l.water == 62 / 256F && l.unit == 1 / 256F
+                && l.ground == 63 / 256F && l.ground(15) == 78 / 256F
+                && l.ground(1) == 64 / 256F && l.ground(120) == 183 / 256F);
     }
 
     boolean supports(FiniteProofKey source) {
@@ -78,9 +79,8 @@ final class FilterFiniteProof {
      * per write, two passes keep every height below 2^54.
      */
     static boolean certifiedArithmetic(FiniteProofKey key) {
-        var p = key.inputs();
         var size = key.layout().blocks();
-        return p != null && p.boundedStrength() && p.units() == 256 && p.waterY() == 62
+        return key.inputs() instanceof FiniteProofKey.Inputs p && p.boundedStrength() && p.units() == 256 && p.waterY() == 62
             && size.size() == 128 && size.border() == 32 && size.total() == 192
             && p.drops() == 250 && p.lifetime() == 32 && p.volume() == 0.20017183F
             && p.velocity() == 0.1F && p.erosion() == 1 && Float.floatToRawIntBits(p.deposition()) == 0

@@ -9,7 +9,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /**
- * Natural snow: steep ground where {@link SurfaceErosion} shows rock or scree carries none. Generation takes the snow away, and
+ * Natural snow on droplet terrain: steep ground where {@link SurfaceErosion} shows rock or scree carries none. Generation takes the snow away, and
  * whoever shows a column without its chunk asks {@link #bares} for the same answer. It keeps the preset's values of the moment it was
  * made, never changes, and any thread may use it.
  */
@@ -43,7 +43,8 @@ public final class SnowErosion {
 	 * @param cell the column's finished cell, as a tile gives it
 	 */
 	public boolean bares(int blockX, int blockZ, Cell cell) {
-		if (!slides(this.ground.config, this.ground.random, cell, blockX, blockZ)) return false;
+		if (this.ground.phacelle || SurfaceErosion.riverBank(cell) || SurfaceErosion.apron(cell)
+				|| !slides(this.ground.config, this.ground.random, cell, blockX, blockZ)) return false;
 		return switch (this.ground.at(blockX, blockZ, cell)) {
 			case ROCK, SCREE -> true;
 			// Where snow falls there is no coarse dirt, see SurfaceErosion.snowy.

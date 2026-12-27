@@ -468,12 +468,14 @@ final class RelictTerraceAssembly {
         var stations = new HashMap<Integer, Station>();
         var needed = new java.util.HashSet<Integer>();
         for (int i = 0; i < floors.size(); i++) needed.add(floors.source(i));
+        boolean levees = RiverPieces.LEVEES.on();
         for (var stream : network.streams) {
             int start = 0;
             for (int reach : stream.reaches) {
                 var nodes = network.reaches.get(reach).nodes;
                 for (int j = 0; j < nodes.length; j++) {
                     if (!needed.contains(nodes[j])) continue;
+                    if (levees && stream.kinds != null && stream.kinds.gorgeAt(start + j)) continue;
                     int at = Arrays.binarySearch(stream.param, 0, stream.mouthVertex + 1, start + j);
                     double bank = Planform.lerp(stream.water, at < 0 ? -at - 1 + fraction(stream.param, -at - 1, start + j) : at)
                         + network.params.freeboard;

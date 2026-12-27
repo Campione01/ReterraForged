@@ -25,6 +25,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import raccoonman.reterraforged.world.worldgen.feature.SnowLayers;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverPlants;
 
 /** The snow layers run once, at the end of applyBiomeDecoration behind its last feature, and only in the game's own region, with its level's terrain. */
 class SnowLayersHookShapeTest {
@@ -50,10 +51,10 @@ class SnowLayersHookShapeTest {
 			lastReturn = code.get(i).getOpcode() == Opcodes.RETURN ? i : lastReturn;
 		}
 		assertTrue(lastFeature >= 0 && lastReturn > lastFeature, "the last return is behind the features");
-		var calls = calls(hook);
-		assertEquals(1, calls.size(), "the hook asks nothing itself");
-		assertEquals(Type.getInternalName(SnowLayers.class), calls.getFirst().owner);
-		assertEquals("raise" + ENTRY, calls.getFirst().name + calls.getFirst().desc);
+		assertEquals(List.of(Type.getInternalName(RiverPlants.class) + ".decorate" + ENTRY,
+			Type.getInternalName(SnowLayers.class) + ".raise" + ENTRY),
+			calls(hook).stream().map(call -> call.owner + "." + call.name + call.desc).toList(),
+			"river plants must finish before snow takes its final depth");
 	}
 
 	@Test
@@ -62,6 +63,7 @@ class SnowLayersHookShapeTest {
 			throw new UnsupportedOperationException(method.getName());
 		});
 		assertThrows(UnsupportedOperationException.class, farView::getLevel);
+		RiverPlants.decorate(farView, null);
 		SnowLayers.raise(farView, null);
 
 		var entry = read(Type.getInternalName(SnowLayers.class)).methods.stream().filter(m -> (m.name + m.desc).equals("raise" + ENTRY)).findFirst().orElseThrow();

@@ -236,7 +236,7 @@ public final class WorldArrivals implements AutoCloseable {
 		}
 		if (snapshot.state() == ArrivalReadiness.State.READY) {
 			if (netherPortal && !this.readyForTransfer(request)) {
-				this.update(request, ArrivalState.SOLVING, ArrivalReason.NONE);
+				this.update(request, ArrivalState.GENERATING, ArrivalReason.NONE);
 				return false;
 			}
 			request.beforeNativeTransfer = true;
@@ -298,7 +298,7 @@ public final class WorldArrivals implements AutoCloseable {
 				case READY -> {
 					if (request.portal == null) {
 						if (this.readyForTransfer(request)) this.transfer(request);
-						else this.update(request, ArrivalState.SOLVING, ArrivalReason.NONE);
+						else this.update(request, ArrivalState.GENERATING, ArrivalReason.NONE);
 					}
 				}
 				case FAILED -> {

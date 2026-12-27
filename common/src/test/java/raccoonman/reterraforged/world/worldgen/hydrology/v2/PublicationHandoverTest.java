@@ -100,12 +100,23 @@ class PublicationHandoverTest {
                 lowered++;
             }
             assertTrue(lowered > 50);
+            // Corridor selection sees the rerouted topology before the pack takes its rank column back.
+            var rebound = new ArrayList<String>();
+            var adaptive = run.adaptive;
+            var observed = new AdaptiveEpochInput(adaptive.domainKey(), adaptive.domain(), adaptive.surface(), (next, current) -> {
+                assertSame(result.adaptiveFlow, next);
+                rebound.add(FoundationEpochBoundaryTest.identity(current, run.flow));
+                return List.of();
+            }, adaptive.channelArea());
+            int[] streams = columns.streams();
             var in = new HydrologyInput(0, 0, state.lattice.spacing, state.lattice.width, state.lattice.height, 63.3, run.island.terrain,
                 run.island.kinds, new byte[state.lattice.size], run.island.rock, run.island.rain, run.parameters, null, null, run)
-                .withAdaptiveEpoch(run.adaptive);
+                .withAdaptiveEpoch(observed);
             ErosionSolver.routeAfterBelt(result, run.parameters, in, true);
             assertNotSame(flow, result.adaptiveFlow);
-            String routed = result.adaptiveFlow.fingerprint(SolveControl.NONE) + FoundationEpochBoundaryTest.identity(state, run.flow);
+            assertSame(streams, columns.streams());
+            assertEquals(1, rebound.size());
+            String routed = result.adaptiveFlow.fingerprint(SolveControl.NONE) + rebound.getFirst();
             if (expected == null) expected = routed;
             assertEquals(expected, routed);
             result.releaseMaterial();

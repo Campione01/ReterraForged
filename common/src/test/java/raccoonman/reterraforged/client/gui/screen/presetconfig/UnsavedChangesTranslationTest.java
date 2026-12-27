@@ -22,9 +22,8 @@ import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 
 /** The unsaved-changes dialog and the save failure have English and Chinese text, and the English datagen keeps it. */
 class UnsavedChangesTranslationTest {
-	private static final List<String> KEYS = List.of(RTFTranslationKeys.GUI_UNSAVED_CHANGES_TITLE, RTFTranslationKeys.GUI_UNSAVED_CHANGES_DISCARD_TITLE,
-		RTFTranslationKeys.GUI_UNSAVED_CHANGES_MESSAGE,
-		RTFTranslationKeys.GUI_UNSAVED_CHANGES_BUILTIN, RTFTranslationKeys.GUI_UNSAVED_CHANGES_SAVE, RTFTranslationKeys.GUI_UNSAVED_CHANGES_DISCARD,
+	private static final List<String> KEYS = List.of(RTFTranslationKeys.GUI_UNSAVED_CHANGES_TITLE,
+		RTFTranslationKeys.GUI_UNSAVED_CHANGES_MESSAGE, RTFTranslationKeys.GUI_UNSAVED_CHANGES_SAVE, RTFTranslationKeys.GUI_UNSAVED_CHANGES_DISCARD,
 		RTFTranslationKeys.GUI_UNSAVED_CHANGES_KEEP_EDITING, RTFTranslationKeys.GUI_PRESET_SAVE_FAILED);
 
 	@Test
@@ -39,13 +38,6 @@ class UnsavedChangesTranslationTest {
 				"placeholders of " + key);
 		}
 		assertEquals(1, TranslationCoverageTest.placeholders(english.get(RTFTranslationKeys.GUI_UNSAVED_CHANGES_TITLE).getAsString()), "the title names the preset");
-		assertEquals(1, TranslationCoverageTest.placeholders(english.get(RTFTranslationKeys.GUI_UNSAVED_CHANGES_DISCARD_TITLE).getAsString()));
-		// The built-in message names the real way to keep edits: Copy on the preset list page.
-		for (JsonObject lang : List.of(english, chinese)) {
-			String builtin = lang.get(RTFTranslationKeys.GUI_UNSAVED_CHANGES_BUILTIN).getAsString();
-			assertTrue(builtin.contains(lang.get(RTFTranslationKeys.GUI_BUTTON_COPY).getAsString()), "names the Copy button: " + builtin);
-			assertTrue(builtin.contains(lang.get(RTFTranslationKeys.GUI_SELECT_PRESET_TITLE).getAsString()), "names the preset list page: " + builtin);
-		}
 
 		AtomicReference<JsonObject> generated = new AtomicReference<>();
 		new RTFLanguageProvider.EnglishUS(new PackOutput(output)).run((file, bytes, hash) ->

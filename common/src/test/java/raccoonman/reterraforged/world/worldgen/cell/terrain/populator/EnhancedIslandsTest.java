@@ -2,10 +2,12 @@ package raccoonman.reterraforged.world.worldgen.cell.terrain.populator;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -32,6 +34,8 @@ import raccoonman.reterraforged.world.worldgen.cell.rivermap.river.Network;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
+import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 /** What the ENHANCED archipelago adds, each against LEGACY on the same preset. */
@@ -42,6 +46,56 @@ class EnhancedIslandsTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void enhancedShoreTracksFinalWaterlineAndProtectsInlandWater() {
+		var points = Presets.makeRTFDefault().world().controlPoints;
+		var levels = new Levels(256, 63);
+		var cell = new Cell();
+		for (Terrain terrain : List.of(TerrainType.ISLAND_BEACH, TerrainType.ISLAND, TerrainType.ISLAND_MOUNTAINS, TerrainType.MUSHROOM_FIELDS)) {
+			cell.terrain = terrain;
+			cell.height = levels.water;
+			cell.continentEdge = points.inland;
+			IslandGenerationPolicy.classifyShore(cell, levels, points);
+			assertEquals(TerrainType.SHALLOW_OCEAN, cell.terrain);
+			assertEquals(points.shallowOcean, cell.continentEdge);
+			cell.height = Math.nextUp(levels.water);
+			IslandGenerationPolicy.classifyShore(cell, levels, points);
+			assertEquals(TerrainType.ISLAND_BEACH, cell.terrain);
+			assertEquals(points.beach, cell.continentEdge);
+		}
+		for (Terrain protectedTerrain : List.of(TerrainType.RIVER, TerrainType.LAKE, TerrainType.WETLAND, TerrainType.FLATS)) {
+			cell.terrain = protectedTerrain;
+			cell.height = levels.water(-3);
+			IslandGenerationPolicy.classifyShore(cell, levels, points);
+			assertEquals(protectedTerrain, cell.terrain);
+		}
+	}
+
+	@Test
+	void extendedShelfStaysSubmergedAndUsesOnlyZeroMaskProofs() {
+		var preset = preset(IslandGenerationMode.ENHANCED, island -> island.islandDensity = 1.0F);
+		var levels = new Levels(256, 63);
+		var islands = new ArchipelagoPopulator(preset.island(), levels, preset.world().controlPoints, 42, true, true);
+		var cell = new Cell();
+		int raised = 0, shelf = 0;
+		for (int z = -20000; z < 20000; z += 400) {
+			for (int x = -20000; x < 20000; x += 400) {
+				float floor = levels.water(-30);
+				cell.reset().height = floor;
+				cell.terrain = TerrainType.DEEP_OCEAN;
+				islands.apply(cell, x, z);
+				if (IslandGenerationPolicy.isIslandTerrain(cell.terrain)) raised++;
+				assertEquals(cell.height > levels.water, IslandGenerationPolicy.isIslandTerrain(cell.terrain));
+				if (cell.height > floor && cell.height < levels.water) {
+					shelf++;
+					long bx = NoiseRange.point(x), bz = NoiseRange.point(z);
+					assertFalse(islands.remainsSubmerged(bx, bz, floor, levels.water, true));
+				}
+			}
+		}
+		assertTrue(raised > 0 && shelf > 0);
 	}
 
 	@Test
@@ -77,6 +131,98 @@ class EnhancedIslandsTest {
 				assertTrue(differing > islandsA / 2, "ENHANCED island layout follows the world seed: " + differing + " of " + islandsA + " island cells moved");
 			}
 		}
+	}
+
+	@Test
+	void mushroomBordersWindWithoutMovingPublishedIslandsOrChangingTheirShare() throws Exception {
+		var preset = preset(IslandGenerationMode.ENHANCED, islands -> islands.islandDensity = 1.0F);
+		var levels = new Levels(256, 63);
+		var points = preset.world().controlPoints;
+		var settings = preset.island();
+		int salt = 42 + 764321;
+		var original = settings.copy();
+		original.mushroomIslandChance = 0;
+		var unmarked = new ArchipelagoPopulator(original, levels, points, salt);
+		var worley = Noises.worley(31627 + salt, IslandGenerationPolicy.mushroomSelectorScale(settings.islandSize, settings.islandHorizontalScale));
+		var published = new ArchipelagoPopulator(settings, levels, points, salt);
+		var current = new ArchipelagoPopulator(settings, levels, points, salt, true);
+		var cell = new Cell();
+		var geometry = new Cell.GeometrySample();
+		int before = 0, after = 0;
+		for (int z = -100; z < 100; z++) {
+			for (int x = -100; x < 100; x++) {
+				int bx = x * 613, bz = z * 631;
+				unmarked.apply(cell.reset(), bx, bz);
+				Terrain expected = cell.terrain;
+				boolean mushroom = worley.compute(bx, bz, 0) > 1.0F - settings.mushroomIslandChance;
+				if (mushroom && (expected == TerrainType.ISLAND || expected == TerrainType.ISLAND_MOUNTAINS)) {
+					expected = TerrainType.MUSHROOM_FIELDS;
+				}
+				published.apply(cell.reset(), bx, bz);
+				assertEquals(expected, cell.terrain);
+				if (cell.terrain == TerrainType.MUSHROOM_FIELDS) before++;
+
+				current.apply(cell.reset(), bx, bz);
+				if (cell.terrain == TerrainType.MUSHROOM_FIELDS) after++;
+				current.apply(geometry.reset(), bx, bz);
+				if (IslandGenerationPolicy.isMushroomEligible(cell.terrain) || cell.terrain == TerrainType.MUSHROOM_FIELDS) {
+					assertEquals(mushroom, geometry.terrain == TerrainType.MUSHROOM_FIELDS);
+				}
+			}
+		}
+		assertTrue(before > 100 && Math.abs(after - before) <= before * 0.1, before + " to " + after);
+
+		var world = context(ownerTerrain(IslandGenerationMode.ENHANCED).forNewWorld(), 42);
+		try {
+			var edge = border(world.generator.getHeightmap());
+			assertTrue(edge.size() >= 2, "the patch must contain a mushroom border");
+			Crossing first = edge.getFirst(), last = first;
+			double length = 0;
+			for (var a : edge) {
+				for (var b : edge) {
+					double span = Math.hypot(b.x - a.x, b.z - a.z);
+					if (span > length) {
+						length = span;
+						first = a;
+						last = b;
+					}
+				}
+			}
+			double deviation = 0;
+			for (var point : edge) {
+				double area = (last.x - first.x) * (point.z - first.z) - (last.z - first.z) * (point.x - first.x);
+				deviation = Math.max(deviation, Math.abs(area) / length);
+			}
+			System.out.printf("[islands] mushrooms %d to %d of 40000, chord %.1f, deviation %.1f blocks%n", before, after, length, deviation);
+			assertTrue(length > 256 && deviation > length * 0.1, "deviation " + deviation + " over " + length);
+		} finally {
+			world.close();
+		}
+	}
+
+	private record Crossing(int x, int z) {}
+
+	/** Only interior crossings count. A curved coastline alone cannot satisfy the test. */
+	private static List<Crossing> border(Heightmap map) {
+		var crossings = new ArrayList<Crossing>();
+		var above = new Terrain[101];
+		var cell = new Cell();
+		for (int row = 0; row <= 100; row++) {
+			Terrain left = null;
+			for (int col = 0; col <= 100; col++) {
+				int x = -13760 + (col - 50) * 8, z = 39840 + (row - 50) * 8;
+				map.applyTerrainForFilters(cell.reset(), x, z);
+				if (crosses(left, cell.terrain)) crossings.add(new Crossing(x - 4, z));
+				if (crosses(above[col], cell.terrain)) crossings.add(new Crossing(x, z - 4));
+				left = above[col] = cell.terrain;
+			}
+		}
+		return crossings;
+	}
+
+	private static boolean crosses(Terrain a, Terrain b) {
+		return a == TerrainType.MUSHROOM_FIELDS && IslandGenerationPolicy.isMushroomEligible(b)
+			|| b == TerrainType.MUSHROOM_FIELDS && IslandGenerationPolicy.isMushroomEligible(a);
 	}
 
 	@Test

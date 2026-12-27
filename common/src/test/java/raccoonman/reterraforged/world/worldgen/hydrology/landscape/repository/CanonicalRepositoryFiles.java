@@ -74,25 +74,26 @@ public record CanonicalRepositoryFiles(Path storeRoot, HydrologyArtifactStore st
 
 	public static CanonicalRepositoryFiles rekey(HydrologyArtifactStore source, WorldFluvialManifest.V3 original, FluvialRepository.Identity identity,
 		Geometry geometry, Path targetRoot, int nodeBudget) throws IOException {
-		return rekey(source, original, identity, geometry, targetRoot, nodeBudget, false);
+		return rekey(source, original, identity, identity.inputFingerprint(), geometry, targetRoot, nodeBudget, false);
 	}
 
 	/** Republishes a verified archival payload whose stored header predates the current writer. */
 	public static CanonicalRepositoryFiles rekeyHistorical(HydrologyArtifactStore source, WorldFluvialManifest.V3 original, FluvialRepository.Identity identity,
-		Geometry geometry, Path targetRoot, int nodeBudget) throws IOException {
-		return rekey(source, original, identity, geometry, targetRoot, nodeBudget, true);
+		ArtifactFingerprint archivedTerrain, Geometry geometry, Path targetRoot, int nodeBudget) throws IOException {
+		return rekey(source, original, identity, archivedTerrain, geometry, targetRoot, nodeBudget, true);
 	}
 
 	private static CanonicalRepositoryFiles rekey(HydrologyArtifactStore source, WorldFluvialManifest.V3 original, FluvialRepository.Identity identity,
-		Geometry geometry, Path targetRoot, int nodeBudget, boolean upgradeStoredFormat) throws IOException {
+		ArtifactFingerprint sourceTerrain, Geometry geometry, Path targetRoot, int nodeBudget, boolean upgradeStoredFormat) throws IOException {
 		var descriptor = geometry.descriptor();
-		if (original.islandCount() != 1 || original.worldSeed() != identity.seed() || descriptor.seed() != identity.seed()
-			|| !original.inputFingerprint().equals(identity.inputFingerprint())) {
-			throw new AssertionError("A reader fixture may change transport identity, not its terrain inputs or seed");
+		if (original.islandCount() != 1 || original.worldSeed() != identity.seed() || descriptor.seed() != identity.seed()) {
+			throw new AssertionError("A reader fixture must keep its one island and seed");
 		}
 		if (Files.exists(targetRoot)) throw new IOException("Use a fresh temporary canonical transport directory");
 		var island = original.island(0);
 		var oldHeader = RasterContainer.peekHeader(source.directory().resolve(island.rasterKey().fileName()), island.rasterKey(), FluvialRepository.LIMITS);
+		var terrain = oldHeader.prodAlgorithmVersion() < StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION ? sourceTerrain : identity.inputFingerprint();
+		if (!original.inputFingerprint().equals(terrain)) throw new AssertionError("The terrain inputs of the fixture changed");
 		var stored = StoredFormFiles.read(source, FluvialRepository.LIMITS, island.rasterKey(), island.vectorsKey());
 		if (!oldHeader.storedFormHash().equals(island.storedFormHash())) throw new AssertionError("The original manifest does not name the decoded payload");
 		var writable = upgradeStoredFormat ? stored.withCurrentVersion() : stored;

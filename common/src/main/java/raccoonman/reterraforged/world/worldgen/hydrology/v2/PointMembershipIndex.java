@@ -61,10 +61,22 @@ final class PointMembershipIndex {
 
         @Override
         public double station(int x, int z) {
+            double t = projection(x, z);
+            return signedEdge(x, z, t) <= 0 ? t : Double.NaN;
+        }
+
+        private double projection(int x, int z) {
             double dx = x1 - x0, dz = z1 - z0;
             double t = ((x - x0) * dx + (z - z0) * dz) / (dx * dx + dz * dz);
-            t = Math.max(0, Math.min(1, t));
-            return signedEdge(x, z, t) <= 0 ? t : Double.NaN;
+            return Math.max(0, Math.min(1, t));
+        }
+
+        // Only nonpositive margins can enter a membership. Allow the last ulp of hypot at the edge.
+        private double insideEdge(int x, int z, double t, double radius) {
+            double dx = x - (x0 + (x1 - x0) * t), dz = z - (z0 + (z1 - z0) * t);
+            double limit = Math.nextUp(radius);
+            if (Math.abs(dx) > limit || Math.abs(dz) > limit) return Double.POSITIVE_INFINITY;
+            return Math.hypot(dx, dz) - radius;
         }
 
         @Override
@@ -287,6 +299,25 @@ final class PointMembershipIndex {
             index.collect(x, z, detail);
             return detail;
         }
+
+        // A ray knows the valley it left. One covering piece is enough, usually the one at the last step.
+        int covering(int cell, long id, int x, int z, int previous) {
+            int start = index.starts[cell], end = index.starts[cell + 1];
+            if (previous >= start && previous < end
+                    && !Double.isNaN(index.geometry[index.indices[previous]].coverage.station(x, z))) return previous;
+            for (int i = start; i < end; i++) {
+                Entry e = index.geometry[index.indices[i]];
+                if (e.id > id) break;
+                if (e.id == id && i != previous && !Double.isNaN(e.coverage.station(x, z))) return i;
+            }
+            return -1;
+        }
+
+        int cell(int x, int z, int previous) {
+            long key = BlockWindow.key(Math.floorDiv(x, EDGE), Math.floorDiv(z, EDGE));
+            return previous >= 0 && index.cells[previous] == key ? previous : Arrays.binarySearch(index.cells, key);
+        }
+
         @Override public void close() { detail.retire(FIXED + index.bytes()); }
     }
 
@@ -427,14 +458,19 @@ final class PointMembershipIndex {
             do {
                 Entry e = geometry[indices[i]];
                 if (e.kind != first.kind || e.id != first.id) break;
-                double t = e.coverage.station(x, z);
-                if (!Double.isNaN(t)) {
-                    double margin = e.coverage.signedEdge(x, z, t);
-                    if (margin < edge) {
-                        edge = margin;
-                        fraction = t;
-                        radius = e.coverage instanceof Band band ? band.r0() + t * (band.r1() - band.r0()) : Double.NaN;
-                    }
+                double t, margin, width = Double.NaN;
+                if (e.coverage instanceof Band band) {
+                    t = band.projection(x, z);
+                    width = band.r0 + t * (band.r1 - band.r0);
+                    margin = band.insideEdge(x, z, t, width);
+                } else {
+                    t = e.coverage.station(x, z);
+                    margin = Double.isNaN(t) ? Double.POSITIVE_INFINITY : e.coverage.signedEdge(x, z, t);
+                }
+                if (margin <= 0 && margin < edge) {
+                    edge = margin;
+                    fraction = t;
+                    radius = width;
                 }
                 i++;
             } while (i < end);

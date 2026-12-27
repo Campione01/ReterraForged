@@ -32,6 +32,8 @@ final class ChannelWindow {
     /** Places in {@link #segments} of those that can wet a block of the square, in the same order. */
     private int[] wetting = new int[SEGMENTS];
     private int wettingCount;
+    private boolean cutNear;
+    private boolean groundOnly, withinReach;
     private double widestCap;
     /** No bank in the square is higher than this. Infinitely low where the ground does not follow the banks. */
     private double highestTop;
@@ -41,10 +43,13 @@ final class ChannelWindow {
     /** The {@link FluvialReader#identity} of the reader that the window was picked for, or null. */
     private Object reader;
     private int squareX, squareZ;
+    private boolean sides;
 
     /** For the last dry block the segment with the nearest water, or -1, the parameter there, the distance to its water and its width. */
     int nearest;
     double nearestT, nearestEdge, nearestWidth;
+    /** Distance still available to meet uncut land, including a wider bank behind this one. */
+    double remaining;
     /** Whether out.candidates had no room for all segments that may wet a neighbour of that block. */
     boolean crowded;
     private final DryBankCut.Beyond beyond = new DryBankCut.Beyond();
@@ -53,17 +58,25 @@ final class ChannelWindow {
 
     /** The window around block (x, z), which lies in this cell of the reader's channel index. */
     static ChannelWindow at(FluvialReader r, int x, int z, int cell, BlockSample scratch) {
+        return at(r, x, z, cell, scratch, false);
+    }
+
+    static ChannelWindow at(FluvialReader r, int x, int z, int cell, BlockSample scratch, boolean sides) {
         ChannelVectors v = r.v;
         int squareX = (int) Math.floor((x - v.indexOriginX) / SQUARE);
         int squareZ = (int) Math.floor((z - v.indexOriginZ) / SQUARE);
         ChannelWindow[] windows = scratch.windows;
         if (windows == null) {
-            windows = new ChannelWindow[KEPT];
-            for (int i = 0; i < KEPT; i++) windows[i] = new ChannelWindow();
+            windows = new ChannelWindow[Math.max(KEPT, sides ? SideSteps.rowSize(scratch) : 0)];
             scratch.windows = windows;
         }
-        ChannelWindow window = windows[squareX + 2 * squareZ & KEPT - 1];
-        if (window.reader != r.identity || window.squareX != squareX || window.squareZ != squareZ) window.pick(r, squareX, squareZ, cell);
+        int slot = windows.length == KEPT ? squareX + 2 * squareZ & KEPT - 1 : Math.floorMod(squareX, windows.length);
+        ChannelWindow window = windows[slot];
+        if (window == null) windows[slot] = window = new ChannelWindow();
+        if (window.reader != r.identity || window.squareX != squareX || window.squareZ != squareZ || window.sides != sides) {
+            window.sides = sides;
+            window.pick(r, squareX, squareZ, cell);
+        }
         return window;
     }
 
@@ -72,6 +85,9 @@ final class ChannelWindow {
         ReadParameters rp = r.rp;
         reader = null;
         count = wettingCount = guess = 0;
+        cutNear = false;
+        groundOnly = sides;
+        withinReach = false;
         widestCap = 0;
         middleX = v.indexOriginX + SQUARE * (squareX + 0.5);
         middleZ = v.indexOriginZ + SQUARE * (squareZ + 0.5);
@@ -80,14 +96,16 @@ final class ChannelWindow {
         for (int k = v.cellStart[cell], e = v.cellStart[cell + 1]; k < e; k++) {
             int q = v.cellSegment[k];
             if (!r.inOrdinaryCell(q, squareX / SQUARES_PER_CELL, squareZ / SQUARES_PER_CELL) || r.dryAt != null && r.dryAt[q]) continue;
-            double width = Math.max(v.width[q], v.width[q + 1]);
-            double halfWidth = Math.max(0.5 * width, rp.minHalfWidth);
-            double cap = cap(rp, width);
+            double width = RiverSection.widest(v, q);
+            double halfWidth = RiverSection.halfWidth(width, rp.minHalfWidth);
+            double cap = RiverSection.sideReach(r, q, width);
             double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
             double t = ColumnComposer.projectionT(middleX - v.x[q], middleZ - v.z[q], ex, ez, ex * ex + ez * ez);
             double dx = middleX - v.x[q] - t * ex, dz = middleZ - v.z[q] - t * ez;
             double distance = Math.sqrt(dx * dx + dz * dz), edge = distance - halfWidth - ROUNDING;
-            if (edge - HALF_DIAGONAL >= Math.max(FluvialReader.RING_REACH, Math.max(rp.waterSearch, cap))) continue;
+            double search = RiverSection.oldChannel(r, q) ? cap : Math.max(FluvialReader.RING_REACH, Math.max(rp.waterSearch, cap));
+            if (edge - HALF_DIAGONAL >= search) continue;
+            if (edge - HALF_DIAGONAL < cap) withinReach = true;
             if (count == segments.length) {
                 segments = Arrays.copyOf(segments, 2 * count);
                 wetting = Arrays.copyOf(wetting, 2 * count);
@@ -101,8 +119,13 @@ final class ChannelWindow {
             bounds[row + SLOPE_X] = lost ? 0 : dx / distance;
             bounds[row + SLOPE_Z] = lost ? 0 : dz / distance;
             bounds[row + HALF_WIDTH] = halfWidth;
-            bounds[row + LOWEST_TOP] = r.lowestSectionLevel(q) + rp.freeboard;
-            bounds[row + HIGHEST_TOP] = v.water[q] + rp.freeboard;
+            bounds[row + LOWEST_TOP] = r.lowestSectionLevel(q) + RiverSection.lowestBank(r, q);
+            bounds[row + HIGHEST_TOP] = RiverSection.highestTop(r, q, Double.POSITIVE_INFINITY);
+            // On a wall both banks often use the column itself. Infinity in the low slot means
+            // that the tighter bound for this whole chord is available when the surface is known.
+            if (sides && v.table != null && bounds[row + HIGHEST_TOP] == Double.POSITIVE_INFINITY && groundBanks(r, q)) {
+                bounds[row + LOWEST_TOP] = Double.POSITIVE_INFINITY;
+            } else groundOnly = false;
             if (rp.heldBetweenRivers) highestTop = Math.max(highestTop, bounds[row + HIGHEST_TOP]);
             if (edge < least) {
                 least = edge;
@@ -110,11 +133,38 @@ final class ChannelWindow {
             }
             widestCap = Math.max(widestCap, cap);
             if (edge < HALF_DIAGONAL) wetting[wettingCount++] = count;
+            if (!cutNear && edge < HALF_DIAGONAL + 4 + ROUNDING && v.table != null) cutNear = cutNear(r, q);
             segments[count++] = q;
         }
         this.squareX = squareX;
         this.squareZ = squareZ;
         reader = r.identity;
+    }
+
+    private static boolean groundBanks(FluvialReader r, int q) {
+        var v = r.v;
+        int s = r.streamAt[q];
+        int first = (int) RiverSection.row(v, r.arcAt, s, q, 0);
+        int last = Math.min(v.table.start[s + 1] - 1, (int) Math.ceil(RiverSection.row(v, r.arcAt, s, q, 1)));
+        for (int i = first; i <= last; i++) {
+            if ((v.table.bankLeft[i] & v.table.bankRight[i] & 255) != RiverTable.BANK_AS_GROUND) return false;
+        }
+        return true;
+    }
+
+    private static boolean cutNear(FluvialReader r, int q) {
+        var v = r.v;
+        int stream = r.streamOf(q);
+        int first = (int) RiverSection.row(v, r.arcAt, stream, q, 0);
+        int last = (int) Math.ceil(RiverSection.row(v, r.arcAt, stream, q, 1));
+        for (int i = first; i <= last; i++) {
+            int both = v.table.causes[i] & 255;
+            if (both == 0) continue;
+            int a = both & 15, b = both >> RiverTable.CAUSE_RIGHT_SHIFT;
+            if (a == RiverTable.CAUSE_SCAR || a == RiverTable.CAUSE_WATERING_PLACE
+                || b == RiverTable.CAUSE_SCAR || b == RiverTable.CAUSE_WATERING_PLACE) return true;
+        }
+        return false;
     }
 
     /** The least distance from a block of the square to the water of a segment, in blocks. Below 0 the segment may wet the block. */
@@ -136,8 +186,7 @@ final class ChannelWindow {
             double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
             double t = ColumnComposer.projectionT(x - (double) v.x[q], z - (double) v.z[q], ex, ez, ex * ex + ez * ez);
             double dx = v.x[q] + t * ex - x, dz = v.z[q] + t * ez - z;
-            double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
-            double nd = Math.sqrt(dx * dx + dz * dz) / Math.max(0.5 * w, r.rp.minHalfWidth);
+            double nd = Math.sqrt(dx * dx + dz * dz) / RiverSection.halfWidth(RiverSection.width(v, q, t), r.rp.minHalfWidth);
             if (nd < nearest) {
                 nearest = nd;
                 out.waterSegment = q;
@@ -145,6 +194,36 @@ final class ChannelWindow {
             }
         }
         return nearest;
+    }
+
+    boolean withinReach() { return withinReach; }
+
+    /** A bank tied to the entering ground can contribute no ordinary cut to the blend. */
+    boolean groundOnly() { return groundOnly; }
+
+    /** A fully shaped section needs only its distance and the candidates for the four water seals. */
+    void locateBank(FluvialReader r, int x, int z, BlockSample out) {
+        nearest = -1;
+        nearestEdge = Double.POSITIVE_INFINITY;
+        remaining = 0;
+        crowded = false;
+        out.candidateCount = 0;
+        DryBankCut.begin(out, Double.POSITIVE_INFINITY);
+        if (count == 0) return;
+        double band = FluvialReader.RING_REACH + (cutNear ? 3 : 0);
+        int first = guess;
+        double firstDistance = include(r, x, z, Double.NaN, first, out);
+        for (int k = 0; k < count; k++) {
+            if (k != first && leastEdge(k * BOUNDS, x - middleX, z - middleZ)
+                    > Math.max(Math.max(nearestEdge, band), widestCap - remaining)) continue;
+            double distance = k == first ? firstDistance : include(r, x, z, Double.NaN, k, out);
+            if (distance >= r.ringBand[segments[k]] + (cutNear ? 3 : 0)) continue;
+            if (out.candidateCount < out.candidates.length) out.candidates[out.candidateCount++] = segments[k];
+            else crowded = true;
+        }
+        out.highSegment = nearest;
+        out.highT = nearestT;
+        out.highEdge = nearestEdge;
     }
 
     /**
@@ -167,11 +246,14 @@ final class ChannelWindow {
             int row = BOUNDS * k;
             double distance = firstDistance;
             if (k != first) {
-                if (beyond.unchanged(out, r.rp, surface, leastEdge(row, fromMiddleX, fromMiddleZ), bounds[row + LOWEST_TOP],
-                    bounds[row + HIGHEST_TOP])) continue;
+                double highest = bounds[row + HIGHEST_TOP];
+                if (highest == Double.POSITIVE_INFINITY) highest = RiverSection.highestTop(r, segments[k], surface);
+                double low = bounds[row + LOWEST_TOP];
+                if (beyond.unchanged(out, r.rp, surface, leastEdge(row, fromMiddleX, fromMiddleZ),
+                    low == Double.POSITIVE_INFINITY ? surface : low, highest)) continue;
                 distance = include(r, x, z, surface, k, out);
             }
-            if (distance >= ringBand[segments[k]]) continue;
+            if (distance >= ringBand[segments[k]] + (cutNear ? 3 : 0)) continue;
             if (out.candidateCount < out.candidates.length) out.candidates[out.candidateCount++] = segments[k];
             else crowded = true;
         }
@@ -194,8 +276,9 @@ final class ChannelWindow {
             int q = segments[k];
             double fromX = x - (double) v.x[q], fromZ = z - (double) v.z[q];
             double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q], squared = ex * ex + ez * ez;
-            double t = ColumnComposer.projectionT(fromX, fromZ, ex, ez, squared), w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
-            double dx = fromX - t * ex, dz = fromZ - t * ez, halfWidth = Math.max(0.5 * w, rp.minHalfWidth), cap = cap(rp, w);
+            double t = ColumnComposer.projectionT(fromX, fromZ, ex, ez, squared), w = RiverSection.width(v, q, t);
+            double dx = fromX - t * ex, dz = fromZ - t * ez;
+            double halfWidth = RiverSection.halfWidth(w, rp.minHalfWidth), cap = RiverSection.sideReach(r, q, w);
             double edge = Math.sqrt(dx * dx + dz * dz) - halfWidth, length = Math.sqrt(squared);
             if (edge >= cap || length == 0) continue;
             double beside = Math.abs(fromX * ez - fromZ * ex) / length - halfWidth, along = (fromX * ex + fromZ * ez) / length;
@@ -205,7 +288,8 @@ final class ChannelWindow {
             for (int i = 0; i < parts; i++) {
                 double start = length * i / parts, end = length * (i + 1) / parts;
                 double weight = share * DryBankCut.nearness(beside, along - start, end - start);
-                sum += weight * (r.sectionLevel(q, Math.max(start, Math.min(end, along)) / length) + rp.freeboard);
+                double place = Math.max(start, Math.min(end, along)) / length;
+                sum += weight * RiverSection.bankTop(r, q, place, x, z, r.sectionLevel(q, place), surface);
                 weights += weight;
             }
         }
@@ -216,12 +300,7 @@ final class ChannelWindow {
         out.lowSegment = nearest;
         out.lowT = nearestT;
         out.lowEdge = nearestEdge;
-        out.lowTop = r.sectionLevel(nearest, nearestT) + rp.freeboard;
-    }
-
-    /** Blocks from the water of a segment of this width over which it shapes the ground. Every reader's index lists it that far. */
-    private static double cap(ReadParameters rp, double width) {
-        return rp.sideReach + Math.max(rp.bankBlendWidths * width, rp.minBankBlocks);
+        out.lowTop = RiverSection.bankTop(r, nearest, nearestT, x, z, r.sectionLevel(nearest, nearestT), surface);
     }
 
     /** Returns the distance from the block to the axis of the segment at place k. */
@@ -233,12 +312,19 @@ final class ChannelWindow {
         double t = ColumnComposer.projectionT(x - (double) v.x[q], z - (double) v.z[q], ex, ez, ex * ex + ez * ez);
         double dx = v.x[q] + t * ex - x, dz = v.z[q] + t * ez - z;
         double distance = Math.sqrt(dx * dx + dz * dz);
-        double w = v.width[q] + t * (v.width[q + 1] - v.width[q]);
-        double edge = distance - Math.max(0.5 * w, rp.minHalfWidth);
+        double w = RiverSection.width(v, q, t);
+        double edge = distance - RiverSection.halfWidth(w, rp.minHalfWidth);
         // Revision 5a: a segment further than its own cap takes no part, so a stream's nearest segment is the
         // same in every index cell (the index lists a segment for all blocks within that cap).
-        double cap = cap(rp, w);
-        if (edge < cap) DryBankCut.include(out, rp, q, t, edge, surface, r.sectionLevel(q, t) + rp.freeboard, cap);
+        double cap = RiverSection.sideReach(r, q, w);
+        if (edge > cap && RiverSection.oldChannel(r, q)) return distance;
+        if (Double.isNaN(surface)) {
+            if (cap - edge > remaining && SideField.water(r, q) && !ChannelBanks.gorge(v, q)) remaining = cap - edge;
+        } else if (edge < cap) {
+            if (bounds[BOUNDS * k + LOWEST_TOP] == Double.POSITIVE_INFINITY && surface >= v.water[q]) {
+                DryBankCut.include(out, rp, q, t, edge, surface, surface, cap);
+            } else DryBankCut.include(r, x, z, q, t, edge, surface, cap, out);
+        }
         if (edge < nearestEdge || edge == nearestEdge && q < nearest) {
             nearest = q;
             nearestT = t;

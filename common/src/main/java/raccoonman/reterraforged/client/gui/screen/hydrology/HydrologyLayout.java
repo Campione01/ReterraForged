@@ -15,7 +15,7 @@ record HydrologyLayout(Mode mode, int width, int height, Rect content, Rect map,
 	static final int WIDE_LINE = 12;
 	/** The narrow modes' map never gets smaller than this beside the column; below it the screen stacks. */
 	static final int MIN_COMPACT_MAP = 140;
-	/** The stacked map tab keeps this much beside the map for its legend, the landmass and two buttons. */
+	/** The stacked map tab keeps this much beside the map for its legend, the landmass and its buttons. */
 	static final int MIN_ASIDE = 150;
 	/** The stacked map grows with the screen up to this side. */
 	static final int MAX_STACKED_MAP = 200;

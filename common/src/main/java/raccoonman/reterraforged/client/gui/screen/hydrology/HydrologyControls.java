@@ -149,7 +149,12 @@ final class HydrologyControls {
 		Sent sent = this.waiting.remove(result.requestId());
 		if (sent != null) {
 			if (result.code() == HydrologyUpdate.Result.QUEUED && sent.control() instanceof HydrologyControlRequest.Pregenerate pregenerate) {
-				this.requests.keep(result.requestId(), pregenerate.key(), sent.sessionId());
+				this.requests.keep(result.requestId(), pregenerate, sent.sessionId());
+			}
+			if (result.code() == HydrologyUpdate.Result.QUEUED && result.key() != null
+				&& sent.control() instanceof HydrologyControlRequest.PregenerateLandmass landmass) {
+				// The server queued a point of that landmass and names it in the answer.
+				this.requests.keep(result.requestId(), new HydrologyControlRequest.Pregenerate(result.key(), landmass.mode()), sent.sessionId());
 			}
 			if (result.code() == HydrologyUpdate.Result.APPLIED && sent.control() instanceof HydrologyControlRequest.SetQuality quality) {
 				this.appliedQuality = quality.quality();
@@ -240,7 +245,7 @@ final class HydrologyControls {
 		}
 		for (HydrologyRequests.Queued request : this.requests.queued()) {
 			if (listed.add(request.key())) {
-				rows.add(new HydrologySnapshot.Pending(request.key(), HydrologySnapshot.RequestState.QUEUED, HydrologySnapshot.Reason.NONE, 0, 0));
+				rows.add(new HydrologySnapshot.Pending(request.key(), HydrologySnapshot.RequestState.QUEUED, HydrologySnapshot.Reason.NONE, 0, 0, request.mode()));
 			}
 		}
 		return rows;

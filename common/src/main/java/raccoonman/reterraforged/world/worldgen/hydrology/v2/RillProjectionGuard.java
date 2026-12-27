@@ -14,6 +14,7 @@ final class RillProjectionGuard {
     private final int width, height;
     private final double ox, oz, h;
     private double minX, minZ, maxX, maxZ;
+    private double donorArea;
 
     RillProjectionGuard(BitSet blocked, ErosionState state, FlowRouting flow, double ox, double oz) {
         this.blocked = blocked;
@@ -33,6 +34,11 @@ final class RillProjectionGuard {
                     || net.reaches.get(channel.reaches[0]).fromLake >= 0) continue;
             int head = channel.nodes[0];
             if (!state.active(head)) continue;
+            donorArea = ChannelStarts.donorArea(net, channel);
+            if (RiverPieces.CREEKS.on()) {
+                start(channel.x[0], channel.z[0]);
+                protect(raccoonman.reterraforged.world.worldgen.hydrology.rill.CreekBranches.REACH);
+            }
             for (int offset : state.lattice.offset) {
                 int donor = head + offset;
                 if (donates(net, donor, head)) {
@@ -56,7 +62,7 @@ final class RillProjectionGuard {
     private boolean donates(ChannelNetwork net, int i, int r) {
         return state.active(i) && (state.epochOwned == null || state.epochOwned[i] != 0)
             && flow.receiver[i] == r && state.lakeId.get(i) < 0 && net.nodeOrder[i] == 0
-            && flow.area[i] >= net.params.areaChannel / 8.0;
+            && flow.area[i] >= donorArea;
     }
 
     private double length(int a, int b) {

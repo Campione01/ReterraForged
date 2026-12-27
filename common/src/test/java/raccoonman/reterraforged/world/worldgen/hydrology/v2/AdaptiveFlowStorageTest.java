@@ -99,6 +99,7 @@ public class AdaptiveFlowStorageTest {
         assertEquals(256L * Integer.BYTES, shoals);
         java.util.Arrays.fill(flow.receiver, -1);
         flow.receiver[2 * lattice.width + 3] = 2 * lattice.width + 2;
+        FlowLinks.directions(flow, lattice);
         try (var one = new RowParallel(1); var two = new RowParallel(2)) {
             flow.buildStack(state, one);
             long serial = initial + 1_152L + 2 * 1_072; // directory and counts plus two linked pages
@@ -145,6 +146,7 @@ public class AdaptiveFlowStorageTest {
                 expected[count++] = root + 1;
             }
         }
+        FlowLinks.directions(routing, lattice);
         try (var four = new RowParallel(4); var one = new RowParallel(1)) {
             for (var rows : java.util.List.of(four, one)) {
                 routing.buildStack(state, rows);
@@ -169,6 +171,7 @@ public class AdaptiveFlowStorageTest {
             driver[donor] = 1;
             routing.receiver[donor] = root;
         }
+        FlowLinks.directions(routing, lattice);
         var state = new ErosionState(lattice, ground, land, driver, driver, 0);
         try (var workers = new RowParallel(2)) {
             routing.buildStack(state, workers);

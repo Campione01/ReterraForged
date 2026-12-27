@@ -157,7 +157,7 @@ public final class GorgeFixtures {
         check("relict geometry waits for the final planed ground", !stream.cutoffs.isEmpty() && stream.relicts.isEmpty()
             && stream.relictWidths != null, "cutoffs " + stream.cutoffs.size());
         Arrays.fill(g.terrain, 96f);
-        PlanformStream.finishRelicts(run, 0, stream);
+        PlanformRelicts.finishRelicts(run, 0, stream);
         List<Planform.Relict> closed = stream.relicts.stream().filter(r -> r.kind != Planform.OPEN_BRANCH).toList();
         check("closed relict water follows the planed bank", !closed.isEmpty()
             && closed.stream().allMatch(r -> r.level <= 95.000001), "closed " + closed.size());

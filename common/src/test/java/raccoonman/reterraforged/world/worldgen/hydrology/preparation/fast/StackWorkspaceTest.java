@@ -27,8 +27,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickSolveMemoryTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
+@org.junit.jupiter.api.extension.ExtendWith(raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine.class)
 class StackWorkspaceTest {
 	private static final int SIDE = 73;
 	private static final int N = SIDE * SIDE;
@@ -190,6 +192,14 @@ class StackWorkspaceTest {
 
 	@Test
 	void theRingsOfWideValleysTakeNoMoreThanTheirForecast() {
+		checkRings();
+		FastCoursesTest.with(RiverPieces.FLOORS, () -> {
+			checkRings();
+			return null;
+		});
+	}
+
+	private static void checkRings() {
 		for (double valleyWidth : new double[] {1.0, PublicSettings.VALLEY_WIDTH_MAX}) {
 			var owner = new Owner();
 			var usual = QuickSolveMemoryTest.hollows(300, false, 4, owner);

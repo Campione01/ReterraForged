@@ -18,11 +18,16 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifac
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.Vectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredRows;
 
 /**
  * Stored-form producer 21. The ordinary vector arrays are followed, when present, by a logical
  * byte count and consecutive independent zlib arrays. The logical stream is exactly the one
  * consumed by ContentHash. Neither the page boundaries nor the compressed bytes enter that hash.
+ * From producer 28 on the block rows stand before that in {@link RowFrames} and are missing in the
+ * logical stream of the file, not in the hash. The names of the arrays tell a reader where they are.
  */
 public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegments.Value> {
 	static final AdaptiveSegments CURRENT = new AdaptiveSegments(true);
@@ -41,21 +46,31 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 	private final AdaptiveFacts expected;
 	private final StoredFormFiles.GrantObserver grant;
 	private final HydrologyParallelism workers;
+	private final StoredForm.Header lattice;
 	private long arrays;
 	private int largest;
 	private boolean different;
+	private StoredFormFiles.RowsRoom rowsRoom = StoredFormFiles.RowsRoom.NONE;
 
-	private AdaptiveSegments(boolean segmented) { this(segmented, null, StoredFormFiles.GrantObserver.NONE, HydrologyParallelism.direct()); }
-	private AdaptiveSegments(boolean segmented, AdaptiveFacts expected, StoredFormFiles.GrantObserver grant, HydrologyParallelism workers) {
+	private AdaptiveSegments(boolean segmented) { this(segmented, null, StoredFormFiles.GrantObserver.NONE, HydrologyParallelism.direct(), null); }
+	private AdaptiveSegments(boolean segmented, AdaptiveFacts expected, StoredFormFiles.GrantObserver grant, HydrologyParallelism workers,
+			StoredForm.Header lattice) {
 		this.grant = grant;
 		this.workers = workers;
+		this.lattice = lattice;
 		this.segmented = segmented;
 		this.expected = expected;
 	}
 
 	/** The same reader as CURRENT with workers for the pages. */
 	static AdaptiveSegments reading(HydrologyParallelism workers) {
-		return workers.workers() == 1 ? CURRENT : new AdaptiveSegments(true, null, StoredFormFiles.GrantObserver.NONE, workers);
+		return reading(workers, null);
+	}
+
+	/** The same reader for a landmass on this lattice of which only single positions will be asked, see AdaptiveFacts.readFrom. */
+	static AdaptiveSegments reading(HydrologyParallelism workers, StoredForm.Header lattice) {
+		return workers.workers() == 1 && lattice == null ? CURRENT
+			: new AdaptiveSegments(true, null, StoredFormFiles.GrantObserver.NONE, workers, lattice);
 	}
 
 	static AdaptiveSegments checking(AdaptiveFacts expected, StoredFormFiles.GrantObserver grant) {
@@ -63,12 +78,14 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 	}
 
 	static AdaptiveSegments checking(AdaptiveFacts expected, StoredFormFiles.GrantObserver grant, HydrologyParallelism workers) {
-		return new AdaptiveSegments(true, Objects.requireNonNull(expected), grant, workers);
+		return new AdaptiveSegments(true, Objects.requireNonNull(expected), grant, workers, null);
 	}
 
 	long bytes() { return this.arrays; }
 	int largestArray() { return this.largest; }
 	boolean different() { return this.different; }
+	/** After a check that found no difference: what the block rows take when the file is opened for play. */
+	StoredFormFiles.RowsRoom rowsRoom() { return this.rowsRoom; }
 
 	/** One reusable page pair and the streaming buffer, independent of the final number of segments. */
 	public static long aprioriPageBytes(boolean reading) {
@@ -102,9 +119,13 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 		grant.resize(this.arrays);
 	}
 
-	private static int pages(long size) throws ArtifactRejectedException {
+	private static long requireSize(long size) throws ArtifactRejectedException {
 		if (size <= 0 || size > Integer.MAX_VALUE) throw new ArtifactRejectedException("Invalid adaptive byte count");
-		return (int) Math.ceilDiv(size, PAGE);
+		return size;
+	}
+
+	private static int pages(long size) throws ArtifactRejectedException {
+		return (int) Math.ceilDiv(requireSize(size), PAGE);
 	}
 
 	@Override public byte[] serialize(Value value) throws IOException {
@@ -125,21 +146,34 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 			ARRAYS.writeArrays(value.vectors(), output, 0);
 			return;
 		}
-		long size = facts.encodedBytes();
-		ARRAYS.writeArrays(value.vectors(), output, 1 + pages(size));
+		boolean surface = value.vectors().arrays().stream().anyMatch(a -> StoredFormFiles.SURFACE_ROWS.equals(a.name()));
+		var rows = StoredRows.of(facts.blockFacts(), surface);
+		var rest = facts.withoutRows();
+		long total = requireSize(facts.encodedBytes()), size = rest.encodedBytes();
+		ARRAYS.writeArrays(value.vectors(), output, RowFrames.arrays(rows) + (rest.isEmpty() ? 0 : 1 + pages(size)));
+		if (rows.frames() != 0) {
+			long room = pageBytes(total, false);
+			grant.resize(bytes() + room);
+			try {
+				RowFrames.write(rows, output, this.workers, grant, bytes(), room);
+			} finally {
+				grant.resize(bytes());
+			}
+		}
+		if (rest.isEmpty()) return;
 		output.writeUTF(SIZE);
 		output.writeByte(Type.LONG.id);
 		output.writeInt(1);
 		output.writeLong(size);
 		grant.resize(bytes() + pageBytes(size, false));
-		boolean ahead = PagesAhead.worthwhile(facts, size, this.workers);
+		boolean ahead = PagesAhead.worthwhile(rest, size, this.workers);
 		try (var chunks = ahead ? null : new PageWriter(output, size)) {
 			if (ahead) {
-				PagesAhead.write(facts, size, output, this.workers);
+				PagesAhead.write(rest, size, output, this.workers);
 				return;
 			}
 			var buffer = new BufferedOutputStream(chunks, 64 << 10);
-			facts.writeTo(buffer);
+			rest.writeTo(buffer);
 			buffer.flush();
 			chunks.finish();
 		} finally {
@@ -151,51 +185,100 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 		if (!this.segmented) return new Value(ARRAYS.readFrom(stream, length), AdaptiveFacts.EMPTY);
 		var tail = new Tail();
 		var vectors = ARRAYS.readArrays(stream, length, tail);
-		if (this.expected != null && tail.facts.isEmpty() != this.expected.isEmpty()) this.different = true;
+		if (this.expected != null && !tail.compared && !tail.remaining.isEmpty()) this.different = true;
 		return new Value(vectors, tail.facts);
 	}
 
 	private final class Tail implements VectorsArtifactSerializer.Tail {
 		private AdaptiveFacts facts = AdaptiveFacts.EMPTY;
+		/** What the logical stream has to hold in a check, and whether there was one. */
+		private AdaptiveFacts remaining = expected;
+		private boolean compared;
+		private boolean surface;
 
 		@Override public boolean read(String name, Type type, int length, int following, DataInputStream input) throws IOException {
+			if (StoredFormFiles.SURFACE_ROWS.equals(name)) this.surface = true;
+			if (RowFrames.COUNTS.equals(name) || RowFrames.GEOMETRY.equals(name)) {
+				if (this.surface != RowFrames.GEOMETRY.equals(name)) throw unexpected(name);
+				this.readRows(type, length, following, input);
+				return true;
+			}
 			if (!SIZE.equals(name)) {
-				if (name.startsWith(PART) || name.equals("adaptiveFacts")) {
-					throw new ArtifactRejectedException("Unexpected adaptive array " + name);
-				}
+				if (name.startsWith(PART) || name.startsWith(RowFrames.FRAME) || name.equals("adaptiveFacts")) throw unexpected(name);
 				reserveArray(type, length);
 				return false;
 			}
+			this.readFacts(type, length, following, input);
+			if (this.surface && expected == null && !this.facts.blockFacts().columns().isEmpty()) throw unexpected(name);
+			return true;
+		}
+
+		private static ArtifactRejectedException unexpected(String name) {
+			return new ArtifactRejectedException("Unexpected adaptive array " + name);
+		}
+
+		/** The rows, and behind them the other facts if there are any. */
+		private void readRows(Type type, int length, int following, DataInputStream input) throws IOException {
+			var counts = RowFrames.readCounts(type, length, following, input);
+			BlockFacts rows = null;
+			try {
+				if (expected == null) {
+					rows = RowFrames.read(counts, input, workers, lattice, this.surface);
+				} else {
+					long room = actualPageBytes(expected.encodedBytes(), true);
+					grant.resize(bytes() + room);
+					var found = RowFrames.matches(StoredRows.of(expected.blockFacts(), this.surface), counts, input, workers, grant, bytes(), room);
+					if (found == null) different = true;
+					else rowsRoom = found;
+					this.remaining = expected.withoutRows();
+					this.facts = expected;
+				}
+			} catch (ArithmeticException invalid) {
+				throw invalidLength(invalid);
+			} finally {
+				if (expected != null) grant.resize(bytes());
+			}
+			if (following > counts.frames()) {
+				String name = RasterContainer.readAscii(input, RasterContainer.MAX_NAME_LENGTH);
+				if (!SIZE.equals(name)) throw unexpected(name);
+				Type next = Type.fromId(input.readUnsignedByte());
+				this.readFacts(next, input.readInt(), following - counts.frames() - 1, input);
+			}
+			if (rows != null) this.facts = this.facts.withRows(rows);
+		}
+
+		private void readFacts(Type type, int length, int following, DataInputStream input) throws IOException {
 			if (type != Type.LONG || length != 1) throw new ArtifactRejectedException("Invalid adaptive size array");
 			long size = input.readLong();
 			if (following != pages(size)) throw new ArtifactRejectedException("Invalid adaptive segment count");
 			if (expected != null) grant.resize(bytes() + pageBytes(size, true));
-			boolean ahead = expected != null && PagesAhead.worthwhile(expected, size, workers);
+			this.compared = expected != null;
+			boolean ahead = this.compared && PagesAhead.worthwhile(this.remaining, size, workers);
 			byte[] first = null;
 			if (expected == null && FactsAhead.worthwhile(size, workers)) {
 				first = new byte[readFrame(input, 0, PAGE)];
 				input.readFully(first);
-				if (readAhead(input, size, first)) return true;
+				if (readAhead(input, size, first)) return;
 			}
 			try (var chunks = ahead ? null : new PageReader(input, size, first)) {
 				if (ahead) {
-					different = !PagesAhead.matches(expected, size, input, workers);
+					different |= !PagesAhead.matches(this.remaining, size, input, workers);
 					this.facts = expected;
-					return true;
+					return;
 				}
 				if (expected == null) {
-					this.facts = AdaptiveFacts.readFrom(chunks, size);
+					this.facts = AdaptiveFacts.readFrom(chunks, size, lattice);
 				} else {
 					if (size < Integer.BYTES) throw new IllegalArgumentException("missing adaptive facts version");
 					chunks.availablePage();
 					requireVersion(java.nio.ByteBuffer.wrap(chunks.plain).getInt());
 					var comparison = new Comparison(chunks);
-					if (!expected.isEmpty()) {
+					if (!this.remaining.isEmpty()) {
 						var buffer = new BufferedOutputStream(comparison, 64 << 10);
-						expected.writeTo(buffer);
+						this.remaining.writeTo(buffer);
 						buffer.flush();
 					}
-					different = !comparison.finish();
+					different |= !comparison.finish();
 					this.facts = expected;
 				}
 				if (chunks.read() != -1) throw new ArtifactRejectedException("Trailing adaptive bytes");
@@ -206,13 +289,12 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 			} finally {
 				if (expected != null) grant.resize(bytes());
 			}
-			return true;
 		}
 
 		/** False when the facts have a version that only the single pass reads. */
 		private boolean readAhead(DataInputStream input, long size, byte[] first) throws IOException {
 			try {
-				var read = FactsAhead.read(input, size, first, workers);
+				var read = FactsAhead.read(input, size, first, workers, lattice);
 				if (read == null) return false;
 				this.facts = read;
 				return true;
@@ -266,9 +348,14 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 
 	/** Unpacks exactly so many bytes to the start of the target. */
 	static void fill(Inflater codec, byte[] target, int length) throws IOException {
+		fill(codec, target, 0, length);
+	}
+
+	/** Unpacks the next bytes to exactly these places. */
+	static void fill(Inflater codec, byte[] target, int from, int to) throws IOException {
 		try {
-			for (int filled = 0, n; filled < length; filled += n) {
-				n = codec.inflate(target, filled, length - filled);
+			for (int n; from < to; from += n) {
+				n = codec.inflate(target, from, to - from);
 				if (n == 0) throw wrongSize();
 			}
 		} catch (DataFormatException broken) {

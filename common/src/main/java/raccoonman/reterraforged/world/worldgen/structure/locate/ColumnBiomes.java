@@ -23,10 +23,11 @@ import net.minecraft.world.level.levelgen.DensityFunctions;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.biome.Continentalness;
+import raccoonman.reterraforged.world.worldgen.biome.territory.ManagedClimate;
+import raccoonman.reterraforged.world.worldgen.biome.territory.SurfaceBiomes;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
-import raccoonman.reterraforged.world.worldgen.terrablender.TBClimateSampler;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBCompat;
 
 /**
@@ -41,13 +42,15 @@ final class ColumnBiomes {
 	private static final int MAX_COLUMNS = 8;
 	/** Heights on either side of every bound that the climate of a place has, whatever terrain it is. */
 	private static final float[] BELOW_AND_ABOVE = {-Float.MAX_VALUE, Float.MAX_VALUE};
+	/** Above the sea, where that no longer decides about the biome of the land. */
+	private static final int HIGH_LAND_BLOCKS = 64;
 	/** A step over the bound between two ranges of the climate. One quantum is not enough, because quantizing cuts off what is behind it. */
 	private static final double OVER_A_BOUND = 1.5 * Climate.unquantizeCoord(1);
 
 	private record Column(int quartX, int quartZ, boolean land) { }
 
-	/** All of a climate but its depth. */
-	private record Surface(double temperature, double humidity, double continentalness, double erosion, double weirdness) { }
+	/** All of a climate but its depth, and the rest of the place but the height of its land; null where RTF does not share out the land. */
+	private record Surface(double temperature, double humidity, double continentalness, double erosion, double weirdness, @Nullable ManagedClimate.Place place) { }
 
 	/**
 	 * Heights between which only the depth tells one biome from another.
@@ -139,11 +142,20 @@ final class ColumnBiomes {
 			Cell cell = HydrologySearch.columnCell(this.context.lookup, blockX, blockZ);
 			this.context.lookup.applyCell(cell.reset(), blockX, blockZ, true);
 			if (this.layers == null) this.layers = this.layers(cell, blockX, blockZ);
-			for (Surface surface : this.surfaces(cell, blockX, blockZ)) {
+			ManagedClimate managed = ManagedClimate.of(this.climate);
+			if (managed != null) managed.addCaves(column.quartX(), column.quartZ(), biomes);
+			for (Surface surface : this.surfaces(cell, blockX, blockZ, managed)) {
 				var depth = new Depth();
 				Climate.Sampler sampler = this.sampler(DensityFunctions.constant(surface.temperature()),
 					DensityFunctions.constant(surface.humidity()), DensityFunctions.constant(surface.continentalness()),
 					DensityFunctions.constant(surface.erosion()), depth, DensityFunctions.constant(surface.weirdness()));
+				if (managed != null) {
+					// Land just above the sea can have another biome than higher land. It is the same at every depth that has one of the land's.
+					var levels = this.context.levels;
+					managed.applyTo(sampler, surface.place().withLand(levels.water(1)));
+					biomes.add(this.source.getNoiseBiome(column.quartX(), QuartPos.fromBlock(levels.waterY + 1), column.quartZ(), sampler));
+					managed.applyTo(sampler, surface.place().withLand(levels.water(HIGH_LAND_BLOCKS)));
+				}
 				for (Layer layer : this.layers) {
 					for (double value : layer.depths().values()) {
 						depth.value = value;
@@ -155,7 +167,7 @@ final class ColumnBiomes {
 	}
 
 	/** What the filters can make of the climate. */
-	private Set<Surface> surfaces(Cell cell, int blockX, int blockZ) {
+	private Set<Surface> surfaces(Cell cell, int blockX, int blockZ, @Nullable ManagedClimate managed) {
 		var place = new DensityFunction.SinglePointContext(blockX, this.minBlockY, blockZ);
 		Set<Surface> surfaces = new LinkedHashSet<>();
 		for (Terrain terrain : List.of(cell.terrain, TerrainType.BEACH)) {
@@ -164,7 +176,8 @@ final class ColumnBiomes {
 				cell.height = height;
 				for (double continentalness : sides(this.climate.continentalness().compute(place))) {
 					surfaces.add(new Surface(this.climate.temperature().compute(place), this.climate.humidity().compute(place),
-						continentalness, this.climate.erosion().compute(place), this.climate.weirdness().compute(place)));
+						continentalness, this.climate.erosion().compute(place), this.climate.weirdness().compute(place),
+						managed == null ? null : managed.place().withLand(0).fixed(place)));
 				}
 			}
 		}
@@ -174,9 +187,7 @@ final class ColumnBiomes {
 	private Climate.Sampler sampler(DensityFunction temperature, DensityFunction humidity, DensityFunction continentalness,
 			DensityFunction erosion, DensityFunction depth, DensityFunction weirdness) {
 		var sampler = new Climate.Sampler(temperature, humidity, continentalness, erosion, depth, weirdness, List.of());
-		if ((Object) this.climate instanceof TBClimateSampler level && level.getUniqueness() != null) {
-			((TBClimateSampler) (Object) sampler).setUniqueness(level.getUniqueness());
-		}
+		SurfaceBiomes.carry(this.climate, sampler);
 		return sampler;
 	}
 

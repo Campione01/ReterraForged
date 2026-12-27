@@ -8,6 +8,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.jetbrains.annotations.Nullable;
+
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 
@@ -38,9 +40,11 @@ final class LandTileFlood {
 	/** A cell with its rows, its places in the map (which doubles), the queue and the storage order, and its columns while nodes are listed. */
 	private static final long CELL_BYTES = 400;
 
-	private static final class Cell {
-		private final int tx, tz;
-		private final LandGrid.Tile tile;
+	static final class Cell {
+		final int tx, tz;
+		final LandGrid.Tile tile;
+		// One bit per eight-by-eight square. Proofs are local to the flood, only touched sites reach the grid.
+		int surveyed, dry, submerged;
 		/** The region's nodes: row z of the tile, bit x. */
 		private final int[] reached = new int[SIDE];
 		/** The nodes the region touches from the tiles around: rows z = 0 and 31 by x, columns x = 0 and 31 by z. */
@@ -57,18 +61,19 @@ final class LandTileFlood {
 
 	private final LandGrid grid;
 	private final TerrainSurfaceSampler local;
-	private final TerrainSurfaceSampler terrain;
+	private final @Nullable TerrainSurfaceSampler terrain;
 	private final Limits limits;
 	private final Owner owner;
 	private final Long2ObjectOpenHashMap<Cell> cells = new Long2ObjectOpenHashMap<>();
 	private final ArrayDeque<Cell> waiting = new ArrayDeque<>();
 	private final TerrainSurfaceSampler.Sample scratch = new TerrainSurfaceSampler.Sample();
 	private final int[] known = new int[SIDE], open = new int[SIDE], missing = new int[SIDE];
+	private @Nullable FloodSamples batch;
 	private int land, classified;
 	private int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 
-	/** {@code local} is the flooding thread's own sampler, {@code terrain} the thread-safe one of the same terrain the pool samples with. */
-	LandTileFlood(LandGrid grid, TerrainSurfaceSampler local, TerrainSurfaceSampler terrain, Limits limits, Owner owner) {
+	/** A player lookup with its own checkpoint supplies only the local sampler, never a sampler for the pool. */
+	LandTileFlood(LandGrid grid, TerrainSurfaceSampler local, @Nullable TerrainSurfaceSampler terrain, Limits limits, Owner owner) {
 		this.grid = grid;
 		this.local = local;
 		this.terrain = terrain;
@@ -82,20 +87,36 @@ final class LandTileFlood {
 		int x = seedX & SIDE - 1, z = seedZ & SIDE - 1;
 		seed.reached[z] = 1 << x;
 		enqueue(seed);
+		this.batch = FloodSamples.of(this.local, this.terrain);
 		while (!this.waiting.isEmpty()) {
 			this.owner.stopIfAsked();
+			boolean byRows = this.batch != null && (this.terrain == null || this.grid.pool() == null);
 			boolean moved = false;
 			for (int left = this.waiting.size(); left > 0; left--) {
 				var cell = this.waiting.removeFirst();
 				cell.waiting = false;
-				if (advance(cell)) enqueue(cell);
-				else moved = true;
+				boolean blocked = advance(cell);
 				if (exceeded()) return false;
+				if (blocked) {
+					enqueue(cell);
+					if (byRows) this.batch.read(cell, this.missing, this.owner);
+				} else moved = true;
+			}
+			// Without a sampling pool, gather the exposed rows across the whole frontier before advancing again.
+			if (byRows) {
+				this.batch.flush();
+				continue;
 			}
 			offerWaiting();
 			if (!moved && !sampleOne()) return false;
 		}
 		return true;
+	}
+
+	long releaseSamples() {
+		long count = this.batch == null ? 0 : this.batch.samples;
+		this.batch = null;
+		return count;
 	}
 
 	/** Workspace of a flood over so many tiles, without the tiles' LAND bits, which the grid keeps. */
@@ -195,6 +216,11 @@ final class LandTileFlood {
 	}
 
 	private int sampleMissing(Cell cell, boolean backwards) {
+		if (this.batch != null && !backwards) {
+			int taken = this.batch.read(cell, this.missing, this.owner);
+			this.batch.flush();
+			return taken;
+		}
 		int taken = 0;
 		for (int i = 0; i < SIDE; i++) {
 			int z = backwards ? SIDE - 1 - i : i;

@@ -39,9 +39,24 @@ public class FluvialOverlayUnavailableException extends Exception {
 		}
 	}
 
+	/** A file in the store that says something about the landscape and holds none of its land, but keeps it closed by its damage. */
+	public record DamagedMark(String fileName, Damage damage) implements Serializable {
+		public enum Damage {
+			UNREADABLE,
+			WRONG_LENGTH,
+			INVALID_CONTENT
+		}
+
+		public DamagedMark {
+			Objects.requireNonNull(fileName);
+			Objects.requireNonNull(damage);
+		}
+	}
+
 	private final Reason reason;
 	private final @Nullable BindingMismatch bindingMismatch;
 	private final @Nullable VersionDirection versionDirection;
+	private final @Nullable DamagedMark damagedMark;
 
 	public FluvialOverlayUnavailableException(Reason reason, String detail) {
 		this(reason, detail, null, null);
@@ -54,6 +69,8 @@ public class FluvialOverlayUnavailableException extends Exception {
 			? unavailable.bindingMismatch() : null;
 		this.versionDirection = reason == Reason.UNSUPPORTED_VERSION && cause instanceof FluvialOverlayUnavailableException unavailable
 			? unavailable.versionDirection() : null;
+		this.damagedMark = reason == Reason.CORRUPT && cause instanceof FluvialOverlayUnavailableException unavailable
+			? unavailable.damagedMark() : null;
 	}
 
 	private FluvialOverlayUnavailableException(Reason reason, String detail, @Nullable BindingMismatch bindingMismatch,
@@ -62,6 +79,15 @@ public class FluvialOverlayUnavailableException extends Exception {
 		this.reason = reason;
 		this.bindingMismatch = bindingMismatch;
 		this.versionDirection = versionDirection;
+		this.damagedMark = null;
+	}
+
+	private FluvialOverlayUnavailableException(String detail, DamagedMark mark, Throwable cause) {
+		super(Reason.CORRUPT + ": " + detail, cause);
+		this.reason = Reason.CORRUPT;
+		this.bindingMismatch = null;
+		this.versionDirection = null;
+		this.damagedMark = mark;
 	}
 
 	public static FluvialOverlayUnavailableException boundElsewhere(String detail, BindingMismatch bindingMismatch) {
@@ -70,6 +96,11 @@ public class FluvialOverlayUnavailableException extends Exception {
 
 	public static FluvialOverlayUnavailableException unsupportedVersion(String detail, VersionDirection direction) {
 		return new FluvialOverlayUnavailableException(Reason.UNSUPPORTED_VERSION, detail, null, Objects.requireNonNull(direction));
+	}
+
+	/** Reason {@link Reason#CORRUPT}, where nothing but this mark is damaged. */
+	public static FluvialOverlayUnavailableException damagedMark(String detail, DamagedMark mark, Throwable cause) {
+		return new FluvialOverlayUnavailableException(detail, Objects.requireNonNull(mark), cause);
 	}
 
 	public Reason reason() {
@@ -82,5 +113,10 @@ public class FluvialOverlayUnavailableException extends Exception {
 
 	public @Nullable VersionDirection versionDirection() {
 		return this.versionDirection;
+	}
+
+	/** The mark to blame, or null when it is something else that is wrong. */
+	public @Nullable DamagedMark damagedMark() {
+		return this.damagedMark;
 	}
 }

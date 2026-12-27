@@ -24,15 +24,15 @@ class ToggleLabelTest {
 	@Test
 	void aSwitchShowsTheGamesOnAndOff() {
 		List<Boolean> changes = new ArrayList<>();
-		CycleButton<Boolean> quick = PresetWidgets.createToggle(false, RTFTranslationKeys.GUI_BUTTON_FAST_HYDROLOGY, (button, value) -> changes.add(value));
-		var keys = RealisticControlsTest.keys(quick.getMessage());
-		assertTrue(keys.contains(RTFTranslationKeys.GUI_BUTTON_FAST_HYDROLOGY), keys::toString);
+		CycleButton<Boolean> rills = PresetWidgets.createToggle(false, RTFTranslationKeys.GUI_BUTTON_RILLS, (button, value) -> changes.add(value));
+		var keys = RealisticControlsTest.keys(rills.getMessage());
+		assertTrue(keys.contains(RTFTranslationKeys.GUI_BUTTON_RILLS), keys::toString);
 		assertTrue(keys.contains("options.off"), keys::toString);
 		assertFalse(keys.contains(RTFTranslationKeys.GUI_BUTTON_FALSE), "not the raw boolean: " + keys);
 
-		quick.mouseScrolled(0.0D, 0.0D, 0.0D, -1.0D);
+		rills.mouseScrolled(0.0D, 0.0D, 0.0D, -1.0D);
 		assertEquals(List.of(true), changes);
-		keys = RealisticControlsTest.keys(quick.getMessage());
+		keys = RealisticControlsTest.keys(rills.getMessage());
 		assertTrue(keys.contains("options.on"), keys::toString);
 		assertFalse(keys.contains(RTFTranslationKeys.GUI_BUTTON_TRUE), "not the raw boolean: " + keys);
 		assertTrue(RealisticControlsTest.keys(PresetWidgets.createToggle(true, RTFTranslationKeys.GUI_BUTTON_RILLS, (button, value) -> {}).getMessage())

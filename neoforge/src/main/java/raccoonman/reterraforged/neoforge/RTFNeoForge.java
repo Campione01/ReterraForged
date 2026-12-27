@@ -42,6 +42,8 @@ import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.Fra
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.IdleSettingsV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.RuntimeStatusV2;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.ArrivalStatusV2;
+import raccoonman.reterraforged.neoforge.current.CurrentClient;
+import raccoonman.reterraforged.neoforge.current.NeoForgeCurrents;
 import raccoonman.reterraforged.platform.neoforge.RegistryUtilImpl;
 import raccoonman.reterraforged.server.ExplorationHooks;
 import raccoonman.reterraforged.server.hydrology.DedicatedHydrologyWarning;
@@ -61,7 +63,9 @@ public class RTFNeoForge {
     		modEventBus.addListener(RTFNeoForgeClient::registerPresetEditors);
     		RTFNeoForgeClient.registerHydrologyScreen(container);
     		RTFNeoForgeClient.bindHydrology();
+            CurrentClient.register();
     	}
+        NeoForgeCurrents.register(modEventBus, container);
     	modEventBus.addListener(RTFNeoForge::gatherData);
         modEventBus.addListener(RTFNeoForge::registerHydrologyPayloads);
         RegistryUtilImpl.register(NeoForgeRegistries.BIOME_MODIFIER_SERIALIZERS, "custom_biome_features", CustomBiomeFeaturesModifier.CODEC);

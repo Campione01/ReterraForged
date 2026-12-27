@@ -18,6 +18,58 @@ class BendContinuityTest {
             new float[]{5.35758209f, 5.36269379f, 5.27819252f, 5.37291718f, 5.3766017f});
     }
 
+    @Test void aTributaryKeepsTwelveBlocksAtTheFirstContactOfItsBend() {
+        var turn = new GateFixtures.Drawn().at(100, 100, 247, 10).at(140, 100, 247, 10)
+            .at(140, 108, 235, 10).at(140, 140, 235, 10);
+        var side = new GateFixtures.Drawn().at(140, 60, 247, 6).at(140, 100, 247, 6);
+        var other = new GateFixtures.Drawn().at(300, 100, 247, 10).at(340, 100, 247, 10)
+            .at(340, 108, 235, 10).at(340, 140, 235, 10);
+        try (var reader = joined(turn, side, other)) {
+            assertEquals(247, reader.effectiveLevel(0, 0.9));
+            assertEquals(247, reader.effectiveLevel(1, 0));
+            assertEquals(241, reader.effectiveLevel(1, 0.5));
+            assertEquals(235, reader.effectiveLevel(1, 1));
+            assertEquals(235, reader.effectiveLevel(6, 1));
+        }
+    }
+
+    private static FluvialReader joined(GateFixtures.Drawn... lines) {
+        var flat = GateFixtures.flatForm(0, null, 0, 0, "bendInherit", "1");
+        var v = GateFixtures.drawnVectors(flat, lines);
+        v.receiving[1] = 0;
+        v.end[1] = ChannelVectors.END_JOIN;
+        var rows = RiverTable.rowStarts(v.start, v.x, v.z);
+        byte[] kinds = new byte[lines.length];
+        java.util.Arrays.fill(kinds, (byte) RiverTypes.STEP_POOL);
+        var table = RiverTable.of(v.start, v.x, v.z, RiverTable.neutralColumns(rows[lines.length], 1),
+            java.util.Arrays.copyOf(rows, lines.length), kinds, new byte[lines.length]);
+        return new FluvialReader(new StoredForm(flat.header, flat.tiles, v).withRiverTable(table));
+    }
+
+    @Test void aLeadCannotBorrowTheRemainingDropFromAJoinInTheGap() {
+        var trunk = new GateFixtures.Drawn().at(80, 100, 247, 10).at(130, 100, 247, 10)
+            .at(140, 100, 247, 10).at(140, 108, 235, 10);
+        var feeder = new GateFixtures.Drawn().at(130, 60, 247, 6).at(130, 100, 247, 6);
+        try (var reader = joined(trunk, feeder)) {
+            assertEquals(247, reader.effectiveLevel(0, 1));
+            assertEquals(247, reader.effectiveLevel(1, 0));
+            assertEquals(243, reader.effectiveLevel(1, 0.2), 1e-9);
+        }
+    }
+
+    @Test void theLeadIntoABendCannotLowerAForkOrItsReturn() {
+        var parent = new GateFixtures.Drawn().at(100, 100, 90, 12).at(120, 100, 90, 12)
+            .at(160, 100, 90, 12).at(162, 100, 90, 12).at(162, 109, 78, 12);
+        var arm = new GateFixtures.Drawn().at(120, 100, 90, 6).at(130, 75, 90, 6)
+            .at(150, 75, 90, 6).at(160, 100, 90, 6);
+        try (var reader = joined(parent, arm)) {
+            assertEquals(90, reader.effectiveLevel(1, 0));
+            assertEquals(90, reader.effectiveLevel(1, 1));
+            assertEquals(90, reader.effectiveLevel(5, 0));
+            assertEquals(90, reader.effectiveLevel(7, 1));
+        }
+    }
+
     @Test void inheritedPlateauMeetsNextApproach() {
         var runs = bends(1);
         double begin = (runs.runEnd()[0] - runs.arcAt()[1]) / 8;

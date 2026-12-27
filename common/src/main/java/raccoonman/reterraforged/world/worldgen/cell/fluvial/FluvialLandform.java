@@ -21,11 +21,17 @@ public final class FluvialLandform {
 	public static final byte DELTA = 9;
 	/** Other dry ground beside a stream or a lake, as far as the reader shapes a shore. Only from {@link FluvialOverlay#composeWithShores}. */
 	public static final byte SHORE = 10;
+	/** A wet rill from a stepped plan. Its sides seal up to the water without an extra crest. */
+	public static final byte CREEK = 11;
 
 	private FluvialLandform() {
 	}
 
 	public static boolean holdsWater(byte landform) {
-		return landform == CHANNEL || landform == LAKE || landform == RILL;
+		return landform == CHANNEL || landform == LAKE || isRill(landform);
+	}
+
+	public static boolean isRill(byte landform) {
+		return landform == RILL || landform == CREEK;
 	}
 }

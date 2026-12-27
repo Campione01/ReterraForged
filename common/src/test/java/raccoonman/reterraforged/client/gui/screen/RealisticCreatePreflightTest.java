@@ -1,7 +1,9 @@
 package raccoonman.reterraforged.client.gui.screen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -115,6 +117,11 @@ class RealisticCreatePreflightTest {
 		assertEquals("20261126", state.getSeed());
 		assertEquals(PREPARED, state.getSettings().options().seed());
 		assertEquals(1, reopened[0], "back to Create World");
+
+		var checked = state.getSettings();
+		assertTrue(RealisticCreatePreflight.stillCurrent(checked, state));
+		seedBox.setValue(Long.toString(PREPARED ^ (1L << 52)));
+		assertFalse(RealisticCreatePreflight.stillCurrent(checked, state), "a pass that comes late does not press Create for another seed");
 	}
 
 	private static void requireSeed(long seed) throws FluvialOverlayUnavailableException {

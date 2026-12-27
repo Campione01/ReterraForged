@@ -76,6 +76,8 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		public float runoffArea() { return this.runoffArea; }
 		public WetKind wet() { return this.wet; }
 		public boolean usedLatticeTerrain() { return this.usedLatticeTerrain; }
+		/** Packed class of the composed column. Provisional flow without known ground has no dry band. */
+		public short columnClass() { return this.stored.columnClass; }
 	}
 
 	/**
@@ -84,10 +86,10 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 	 * Concurrent calls on the same open preview are safe with a separate {@code out} for each thread.
 	 */
 	public boolean sampleCoarse(int x, int z, CoarsePoint out) {
-		int island = this.sampleStored(x, z, out);
-		out.usedLatticeTerrain = !Double.isFinite(out.height);
-		if (out.usedLatticeTerrain) {
-			this.heightmap.applyLatticeTerrain(out.cell.reset(), x, z);
+		int island = this.sampleStored(x, z, out, true);
+		if (!Double.isFinite(out.height)) {
+			if (!out.usedLatticeTerrain) this.heightmap.applyLatticeTerrain(out.cell.reset(), x, z);
+			out.usedLatticeTerrain = true;
 			out.height = out.cell.height * this.unitsPerNormalized + out.correction;
 		}
 		if (out.solidTopY == Round6Contracts.NO_Y) {
@@ -120,7 +122,7 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 	 * thread-safe accessor over the published flow areas.
 	 */
 	public boolean sampleFlow(int x, int z, IntFunction<PreviewFlowArea> flowByIsland, CoarsePoint out) {
-		int island = this.sampleStored(x, z, out);
+		int island = this.sampleStored(x, z, out, false);
 		if (island < 0) return false;
 		if (out.solidTopY == Round6Contracts.NO_Y && Double.isFinite(out.height)) {
 			out.solidTopY = this.quantizer.solidTopY(out.height);
@@ -131,7 +133,9 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		return true;
 	}
 
-	private int sampleStored(int x, int z, CoarsePoint out) {
+	private int sampleStored(int x, int z, CoarsePoint out, boolean coarse) {
+		out.stored.columnClass = 0;
+		double base = Double.NaN;
 		out.height = out.water = out.channelWidth = Double.NaN;
 		out.correction = 0.0;
 		out.runoffArea = Float.NaN;
@@ -140,7 +144,12 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		out.usedLatticeTerrain = false;
 		for (int index = 0; index < this.islands.size(); index++) {
 			var stored = this.islands.get(index);
-			if (!stored.sample(x, z, out.stored)) continue;
+			if (coarse && stored.hasTable() && !Double.isFinite(base) && stored.contains(x, z)) {
+				this.heightmap.applyLatticeTerrain(out.cell.reset(), x, z);
+				base = out.cell.height * this.unitsPerNormalized;
+				out.usedLatticeTerrain = true;
+			}
+			if (!stored.sample(x, z, out.stored, base)) continue;
 			out.height = out.stored.height;
 			out.water = out.stored.water;
 			out.correction = out.stored.correction;
@@ -149,12 +158,23 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 			if (out.stored.column != null) {
 				out.solidTopY = out.stored.column.solidTopY();
 				out.waterTopY = out.stored.column.waterTopY();
-			} else if (out.wet == WetKind.DRY && stored.island().rills().isRiverColumnPlan()) {
-				var rill = stored.island().rills().at(x, z);
-				if (rill != null) {
+			}
+			if (out.wet == WetKind.DRY && out.stored.column == null
+					|| (out.wet == WetKind.DRY || out.wet == WetKind.SEA) && stored.island().rills().usesSteps()) {
+				// Approximate terrain can put certified dry ground below sea level.
+				var plan = stored.island().rills();
+				var rill = plan.isRiverColumnPlan() ? plan.at(x, z) : null;
+				if (rill != null && (!rill.isWet() || out.wet == WetKind.DRY && out.stored.column == null)) {
+					out.stored.columnClass = 0;
 					out.height = out.solidTopY = rill.bedY();
-					out.water = out.waterTopY = rill.waterY();
-					out.wet = WetKind.RIVER;
+					if (rill.isWet()) {
+						out.water = out.waterTopY = rill.waterY();
+						out.wet = WetKind.RIVER;
+					} else {
+						out.water = out.channelWidth = Double.NaN;
+						out.waterTopY = Round6Contracts.NO_Y;
+						out.wet = WetKind.DRY;
+					}
 				}
 			}
 			if (Double.isFinite(out.water) && out.waterTopY == Round6Contracts.NO_Y) {

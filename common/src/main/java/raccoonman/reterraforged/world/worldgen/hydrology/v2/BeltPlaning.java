@@ -84,6 +84,93 @@ final class BeltPlaning {
         return report;
     }
 
+    // The belt and the bank can occupy the same node. Collect both before changing any height.
+    static void swept(ErosionState st, FlowRouting flow, ChannelNetwork net, HydrologyInput in, LeveePatch patch) {
+        try (var rows = new RowParallel(1)) {
+            swept(st, flow, net, in, patch, rows);
+        }
+    }
+
+    static void swept(ErosionState st, FlowRouting flow, ChannelNetwork net, HydrologyInput in, LeveePatch patch, RowParallel rows) {
+        if (net.sweptNodes == null || in.erosion.beltPlaneMax == 0) return;
+        int count = net.sweptNodes.length, bands = 0;
+        long bytes = AdaptiveLeaves.arrayBytes(8L * count);
+        for (int[] nodes : net.sweptNodes) if (nodes != null) {
+            bands += Math.ceilDiv(nodes.length, 32);
+            bytes += AdaptiveLeaves.arrayBytes(8L * nodes.length);
+        }
+        bytes += 2 * AdaptiveLeaves.arrayBytes(4L * bands) + RiverWork.bytes(bands);
+        var lease = in.control.riverLease();
+        lease.reserveRequired(RiverLevees.PART, bytes);
+        try {
+            double[][] floors = new double[count][];
+            int[] stream = new int[bands], first = new int[bands];
+            for (int k = 0, task = 0; k < count; k++) {
+                int[] nodes = net.sweptNodes[k];
+                if (nodes == null) continue;
+                floors[k] = new double[nodes.length];
+                for (int i = 0; i < nodes.length; i += 32) {
+                    stream[task] = k;
+                    first[task++] = i;
+                }
+            }
+            RiverWork.longest(rows, rows.threads(), bands, i -> net.streams.get(stream[i]).x.length, (lane, task) -> {
+                int k = stream[task];
+                var river = net.streams.get(k);
+                int[] nodes = net.sweptNodes[k];
+                for (int q = first[task]; q < Math.min(nodes.length, first[task] + 32); q++) {
+                    int i = nodes[q];
+                    floors[k][q] = !st.active(i) || !movable(st, i) ? Double.POSITIVE_INFINITY
+                        : target(river, in.originX + i % in.width * in.spacing, in.originZ + i / in.width * in.spacing,
+                            net.params.freeboard, in.erosion.floodplainRise);
+                }
+            });
+            lower(st, flow, net, in, patch, floors);
+        } finally {
+            lease.releaseReserved(RiverLevees.PART, bytes);
+        }
+    }
+
+    private static void lower(ErosionState st, FlowRouting flow, ChannelNetwork net, HydrologyInput in, LeveePatch patch, double[][] floors) {
+        var grid = st.lattice;
+        for (int k = 0; k < net.sweptNodes.length; k++) {
+            int[] nodes = net.sweptNodes[k];
+            if (nodes == null) continue;
+            in.control.check();
+            for (int q = 0; q < nodes.length; q++) {
+                int i = nodes[q];
+                double floor = floors[k][q];
+                if (floor >= st.z[i]) continue;
+                double x = in.originX + i % grid.width * grid.spacing, z = in.originZ + i / grid.width * grid.spacing;
+                double cut = Math.min(st.z[i] - floor, in.erosion.beltPlaneMax);
+                for (int r = -4; r <= 4; r++) for (int c = -4; c <= 4; c++) {
+                    int d2 = c * c + r * r;
+                    if (d2 >= 16 || i % grid.width + c <= 0 || i % grid.width + c >= grid.width - 1) continue;
+                    int j = i + c + r * grid.width;
+                    if (j < grid.width || j >= grid.size - grid.width || !st.active(j) || net.nodeOrder[j] != 0
+                        || !movable(st, j) || flow.receiver[j] < 0 || !st.epochLandAllowed(j)
+                        || st.fans != null && st.fans.raised(j) || st.gorges != null && st.gorges.index(j) >= 0) continue;
+                    if (net.terraces != null && net.terraces.leftFloors != null && net.terraces.leftFloors.get(j)) continue;
+                    double wave = LeveeEdge.nodes(in.network.seed, x + c * grid.spacing, z + r * grid.spacing, grid.spacing);
+                    double d = Math.sqrt(d2);
+                    double blend = 1 - Planform.smooth(d / wave);
+                    double limit = floor + in.erosion.floodplainRise * grid.spacing * d;
+                    double lower = Math.min(cut, st.z[j] - limit) * blend;
+                    if (lower > 0) patch.sweep(j, k, st.z[j] - lower);
+                }
+            }
+        }
+    }
+
+    static void record(ErosionState state, int node, double drop, Report book) {
+        bookCut(state, node, drop, book);
+        book.lowered++;
+        if (drop > book.largestCut) {
+            book.largestCut = drop;
+            book.site = node;
+        }
+    }
+
     static boolean movable(ErosionState st, int i) {
         if ((st.flags[i] & (NodeFlags.FIXED | NodeFlags.LAKE_OUTLET)) != 0) return false;
         for (int offset : st.lattice.offset) {

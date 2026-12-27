@@ -25,7 +25,7 @@ class DeferredNoticeTest {
 	@Test
 	void aSpawnFirstStartSaysHowManyNeighboursTheWorldComputes() {
 		var receipt = new FluvialPreparationDispatch(3, 1, 0, StopReason.DEFERRED_TO_EXPLORATION, List.of(island(0), island(1)));
-		Component notice = PresetEditorPage.deferredNotice(receipt);
+		Component notice = FluvialNotices.deferredNotice(receipt);
 		TranslatableContents contents = (TranslatableContents) notice.getContents();
 		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_DEFERRED_SPAWN_FIRST, contents.getKey());
 		assertArrayEquals(new Object[] { 2 }, contents.getArgs(), "the two deferred neighbours");
@@ -34,7 +34,7 @@ class DeferredNoticeTest {
 	@Test
 	void aTimeLimitSaysHowManyAreReadyAndHowManyWait() {
 		var receipt = new FluvialPreparationDispatch(4, 2, 60, StopReason.TIME_BUDGET_EXHAUSTED, List.of(island(0), island(1)));
-		TranslatableContents contents = (TranslatableContents) PresetEditorPage.deferredNotice(receipt).getContents();
+		TranslatableContents contents = (TranslatableContents) FluvialNotices.deferredNotice(receipt).getContents();
 		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_DEFERRED_TIME_BUDGET, contents.getKey());
 		assertArrayEquals(new Object[] { 2, 2 }, contents.getArgs());
 	}
@@ -42,20 +42,20 @@ class DeferredNoticeTest {
 	// The neighbour search can stop at one of its caps; the strip then says the result holds only the islands it found.
 	@Test
 	void aSearchThatStoppedAtItsLimitSaysSo() {
-		Component notice = PresetEditorPage.searchStoppedNotice(new FluvialPreparationDispatch(3, 3, 0, StopReason.COMPLETED, List.of(), false));
+		Component notice = FluvialNotices.searchStoppedNotice(new FluvialPreparationDispatch(3, 3, 0, StopReason.COMPLETED, List.of(), false));
 		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_SEARCH_STOPPED, ((TranslatableContents) notice.getContents()).getKey());
-		assertNull(PresetEditorPage.searchStoppedNotice(new FluvialPreparationDispatch(3, 3, 0, StopReason.COMPLETED, List.of(), true)));
-		assertNull(PresetEditorPage.searchStoppedNotice(null), "a result without a receipt");
+		assertNull(FluvialNotices.searchStoppedNotice(new FluvialPreparationDispatch(3, 3, 0, StopReason.COMPLETED, List.of(), true)));
+		assertNull(FluvialNotices.searchStoppedNotice(null), "a result without a receipt");
 	}
 
 	// Beside another notice it follows as the next sentence: English with a space, Chinese without.
 	@Test
 	void twoNoticesJoinAsTheLanguageJoinsSentences() throws Exception {
 		Component first = Component.literal("a"), second = Component.literal("b");
-		assertNull(PresetEditorPage.joinedNotices(null, null));
-		assertEquals(first, PresetEditorPage.joinedNotices(first, null));
-		assertEquals(second, PresetEditorPage.joinedNotices(null, second));
-		TranslatableContents both = (TranslatableContents) PresetEditorPage.joinedNotices(first, second).getContents();
+		assertNull(FluvialNotices.joinedNotices(null, null));
+		assertEquals(first, FluvialNotices.joinedNotices(first, null));
+		assertEquals(second, FluvialNotices.joinedNotices(null, second));
+		TranslatableContents both = (TranslatableContents) FluvialNotices.joinedNotices(first, second).getContents();
 		assertEquals(RTFTranslationKeys.GUI_FLUVIAL_NOTICES, both.getKey());
 		assertArrayEquals(new Object[] { first, second }, both.getArgs());
 		assertEquals("%s %s", TranslationCoverageTest.lang("en_us").get(RTFTranslationKeys.GUI_FLUVIAL_NOTICES).getAsString());
@@ -64,8 +64,8 @@ class DeferredNoticeTest {
 
 	@Test
 	void aCompleteOrUnknownStartNeedsNoNotice() {
-		assertNull(PresetEditorPage.deferredNotice(new FluvialPreparationDispatch(1, 1, 0, StopReason.COMPLETED, List.of())));
-		assertNull(PresetEditorPage.deferredNotice(null), "a result without a receipt");
-		assertNull(PresetEditorPage.dispatch(null));
+		assertNull(FluvialNotices.deferredNotice(new FluvialPreparationDispatch(1, 1, 0, StopReason.COMPLETED, List.of())));
+		assertNull(FluvialNotices.deferredNotice(null), "a result without a receipt");
+		assertNull(FluvialNotices.dispatch(null));
 	}
 }

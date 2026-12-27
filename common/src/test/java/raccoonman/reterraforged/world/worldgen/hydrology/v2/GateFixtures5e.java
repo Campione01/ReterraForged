@@ -641,15 +641,15 @@ final class GateFixtures5e {
      */
     static void parity(SyntheticIsland island) {
         String[][] b = { { "upliftFactor", "0.85" }, { "upliftSteps", "20" }, { "upliftAdditive", "true" } };
-        String a0 = HydrologySolver.solve(GateFixtures5b.input(island, 1, new String[][] { { "captureBudget", "0" } })).contentHash;
+        String a0 = GateFixtures.legacyHash(HydrologySolver.solve(GateFixtures5b.input(island, 1, new String[][] { { "captureBudget", "0" } })).stored);
         String[][] b0 = Arrays.copyOf(b, 4);
         b0[3] = new String[] { "captureBudget", "0" };
-        String h0 = HydrologySolver.solve(GateFixtures5b.input(island, 1, b0)).contentHash;
-        String a5 = HydrologySolver.solve(GateFixtures5b.input(island, 1, new String[][] { { "captureBudget", "5" }, { "stepReport", "true" } })).contentHash;
+        String h0 = GateFixtures.legacyHash(HydrologySolver.solve(GateFixtures5b.input(island, 1, b0)).stored);
+        String a5 = GateFixtures.legacyHash(HydrologySolver.solve(GateFixtures5b.input(island, 1, new String[][] { { "captureBudget", "5" }, { "stepReport", "true" } })).stored);
         String[][] b5 = Arrays.copyOf(b, 5);
         b5[3] = new String[] { "captureBudget", "5" };
         b5[4] = new String[] { "stepReport", "true" };
-        String h5 = HydrologySolver.solve(GateFixtures5b.input(island, 1, b5)).contentHash;
+        String h5 = GateFixtures.legacyHash(HydrologySolver.solve(GateFixtures5b.input(island, 1, b5)).stored);
         report("5e captureBudget 0 = revision 5b (the island's 5b pins, forcing A and B85a); captureBudget 5 with no candidate through the gates and the step report change nothing",
             a0.equals(GateFixtures5b.PINNED_ISLAND_5B) && h0.equals(GateFixtures5b.PINNED_ISLAND_5B_B85A) && a5.equals(GateFixtures5b.PINNED_ISLAND_5B)
                 && h5.equals(GateFixtures5b.PINNED_ISLAND_5B_B85A),
@@ -698,7 +698,7 @@ final class GateFixtures5e {
                 && t.oldOutlet[k] == e.oldOutlet && t.newOutlet[k] == e.newOutlet && e.step + 1 >= 20;
         }
         report("5e capture under forcing B additive 0.85 on the fixture island at the chosen setting (from step 20, cut 6, budget 5, victim area " + ISLAND_AREA + "): hash pinned, 8 threads = 1; outside the zone bit-equal to RTF; every corridor node in the zone and stored with the CORRIDOR bit; the stored capture table equals the events; gates 1, 2, 13, 16 pass",
-            h.equals(PINNED_ISLAND_5E_B85A) && h8.equals(h) && d.solve.upliftOutsideNotEqual == 0 && !d.solve.captures.events.isEmpty()
+            GateFixtures.legacyHash(d.result.stored).equals(PINNED_ISLAND_5E_B85A) && h8.equals(h) && d.solve.upliftOutsideNotEqual == 0 && !d.solve.captures.events.isEmpty()
                 && corridor > 0 && wrong == 0 && gates && table,
             h + ", table " + table + ", events " + d.solve.captures.events.size() + ", corridor nodes " + corridor + ", wrong " + wrong + ", outside not equal "
                 + d.solve.upliftOutsideNotEqual + ", gates " + gates);

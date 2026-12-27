@@ -28,6 +28,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologyMapTile;
 import raccoonman.reterraforged.network.hydrology.HydrologyRiverTile;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Landmass;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Origin;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Quality;
@@ -310,7 +311,7 @@ class ManualPregenerationControllerTest {
 		assertEquals(2, fixture.controller.pending().count());
 		assertTrue(original.isEmpty());
 
-		Outcome cancelled = new Outcome(Result.CANCELLED, first, 1);
+		Outcome cancelled = new Outcome(Result.CANCELLED, first, 0);
 		assertEquals(cancelled, fixture.controller.cancel(first));
 		assertEquals(List.of(cancelled), original);
 		assertEquals(List.of(stored(second)), fixture.store.disk.requests());
@@ -349,6 +350,26 @@ class ManualPregenerationControllerTest {
 		assertThrows(UnsupportedOperationException.class, () -> before.rows().clear());
 		assertEquals(Result.CANCELLED, fixture.controller.cancel(oversized).code());
 		assertEquals(List.of(unrepresentable), fixture.store.disk.requests());
+	}
+
+	@Test
+	void changingModeReplacesOneDurableRowAndCancellationStillUsesTheArea() {
+		var fixture = new Fixture();
+		var key = new RequestKey(10, -8, 64);
+		var queue = fixture.controller;
+		assertEquals(Result.QUEUED, queue.enqueue(key, FastMode.FAST, ignored -> {}).code());
+		fixture.store.failNext = true;
+		assertEquals(Result.PERSISTENCE_FAILED, queue.enqueue(key, FastMode.STANDARD, ignored -> {}).code());
+		assertEquals(FastMode.FAST, queue.pending().rows().getFirst().mode());
+		assertEquals(Result.QUEUED, queue.enqueue(key, FastMode.STANDARD, ignored -> {}).code());
+		assertEquals(Result.ALREADY_QUEUED, queue.enqueue(key, ignored -> {}).code());
+		assertEquals(List.of(new Request(10, -8, 64, FastMode.STANDARD)), fixture.store.disk.requests());
+		var reopened = new ManualPregenerationController(fixture.store, fixture.planner, () -> 0L);
+		reopened.tick(true, () -> true);
+		assertEquals(1, reopened.pending().count());
+		assertEquals(FastMode.STANDARD, reopened.pending().rows().getFirst().mode());
+		assertEquals(Result.CANCELLED, reopened.cancel(key).code());
+		assertTrue(fixture.store.disk.requests().isEmpty());
 	}
 
 	@Test
@@ -609,7 +630,7 @@ class ManualPregenerationControllerTest {
 		@Override
 		public Outcome apply(Control control, Border border, Consumer<Outcome> terminal) {
 			return switch (control) {
-				case Pregenerate request -> this.controller.enqueue(request.key(), terminal);
+				case Pregenerate request -> this.controller.enqueue(request.key(), request.mode(), terminal);
 				case Cancel cancel -> this.controller.cancel(cancel.key());
 				default -> throw new AssertionError("Expected a pregeneration control");
 			};

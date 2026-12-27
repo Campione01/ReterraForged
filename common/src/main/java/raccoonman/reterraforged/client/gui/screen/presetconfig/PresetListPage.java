@@ -4,13 +4,17 @@ import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
 
-import org.apache.commons.compress.utils.FileNameUtils;
 import org.jetbrains.annotations.Nullable;
 
 import com.google.gson.JsonElement;
@@ -19,223 +23,227 @@ import com.mojang.serialization.DataResult;
 import com.mojang.serialization.DataResult.Error;
 import com.mojang.serialization.JsonOps;
 
-import io.netty.util.internal.StringUtil;
 import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.Toasts;
 import raccoonman.reterraforged.client.gui.Tooltips;
-import raccoonman.reterraforged.client.gui.screen.page.BisectedPage;
-import raccoonman.reterraforged.client.gui.screen.page.LinkedPageScreen.Page;
-import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
+import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 import raccoonman.reterraforged.client.gui.widget.Label;
 import raccoonman.reterraforged.client.gui.widget.WidgetList;
-import raccoonman.reterraforged.client.gui.widget.WidgetList.Entry;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
-import raccoonman.reterraforged.platform.ConfigUtil;
 
-class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, AbstractWidget> {
-	private static final Path PRESET_PATH = ConfigUtil.rtf("presets");
-	private static final PresetFiles USER_PRESETS = new PresetFiles(() -> PRESET_PATH, PresetFiles.DISK);
-	private static final Path EXPORT_PATH = ConfigUtil.rtf("exports");
-	private static final Path LEGACY_PRESET_PATH = ConfigUtil.legacy("presets");
-	
-	private static final Predicate<String> IS_VALID = Pattern.compile("^[A-Za-z0-9\\-_ ]+$").asPredicate();
+/** The presets to choose from, and what can be done with the chosen one. */
+class PresetListPage extends SettingsGroup {
+	private final PresetConfigScreen screen;
+	private final PresetEntry chosen;
+	private final EditBox input;
+	// Creates a preset of the name in the field, or gives that name to the chosen preset while it is being renamed.
+	private final Button createPreset;
+	private boolean renaming;
+	private final Button renamePreset;
+	private final Button deletePreset;
+	private final Button exportAsDatapack;
+	private final Button copyPreset;
+	private final Button openPresetFolder;
+	private final Button openExportFolder;
+	private List<PresetEntry> entries = List.of();
+	private List<PresetRow> presets = List.of();
 
-	private EditBox input;
-	private Button createPreset;
-	private Button deletePreset;
-	private Button exportAsDatapack;
-	private Button copyPreset;
-	private Button openPresetFolder;
-	private Button openExportFolder;
-	
-	public PresetListPage(PresetConfigScreen screen) {
-		super(screen);
-		
-		try {
-			if(!Files.exists(PRESET_PATH)) Files.createDirectory(PRESET_PATH);
-			if(!Files.exists(EXPORT_PATH)) Files.createDirectory(EXPORT_PATH);
-		} catch(IOException e) {
-			e.printStackTrace();
-		}
-	}
+	PresetListPage(SettingsHost editor, PresetConfigScreen screen) {
+		super(editor);
+		this.screen = screen;
+		this.chosen = screen.editedEntry();
 
-	@Override
-	public Component title() {
-		return Component.translatable(RTFTranslationKeys.GUI_SELECT_PRESET_TITLE);
-	}
-
-	@Override
-	public void init() {
-		super.init();
-		
-		this.input = PresetWidgets.createEditBox(this.screen.font, (text) -> {
-			boolean isValid = this.isValidPresetName(text);
-			final int white = 14737632;
-			final int red = 0xFFFF3F30;
-			this.createPreset.active = isValid;
-			this.input.setTextColor(isValid ? white : red);
-		}, Component.translatable(RTFTranslationKeys.GUI_INPUT_PROMPT).withStyle(ChatFormatting.DARK_GRAY));
-		this.createPreset = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_CREATE, () -> {
-			new PresetEntry(Component.literal(this.input.getValue()), Presets.makeNewPreset(), false, this).save();
-			this.rebuildPresets();
-			this.input.setValue(StringUtil.EMPTY_STRING);
-		});
-		this.createPreset.active = this.isValidPresetName(this.input.getValue());
+		this.input = PresetWidgets.createEditBox(screen.font, this::typed, Component.translatable(RTFTranslationKeys.GUI_INPUT_PROMPT).withStyle(ChatFormatting.DARK_GRAY));
+		this.input.setMaxLength(PresetFiles.MAX_NAME_LENGTH);
+		this.createPreset = Button.builder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_CREATE), (button) -> {
+			String action = this.renaming ? RTFTranslationKeys.GUI_BUTTON_RENAME : RTFTranslationKeys.GUI_BUTTON_CREATE;
+			Toasts.tryOrToast(Tooltips.failTranslationKey(action), this::createOrRename);
+		}).build();
+		this.createPreset.active = false;
 		this.copyPreset = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_COPY, () -> {
-			PresetEntry preset = this.left.getSelected().getWidget();
-			String name = preset.getName().getString();
-			int counter = 1;
-			String uniqueName;
-			while(Files.exists(PRESET_PATH.resolve((uniqueName = name + " (" + counter + ")") + ".json"))) { 
-				counter++;
-			}
-			new PresetEntry(Component.literal(uniqueName), preset.getPreset().copy(), false, this).save();
-			this.rebuildPresets();
+			this.add(freeName(this.chosen.getName().getString(), this::isTaken), this.chosen.getPreset().copy());
 		});
+		this.renamePreset = Button.builder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_RENAME), (button) -> {
+			if (this.renaming) this.endRename();
+			else this.beginRename();
+		}).build();
+		this.renamePreset.active = this.chosen.file() != null;
 		this.deletePreset = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_DELETE, () -> {
-			PresetEntry preset = this.left.getSelected().getWidget();
-			Files.delete(preset.getPath());
-			this.rebuildPresets();
+			Files.delete(this.chosen.file());
+			screen.edit(screen.library().find(null));
 		});
+		this.deletePreset.active = this.chosen.file() != null;
 		this.openPresetFolder = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_OPEN_PRESET_FOLDER, () -> {
-			Util.getPlatform().openUri(PRESET_PATH.toUri());
-			this.rebuildPresets();
+			Util.getPlatform().openUri(PresetLibrary.PRESET_PATH.toUri());
+			this.readPresets();
 		});
 		this.openExportFolder = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_OPEN_EXPORT_FOLDER, () -> {
-			Util.getPlatform().openUri(EXPORT_PATH.toUri());
-			this.rebuildPresets();
+			Util.getPlatform().openUri(PresetLibrary.EXPORT_PATH.toUri());
+			this.readPresets();
 		});
 		this.exportAsDatapack = PresetWidgets.createThrowingButton(RTFTranslationKeys.GUI_BUTTON_EXPORT_AS_DATAPACK, () -> {
-			PresetEntry preset = this.left.getSelected().getWidget();
-			Path path = EXPORT_PATH.resolve(preset.getName().getString() + ".zip");
-			// The toast shows the outcome; the list is read again once the zip is written, as it was after the export before.
-			this.screen.exportInBackground(path, preset, () -> Toasts.tryOrToast(Tooltips.failTranslationKey(RTFTranslationKeys.GUI_BUTTON_EXPORT_AS_DATAPACK),
-				this::rebuildPresets));
+			Path path = PresetLibrary.EXPORT_PATH.resolve(this.chosen.getName().getString() + ".zip");
+			// The toast shows the outcome; the list is read again once the zip is written.
+			screen.exportInBackground(path, this.chosen, () -> Toasts.tryOrToast(Tooltips.failTranslationKey(RTFTranslationKeys.GUI_BUTTON_EXPORT_AS_DATAPACK),
+				this::readPresets));
 		});
-
-		this.right.addWidget(this.input);
-		this.right.addWidget(this.createPreset);
-		this.right.addWidget(this.copyPreset);
-		this.right.addWidget(this.deletePreset);
-		this.right.addWidget(this.openPresetFolder);
-		this.right.addWidget(this.openExportFolder);
-		this.right.addWidget(this.exportAsDatapack);
-		
-		this.left.setRenderSelected(true);
-		
-		try {
-			this.rebuildPresets();
-		} catch (IOException e) {
-			e.printStackTrace();
-		}
+		this.readPresets();
 	}
 
 	@Override
-	public Optional<Page> previous() {
-		return Optional.empty();
+	void show(Rows rows) {
+		rows.heading(RTFTranslationKeys.GUI_TAB_PRESETS).add(this.presets);
 	}
 
-	static Path presetDirectory() {
-		return PRESET_PATH;
-	}
-
-	@Override
-	public Optional<Page> next() {
-		return Optional.ofNullable(this.left).map(WidgetList::getSelected).map((e) -> {
-			PresetEntry entry = e.getWidget();
-			if(entry.isBuiltin()) {
-				entry = new PresetEntry(entry.name, entry.preset.copy(), true, (b) -> {});
+	/** The group of what can be done with the presets. */
+	SettingsGroup actions() {
+		var fold = new FoldButton(this.editor, RTFTranslationKeys.GUI_SECTION_MANAGE_PRESETS);
+		return new SettingsGroup(this.editor) {
+			@Override
+			void show(Rows rows) {
+				PresetListPage page = PresetListPage.this;
+				if (rows.unfolded(fold)) rows.add(page.input, page.createPreset, page.copyPreset, page.renamePreset, page.deletePreset, page.openPresetFolder, page.openExportFolder, page.exportAsDatapack);
 			}
-			return new WorldSettingsPage(this.screen, entry);
-		});
-	}
-	
-	// Export is greyed out while an export is being written.
-	@Override
-	public List<? extends AbstractWidget> lockedControls() {
-		return this.exportAsDatapack == null ? List.of() : List.of(this.exportAsDatapack);
+		};
 	}
 
-	@Override
-	public boolean onDone() {
-		Entry<PresetEntry> selected = this.left.getSelected();
-		if(selected != null) {
-			return this.screen.done(selected.getWidget());
+	private void typed(String text) {
+		boolean isValid = PresetFiles.isValidName(text) && !this.isTaken(text);
+		final int white = 14737632;
+		final int red = 0xFFFF3F30;
+		this.createPreset.active = isValid;
+		this.input.setTextColor(isValid ? white : red);
+	}
+
+	private void beginRename() {
+		this.renaming = true;
+		// Only the button that gives the name is called so.
+		this.renamePreset.setMessage(CommonComponents.GUI_CANCEL);
+		String name = this.chosen.getName().getString();
+		// A name from outside the game may be longer than one that can be typed.
+		this.input.setMaxLength(Math.max(PresetFiles.MAX_NAME_LENGTH, name.length()));
+		this.input.setValue(name);
+		this.createPreset.setMessage(Component.translatable(RTFTranslationKeys.GUI_BUTTON_RENAME));
+	}
+
+	private void endRename() {
+		this.renaming = false;
+		this.renamePreset.setMessage(Component.translatable(RTFTranslationKeys.GUI_BUTTON_RENAME));
+		this.createPreset.setMessage(Component.translatable(RTFTranslationKeys.GUI_BUTTON_CREATE));
+		this.input.setMaxLength(PresetFiles.MAX_NAME_LENGTH);
+		this.input.setValue("");
+	}
+
+	private void createOrRename() throws IOException {
+		String name = this.input.getValue();
+		if (!this.renaming) {
+			this.add(name, Presets.makeNewPreset());
+			return;
 		}
-		return true;
+		String before = this.screen.presetKey();
+		PresetFiles.rename(this.chosen, name);
+		this.screen.presetFileChanged(before);
+		this.readPresets();
+		this.endRename();
 	}
-	
-	private void selectPreset(@Nullable PresetEntry entry) {
-		boolean active = entry != null;
-		
-		this.screen.doneButton.active = active;
-		this.copyPreset.active = active;
-		this.deletePreset.active = active && !entry.isBuiltin();
-		this.exportAsDatapack.active = active;
-		this.screen.nextButton.active = active;
+
+	/** Writes a new preset and goes on with it. It is in the list also when the player stays with the one before. */
+	private void add(String name, Preset preset) throws IOException {
+		PresetEntry added = PresetEntry.of(Component.literal(name), preset, false, null);
+		added.save();
+		this.readPresets();
+		this.input.setValue("");
+		this.screen.choose(added);
 	}
-	
-	private void rebuildPresets() throws IOException {
-		this.selectPreset(null);
-		
+
+	// The preset being edited keeps its row and what has been changed in it, whatever its file says.
+	private void readPresets() {
+		PresetLibrary.Contents read = this.screen.library().read(this.screen::choose);
+		Locale locale = RealisticRefusalScreen.locale(this.screen.minecraft.getLanguageManager().getSelected());
+		String key = PresetLibrary.key(this.chosen);
+		boolean listed = read.entries().stream().anyMatch(entry -> PresetLibrary.key(entry).equals(key));
 		List<PresetEntry> entries = new ArrayList<>();
-		entries.addAll(this.listPresets(PRESET_PATH));
-		entries.addAll(this.listPresets(LEGACY_PRESET_PATH));
-
-		entries.addAll(PresetEntry.builtins(this));
-		this.left.replaceEntries(entries.stream().map(WidgetList.Entry::new).toList());
-	}
-	
-	private boolean isValidPresetName(String text) {
-		return IS_VALID.test(text) && !this.hasPresetWithName(text);
-	}
-	
-	private boolean hasPresetWithName(String name) {
-		return this.left.children().stream().filter((entry) -> {
-			return entry.getWidget().getName().getString().equals(name);
-		}).findAny().isPresent();
-	}
-	
-	private List<PresetEntry> listPresets(Path path) throws IOException	{
-		List<PresetEntry> presets = new ArrayList<>();
-		if(Files.exists(path)) {
-			for(Path presetPath : Files.list(path)
-				.filter(Files::isRegularFile)
-				.filter((file) -> !PresetFiles.isTemporary(file))
-				.toList()
-			) {
-				try(Reader reader = Files.newBufferedReader(presetPath)) {
-					String base = FileNameUtils.getBaseName(presetPath.toString());
-					DataResult<Preset> result = readFile(reader);
-					Optional<Error<Preset>> error = result.error();
-					if(error.isPresent()) {
-						RTFCommon.LOGGER.error(error.get().message());
-						continue;
-					}
-					Preset preset = result.result().get();
-					presets.add(new PresetEntry(Component.literal(base), preset, false, this));
-				}
-			}
+		for (PresetEntry entry : read.entries()) {
+			entries.add(PresetLibrary.key(entry).equals(key) ? this.chosen : entry);
+			if (!listed && entries.size() == 1) entries.add(this.chosen);
 		}
-		return presets;
+		for (PresetEntry entry : entries) {
+			if (entry.file() != null) entry.setTooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_PRESET_LAST_MODIFIED, date(entry.lastModified(), locale, ZoneId.systemDefault()))));
+		}
+		this.openPresetFolder.setTooltip(read.unreadable().isEmpty() ? null
+			: Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_PRESET_UNREADABLE, String.join("\n", read.unreadable()))));
+		this.entries = entries;
+		this.presets = entries.stream().map(entry -> new PresetRow(entry, entry == this.chosen)).toList();
+		this.editor.showRows();
+	}
+
+	/** A preset in the list; the chosen one in the frame that the game draws round a selected row. */
+	private static final class PresetRow extends WidgetList.Entry<AbstractWidget> {
+		private static final int TEXT_X = 5;
+		private static final int FRAME_ABOVE = 1;
+		private static final int FRAME_HEIGHT = 22;
+		private static final int GROUND = 0xCD000000;
+		private static final int FRAME = 0xFFFFFFFF;
+
+		private final boolean chosen;
+
+		private PresetRow(PresetEntry entry, boolean chosen) {
+			super(entry);
+			this.chosen = chosen;
+		}
+
+		@Override
+		public void render(GuiGraphics guiGraphics, int index, int top, int left, int width, int height, int mouseX, int mouseY, boolean hovered, float partialTicks) {
+			if (this.chosen) {
+				guiGraphics.fill(left, top - FRAME_ABOVE, left + width, top - FRAME_ABOVE + FRAME_HEIGHT, GROUND);
+				guiGraphics.renderOutline(left, top - FRAME_ABOVE, width, FRAME_HEIGHT, FRAME);
+			}
+			super.render(guiGraphics, index, top, left + TEXT_X, width - 2 * TEXT_X, height, mouseX, mouseY, hovered, partialTicks);
+		}
+	}
+
+	static String date(FileTime time, Locale locale, ZoneId zone) {
+		// Java puts a narrow space before AM and PM that the game's font does not have.
+		return DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withLocale(locale).withZone(zone).format(time.toInstant()).replace('\u202F', ' ');
+	}
+	
+	private boolean isTaken(String name) {
+		if (this.renaming && this.chosen.getName().getString().equalsIgnoreCase(name)) return false;
+		return isTaken(name, this.entries);
+	}
+
+	/** Also by a file that is not among the entries as it cannot be read. Whether capitals count is up to the file system, so they do not here. */
+	static boolean isTaken(String name, List<PresetEntry> entries) {
+		return PresetLibrary.isFile(name) || entries.stream().anyMatch((entry) -> entry.getName().getString().equalsIgnoreCase(name));
+	}
+
+	static String freeName(String name, Predicate<String> taken) {
+		int counter = 1;
+		while (taken.test(name + " (" + counter + ")")) counter++;
+		return name + " (" + counter + ")";
 	}
 
 	/**
-	 * A player's preset file as the editor shows it. The Terrain scales in a file older than their effect were never seen, so the land the player knows
-	 * comes from 1.0. The same goes for the two snow decorators: the snow the player knows has them off, whatever the file says.
+	 * A player's preset file as the editor shows it. Control points without a shore get the narrowest one the sliders allow.
+	 * Our unversioned presets only had droplets and ignored the added terrain scales and snow switches. Love's presets
+	 * can also lack a version, but their fourteen Phacelle fields distinguish them and their explicit settings apply.
 	 */
 	static DataResult<Preset> readFile(Reader reader) {
 		return Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, JsonParser.parseReader(reader)).map((preset) -> {
+			preset.world().controlPoints.keepShore();
+			if (preset.filters().erosion.isPhacelle()) return preset;
 			if (preset.rulesVersion() < WorldRules.TERRAIN_SCALES) {
 				preset.terrain().resetAddedScales();
 			}
@@ -278,6 +286,9 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		private Component name;
 		private Preset preset;
 		private boolean builtin;
+		@Nullable
+		private Path file;
+		private FileTime lastModified = FileTime.fromMillis(0L);
 		// The codec form of the preset as it was last read or written; null when it could not be encoded.
 		@Nullable
 		private JsonElement saved;
@@ -292,27 +303,33 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 			this.saved = encodeOrNull(this.preset);
 		}
 		
-		public PresetEntry(Component name, Preset preset, boolean builtin, @Nullable PresetListPage page) {
-			this(name, preset, builtin, (b) -> {
-				if(page != null && b instanceof PresetEntry entry) {
-					page.selectPreset(entry);
+		/** @param chosen told of this entry when the player clicks it */
+		static PresetEntry of(Component name, Preset preset, boolean builtin, @Nullable Consumer<PresetEntry> chosen) {
+			return new PresetEntry(name, preset, builtin, (b) -> {
+				if(chosen != null && b instanceof PresetEntry entry) {
+					chosen.accept(entry);
 				}
 			});
 		}
 
 		/** The presets RTF ships, in list order. */
-		static List<PresetEntry> builtins(@Nullable PresetListPage page) {
+		static List<PresetEntry> builtins(@Nullable Consumer<PresetEntry> chosen) {
 			return List.of(
-				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_PRESET_NAME), Presets.makeRTFDefault(), true, page),
-				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_LEGACY_PRESET_NAME), Presets.makeLegacyDefault(), true, page),
-				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_BEAUTIFUL_PRESET_NAME), Presets.makeLegacyBeautiful(), true, page),
-				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_HUGE_BIOMES_PRESET_NAME), Presets.makeLegacyHugeBiomes(), true, page),
-				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_LITE_PRESET_NAME), Presets.makeLegacyLite(), true, page),
-				new PresetEntry(Component.translatable(RTFTranslationKeys.GUI_VANILLAISH_PRESET_NAME), Presets.makeLegacyVanillaish(), true, page));
+				of(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_PRESET_NAME), Presets.makeRTFDefault(), true, chosen),
+				of(Component.translatable(RTFTranslationKeys.GUI_DEFAULT_LEGACY_PRESET_NAME), Presets.makeLegacyDefault(), true, chosen),
+				of(Component.translatable(RTFTranslationKeys.GUI_BEAUTIFUL_PRESET_NAME), Presets.makeLegacyBeautiful(), true, chosen),
+				of(Component.translatable(RTFTranslationKeys.GUI_HUGE_BIOMES_PRESET_NAME), Presets.makeLegacyHugeBiomes(), true, chosen),
+				of(Component.translatable(RTFTranslationKeys.GUI_LITE_PRESET_NAME), Presets.makeLegacyLite(), true, chosen),
+				of(Component.translatable(RTFTranslationKeys.GUI_VANILLAISH_PRESET_NAME), Presets.makeLegacyVanillaish(), true, chosen));
 		}
 
 		public Component getName() {
 			return this.name;
+		}
+
+		void setName(Component name) {
+			this.name = this.category().style(name);
+			this.setMessage(this.name);
 		}
 		
 		public Preset getPreset() {
@@ -327,8 +344,19 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 			return PresetCategory.of(this.builtin);
 		}
 		
-		public Path getPath() {
-			return USER_PRESETS.path(this);
+		/** The file the preset was read from or last written to; null for a preset RTF ships and for one that has not been saved yet. */
+		@Nullable
+		Path file() {
+			return this.file;
+		}
+
+		FileTime lastModified() {
+			return this.lastModified;
+		}
+
+		void setFile(Path file, FileTime lastModified) {
+			this.file = file;
+			this.lastModified = lastModified;
 		}
 
 		/** Whether the edited preset differs from the copy last read or written, by codec form. */
@@ -348,7 +376,7 @@ class PresetListPage extends BisectedPage<PresetConfigScreen, PresetEntry, Abstr
 		//FIXME delete old pack before save
 		public void save() throws IOException {
 			if(!this.builtin) {
-				USER_PRESETS.save(this, this.preset);
+				PresetLibrary.USER_PRESETS.save(this, this.preset);
 			}
 		}
 

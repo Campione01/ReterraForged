@@ -24,7 +24,12 @@ final class PublicationHandover {
     }
 
     /** After the belt has routed for the last time. Coverage, corridors and landforms read the layout of the flow. */
-    static void toPack(ErosionSolver.Result solved) {
+    static void toPack(ErosionSolver.Result solved, AdaptiveEpochInput epoch, Runnable releaseMaterial) {
+        if (epoch != null && RiverPieces.table()) {
+            epoch.surface().endRouting();
+            // Packing reads the final stack, areas and receivers, never the traversal pages or transported port volumes.
+            releaseMaterial.run();
+        }
         if (solved.adaptiveFlow instanceof RegularFlow flow) flow.keepLayout();
         solved.upliftTouched = null;
         solved.state.lastDrop = null;

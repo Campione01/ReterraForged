@@ -197,7 +197,7 @@ public final class FluvialPreparationService {
 	interface ContextFactory { GeneratorContext create(Preset preset, HolderGetter<Noise> noises, long seed); }
 
 	private static GeneratorContext context(Preset preset, HolderGetter<Noise> noises, long seed) {
-		return GeneratorContext.makeUncached(preset, noises, (int) seed, 3, 0, 2, null);
+		return GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null);
 	}
 
 	/** True until the current prepare call has finished its run and joined its threads. */
@@ -710,7 +710,11 @@ public final class FluvialPreparationService {
 			var reused = new java.util.HashSet<>(keys);
 			reused.addAll(identities);
 			reused.retainAll(cache == null ? java.util.Set.of() : cache.reusedFiles());
-			this.store.publishVerified(staging, keys, manifest.key(), identities, reused);
+			// The preview folder is shared by all builds. One that stored the same land in another form left a file as good as ours.
+			this.store.publishVerified(staging, keys, manifest.key(), identities, reused, key -> {
+				var codec = new GeodesicOwnershipCodec(key, request.worldSeed(), IslandDomainFingerprint.from(preset));
+				leases.publishedGeometry(codec.requiredReadHeapBytes(this.store), () -> this.store.readRequired(key, codec));
+			});
 			if (cache != null && !cancelled.getAsBoolean()) cache.publishReady(result);
 			LOGGER.info("prepared {} of {} canonical landmasses", result.islands().size(), result.consideredIslandCount());
 			ready(tracker);
@@ -917,7 +921,7 @@ public final class FluvialPreparationService {
 			if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
 				throw new FluvialPreparationRefusedException(FluvialPreparationRefusedException.Kind.MODE_OFF, "REALISTIC hydrology is turned off");
 			}
-			GeneratorContext context = GeneratorContext.makeUncached(preset, request.noises(), (int) request.worldSeed(), 3, 0, 2, null);
+			GeneratorContext context = GeneratorContext.makeUncached(preset, request.noises(), request.worldSeed(), 3, 0, 2, null);
 			HydrologyScheduler scheduler = null;
 			var entries = new ArrayList<WorldFluvialManifest.IslandEntryV3>();
 			var reports = new ArrayList<IslandReport>();

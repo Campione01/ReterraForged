@@ -7,8 +7,9 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialEro
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 
 /**
- * The shaping identity in the worlds of the releases 0.0.9, producer {@link StoredFormFiles#BANK_AND_LAKE_PROD_ALGORITHM_VERSION}, and
- * 0.0.10, producer {@link StoredFormFiles#NATURAL_RIVERS_PROD_ALGORITHM_VERSION}.
+ * The shaping identity in the worlds of the releases 0.0.9, producer {@link StoredFormFiles#BANK_AND_LAKE_PROD_ALGORITHM_VERSION},
+ * 0.0.10, producer {@link StoredFormFiles#NATURAL_RIVERS_PROD_ALGORITHM_VERSION}, and 0.0.11, producer
+ * {@link StoredFormFiles#RIVER_DELTAS_PROD_ALGORITHM_VERSION}.
  * <p>
  * Frozen: the fields, their order, the mapping version, the rock constants and the river rules are those
  * {@link CanonicalSettingsFingerprint} had in those releases. It must not follow them when they change, or those worlds are refused as
@@ -28,6 +29,9 @@ final class ReleasedSettingsFingerprint {
 
 	/** The identity in the worlds of 0.0.10. */
 	static ArtifactFingerprint ofNaturalRivers(FluvialErosionSettings settings) { return of(settings, ROCK + RIVERS); }
+
+	/** The identity in the worlds of 0.0.11. */
+	static ArtifactFingerprint ofRiverDeltas(FluvialErosionSettings settings) { return of(settings, ROCK + RIVERS + ",\"riverDeltas\":true"); }
 
 	private static ArtifactFingerprint of(FluvialErosionSettings settings, String rules) {
 		String text = "round6=" + settings.landscapeAge + "/" + settings.sedimentTicks + "/" + settings.meanderTicks + "/" + settings.historyTicks

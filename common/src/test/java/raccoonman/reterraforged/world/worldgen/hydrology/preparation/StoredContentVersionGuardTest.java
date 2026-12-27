@@ -53,7 +53,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
+	private static final int PINNED_VERSION = StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
 	/** How producers 24 and 25 are read. Worlds of the release 0.0.9 keep such landmasses, which name none of the later read parameters. */
 	private static final String RELEASED_READ = "9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc";
 	private record VersionPins(Map<String, String> stored, String read) {}
@@ -74,6 +74,7 @@ class StoredContentVersionGuardTest {
 	// lake again (LakeFillReturn), which only the two landmasses with lakes show. The ground beside a falling river falls
 	// with its banks, and a floor beside the sea has no mark (StoredForm.keepsFloor), which only islandLakes shows.
 	// River deltas are named and stored only where one grows. None of these landmasses has one, so 26 and 27 store them alike.
+	// 28 changes only how the files hold the same content.
 	private static final VersionPins NATURAL_RIVERS_PINS = new VersionPins(Map.of(
 		"foreign", "6303f668e97dc40996e6e595f5cd556b46c7a69be5ffb9bb940ebc653d928710",
 		"foreignAndUnowned", "f258c732d19645a17760db6b22027f59aed8994e10cd6c8f9a6888058c95bfe6",
@@ -170,7 +171,18 @@ class StoredContentVersionGuardTest {
 			"unowned", "fa63f5e02278a9808607d4c97a9cc523bec0d712640660e3f57845ad9fc1ad49"),
 			RELEASED_READ)),
 		Map.entry(StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
-		Map.entry(PINNED_VERSION, NATURAL_RIVERS_PINS));
+		Map.entry(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
+		Map.entry(StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
+		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
+			"foreign", "74b13a434f55343e7080deb072f81ee8e054b6e581d229ee09ced00e707266ea",
+			"foreignAndUnowned", "06364a4fb67579b7695882aa5ac89cec54ad8f102e8a3e56917e56dcb8d9e4e3",
+			"islandLakes", "78a350a9a15a338fd5aa8d2d694efe5c39ef302c81c5a389e7ce62d2b87391c4",
+			"lake", "ac6dbc0bcedff2811c2563f42cde448287163da9e0190fe57e3078d281c8d9ec",
+			"mouth", "a20a8776964b5dbdb1e1cace804e43b72808d37147778cac842caba93802e491",
+			"river", "078bd2e89d56249f6fbe57b19226d1365aed77f9290bacb7af41a63cd4c9e0b0",
+			"separated", "c374166c1b151f069048ed3f913d702e6707269e86fdf1d5b4320492fa048bd8",
+			"unowned", "c46257e636de92093e1517602fd580ef7196025910fde21f1c774ab364ed0dc0"),
+			RELEASED_READ)));
 	private static final String RULE = "a change of stored content is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
 

@@ -176,7 +176,6 @@ MixinRandomState|public_raccoonman.reterraforged.world.worldgen.noise.module.Noi
 MixinRandomState|public_void_reterraforged$RTFRandomState$initialize(net.minecraft.server.level.ServerLevel) member
 MixinRandomState|public_void_reterraforged$RTFRandomState$initialize(net.minecraft.server.level.ServerLevel,net.minecraft.world.level.chunk.ChunkGenerator) member
 MixinStructure|@class Lorg/spongepowered/asm/mixin/Mixin;{value=[Lnet/minecraft/world/level/levelgen/structure/Structure;]}
-MixinStructure|@isValidBiome(Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationStub;Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V Lorg/spongepowered/asm/mixin/injection/Inject;{at=[Lorg/spongepowered/asm/mixin/injection/At;{value=HEAD}],method=[isValidBiome],cancellable=true}
 MixinStructure|class public_class
 MixinStructure|public_<init>() member
 MixinSurfaceSystem|@SurfaceSystem(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/block/state/BlockState;ILnet/minecraft/world/level/levelgen/PositionalRandomFactory;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V Lorg/spongepowered/asm/mixin/injection/Inject;{at=[Lorg/spongepowered/asm/mixin/injection/At;{value=TAIL}],method=[<init>]}

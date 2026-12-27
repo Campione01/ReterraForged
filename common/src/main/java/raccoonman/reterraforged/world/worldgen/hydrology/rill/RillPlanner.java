@@ -19,7 +19,12 @@ import java.util.function.ObjIntConsumer;
 import org.jetbrains.annotations.Nullable;
 
 import it.unimi.dsi.fastutil.ints.IntArrays;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.OverflowReport.Outcome;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelStarts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LeveeGaps;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
@@ -236,6 +241,7 @@ public final class RillPlanner {
 		if (nodes == 0) return FIXED_BYTES;
 		long pair = addExact(arrayBytes(multiplyExact(4L, nodes)), arrayBytes(multiplyExact(8L, words(nodes))));
 		long arrays = addExact(multiplyExact(2L, pair), arrayBytes(8L * Integer.BYTES));
+		if (Boolean.getBoolean("rtf.fluvial.memoryMetrics")) arrays = addExact(arrays, OverflowReport.bytes());
 		return addExact(addExact(FIXED_BYTES, arrays), Guide.bytes(nodes, spacing));
 	}
 
@@ -467,7 +473,12 @@ public final class RillPlanner {
 		private int windowStart;
 		/** Of the last lake route: COMPLETE, LAST_RETRY while it still lacks an outlet, or UNROUTED. */
 		private int outcome;
+		final boolean overflow;
+		final OverflowReport overflowReport;
+		final boolean levelBanks;
+		private Outcome spillResult;
 		long columnBytes, detailBytes, searchBytes;
+		double donorArea;
 		int eligibleSources, fittedSources, requiredOutlets, fittedOutlets, candidateChains, fittedChains;
 		int visibleOutlets, visibleChains, surveyedColumns, searchStates, cutBlocks, maximumCut;
 		boolean budgetExhausted;
@@ -496,6 +507,9 @@ public final class RillPlanner {
 			});
 			this.lanes = lanes;
 			this.attempt = null;
+			this.overflow = OverflowCourse.enabled();
+			this.levelBanks = RiverPieces.CREEKS.on();
+			this.overflowReport = nodes > 0 && Boolean.getBoolean("rtf.fluvial.memoryMetrics") ? new OverflowReport() : null;
 		}
 
 		/** One route on a worker lane. It reads the owner's tables and planned columns, which stand still meanwhile. */
@@ -518,6 +532,9 @@ public final class RillPlanner {
 			this.lanes = null;
 			this.attempt = new RillLanes.Attempt();
 			this.lane = lane;
+			this.overflow = owner.overflow;
+			this.levelBanks = owner.levelBanks;
+			this.overflowReport = null;
 		}
 
 		/** Fits a window of routes ahead. Without lanes, or without room for two, the caller's loop fits each route itself. */
@@ -585,6 +602,7 @@ public final class RillPlanner {
 			if (this.outletWitness == null) this.outletWitness = other.outletWitness;
 			if (this.chainWitness == null) this.chainWitness = other.chainWitness;
 			this.outcome = other.outcome;
+			this.spillResult = other.spillResult;
 			this.lanes.took();
 			return true;
 		}
@@ -678,33 +696,58 @@ public final class RillPlanner {
 		}
 
 		Result plan() {
-			int active = 0;
+			int active = 0, land = 0, mountains = 0, ordinary = 0;
+			boolean creeks = RiverPieces.CREEKS.on(), metrics = Boolean.getBoolean("rtf.fluvial.memoryMetrics");
+			var branches = new CreekBranches.Counts();
 			if (this.state != null) {
 				for (int node = 0; node < this.state.flags.length; node++) {
 					if ((node & 0xffff) == 0) this.input.control.check();
 					if (this.active(node)) active++;
+					if ((creeks || metrics) && this.input.owned[node] != 0 && this.input.nodeKind[node] == HydrologyInput.LAND) {
+						land++;
+						if (this.input.erodibility[node] == Drivers.MOUNTAIN) mountains++;
+					}
 				}
 			}
 			if (this.routing != null && this.network != null) {
 				int missing = this.lakes();
-				this.sources();
-				this.retryLakes(missing);
-				this.endSearch();
-				this.tarnSpills();
-				this.endSearch();
+				// A required spill has first claim on both the shore and the shared survey budget.
+				if (this.overflow) this.completeLakes(missing);
+				int before = this.columns.size();
+				int heads = this.sources();
+				ordinary = this.columns.size() - before;
+				if (this.overflow) this.endSearch();
+				else this.completeLakes(missing);
+				// A lake-only network or land too small for even one branch needs no branch search.
+				if (creeks && heads > 0 && CreekBranches.limit(land, this.input.spacing) >= CreekBranches.MIN) {
+					this.searchGrant(SOURCE_SEARCH);
+					branches = new CreekBranches(this.input, this.state, this.routing, this.network, this.survey, this.columns,
+						MAX_ROUTE_SURVEYS).run(land, ordinary, this.work, this.counted);
+					this.surveyedColumns += branches.surveyed;
+					this.cutBlocks += branches.cut;
+					this.maximumCut = Math.max(this.maximumCut, branches.deepest);
+					this.budgetExhausted |= branches.refused.containsKey(CreekBranches.Refusal.BUDGET)
+						|| branches.refused.containsKey(CreekBranches.Refusal.SURVEY);
+					this.endSearch();
+				}
 			}
-			return new Result(this.columns.finish(), new Metrics(this.eligibleSources, this.fittedSources,
+			var result = new Result(this.columns.finish(), new Metrics(this.eligibleSources, this.fittedSources,
 				this.requiredOutlets, this.fittedOutlets, this.candidateChains, this.fittedChains, this.visibleOutlets,
 				this.visibleChains, active * this.input.spacing * this.input.spacing, this.surveyedColumns,
 				this.searchStates, this.cutBlocks, this.maximumCut, this.budgetExhausted),
 				new Witnesses(this.sourceWitness, this.outletWitness, this.chainWitness), this.lakeConnections.result());
+			if (this.overflowReport != null) this.overflowReport.report(result.metrics());
+			if (metrics && this.network != null) LeveeGaps.report(this.input, this.network, result.plan());
+			if (metrics && this.network != null) branches.report(this.input, this.network, result.metrics(), land, mountains,
+				ordinary, result.plan().columns().size());
+			return result;
 		}
 
 		private boolean active(int node) {
 			return node >= 0 && this.input.owned[node] != 0 && (this.state.flags[node] & (NodeFlags.BASE | NodeFlags.WALL)) == 0;
 		}
 
-		private void sources() {
+		private int sources() {
 			int heads = 0;
 			for (int stream = 0; stream < this.network.streams.size(); stream++) {
 				ChannelNetwork.Stream channel = this.network.streams.get(stream);
@@ -724,14 +767,21 @@ public final class RillPlanner {
 					this.input.control.check();
 					int stream = this.work[first + i];
 					this.work[first + i] = 0; // Leave zeroed lake counters for the dense tarn pass.
+					int before = this.fittedSources;
 					if (!this.taken(i)) this.fitSource(stream);
+					if (this.fittedSources > before) {
+						int node = this.network.streams.get(stream).nodes[0];
+						this.counted[node >>> 6] |= 1L << node;
+					}
 				}
 			}
+			return heads;
 		}
 
 		private void fitSource(int stream) {
 			ChannelNetwork.Stream channel = this.network.streams.get(stream);
 			int head = channel.nodes[0];
+			this.donorArea = ChannelStarts.donorArea(this.network, channel);
 			if (!this.active(head)) return;
 			Waypoint headPoint = new Waypoint(channel.x[0], channel.z[0], this.routing.area[head]);
 			Endpoint end = new Endpoint(-1, stream, headPoint, this.joinRadius());
@@ -793,12 +843,19 @@ public final class RillPlanner {
 
 		private boolean donates(int node, int receiver) {
 			return this.active(node) && this.routing.receiver[node] == receiver && this.state.lakeId.get(node) < 0
-				&& this.network.nodeOrder[node] == 0 && this.routing.area[node] >= this.network.params.areaChannel / 8.0;
+				&& this.network.nodeOrder[node] == 0 && this.routing.area[node] >= this.donorArea;
 		}
 
 		private boolean precedes(int a, int b) {
 			int order = Double.compare(-this.routing.area[a], -this.routing.area[b]);
 			return order < 0 || (order == 0 && a < b);
+		}
+
+		private void completeLakes(int missing) {
+			this.retryLakes(missing);
+			this.endSearch();
+			this.tarnSpills();
+			this.endSearch();
 		}
 
 		private int lakes() {
@@ -815,14 +872,22 @@ public final class RillPlanner {
 					this.input.control.check();
 					float level = this.state.lakeLevel[lake];
 					int outlet = this.state.lakeOutlet[lake];
-					if (!(level >= this.input.seaLevel + MIN_LAKE_FREEBOARD) || !this.active(outlet) || this.state.lakeId.get(outlet) == lake) continue;
+					if (!this.active(outlet) || this.state.lakeId.get(outlet) == lake) continue;
+					if (this.overflowReport != null) this.overflowReport.indexed++;
+					if (!(level >= this.input.seaLevel + MIN_LAKE_FREEBOARD)) {
+						if (this.overflowReport != null) this.overflowReport.belowFreeboard++;
+						continue;
+					}
 					int donor = this.lakeDonor(lake, outlet);
 					if (donor >= 0) routes[count++] = donor;
+					else if (this.overflowReport != null) this.overflowReport.missingNode++;
 				}
 				this.ahead(count, i -> routes[i], Planner::fitLake);
 				for (int i = 0; i < count; i++) {
 					int donor = routes[i];
 					if (!this.taken(i)) this.fitLake(donor);
+					if (this.overflowReport != null) this.overflowReport.first(this.spillResult,
+						this.streamOf[this.state.lakeOutlet[this.state.lakeId.get(donor)]] > 0);
 					if (this.outcome == UNROUTED) continue;
 					this.counted[donor >>> 6] |= 1L << donor;
 					if (this.outcome == LAST_RETRY) {
@@ -838,11 +903,13 @@ public final class RillPlanner {
 
 		private void fitLake(int donor) {
 			this.outcome = UNROUTED;
+			this.spillResult = Outcome.UNROUTED;
 			Route route = this.lakeRoute(donor, false);
 			if (route == null) return;
 			this.outcome = COMPLETE;
 			Fit fit = this.fit(route, false);
 			boolean chain = route.end.lake >= 0;
+			this.spillResult = chain ? null : Outcome.WET;
 			if (fit.visibleOutlet()) {
 				if (chain) this.visibleChains++;
 				else this.visibleOutlets++;
@@ -852,10 +919,14 @@ public final class RillPlanner {
 			else this.requiredOutlets++;
 			if (!fit.run()) {
 				this.outcome = LAST_RETRY;
+				if (!chain) this.spillResult = fit.refusal();
 				return;
 			}
 			if (chain) this.fittedChains++;
-			else this.fittedOutlets++;
+			else {
+				this.fittedOutlets++;
+				this.spillResult = Outcome.FITTED;
+			}
 		}
 
 		private void retryLakes(int donor) {
@@ -868,6 +939,7 @@ public final class RillPlanner {
 					this.input.control.check();
 					if (this.spent()) return;
 					if (!this.taken(i)) this.refitLake(routes[i]);
+					if (this.overflowReport != null && this.spillResult != null) this.overflowReport.retry[this.spillResult.ordinal()]++;
 					if (this.outcome == COMPLETE) this.streamOf[routes[i]] = COMPLETE;
 				}
 			}
@@ -877,12 +949,18 @@ public final class RillPlanner {
 			// Replay the same lattice path in original lake order. Neither tracing nor guide construction surveys terrain.
 			Route rejected = this.lakeRoute(donor, false);
 			Endpoint end = rejected.end;
-			var receiving = new Endpoint(end.lake, end.stream, end.anchor, Math.min(16, end.radius + 4));
+			var receiving = new Endpoint(end.lake, end.stream, end.anchor, Math.min(16, end.radius + 4), end.network, end.source);
 			var route = new Route(rejected.guide, rejected.start, receiving, rejected.distanceToRelief, 0);
 			this.outcome = LAST_RETRY;
-			if (!this.fit(route, true).retryLake()) return;
+			Fit fit = this.fit(route, true);
+			boolean found = fit.retryLake();
+			this.spillResult = end.lake >= 0 ? null : !found ? fit.refusal() : fit.alreadyWet ? Outcome.WET : Outcome.FITTED;
+			if (!found) return;
 			this.outcome = COMPLETE;
-			if (end.lake >= 0) this.fittedChains++;
+			if (fit.alreadyWet) {
+				this.visibleOutlets++;
+				this.requiredOutlets--;
+			} else if (end.lake >= 0) this.fittedChains++;
 			else this.fittedOutlets++;
 		}
 
@@ -903,6 +981,12 @@ public final class RillPlanner {
 				if (donor < 0 || !this.isTarn(donor) || this.streamOf[donor] == COMPLETE) continue;
 				Trace trace = this.trace(donor, true, null);
 				if (trace == null) continue;
+				// Budget exhaustion can prevent a fit, never erase a routed outlet from the count.
+				if (this.overflow && (this.counted[donor >>> 6] & (1L << donor)) == 0) {
+					if (this.state.lakeId.get(trace.node) >= 0) this.candidateChains++;
+					else this.requiredOutlets++;
+					this.counted[donor >>> 6] |= 1L << donor;
+				}
 				this.work[count++] = donor;
 				this.streamOf[donor] = (int) (Double.doubleToRawLongBits(trace.length) >>> 32);
 			}
@@ -913,10 +997,15 @@ public final class RillPlanner {
 				this.ahead(routes, i -> this.work[first + i], Planner::fitTarn);
 				for (int i = 0; i < routes; i++) {
 					this.input.control.check();
-					if (this.spent()) return;
-					if (this.taken(i)) continue;
-					this.searchGrant(TarnSpillway.searchBytes(this.input.spacing));
-					this.fitTarn(this.work[first + i]);
+					if (this.spent()) {
+						if (this.overflowReport != null) this.overflowReport.untried = count - first - i;
+						return;
+					}
+					if (!this.taken(i)) {
+						this.searchGrant(TarnSpillway.searchBytes(this.input.spacing));
+						this.fitTarn(this.work[first + i]);
+					}
+					if (this.overflowReport != null && this.spillResult != null) this.overflowReport.tarn[this.spillResult.ordinal()]++;
 				}
 			}
 		}
@@ -956,12 +1045,13 @@ public final class RillPlanner {
 			var course = new TarnSpillway.Course(route.start.lake, route.end.lake, route.end.stream, drop,
 				block(route.start.donor), block(route.start.outlet), block(route.end.anchor), radius,
 				(x, z) -> route.guide.project(x, z).distance <= square(radius), route.start.donorDrainsToOutlet,
-				Math.min(radius / 2, (int) Math.floor(this.input.spacing / 2)));
+				Math.min(radius / 2, (int) Math.floor(this.input.spacing / 2)), route.end.network);
 			int statesStart = this.searchStates;
 			var fitter = new TarnSpillway(course, this::tarnSite, this::occupied,
 				() -> this.searchStates - statesStart < MAX_ROUTE_STATES * 2 && this.tarnState(),
 				MAX_DOMAIN_SURVEYS - this.surveyedColumns, bytes -> this.share(bytes, Lane.queueBytes(this.input.spacing)));
 			TarnSpillway.Path path = fitter.fit();
+			this.spillResult = lakeReceiver ? null : path == null ? fitter.refusal() : path.columns().isEmpty() ? Outcome.WET : Outcome.FITTED;
 			if (fitter.domainExhausted()) this.budgetExhausted = true;
 			if (path != null && path.columns().isEmpty()) {
 				// A nominal level or single-step wet face can be ice capped. Leave both native columns alone.
@@ -998,7 +1088,7 @@ public final class RillPlanner {
 			var end = path.receiver();
 			Site upper = fitter.at(start), lower = fitter.at(end);
 			Witness witness = new Witness(start.x(), start.z(), upper.waterY, end.x(), end.z(), lower.groundY, lower.waterY,
-				route.start.lake, route.end.lake, route.end.stream, path.maximumDrop());
+				route.start.lake, route.end.lake, route.end.streamAt(lower), path.maximumDrop());
 			Geometry geometry = null;
 			if (!existingFace) {
 				int centerCount = path.horizontalEdges() - 1;
@@ -1061,7 +1151,10 @@ public final class RillPlanner {
 			int lower = this.state.lakeId.get(trace.node);
 			Spill start = new Spill(lake, this.point(donor), this.point(outlet),
 				!tarnRoute || this.routing.receiver[donor] == outlet);
-			Endpoint end = new Endpoint(lower, lower >= 0 ? -1 : this.streamOf[trace.node] - 1, this.guide.last, this.joinRadius());
+			int stream = lower >= 0 ? -1 : this.streamOf[trace.node] - 1;
+			int source = this.overflow && stream >= 0 ? lake : -1;
+			if (stream >= 0) OverflowCourse.aim(this.network, source, stream, start.outlet, this.guide);
+			Endpoint end = new Endpoint(lower, stream, this.guide.last, this.joinRadius(), this.network, source);
 			this.guide.finish(this.network.params.seed ^ outlet);
 			return new Route(this.guide, start, end, trace.length, 0);
 		}
@@ -1136,15 +1229,23 @@ public final class RillPlanner {
 		}
 	}
 
-	private record Waypoint(double x, double z, double area) {
+	record Waypoint(double x, double z, double area) {
 		Waypoint between(Waypoint next, double t) {
 			return new Waypoint(this.x + t * (next.x - this.x), this.z + t * (next.z - this.z), this.area + t * (next.area - this.area));
 		}
 	}
 
-	private record Endpoint(int lake, int stream, Waypoint anchor, int radius) {
+	private record Endpoint(int lake, int stream, Waypoint anchor, int radius, ChannelNetwork network, int source) {
+		Endpoint(int lake, int stream, Waypoint anchor, int radius) {
+			this(lake, stream, anchor, radius, null, -1);
+		}
+
 		boolean matches(Site site) {
-			return site.eligible && site.wet() && (this.lake >= 0 ? site.lake == this.lake : site.lake < 0 && site.stream == this.stream);
+			return OverflowCourse.matches(this.network, this.source, this.lake, this.stream, site);
+		}
+
+		int streamAt(Site site) {
+			return this.lake >= 0 ? -1 : site.stream;
 		}
 
 		boolean near(int x, int z) {
@@ -1172,7 +1273,7 @@ public final class RillPlanner {
 	}
 
 	/** One interleaved (x, z, area, arc) guide is reused for every fit. */
-	private static final class Guide {
+	static final class Guide {
 		final double[] points;
 		int size;
 		boolean reverse;
@@ -1567,6 +1668,7 @@ public final class RillPlanner {
 		int spillPlane = Integer.MAX_VALUE;
 		int effort;
 		boolean stopped;
+		boolean donorFound, receiverFound, alreadyWet;
 		/** Of the state being extended. Negative until its first direction asks. */
 		private int touched;
 
@@ -1584,14 +1686,7 @@ public final class RillPlanner {
 			for (SpillFace face : faces) {
 				// Include adjoining faces of the same mouth when the block edge steps across the spill line.
 				if (face.distance > nearest + 1) continue;
-				Site upper = face.water.site;
-				Site neighbor = face.neighbor;
-				if (this.route.end.matches(neighbor) && upper.waterY >= neighbor.waterY && neighbor.waterY > upper.groundY) {
-					Witness contact = new Witness(face.water.x, face.water.z, upper.waterY, face.x, face.z, neighbor.groundY,
-						neighbor.waterY, this.route.start.lake, this.route.end.lake, this.route.end.stream, upper.waterY - neighbor.waterY);
-					this.planner.lakeConnections.add(new LakeConnection(contact, this.route.distanceToRelief, 1, true));
-					return true;
-				}
+				if (this.wetFace(face)) return this.recordFace(face);
 			}
 			double nearestCut = faces.stream().filter(Fit::cuttableLip).mapToDouble(SpillFace::distance).min().orElse(Double.POSITIVE_INFINITY);
 			for (SpillFace face : faces) {
@@ -1601,6 +1696,27 @@ public final class RillPlanner {
 			}
 			if (this.route.end.lake >= 0) this.addAlternateSpillLips(nearestCut);
 			return false;
+		}
+
+		private boolean wetFace(SpillFace face) {
+			Site upper = face.water.site;
+			return this.route.end.matches(face.neighbor) && upper.waterY >= face.neighbor.waterY && face.neighbor.waterY > upper.groundY;
+		}
+
+		private boolean recordFace(SpillFace face) {
+			Site upper = face.water.site, neighbor = face.neighbor;
+			Witness contact = new Witness(face.water.x, face.water.z, upper.waterY, face.x, face.z, neighbor.groundY,
+				neighbor.waterY, this.route.start.lake, this.route.end.lake, this.route.end.streamAt(neighbor), upper.waterY - neighbor.waterY);
+			this.planner.lakeConnections.add(new LakeConnection(contact, this.route.distanceToRelief, 1, true));
+			this.alreadyWet = true;
+			return true;
+		}
+
+		Outcome refusal() {
+			if (this.stopped) return Outcome.BUDGET;
+			if (!this.donorFound) return Outcome.NO_DONOR;
+			if (!this.samples.hasLip) return Outcome.NO_LIP;
+			return this.receiverFound ? Outcome.NO_PATH : Outcome.NO_RECEIVER;
 		}
 
 		private void addAlternateSpillLips(double nearestCut) {
@@ -1627,10 +1743,9 @@ public final class RillPlanner {
 			List<SpillFace> faces = this.surveySpill(LAKE_RETRY_SPILL_REACH);
 			double nearest = faces.stream().mapToDouble(SpillFace::distance).min().orElse(Double.POSITIVE_INFINITY);
 			for (SpillFace face : faces) {
-				Site upper = face.water.site;
-				Site neighbor = face.neighbor;
-				if (face.distance <= nearest + 3 && this.route.end.matches(neighbor)
-					&& upper.waterY >= neighbor.waterY && neighbor.waterY > upper.groundY) return false;
+				if ((this.route.end.source >= 0 || face.distance <= nearest + 3) && this.wetFace(face)) {
+					return this.route.end.source >= 0 && this.recordFace(face);
+				}
 			}
 			for (SpillFace face : faces) {
 				if (face.distance > nearest + 5) continue;
@@ -1662,7 +1777,21 @@ public final class RillPlanner {
 			Spill spill = this.route.start;
 			int x0 = (int) Math.round(spill.donor.x), z0 = (int) Math.round(spill.donor.z);
 			Site seed = this.sample(x0, z0);
-			if (!spill.matches(seed)) return List.of();
+			Endpoint end = this.route.end;
+			boolean reversed = end.source >= 0 && end.matches(seed);
+			TarnSpillway.Point handoff = null;
+			if (!spill.matches(seed) && !reversed) {
+				if (!this.lakeRetry || end.source < 0 || !seed.eligible || seed.wet() || seed.lake >= 0 && seed.lake != spill.lake
+					|| seed.stream >= 0 && !OverflowCourse.owns(end.network, end.source, end.stream, seed.stream)) return List.of();
+				handoff = Planner.block(spill.outlet);
+				int half = Math.min(reach, (int) Math.floor(this.planner.input.spacing / 2));
+				var donor = OverflowCourse.supportedDonor(spill.lake, Planner.block(spill.donor), handoff, half, p -> this.sample(p.x(), p.z()));
+				if (donor == null || this.stopped) return List.of();
+				x0 = donor.x();
+				z0 = donor.z();
+				seed = this.sample(x0, z0);
+			}
+			this.donorFound = !reversed;
 			double dx = spill.outlet.x - spill.donor.x, dz = spill.outlet.z - spill.donor.z;
 			double length = Math.hypot(dx, dz);
 			dx /= length;
@@ -1679,13 +1808,23 @@ public final class RillPlanner {
 					double along = fromX * dx + fromZ * dz;
 					if (along < -reach || along > length + reach || Math.abs(fromZ * dx - fromX * dz) > reach) continue;
 					Site neighbor = this.sample(x, z);
-					if (spill.matches(neighbor) && neighbor.waterY == seed.waterY) {
+					// The drawn outlet can cover the donor node. Walk back through its connected water
+					// to witness the original lake face. This path never nominates a dry cutting site.
+					if ((reversed ? end.matches(neighbor) : spill.matches(neighbor)) && neighbor.waterY == seed.waterY) {
 						if (this.samples.mark(key(x, z))) pending.addLast(this.cell(x, z));
-					} else if (along >= 0 && DX[k] * dx + DZ[k] * dz > 0) {
-						double distance = Math.hypot(x - DX[k] * 0.5 - spill.outlet.x, z - DZ[k] * 0.5 - spill.outlet.z);
-						faces.add(new SpillFace(water, x, z, neighbor, distance));
-						this.planner.share(faces.size(), Lane.FACES);
+						continue;
 					}
+					double direction = DX[k] * dx + DZ[k] * dz;
+					if (reversed) {
+						if (!spill.matches(neighbor)) continue;
+						this.donorFound = true;
+					} else if (!(along >= 0 && direction > 0 || end.source >= 0 && end.matches(neighbor))) continue;
+					if (handoff != null && !OverflowCourse.handoff(new TarnSpillway.Point(water.x, water.z),
+							new TarnSpillway.Point(x, z), handoff)) continue;
+					double distance = Math.hypot(x - DX[k] * 0.5 - spill.outlet.x, z - DZ[k] * 0.5 - spill.outlet.z);
+					faces.add(reversed ? new SpillFace(this.cell(x, z), water.x, water.z, water.site, distance)
+						: new SpillFace(water, x, z, neighbor, distance));
+					this.planner.share(faces.size(), Lane.FACES);
 				}
 			}
 			return this.stopped ? List.of() : faces;
@@ -1706,6 +1845,7 @@ public final class RillPlanner {
 			for (int x = x0 - end.radius; x <= x0 + end.radius && !this.stopped; x++) {
 				for (int z = z0 - end.radius; z <= z0 + end.radius; z++) {
 					if (!end.near(x, z) || !end.matches(this.sample(x, z))) continue;
+					this.receiverFound = true;
 					Cell cell = this.cell(x, z);
 					if (cell.projection.station < this.route.guide.length - end.radius - 2) continue;
 					if (this.lakeRetry && (cell.site.waterY > this.spillPlane || end.lake >= 0 && cell.site.waterY == this.spillPlane)) continue;
@@ -1833,7 +1973,8 @@ public final class RillPlanner {
 						&& bank.waterY == current.top && upperTop == current.top;
 					boolean upperJoin = upstream != null && upstream.site.wet() && this.samples.wet(key(x, z)) && bank.waterY == upperTop;
 					if (!lowerJoin && !upperJoin) return false;
-				} else if (bank.groundY <= upperTop) {
+				} else if (bank.groundY < upperTop || bank.groundY == upperTop
+						&& !(this.planner.levelBanks && this.route.end.source >= 0 && bank.eligible)) {
 					return false;
 				}
 			}
@@ -1863,6 +2004,8 @@ public final class RillPlanner {
 
 		private boolean dry(Cell cell) {
 			if (!cell.site.eligible || cell.site.wet()) return false;
+			Endpoint end = this.route.end;
+			if (end.source >= 0 && cell.site.stream >= 0 && !OverflowCourse.owns(end.network, end.source, end.stream, cell.site.stream)) return false;
 			if (this.planner.occupied(key(cell.x, cell.z))) return false;
 			for (int k = 0; k < 4; k++) {
 				if (this.planner.occupied(key(cell.x + DX[k], cell.z + DZ[k]))) return false;
@@ -1921,7 +2064,7 @@ public final class RillPlanner {
 			for (RillPlan.Column side : sides.values()) this.add(this.cell(side.x(), side.z()), side.bedY(), side.waterY());
 			int fromLake = this.route.source() ? -1 : this.route.start.lake;
 			Witness witness = new Witness(upstream.x, upstream.z, upperTop, end.cell.x, end.cell.z, end.key.bed, end.top,
-				fromLake, this.route.end.lake, this.route.end.stream, maxDrop);
+				fromLake, this.route.end.lake, this.route.end.streamAt(end.cell.site), maxDrop);
 			if (!this.route.source()) {
 				this.planner.lakeConnections.add(new LakeConnection(witness, this.route.distanceToRelief, path.size() + 1, false));
 			}

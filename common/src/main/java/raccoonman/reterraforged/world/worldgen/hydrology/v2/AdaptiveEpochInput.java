@@ -46,6 +46,9 @@ public record AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domai
     @FunctionalInterface
     public interface EpochSurface {
         AdaptiveDrainage.Surface bind(ErosionState state, Round6Contracts.Topology topology);
+
+        /** The last reroute and its corridor reads have drained. Publication still needs the coverage input. */
+        default void endRouting() {}
     }
 
     @FunctionalInterface

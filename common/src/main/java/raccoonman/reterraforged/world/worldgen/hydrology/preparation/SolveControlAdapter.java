@@ -162,6 +162,9 @@ final class SolveControlAdapter implements SolveControl {
 		java.util.function.LongConsumer fastStack = ignored -> {};
 		@Override public void fastStackBytes(long liveAndStack) { this.fastStack.accept(liveAndStack); }
 
+		BlockCompositionAssembly.Lease rivers = BlockCompositionAssembly.Lease.none();
+		@Override public BlockCompositionAssembly.Lease riverLease() { return this.rivers; }
+
 		HeapRegions regions = HeapRegions.NONE;
 		LandmassPreparation.HeapAllowance island;
 		@Override public void observeEvolution(EvolutionMetrics clock) {

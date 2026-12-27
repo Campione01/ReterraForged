@@ -1,33 +1,61 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.function.Consumer;
 
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts.COLUMN_BYTES;
 
 /**
- * The block section of a stored payload: a count, the rows and perhaps the unattached runs. The canonical bytes of a row are what a
- * table keeps, so they stay in the pages they arrive in. arrived() finds the rows from their headers, check() looks into them.
+ * The block section of a stored payload: a count, the rows and perhaps the unattached runs. arrived() finds the rows from their
+ * headers, check() looks into them. The rows stay in the pages they arrive in, because their canonical bytes are what a table keeps,
+ * or they become pages for lookups by position.
  */
 final class BlockSection {
-    /** A whole group of the table, whose addresses are settled when its last row is found. */
-    private static final int BATCH_ROWS = BlockFacts.PAGE_ROWS;
     private static final int TAG_BYTES = Integer.BYTES;
+
+    /** What becomes of the rows. */
+    interface Rows {
+        /** At least so many rows, unless they are the last ones, are a step for a worker. Smaller steps leave workers without any. */
+        int STEP_ROWS = 16 * BlockFacts.PAGE_ROWS;
+
+        /** Where the next row begins, behind the count. */
+        long position();
+
+        /** The next row, whose bytes have arrived. One thread at a time. */
+        void add(long key, long length);
+
+        /** Batches of rows that can be checked, each once, in any order and by any thread. */
+        int ready();
+
+        /** So many batches make a step. */
+        int stepBatches();
+
+        /** Throws unless the rows of the batch are valid. Returns where they lie. */
+        BlockFacts.Extent check(int batch);
+
+        /** After all rows have been added and all batches are checked. Without rows the extent is null. */
+        BlockFacts finish(BlockFacts.Extent extent);
+    }
 
     private final byte[] tag = new byte[TAG_BYTES];
     private final long length; // Without the tag.
+    private final StoredForm.Header lattice;
     private final StoredPages bytes;
-    private BlockFacts.Packer table;
+    private Rows rows;
     private int count, found, minimumTail;
-    private int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+    private BlockFacts.Extent extent;
 
-    BlockSection(long total) {
+    /** With the lattice of the landmass its rows are kept for lookups by position, with null in their canonical bytes. */
+    BlockSection(long total, StoredForm.Header lattice) {
         if (total < TAG_BYTES) throw new IllegalArgumentException("truncated exact block facts");
         length = total - TAG_BYTES;
-        bytes = new StoredPages(length);
+        this.lattice = lattice;
+        bytes = new StoredPages(length, lattice != null);
     }
 
-    static BlockFacts read(FactsInput input) throws IOException {
-        var section = new BlockSection(input.remaining());
+    static BlockFacts read(FactsInput input, StoredForm.Header lattice) throws IOException {
+        var section = new BlockSection(input.remaining(), lattice);
         input.getBytes(section.tag, 0, TAG_BYTES);
         section.arrived(TAG_BYTES);
         int checked = 0;
@@ -47,20 +75,20 @@ final class BlockSection {
 
     /** One thread at a time. All bytes in front of the end have been brought in. */
     void arrived(long end) {
-        if (table == null) {
+        if (rows == null) {
             if (end < TAG_BYTES) return;
             begin();
         }
         long there = end - TAG_BYTES;
         while (found < count) {
-            long at = table.position;
+            long at = rows.position();
             if (there - at < COLUMN_BYTES) return;
             long row = BlockFacts.storedRowBytes(bytes.pages, at);
             if (Math.multiplyExact((long) count - found - 1, COLUMN_BYTES) + minimumTail > length - at - row) {
                 throw BlockFacts.invalidCounts();
             }
             if (there - at < row) return;
-            table.inPlace(BlockFacts.wide(bytes.pages, at), row);
+            rows.add(BlockFacts.wide(bytes.pages, at), row);
             found++;
         }
     }
@@ -72,40 +100,79 @@ final class BlockSection {
         if (stored == 0 || Math.multiplyExact((long) count, COLUMN_BYTES) + minimumTail > length) {
             throw new IllegalArgumentException("invalid exact block column count");
         }
-        table = new BlockFacts.Packer(count, BlockCompositionAssembly.Lease.none(), "block-columns");
+        rows = lattice == null ? new Table(count, bytes) : new BlockPages.Builder(count, bytes, lattice);
     }
 
-    /** Batches of rows that can be checked, each once, in any order and by any thread. */
-    int ready() { return found == count ? Math.ceilDiv(count, BATCH_ROWS) : found / BATCH_ROWS; }
+    int ready() { return rows == null ? 0 : rows.ready(); }
+    int stepBatches() { return rows == null ? 1 : rows.stepBatches(); }
+
+    /** The bytes that are let go when their rows have been checked, and those of the runs, which stay. */
+    long passingBytes() { return lattice == null ? 0 : bytes.heldBytes(); }
 
     void check(int batch) {
-        int from = batch * BATCH_ROWS, to = Math.min(count, from + BATCH_ROWS);
-        int left = Integer.MAX_VALUE, right = Integer.MIN_VALUE;
-        long first = table.address(from), at = first;
-        int north = BlockWindow.z(BlockFacts.wide(bytes.pages, first)), south = north;
-        for (int row = from; row < to; row++) {
-            long key = BlockFacts.wide(bytes.pages, at);
-            left = Math.min(left, BlockWindow.x(key));
-            right = Math.max(right, BlockWindow.x(key));
-            south = BlockWindow.z(key);
-            BlockFacts.checkStoredRow(bytes.pages, at);
-            at += BlockFacts.storedRowBytes(bytes.pages, at);
-        }
+        var part = rows.check(batch);
         synchronized (this) {
-            minX = Math.min(minX, left);
-            maxX = Math.max(maxX, right);
-            minZ = Math.min(minZ, north);
-            maxZ = Math.max(maxZ, south);
+            extent = extent == null ? part : new BlockFacts.Extent(Math.min(extent.minX(), part.minX()), Math.min(extent.minZ(), part.minZ()),
+                Math.max(extent.maxX(), part.maxX()), Math.max(extent.maxZ(), part.maxZ()));
         }
+    }
+
+    /** Checks so many rows in their order, hands each to the consumer and returns the box around them. */
+    static BlockFacts.Extent checkRows(ByteBuffer[] pages, long from, int count, Consumer<BlockFacts.Column> valid) {
+        int left = Integer.MAX_VALUE, right = Integer.MIN_VALUE, south = 0;
+        int north = BlockWindow.z(BlockFacts.wide(pages, from));
+        for (int row = 0; row < count; row++) {
+            var column = BlockFacts.storedRow(pages, from);
+            left = Math.min(left, column.x());
+            right = Math.max(right, column.x());
+            south = column.z();
+            valid.accept(column);
+            from += BlockFacts.storedRowBytes(pages, from);
+        }
+        return new BlockFacts.Extent(left, north, right, south);
     }
 
     /** After all bytes have arrived and all batches are checked. */
     BlockFacts finish() {
-        if (table == null || found != count) throw new IllegalArgumentException("truncated exact block facts");
-        long end = table.position;
-        var facts = table.finish(bytes.pages, count == 0 ? null : new BlockFacts.Extent(minX, minZ, maxX, maxZ));
+        if (rows == null || found != count) throw new IllegalArgumentException("truncated exact block facts");
+        long end = rows.position();
+        var facts = rows.finish(extent);
         if (minimumTail != 0) return facts.withStoredRuns(bytes.pages, end, length);
         if (end != length) throw new IllegalArgumentException("trailing adaptive facts data");
         return facts;
+    }
+
+    /** The rows as the table that a writer makes of them. */
+    private static final class Table implements Rows {
+        /** A whole group of the table, whose addresses are settled when its last row is found. */
+        private static final int BATCH_ROWS = BlockFacts.PAGE_ROWS;
+
+        private final BlockFacts.Packer table;
+        private final StoredPages bytes;
+        private final int count;
+        private int added;
+
+        Table(int count, StoredPages bytes) {
+            this.count = count;
+            this.bytes = bytes;
+            table = new BlockFacts.Packer(count, BlockCompositionAssembly.Lease.none(), "block-columns");
+        }
+
+        @Override public long position() { return table.position; }
+
+        @Override public void add(long key, long length) {
+            table.inPlace(key, length);
+            added++;
+        }
+
+        @Override public int ready() { return added == count ? Math.ceilDiv(count, BATCH_ROWS) : added / BATCH_ROWS; }
+        @Override public int stepBatches() { return STEP_ROWS / BATCH_ROWS; }
+
+        @Override public BlockFacts.Extent check(int batch) {
+            int from = batch * BATCH_ROWS;
+            return checkRows(bytes.pages, table.address(from), Math.min(BATCH_ROWS, count - from), row -> {});
+        }
+
+        @Override public BlockFacts finish(BlockFacts.Extent extent) { return table.finish(bytes.pages, extent); }
     }
 }

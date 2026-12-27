@@ -18,4 +18,10 @@ public class ModLoaderUtil {
 	public static @Nullable Path findModResource(String modId, String resource) {
 		throw new IllegalStateException();
 	}
+
+	/** The name a mod shows in the list of mods, the game itself being "minecraft"; null where there is no such mod. After all mods are loaded, on any thread. */
+	@ExpectPlatform
+	public static @Nullable String displayName(String modId) {
+		throw new IllegalStateException();
+	}
 }

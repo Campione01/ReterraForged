@@ -16,6 +16,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest;
+import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologyUpdate;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
@@ -91,6 +92,18 @@ class HydrologyRequestsTest {
 		HydrologyControls third = new HydrologyControls(this.ids::incrementAndGet, this.ledger);
 		third.tick(this.clock.get());
 		assertNull(third.feedback(), "it is given once");
+	}
+
+	@Test
+	void aLandmassAskedForByItsIdIsFollowedByThePlaceTheServerNames() {
+		HydrologyControls screen = new HydrologyControls(this.ids::incrementAndGet, this.ledger);
+		HydrologyControlRequest sent = screen.send(SESSION,
+			new HydrologyControlRequest.PregenerateLandmass("f".repeat(32), HydrologySnapshot.FastMode.STANDARD), this.clock.get());
+		assertTrue(screen.accept(new HydrologyUpdate.ControlResult(sent.requestId(), HydrologyUpdate.Result.QUEUED, AT, 1), SESSION, this.clock.get()));
+		assertEquals(List.of(new HydrologyRequests.Queued(AT, HydrologySnapshot.FastMode.STANDARD, SESSION)), List.copyOf(this.ledger.queued()));
+		this.ledger.unheard(answer(sent.requestId(), HydrologyUpdate.Result.APPLIED, 1));
+		assertEquals(1, this.toasts.size(), "its end is toasted like that of any other request");
+		assertTrue(this.ledger.queued().isEmpty(), "the request has ended");
 	}
 
 	@Test

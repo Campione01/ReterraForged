@@ -20,6 +20,8 @@ final class ValleySweep {
     private final long[] lows;
     private final byte[] marks;
     private final SiteRuns runs;
+    private final ValleySection.FineTiles[] fineTiles;
+    private long tileGrant;
     private final long borrowed;
     private int size;
 
@@ -44,6 +46,7 @@ final class ValleySweep {
         lows = new long[part];
         marks = new byte[part];
         runs = new SiteRuns(crew, state.lattice.width, part);
+        fineTiles = new ValleySection.FineTiles[crew.lanes];
     }
 
     void collect(TreeSet<Integer> seeds) {
@@ -109,10 +112,13 @@ final class ValleySweep {
         boolean run(int j, ValleySection section, TerraceDrainage.HeightSource terrain);
     }
 
-    // Runs one kind of search on the sites in the list. The lanes own their sections only for this one kind.
+    // Keep only heights between the two fine searches. No search state or lane survives the part.
     private void search(boolean fine, boolean wide, Search search) {
         runs.cut();
-        if (runs.count == 0) return;
+        if (runs.count == 0) {
+            if (fine && wide) releaseTiles();
+            return;
+        }
         var sections = new ValleySection[crew.lanes];
         int lanes = 1;
         long bytes = 0;
@@ -123,20 +129,35 @@ final class ValleySweep {
             section.watch(crew.control, () -> false);
         } else {
             long each = ValleySection.sweeperBytes(h, fine, wide, tiles);
-            long room = ValleyRelief.laneRoom(h, crew.lanes) - stats.workspace.used();
+            long room = ValleyRelief.laneRoom(h, crew.lanes) - stats.workspace.used() + tileGrant;
             int most = wide && !fine ? Math.min(6, crew.lanes) : crew.lanes;
             lanes = (int) Math.clamp(room / each, 1, Math.min(most, runs.count));
             bytes = lanes * each;
         }
-        crew.borrow(bytes);
+        if (fine && wide) {
+            java.util.Arrays.fill(fineTiles, lanes, fineTiles.length, null);
+            long kept = Math.min(tileGrant, lanes * ValleySection.FineTiles.bytes(tiles));
+            crew.giveBack(tileGrant - kept);
+            tileGrant = kept;
+        }
+        crew.borrow(bytes - tileGrant);
         runs.run(lanes, (lane, j) -> {
             if (sections[lane] == null) {
-                sections[lane] = section.sweeper(fine, wide, tiles);
+                if (fine && fineTiles[lane] == null) fineTiles[lane] = new ValleySection.FineTiles(tiles);
+                sections[lane] = section.sweeper(fine, wide, tiles, fineTiles[lane]);
                 sections[lane].watch(crew.control, () -> crew.late(lane));
             }
             return search.run(j, sections[lane], fine ? crew.terrain(lane) : null);
         });
-        crew.giveBack(bytes);
+        tileGrant = fine && !wide && crew.lanes > 1 ? lanes * ValleySection.FineTiles.bytes(tiles) : 0;
+        if (fine && wide) java.util.Arrays.fill(fineTiles, null);
+        crew.giveBack(bytes - tileGrant);
+    }
+
+    private void releaseTiles() {
+        java.util.Arrays.fill(fineTiles, null);
+        crew.giveBack(tileGrant);
+        tileGrant = 0;
     }
 
     private void enter(int j, TreeSet<Integer> seeds) {
@@ -157,7 +178,8 @@ final class ValleySweep {
         boolean breach = breach(i);
         marks[j] = 0;
         if (!(breach || stats.sections) || fullySupported(i)) {
-            double coarse = section.paused() ? section.resume() : section.measure(i, false, null, wide);
+            int decide = !wide && plain(i) ? 4 : breach ? 1 : stats.sections ? 2 : 3;
+            double coarse = section.paused() ? section.resume() : section.measure(i, false, null, wide, decide);
             if (section.paused()) return false;
             if (!wide && plain(i) && coarse < 4 && section.shelf()) {
                 marks[j] = WIDE;
@@ -170,7 +192,10 @@ final class ValleySweep {
     }
 
     private boolean measure(int j, boolean wide, ValleySection section, TerraceDrainage.HeightSource terrain) {
-        double rise = section.paused() ? section.resume() : section.measure(sites[j], true, terrain, wide);
+        // Only a recording consumes the exact reach. A narrow floodplain can still widen up to a rise of five.
+        double decide = stats.capture != null ? Double.POSITIVE_INFINITY
+            : !wide && plain(sites[j]) ? 5 : stats.sections ? 4 : 5;
+        double rise = section.paused() ? section.resume() : section.measure(sites[j], true, terrain, wide, decide);
         if (section.paused()) return false;
         reaches[j] = Math.max(reaches[j], section.reach());
         if (!wide && plain(sites[j]) && rise < 5 && section.shelf()) marks[j] |= WIDE;

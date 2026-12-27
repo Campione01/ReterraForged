@@ -10,9 +10,28 @@ final class PackColumns {
     private final int size;
     private float[] heights, changes;
     private int[] streams, places;
+    private int[] routing;
     private byte[] flags, details;
 
     PackColumns(int size) { this.size = size; }
+
+    /** Between epochs and extraction the lookup columns are idle. The first descent overwrites every rank.
+     * While lent, the topology's geometric column carries the charge. */
+    static int[] ranks(ErosionState state) {
+        var bank = state.packColumns;
+        if (bank == null || bank.streams == null || !RiverPieces.table()) return new int[state.lattice.size];
+        bank.routing = bank.streams;
+        bank.streams = null;
+        return bank.routing;
+    }
+
+    static void routed(ErosionState state, EpochDrainage topology) {
+        var bank = state.packColumns;
+        if (bank == null || bank.routing == null) return;
+        topology.retireRouting();
+        bank.streams = bank.routing;
+        bank.routing = null;
+    }
 
     /** Final heights, for the network and for a pack. */
     float[] heights() { return heights == null ? heights = new float[size] : heights; }

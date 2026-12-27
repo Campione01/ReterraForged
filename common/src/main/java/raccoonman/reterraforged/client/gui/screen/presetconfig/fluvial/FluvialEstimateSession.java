@@ -16,6 +16,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.FilterBorders;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModePreparationEstimate.WallSeconds;
 
@@ -41,11 +42,29 @@ public final class FluvialEstimateSession implements AutoCloseable {
 		CompletableFuture<Optional<Forecast>> start(BooleanSupplier cancelled);
 	}
 
-	/** The two editor settings that change the filtered placement workspace without changing the saved identity. */
-	public record Placement(int borderChunks, boolean erosionBrush) {
+	/** The active filter determines the scratch planes even when both methods need the same border. */
+	public record Placement(int borderChunks, boolean erosionBrush, boolean phacelle) {
+		public Placement(int borderChunks, boolean erosionBrush) {
+			this(borderChunks, erosionBrush, false);
+		}
+
+		public static Placement of(FilterSettings filters) {
+			boolean phacelle = filters.erosion.isPhacelle();
+			return new Placement(FilterBorders.chunks(filters), phacelle || filters.erosion.dropletsPerChunk > 0, phacelle);
+		}
+
+		/** @deprecated Only droplets have a border independent of smoothing. Use {@link #of(FilterSettings)}. */
+		@Deprecated
 		public static Placement of(FilterSettings.Erosion erosion) {
-			// Match NativeAdaptivePlacementBase.serverLayout and tileWorkspaceBytes.
-			return new Placement(Math.clamp(erosion.dropletLifetime / 16, 1, 2), erosion.dropletsPerChunk > 0);
+			if (erosion.isPhacelle()) throw new IllegalArgumentException("Phacelle placement requires the smoothing settings");
+			return new Placement(FilterBorders.dropletChunks(erosion.dropletLifetime), erosion.dropletsPerChunk > 0);
+		}
+	}
+
+	/** Even the Quick memory check offers full-mode alternatives with their own placement costs. */
+	public record QuickInputs(FluvialDraft draft, Placement placement) {
+		public QuickInputs {
+			draft = draft.forEstimate();
 		}
 	}
 
@@ -173,7 +192,9 @@ public final class FluvialEstimateSession implements AutoCloseable {
 
 	// Memory-only edits change the estimate but cannot move the spawn island.
 	private boolean samePrimaryKey(Object key) {
-		return key.equals(this.key) || key instanceof Inputs input && this.key instanceof Inputs current && input.timing.equals(current.timing);
+		return key.equals(this.key)
+			|| key instanceof Inputs input && this.key instanceof Inputs current && input.timing.equals(current.timing)
+			|| key instanceof QuickInputs quick && this.key instanceof QuickInputs shown && quick.draft.equals(shown.draft);
 	}
 
 	/**
@@ -195,7 +216,7 @@ public final class FluvialEstimateSession implements AutoCloseable {
 	}
 
 	private boolean checkingQuickSpawn() {
-		return this.key instanceof FluvialDraft draft && draft.fastMode();
+		return this.key instanceof QuickInputs || this.key instanceof FluvialDraft draft && draft.fastMode();
 	}
 
 	/** Memory estimates are advisory unless they prove the heap too small (see {@link #certainRefusal}). Start checks the current budget for the work that still needs to run; Quick Hydrology never waits for its estimate. */

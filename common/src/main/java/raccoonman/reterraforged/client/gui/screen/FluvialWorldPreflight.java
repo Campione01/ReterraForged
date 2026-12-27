@@ -30,6 +30,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.WorldRe
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.BindingMismatch;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.DamagedMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader;
@@ -243,6 +244,12 @@ public final class FluvialWorldPreflight {
 					case OLDER -> Refusal.saved(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_OLDER_REMEDY);
 					case NEWER -> Refusal.saved(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_NEWER, RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_NEWER_REMEDY);
 				};
+			}
+			DamagedMark mark = failure.damagedMark();
+			if (mark != null) {
+				return new Refusal(false, Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED_MARK,
+					Component.translatable(RTFTranslationKeys.enumValue(mark.damage())), mark.fileName()),
+					Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_LOAD_REFUSED_DAMAGED_MARK_REMEDY), false, OptionalLong.empty());
 			}
 			return switch (failure.reason()) {
 				// The loader reports a missing or mismatched receipt and an incomplete commit as damage, with its own detail.

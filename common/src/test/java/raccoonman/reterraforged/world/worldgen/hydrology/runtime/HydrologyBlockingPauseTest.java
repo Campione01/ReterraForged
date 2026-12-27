@@ -26,6 +26,12 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 
 import net.minecraft.core.BlockPos;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -45,6 +51,7 @@ import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
@@ -57,6 +64,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModeProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation.FailureKind;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PlayHeap;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationWork;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSource.CellDiscovery;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSource.ExactOwnership;
@@ -512,7 +520,7 @@ class HydrologyBlockingPauseTest {
 	}
 
 	@Test
-	void cancellingAnAdmittedManualRetryStopsItBeforeQuick() throws Exception {
+	void withdrawingARunningManualRetryLetsItReachItsOwnRefusalWithoutStartingQuick() throws Exception {
 		var island = plan(1, 0);
 		var wall = new AtomicLong();
 		var attempts = new AtomicInteger();
@@ -535,13 +543,7 @@ class HydrologyBlockingPauseTest {
 		try (var overlay = overlay(source, Exploration.inMemory(1))) {
 			var key = new RequestKey(0, 0, 0);
 			var target = manualTargets(overlay, key).getFirst();
-			var manual = new ManualPregenerationController(new ManualStore(), ignored -> new ManualPregenerationController.Scan() {
-				@Override public boolean advance(int cells, BooleanSupplier proceed) { return true; }
-				@Override public List<ManualPregenerationController.Target> targets() {
-					return List.of(new ManualPregenerationController.Target(() -> overlay.screenStatus(target),
-						() -> overlay.offerManual(target), () -> overlay.cancelManual(target)));
-				}
-			}, wall::get);
+			var manual = manualRequest(overlay, target, wall);
 			manual.enqueue(key, ignored -> {});
 			manual.tick(false, () -> true);
 			await(() -> !target.computing(), "first refusal");
@@ -551,13 +553,63 @@ class HydrologyBlockingPauseTest {
 			try {
 				assertTrue(TestDeadlines.await(entered, 10, TimeUnit.SECONDS));
 				assertEquals(1, manual.cancel(key).affected());
-				assertTrue(running.get().cancelled());
+				assertFalse(running.get().cancelled());
 			} finally {
 				release.countDown();
 			}
-			await(() -> !target.computing(), "cancelled solve drained");
+			await(() -> !target.computing(), "withdrawn retry reached its memory refusal");
 			assertEquals(3, attempts.get());
 			assertNull(target.kept());
+		}
+	}
+
+	private static ManualPregenerationController manualRequest(LazyFluvialOverlay overlay, Landmass target, AtomicLong wall) {
+		return new ManualPregenerationController(new ManualStore(), ignored -> new ManualPregenerationController.Scan() {
+			@Override public boolean advance(int cells, BooleanSupplier proceed) { return true; }
+			@Override public List<ManualPregenerationController.Target> targets() {
+				return List.of(new ManualPregenerationController.Target(() -> overlay.screenStatus(target),
+					() -> overlay.offerManual(target), () -> overlay.withdrawManual(target)));
+			}
+		}, wall::get);
+	}
+
+	@Test
+	void withdrawalKeepsTheRunningResultAndDropsTheQueuedLandmass() throws Exception {
+		Land first = LazyFluvialOverlayTest.a(), second = LazyFluvialOverlayTest.b();
+		var running = new Plan(first.id(), first.start, first.mask, null);
+		var queued = new Plan(second.id(), second.start, second.mask, null);
+		var gate = new Gate();
+		var source = new Source((x, z) -> owned(x == 0 ? running : queued), (plan, work) -> {
+			assertEquals(first.id(), plan.id(), "the withdrawn queue entry must not run");
+			return gate.compute(first, work);
+		});
+		try (var overlay = overlay(source, Exploration.inMemory(1))) {
+			var key = new RequestKey(0, 0, 0);
+			var target = manualTargets(overlay, key).getFirst();
+			var waitingKey = new RequestKey(1024, 0, 0);
+			var waiting = manualTargets(overlay, waitingKey).getFirst();
+			var manual = manualRequest(overlay, target, new AtomicLong());
+			var secondRequest = manualRequest(overlay, waiting, new AtomicLong());
+			try {
+				manual.enqueue(key, ignored -> {});
+				manual.tick(false, () -> true);
+				assertTrue(TestDeadlines.await(gate.entered, 10, TimeUnit.SECONDS));
+				secondRequest.enqueue(waitingKey, ignored -> {});
+				secondRequest.tick(false, () -> true);
+				assertEquals(HydrologySnapshot.QueueState.WAITING_FOR_SLOT, overlay.screenStatus(waiting).queueState());
+				assertEquals(0, secondRequest.cancel(waitingKey).affected());
+				assertEquals(1, manual.cancel(key).affected());
+				assertEquals(0, manual.pending().count());
+				assertFalse(gate.work.cancelled());
+			} finally {
+				gate.drain.countDown();
+				gate.finish.countDown();
+			}
+			await(() -> target.kept() != null, "the withdrawn running landmass was stored");
+			assertEquals(HydrologySnapshot.State.READY, overlay.screenStatus(target).state());
+			assertEquals(HydrologySnapshot.State.UNCOMPUTED, overlay.screenStatus(waiting).state());
+			assertEquals(first.start, overlay.ownerStart(0, 0));
+			assertEquals(1, gate.calls.get());
 		}
 	}
 
@@ -790,6 +842,68 @@ class HydrologyBlockingPauseTest {
 			assertEquals(1, keeper.refused());
 			assertEquals("NOT_ENOUGH_MEMORY", store.lookup(island.id()).entry().refusalKind());
 		}
+	}
+
+	/** The heap is one byte short of the opening, for the moment or by its maximum. */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void anIslandThatIsStoredButNotOpenedIsReadLikeAnyStoredOne(boolean roomComes, @TempDir Path directory) throws Exception {
+		TestContexts.bootstrapMinecraft();
+		StoreLandmasses.createEmptyStore(directory);
+		var store = LandmassStore.open(directory, StoreLandmasses.identity(), ignored -> {});
+		var island = plan(1, 0);
+		var land = KeeperPublicationTest.islandWithRuns();
+		long opening = StoredLandmassKeeper.openingBytes(land, StoredFormFiles.RowsRoom.NONE);
+		long maxHeap = roomComes ? 10 * opening : opening, reserve = Math.ceilDiv(maxHeap, 5);
+		var heap = new PlayHeap(maxHeap);
+		if (roomComes) heap.freeBytes.set(reserve + opening);
+		assertTrue(StoredLandmassKeeper.publicationBytes(land, false) < heap.freeBytes.get() - reserve, "it can be written and checked");
+		var attempts = new CopyOnWriteArrayList<ComputationProfile>();
+		var source = new Source((x, z) -> owned(island), (plan, work) -> {
+			attempts.add(work.profile());
+			return land;
+		});
+		source.reservations = heap.account;
+		var keeper = new StoredLandmassKeeper(store, 1, heap.collector, heap.freeBytes::get);
+		var messages = new CopyOnWriteArrayList<String>();
+		var appender = new AbstractAppender("StoredButNotOpenedCapture", null, null, true, Property.EMPTY_ARRAY) {
+			@Override
+			public void append(LogEvent event) {
+				String text = event.getMessage().getFormattedMessage();
+				if (text.contains("It is stored, but there is no memory to open it")) messages.add(text);
+			}
+		};
+		var logger = (Logger) LogManager.getLogger("ReTerraForged");
+		Level level = logger.getLevel();
+		appender.start();
+		logger.addAppender(appender);
+		logger.setLevel(Level.INFO);
+		try (var players = Executors.newSingleThreadExecutor(); var overlay = overlay(source, Exploration.inMemory(1).withKeeper(keeper))) {
+			var target = manualTargets(overlay, new RequestKey(0, 0, 0)).getFirst();
+			var chunk = players.submit(() -> overlay.ownerStart(0, 0));
+			if (roomComes) {
+				await(() -> overlay.screenStatus(target).queueState() == HydrologySnapshot.QueueState.WAITING_FOR_MEMORY, "the chunk waits for the opening");
+				assertFalse(chunk.isDone());
+				assertEquals(1, keeper.committed());
+				assertEquals(0, keeper.opened());
+				assertTrue(store.lookup(island.id()).entry().ready());
+				heap.freeBytes.incrementAndGet();
+			}
+			assertEquals(target.start(), TestDeadlines.get(chunk, 30, TimeUnit.SECONDS).longValue());
+			assertEquals(ComputationProfile.STANDARD, target.kept().profile());
+			assertEquals(land.storedFormHash().value(), target.kept().storedFormHash());
+			assertEquals(List.of(ComputationProfile.STANDARD), attempts, "solved once");
+			assertEquals(1, keeper.committed());
+			assertEquals(1, keeper.opened());
+			assertEquals(0, keeper.refused());
+			assertEquals(0, heap.account.live());
+		} finally {
+			logger.removeAppender(appender);
+			logger.setLevel(level);
+			appender.stop();
+		}
+		assertEquals(1, messages.size(), messages::toString);
+		assertTrue(messages.getFirst().contains("requiredBytes=" + (opening + 1)), messages::toString);
 	}
 
 	@Test

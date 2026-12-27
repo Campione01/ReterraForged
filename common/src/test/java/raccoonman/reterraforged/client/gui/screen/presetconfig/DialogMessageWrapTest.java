@@ -20,6 +20,8 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 class DialogMessageWrapTest {
 	// Advances of Minecraft's default font for the characters the messages use; CJK glyphs are 9 wide.
 	private static final StringSplitter SPLITTER = new StringSplitter((codePoint, style) -> advance(codePoint));
+	// The message of the dialog, and one of several lines for the balance itself.
+	private static final List<String> MESSAGES = List.of(RTFTranslationKeys.GUI_UNSAVED_CHANGES_MESSAGE, RTFTranslationKeys.GUI_FLUVIAL_PANEL_MEMORY_NOT_RESERVED);
 
 	@BeforeAll
 	static void bootstrap() {
@@ -29,7 +31,7 @@ class DialogMessageWrapTest {
 	@Test
 	void englishMessagesKeepAtLeastTwoWordsOnTheLastLine() throws Exception {
 		JsonObject english = TranslationCoverageTest.lang("en_us");
-		for (String key : List.of(RTFTranslationKeys.GUI_UNSAVED_CHANGES_MESSAGE, RTFTranslationKeys.GUI_UNSAVED_CHANGES_BUILTIN)) {
+		for (String key : MESSAGES) {
 			String text = english.get(key).getAsString();
 			for (int screenWidth = 240; screenWidth <= 1000; screenWidth++) {
 				List<String> lines = wrapped(text, screenWidth);
@@ -43,7 +45,7 @@ class DialogMessageWrapTest {
 	@Test
 	void chineseMessagesKeepABalancedLastLine() throws Exception {
 		JsonObject chinese = TranslationCoverageTest.lang("zh_cn");
-		for (String key : List.of(RTFTranslationKeys.GUI_UNSAVED_CHANGES_MESSAGE, RTFTranslationKeys.GUI_UNSAVED_CHANGES_BUILTIN)) {
+		for (String key : MESSAGES) {
 			String text = chinese.get(key).getAsString();
 			for (int screenWidth = 240; screenWidth <= 1000; screenWidth++) {
 				List<String> lines = wrapped(text, screenWidth);
@@ -57,7 +59,7 @@ class DialogMessageWrapTest {
 
 	@Test
 	void balancingNeverAddsALine() throws Exception {
-		String text = TranslationCoverageTest.lang("en_us").get(RTFTranslationKeys.GUI_UNSAVED_CHANGES_BUILTIN).getAsString();
+		String text = TranslationCoverageTest.lang("en_us").get(MESSAGES.getLast()).getAsString();
 		for (int screenWidth = 240; screenWidth <= 1000; screenWidth += 7) {
 			int widest = Math.max(1, screenWidth - 100);
 			assertEquals(lines(text, widest), wrapped(text, screenWidth).size(), "GUI width " + screenWidth);

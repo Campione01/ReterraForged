@@ -50,7 +50,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyUpdate.Result;
 
 /** The shared v1 play payloads. The game frames one payload per custom payload packet. */
 public final class HydrologyPayloads {
-	public static final String PROTOCOL_VERSION = "7";
+	public static final String PROTOCOL_VERSION = "8";
 
 	private static final HexFormat HEX = HexFormat.of();
 	private static final int ID_BYTES = 2 * Long.BYTES;
@@ -60,7 +60,7 @@ public final class HydrologyPayloads {
 	private static final int MAP_OWNER_BYTES = ID_BYTES + Byte.BYTES;
 	private static final int RIVER_SEGMENT_BYTES = 4 * Short.BYTES + 2 * Byte.BYTES;
 	private static final int LANDMASS_MIN_BYTES = ID_BYTES + 9 * Byte.BYTES + 2 * Short.BYTES + 2 * Integer.BYTES + 4 * Long.BYTES;
-	private static final int PENDING_BYTES = 5 * Integer.BYTES + 2 * Byte.BYTES;
+	private static final int PENDING_BYTES = 5 * Integer.BYTES + 3 * Byte.BYTES;
 	private static final int TILE_STATES_MIN_BYTES = TILE_KEY_BYTES + Long.BYTES + Short.BYTES;
 
 	private static final int SET_PAUSED = 0;
@@ -288,10 +288,12 @@ public final class HydrologyPayloads {
 			case HydrologyControlRequest.PregenerateLandmass landmass -> {
 				buf.writeByte(PREGENERATE_LANDMASS);
 				writeId(buf, landmass.id());
+				FAST_MODE.encode(buf, landmass.mode());
 			}
 			case HydrologyControlRequest.Pregenerate pregenerate -> {
 				buf.writeByte(PREGENERATE);
 				writeRequestKey(buf, pregenerate.key());
+				FAST_MODE.encode(buf, pregenerate.mode());
 			}
 			case HydrologyControlRequest.Cancel cancel -> {
 				buf.writeByte(CANCEL);
@@ -310,8 +312,8 @@ public final class HydrologyPayloads {
 			case SET_WORKERS -> new HydrologyControlRequest.SetWorkers(buf.readInt(), buf.readInt());
 			case SET_QUALITY -> new HydrologyControlRequest.SetQuality(QUALITY.decode(buf));
 			case SET_FAST_MODE -> new HydrologyControlRequest.SetFastMode(FAST_MODE.decode(buf));
-			case PREGENERATE_LANDMASS -> new HydrologyControlRequest.PregenerateLandmass(readId(buf));
-			case PREGENERATE -> new HydrologyControlRequest.Pregenerate(readRequestKey(buf));
+			case PREGENERATE_LANDMASS -> new HydrologyControlRequest.PregenerateLandmass(readId(buf), FAST_MODE.decode(buf));
+			case PREGENERATE -> new HydrologyControlRequest.Pregenerate(readRequestKey(buf), FAST_MODE.decode(buf));
 			case CANCEL -> new HydrologyControlRequest.Cancel(readRequestKey(buf));
 			default -> throw new DecoderException("Unknown hydrology control tag " + tag);
 		};
@@ -515,10 +517,11 @@ public final class HydrologyPayloads {
 		REASON.encode(buf, pending.reason());
 		buf.writeInt(pending.matched());
 		buf.writeInt(pending.settled());
+		FAST_MODE.encode(buf, pending.mode());
 	}
 
 	private static Pending readPending(FriendlyByteBuf buf) {
-		return new Pending(readRequestKey(buf), REQUEST_STATE.decode(buf), REASON.decode(buf), buf.readInt(), buf.readInt());
+		return new Pending(readRequestKey(buf), REQUEST_STATE.decode(buf), REASON.decode(buf), buf.readInt(), buf.readInt(), FAST_MODE.decode(buf));
 	}
 
 	private static void writeMapTile(FriendlyByteBuf buf, HydrologyMapTile tile) {
