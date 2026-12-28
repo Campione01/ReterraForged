@@ -52,8 +52,10 @@ public final class WorldRules {
 	public static final int BIOME_GROUND_BORDERS = 3;
 	/** Turf and loose earth lie between the outcrops on steep slopes. */
 	public static final int SLOPE_COVER = 3;
+	/** Larger land can have realistic rivers. Earlier worlds keep the rivers at their former discovery limit. */
+	public static final int LARGE_LANDMASSES = 4;
 	/** What a new world gets. A rule with a higher number applies in no world. */
-	public static final int CURRENT = 3;
+	public static final int CURRENT = LARGE_LANDMASSES;
 	/** Refuses the world of a later version in words the log can show: the game itself only says that a data pack failed to load. */
 	static final Codec<Integer> CODEC = Codec.INT.validate(number -> {
 		if (number > CURRENT) {

@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.function.Supplier;
+
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -76,6 +78,50 @@ class PreviewPickingTest {
 		PreviewPan.Offset shift = new PreviewPan.Offset(10.0F, 6.0F);
 		int[] raster = PreviewPicking.rasterUnderMouse(5 + 33 + 10, 7 + 20 + 6, 5, 7, shift, 64, 64, projection);
 		assertEquals(before, picking.cellAt(raster[0], raster[1]), "the mouse that followed the picture still points at the same cell");
+	}
+
+	@Test
+	void theWheelKeepsThePointOfAColumnUnderTheMouseInThreeDimensions() {
+		int size = 300, tile = 8, cellX = 5, cellZ = 3;
+		var projection = new FitIslandView.Projection(size, size, 4, 2);
+		var view = new PreviewView();
+		view.followSpawn(FRAME_X, FRAME_Z);
+		var slider = new PreviewZoomSlider(view, new ViewportRequests(), () -> 0L);
+		double zoom = slider.getLerpedValue();
+		float scale = PreviewScale.isometricSampleScale(zoom, size);
+		float heightFactor = PreviewScale.heightScaleFactor(zoom);
+		double height = 0.4D;
+		int lift = NoiseUtil.round((float) (height * 8 * heightFactor));
+		PreviewPicking picking = paint(projection, tile, cellX, cellZ, lift);
+		var column = PreviewPicking.column(projection, cellX - tile / 2, cellZ - tile / 2, lift);
+		assertEquals(height, PreviewPicking.heightOnColumn(column, height, column.top() + 1), "its top face");
+		assertEquals(0.0D, PreviewPicking.heightOnColumn(column, height, column.ground() + column.blockHeight()), "the foot of its side");
+		// Half way down the side of the raised column.
+		int rasterX = column.left() + 2, rasterY = column.ground() - lift / 2;
+		assertEquals(cellZ * tile + cellX, picking.cellAt(rasterX, rasterY));
+		double onColumn = PreviewPicking.heightOnColumn(column, height, rasterY);
+		assertTrue(onColumn > 0 && onColumn < height);
+		var picture = PreviewPan.Lens.isometric(projection, scale, heightFactor, size, size);
+		double x = rasterX - size / 2.0D, y = rasterY - size / 2.0D;
+		var under = PreviewPan.under(picture, FRAME_X, FRAME_Z, PreviewPan.Offset.NONE, x, y, onColumn);
+		assertEquals(FRAME_X + (cellX - tile / 2 + 0.5D) * scale, under.x(), scale, "the point is on the column picked");
+		assertEquals(FRAME_Z + (cellZ - tile / 2 + 0.5D) * scale, under.z(), scale);
+
+		Supplier<PreviewPan.Lens> ahead = () -> PreviewPan.Lens.isometric(projection,
+			PreviewScale.isometricSampleScale(slider.getLerpedValue(), size), PreviewScale.heightScaleFactor(slider.getLerpedValue()), size, size);
+		assertTrue(slider.scroll(1.0D, under, x, y, ahead));
+		PreviewPan.Lens lens = ahead.get();
+		assertEquals(x, lens.screenX(under.x() - view.exactX(), under.z() - view.exactZ()), 0.01D, "still under the mouse");
+		assertEquals(y, lens.screenY(under.x() - view.exactX(), under.z() - view.exactZ(), under.height()), 0.01D);
+		PreviewPan.Offset shift = PreviewPan.anchoredOffset(lens, view.exactX(), view.exactZ(), picture, FRAME_X, FRAME_Z, view.anchor());
+		assertEquals(0.0F, shift.x(), 0.01F, "the picture on display has not jumped");
+		assertEquals(0.0F, shift.y(), 0.01F);
+
+		var grip = new PreviewPan.Grip();
+		grip.take(0, 0, view);
+		grip.drag(25, -15, view, (dx, dy, fromX, fromZ) -> new PreviewPan.Centre(fromX, fromZ), ahead);
+		assertEquals(x + 25, lens.screenX(under.x() - view.exactX(), under.z() - view.exactZ()), 0.01D, "a drag then takes the point along");
+		assertEquals(y - 15, lens.screenY(under.x() - view.exactX(), under.z() - view.exactZ(), under.height()), 0.01D);
 	}
 
 	@Test

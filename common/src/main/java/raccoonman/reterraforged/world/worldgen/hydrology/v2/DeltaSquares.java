@@ -134,6 +134,9 @@ final class DeltaSquares {
         private float[] land = new float[0];
         private int places, lands;
 
+        /** Only the reusable arrays follow a lane to another mouth. The owner reaches the entire sea and floor. */
+        void release() { owner = null; }
+
         private void clear(DeltaSquares owner, int cells, int fillableCells, int arms) {
             this.owner = owner;
             if (batch.length < cells) {

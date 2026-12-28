@@ -64,6 +64,11 @@ class FluvialTransportIdentitiesTest {
 		var compact = FluvialInputFingerprint.forProducer(preset, strata, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION);
 		int kinds = StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
 		var extended = FluvialTransportIdentities.World.forProducer(preset, active, kinds);
+		var pools = FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION);
+		assertEquals(active, pools.transport());
+		assertEquals(extended.transport().terrain(), pools.transport().terrain());
+		assertNotEquals(extended.transport().shaping(), pools.transport().shaping());
+		assertEquals(extended, FluvialTransportIdentities.World.forProducer(preset, pools.transport(), kinds));
 		assertNotEquals(compact, extended.transport().terrain());
 		assertEquals(FluvialInputFingerprint.forProducer(preset, strata, kinds), extended.repository().inputFingerprint());
 		assertEquals(extended.repository().inputFingerprint(), extended.transport().terrain());

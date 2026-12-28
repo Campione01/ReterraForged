@@ -121,6 +121,11 @@ public final class ArtifactStreams {
 		return envelope;
 	}
 
+	private static BufferedOutputStream serializerBuffer(ArtifactKey key, OutputStream output) {
+		return key.kind() == ArtifactKind.VECTORS ? new VectorBuffer(output, SERIALIZER_BUFFER_BYTES)
+			: new BufferedOutputStream(output, SERIALIZER_BUFFER_BYTES);
+	}
+
 	private static <T> Header writePayload(OutputStream output, ArtifactKey key, T value, ArtifactSerializer<T> serializer,
 		ArtifactCompression compression, ArtifactLimits limits) throws IOException {
 		CRC32C checksum = new CRC32C();
@@ -138,7 +143,7 @@ public final class ArtifactStreams {
 		BoundedOutput decoded = new BoundedOutput(new DigestOutputStream(compressed == null ? encoded : compressed, hash),
 			Math.min(limits.maximumUncompressedBytes(), serializer.maximumPayloadBytes()));
 		try {
-			BufferedOutputStream buffered = new BufferedOutputStream(decoded, SERIALIZER_BUFFER_BYTES);
+			BufferedOutputStream buffered = serializerBuffer(key, decoded);
 			serializer.writeTo(value, buffered);
 			buffered.flush();
 			if (compressed != null) compressed.finish();
@@ -154,7 +159,7 @@ public final class ArtifactStreams {
 		T restored = read(input, header.key(), codecs, limits, serializer, header.codec(), () -> false);
 		MessageDigest hash = ArtifactFingerprint.sha256();
 		BoundedOutput decoded = new BoundedOutput(new DigestOutputStream(OutputStream.nullOutputStream(), hash), header.uncompressedLength());
-		BufferedOutputStream buffered = new BufferedOutputStream(decoded, SERIALIZER_BUFFER_BYTES);
+		BufferedOutputStream buffered = serializerBuffer(header.key(), decoded);
 		serializer.writeTo(restored, buffered);
 		buffered.flush();
 		if (decoded.count != header.uncompressedLength() || !header.payloadHash().equals(ArtifactFingerprint.ofBytes(hash.digest()))) {

@@ -124,6 +124,13 @@ public final class GeodesicLandRegions {
 
 		private LandBits() {}
 
+		/** One directory until sampling or the next topology clear. Called under the owner's lookup lock. */
+		public void keepHeights() {
+			if (GeodesicLandRegions.this.grid.heights == null) GeodesicLandRegions.this.grid.heights = new LandHeights();
+		}
+		public @org.jetbrains.annotations.Nullable LandHeights heights() { return GeodesicLandRegions.this.grid.heights; }
+		public void releaseHeights() { GeodesicLandRegions.this.grid.heights = null; }
+
 		/** 1 LAND, 0 not LAND, -1 when the node's bit is not stored yet; never samples. */
 		public int peek(int gridX, int gridZ) { return GeodesicLandRegions.this.grid.peek(this.cursor, gridX, gridZ); }
 
@@ -483,16 +490,21 @@ public final class GeodesicLandRegions {
 			throw new IllegalArgumentException("Complete region exceeds this workspace's bounds");
 		}
 		var keys = new Points(region.retainedBytes(), bytes -> need(work, bytes));
-		for (int i = 0, end, runs = 0; i < region.nodeCount(); i = end) {
-			if ((runs++ & 127) == 0) check(work.cancelled);
-			long p = region.node(i);
-			end = bucketRun(region, i);
-			if (indexed(region, i, end)) {
-				// The same region may have been published after the anchor check (a flood and an adopted islet, or two floods).
-				synchronized (this.indexLock) { if (this.indexVersion != version) return IndexEntries.AGAIN; }
-				throw new IllegalArgumentException("Overlapping geodesic regions");
+		boolean empty;
+		synchronized (this.indexLock) { empty = this.buckets.isEmpty(); }
+		for (int run = 0, visits = 0; run < region.runCount(); run++) {
+			long first = region.runStart(run);
+			int gx = x(first), gz = z(first), end = gz + region.runNodes(run);
+			for (; gz < end; gz = (gz | (RATIO - 1)) + 1) {
+				if ((visits++ & 127) == 0) check(work.cancelled);
+				long key = bucket(gx, gz);
+				if (!empty && indexed(key, gx, gz, end)) {
+					// The same region may have been published after the anchor check.
+					synchronized (this.indexLock) { if (this.indexVersion != version) return IndexEntries.AGAIN; }
+					throw new IllegalArgumentException("Overlapping geodesic regions");
+				}
+				keys.add(key, 0);
 			}
-			keys.add(bucket(x(p), z(p)), 0);
 		}
 		int unique = keys.size(), addedBuckets = 0;
 		long indexedBuckets, references;
@@ -505,36 +517,34 @@ public final class GeodesicLandRegions {
 		need(work, region.retainedBytes() + keys.bytes() + 64L * unique + indexBytes(indexedBuckets + addedBuckets, references + unique));
 		var masks = new Long2ObjectOpenHashMap<long[]>(unique);
 		for (long bucket : keys.set) masks.put(bucket, new long[RATIO * RATIO / Long.SIZE]);
-		for (int i = 0, end, runs = 0; i < region.nodeCount(); i = end) {
-			if ((runs++ & 127) == 0) check(work.cancelled);
-			end = bucketRun(region, i);
-			long[] mask = masks.get(bucket(x(region.node(i)), z(region.node(i))));
-			for (int j = i; j < end; j++) {
-				int at = bucketIndex(x(region.node(j)), z(region.node(j)));
-				mask[at / Long.SIZE] |= 1L << (at % Long.SIZE);
+		for (int run = 0, visits = 0; run < region.runCount(); run++) {
+			long first = region.runStart(run);
+			int gx = x(first), gz = z(first), end = gz + region.runNodes(run);
+			for (; gz < end; gz = (gz | (RATIO - 1)) + 1) {
+				if ((visits++ & 127) == 0) check(work.cancelled);
+				long[] mask = masks.get(bucket(gx, gz));
+				int at = bucketIndex(gx, gz);
+				mask[at / Long.SIZE] |= column(at, end - gz);
 			}
 		}
 		check(work.cancelled);
 		return new IndexEntries(null, keys.set, masks);
 	}
 
-	/** The end of the nodes from {@code from} on that share its column and its bucket: they follow each other, at most {@link GeodesicLandRegion#RATIO}. */
-	private static int bucketRun(GeodesicLandRegion region, int from) {
-		long run = region.node(from) & -RATIO;
-		int end = from + 1;
-		while (end < region.nodeCount() && (region.node(end) & -RATIO) == run) end++;
-		return end;
+	/** In the in-memory index a column of 16 consecutive z positions never straddles a word. */
+	private static long column(int at, int remaining) {
+		int count = Math.min(remaining, RATIO - at % RATIO);
+		return ((1L << count) - 1) << (at % Long.SIZE);
 	}
 
 	/** Whether the index holds any node of one bucket run. */
-	private boolean indexed(GeodesicLandRegion region, int from, int to) {
+	private boolean indexed(long key, int gx, int gz, int end) {
 		synchronized (this.indexLock) {
-			var candidates = this.buckets.get(bucket(x(region.node(from)), z(region.node(from))));
+			var candidates = this.buckets.get(key);
 			if (candidates == null) return false;
-			for (int i = from; i < to; i++) {
-				int at = bucketIndex(x(region.node(i)), z(region.node(i)));
-				for (var candidate : candidates) if (candidate.contains(at)) return true;
-			}
+			int at = bucketIndex(gx, gz);
+			long bits = column(at, end - gz);
+			for (var candidate : candidates) if ((candidate.mask[at / Long.SIZE] & bits) != 0) return true;
 			return false;
 		}
 	}
@@ -910,5 +920,5 @@ public final class GeodesicLandRegions {
 
 	private static long indexBytes(long buckets, long references) { return 128L * buckets + 104L * references; }
 	private static long bucket(int gx, int gz) { return pack(Math.floorDiv(gx, RATIO), Math.floorDiv(gz, RATIO)); }
-	private static int bucketIndex(int gx, int gz) { return Math.floorMod(gz, RATIO) * RATIO + Math.floorMod(gx, RATIO); }
+	private static int bucketIndex(int gx, int gz) { return Math.floorMod(gx, RATIO) * RATIO + Math.floorMod(gz, RATIO); }
 }

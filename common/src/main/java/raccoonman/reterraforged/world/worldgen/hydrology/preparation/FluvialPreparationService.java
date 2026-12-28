@@ -364,7 +364,7 @@ public final class FluvialPreparationService {
 			if (primary != null) primary.accept(start.discovery().plans().getFirst().descriptor().id().value());
 			var plans = start.discovery().plans();
 			FullModePreparationEstimate.Preflight dispatch = null;
-			if (!settings.fastMode) {
+			if (plans.stream().anyMatch(plan -> !plan.profile().isFast())) {
 				int budget = count == 1 ? 0 : request.options().timeBudgetSeconds();
 				var estimates = schedule(request, plans, settings.quality).stream()
 					.map(FullModePreparationEstimate.Schedule::estimate).toList();
@@ -409,9 +409,11 @@ public final class FluvialPreparationService {
 			FullModeMemoryForecast model, @Nullable StartWindow start, LongSupplier availableHeap,
 			@Nullable EditorMemory previous, BooleanSupplier cancelled) {
 		long peak = 0L, primaryPeak = 0L;
-		boolean quick = inputs.getFirst().plan().profile().isFast();
+		var largest = inputs.getFirst().plan();
+		boolean quick = largest.profile().isFast();
 		for (var input : inputs) {
 			long bytes = required(input, model);
+			if (bytes > peak) largest = input.plan();
 			if (start != null && input.plan() == start.primary()) primaryPeak = bytes;
 			peak = Math.max(peak, bytes);
 		}
@@ -425,7 +427,9 @@ public final class FluvialPreparationService {
 		}
 		boolean primaryOnly = start != null && peak > heap.availableBytes(quick) && start.expired().getAsBoolean();
 		if (primaryOnly) peak = primaryPeak;
-		if (start != null && peak > heap.availableBytes(quick)) heap.forecast(peak, quick).warn("LATTICE", quick);
+		if (start != null && peak > heap.availableBytes(quick)) {
+			heap.forecast(peak, quick).warn("LATTICE", quick, RefusalLog.forecast(primaryOnly ? start.primary() : largest, reservations.reserved()));
+		}
 		return new Projection(heap, peak, primaryOnly);
 	}
 
@@ -549,6 +553,10 @@ public final class FluvialPreparationService {
 			throw new IllegalStateException("The landmass preparation's forcing or settings identity differs from the request's");
 		}
 		anchorLocated.run();
+		// One private topology. The handoff uses at most 32 MiB of the 64 MiB geometry headroom.
+		if (profile.isFast() && !samplerRequest.key().preflight() && samplerRequest.key().islandCount() == 1 && this.workers > 1) {
+			preparation.topology().landBits().keepHeights();
+		}
 		var discovery = PreparationDomains.discoverCanonical(sampler, center, selectedSpawn, request.worldSeed(),
 			fingerprint, preparation, effective.effective().namedQuality().orElseThrow(), profile, cancelled, samplerRequest);
 		return new CanonicalStart(selectedSpawn, preparation, discovery);
@@ -618,7 +626,9 @@ public final class FluvialPreparationService {
 				run.step(Stage.LATTICE, 0.0);
 				var planned = spawnFirst ? List.of(plans.getFirst()) : plans;
 				tracker.planned(planned.stream().map(LandmassPreparation.Plan::coverageLattice).toList());
-				if (!profile.isFast()) tracker.fullMode(schedule(request, planned, settings.quality), timeBudgetSeconds);
+				if (planned.stream().anyMatch(plan -> !plan.profile().isFast())) {
+					tracker.fullMode(schedule(request, planned, settings.quality), timeBudgetSeconds);
+				}
 				run.step(Stage.LATTICE, 1.0);
 				boolean binding = request.origin() == Origin.EDITOR;
 				boolean fixed = settings.worldPolicy == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY && !profile.isFast();
@@ -653,7 +663,7 @@ public final class FluvialPreparationService {
 					var plan = plans.get(i);
 					BlockPos spawn = i == 0 ? selectedSpawn : null;
 					var member = cache == null ? null : cache.member(plan, spawn);
-					boolean allowFallback = i > 0 && fixed;
+					boolean allowFallback = i > 0 && fixed && !plan.profile().isFast();
 					if (binding && member != null) run.control.check();
 					var restored = binding ? verifiedMembers.get(plan)
 						: member == null ? null : cache.restoreMember(member, allowFallback, run.control::check);

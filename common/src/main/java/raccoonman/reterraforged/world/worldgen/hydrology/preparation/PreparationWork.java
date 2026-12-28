@@ -21,6 +21,15 @@ public interface PreparationWork {
 	 */
 	default MemoryWaiter waiter() { return MemoryWaiter.NOBODY; }
 
+	/** Solve ordinal for this island, including retries in later flights. */
+	default int attemptNumber() { return 1; }
+
+	/** Memory waits already spent parked in this flight. */
+	default long parkedNanos() { return 0L; }
+
+	/** Monotonic clock excluding scheduler suspension, for refused work. */
+	default long activeNanos() { return System.nanoTime(); }
+
 	boolean cancelled();
 	/** Zero means yield for a probe; an awaiting call returns a positive live worker allowance or throws on cancellation. */
 	int checkpoint(boolean await);

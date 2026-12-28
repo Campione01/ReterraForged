@@ -104,11 +104,16 @@ final class IsometricPreview extends PreviewCanvas {
 		return facts != null;
 	}
 
+	// The projection of every view that is not fitted to an island; it does not depend on the zoom.
+	private FitIslandView.Projection unfitted(int tileSize) {
+		return new FitIslandView.Projection(this.width, this.height, PreviewScale.isometricHalfWidth(this.width, tileSize),
+			PreviewScale.isometricHalfHeight(this.width, tileSize));
+	}
+
 	private void project(PreviewFrame frame) {
 		int tileSize = frame.size();
 		if (!frame.fitted()) {
-			this.projection = new FitIslandView.Projection(this.width, this.height, PreviewScale.isometricHalfWidth(this.width, tileSize),
-				PreviewScale.isometricHalfHeight(this.width, tileSize));
+			this.projection = this.unfitted(tileSize);
 			return;
 		}
 		var facts = shownFacts(this.facts, tileSize, this.panel.coordinator());
@@ -149,8 +154,38 @@ final class IsometricPreview extends PreviewCanvas {
 	PreviewPan.Offset frameOffset() {
 		if (this.frame == null || this.projection == null) return PreviewPan.Offset.NONE;
 		PreviewView view = this.panel.view();
+		if (view.anchor() != null) return this.anchoredOffset(view.anchor());
 		return PreviewPan.isometricOffset(this.projection, this.frame.sampleScale(), this.frame.centerX(), this.frame.centerZ(), view.centerX(), view.centerZ(),
 			this.width, this.height);
+	}
+
+	@Override
+	protected PreviewPan.Lens frameLens() {
+		return PreviewPan.Lens.isometric(this.projection, this.frame.sampleScale(), this.frame.heightScaleFactor(), this.width, this.height);
+	}
+
+	// Asked for only after a turn of the wheel, which leaves Fit.
+	@Override
+	protected PreviewPan.Lens viewLens() {
+		double zoom = this.panel.zoom();
+		return PreviewPan.Lens.isometric(this.unfitted(PreviewTerrain.SIZE), PreviewScale.isometricSampleScale(zoom, this.width), PreviewScale.heightScaleFactor(zoom),
+			this.width, this.height);
+	}
+
+	@Override
+	protected double heightUnder(double mouseX, double mouseY) {
+		if (this.frame == null || this.frame.tile() == null || this.picking == null || this.projection == null) return Double.NaN;
+		int[] raster = PreviewPicking.rasterUnderMouse(mouseX, mouseY, this.getX(), this.getY(), this.frameOffset(), this.width, this.height, this.projection);
+		int picked = this.picking.cellAt(raster[0], raster[1]);
+		if (picked < 0) return Double.NaN;
+		int size = this.frame.size();
+		int x = picked % size, z = picked / size;
+		var grid = this.shownFacts();
+		// As painted: a column stands at its ground, or at the water over it.
+		float height = PreviewFrame.columnHeight(grid, this.frame.tile().lookup(x, z), this.frame.levels(), this.frame.realistic(), x, z);
+		if (grid != null && grid.solid(x, z) != Integer.MIN_VALUE && grid.fluid(x, z) != Integer.MIN_VALUE) height = Math.max(height, this.frame.levels().scale(grid.fluid(x, z)));
+		int lift = NoiseUtil.round(height * this.projection.halfWidth() * 2 * this.frame.heightScaleFactor());
+		return PreviewPicking.heightOnColumn(PreviewPicking.column(this.projection, x - size / 2, z - size / 2, lift), height, raster[1]);
 	}
 
 	@Override

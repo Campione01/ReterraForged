@@ -302,7 +302,9 @@ public final class RiverTable {
             return lay(before, network, input);
         }
         // Only the rows are shared. The reference keeps its own shoulders, index, water and ground.
-        return before.withTableVectors(a.withBoundTable(b.table));
+        var reference = before.withTableVectors(a.withBoundTable(b.table));
+        reference.header.read.poolLips = formed.header.read.poolLips;
+        return reference;
     }
 
     public static StoredForm lay(StoredForm form, List<ChannelNetwork.Stream> rivers, SolveControl control) {
@@ -353,10 +355,14 @@ public final class RiverTable {
                 lease.releaseReserved(PART, scratch);
             }
         }
-        if (typed && RiverPieces.MOUTHS.on()) laid = DryRivers.lay(laid, rivers, control);
-        if (!typed) return laid;
-        laid = RiverSteps.finish(laid);
-        RiverRows.grade(laid.vectors);
+        if (typed) {
+            if (RiverPieces.MOUTHS.on()) laid = DryRivers.lay(laid, rivers, control);
+            laid = RiverSteps.finish(laid);
+            RiverRows.grade(laid.vectors);
+        }
+        // Only finished grades have pool ends. A reader used to test bed contact
+        // earlier in the solve must not supply the finished profile from its cache.
+        laid.header.read.poolLips |= RiverPieces.POOL_LIPS.on();
         return laid;
     }
 

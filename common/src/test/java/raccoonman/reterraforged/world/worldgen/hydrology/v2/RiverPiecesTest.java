@@ -19,7 +19,7 @@ class RiverPiecesTest {
             keys.add(piece.key());
         }
         assertEquals(Set.of("widths", "dryPath", "floors", "fans", "starts", "types", "bends", "levees",
-            "creeks", "lakes", "mouths", "surface", "gorges", "sides", "plants"), keys);
+            "creeks", "lakes", "mouths", "surface", "gorges", "sides", "plants", "poolLips"), keys);
         RiverPieces.check();
         assertTrue(RiverPieces.table());
     }

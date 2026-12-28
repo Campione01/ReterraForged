@@ -349,14 +349,15 @@ final class PreviewPanel {
 		this.requests.released(Util.getMillis());
 	}
 
-	boolean scroll(double scrollY) {
-		return this.zoom.scroll(scrollY);
+	/** A turn of the wheel over the preview, see {@link PreviewZoomSlider#scroll(double, PreviewPan.Anchor, double, double, Supplier)}. */
+	boolean scroll(double scrollY, @Nullable PreviewPan.Anchor under, double x, double y, Supplier<PreviewPan.Lens> after) {
+		return this.zoom.scroll(scrollY, under, x, y, after);
 	}
 
 	/** The player has chosen a block for the spawn. The spawn moves, the picture stays. */
 	void selectSpawn(int x, int z) {
 		if (this.screen.locked()) return;
-		this.view.look(this.view.centerX(), this.view.centerZ());
+		this.view.stay();
 		EditorHydrology.selectSpawn(this.preset(), x, z, this.hydrology::updateDraft, this.coordinator()::drawnIdentity, () -> this.regenerateNow(false));
 		this.settings.spawnSelected();
 		this.updateFit();

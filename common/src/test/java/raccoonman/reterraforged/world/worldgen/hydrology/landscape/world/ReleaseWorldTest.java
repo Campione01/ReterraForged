@@ -196,6 +196,7 @@ class ReleaseWorldTest {
 						var read = opened.island().reader().header().read;
 						assertEquals(!old || producer != RELEASED, read.heldBetweenRivers);
 						assertEquals(!old, read.riverTable);
+						assertEquals(!old, read.poolLips);
 					}
 				}
 				assertEquals(added, ReleaseWorldFixture.addedColumns(session.overlay(), preset, noises), "the new landmass reads as when it was computed");

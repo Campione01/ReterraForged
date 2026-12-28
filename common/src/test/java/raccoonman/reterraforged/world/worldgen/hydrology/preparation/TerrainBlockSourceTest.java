@@ -609,13 +609,17 @@ class TerrainBlockSourceTest {
 			assertTrue(Float.isNaN(source.pointSampler().height(-1, 0)));
 			assertEquals(Float.floatToRawIntBits(raw * 96), Float.floatToRawIntBits(source.height(0, 0)));
 			assertEquals(Double.doubleToRawLongBits(raw * 96.0), Double.doubleToRawLongBits(source.rillBaseHeight(0, 0)));
+			var rill = source.rillSampler();
+			assertTrue(Double.isNaN(rill.at(-1, 0)));
+			assertEquals(Double.doubleToRawLongBits(raw * 96.0), Double.doubleToRawLongBits(rill.at(0, 0)));
 			float[] frame = new float[81];
 			source.prefillFrames(0, 0, 8, 1, 1);
 			source.loadFrame(0, 0, 9, frame);
 			assertEquals(raw * 96, frame[0]);
 			assertEquals(terrainHeight(8, 8) * 96, frame[80]);
 			assertEquals(80, fixture.samples.get());
-			assertEquals(84, pool.pages.drain(pool.sample("consumers"), null, null).costs().rawAlreadyPresent());
+			assertEquals(84 + 1, pool.pages.drain(pool.sample("consumers"), null, null).costs().rawAlreadyPresent(),
+				"one extra hit from the lane's rill sampler");
 			// A delta can claim the offshore column. Neither ownership nor the ordinary raw page supplies its seabed.
 			var sea = new float[2];
 			source.pointSampler().seaHeights(new int[] {-1, 0}, new int[] {0, 0}, 2, sea);

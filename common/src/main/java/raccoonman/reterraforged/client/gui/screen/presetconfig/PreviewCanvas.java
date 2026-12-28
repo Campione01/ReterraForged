@@ -16,8 +16,9 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 
 /**
- * The picture of the land and the hand on it: dragging moves it, a click sets the spawn. The last picture stays until the next one is there.
- * The flat and the 3D one share the view and the land of {@link PreviewPanel}; only the one on display asks for frames.
+ * The picture of the land and the hand on it: dragging moves it, the wheel zooms about the mouse, a click sets the spawn. The last picture
+ * stays until the next one is there. The flat and the 3D one share the view and the land of {@link PreviewPanel}; only the one on display
+ * asks for frames.
  */
 abstract class PreviewCanvas extends Button {
 	// ABGR, as NativeImage stores pixels: a pale yellow that reads on every render mode.
@@ -49,10 +50,7 @@ abstract class PreviewCanvas extends Button {
 	// Of the last frame, whether it has come or not.
 	private RenderMode askedView;
 	private boolean dragging;
-	private double dragStartX;
-	private double dragStartY;
-	private int dragCenterX;
-	private int dragCenterZ;
+	private final PreviewPan.Grip grip = new PreviewPan.Grip();
 
 	protected PreviewCanvas(PreviewPanel panel, String name, long refineMillis) {
 		super(0, 0, 1, 1, CommonComponents.EMPTY, button -> { }, DEFAULT_NARRATION);
@@ -96,6 +94,38 @@ abstract class PreviewCanvas extends Button {
 
 	/** The middle of the view after the mouse has moved this far from where it began at the given one. */
 	protected abstract PreviewPan.Centre dragged(double dx, double dy, int fromX, int fromZ);
+
+	/** How the picture on display lays the land out. */
+	protected abstract PreviewPan.Lens frameLens();
+
+	/** How a picture of the view as it is now lays it out. */
+	protected abstract PreviewPan.Lens viewLens();
+
+	/** The height of the land the picture on display shows under the mouse, NaN beside the land. */
+	protected abstract double heightUnder(double mouseX, double mouseY);
+
+	/** {@link #frameOffset} once the wheel has zoomed. */
+	protected final PreviewPan.Offset anchoredOffset(PreviewPan.Anchor anchor) {
+		PreviewView view = this.panel.view();
+		return PreviewPan.anchoredOffset(this.viewLens(), view.exactX(), view.exactZ(), this.frameLens(), this.frame.centerX(), this.frame.centerZ(), anchor);
+	}
+
+	/** The point of the land the picture on display shows under the mouse; null beside the land and before there is a picture. */
+	@Nullable
+	private PreviewPan.Anchor under(double mouseX, double mouseY) {
+		if (this.frame == null) return null;
+		double height = this.heightUnder(mouseX, mouseY);
+		if (Double.isNaN(height)) return null;
+		return PreviewPan.under(this.frameLens(), this.frame.centerX(), this.frame.centerZ(), this.frameOffset(), this.fromMiddleX(mouseX), this.fromMiddleY(mouseY), height);
+	}
+
+	private double fromMiddleX(double mouseX) {
+		return mouseX - this.getX() - this.width / 2.0D;
+	}
+
+	private double fromMiddleY(double mouseY) {
+		return mouseY - this.getY() - this.height / 2.0D;
+	}
 
 	/** Null beside the land and before there is any. */
 	@Nullable
@@ -222,10 +252,7 @@ abstract class PreviewCanvas extends Button {
 			return place == null ? null : new PreviewPan.Centre(place.worldX(), place.worldZ());
 		});
 		this.dragging = true;
-		this.dragStartX = mouseX;
-		this.dragStartY = mouseY;
-		this.dragCenterX = this.panel.view().centerX();
-		this.dragCenterZ = this.panel.view().centerZ();
+		this.grip.take(mouseX, mouseY, this.panel.view());
 		return true;
 	}
 
@@ -233,8 +260,7 @@ abstract class PreviewCanvas extends Button {
 	public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
 		PreviewCanvas shown = this.panel.shownCanvas();
 		if (button != 0 || !this.dragging || shown.frame == null) return false;
-		PreviewPan.Centre centre = shown.dragged(mouseX - this.dragStartX, mouseY - this.dragStartY, this.dragCenterX, this.dragCenterZ);
-		this.panel.view().look(centre.x(), centre.z());
+		this.grip.drag(mouseX, mouseY, this.panel.view(), shown::dragged, shown::viewLens);
 		this.panel.viewMoved();
 		return true;
 	}
@@ -243,8 +269,7 @@ abstract class PreviewCanvas extends Button {
 	public boolean mouseReleased(double mouseX, double mouseY, int button) {
 		if (button != 0 || !this.dragging) return false;
 		this.dragging = false;
-		PreviewView view = this.panel.view();
-		if (view.centerX() != this.dragCenterX || view.centerZ() != this.dragCenterZ) {
+		if (this.grip.pulled()) {
 			this.panel.viewReleased();
 			return true;
 		}
@@ -260,7 +285,14 @@ abstract class PreviewCanvas extends Button {
 
 	@Override
 	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-		return this.visible && this.isMouseOver(mouseX, mouseY) && this.panel.scroll(scrollY);
+		if (!this.visible || !this.isMouseOver(mouseX, mouseY)) return false;
+		PreviewCanvas shown = this.panel.shownCanvas();
+		// Read before the zoom changes.
+		PreviewPan.Anchor under = shown.under(mouseX, mouseY);
+		double zoom = this.panel.zoom();
+		if (!this.panel.scroll(scrollY, under, this.fromMiddleX(mouseX), this.fromMiddleY(mouseY), shown::viewLens)) return false;
+		if (this.dragging && this.panel.zoom() != zoom) this.grip.again(mouseX, mouseY, this.panel.view());
+		return true;
 	}
 
 	@Override

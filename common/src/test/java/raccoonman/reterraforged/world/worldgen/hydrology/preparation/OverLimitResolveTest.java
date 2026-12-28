@@ -80,8 +80,9 @@ class OverLimitResolveTest {
 	private static void assertOverLimit(LandmassPreparation.Refused refused) {
 		assertEquals(LandmassPreparation.FailureKind.TOO_LARGE, refused.kind(), refused.toString());
 		assertEquals(Scope.WORLD, refused.scope());
-		assertEquals(LandmassPreparation.OVER_LIMIT_MESSAGE, refused.message());
-		assertEquals(CanonicalLandmassResolver.Limits.PRODUCTION, refused.identityLimits());
+		var limits = CanonicalLandmassResolver.Limits.BEFORE_LARGE_LANDMASSES;
+		assertEquals(LandmassPreparation.overLimitMessage(limits), refused.message());
+		assertEquals(limits, refused.identityLimits());
 	}
 
 	private static LandmassPreparation.Resolution resolve(LandmassPreparation preparation, int x, int z) {

@@ -43,6 +43,7 @@ final class LandGrid {
 	private final AtomicInteger passes = new AtomicInteger();
 	private final AtomicBoolean failureReported = new AtomicBoolean();
 	private volatile @Nullable Executor pool;
+	volatile @Nullable LandHeights heights;
 	private volatile int ring = 1;
 	/** Test hook: runs on the storing thread after each word update of a stored bit, so a test can look between the two. */
 	static volatile @Nullable Runnable afterWordStored;
@@ -61,7 +62,10 @@ final class LandGrid {
 	long terrainSamples() { return this.terrainSamples.sum(); }
 	int tileCount() { return this.tiles.size(); }
 	long retainedBytes() { return 64L + TILE_BYTES * this.tiles.size(); }
-	void clear() { this.tiles.clear(); }
+	void clear() {
+		this.heights = null;
+		this.tiles.clear();
+	}
 
 	/** One caller's last tile: node searches and connection checks walk tile by tile, so most lookups skip the shared map. */
 	static final class Cursor {
@@ -155,7 +159,7 @@ final class LandGrid {
 		boolean taken = false;
 		this.passes.incrementAndGet();
 		try {
-			workers.execute(new Fill(tile, this, terrain));
+			workers.execute(new Fill(tile, this, terrain, workers instanceof LandSamplers pool ? pool : null));
 			return taken = true;
 		} catch (RejectedExecutionException closing) {
 			return false;
@@ -191,7 +195,14 @@ final class LandGrid {
 		private final LandGrid grid;
 		private final TerrainSurfaceSampler terrain;
 
-		Fill(Tile tile, LandGrid grid, TerrainSurfaceSampler terrain) { this.tile = tile; this.grid = grid; this.terrain = terrain; }
+		private final @Nullable LandSamplers pool;
+
+		Fill(Tile tile, LandGrid grid, TerrainSurfaceSampler terrain, @Nullable LandSamplers pool) {
+			this.tile = tile;
+			this.grid = grid;
+			this.terrain = terrain;
+			this.pool = pool;
+		}
 
 		@Override
 		public void dropped() {
@@ -221,10 +232,12 @@ final class LandGrid {
 			long sampled = 0;
 			this.tile.running = true;
 			try {
-				var columns = LandColumns.of(this.terrain);
-				int[] x = new int[LandColumns.MOST], z = new int[LandColumns.MOST];
-				boolean[] land = new boolean[LandColumns.MOST];
-				long[] asked = new long[LandColumns.MOST / Long.SIZE];
+				var pass = this.pool == null ? new LandSamplers.Pass(this.terrain) : this.pool.borrow(this.terrain);
+				int[] x = pass.x, z = pass.z;
+				boolean[] land = pass.land;
+				long[] asked = pass.asked;
+				var heights = this.grid.heights;
+				var page = heights == null ? null : heights.page();
 				for (int word = 0; word < WORDS; word += asked.length) {
 					if (Thread.currentThread().isInterrupted()) return;
 					int count = 0;
@@ -237,7 +250,7 @@ final class LandGrid {
 						}
 					}
 					if (count == 0) continue;
-					columns.read(x, z, count, land);
+					pass.columns.read(x, z, count, land, page);
 					sampled += count;
 					for (int k = 0, at = 0; k < asked.length; k++) {
 						long dry = 0;
@@ -245,6 +258,8 @@ final class LandGrid {
 						this.tile.store(word + k, asked[k], dry);
 					}
 				}
+				if (page != null) heights.publish(this.tile.tx, this.tile.tz, page);
+				if (this.pool != null) this.pool.release(pass);
 				filled = true;
 			} catch (CancellationException stopped) {
 				// Whoever withdrew the work knows that it did, and a caller that still needs these bits samples them itself.

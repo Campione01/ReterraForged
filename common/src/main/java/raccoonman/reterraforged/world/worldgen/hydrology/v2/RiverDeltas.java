@@ -191,13 +191,13 @@ public final class RiverDeltas {
     }
 
     /** The nodes and the columns of all deltas and the work on some of them. When the columns are packed, no work is left. */
-    private static long bytes(long nodes, long columns, long work) { return nodes + columns + Math.max(work, columns); }
+    static long bytes(long nodes, long columns, long work) { return nodes + columns + Math.max(work, columns); }
 
     /** What a delta takes while it is made. */
-    private static long workBytes(double reach) { return DeltaSea.squareBytes(reach) + DeltaLand.bytes(reach, MOST_ARMS); }
+    static long workBytes(double reach) { return DeltaSea.squareBytes(reach) + DeltaLand.bytes(reach, MOST_ARMS); }
 
     /** Its columns, from when they are laid to when all are packed. */
-    private static long columnBytes(double reach) {
+    static long columnBytes(double reach) {
         double across = 2 * (ARMS_PER_REACH * reach + NEAR_BLOCKS) / DeltaColumns.CELL;
         return (long) (across * across) * (2L * DeltaColumns.COLUMNS + 96);
     }
@@ -243,14 +243,12 @@ public final class RiverDeltas {
         var members = new LinkedHashMap<Integer, List<Integer>>();
         for (int d = 0; d < count; d++) members.computeIfAbsent(group[d], g -> new ArrayList<>()).add(d);
         var groups = new ArrayList<>(members.values());
-        int lanes = count == 0 ? 0 : lanes(account, Math.min(groups.size(), Math.max(1, in.erosion.threads)));
-        report.put("sideBySide", lanes);
+        int most = Math.min(groups.size(), Math.max(1, in.erosion.threads));
+        var batches = DeltaBatches.reserve(account, found, most, in.spacing, kept.bytes());
         // Whose the sea is can be asked on this thread only.
         var seas = new DeltaSea[count];
         for (int d = 0; d < count; d++) seas[d] = new DeltaSea(in, mouths, found.get(d));
         var made = new Made[count];
-        var planes = new DeltaSquares.Planes[lanes];
-        Arrays.setAll(planes, lane -> new DeltaSquares.Planes());
         var earlier = new DeltaColumns.Builder[groups.size()];
         Arrays.setAll(earlier, g -> new DeltaColumns.Builder());
         int longest = groups.stream().mapToInt(List::size).max().orElse(0);
@@ -259,14 +257,14 @@ public final class RiverDeltas {
             for (int round = 0; round < longest; round++) {
                 int member = round;
                 int[] left = IntStream.range(0, groups.size()).filter(g -> groups.get(g).size() > member).toArray();
-                RiverWork.longest(rows, lanes, left.length, task -> (int) Math.ceil(found.get(groups.get(left[task]).get(member)).reach()), (lane, task) -> {
+                batches.run(rows, left.length, task -> found.get(groups.get(left[task]).get(member)).reach(), (planes, task) -> {
                     int g = left[task], d = groups.get(g).get(member);
-                    made[d] = make(planes[lane], found.get(d), seas[d], earlier[g]);
+                    made[d] = make(planes, found.get(d), seas[d], earlier[g]);
                     seas[d] = null;
                     if (made[d].columns != null) earlier[g].lay(made[d].columns);
                 });
             }
-            Arrays.fill(planes, null);
+            report.put("sideBySide", batches.sideBySide());
             Arrays.fill(earlier, null);
             var all = join(group, made);
             in.control.check();
@@ -291,27 +289,6 @@ public final class RiverDeltas {
             if (RiverPieces.TYPES.on()) report.put("sealedBanks", all.sealBanks(reader));
             var columns = all.build(form.vectors.table != null);
             return columns == null ? form : form.withDeltas(columns, ownedBelow(columns));
-        }
-    }
-
-    /** Side by side as many as the owner of the memory gives room for. */
-    private int lanes(Account account, int most) {
-        long nodes = kept.bytes(), columns = 0L;
-        long[] work = new long[found.size()];
-        for (int d = 0; d < work.length; d++) {
-            double reach = found.get(d).reach();
-            work[d] = workBytes(reach);
-            nodes += DeltaSea.nodeBytes(in.spacing, reach);
-            columns += columnBytes(reach);
-        }
-        Arrays.sort(work);
-        for (int lanes = most; ; lanes--) {
-            long working = 0L;
-            for (int k = 0; k < lanes; k++) working += work[work.length - 1 - k];
-            long bytes = bytes(nodes, columns, working + RiverWork.bytes(found.size()));
-            if (lanes == 1) account.take(bytes);
-            else if (!account.takeIfFree(bytes)) continue;
-            return lanes;
         }
     }
 

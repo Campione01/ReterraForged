@@ -472,6 +472,7 @@ final class ColumnComposer {
                     bestT = tt;
                     bestD = d;
                     bestHw = hw;
+                    if (nd < 1.0) out.channelWidth = w;
                 }
             }
             if (waterDistance && d - hw < channelDistance) channelDistance = Math.max(0.0, d - hw);
@@ -584,11 +585,17 @@ final class ColumnComposer {
         // Revision 4: within a bend run the level is the run's downstream one; near a vertex a block on the inner side
         // projects behind its downstream neighbour, and a sloped level there would rise from one block to the next.
         double wl = r.effectiveLevel(q, t);
-        double bed;
-        if (v.table != null && (r.kindAt == null || r.kindAt[q] == ChannelVectors.KIND_ACTIVE)) {
-            if (RiverSection.classify(r, q, t, x, z, base, wl, nd, out)) return;
+        byte kind = r.kindAt == null ? ChannelVectors.KIND_ACTIVE : r.kindAt[q];
+        int stream = r.streamOf(q);
+        out.stream = stream;
+        double at = 0, across = 0, bed;
+        if (v.table != null && kind == ChannelVectors.KIND_ACTIVE) {
+            // A notch can move the water station. The pool follows the original section.
+            at = RiverSection.row(v, r.arcAt, stream, q, t);
+            across = RiverSection.offset(v, q, t, x, z);
+            if (RiverSection.classify(r, q, t, x, z, base, wl, nd, at, across, out)) return;
             wl = out.water;
-            bed = LakeEnds.poolBed(r, q, t, x, z, out);
+            bed = LakeEnds.poolBed(r, q, t, at, across, out);
         } else bed = RiverSection.bed(r, q, t, wl, nd * nd);
         // Revision 4: where the composed ground lies below the water (a mouth over a deeper sea or lake floor), the bed
         // follows that ground instead of raising it.
@@ -597,16 +604,16 @@ final class ColumnComposer {
             if (ColumnClass.place(out.columnClass) == ColumnClass.PLACE_BAR) bed = Math.max(bed, wl - 1.0);
             else {
                 bed = RiverSill.floor(bed, wl, out.columnClass);
-                bed = RiverJoin.bed(r, r.streamOf(q), q, t, x, z, nd, wl, bed);
+                if (r.rp.poolLips && kind == ChannelVectors.KIND_ACTIVE) {
+                    bed = PoolLips.bed(r, stream, at, across, out.channelWidth, wl, bed);
+                }
+                bed = RiverJoin.bed(r, stream, q, t, x, z, nd, wl, bed);
             }
         }
         bed = LakeEnds.arrival(r, q, t, nd * nd, wl, bed, (out.shape & LAKE_NEAR) == 0 ? Double.NaN : out.plannedHeight, out);
-        byte kind = r.kindAt == null ? ChannelVectors.KIND_ACTIVE : r.kindAt[q];
         wetted(out, base, bed, wl, kind == ChannelVectors.KIND_ACTIVE ? BlockSample.CHANNEL
             : kind == ChannelVectors.KIND_OXBOW ? BlockSample.OXBOW
             : kind == ChannelVectors.KIND_WETLAND ? BlockSample.WETLAND : BlockSample.OPEN_BRANCH);
-        out.channelWidth = RiverSection.width(v, q, t);
-        out.stream = r.streamOf(q);
         if (out.pointDetail) {
             if (v.table != null && kind == ChannelVectors.KIND_ACTIVE) chosenGeometry(out, out.waterSegment, out.waterParameter);
             else chosenGeometry(out, q, t);

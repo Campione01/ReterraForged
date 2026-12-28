@@ -26,6 +26,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SolveBatches;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.fast.FastPreparation;
+
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LiveRowParallelTest {
     @Test
@@ -402,6 +405,20 @@ class LiveRowParallelTest {
         }
         assertEquals(List.of(0), seen);
         assertTrue(coordinatorCalls.get() >= 3, "the coordinator reached the top of its loop with the worker still running");
+    }
+
+    @Test
+    void quickTributariesLeaveWaitingCheckpointsToTheCoordinator() {
+        var control = new TestControl(4);
+        var land = QuickSolveMemoryTest.hollows(224, false, 4, control);
+        // Give the small catchments tributaries long enough to need a fitted approach.
+        land.network.areaChannel = 8_000;
+        var input = new HydrologyInput(land.originX, land.originZ, land.spacing, land.width, land.height, land.seaLevel,
+            land.baseElevation, land.nodeKind, land.owned, land.erodibility, land.rain, land.erosion, land.network, land.read,
+            control, SolveBatches.of(control), HydrologyInput.BoundaryMode.OWNED_DIVIDE);
+        var rivers = FastPreparation.solveDetailed(input).network().streams;
+        assertTrue(control.workerProbes.get() > 0);
+        assertTrue(rivers.stream().anyMatch(s -> s.receivingStream >= 0 && s.joinStation >= 0));
     }
 
     @Test

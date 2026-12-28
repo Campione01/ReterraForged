@@ -2,22 +2,97 @@ package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer.NamedArray;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFactsStreamTest;
 
 class VectorStreamLimitsTest {
 	private static final ArtifactCompressionRegistry CODECS = HydrologyArtifactCodecs.production();
 	private static final VectorsArtifactSerializer SERIALIZER = new VectorsArtifactSerializer();
 	private static final ArtifactKey KEY = new ArtifactKey(ArtifactKind.VECTORS, VectorsArtifactSerializer.SEMANTIC_VERSION,
 		ArtifactFingerprint.hashUtf8("compressed-vector-limits"));
+
+	@Test
+	void allPrimitiveArraysKeepTheScalarBlocksAndCompressedFile(@TempDir Path directory) throws IOException {
+		int n = (32 << 10) + 11;
+		int[] ints = new int[n];
+		short[] shorts = new short[n];
+		float[] floats = new float[n];
+		double[] doubles = new double[n];
+		long[] longs = new long[n];
+		for (int i = 0; i < n; i++) {
+			ints[i] = i * -104729;
+			shorts[i] = (short) ints[i];
+			floats[i] = i % 2 == 0 ? i * -0.25f : i;
+			doubles[i] = i % 2 == 0 ? i * -0.125 : i;
+			longs[i] = ((long) ints[i] << 32) | i;
+		}
+		floats[1] = Float.intBitsToFloat(0xffc01234);
+		doubles[n - 1] = Double.longBitsToDouble(0x7ff8000012345678L);
+		var vectors = new VectorsArtifactSerializer.Vectors("c".repeat(RasterContainer.DOMAIN_ID_LENGTH),
+			ArtifactFingerprint.hashUtf8("raster"), List.of(new NamedArray("indices", ints), new NamedArray("empty", new long[0]),
+				new NamedArray("shorts", shorts), new NamedArray("depth", floats), new NamedArray("bytes", new byte[2 * n]),
+				new NamedArray("heights", doubles), new NamedArray("keys", longs)));
+		var scalar = new Blocks();
+		var bulk = new Blocks();
+		int capacity = 64 << 10;
+		try (var reference = new DataOutputStream(new BufferedOutputStream(scalar, capacity));
+				var output = VectorBuffer.dataOutput(new VectorBuffer(bulk, capacity))) {
+			SERIALIZER.writeArrays(vectors, reference, 0);
+			SERIALIZER.writeArrays(vectors, output, 0);
+			assertEquals(reference.size(), output.size());
+			assertEquals(scalar.lengths, bulk.lengths);
+		}
+		assertEquals(scalar.lengths, bulk.lengths);
+		assertArrayEquals(scalar.toByteArray(), bulk.toByteArray());
+
+		var value = new AdaptiveSegments.Value(vectors, AdaptiveFactsStreamTest.ownership(3));
+		var deflate = CODECS.require(CompressionCodec.DEFLATE);
+		byte[] expected = ArtifactEnvelope.encode(KEY, AdaptiveSegments.CURRENT.serialize(value), deflate, ArtifactLimits.TEST);
+		var store = new HydrologyArtifactStore(directory, ArtifactLimits.TEST, CODECS, CompressionCodec.DEFLATE);
+		store.write(KEY, value, AdaptiveSegments.checking(value.facts(), StoredFormFiles.GrantObserver.NONE));
+		assertArrayEquals(expected, Files.readAllBytes(store.directory().resolve(KEY.fileName())));
+	}
+
+	@Test
+	void failedBlockKeepsTheScalarCountAndCause() {
+		var failure = new IOException("sink rejected the block");
+		var sink = new OutputStream() {
+			@Override public void write(int b) throws IOException { throw failure; }
+		};
+		var vectors = new VectorsArtifactSerializer.Vectors("c".repeat(RasterContainer.DOMAIN_ID_LENGTH),
+			ArtifactFingerprint.hashUtf8("raster"), List.of(new NamedArray("heights", new double[100])));
+		var scalar = new DataOutputStream(new BufferedOutputStream(sink, 257));
+		var bulk = VectorBuffer.dataOutput(new VectorBuffer(sink, 257));
+		assertSame(failure, assertThrows(IOException.class, () -> SERIALIZER.writeArrays(vectors, scalar, 0)));
+		assertSame(failure, assertThrows(IOException.class, () -> SERIALIZER.writeArrays(vectors, bulk, 0)));
+		assertEquals(scalar.size(), bulk.size());
+	}
+
+	private static final class Blocks extends ByteArrayOutputStream {
+		final List<Integer> lengths = new ArrayList<>();
+
+		@Override public void write(byte[] bytes, int offset, int length) {
+			this.lengths.add(length);
+			super.write(bytes, offset, length);
+		}
+	}
 
 	@Test
 	void onlyCurrentDeflateVectorsGetTheLargerPreviewLimit() throws IOException {

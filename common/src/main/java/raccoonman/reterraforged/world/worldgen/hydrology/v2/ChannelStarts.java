@@ -42,7 +42,10 @@ public final class ChannelStarts {
     public static void prepare(HydrologyInput in, ErosionState state, FlowRouting flow, boolean pruneDrySinks) {
         if (!RiverPieces.STARTS.on()) return;
         if (state.starts == null) state.starts = new ChannelStarts(in, true);
-        state.starts.rebuild(state, flow, in.control, pruneDrySinks);
+        // The first selection identifies channels. A diverted reach may lose its last channel donor.
+        do {
+            state.starts.rebuild(state, flow, in.control, pruneDrySinks);
+        } while (ChannelCrossings.join(state, flow, state.starts.marked, in.control));
     }
 
     void rebuild(ErosionState state, FlowRouting flow, SolveControl control) {

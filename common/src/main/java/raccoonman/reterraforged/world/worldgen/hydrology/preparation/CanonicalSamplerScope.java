@@ -107,7 +107,8 @@ final class CanonicalSamplerScope {
 				this::granted);
 			this.slots = wanted;
 			this.priority = state.threadPriority();
-			this.topology.samplingPool(this.pool, 0);
+			// Start the next coarse frontier before its first connection asks for an exact sample.
+			this.topology.samplingPool(this.pool, this.topology.landBits().heights() == null ? 0 : 1);
 			if (this.trace != null) this.trace.attached(wanted);
 			return;
 		}

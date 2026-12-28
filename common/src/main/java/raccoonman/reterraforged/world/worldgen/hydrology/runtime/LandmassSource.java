@@ -224,6 +224,12 @@ public interface LandmassSource extends AutoCloseable {
 		/** Who waits for this computation now. */
 		default MemoryWaiter waiter() { return MemoryWaiter.NOBODY; }
 
+		/** Solve ordinal for this island, including retries in later flights. */
+		default int attemptNumber() { return 1; }
+
+		/** Memory waits already spent parked in this flight. */
+		default long parkedNanos() { return 0L; }
+
 		/** The node budget the lattice is planned with: the exploration quality when the computation started. */
 		int nodeBudget();
 

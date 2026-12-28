@@ -8,8 +8,9 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRun
 
 /**
  * The shaping identity in the worlds of the releases 0.0.9, producer {@link StoredFormFiles#BANK_AND_LAKE_PROD_ALGORITHM_VERSION},
- * 0.0.10, producer {@link StoredFormFiles#NATURAL_RIVERS_PROD_ALGORITHM_VERSION}, and 0.0.11, producer
- * {@link StoredFormFiles#RIVER_DELTAS_PROD_ALGORITHM_VERSION}.
+ * 0.0.10, producer {@link StoredFormFiles#NATURAL_RIVERS_PROD_ALGORITHM_VERSION}, 0.0.11 and 0.0.12, producers
+ * {@link StoredFormFiles#RIVER_DELTAS_PROD_ALGORITHM_VERSION} and {@link StoredFormFiles#COMPACT_FILES_PROD_ALGORITHM_VERSION},
+ * and 0.0.13-dev.1, producer {@link StoredFormFiles#RIVER_KINDS_PROD_ALGORITHM_VERSION}.
  * <p>
  * Frozen: the fields, their order, the mapping version, the rock constants and the river rules are those
  * {@link CanonicalSettingsFingerprint} had in those releases. It must not follow them when they change, or those worlds are refused as
@@ -20,6 +21,10 @@ final class ReleasedSettingsFingerprint {
 	private static final int FIXED_BYTES = 4 * Integer.BYTES + 3 * Double.BYTES;
 	private static final String ROCK = "\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\"";
 	private static final String RIVERS = ",\"naturalCourses\":true,\"naturalReceivers\":true";
+	private static final String DELTAS = ROCK + RIVERS + ",\"riverDeltas\":true";
+	private static final String KINDS = DELTAS + ",\"widths\":true,\"dryPath\":true,\"floors\":true,\"fans\":true,\"starts\":true"
+		+ ",\"types\":true,\"bends\":true,\"levees\":true,\"creeks\":true,\"lakes\":true,\"mouths\":true"
+		+ ",\"surface\":true,\"gorges\":true,\"sides\":true,\"plants\":true";
 
 	private ReleasedSettingsFingerprint() {
 	}
@@ -30,8 +35,11 @@ final class ReleasedSettingsFingerprint {
 	/** The identity in the worlds of 0.0.10. */
 	static ArtifactFingerprint ofNaturalRivers(FluvialErosionSettings settings) { return of(settings, ROCK + RIVERS); }
 
-	/** The identity in the worlds of 0.0.11. */
-	static ArtifactFingerprint ofRiverDeltas(FluvialErosionSettings settings) { return of(settings, ROCK + RIVERS + ",\"riverDeltas\":true"); }
+	/** The identity in the worlds of 0.0.11 and 0.0.12. */
+	static ArtifactFingerprint ofRiverDeltas(FluvialErosionSettings settings) { return of(settings, DELTAS); }
+
+	/** The release enabled all fifteen pieces, in this order, independent of the active build's switches. */
+	static ArtifactFingerprint ofRiverKinds(FluvialErosionSettings settings) { return of(settings, KINDS); }
 
 	private static ArtifactFingerprint of(FluvialErosionSettings settings, String rules) {
 		String text = "round6=" + settings.landscapeAge + "/" + settings.sedimentTicks + "/" + settings.meanderTicks + "/" + settings.historyTicks

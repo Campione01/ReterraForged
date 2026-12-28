@@ -55,6 +55,13 @@ final class PreviewPicking {
 		return new Column(projection.left(dx, dz), ground - lift, ground, projection.halfWidth(), projection.halfHeight());
 	}
 
+	/** How high on a painted column of this {@code height} the raster row {@code y} lies: its top face, or part of the way up its side. */
+	static double heightOnColumn(Column column, double height, int y) {
+		int lift = column.ground() - column.top();
+		if (lift <= 0 || y < column.top() + column.blockHeight()) return height;
+		return height * Math.max(0, Math.min(lift, column.ground() + column.halfHeight() - y)) / lift;
+	}
+
 	/** Records the column as painted, over whatever an earlier cell left there. */
 	void paint(Column column, int cell) {
 		this.fill(column.left(), column.top(), column.left() + column.blockWidth(), column.top() + column.blockHeight(), cell);

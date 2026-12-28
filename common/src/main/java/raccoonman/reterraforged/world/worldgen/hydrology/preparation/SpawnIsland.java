@@ -65,7 +65,7 @@ public final class SpawnIsland implements RTFClimateSampler.SpawnLand {
 
 	/** Owners from a resolver scope over a topology others share, such as the preparation's: whichever floods a region first, the rest reuse it. */
 	public SpawnIsland(TerrainSurfaceSampler sampler, long seed, IslandDomainFingerprint fingerprint, BlockPos center, CanonicalLandmassResolver.SharedCache topology) {
-		this(sampler, center, () -> resolving(new CanonicalLandmassResolver().scope(IslandDomainResolver.Request.create(seed, fingerprint, center.getX(), center.getZ(), sampler), topology)));
+		this(sampler, center, () -> resolving(topology.resolver().scope(IslandDomainResolver.Request.create(seed, fingerprint, center.getX(), center.getZ(), sampler), topology)));
 	}
 
 	/** Owners from a world's landmass source; the landmass is the one its store seeded first, when it has one. */

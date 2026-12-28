@@ -248,6 +248,7 @@ class PreparationDomainsTest {
 			assertEquals(new FluvialPreparationRefusedException.Forecast(9216, 8192, true), message.forecast());
 			warnings.assertReading("DOMAIN", 256 * mib, 0L);
 			warnings.assertCollection(true);
+			warnings.assertSuffix("unresolved", 0, 0, 0, 1024 * mib, 0, "0.000");
 		}
 	}
 
@@ -339,6 +340,12 @@ class PreparationDomainsTest {
 
 		void assertCollection(boolean requested) {
 			assertTrue(this.messages.getFirst().contains("collectionRequested=" + requested), this.messages::toString);
+		}
+
+		void assertSuffix(String id, int x, int z, int attempt, long reserved, long waited, String discarded) {
+			String fields = " landmassId=" + id + " x=" + x + " z=" + z + " attempt=" + attempt
+				+ " reservedByOthersBytes=" + reserved + " waitedMillis=" + waited + " discardedSeconds=" + discarded;
+			assertTrue(this.messages.getFirst().endsWith(fields), this.messages::toString);
 		}
 
 		@Override public void close() {

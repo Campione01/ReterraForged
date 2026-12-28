@@ -82,14 +82,7 @@ final class CourseNeighbours {
             double[] along = ChannelNetwork.arc(rows);
             double arm = 0;
             receiver[k] = river.receiver();
-            ledFrom[k] = Double.POSITIVE_INFINITY;
-            if (river.tail() >= 0) {
-                meetsFrom[k] = ledFrom[k] = along[river.tail()];
-            } else if (receiver[k] >= 0) {
-                double width = rivers.get(receiver[k]).rows()[CourseLine.WIDTH][river.join()];
-                meetsFrom[k] = along[river.mouth()] - rules.mouth(width);
-                taper[k] = CourseRules.MOUTH_TAPER_WIDTHS * width;
-            }
+            approach(k, rivers, rules, along, 0);
             for (int i = 0; i < along.length; i++) {
                 int v = start[k] + i;
                 riverOf[v] = k;
@@ -130,6 +123,29 @@ final class CourseNeighbours {
         if (vertices > 0) grant.accept(columns + 2 * prefix + AdaptiveLeaves.arrayBytes(4L * entries));
         cellBand = new int[entries];
         eachCell(ends.clone(), cellBand);
+    }
+
+    private void approach(int k, List<RiverCourses.River> rivers, CourseRules rules, double[] along, int offset) {
+        var river = rivers.get(k);
+        ledFrom[k] = Double.POSITIVE_INFINITY;
+        if (river.tail() >= 0) {
+            meetsFrom[k] = ledFrom[k] = along[offset + river.tail()];
+        } else if (receiver[k] >= 0) {
+            double width = rivers.get(receiver[k]).rows()[CourseLine.WIDTH][river.join()];
+            meetsFrom[k] = along[offset + river.mouth()] - rules.mouth(width);
+            taper[k] = CourseRules.MOUTH_TAPER_WIDTHS * width;
+        }
+    }
+
+    /** A refusal changes the holds and the start of an approach. The indexed input chords stay put. */
+    void keep(List<RiverCourses.River> rivers, BitSet affected, CourseRules rules) {
+        for (int k = affected.nextSetBit(0); k >= 0; k = affected.nextSetBit(k + 1)) {
+            var river = rivers.get(k);
+            approach(k, rivers, rules, arc, start[k]);
+            for (int i = 0; i < river.mouth(); i++) {
+                still.set(start[k] + i, river.held().get(i) && river.held().get(i + 1));
+            }
+        }
     }
 
     /** Increase of the boxes of this river after the banks moved, in blocks on either coordinate. */

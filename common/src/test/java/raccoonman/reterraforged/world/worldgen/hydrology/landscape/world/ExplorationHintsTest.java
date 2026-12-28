@@ -17,6 +17,8 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.google.common.collect.ImmutableList;
+
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.commands.LocateCommand;
@@ -24,7 +26,10 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.animal.Pig;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -51,6 +56,23 @@ import sun.misc.Unsafe;
  * the server thread waited, how often a player in a portal asks, and that a hint that fails never fails the game.
  */
 class ExplorationHintsTest {
+
+	@Test
+	void onlyAnotherPlayerDrivingSuppliesThePassengersCourse() throws Exception {
+		TestContexts.bootstrapMinecraft();
+		var player = allocate(ServerPlayer.class);
+		assertTrue(RealisticExploration.needsOwnCourse(player, null));
+
+		var boat = allocate(Boat.class);
+		set(Entity.class, boat, "passengers", ImmutableList.of(player));
+		assertTrue(RealisticExploration.needsOwnCourse(player, boat));
+		set(Entity.class, boat, "passengers", ImmutableList.of(allocate(ServerPlayer.class), player));
+		assertFalse(RealisticExploration.needsOwnCourse(player, boat));
+		set(Entity.class, boat, "passengers", ImmutableList.of());
+		assertTrue(RealisticExploration.needsOwnCourse(player, boat));
+		set(Entity.class, boat, "passengers", ImmutableList.of(allocate(Pig.class), player));
+		assertTrue(RealisticExploration.needsOwnCourse(player, boat));
+	}
 
 	@Test
 	void velocitiesComeFromPositionsASecondApartAndAJumpIsNoTravel() {

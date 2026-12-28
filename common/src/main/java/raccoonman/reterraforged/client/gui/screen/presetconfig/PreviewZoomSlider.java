@@ -1,7 +1,9 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
+import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.network.chat.Component;
@@ -71,8 +73,24 @@ final class PreviewZoomSlider extends Slider {
 		return true;
 	}
 
+	/**
+	 * A turn of the wheel over a picture, the mouse (x, y) widget pixels from its middle on the point {@code under}, null beside the land.
+	 * Where the zoom moves, that point stays under the mouse; beside the land the middle stays. {@code after} is asked for the lens of the
+	 * view once it has the new zoom.
+	 */
+	boolean scroll(double scrollY, @Nullable PreviewPan.Anchor under, double x, double y, Supplier<PreviewPan.Lens> after) {
+		double previous = this.getValue();
+		if (!this.scroll(scrollY)) return false;
+		if (this.getValue() == previous) return true;
+		if (under == null) this.view.zoomedAboutMiddle();
+		else this.view.zoomedAbout(under, x, y, after.get());
+		return true;
+	}
+
 	private void manualZoom(double previous) {
+		boolean moved = this.getValue() != previous;
+		if (moved) this.view.forgetAnchor();
 		// Vanilla skips its change callback at a clamped value, but the first zoom gesture still leaves Fit.
-		if (this.view.fit.manualZoom() || this.getValue() != previous) this.requests.changed(this.clock.getAsLong());
+		if (this.view.fit.manualZoom() || moved) this.requests.changed(this.clock.getAsLong());
 	}
 }

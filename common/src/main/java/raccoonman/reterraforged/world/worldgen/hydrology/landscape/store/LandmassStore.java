@@ -113,8 +113,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * continents, whether the lattice encloses the landmass) comes from the caller again.
  * <p>
  * Unsealed stores support the Decision 19 development migration that drops older seeds and discards older explored entries.
- * Players' worlds are sealed. They keep every entry: a world of the release 0.0.9 stays as that release stored it, and landmasses
- * of this build are added beside the old ones; any other older producer is refused.
+ * Players' worlds keep the entries of each supported release. New landmasses use the current producer
+ * alongside those older entries without rewriting the seal.
  */
 public final class LandmassStore {
 	/** Layout 5 binds the imported world record to its exact transport identity and producer. */
@@ -244,6 +244,7 @@ public final class LandmassStore {
 
 	private final Path root, directory;
 	private final FluvialRepository.Identity identity, writer;
+	private final @Nullable FluvialRepository.Identity riverKinds;
 	private final WorldRecord world;
 	private final HydrologyArtifactStore artifacts;
 	private final Consumer<String> warn;
@@ -275,12 +276,13 @@ public final class LandmassStore {
 	private final Set<String> staleRasters = ConcurrentHashMap.newKeySet();
 
 	private LandmassStore(Path root, FluvialRepository.Identity identity, WorldRecord world, HydrologyArtifactStore artifacts, Consumer<String> warn,
-		EntryAdmission admission, FluvialRepository.Identity writer) {
+		EntryAdmission admission, FluvialRepository.Identity writer, @Nullable FluvialRepository.Identity riverKinds) {
 		this.root = root;
 		this.directory = activeDirectory(root, world);
 		this.identity = identity;
 		this.world = world;
 		this.writer = writer;
+		this.riverKinds = riverKinds;
 		this.artifacts = artifacts;
 		this.warn = warn;
 		this.admission = admission;
@@ -586,7 +588,7 @@ public final class LandmassStore {
 		return openSealed(storeRoot, expectedDomain, producer -> producer == StoredFormFiles.PROD_ALGORITHM_VERSION ? current : null, warn);
 	}
 
-	/** Project both the producer of the immutable seal and the producer writing new land. */
+	/** Project the seal and each subsequent producer that wrote landmasses with its own keys. */
 	public static LandmassStore openSealed(Path storeRoot, IslandDomainFingerprint expectedDomain, IntFunction<World> identities,
 		Consumer<String> warn) throws FluvialOverlayUnavailableException {
 		return openStore(storeRoot, null, Objects.requireNonNull(expectedDomain), Objects.requireNonNull(identities), warn, EntryAdmission.SHARED, Map.of());
@@ -787,7 +789,11 @@ public final class LandmassStore {
 			requireSealedIdentity(world, carried, projection.transport(), where);
 			var active = world.prodAlgorithmVersion() == StoredFormFiles.PROD_ALGORITHM_VERSION ? projection
 				: identities.apply(StoredFormFiles.PROD_ALGORITHM_VERSION);
-			LandmassStore store = construct(storeRoot, carried, world, warn, admission, active.repository());
+			// A world begun before river kinds may also hold land explored in 0.0.13-dev.1.
+			var kinds = world.prodAlgorithmVersion() < StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION
+				? identities.apply(StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION) : projection;
+			LandmassStore store = construct(storeRoot, carried, world, warn, admission, active.repository(),
+				kinds == null ? null : kinds.repository());
 			store.requireCanonicalIdentityOnce(carried, Objects.requireNonNull(expectedDomain));
 			store.requireNoNewerProducer(where);
 			store.recoverPendingCommits(where);
@@ -804,15 +810,15 @@ public final class LandmassStore {
 			var oldIdentity = new FluvialRepository.Identity(expected.seed(), world.inputFingerprint(), expected.settingsFingerprint(),
 				expected.unitsPerNormalized(), expected.seaLevel());
 			requireIdentity(world, oldIdentity, where);
-			LandmassStore oldStore = construct(storeRoot, oldIdentity, world, warn, admission, oldIdentity);
+			LandmassStore oldStore = construct(storeRoot, oldIdentity, world, warn, admission, oldIdentity, oldIdentity);
 			oldStore.verifyTerrainPredecessor(predecessorDomain, where);
 			world = oldStore.publishTerrainMigration(expected.inputFingerprint(), recordFile, where);
 		}
 		requireTerrainIdentity(world, expected, where);
 		if (expectedDomain == null) requireSettingsIdentity(world, expected, where);
-		LandmassStore store = construct(storeRoot, expected, world, warn, admission, expected);
+		LandmassStore store = construct(storeRoot, expected, world, warn, admission, expected, expected);
 		WorldRecord current = store.dropStaleSeeds(where);
-		if (current != world) store = construct(storeRoot, expected, current, warn, admission, expected);
+		if (current != world) store = construct(storeRoot, expected, current, warn, admission, expected, expected);
 		if (expectedDomain != null) store.requireCanonicalIdentityOnce(expected, expectedDomain);
 		store.recoverPendingCommits(where);
 		store.verifySeeded(where);
@@ -820,14 +826,15 @@ public final class LandmassStore {
 	}
 
 	private static LandmassStore construct(Path storeRoot, FluvialRepository.Identity expected, WorldRecord world, Consumer<String> warn,
-		EntryAdmission admission, FluvialRepository.Identity writer) throws FluvialOverlayUnavailableException {
+		EntryAdmission admission, FluvialRepository.Identity writer, @Nullable FluvialRepository.Identity riverKinds)
+		throws FluvialOverlayUnavailableException {
 		try {
 			Path active = activeDirectory(storeRoot, world);
 			if (!Files.isDirectory(active, LinkOption.NOFOLLOW_LINKS)) {
 				throw new IOException("the active artifact directory is missing or invalid: " + active);
 			}
 			LandmassStore store = new LandmassStore(storeRoot, expected, world, HydrologyArtifactStore.at(active, LIMITS,
-				HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD), warn, admission, writer);
+				HydrologyArtifactCodecs.production(), CompressionCodec.NONE, HydrologyArtifactStore.Mode.WORLD), warn, admission, writer, riverKinds);
 			store.leftovers = store.findLeftovers();
 			return store;
 		} catch (IOException failure) {
@@ -2754,8 +2761,14 @@ public final class LandmassStore {
 	}
 
 	// Producers through 28 used the original seal even when a later release grew the landmass.
-	private FluvialRepository.Identity ownerOf(RasterContainer.Header header) {
-		return header.prodAlgorithmVersion() >= StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION ? this.writer : this.identity;
+	private FluvialRepository.Identity ownerOf(RasterContainer.Header header) throws StoredLandmassException {
+		if (header.prodAlgorithmVersion() <= StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION) return this.identity;
+		if (header.prodAlgorithmVersion() == StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION) {
+			if (this.riverKinds == null) throw unsupported(header.domainId(), StoredLandmassException.Part.RASTER,
+				"producer algorithm", header.prodAlgorithmVersion(), StoredFormFiles.PROD_ALGORITHM_VERSION);
+			return this.riverKinds;
+		}
+		return this.writer;
 	}
 
 	private static void requireHeader(LandmassEntry entry, RasterContainer.Header raster, FluvialRepository.Identity identity) throws StoredLandmassException {

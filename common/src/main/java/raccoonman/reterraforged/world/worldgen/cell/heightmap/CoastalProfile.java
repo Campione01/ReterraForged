@@ -505,6 +505,7 @@ public final class CoastalProfile {
         Levels levels = heightmap.levels();
         Cell sample = new Cell.GeometrySample();
         for (int z = 0; z < SIDE - 1; z++) {
+            long needed = 0;
             for (int x = 0; x < SIDE - 1; x++) {
                 int i = z * SIDE + x;
                 int below = i + SIDE;
@@ -512,15 +513,26 @@ public final class CoastalProfile {
                     || heights[below + 1] > 0.0F) continue;
                 if (!lowBank(heights, kinds, i) && !lowBank(heights, kinds, i + 1)
                     && !lowBank(heights, kinds, below) && !lowBank(heights, kinds, below + 1)) continue;
-                int gx = west + x, gz = north + z;
+                needed |= 1L << x;
+            }
+            // A shallow row can need every midpoint. Take each tile once, still in increasing x.
+            int gz = north + z;
+            while (needed != 0) {
+                int start = Long.numberOfTrailingZeros(needed);
+                int gx = west + start;
+                long part = needed & ((1L << (start + TILE - (gx & TILE_MASK))) - 1);
+                needed ^= part;
                 Tile tile = tile(this.midpoints, gx >> TILE_SHIFT, gz >> TILE_SHIFT);
                 synchronized (tile) {
-                    int at = ((gz & TILE_MASK) << TILE_SHIFT) | (gx & TILE_MASK);
-                    if (tile.kinds[at] == 0) {
-                        sampleSurface(heightmap, sample, levels, tile, at, gx * STEP + STEP / 2, gz * STEP + STEP / 2);
+                    for (; part != 0; part &= part - 1) {
+                        int x = Long.numberOfTrailingZeros(part);
+                        int at = ((gz & TILE_MASK) << TILE_SHIFT) | ((west + x) & TILE_MASK);
+                        if (tile.kinds[at] == 0) {
+                            sampleSurface(heightmap, sample, levels, tile, at, (west + x) * STEP + STEP / 2, gz * STEP + STEP / 2);
+                        }
+                        centres[z * SIDE + x] = tile.heights[at];
+                        centreKinds[z * SIDE + x] = tile.kinds[at];
                     }
-                    centres[i] = tile.heights[at];
-                    centreKinds[i] = tile.kinds[at];
                 }
             }
         }

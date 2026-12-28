@@ -20,6 +20,7 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandHeights;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
@@ -494,6 +495,7 @@ final class LatticeSampler {
 	private static final class GroundSlot implements RawHeightPages.Evaluator {
 		private final TerrainBatch terrain;
 		private final AlignedOwnershipSampler ownership;
+		private final LandHeights.Reader discovered;
 		private final Cell[] cells = new Cell[SIZE];
 		private final float[] xs = new float[SIZE], zs = new float[SIZE];
 		private final int[] sites = new int[SIZE];
@@ -506,6 +508,8 @@ final class LatticeSampler {
 			this.terrain = map.terrainBatch(SIZE);
 			this.ownership = geometry != null && geometry.uses(map)
 				? new AlignedOwnershipSampler(map, geometry, this.terrain, cancelled) : null;
+			var heights = this.ownership == null ? null : geometry.landBits().heights();
+			this.discovered = heights == null ? null : heights.reader();
 			this.units = map.levels().worldHeight;
 			this.water = map.levels().water;
 			this.shallow = map.controlPoints().shallowOcean;
@@ -518,24 +522,35 @@ final class LatticeSampler {
 
 		int sample(GroundBuffers ground, Footprint old, int left, int top, RawHeightPages.Access pages, AtomicInteger invalid) {
 			var grid = ground.lattice();
-			int n = 0;
+			int n = 0, missing = 0;
+			var known = pages == null ? this.discovered : null;
 			int right = left + Math.min(SIDE, grid.width() - left);
 			int bottom = top + Math.min(SIDE, grid.height() - top);
 			for (int j = top; j < bottom; j++) {
 				boolean partial = old != null && old.containsRow(j);
 				for (int i = left; i < right; i++) {
 					if (partial && i >= old.x() && i < old.x() + old.width()) continue;
-					this.cells[n].reset();
-					this.xs[n] = grid.blockX(i);
-					this.zs[n] = grid.blockZ(j);
-					this.sites[n++] = j * grid.width() + i;
+					int x = grid.blockX(i), z = grid.blockZ(j), site = j * grid.width() + i;
+					this.sites[n++] = site;
+					if (known != null) {
+						float height = known.height(x, z);
+						if (height != 0 && Float.isFinite(height * this.units)) {
+							ground.elevation()[site] = height * this.units;
+							ground.candidates()[site] = NodeKindBuilder.CANDIDATE;
+							ground.riverMaps()[site] = known.riverMap();
+							continue;
+						}
+						// The page pin list is idle. Keep the ownership strip in its original order.
+						this.addresses[missing] = site;
+					}
+					this.cells[missing].reset();
+					this.xs[missing] = x;
+					this.zs[missing++] = z;
 				}
 			}
 			if (n == 0) return 0;
-			// A height alone cannot supply continent membership or the river map key.
-			// Evaluate the complete cells even on a page hit. Use integer world keys
-			// from the lattice, not round-tripped float coordinates.
-			this.terrain.lattice(this.cells, this.xs, this.zs, n);
+			// Raw height pages alone cannot supply continent membership or the river map key.
+			if (missing != 0) this.terrain.lattice(this.cells, this.xs, this.zs, missing);
 			int pagesUsed = 0;
 			if (pages != null) {
 				for (int i = 0; i < n; i++) {
@@ -545,8 +560,8 @@ final class LatticeSampler {
 				}
 			}
 			try (var held = pages == null ? null : pages.pin(Arrays.copyOf(this.addresses, pagesUsed))) {
-				for (int i = 0; i < n; i++) {
-					int site = this.sites[i];
+				for (int i = 0; i < missing; i++) {
+					int site = known == null ? this.sites[i] : (int) this.addresses[i];
 					Cell cell = this.cells[i];
 					if (!Float.isFinite(cell.height * this.units)) {
 						invalid.accumulateAndGet(site, Math::min);

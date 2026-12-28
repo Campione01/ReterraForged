@@ -35,9 +35,8 @@ final class LakeWaterBalance {
 	private LakeWaterBalance() {}
 
 	// Only the coordinator may wait after the current batch has drained.
-	private static void checkWorker(SolveControl control) {
+	static void checkWorker(SolveControl control) {
 		if (control instanceof LiveSolveControl live) live.checkpoint(false);
-		else control.check();
 	}
 
 	@Nullable

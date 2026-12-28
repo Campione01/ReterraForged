@@ -75,7 +75,7 @@ final class LandmassOwnership {
 		this.witness = nodes[nodes.length / 2];
 		this.identityBounds = boundsOf(nodes, this.kind.spacing());
 		// A shared cache miss must finish or cancel, not pause while another admitted caller waits on its build lock.
-		this.scope = new CanonicalLandmassResolver().scope(new IslandDomainResolver.Request(descriptor.seed(), descriptor.presetFingerprint(),
+		this.scope = cache.resolver().scope(new IslandDomainResolver.Request(descriptor.seed(), descriptor.presetFingerprint(),
 			descriptor.canonicalAnchorX(), descriptor.canonicalAnchorZ(), sampler, this.cancelled, ignored -> {}), cache, this::checkSharedPeak);
 		// Both searches ask for LAND alone on multiples of the fine spacing. Keep their
 		// usual memo for misses without opening new tiles in the completed domain.
@@ -89,7 +89,7 @@ final class LandmassOwnership {
 		};
 		this.coarseSea = new NearestCoarseLand(COARSE, seaSites, this::discoveryCancelled);
 		this.fineSea = this.kind == LandmassKind.FINE_ONLY ? new NearestCoarseLand(FINE, seaSites, this::discoveryCancelled) : null;
-		this.ownerTest = new FineLandComponents(sampler, this::discoveryCancelled);
+		this.ownerTest = new FineLandComponents(sampler, this::discoveryCancelled, cache.limits());
 		this.guardedOutlets = this.kind == LandmassKind.FINE_ONLY ? descriptor.outletBoundary() : new long[0];
 	}
 
@@ -236,7 +236,7 @@ final class LandmassOwnership {
 	 * come here. A prior full closure may have refused the point since the probe. */
 	boolean acceptSearch(int x, int z, int steps, int outsideTests) {
 		if (discoveryCancelled()) throw new java.util.concurrent.CancellationException("Landmass ownership cancelled");
-		if (this.cache.refused().find(RefusedLand.Grid.RAW, CanonicalLandmassResolver.Limits.PRODUCTION, x, z) != null) return false;
+		if (this.cache.refused().find(RefusedLand.Grid.RAW, this.cache.limits(), x, z) != null) return false;
 		this.otherRegionTests += outsideTests;
 		if (steps == 0) recordMiss(CanonicalLandmassResolver.SubgridMiss.CLOSED_UNOWNED);
 		if (steps <= 0) return false;
@@ -257,14 +257,20 @@ final class LandmassOwnership {
 		int maxX = identity.maxX(), maxZ = identity.maxZ();
 		var region = ownership.region();
 		boolean found = false;
-		for (int i = 0; i < region.nodeCount(); i++) {
-			if ((i & 4095) == 0) checkpoint.run();
-			if (!owns(descriptor, ownership, i)) continue;
+		// A run has one x and increasing z. Only its first and last owned sites can extend the box.
+		for (int run = 0, end = 0; run < region.runCount(); run++) {
+			if ((run & 255) == 0) checkpoint.run();
+			int start = end;
+			end += region.runNodes(run);
+			int first = start, last = end - 1;
+			while (first <= last && !owns(descriptor, ownership, first)) first++;
+			if (first > last) continue;
+			while (last > first && !owns(descriptor, ownership, last)) last--;
 			found = true;
-			long node = region.node(i);
-			int x = unpackX(node) * FINE, z = unpackZ(node) * FINE;
-			minX = Math.min(minX, x); minZ = Math.min(minZ, z);
-			maxX = Math.max(maxX, x); maxZ = Math.max(maxZ, z);
+			long node = region.runStart(run);
+			int x = unpackX(node) * FINE, z = unpackZ(node);
+			minX = Math.min(minX, x); minZ = Math.min(minZ, (z + (first - start)) * FINE);
+			maxX = Math.max(maxX, x); maxZ = Math.max(maxZ, (z + (last - start)) * FINE);
 		}
 		if (!found) throw new IllegalArgumentException("Descriptor has no owned LAND in its geodesic region");
 		var limit = CanonicalLandmassResolver.Limits.PRODUCTION;

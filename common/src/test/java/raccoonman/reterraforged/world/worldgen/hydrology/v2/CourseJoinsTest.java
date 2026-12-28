@@ -2,6 +2,9 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
@@ -12,6 +15,47 @@ import org.junit.jupiter.api.Test;
 
 /** Tributaries of a receiver that flows east along z = 0 and is 20 blocks wide. They are half as wide. */
 class CourseJoinsTest {
+    @Test void aLaterSurveyFailureCannotPassAnEarlierCertificate() {
+        try (var workers = new RowParallel(4)) {
+            var batch = new CourseTrials(workers, 1024, 4, new BitSet());
+            var order = new java.util.ArrayList<Integer>();
+            for (int k = 0; k < 4; k++) {
+                int river = k;
+                batch.add(new CourseTrials.Trial() {
+                    @Override public int river() { return river; }
+                    @Override public long bytes() { return 4 - river; }
+                    @Override public void prepare(boolean onLane) {
+                        if (river == 2) throw new IllegalArgumentException("survey");
+                    }
+                    @Override public boolean accept() {
+                        order.add(river);
+                        if (river == 1) throw new IllegalStateException("certificate");
+                        return true;
+                    }
+                });
+            }
+            assertEquals("certificate", assertThrows(IllegalStateException.class, batch::publish).getMessage());
+            assertEquals(List.of(0, 1), order);
+        }
+    }
+
+    @Test void anIndexedReturnFindsBothSidesAndKeepsTheEarlierChordOnATie() {
+        double[][] line = new double[2][130];
+        for (int i = 0; i <= 64; i++) {
+            line[0][i] = line[0][129 - i] = 4 * i;
+            line[1][129 - i] = 20;
+        }
+        var chords = new CourseChords(line, line[0].length, 120, Double.POSITIVE_INFINITY);
+        chords.index();
+        chords.nearest(33, 19);
+        assertEquals(120, chords.before);
+        chords.nearest(33, 10);
+        assertEquals(8, chords.before);
+        assertEquals(0.25, chords.fraction);
+        assertTrue(chords.within(33, 10, 10));
+        assertFalse(chords.within(33, 10, Math.nextDown(10.0)));
+    }
+
     @Test
     void rainOpensTheAngleWithinTheApprovedRange() {
         double dry = CourseApproach.angle(50, Drivers.CLIFF_RAIN_DRY);
@@ -334,6 +378,38 @@ class CourseJoinsTest {
 
     private static RiverCourses.River open(RiverCourses.River river) {
         return new RiverCourses.River(river.rows(), river.mouth(), river.held(), river.seed(), river.receiver(), river.join(), river.tail(), true);
+    }
+
+    @Test
+    void aDistantRedrawKeepsTheDecisionButMovingABankIntoOrOutOfReachDoesNot() {
+        var trunk = receiver();
+        var branch = tributary(3, WATER, JOIN, 0, -24);
+        var other = receiver();
+        Arrays.fill(other.rows()[1], 400);
+        var rivers = List.of(trunk, branch, other);
+        int[] checked = {0};
+        var joins = new CourseJoins(rivers, new CourseLine.Drawn[3], rules(), new Floor(), (k, rows, start) -> {
+            checked[0]++;
+            return true;
+        }, new int[CourseJoins.Refusal.values().length], SolveControl.NONE, true);
+        assertTrue(joins.lead().isEmpty());
+        assertTrue(checked[0] > 0);
+        var accepted = joins.rows(1);
+        for (int z : new int[]{500, 20, 600}) {
+            int before = checked[0];
+            BitSet changed = new BitSet();
+            changed.set(2);
+            var moved = receiver();
+            Arrays.fill(moved.rows()[1], z);
+            joins.release(List.of(trunk, branch, moved), changed);
+            joins.retry(changed);
+            assertTrue(joins.lead().isEmpty());
+            if (z == 500) {
+                assertEquals(before, checked[0]);
+                assertSame(accepted, joins.rows(1));
+            } else assertTrue(checked[0] > before);
+            for (int r = 0; r < accepted.length; r++) assertArrayEquals(accepted[r], joins.rows(1)[r]);
+        }
     }
 
     @Test

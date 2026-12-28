@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.rill;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.LongSupplier;
 
 import it.unimi.dsi.fastutil.ints.IntArrays;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -68,7 +69,7 @@ public final class CreekBranches {
 	private final ErosionState state;
 	private final FlowRouting routing;
 	private final ChannelNetwork network;
-	private final Survey survey;
+	private Survey survey;
 	private final RillPlan.Builder columns;
 	private final ChannelStarts terrain;
 	private final int existing, surveys;
@@ -78,13 +79,14 @@ public final class CreekBranches {
 	private final int[] low = new int[REACH + 1], high = new int[REACH + 1], bed = new int[REACH + 1];
 	private final int[] spine = new int[REACH + 1], station = new int[REACH + 1];
 	private final int[] path = new int[REACH + 1], mainX = new int[REACH + 1], mainZ = new int[REACH + 1];
-	private final CreekSprings springs = new CreekSprings();
+	private final CreekSprings springs;
 	private int headIndex;
 	private final double[] distance = new double[REACH + 1], compass = new double[REACH + 1];
 	private int pinned, placed;
 	private double px, pz, length, aligned;
-	private final Counts counts = new Counts();
+	private final Counts counts;
 	private int stream, budget, n, spineSize, fork, alternative;
+	private int joined, end, reads;
 	private boolean hasCreek;
 	private Refusal failure;
 
@@ -99,6 +101,23 @@ public final class CreekBranches {
 		this.existing = columns.size();
 		this.surveys = surveys;
 		this.terrain = ChannelStarts.forCreeks(input, state);
+		this.springs = new CreekSprings();
+		this.counts = new Counts();
+	}
+
+	/** Only the coordinator uses the shared climate, spring slots and counters, or writes columns. */
+	CreekBranches(CreekBranches owner) {
+		this.input = owner.input;
+		this.state = owner.state;
+		this.routing = owner.routing;
+		this.network = owner.network;
+		this.survey = owner.survey;
+		this.columns = owner.columns;
+		this.existing = owner.existing;
+		this.surveys = owner.surveys;
+		this.terrain = owner.terrain;
+		this.springs = owner.springs;
+		this.counts = owner.counts;
 	}
 
 	static int limit(int land, double spacing) {
@@ -106,6 +125,10 @@ public final class CreekBranches {
 	}
 
 	Counts run(int land, int ordinary, int[] order, long[] fitted) {
+		return this.run(land, ordinary, order, fitted, null, () -> 0);
+	}
+
+	Counts run(int land, int ordinary, int[] order, long[] fitted, RillLanes lanes, LongSupplier granted) {
 		List<ChannelNetwork.Stream> rivers = this.network.streams;
 		for (int k = 0; k < rivers.size(); k++) {
 			var river = rivers.get(k);
@@ -114,27 +137,50 @@ public final class CreekBranches {
 		}
 		IntArrays.quickSort(order, 0, this.counts.heads, (a, b) -> Integer.compare(rivers.get(a).nodes[0], rivers.get(b).nodes[0]));
 		int available = Math.min(limit(land, this.input.spacing) - ordinary, RillPlan.MAXIMUM_PLANNED_COLUMNS - this.existing);
+		var group = CreekSurveys.create(this, lanes, this.counts.heads, granted);
+		int first = 0, after = 0;
 		for (int k = 0; k < this.counts.heads; k++) {
 			this.input.control.check();
-			this.stream = order[k];
-			this.headIndex = k;
-			int head = rivers.get(this.stream).nodes[0];
-			this.hasCreek = (fitted[head >>> 6] & (1L << head)) != 0;
-			this.budget = (available - this.counts.columns) / (this.counts.heads - k);
-			if (this.budget < MIN) {
+			var river = rivers.get(order[k]);
+			boolean hasCreek = fitted(fitted, river.nodes[0]);
+			int budget = (available - this.counts.columns) / (this.counts.heads - k);
+			if (budget < MIN) {
 				this.counts.refuse(Refusal.BUDGET);
 				continue;
 			}
-			this.sites.clear();
-			this.own.clear();
-			this.head(head, rivers.get(this.stream));
-			this.counts.surveyed += this.sites.size();
+			if (group != null && k >= after && budget >= 2 * MIN) {
+				first = k;
+				after = group.prepare(this.input.control, rivers, order, fitted, k, this.counts.heads, budget);
+			}
+			CreekBranches branch = group != null && k < after ? group.take(k - first) : null;
+			if (branch == null) {
+				branch = this;
+				branch.begin(k, order[k], hasCreek);
+			}
+			branch.budget = budget;
+			branch.head(river, branch != this && group.surveyed(k - first));
+			this.counts.surveyed += branch.sites.size();
+			if (branch != this) {
+				branch.sites.clear();
+				branch.own.clear();
+			}
 		}
 		return this.counts;
 	}
 
-	private void head(int head, ChannelNetwork.Stream river) {
-		int before = this.counts.branches, length = 0;
+	static boolean fitted(long[] fitted, int head) {
+		return (fitted[head >>> 6] & (1L << head)) != 0;
+	}
+
+	void begin(int index, int stream, boolean hasCreek) {
+		this.sites.clear();
+		this.own.clear();
+		this.reads = 0;
+		this.stream = stream;
+		this.headIndex = index;
+		var river = this.network.streams.get(stream);
+		int head = river.nodes[0];
+		this.hasCreek = hasCreek;
 		this.x[0] = (int) Math.round(river.x[0]);
 		this.z[0] = (int) Math.round(river.z[0]);
 		this.spine[0] = head;
@@ -143,6 +189,36 @@ public final class CreekBranches {
 		this.draw(river, this.spine, this.spineSize, 0);
 		System.arraycopy(this.x, 0, this.mainX, 0, this.n + 1);
 		System.arraycopy(this.z, 0, this.mainZ, 0, this.n + 1);
+	}
+
+	/** Include the bank beside the spine. Each cardinal step can close the gap by at most one block. */
+	boolean spineClearOf(int x, int z) {
+		int i = 0;
+		for (;;) {
+			// Subtract in wrapping block coordinates before widening for abs.
+			long dx = this.x[i] - x, dz = this.z[i] - z;
+			long gap = Math.abs(dx) + Math.abs(dz) - REACH - 1;
+			if (gap <= 0) return false;
+			if (gap > this.n - i) return true;
+			i += (int) gap;
+		}
+	}
+
+	void surveySpine(Survey reader, int share) {
+		var river = this.network.streams.get(this.stream);
+		int donors = this.routing.area[river.nodes[0]] > river.sourceArea * 1.25 ? 3 : 2;
+		Survey coordinator = this.survey;
+		this.survey = reader;
+		try {
+			// The share can grow across the threshold for three attempts. Each still has at least MIN.
+			this.surveyBranch(0, Math.max(MIN, share / donors));
+		} finally {
+			this.survey = coordinator;
+		}
+	}
+
+	private void head(ChannelNetwork.Stream river, boolean surveyed) {
+		int head = river.nodes[0], before = this.counts.branches, length = 0;
 		int target = this.budget >= 3 * MIN && this.routing.area[head] > river.sourceArea * 1.25 ? 3 : 2;
 		int usedFork = -1;
 		for (int attempt = 0; attempt < target; attempt++) {
@@ -162,7 +238,11 @@ public final class CreekBranches {
 			}
 			int allowance = this.budget / (target - attempt);
 			int start = attempt == 0 ? 0 : this.station[this.fork];
-			this.failure = null;
+			if (surveyed && attempt == 0) {
+				// Preparation's private readers omit the coordinator's check before each new site.
+				for (int i = this.reads; i > 0; i--) this.input.control.check();
+				if (this.failure == null) this.climb(allowance);
+			} else this.surveyBranch(start, allowance);
 			int added = this.branch(head, start, allowance);
 			if (added > 0) {
 				length += added;
@@ -287,6 +367,7 @@ public final class CreekBranches {
 		long key = key(x, z);
 		Site site = this.sites.get(key);
 		if (site == null && this.sites.size() < this.surveys) {
+			this.reads++;
 			site = this.survey.at(x, z);
 			this.sites.put(key, site);
 		}
@@ -302,9 +383,13 @@ public final class CreekBranches {
 		return 0;
 	}
 
-	private int branch(int head, int start, int allowance) {
-		if (allowance < MIN) return this.refuse(Refusal.BUDGET);
-		if (this.n - start < MIN) return this.refuse(Refusal.SHORT);
+	private void surveyBranch(int start, int allowance) {
+		this.joined = -1;
+		this.failure = null;
+		if (allowance < MIN || this.n - start < MIN) {
+			this.failure = allowance < MIN ? Refusal.BUDGET : Refusal.SHORT;
+			return;
+		}
 		int joined = -1, level = Site.NO_WATER;
 		for (int i = 0; i <= this.n - MIN; i++) {
 			long key = key(this.x[i], this.z[i]);
@@ -322,16 +407,24 @@ public final class CreekBranches {
 				}
 			}
 		}
-		if (joined < 0) return this.refuse(Refusal.NO_CONTACT);
-		int last = Math.min(this.n, joined + Math.min(MAX, allowance));
-		int end = joined;
+		if (joined < 0) {
+			this.failure = Refusal.NO_CONTACT;
+			return;
+		}
+		this.joined = this.end = joined;
 		this.low[joined] = this.high[joined] = level;
-		Refusal why = Refusal.SHORT;
-		for (int i = joined + 1; i <= last; i++) {
+		this.climb(allowance);
+	}
+
+	/** A larger allowance only extends the interval already surveyed. A stopped climb stays stopped. */
+	private void climb(int allowance) {
+		int joined = this.joined, level = this.low[joined];
+		int last = Math.min(this.n, joined + Math.min(MAX, allowance));
+		for (int i = this.end + 1; i <= last; i++) {
 			int x = this.x[i], z = this.z[i];
-			if (this.columns.containsKey(key(x, z))) { why = Refusal.OCCUPIED; break; }
+			if (this.columns.containsKey(key(x, z))) { this.failure = Refusal.OCCUPIED; break; }
 			Site site = this.sample(x, z);
-			if (this.foreign(site) || site.wet()) { why = Refusal.FOREIGN; break; }
+			if (this.foreign(site) || site.wet()) { this.failure = Refusal.FOREIGN; break; }
 			int cap = site.groundY();
 			for (int d = 0; d < 4; d++) {
 				int bx = x + DX[d], bz = z + DZ[d];
@@ -347,14 +440,20 @@ public final class CreekBranches {
 					cap = Math.min(cap, level);
 				} else cap = Math.min(cap, bank.groundY());
 			}
-			if (cap == Site.NO_WATER) { why = Refusal.BANK; break; }
+			if (cap == Site.NO_WATER) { this.failure = Refusal.BANK; break; }
 			this.bed[i] = site.groundY();
 			this.low[i] = Math.max(this.low[i - 1], site.groundY() - 3);
 			this.high[i] = Math.min(cap, this.high[i - 1] + (i == joined + 1 ? 0 : 2));
-			if (this.low[i] > this.high[i]) { why = Refusal.GRADE; break; }
-			end = i;
+			if (this.low[i] > this.high[i]) { this.failure = Refusal.GRADE; break; }
+			this.end = i;
 		}
-		if (end - joined < MIN || end <= start) return this.refuse(why);
+	}
+
+	private int branch(int head, int start, int allowance) {
+		int joined = this.joined, end = this.end;
+		if (joined < 0) return 0;
+		if (end - joined < MIN || end <= start) return this.refuse(this.failure == null ? Refusal.SHORT : this.failure);
+		int level = this.low[joined];
 		int type = this.terrain.terrain(this.state, head);
 		double grade = ChannelStarts.slope(this.state, head);
 		int col = Math.clamp(Math.round((this.x[end] - this.input.originX) / this.input.spacing), 0, this.input.width - 1);

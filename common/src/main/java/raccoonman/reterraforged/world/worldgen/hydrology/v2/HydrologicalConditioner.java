@@ -43,6 +43,14 @@ public final class HydrologicalConditioner {
         return condition(st, p, control, null);
     }
 
+    /** Quick can share the two independent lattice scans without borrowing the full solver's spill graph. */
+    public static Report quick(ErosionState st, ErosionParameters p, SolveControl control, RowParallel workers) {
+        st.initSlopeLimits(p, workers);
+        var report = condition(st, p, control);
+        LakeEvolution.initFloors(st, p, workers);
+        return report;
+    }
+
     /**
      * Conditions a fresh state: no lake, no fill and no breach is recorded yet. {@code workers} may be null, then the calling thread
      * does all the work. The result does not depend on them.

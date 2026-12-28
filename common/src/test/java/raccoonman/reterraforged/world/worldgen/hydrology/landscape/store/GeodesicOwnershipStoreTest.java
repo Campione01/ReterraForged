@@ -1029,14 +1029,17 @@ class GeodesicOwnershipStoreTest {
 		var value = this.field(line(-16, 17, 0), -16, 0, true);
 		var codec = new GeodesicOwnershipCodec(value.key(), SEED, PRESET);
 		int ceiling = CanonicalLandmassResolver.Limits.PRODUCTION.maxFineRegionNodes();
-		for (byte[] bytes : List.of(codec.serialize(value), nodeRows(value))) {
-			for (int nodes : new int[] {CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes() + 1, ceiling, ceiling + 1}) {
+		int raw = GeodesicOwnershipCodec.MAXIMUM_BYTES;
+		byte[] rows = nodeRows(value);
+		// In the historical form the rows alone would fill the entire frame at the new ceiling.
+		int rowCapacity = value.region().nodeCount() + (raw - rows.length) / (Long.BYTES + 2 * Integer.BYTES);
+		for (byte[] bytes : List.of(codec.serialize(value), rows)) {
+			for (int nodes : new int[] {CanonicalLandmassResolver.Limits.PRODUCTION.maxClassifiedNodes() + 1, rowCapacity, ceiling, ceiling + 1}) {
 				byte[] prefix = Arrays.copyOf(bytes, Math.min(512, bytes.length));
 				// Magic, versions, seed, preset, key and bounds precede the node count.
 				ByteBuffer.wrap(prefix).putInt(4 + 4 + 4 + 8 + 2 + PRESET.value().length() + ArtifactFingerprint.BYTE_LENGTH + 16, nodes);
-				int raw = 20 * ceiling + (1 << 20);
 				var header = new ArtifactStreams.Header(value.key(), CompressionCodec.NONE, raw, raw, ArtifactFingerprint.hashUtf8("fixture"), 0);
-				if (nodes <= ceiling) assertTrue(codec.requiredReadHeapBytes(header, prefix) > 12L * nodes, nodes + " nodes");
+				if (nodes <= (bytes == rows ? rowCapacity : ceiling)) assertTrue(codec.requiredReadHeapBytes(header, prefix) > 12L * nodes, nodes + " nodes");
 				else assertThrows(IOException.class, () -> codec.requiredReadHeapBytes(header, prefix), nodes + " nodes");
 			}
 		}

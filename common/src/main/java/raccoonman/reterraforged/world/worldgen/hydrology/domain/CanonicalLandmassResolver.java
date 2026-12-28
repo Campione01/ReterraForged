@@ -19,6 +19,7 @@ import org.jetbrains.annotations.Nullable;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 
 /**
@@ -49,7 +50,15 @@ public final class CanonicalLandmassResolver {
 	 * a session limit (decision 15). The two-value form uses one bound for both.
 	 */
 	public record Limits(int maxClassifiedNodes, int maxExtentBlocks, int maxFineRegionNodes) {
-		public static final Limits PRODUCTION = new Limits(4_000_000, 160_529, 1 << 23);
+		public static final Limits PRODUCTION = new Limits(4_000_000, 160_529, 1 << 25);
+		public static final Limits BEFORE_LARGE_LANDMASSES = new Limits(PRODUCTION.maxClassifiedNodes, PRODUCTION.maxExtentBlocks, 1 << 23);
+
+		/** A stored refusal covers only the reached part. A flood from the other end must stop at the same limit. */
+		public static Limits forWorld(int rulesVersion) {
+			return rulesVersion >= WorldRules.LARGE_LANDMASSES ? PRODUCTION : BEFORE_LARGE_LANDMASSES;
+		}
+
+		public boolean fixed() { return equals(PRODUCTION) || equals(BEFORE_LARGE_LANDMASSES); }
 
 		public Limits {
 			if (maxClassifiedNodes < 1 || maxExtentBlocks < COARSE_SPACING || maxFineRegionNodes < 1) throw new IllegalArgumentException("Invalid identity limits");
@@ -115,6 +124,7 @@ public final class CanonicalLandmassResolver {
 	public static final class SharedCache {
 		private final long seed;
 		private final IslandDomainFingerprint fingerprint;
+		private final Limits limits;
 		private final RefusedLand refused = new RefusedLand();
 		private final GeodesicLandRegions regions = new GeodesicLandRegions(this.refused);
 		private final ReentrantLock ownershipLock = new ReentrantLock();
@@ -127,7 +137,14 @@ public final class CanonicalLandmassResolver {
 		private Map<String, HydrologyDomainDescriptor> descriptors = new HashMap<>();
 		private long bindingBytes, descriptorBytes, ownershipBuilds, ownershipNanos;
 
-		public SharedCache(long seed, IslandDomainFingerprint fingerprint) { this.seed = seed; this.fingerprint = Objects.requireNonNull(fingerprint); }
+		public SharedCache(long seed, IslandDomainFingerprint fingerprint) { this(seed, fingerprint, WorldRules.CURRENT); }
+		public SharedCache(long seed, IslandDomainFingerprint fingerprint, int rulesVersion) {
+			this.seed = seed;
+			this.fingerprint = Objects.requireNonNull(fingerprint);
+			this.limits = Limits.forWorld(rulesVersion);
+		}
+		public Limits limits() { return this.limits; }
+		public CanonicalLandmassResolver resolver() { return new CanonicalLandmassResolver(this.limits); }
 		public long seed() { return this.seed; }
 		public IslandDomainFingerprint presetFingerprint() { return this.fingerprint; }
 		public GeodesicLandRegions.Stats geodesicStats() { return this.regions.stats(); }
@@ -146,6 +163,10 @@ public final class CanonicalLandmassResolver {
 		public long gridTerrainSamples() { return this.regions.terrainSamples(); }
 		/** Land refused by a fixed limit on any grid; {@link #clear()} keeps it, since a world's refusals never change. */
 		public RefusedLand refused() { return this.refused; }
+		/** The completed region at this aligned anchor, or null if discovery still has to supply it. */
+		public @Nullable GeodesicLandRegion cachedRegionAt(int blockX, int blockZ) {
+			return this.regions.cachedRegionAt(blockX, blockZ);
+		}
 		/** Engine counters plus inclusive binding-assembly time; nested dependent-region work must not be added to it again. */
 		public record Stats(long buildCount, long samples, long discoveryNanos, long multisourceNanos, long ownershipBuildCount, long ownershipNanos) {}
 		public Stats stats() {
@@ -409,7 +430,7 @@ public final class CanonicalLandmassResolver {
 		}
 
 		public @Nullable GeodesicLandRegion cachedRegionAt(int alignedBlockX, int alignedBlockZ) {
-			return this.cache.regions.cachedRegionAt(alignedBlockX, alignedBlockZ);
+			return this.cache.cachedRegionAt(alignedBlockX, alignedBlockZ);
 		}
 
 		public Optional<GeodesicOwnership> ownershipAt(int alignedBlockX, int alignedBlockZ) {
@@ -637,7 +658,7 @@ public final class CanonicalLandmassResolver {
 		}
 
 		private void requireCachedLimit(HydrologyDomainDescriptor descriptor) {
-			if (limits.equals(Limits.PRODUCTION)) return;
+			if (limits.fixed()) return;
 			need(8L * Limits.PRODUCTION.maxClassifiedNodes());
 			long[] nodes = descriptor.coarseLandMask();
 			var classified = new LongOpenHashSet();

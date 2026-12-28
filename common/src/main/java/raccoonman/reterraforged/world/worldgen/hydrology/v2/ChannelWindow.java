@@ -173,8 +173,8 @@ final class ChannelWindow {
     }
 
     /**
-     * The channel segment that wets block (x, z) goes to out.waterSegment and out.waterParameter: the nearest relative to its
-     * half-width, the first in index order among equals. Returns that distance in half-widths, or 1 when the block is dry.
+     * Record the winning segment, parameter and width in out. The nearest relative to its half-width wins,
+     * the first in index order among equals. Returns that distance in half-widths, or 1 when the block is dry.
      */
     double nearestWater(FluvialReader r, int x, int z, BlockSample out) {
         ChannelVectors v = r.v;
@@ -186,9 +186,11 @@ final class ChannelWindow {
             double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
             double t = ColumnComposer.projectionT(x - (double) v.x[q], z - (double) v.z[q], ex, ez, ex * ex + ez * ez);
             double dx = v.x[q] + t * ex - x, dz = v.z[q] + t * ez - z;
-            double nd = Math.sqrt(dx * dx + dz * dz) / RiverSection.halfWidth(RiverSection.width(v, q, t), r.rp.minHalfWidth);
+            double width = RiverSection.width(v, q, t);
+            double nd = Math.sqrt(dx * dx + dz * dz) / RiverSection.halfWidth(width, r.rp.minHalfWidth);
             if (nd < nearest) {
                 nearest = nd;
+                out.channelWidth = width;
                 out.waterSegment = q;
                 out.waterParameter = t;
             }

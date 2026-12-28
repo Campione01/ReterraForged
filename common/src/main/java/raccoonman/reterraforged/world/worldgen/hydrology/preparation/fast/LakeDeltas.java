@@ -7,7 +7,6 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickRiverColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
@@ -73,10 +72,7 @@ final class LakeDeltas {
 			int count = 0;
 			int chunkSize = flow.chunkStart[chunk + 1] - flow.chunkStart[chunk];
 			for (int q = flow.chunkStart[chunk + 1] - 1, end = flow.chunkStart[chunk]; q >= end; q--) {
-				if ((q & 0xffff) == 0) {
-					if (control instanceof LiveSolveControl live) live.checkpoint(false);
-					else control.check();
-				}
+				if ((q & 0xffff) == 0) LakeWaterBalance.checkWorker(control);
 				int node = flow.stack[q];
 				int next = flow.receiver[node];
 				// Quick has whole outlet trees. Pass the local-first sum on before the baseline

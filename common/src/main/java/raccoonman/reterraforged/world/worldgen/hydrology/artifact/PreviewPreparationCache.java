@@ -122,7 +122,7 @@ public final class PreviewPreparationCache implements AutoCloseable {
 	public record Member(ArtifactKey key, LandmassPreparation.Plan plan) {}
 
 	public Member member(LandmassPreparation.Plan plan, @Nullable BlockPos selectedSpawn) {
-		if (!this.profile.equals(plan.profile())) throw new IllegalArgumentException("Preview plan has a different computation profile");
+		if (!this.profile.equals(plan.profile()) && !plan.profile().isFast()) throw new IllegalArgumentException("Preview plan has a different computation profile");
 		var descriptor = plan.descriptor();
 		var lattice = plan.initialLattice();
 		String grid = lattice.originX() + "," + lattice.originZ() + "," + lattice.spacing() + "," + lattice.width()
@@ -140,6 +140,8 @@ public final class PreviewPreparationCache implements AutoCloseable {
 	}
 
 	public @Nullable FluvialPreparationResult restoreMember(Member member, boolean allowFallback, Runnable check) throws FluvialPreparationRefusedException {
+		// A region beyond full mode's limit already has a FAST plan under the STANDARD request.
+		if (!this.profile.equals(member.plan().profile())) return this.restore(this.fallbackKey(member), member.plan(), this.fallbackIndex, check);
 		var restored = this.restore(member.key(), member.plan(), this.memberIndex, check);
 		if (restored != null || !allowFallback) return restored;
 		return this.restore(this.fallbackKey(member), member.plan(), this.fallbackIndex, check);
@@ -250,7 +252,7 @@ public final class PreviewPreparationCache implements AutoCloseable {
 			new IslandEntryV3[] { ordinal(entry, 0) });
 		var result = new FluvialPreparationResult(this.store.directory(), manifest, List.of(report), 0,
 			List.of(), Map.of(entry.domainId(), canonical));
-		if (canonical.profile().isFast() && !member.plan().profile().isFast()) {
+		if (canonical.profile().isFast() && !this.profile.isFast()) {
 			this.pendingMembers.put(this.fallbackKey(member), new PendingMember(this.fallbackIndex, result));
 		} else {
 			this.pendingMembers.put(member.key(), new PendingMember(this.memberIndex, result));

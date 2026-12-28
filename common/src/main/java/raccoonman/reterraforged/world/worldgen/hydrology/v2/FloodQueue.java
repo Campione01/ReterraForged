@@ -89,14 +89,19 @@ final class FloodQueue {
             chunk = next;
         }
         heads[bucket] = -1;
-        for (int i = heapSize / 2 - 1; i >= 0; i--) settle(i, heap[i]);
+        for (int i = parent(heapSize - 1); i >= 0; i--) settle(i, heap[i]);
+    }
+
+    // Four children per level shorten the dependent chain of loads. Negative means no parent, even for an empty bucket.
+    private static int parent(int i) {
+        return (i - 1) >> 2;
     }
 
     private void offer(long entry) {
         if (heapSize == heap.length) heap = java.util.Arrays.copyOf(heap, heapSize * 2);
         int i = heapSize++;
         while (i > 0) {
-            int parent = (i - 1) >>> 1;
+            int parent = parent(i);
             if (heap[parent] <= entry) break;
             heap[i] = heap[parent];
             i = parent;
@@ -105,12 +110,30 @@ final class FloodQueue {
     }
 
     private void settle(int i, long entry) {
-        for (int child = 2 * i + 1; child < heapSize; child = 2 * i + 1) {
-            if (child + 1 < heapSize && heap[child + 1] < heap[child]) child++;
-            if (heap[child] >= entry) break;
-            heap[i] = heap[child];
-            i = child;
+        long[] keys = heap;
+        int lastFull = parent(heapSize - 4);
+        while (i <= lastFull) {
+            int first = 4 * i + 1;
+            long a = keys[first], b = keys[first + 1], c = keys[first + 2], d = keys[first + 3];
+            long left = Math.min(a, b), right = Math.min(c, d);
+            long least = Math.min(left, right);
+            if (entry <= least) {
+                keys[i] = entry;
+                return;
+            }
+            keys[i] = least;
+            int leftOffset = a <= b ? 0 : 1, rightOffset = c <= d ? 2 : 3;
+            i = first + (left <= right ? leftOffset : rightOffset);
         }
-        heap[i] = entry;
+        // The only partial group is at the end of the array, so its children are leaves.
+        if (i <= parent(heapSize - 1)) {
+            int child = 4 * i + 1;
+            for (int j = child + 1; j < heapSize; j++) if (keys[j] < keys[child]) child = j;
+            if (keys[child] < entry) {
+                keys[i] = keys[child];
+                i = child;
+            }
+        }
+        keys[i] = entry;
     }
 }

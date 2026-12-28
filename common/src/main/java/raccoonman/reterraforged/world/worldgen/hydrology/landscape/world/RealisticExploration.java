@@ -316,8 +316,7 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 			ServerLevel level = player.serverLevel();
 			if (level.getServer() == server && this.sessionOf(level) == session) {
 				// A mirror shares the owner's block coordinates. A level change still resets motion.
-				var vehicle = player.getVehicle();
-				int view = vehicle == null || vehicle.getControllingPassenger() == player
+				int view = needsOwnCourse(player, player.getVehicle())
 					? 16 * Math.max(2, Math.min(player.requestedViewDistance(), server.getPlayerList().getViewDistance())) : -1;
 				samples.add(new PlayerMotion.Sample(player.getUUID(), level, player.getX(), player.getZ(), view));
 				session.memoryNotice.tell(player, session.landscape.overlay());
@@ -333,6 +332,11 @@ final class RealisticExploration implements ExplorationHooks.Listener {
 			anchor = new StartAhead.Player(spawn.getX(), spawn.getZ(), 0.0, 0.0);
 		}
 		session.startAhead(samples, anchor, session.landscape.store().settings().idleGenerationEnabled());
+	}
+
+	// Only another player supplies a course for the same ride.
+	static boolean needsOwnCourse(ServerPlayer player, @Nullable Entity vehicle) {
+		return vehicle == null || !(vehicle.getControllingPassenger() instanceof ServerPlayer driver) || driver == player;
 	}
 
 	// A mirror borrows player start-ahead only when the level is actually generating with it.

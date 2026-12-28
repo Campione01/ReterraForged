@@ -37,7 +37,7 @@ class EntryReadAdmissionTest {
 		assertTrue(perNode <= 16, "a sparse coarse land and a fine-only mask cost 8 bytes a node each: " + perNode);
 		int ceiling = CanonicalLandmassResolver.Limits.PRODUCTION.maxFineRegionNodes();
 		assertTrue(smallBytes + perNode * (ceiling - small) <= LandmassEntry.MAXIMUM_BYTES, "an entry at the ceiling fits the bound");
-		assertTrue(LandmassEntry.MAXIMUM_BYTES < 256 << 20, "the bound is no longer the 512 MiB guess");
+		assertEquals(2L * Long.BYTES * ceiling + (1 << 20), LandmassEntry.MAXIMUM_BYTES, "two masks and one MiB for metadata");
 	}
 
 	@Test

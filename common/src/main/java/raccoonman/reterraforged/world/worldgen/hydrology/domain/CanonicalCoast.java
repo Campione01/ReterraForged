@@ -112,6 +112,38 @@ public final class CanonicalCoast {
 		}
 	}
 
+	/** The flood counts LAND and distinct cardinal neighbours. Restored regions retain only the LAND runs. */
+	public static boolean exceedsFloodLimit(GeodesicLandRegion region, int limit, BooleanSupplier cancelled) {
+		if (region.nodeCount() > limit) return true;
+		var bounds = region.bounds();
+		long width = (bounds.maxX() - bounds.minX()) / SPACING + 3L;
+		long depth = (bounds.maxZ() - bounds.minZ()) / SPACING + 3L;
+		if (width * depth <= limit) return false;
+
+		class Count implements OpenSide {
+			int sites = region.nodeCount();
+
+			@Override
+			public void at(int index, long node, int step) {
+				long bx = beside(node, step, 0), bz = beside(node, step, 1);
+				if (!representable(bx, bz)) return;
+				// Charge the neighbour to the first direction that reaches it.
+				for (int i = 0; i < step; i++) {
+					int[] earlier = GeodesicLandRegion.STEPS[i];
+					if (region.indexOfFine((int) bx / SPACING - earlier[0], (int) bz / SPACING - earlier[1]) >= 0) return;
+				}
+				this.sites++;
+			}
+		}
+		var count = new Count();
+		for (int from = 0; from < region.nodeCount(); from += PART_NODES) {
+			check(cancelled);
+			openSides(region, from, Math.min(region.nodeCount(), from + PART_NODES), count);
+			if (count.sites > limit) return true;
+		}
+		return false;
+	}
+
 	static void describe(GeodesicLandRegion region, List<HydrologyDomainDescriptor> owners, IntUnaryOperator ownerAt,
 		Shore shore, BooleanSupplier cancelled, LongConsumer memory) {
 		memory.accept(128L + 128L * owners.size());

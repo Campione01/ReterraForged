@@ -19,6 +19,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationResult.SkipReason;
 
@@ -53,7 +54,7 @@ class OverLimitIslandSkipTest {
 		assertEquals(SkipReason.TOO_LARGE, skip.reason());
 		assertEquals(5000, skip.x());
 		assertEquals(0, skip.z());
-		assertTrue(skip.detail().contains(LandmassPreparation.OVER_LIMIT_MESSAGE), skip.detail());
+		assertTrue(skip.detail().contains(LandmassPreparation.overLimitMessage(CanonicalLandmassResolver.Limits.BEFORE_LARGE_LANDMASSES)), skip.detail());
 		assertEquals(0, discovery.skipped().stream().filter(other -> other.reason() == SkipReason.DISCOVERY_FAILED).count(), discovery.skipped().toString());
 	}
 
@@ -66,7 +67,7 @@ class OverLimitIslandSkipTest {
 		var refusal = FluvialPreparationRefusedException.find(failure);
 		assertNotNull(refusal, failure.toString());
 		assertEquals(LandmassPreparation.FailureKind.TOO_LARGE, refusal.canonicalRefusal().kind());
-		assertEquals(LandmassPreparation.OVER_LIMIT_MESSAGE, refusal.canonicalRefusal().message());
+		assertEquals(LandmassPreparation.overLimitMessage(CanonicalLandmassResolver.Limits.BEFORE_LARGE_LANDMASSES), refusal.canonicalRefusal().message());
 		assertEquals(FluvialPreparationRefusedException.Scope.WORLD, refusal.scope());
 	}
 }

@@ -277,7 +277,7 @@ final class PreparationDomains {
 		var refused = preparation.topology().refused();
 		List<RefusedLand.Patch> found = new ArrayList<>();
 		for (RefusedLand.Grid grid : RefusedLand.Grid.values()) {
-			var patch = refused.find(grid, CanonicalLandmassResolver.Limits.PRODUCTION, point.getX(), point.getZ());
+			var patch = refused.find(grid, preparation.topology().limits(), point.getX(), point.getZ());
 			if (patch != null) found.add(patch);
 		}
 		if (found.stream().anyMatch(seen::contains)) return false;
@@ -320,7 +320,7 @@ final class PreparationDomains {
 		try {
 			result = scope.admitted(() -> scope.scope().resolveDetailed(point.getX(), point.getZ()));
 			if (result instanceof CanonicalLandmassResolver.Incomplete incomplete) {
-				throw new FineDiscoveryLimitException(incomplete.reason(), CanonicalLandmassResolver.Limits.PRODUCTION, point.getX(), point.getZ());
+				throw new FineDiscoveryLimitException(incomplete.reason(), scope.scope().cache().limits(), point.getX(), point.getZ());
 			}
 			return result;
 		} catch (FineDiscoveryLimitException incomplete) {

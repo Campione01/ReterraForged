@@ -178,7 +178,9 @@ class FluvialInputFingerprintTest {
 				edit.accept(variation);
 				// Keep the sampled layers fixed to isolate the extra surface settings.
 				assertEquals(unnamed, FluvialInputFingerprint.forProducer(variation, strata, compact));
-				assertTrue(named.add(FluvialInputFingerprint.forProducer(variation, strata, kinds)));
+				var rockKey = FluvialInputFingerprint.forProducer(variation, strata, kinds);
+				assertTrue(named.add(rockKey));
+				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));
 			}
 			var changed = NativeStrata.Input.defaults(strata.seed(), strata.scale() + 1);
 			assertNotEquals(unnamed, FluvialInputFingerprint.forProducer(preset, changed, compact));

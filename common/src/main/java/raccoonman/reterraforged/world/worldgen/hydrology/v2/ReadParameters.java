@@ -100,6 +100,8 @@ public final class ReadParameters {
     /** Placement rules of the landmass. Absent in releases through producer 28. */
     public boolean valleySides;
     public boolean riverPlants;
+    /** Pools shoal along the river and meet a slanting riffle. Absent through producer 29. */
+    public boolean poolLips;
     private DryBankCut bankCut;
     private int bankVertices;
 
@@ -127,7 +129,7 @@ public final class ReadParameters {
     }
 
     public boolean extendedPlacement() {
-        return riverPlants || valleySides || bankCut != DryBankCut.SECTION || bankVertices >= 0;
+        return poolLips || riverPlants || valleySides || bankCut != DryBankCut.SECTION || bankVertices >= 0;
     }
     /** Shelves, submerged inlet fans and outlet sills. */
     public boolean lakeEnds;
@@ -197,6 +199,7 @@ public final class ReadParameters {
         if (riverSurface) m.put("riverSurface", 1.0);
         if (valleySides) m.put("valleySides", 1.0);
         if (riverPlants) m.put("riverPlants", 1.0);
+        if (poolLips) m.put("poolLips", 1.0);
         if (bankCut != DryBankCut.SECTION) m.put("bankCut", (double) bankCut.ordinal());
         if (bankVertices >= 0) m.put("bankVertices", (double) bankVertices);
         if (lakeEnds) m.put("lakeEnds", 1.0);
@@ -278,10 +281,11 @@ public final class ReadParameters {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverSurface must be 0 or 1");
                 riverSurface = v == 1.0;
             }
-            case "valleySides", "riverPlants" -> {
+            case "valleySides", "riverPlants", "poolLips" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("River placement mark must be 0 or 1");
                 if (name.equals("valleySides")) valleySides = v == 1.0;
-                else riverPlants = v == 1.0;
+                else if (name.equals("riverPlants")) riverPlants = v == 1.0;
+                else poolLips = v == 1.0;
             }
             case "bankCut" -> {
                 if (v != (int) v || v < 0 || v > 2) throw new IllegalArgumentException("Unknown bank cut");

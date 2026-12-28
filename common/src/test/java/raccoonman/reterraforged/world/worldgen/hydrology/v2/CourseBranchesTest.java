@@ -194,6 +194,39 @@ class CourseBranchesTest {
         assertFalse(loop.clear(net));
     }
 
+    @Test void clearanceKeepsWideBanksAndNewArmsAfterSkippingDistantRivers() {
+        var net = swamp(24);
+        var loop = new BranchCourse(net.streams.getFirst(), 40, 72, 104, 64, 42);
+        assertTrue(loop.draw(1, ground(i -> 82)), () -> String.valueOf(loop.refusal));
+        var far = new ChannelNetwork.Stream();
+        far.x = new double[] {3000, 4000};
+        far.z = new double[] {0, 0};
+        far.width = new double[] {4, 4};
+        while (net.streams.size() < 2 * BranchIndex.GROUP) net.streams.add(far);
+        var wide = new ChannelNetwork.Stream();
+        double east = Arrays.stream(loop.arm.x).max().orElseThrow();
+        wide.x = new double[] {east + 100, east + 100};
+        wide.z = new double[] {loop.arm.z[32] - 200, loop.arm.z[32] + 200};
+        wide.width = new double[] {4, 200};
+        wide.receivingStream = 0;
+        wide.joinStation = 104;
+        int at = net.streams.size();
+        net.streams.add(wide);
+        net.streams.add(far);
+        var index = new BranchIndex(net);
+        assertEquals(at, index.nearby(loop, 1));
+        assertTrue(index.hasJoin(net, 0, 40, 104));
+        assertTrue(index.hasJoin(net, 0, 104, 130));
+        assertFalse(index.hasJoin(net, 0, 40, 103));
+        int appended = net.streams.size();
+        net.streams.add(loop.arm);
+        assertEquals(appended, index.nearby(loop, at + 1));
+        assertFalse(loop.clear(net));
+        var reason = loop.refusal;
+        assertFalse(loop.clear(net, null, index));
+        assertEquals(reason, loop.refusal);
+    }
+
     @Test void aLongArmChangesItsOwnDirectionBetweenTheContacts() {
         var parent = swamp(28.4).streams.getFirst();
         var course = new BranchCourse(parent, 15, 55, 95, 80, 42);

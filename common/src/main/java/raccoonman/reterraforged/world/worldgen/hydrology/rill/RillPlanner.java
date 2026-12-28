@@ -722,7 +722,8 @@ public final class RillPlanner {
 				if (creeks && heads > 0 && CreekBranches.limit(land, this.input.spacing) >= CreekBranches.MIN) {
 					this.searchGrant(SOURCE_SEARCH);
 					branches = new CreekBranches(this.input, this.state, this.routing, this.network, this.survey, this.columns,
-						MAX_ROUTE_SURVEYS).run(land, ordinary, this.work, this.counted);
+						MAX_ROUTE_SURVEYS).run(land, ordinary, this.work, this.counted, this.lanes,
+							() -> this.coarseBytes + this.detailBytes + this.columnBytes + this.searchBytes);
 					this.surveyedColumns += branches.surveyed;
 					this.cutBlocks += branches.cut;
 					this.maximumCut = Math.max(this.maximumCut, branches.deepest);
@@ -1215,7 +1216,7 @@ public final class RillPlanner {
 		}
 
 		static long bytes(int nodes, double spacing) {
-			return addExact(RillLanes.LANE_BYTES, Guide.bytes(nodes, spacing));
+			return addExact(RillLanes.LANE_BYTES + RillLanes.POINT_BYTES, Guide.bytes(nodes, spacing));
 		}
 
 		private static int frontierPages() {

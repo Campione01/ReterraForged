@@ -228,12 +228,15 @@ public final class GeodesicOwnership {
 				out.writeInt(RULE_VERSION); out.writeLong(seed); out.writeUTF(fingerprint.value());
 				out.writeInt(region.nodeCount()); out.writeInt(region.coarseSourceCount());
 				for (int i = 0; i < region.coarseSourceCount(); i++) { out.writeLong(region.coarseSource(i)); out.writeInt(sourceOwners[i]); }
-				for (int i = 0; i < region.nodeCount(); i++) {
-					if ((i & 1023) == 0) check(cancelled);
-					rows.putLong(region.node(i)).putInt(region.sourceOrdinalAtNode(i)).putInt(region.distanceStepsAtNode(i));
-					if (!rows.hasRemaining()) {
-						out.write(rows.array());
-						rows.clear();
+				for (int run = 0, i = 0; run < region.runCount(); run++) {
+					long node = region.runStart(run);
+					for (int end = i + region.runNodes(run); i < end; i++) {
+						if ((i & 1023) == 0) check(cancelled);
+						rows.putLong(node++).putInt(region.sourceOrdinalAtNode(i)).putInt(region.distanceStepsAtNode(i));
+						if (!rows.hasRemaining()) {
+							out.write(rows.array());
+							rows.clear();
+						}
 					}
 				}
 				out.write(rows.array(), 0, rows.position());

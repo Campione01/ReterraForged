@@ -15,12 +15,13 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRun
 class ReleasedSettingsTest {
 	/** Kept with the world's policy or with each landmass, as in 0.0.9. */
 	private static final Set<String> KEPT_ELSEWHERE = Set.of("worldPolicy", "quality", "maximumComputedIslands", "fastMode", "exploreInFull");
-	/** Per producer of a release its identity of {@link #everySettingOffItsDefault}, taken from the classes of 0.0.9, 0.0.10 and 0.0.11. */
+	/** Per producer of a release its identity of {@link #everySettingOffItsDefault}, in the field order of that release. */
 	private static final Map<Integer, String> IDENTITIES = Map.of(
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "d97d83d6220e8f04c453167d707f0a8eff9d3b655c08b6a9039441a56ec85f5e",
 		StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, "dd4902571f5305f42db4dc61511a97c2268ad932ab81bc57f6b178f30dd89e14",
 		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "b4bda86325ca5ff3f9ad3fdef8e27c97164c857bee5e115653c329d9624db01d",
-		StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "b4bda86325ca5ff3f9ad3fdef8e27c97164c857bee5e115653c329d9624db01d");
+		StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "b4bda86325ca5ff3f9ad3fdef8e27c97164c857bee5e115653c329d9624db01d",
+		StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "11dfd816e6d86c7dbf88be83b520c58bd19609f2c15027d3236d1c0fcbd2cc51");
 
 	/** A setting added later is named in the identity of a release too, but only where it is not at the value that release had. */
 	@Test

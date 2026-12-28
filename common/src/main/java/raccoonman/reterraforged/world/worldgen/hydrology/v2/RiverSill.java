@@ -55,7 +55,7 @@ final class RiverSill {
         return place == ColumnClass.PLACE_RIFFLE || place == ColumnClass.PLACE_STEP ? Math.max(bed, level - 3) : bed;
     }
 
-    private static boolean crest(RiverTable rows, int i) {
+    static boolean crest(RiverTable rows, int i) {
         return rows.grain[i] == ROCK && rows.reach[i] == ColumnClass.PLACE_STEP && rows.deepAt[i] == 0;
     }
 

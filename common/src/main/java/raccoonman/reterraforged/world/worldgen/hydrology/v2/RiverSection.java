@@ -237,14 +237,13 @@ public final class RiverSection {
     }
 
     /** Annotate the winning active channel. A gravel bar reaches the bank at the water level. */
-    static boolean classify(FluvialReader r, int q, double t, int x, int z, double base, double water, double nd, BlockSample out) {
+    static boolean classify(FluvialReader r, int q, double t, int x, int z, double base, double water, double nd,
+                            double at, double across, BlockSample out) {
         ChannelVectors v = r.v;
         RiverTable table = v.table;
-        int stream = r.streamOf(q);
-        double at = row(v, r.arcAt, stream, q, t);
+        int stream = out.stream;
         int nearest = (int) Math.round(at);
-        double across = offset(v, q, t, x, z);
-        double half = halfWidth(width(v, q, t), r.rp.minHalfWidth);
+        double half = halfWidth(out.channelWidth, r.rp.minHalfWidth);
         double high = island(table, stream, at, across);
         boolean beach = bar(table, stream, at, half, across) && GravelBar.attached(r, stream, x, z, Math.abs(across) / half);
         if (beach) high = 0;
@@ -299,8 +298,6 @@ public final class RiverSection {
         out.correction = out.height - base;
         out.relative = out.height;
         out.landform = BlockSample.BANK;
-        out.stream = stream;
-        out.channelWidth = width(v, q, t);
         if (out.pointDetail) {
             out.geometrySegment = q;
             out.geometryParameter = t;

@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.List;
 
@@ -10,9 +11,9 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseLine.*;
 final class CourseJoinOrder {
     private CourseJoinOrder() {}
 
-    static int[] byPlace(List<RiverCourses.River> rivers, int[] prior) {
+    static void byPlace(List<RiverCourses.River> rivers, int[] prior, int[] order, BitSet changed) {
         int n = rivers.size();
-        int[] offset = new int[n + 2], order = new int[n];
+        int[] offset = new int[n + 2];
         for (var r : rivers) offset[r.receiver() + 2]++;
         for (int i = 1; i < offset.length; i++) offset[i] += offset[i - 1];
         Integer[] children = new Integer[n];
@@ -21,7 +22,6 @@ final class CourseJoinOrder {
         Comparator<Integer> byStation = Comparator.comparingInt((Integer i) -> rivers.get(i).join())
             .thenComparingDouble(i -> -along(rivers, rivers.get(i)))
             .thenComparing((a, b) -> compare(rivers.get(a).rows(), rivers.get(b).rows()));
-        Arrays.fill(prior, -1);
         int written = 0;
         for (int at = -1; at < written; at++) {
             int group = at < 0 ? 0 : order[at] + 1;
@@ -29,14 +29,29 @@ final class CourseJoinOrder {
             if (end > first + 1) Arrays.sort(children, first, end, byStation);
             for (int i = first; i < end; i++) {
                 int k = children[i];
-                if (i > first && group > 0 && rivers.get(children[i - 1]).join() == rivers.get(k).join()) {
-                    prior[k] = children[i - 1];
-                }
+                int previous = i > first && group > 0 && rivers.get(children[i - 1]).join() == rivers.get(k).join()
+                    ? children[i - 1] : -1;
+                if (changed != null && (order[written] != k || prior[k] != previous)) changed.set(k);
+                prior[k] = previous;
                 order[written++] = k;
             }
         }
         if (written != n) throw new IllegalStateException("Rivers receive each other");
-        return order;
+    }
+
+    static void byNetwork(List<RiverCourses.River> rivers, int[] order) {
+        int count = rivers.size(), at = 0;
+        var placed = new BitSet(count);
+        while (at < count) {
+            int before = at;
+            for (int k = 0; k < count; k++) {
+                int receiver = rivers.get(k).receiver();
+                if (placed.get(k) || receiver >= 0 && !placed.get(receiver)) continue;
+                placed.set(k);
+                order[at++] = k;
+            }
+            if (at == before) throw new IllegalStateException("Rivers receive each other");
+        }
     }
 
     private static double along(List<RiverCourses.River> rivers, RiverCourses.River r) {

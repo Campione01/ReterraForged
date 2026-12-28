@@ -77,7 +77,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 
 	@Override
 	public void writeTo(Vectors vectors, OutputStream stream) throws IOException {
-		writeArrays(vectors, new DataOutputStream(stream), 0);
+		writeArrays(vectors, VectorBuffer.dataOutput(stream), 0);
 	}
 
 	/** The stored-form adapter emits its remaining named arrays directly into this same stream. */
@@ -98,7 +98,11 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 			output.writeUTF(array.name());
 			output.writeByte(type.id);
 			output.writeInt(length);
-			type.write(output, array.values());
+			if (type != Type.BYTE && output instanceof VectorBuffer.Data data) {
+				data.writeArray(type, array.values(), length);
+			} else {
+				type.write(output, array.values());
+			}
 		}
 	}
 
@@ -187,7 +191,7 @@ public final class VectorsArtifactSerializer implements ArtifactSerializer<Vecto
 
 		private static final Type[] TYPES = values();
 		final int id;
-		private final int elementBytes;
+		final int elementBytes;
 		private final Class<?> arrayClass;
 
 		Type(int id, int elementBytes, Class<?> arrayClass) {

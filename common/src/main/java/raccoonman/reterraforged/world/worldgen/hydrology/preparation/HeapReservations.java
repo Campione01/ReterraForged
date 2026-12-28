@@ -411,15 +411,15 @@ public final class HeapReservations {
 		}
 
 		void warn(String stage) {
-			warn(stage, false);
+			warn(stage, false, "");
 		}
 
-		void warn(String stage, boolean quick) {
+		void warn(String stage, boolean quick, String fields) {
 			long minimum = minimumHeap(quick ? Origin.OTHER : Origin.EDITOR);
 			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
-				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR minimumHeapBytes={} displayedHeapMiB={} mode={}",
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} forecast=true origin=EDITOR minimumHeapBytes={} displayedHeapMiB={} mode={}{}",
 				"Landmass computation", this.peak, Math.max(0L, this.available), stage, this.maxHeap, this.used, this.collected,
-				minimum, FluvialPreparationRefusedException.displayedHeapMiB(minimum), quick ? "QUICK" : "FULL");
+				minimum, FluvialPreparationRefusedException.displayedHeapMiB(minimum), quick ? "QUICK" : "FULL", fields);
 		}
 
 		long minimumHeap(Origin origin) {

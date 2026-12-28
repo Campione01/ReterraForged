@@ -28,6 +28,7 @@ final class CourseBranches {
     private final SolveControl control;
     private final ReadParameters read;
     private final int originals;
+    private BranchIndex index;
     private final BranchBanks banks = new BranchBanks();
     private record Site(int mid, int side, boolean second) {}
     private final java.util.List<Site> placed = new java.util.ArrayList<>();
@@ -63,18 +64,32 @@ final class CourseBranches {
 
     static String lay(ChannelNetwork net, Plain plain, ReadParameters read, SolveControl control) {
         var work = new CourseBranches(net, plain, read, control);
-        for (int k = 0; k < work.originals; k++) {
+        int first = work.nextParent(0);
+        if (first == work.originals) return work.report();
+        var lease = control.riverLease();
+        long scratch = BranchIndex.bytes(work.originals);
+        if (!lease.reserveIfFree(RiverTable.PART, scratch)) scratch = 0;
+        try {
+            if (scratch != 0) work.index = new BranchIndex(net);
+            for (int k = first; k < work.originals; k = work.nextParent(k + 1)) {
+                work.place(k, net.streams.get(k));
+            }
+            work.finishArms();
+            return work.report();
+        } finally {
+            if (scratch != 0) lease.releaseReserved(RiverTable.PART, scratch);
+        }
+    }
+
+    private int nextParent(int from) {
+        for (int k = from; k < originals; k++) {
             Stream s = net.streams.get(k);
             if (s.kinds == null || s.nodes.length == 0) continue;
             for (int i = 0; i < s.kinds.pieces(); i++) {
-                if (s.kinds.pieceType(i) == RiverTypes.ANASTOMOSING) {
-                    work.place(k, s);
-                    break;
-                }
+                if (s.kinds.pieceType(i) == RiverTypes.ANASTOMOSING) return k;
             }
         }
-        work.finishArms();
-        return work.report();
+        return originals;
     }
 
     // Fit the lobes only after every arm has its place. A change that would cost another arm
@@ -112,7 +127,7 @@ final class CourseBranches {
                     if (!trial.reshape(arm, plain, site.side)) continue;
                     if (partner != null && !(site.second ? distinct(partner.length, trial.arm.length)
                         : distinct(trial.arm.length, partner.length))) continue;
-                    if (!BranchLobes.varied(trial.arm, widths) || !trial.clear(net, arm)) continue;
+                    if (!BranchLobes.varied(trial.arm, widths) || !trial.clear(net, arm, index)) continue;
                     ChannelNetwork.setProfile(arm, ChannelNetwork.profile(trial.arm));
                     arm.length = trial.arm.length;
                     arm.slope = trial.arm.slope;
@@ -340,6 +355,15 @@ final class CourseBranches {
         return Math.abs(second - first) >= 0.25 * first;
     }
 
+    private boolean hasJoin(int k, int a, int b) {
+        if (index != null) return index.hasJoin(net, k, a, b);
+        for (int i = 0; i < originals; i++) {
+            var tributary = net.streams.get(i);
+            if (tributary.receivingStream == k && tributary.joinStation >= a && tributary.joinStation <= b) return true;
+        }
+        return false;
+    }
+
     private int attempt(int k, Stream s, FluvialReader.BendRuns runs, int lo, int hi, int mid, int[] reasons,
                         int sides, double half, boolean compact, Stream first) {
         double[] arc = runs.arcAt();
@@ -352,10 +376,7 @@ final class CourseBranches {
                 || s.kinds.sideChannelAt(s.param[a]) <= 0 || s.kinds.sideChannelAt(s.param[b]) <= 0) return 0;
         double drop = s.water[a] - s.water[b];
         if (drop < 0 || drop > (arc[b] - arc[a]) * MAX_SLOPE || !level(runs, a, b)) return 0;
-        for (int i = 0; i < originals; i++) {
-            var tributary = net.streams.get(i);
-            if (tributary.receivingStream == k && tributary.joinStation >= a && tributary.joinStation <= b) return 0;
-        }
+        if (hasJoin(k, a, b)) return 0;
         candidates++;
         int side = ValueNoise.at(net.params.seed + 151, s.x[mid] / 128, s.z[mid] / 128) < 0.5 ? BranchBanks.LEFT : BranchBanks.RIGHT;
         var lease = control.riverLease();
@@ -370,7 +391,7 @@ final class CourseBranches {
                 if ((sides & hand) == 0) continue;
                 boolean drawn = course.draw(hand == BranchBanks.LEFT ? -1 : 1, plain, compact);
                 if (drawn && first != null && !distinct(first.length, course.arm.length)) continue;
-                if (!drawn || !course.clear(net)) {
+                if (!drawn || !course.clear(net, null, index)) {
                     if (other >= 0 && reasons == refused) pairs[other * refused.length + course.refusal.ordinal()]++;
                     other = course.refusal.ordinal();
                     reasons[course.refusal.ordinal()]++;

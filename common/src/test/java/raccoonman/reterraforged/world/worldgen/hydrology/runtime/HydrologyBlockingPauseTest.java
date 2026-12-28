@@ -498,8 +498,10 @@ class HydrologyBlockingPauseTest {
 		var land = LazyFluvialOverlayTest.a();
 		var island = new Plan(land.id(), land.start, land.mask, null);
 		var attempts = new AtomicInteger();
+		var ordinals = new CopyOnWriteArrayList<Integer>();
 		var wall = new AtomicLong();
 		var source = new Source((x, z) -> owned(island), (plan, work) -> {
+			ordinals.add(work.attemptNumber());
 			if (attempts.incrementAndGet() < 3) throw LandmassUnavailableException.memory("busy", 4096L, null);
 			return land.computed();
 		});
@@ -515,6 +517,7 @@ class HydrologyBlockingPauseTest {
 			}
 			await(() -> target.kept() != null, "automatic memory retry");
 			assertEquals(3, attempts.get());
+			assertEquals(List.of(1, 2, 3), ordinals);
 			assertEquals(HydrologySnapshot.State.READY, overlay.screenStatus(target).state());
 		}
 	}

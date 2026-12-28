@@ -110,6 +110,8 @@ public final class HydrologyClient {
 		}
 		HydrologyConnectionHook.Transport bound = transport;
 		if (bound != null) {
+			if (hook instanceof HydrologyConnectionHook connected) connected.follow();
+			requests.follow();
 			ARRIVALS.tick(bound.connection(), Util.getMillis());
 		}
 	}

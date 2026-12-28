@@ -36,6 +36,7 @@ public final class StoredFormReaders {
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION)
 	);
 

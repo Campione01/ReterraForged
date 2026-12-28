@@ -62,7 +62,7 @@ final class CourseRound {
         long bytes = CourseBanks.bytes(lines, drawn) + AdaptiveLeaves.arrayBytes(128L * count)
             + 5 * AdaptiveLeaves.arrayBytes(4L * count) + AdaptiveLeaves.arrayBytes(8L * count) + 256;
         for (int i = 1; i <= Math.min(workers.threads(), count); i++) bytes += work[count - i];
-        long granted = bytes + RiverWork.bytes(count);
+        long granted = bytes + RiverWork.bytes(count) + CourseChords.SCRATCH;
         var bands = new CourseNeighbours(lines, rules, true, index -> scratch.accept(granted + index));
         joined.remember(lines, bands);
         int[] raw = new int[count];

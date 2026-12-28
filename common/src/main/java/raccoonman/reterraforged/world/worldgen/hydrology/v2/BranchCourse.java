@@ -165,14 +165,17 @@ final class BranchCourse {
     }
 
     boolean clear(ChannelNetwork net) {
-        return clear(net, null);
+        return clear(net, null, null);
     }
 
-    boolean clear(ChannelNetwork net, Stream original) {
+    boolean clear(ChannelNetwork net, Stream original, BranchIndex index) {
         Arrays.fill(gap, Double.POSITIVE_INFINITY);
         if (!clear(parent.x, parent.z, parent.width, true)) return refuse(Refusal.CONTACT);
         if (!island()) return false;
-        for (var s : net.streams) {
+        for (int k = 0; k < net.streams.size(); k++) {
+            if (index != null) k = index.nearby(this, k);
+            if (k == net.streams.size()) break;
+            var s = net.streams.get(k);
             if (s != parent && s != original && !clear(s.x, s.z, s.width, false)) return refuse(Refusal.RIVER);
         }
         for (var pool : net.relicts) {
@@ -202,15 +205,18 @@ final class BranchCourse {
         return false;
     }
 
+    boolean outside(double west, double east, double north, double south, double radius) {
+        double reach = radius + 0.5 * widest + 2 * ChannelVectors.THIN_MARGIN + 2;
+        return west > right + reach || east < left - reach || north > bottom + reach || south < top - reach;
+    }
+
     private boolean clear(double[] x, double[] z, double[] w, boolean trunk) {
         for (int j = 1; j < x.length; j++) {
             double a = x[j - 1], b = z[j - 1], c = x[j], d = z[j];
             double radius = 0.5 * Math.max(w[j - 1], w[j]);
-            double reach = radius + 0.5 * widest + 2 * ChannelVectors.THIN_MARGIN + 2;
             // All of the enclosing parent arc contributes to the distance across the wood.
             if ((!trunk || j <= first || j > last)
-                    && (Math.min(a, c) > right + reach || Math.max(a, c) < left - reach
-                    || Math.min(b, d) > bottom + reach || Math.max(b, d) < top - reach)) continue;
+                    && outside(Math.min(a, c), Math.max(a, c), Math.min(b, d), Math.max(b, d), radius)) continue;
             double previous = ShoreCurve.distance(arm.x[0], arm.z[0], a, b, c, d);
             if (trunk) gap[0] = Math.min(gap[0], previous - radius - 0.5 * arm.width[0]);
             for (int i = 1; i <= end; i++) {

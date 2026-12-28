@@ -140,7 +140,7 @@ public final class AdaptiveSegments implements ArtifactSerializer<AdaptiveSegmen
 
 	@Override public void writeTo(Value value, OutputStream stream) throws IOException {
 		if (this.different) throw new ArtifactRejectedException("Stored fluvial form content hash does not match");
-		var output = new DataOutputStream(stream);
+		var output = VectorBuffer.dataOutput(stream);
 		var facts = value.facts();
 		if (facts.isEmpty()) {
 			ARRAYS.writeArrays(value.vectors(), output, 0);

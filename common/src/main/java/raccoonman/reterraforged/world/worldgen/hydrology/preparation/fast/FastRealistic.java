@@ -98,11 +98,12 @@ public final class FastRealistic {
 			.set("maxIncision", Double.toString(Math.min(input.erosion.maxIncision, profile.maxIncision)))
 			.set("terraces", "false")
 			.build();
-		terrain.initSlopeLimits(erosion);
-		var conditioning = HydrologicalConditioner.condition(terrain, erosion, control);
+		HydrologicalConditioner.Report conditioning;
+		try (var rows = new RowParallel(erosion.threads, input.threadFactory, control)) {
+			conditioning = HydrologicalConditioner.quick(terrain, erosion, control, rows);
+		}
 		int initialReshaped = conditioning.reshapedLakes;
 		int initialDrained = conditioning.drainedLakes;
-		LakeEvolution.initFloors(terrain, erosion);
 		control.check();
 		control.progress("conditioning", 1.0);
 		long conditioned = System.nanoTime();

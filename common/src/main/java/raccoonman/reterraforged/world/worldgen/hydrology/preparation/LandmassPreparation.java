@@ -35,9 +35,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSetti
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.FluvialStageKeys;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewPreparedInputs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalCoast;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineDiscoveryLimitException;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.FineLandComponents;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegion;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicOwnership;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
@@ -130,7 +132,7 @@ public final class LandmassPreparation {
 	void pageMetrics(Consumer<HeightReceipt> sink) { this.pageSink = sink; }
 
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed) {
-		this(preset, noises, seed, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)));
+		this(preset, noises, seed, topologyFor(preset, seed));
 	}
 
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, CanonicalLandmassResolver.SharedCache topology) {
@@ -138,10 +140,12 @@ public final class LandmassPreparation {
 			() -> GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null), topology);
 	}
 
+	/** The running world's topology follows its saved rules, including on the first visit after an upgrade. */
 	public LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, boolean authorRills) {
 		this(preset, noises, seed, LandmassPreparation::availableHeap,
-			() -> GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null), ErosionForcing.PRODUCTION,
-			ErosionOverrides.PRODUCTION, authorRills);
+			() -> GeneratorContext.makeUncached(preset, noises, seed, 3, 0, 2, null),
+			topologyFor(preset, seed),
+			AdmissionCollector.shared(), HeapReservations.shared(), ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, authorRills, Origin.OTHER);
 	}
 
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap) {
@@ -184,7 +188,7 @@ public final class LandmassPreparation {
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin, NativeStrata.Input strata,
 		AdmissionCollector admission) {
-		this(preset, noises, seed, availableHeap, contexts, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)),
+		this(preset, noises, seed, availableHeap, contexts, topologyFor(preset, seed),
 			admission, HeapReservations.shared(), forcing, overrides, authorRills, origin, strata);
 	}
 
@@ -196,7 +200,7 @@ public final class LandmassPreparation {
 
 	LandmassPreparation(Preset preset, HolderGetter<Noise> noises, long seed, LongSupplier availableHeap, Supplier<GeneratorContext> contexts,
 		AdmissionCollector admission, Origin origin) {
-		this(preset, noises, seed, availableHeap, contexts, new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset)), admission,
+		this(preset, noises, seed, availableHeap, contexts, topologyFor(preset, seed), admission,
 			new HeapReservations(admission), ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, false, origin);
 	}
 
@@ -217,6 +221,10 @@ public final class LandmassPreparation {
 		ErosionForcing forcing, ErosionOverrides overrides, boolean authorRills, Origin origin) {
 		this(preset, noises, seed, availableHeap, contexts, topology, admission, reservations, forcing, overrides, authorRills, origin,
 			strataFor(preset, seed, forcing));
+	}
+
+	private static CanonicalLandmassResolver.SharedCache topologyFor(Preset preset, long seed) {
+		return new CanonicalLandmassResolver.SharedCache(seed, IslandDomainFingerprint.from(preset), preset.rulesVersion());
 	}
 
 	private static NativeStrata.Input strataFor(Preset preset, long seed, ErosionForcing forcing) {
@@ -435,7 +443,7 @@ public final class LandmassPreparation {
 		private GeometryScope(IslandDomainResolver.Request request, @Nullable CoastalNeighborSearch.Budget searchBudget) {
 			this.request = request;
 			this.searchBudget = searchBudget;
-			this.scope = new CanonicalLandmassResolver().scope(request, LandmassPreparation.this.topology, this::require, searchBudget == null);
+			this.scope = topology.resolver().scope(request, topology, this::require, searchBudget == null);
 		}
 
 		CanonicalLandmassResolver.Scope scope() { return this.scope; }
@@ -652,17 +660,17 @@ public final class LandmassPreparation {
 		 */
 		static Refused of(FineDiscoveryLimitException failure) {
 			var detail = new FineDiscoveryLimit(failure.reason(), failure.limits(), failure.x(), failure.z());
-			if (failure.limits().equals(CanonicalLandmassResolver.Limits.PRODUCTION)) return overLimit(detail);
+			if (failure.limits().fixed()) return overLimit(failure.limits(), detail);
 			return new Refused(FailureKind.FINE_DISCOVERY_LIMIT, Scope.MACHINE_OR_SESSION, failure.getMessage(), null, null, null, null, detail);
 		}
 
 		static Refused of(LandmassLimitException failure) {
-			if (failure.limits().equals(CanonicalLandmassResolver.Limits.PRODUCTION)) return overLimit(null);
+			if (failure.limits().fixed()) return overLimit(failure.limits(), null);
 			return new Refused(FailureKind.TOO_LARGE, Scope.WORLD, failure.getMessage(), null, null, failure.limits(), null);
 		}
 
-		private static Refused overLimit(@Nullable FineDiscoveryLimit detail) {
-			return new Refused(FailureKind.TOO_LARGE, Scope.WORLD, OVER_LIMIT_MESSAGE, null, null, CanonicalLandmassResolver.Limits.PRODUCTION, null, detail);
+		private static Refused overLimit(CanonicalLandmassResolver.Limits limits, @Nullable FineDiscoveryLimit detail) {
+			return new Refused(FailureKind.TOO_LARGE, Scope.WORLD, overLimitMessage(limits), null, null, limits, null, detail);
 		}
 	}
 
@@ -673,8 +681,11 @@ public final class LandmassPreparation {
 	 * worst-case bound on FineLandComponents' transient search sets/queue, which the geometry callbacks do not account for.
 	 */
 	/** The one refusal of land over the fixed production identity limits, in the editor and in the world. */
-	public static final String OVER_LIMIT_MESSAGE = "Land beyond the fixed identity limits (" + CanonicalLandmassResolver.Limits.PRODUCTION
-		+ ") keeps RTF's own rivers";
+	public static final String OVER_LIMIT_MESSAGE = overLimitMessage(CanonicalLandmassResolver.Limits.PRODUCTION);
+
+	public static String overLimitMessage(CanonicalLandmassResolver.Limits limits) {
+		return "Land beyond the fixed identity limits (" + limits + ") keeps RTF's own rivers";
+	}
 
 	private record GrowthProof(ArtifactKey ownership, int budget) {}
 
@@ -835,14 +846,14 @@ public final class LandmassPreparation {
 				case CanonicalLandmassResolver.Unowned unowned -> new UnownedLand(point, unowned.closed());
 				case CanonicalLandmassResolver.NotLand ignored -> new NotLand(point);
 				case CanonicalLandmassResolver.Incomplete incomplete -> Refused.of(new FineDiscoveryLimitException(incomplete.reason(),
-					CanonicalLandmassResolver.Limits.PRODUCTION, point.getX(), point.getZ()));
+					this.topology.limits(), point.getX(), point.getZ()));
 			};
 		} catch (LandmassLimitException refused) {
 			return worldLimit(refused);
 		} catch (FineDiscoveryLimitException incomplete) {
 			return Refused.of(incomplete);
 		} catch (HeapRefusal refused) {
-			return refused.report(run.stage);
+			return refused.report(run.stage, null, RefusalLog.discovery(point, refused.reservedByOthers()));
 		} catch (CancellationException stopped) {
 			return new Cancelled(run.stage);
 		} finally {
@@ -876,6 +887,10 @@ public final class LandmassPreparation {
 			GeodesicOwnership ownership = null;
 			if (resolved != null) {
 				ownership = resolved.scope.ownershipForDescriptor(descriptor);
+				// The editor needs the effective profile before forecasting the spawn island's heap.
+				if (!profile.isFast() && requiresQuick(ownership.region(), resolved.request.cancelled())) {
+					return this.plan(descriptor, rule, ComputationProfile.FAST, resolved);
+				}
 				seeds = LandmassOwnership.geodesicSeedBounds(descriptor, identity, ownership,
 					() -> LatticeSampler.checkCancelled(resolved.request.cancelled()));
 			}
@@ -912,6 +927,10 @@ public final class LandmassPreparation {
 		} catch (LandmassLimitException refused) {
 			return worldLimit(refused);
 		}
+	}
+
+	private static boolean requiresQuick(GeodesicLandRegion region, BooleanSupplier cancelled) {
+		return CanonicalCoast.exceedsFloodLimit(region, CanonicalLandmassResolver.Limits.BEFORE_LARGE_LANDMASSES.maxFineRegionNodes(), cancelled);
 	}
 
 	private void checkCensus(ComputationProfile profile, PreparationLattice lattice) throws FluvialPreparationRefusedException {
@@ -977,19 +996,21 @@ public final class LandmassPreparation {
 				return this.computeOnce(plan, run, work, reuse, reservations, recipient);
 			} catch (HeapRefusal refused) {
 				if (run.cancelled.getAsBoolean()) return new Cancelled(run.stage);
-				if (refused.settled) return refused.report(run.stage, plan.profile());
+				if (refused.settled) return refused.report(run, plan, work);
 				// Geometry and row callbacks can refuse under a shared lock. Only the
 				// unwound coordinator may collect and retry the preparation.
-				reading = this.origin == Origin.OTHER && reservations.observesReclamation()
-					? this.admission.collectForAdmission(this.availableHeap, refused.required, run.cancelled)
-					: this.admission.measure(this.availableHeap, refused.required, false);
+				try (var ignored = run.log.waiting()) {
+					reading = this.origin == Origin.OTHER && reservations.observesReclamation()
+						? this.admission.collectForAdmission(this.availableHeap, refused.required, run.cancelled)
+						: this.admission.measure(this.availableHeap, refused.required, false);
+				}
 				if (run.cancelled.getAsBoolean()) return new Cancelled(run.stage);
-				if (refused.required > reading.available()) return refused.settledWith(reading.available()).after(reading).report(run.stage, plan.profile());
+				if (refused.required > reading.available()) return refused.settledWith(reading.available()).after(reading).report(run, plan, work);
 			}
 			try {
 				return this.computeOnce(plan, run, work, reuse, reservations, recipient);
 			} catch (HeapRefusal refused) {
-				return run.cancelled.getAsBoolean() ? new Cancelled(run.stage) : refused.after(reading).report(run.stage, plan.profile());
+				return run.cancelled.getAsBoolean() ? new Cancelled(run.stage) : refused.after(reading).report(run, plan, work);
 			}
 		} finally {
 			caller.setPriority(callerPriority);
@@ -1006,7 +1027,11 @@ public final class LandmassPreparation {
 			int workers = run.admit();
 			if (!this.enabled()) return modeOff();
 			run.step(Stage.LATTICE, 0.0);
-			heap = run.heap = new HeapAllowance(plan, reservations);
+			// During exploration a typed refusal asks the scheduler for Quick, also on a restored region.
+			boolean full = !fast && this.forcing == ErosionForcing.PRODUCTION;
+			var known = full ? this.topology.cachedRegionAt(plan.descriptor.canonicalAnchorX(), plan.descriptor.canonicalAnchorZ()) : null;
+			if (known != null && requiresQuick(known, run.cancelled)) throw FluvialPreparationRefusedException.fullModeTooLarge();
+			heap = run.heap = new HeapAllowance(plan, reservations, run.log);
 			heap.cancelled = run.cancelled;
 			heap.placeWanted = () -> work.checkpoint(false) == 0;
 			heap.waiter = () -> {
@@ -1023,7 +1048,7 @@ public final class LandmassPreparation {
 			if (!background) heap.admitLattice(plan.initialHeapBytes());
 			context = this.context();
 			cleanup.first(context::close);
-			if (!fast && this.forcing == ErosionForcing.PRODUCTION) {
+			if (full) {
 				var input = this.memoryInput(plan, workers, FullModeMemoryForecast.Placement.from(context), heap.regions);
 				heap.placement = input.placement();
 				if (this.origin == Origin.OTHER) heap.planSurvey(input, work);
@@ -1036,6 +1061,9 @@ public final class LandmassPreparation {
 			var geometry = new LandmassOwnership(plan.descriptor, TerrainSurfaceSampler.heightmap(context.generator.getHeightmap()),
 				run.cancelled, run.control, this.topology);
 			geometry.prepare(heap::geometry);
+			if (full && known == null && requiresQuick(geometry.geometryArtifacts().getFirst().region(), run.cancelled)) {
+				throw FluvialPreparationRefusedException.fullModeTooLarge();
+			}
 			requireWorldExtent(geometry.seedBounds());
 			scheduler = new HydrologyScheduler(new HydrologyScheduler.Config("RTF-Landmass", 1, workers, 4, work.threadPriority()));
 			cleanup.first(scheduler::closeAndAwait);
@@ -1048,7 +1076,7 @@ public final class LandmassPreparation {
 			var frames = fast ? TerrainBlockSource.Options.NONE
 				: TerrainBlockSource.Options.configured(this.seed, this.inputFingerprint, reservations, this.availableHeap)
 					.withPointCancellation(run.cancelled);
-			if (!fast && this.forcing == ErosionForcing.PRODUCTION) {
+			if (full) {
 				heap.openHeights(context.generator.getHeightmap().levels().worldHeight, frames, settings.round6().landscapeAge());
 			}
 			SampleAttempt attempt;
@@ -1060,6 +1088,7 @@ public final class LandmassPreparation {
 				run.step(Stage.SAMPLING, 1.0);
 				attempt = restored.attempt();
 			}
+			geometry.landBits().releaseHeights();
 			if (attempt == null) return budgetRefusal(geometry.seedBounds(), plan.rule, plan.profile);
 			long sampleMillis = millisSince(sampleStart);
 			var lattice = attempt.completed.lattice();
@@ -2299,7 +2328,14 @@ public final class LandmassPreparation {
 			this.reservation.completedIsland(this.workspace, true);
 		}
 
+		private final RefusalLog log;
+
 		HeapAllowance(Plan plan, HeapReservations reservations) {
+			this(plan, reservations, new RefusalLog(System::nanoTime));
+		}
+
+		private HeapAllowance(Plan plan, HeapReservations reservations, RefusalLog log) {
+			this.log = log;
 			this.plan = plan;
 			this.reservations = reservations;
 			this.regions = reservations.regions();
@@ -2359,7 +2395,7 @@ public final class LandmassPreparation {
 		private void recover(HeapReservations.Shortage shortage, BooleanSupplier cancelled, boolean drained, Runnable admit) {
 			long start = this.memoryMetrics ? System.nanoTime() : 0L;
 			String previous = EvolutionMetrics.admission(this.evolutionMetrics, "admissionRecovery");
-			try {
+			try (var ignored = this.log.waiting()) {
 				// Both modes can recover without stopping the game. Outside play QUICK has no natural wait.
 				var terminal = shortage;
 				var wait = new SolveWait(this.reservations, this.reservation, cancelled, this::playerWaits, this.placeWanted, drained);
@@ -2487,9 +2523,11 @@ public final class LandmassPreparation {
 			if (this.initialCollection != null || this.reservations.certain(need)) return before;
 			// Background work that has no prospect now does not wait in its place for a collection. It is tried again later.
 			if (LandmassPreparation.this.admission.inPlay() && this.reservations.hopeless(need)) return before;
-			this.initialCollection = LandmassPreparation.this.admission.collectHoldingNothing(this.reservations::measuredFreeBytes,
-				before.peak() + Origin.OTHER.headroom(before.maxHeap()), this.cancelled,
-				() -> this.waiter.get() != MemoryWaiter.NOBODY || this.placeWanted.getAsBoolean());
+			try (var ignored = this.log.waiting()) {
+				this.initialCollection = LandmassPreparation.this.admission.collectHoldingNothing(this.reservations::measuredFreeBytes,
+					before.peak() + Origin.OTHER.headroom(before.maxHeap()), this.cancelled,
+					() -> this.waiter.get() != MemoryWaiter.NOBODY || this.placeWanted.getAsBoolean());
+			}
 			LatticeSampler.checkCancelled(this.cancelled);
 			this.fixedReading = new FixedReading(this.reservations.snapshot(), freeHeapReading());
 			var after = initialRoom(before.peak());
@@ -2499,6 +2537,8 @@ public final class LandmassPreparation {
 
 		private HeapRefusal initialRefusal(String work, HeapReservations.Forecast reading) {
 			var refused = new HeapRefusal(work, "", this.plan.rule, reading.peak(), Math.max(0L, reading.available()), true);
+			// This initial check precedes our first grant. Later shortages carry their own peer count.
+			refused.initialPeers = this.reservations.reserved();
 			refused.alone = this.reservation.undisturbed();
 			return this.initialCollection == null ? refused : refused.after(this.initialCollection);
 		}
@@ -3138,17 +3178,19 @@ public final class LandmassPreparation {
 		/** Used only without a shortage, which carries its own. */
 		private boolean alone;
 		private boolean forecast;
+		private long initialPeers;
 		private long geometry;
 		private @Nullable Stage allocationStage;
 		private @Nullable HeapReservations.Forecast discovery;
 
 		FluvialPreparationRefusedException domainFailure(FluvialQuality quality, BlockPos point) {
 			if (this.discovery == null) {
-				return FluvialPreparationRefusedException.canonical(report(Stage.DOMAIN), quality, point.getX(), point.getZ());
+				return FluvialPreparationRefusedException.canonical(report(Stage.DOMAIN, null, RefusalLog.discovery(point, reservedByOthers())),
+					quality, point.getX(), point.getZ());
 			}
 			var reading = new HeapReservations.Forecast(this.discovery.peak(), this.discovery.available(),
 				this.discovery.maxHeap(), this.discovery.used(), this.collectionRequested);
-			reading.warn("DOMAIN");
+			reading.warn("DOMAIN", false, RefusalLog.discovery(point, reservedByOthers()));
 			return FluvialPreparationRefusedException.memoryForecast(reading.minimumHeap(Origin.EDITOR), reading.maxHeap(), true);
 		}
 
@@ -3172,18 +3214,26 @@ public final class LandmassPreparation {
 
 		// Log only a terminal refusal. Optional graph pages and preview cache misses may recover.
 		Refused report(Stage stage) {
-			return report(stage, null);
+			return report(stage, null, "");
 		}
 
-		Refused report(Stage stage, @Nullable ComputationProfile profile) {
+		private long reservedByOthers() {
+			return this.shortage == null ? this.initialPeers : this.shortage.heldByOthers();
+		}
+
+		private Refused report(Run run, Plan plan, PreparationWork work) {
+			return report(run.stage, plan.profile(), run.log.solve(plan, work, reservedByOthers()));
+		}
+
+		private Refused report(Stage stage, @Nullable ComputationProfile profile, String fields) {
 			var live = this.shortage == null ? null : this.shortage.projection;
 			long available = live == null ? this.available : Math.max(0L, live.available());
 			org.apache.logging.log4j.LogManager.getLogger("ReTerraForged").warn(
-				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} mode={} collectionCompleted={} lostBytes={}",
+				"REALISTIC heap refusal: work={} requiredBytes={} availableBytes={} stage={} heapMaxBytes={} heapUsedBytes={} collectionRequested={} mode={} collectionCompleted={} lostBytes={}{}",
 				this.work, this.required, available, this.allocationStage == null ? stage : this.allocationStage,
 				live == null ? Runtime.getRuntime().maxMemory() : live.maxHeap(), live == null ? this.heapUsed : live.used(),
 				this.collectionRequested, profile == null ? "UNKNOWN" : profile.isFast() ? "QUICK" : "FULL", this.collectionCompleted,
-				this.shortage == null ? 0L : this.shortage.need().lostBytes());
+				this.shortage == null ? 0L : this.shortage.need().lostBytes(), fields);
 			return outcome();
 		}
 
@@ -3199,6 +3249,7 @@ public final class LandmassPreparation {
 	}
 
 	private static final class Run {
+		private final RefusalLog log;
 		private final PreparationProgressTracker tracker;
 		private final BooleanSupplier cancelled;
 		private final SolveControlAdapter.Controlled control;
@@ -3207,6 +3258,7 @@ public final class LandmassPreparation {
 
 		Run(PreparationWork work, @Nullable Consumer<FluvialPreparationProgress> progress) {
 			Objects.requireNonNull(work);
+			this.log = new RefusalLog(work::activeNanos);
 			int priority = work.threadPriority();
 			if (priority < Thread.MIN_PRIORITY || priority > Thread.MAX_PRIORITY) throw new IllegalArgumentException("Invalid preparation priority");
 			this.cancelled = () -> {

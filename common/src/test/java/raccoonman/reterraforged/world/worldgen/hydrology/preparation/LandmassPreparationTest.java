@@ -361,6 +361,8 @@ class LandmassPreparationTest {
 			assertNotNull(refusal);
 			assertEquals(8704, refusal.forecast().requiredMiB());
 			warnings.assertReading("LATTICE", forecast.bytes(), forecast.bytes() - 1);
+			var primary = plan.descriptor();
+			warnings.assertSuffix(primary.id().value(), primary.canonicalAnchorX(), primary.canonicalAnchorZ(), 0, 0, 0, "0.000");
 			assertEquals(2, collector.collections());
 			assertEquals(3, reads.get());
 		}
@@ -1075,11 +1077,24 @@ class LandmassPreparationTest {
 		var actual = assertInstanceOf(Resolved.class, preparation.resolve(BlockPos.ZERO, work(() -> false))).descriptor();
 		var plan = assertInstanceOf(Plan.class, preparation.plan(actual, new Budget(500_000)));
 		var stages = new ArrayList<Stage>();
-		preparation.arrayAdmissionsForTest(candidate -> measured.set(0L));
+		var active = new AtomicLong();
+		var work = new PreparationWork() {
+			@Override public int attemptNumber() { return 3; }
+			@Override public long parkedNanos() { return 501_000_000L; }
+			@Override public long activeNanos() { return active.get(); }
+			@Override public boolean cancelled() { return false; }
+			@Override public int checkpoint(boolean await) { return 1; }
+			@Override public int threadPriority() { return Thread.NORM_PRIORITY - 1; }
+		};
+		preparation.arrayAdmissionsForTest(candidate -> {
+			active.set(3_125_000_000L);
+			measured.set(0L);
+		});
 		try (var warnings = new PreparationDomainsTest.HeapWarnings()) {
-			var outcome = preparation.compute(plan, work(() -> false), event -> stages.add(event.stage()), null, account);
+			var outcome = preparation.compute(plan, work, event -> stages.add(event.stage()), null, account);
 			assertEquals(FailureKind.NOT_ENOUGH_MEMORY, assertInstanceOf(Refused.class, outcome).kind());
 			warnings.assertSingleStage("SAMPLING");
+			warnings.assertSuffix(actual.id().value(), actual.canonicalAnchorX(), actual.canonicalAnchorZ(), 3, 0, 501, "3.125");
 		}
 		assertFalse(stages.contains(Stage.SAMPLING));
 	}
@@ -1535,7 +1550,7 @@ class LandmassPreparationTest {
 
 	@Test
 	void incompleteFineDiscoveryAtTheFixedLimitsIsTheOneWorldRefusalWithItsDetailKept() {
-		var preset = realistic();
+		var preset = realistic().forNewWorld();
 		var closed = new AtomicInteger();
 		var preparation = CanonicalWorldFixture.preparation(preset, SEED, () -> 256L << 20,
 			(x, z) -> x == 16 && z >= 0 && z <= 160_544, closed);

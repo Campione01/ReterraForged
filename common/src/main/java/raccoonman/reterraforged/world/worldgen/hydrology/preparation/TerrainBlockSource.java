@@ -94,9 +94,16 @@ final class TerrainBlockSource implements RiverDeltas.ParallelSeaFloor, AutoClos
 
 	/** The exact unfiltered block input to RealisticFluvialOverlay's read layer. */
 	double rillBaseHeight(int x, int z) {
-		this.requireOpen();
-		int j = this.nearestNode(z, this.lattice.originZ(), this.lattice.height());
-		return j < 0 ? Double.NaN : this.normalizedHeight(this.point, x, z, j * this.lattice.width()) * (double) this.units;
+		return this.point.rillBaseHeight(x, z);
+	}
+
+	@FunctionalInterface
+	interface RillHeight {
+		double at(int x, int z);
+	}
+
+	RillHeight rillSampler() {
+		return new PointSampler()::rillBaseHeight;
 	}
 
 	@Override
@@ -262,6 +269,12 @@ final class TerrainBlockSource implements RiverDeltas.ParallelSeaFloor, AutoClos
 	private final class PointSampler implements RiverDeltas.ShoreColumns, RawHeightPages.Evaluator {
 		private final Cell cell = newCell();
 		private final @Nullable RawHeightPages.Reader pages = options.pages == null ? null : options.pages.reader();
+
+		double rillBaseHeight(int x, int z) {
+			requireOpen();
+			int j = nearestNode(z, lattice.originZ(), lattice.height());
+			return j < 0 ? Double.NaN : normalizedHeight(this, x, z, j * lattice.width()) * (double) units;
+		}
 
 		@Override public float height(int x, int z) {
 			requireOpen();

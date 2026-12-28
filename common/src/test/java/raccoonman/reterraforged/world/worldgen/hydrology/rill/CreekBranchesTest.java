@@ -1,6 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.rill;
 
 import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,6 +75,136 @@ class CreekBranchesTest {
 	private CreekBranches.Counts fit(RillPlan.Builder columns, int land, RillPlanner.Survey survey) {
 		return new CreekBranches(this.input, this.state, this.flow, this.network, survey, columns, 5_000)
 			.run(land, 0, new int[this.network.streams.size()], new long[Math.ceilDiv(this.flow.area.length, 64)]);
+	}
+
+	private static final int WEST = 16, WEST_X = WEST * 8;
+
+	private void westernHead() {
+		this.westernHead(WEST);
+	}
+
+	private void westernHead(int column) {
+		int head = CENTER * SIDE + column;
+		this.addHead(head, column * 8, BLOCK);
+		this.flow.area[head] = 450_000;
+		for (int q = 1; q <= 38; q++) {
+			int i = head + SIDE * q;
+			this.flow.receiver[i] = i - SIDE;
+			this.flow.area[i] = 40_000 - q * 900;
+		}
+	}
+
+	private void addHead(int node, int x, int z) {
+		var other = new ChannelNetwork.Stream();
+		other.reaches = this.network.streams.getFirst().reaches;
+		other.nodes = new int[] {node};
+		other.x = new double[] {x};
+		other.z = new double[] {z};
+		other.sourceArea = 100_000;
+		this.network.streams.add(other);
+	}
+
+	private record Trial(RillPlan plan, CreekBranches.Counts counts, Map<Long, Integer> reads, int onLanes) {}
+
+	private Trial grouped(int workers, int land, int surveys, RillPlanner.Survey survey) {
+		var reads = new ConcurrentHashMap<Long, Integer>();
+		var onLanes = new AtomicInteger();
+		RillPlanner.Survey counted = (x, z) -> {
+			reads.merge((long) x << 32 | Integer.toUnsignedLong(z), 1, Integer::sum);
+			return survey.at(x, z);
+		};
+		try (var rows = new RowParallel(workers, null, SolveControl.NONE);
+			 var columns = new RillPlan.Builder(bytes -> {})) {
+			long granted = RillPlanner.ordinarySearchBytes(false);
+			var lanes = new RillLanes(rows, () -> (x, z) -> {
+				onLanes.incrementAndGet();
+				return counted.at(x, z);
+			}, granted);
+			var branches = new CreekBranches(this.input, this.state, this.flow, this.network, counted, columns, surveys);
+			var counts = branches.run(land, 0, new int[this.network.streams.size()],
+				new long[Math.ceilDiv(this.flow.area.length, 64)], lanes, () -> granted);
+			return new Trial(columns.finish(), counts, reads, onLanes.get());
+		}
+	}
+
+	@Test void groupedSpinesReadExactlyTheSameSitesAcrossTheThirdBranchThresholdAndSurveyLimit() {
+		this.westernHead();
+		this.network.streams.getFirst().sourceArea = 100_000;
+		// The western head has no water, so the next share rises from 119 to 238.
+		// The second head can then try three branches, and must continue its first climb.
+		int land = 18_600;
+		assertEquals(238, CreekBranches.limit(land, 8));
+		for (int cap : new int[] {22, 5_000}) {
+			var one = this.grouped(1, land, cap, this::ground);
+			var many = this.grouped(16, land, cap, this::ground);
+			assertSameSurveys(one, many);
+			if (cap == 22) assertTrue(many.counts.refused.containsKey(CreekBranches.Refusal.SURVEY));
+			else assertTrue(many.counts.branches > 0);
+		}
+	}
+
+	@Test void aLaterOverlappingHeadSeesTheAlreadyOccupiedBanks() {
+		this.westernHead();
+		this.addHead(NODE + 1, BLOCK, BLOCK + 8);
+		for (int q = 1; q <= 38; q++) {
+			int i = NODE + 1 + q * SIDE;
+			this.flow.receiver[i] = i - SIDE;
+			this.flow.area[i] = 40_000 - q * 900;
+		}
+		var one = this.grouped(1, SIDE * SIDE, 5_000, this::ground);
+		var many = this.grouped(16, SIDE * SIDE, 5_000, this::ground);
+		assertSameSurveys(one, many);
+		assertTrue(many.counts.branches > 0);
+	}
+
+	@Test void nearbyHeadsCanSurveyTogetherWhenTheSpineStaysClear() {
+		// The heads are 320 blocks apart. The second spine runs north, clear of the western head.
+		this.westernHead(CENTER - 40);
+		var one = this.grouped(1, SIDE * SIDE, 5_000, this::ground);
+		var many = this.grouped(16, SIDE * SIDE, 5_000, this::ground);
+		assertSameSurveys(one, many);
+		assertTrue(many.counts.branches > 0);
+	}
+
+	@Test void theSpineCanEnterAnEarlierHeadsReachFarFromItsOwnHead() {
+		this.addHead(NODE - 40 * SIDE, BLOCK, BLOCK - 40 * 8);
+		var one = this.grouped(1, SIDE * SIDE, 5_000, this::ground);
+		var many = this.grouped(16, SIDE * SIDE, 5_000, this::ground);
+		assertTrue(many.counts.branches > 0);
+		assertEquals(0, many.onLanes);
+		assertEquals(one.reads, many.reads);
+		assertEquals(one.plan, many.plan);
+	}
+
+	private static void assertSameSurveys(Trial one, Trial many) {
+		assertEquals(0, one.onLanes);
+		assertTrue(many.onLanes > 0);
+		assertEquals(one.reads, many.reads);
+		assertEquals(one.plan, many.plan);
+		assertEquals(one.counts.surveyed, many.counts.surveyed);
+		assertEquals(many.counts.surveyed, many.reads.values().stream().mapToInt(Integer::intValue).sum());
+		assertEquals(one.counts.refused, many.counts.refused);
+		assertEquals(one.counts.branches, many.counts.branches);
+		assertEquals(one.counts.columns, many.counts.columns);
+		assertEquals(one.counts.cut, many.counts.cut);
+		assertEquals(one.counts.deepest, many.counts.deepest);
+		assertEquals(one.counts.drawn, many.counts.drawn);
+		assertEquals(one.counts.compass, many.counts.compass);
+	}
+
+	@Test void aLaterLaneFailureCannotOvertakeTheFirstHead() {
+		this.westernHead();
+		var failed = ConcurrentHashMap.<Integer>newKeySet();
+		RillPlanner.Survey broken = (x, z) -> {
+			failed.add(x);
+			throw new IllegalStateException("head " + x);
+		};
+		var one = assertThrows(IllegalStateException.class, () -> this.grouped(1, SIDE * SIDE, 5_000, broken));
+		failed.clear();
+		var many = assertThrows(IllegalStateException.class, () -> this.grouped(16, SIDE * SIDE, 5_000, broken));
+		assertEquals("head " + WEST_X, one.getMessage());
+		assertEquals(one.getMessage(), many.getMessage());
+		assertTrue(failed.contains(WEST_X) && failed.contains((int) Math.round(this.network.streams.getFirst().x[0])));
 	}
 
 	@Test void twoHollowsDescendIntoOneHeadAndContinueAsDryCuts() {

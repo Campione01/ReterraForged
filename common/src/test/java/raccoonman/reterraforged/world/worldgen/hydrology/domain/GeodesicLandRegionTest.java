@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,6 +29,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmas
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver.Limits;
 
 class GeodesicLandRegionTest {
+	@Test
+	void theFloodLimitIncludesTheFringeOnceAcrossTheZeroSeam() {
+		var corner = region(Set.of(pack(0, -1), pack(0, 0), pack(1, 0)), 0, 0);
+		// Three land nodes, seven distinct neighbours. The inside corner touches two land nodes.
+		assertTrue(CanonicalCoast.exceedsFloodLimit(corner, 9, () -> false));
+		assertFalse(CanonicalCoast.exceedsFloodLimit(corner, 10, () -> false));
+	}
+
 	@Test
 	void detourCanMakeTheFartherEuclideanSiteWin() {
 		var mask = new HashSet<Long>();

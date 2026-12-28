@@ -183,6 +183,7 @@ public final class CensusTerrainBatch {
         if (work.n != 0) deepOcean(cells);
         if (land.n != 0) land(cells, dry);
         if (plan.islands != null) islands(cells, n);
+        boolean inland = lattice && coastal && InlandTerrainBounds.noMarineSeeds(map);
         for (int i = 0; i < n; i++) {
             Cell cell = cells[i];
             if (!coastal) {
@@ -194,7 +195,11 @@ public final class CensusTerrainBatch {
                 cell.height = ShoreProfile.deepen(cell.height, map.levels().water, map.shoreDepth());
             }
             // A tile must filter the clamped input before revealing the saved negative floor.
-            if (lattice) map.finishTerrain(cell, x[i], z[i]);
+            // Without marine support only the shallow beach face can change the bed.
+            if (lattice && !(inland && cell.seabedHeight >= 0
+                    && (map.levels().water - cell.height) * map.levels().worldHeight >= 2.0F)) {
+                map.finishTerrain(cell, x[i], z[i]);
+            }
         }
     }
 
@@ -244,10 +249,12 @@ public final class CensusTerrainBatch {
     private void unresolved(Cell[] cells, boolean[] dry) {
         var bounds = InlandTerrainBounds.ownership(map);
         if (bounds == null) return;
-        long mountain = bounds.mountainRange(), border = bounds.borderRange();
+        if (fade != null) boundFade(cells, dry, bounds);
+        long mountain = bounds.mountainRange(), border = fade == null ? bounds.borderRange() : 0;
         int n = 0;
         for (int j = 0; j < land.n; j++) {
             int i = land.index[j];
+            if (dry[i]) continue;
             Cell cell = cells[i];
             float shore = cell.continentEdge > plan.inland ? 1 : plan.curve.apply((cell.continentEdge - plan.shallow) / plan.width);
             if (bounds.aboveWater(cell, tx[i], tz[i], select[j], shore, mountain, border)) {
@@ -260,6 +267,37 @@ public final class CensusTerrainBatch {
             select[n++] = select[j];
         }
         land.n = n;
+    }
+
+    // When the regional recipe alone supplies the height, the actual nonnegative fade weights
+    // also blend its lower bounds, in exactly the same order. Unknown bounds force normal sampling.
+    private void boundFade(Cell[] cells, boolean[] dry, InlandTerrainBounds bounds) {
+        int count = 0;
+        for (int j = 0; j < land.n; j++) {
+            int i = land.index[j];
+            Cell cell = cells[i];
+            if (select[j] < plan.low && cell.terrainRegionEdge != 1 && cell instanceof Cell.GeometrySample
+                    && bounds.canBoundLand(cell, tx[i], tz[i])) {
+                oceanHeight[i] = cell.height;
+                regions[count++] = i;
+            }
+        }
+        for (int from = 0; from < count; ) {
+            from = fade.open(cells, regions, from, count, tx, tz);
+            for (TerrainPopulator recipe = fade.next(); recipe != null; recipe = fade.next()) {
+                float low = bounds.recipeFloor(recipe);
+                for (int j = 0; j < fade.lanes(); j++) fade.height(j, low);
+            }
+            fade.close(cells);
+        }
+        for (int j = 0; j < count; j++) {
+            int i = regions[j];
+            Cell cell = cells[i];
+            float low = cell.height;
+            cell.height = oceanHeight[i];
+            float shore = cell.continentEdge > plan.inland ? 1 : plan.curve.apply((cell.continentEdge - plan.shallow) / plan.width);
+            dry[i] = bounds.aboveWater(cell, shore, low);
+        }
     }
 
     private void land(Cell[] cells, boolean[] dry) {

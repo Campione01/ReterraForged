@@ -1,0 +1,13 @@
+219030144	gen-on	Shenandoah Cycles	end of GC cycle	System.gc()	20	4555	4561	Shenandoah Old Gen=0,217851744,247463936,2147483648	Shenandoah Young Gen=0,1178400,4194304,2147483648
+0	gen-on	Shenandoah Cycles	end of GC cycle	Concurrent GC	1	614	627	Shenandoah Old Gen=0,0,0,2147483648	Shenandoah Young Gen=0,445566704,508559360,2147483648
+0	gen-on	Shenandoah Pauses	Init Mark	System.gc()	52	4556	4556	Shenandoah Old Gen=0,0,0,0	Shenandoah Young Gen=0,0,0,0
+423442400	gen-off	Shenandoah Cycles	end of GC cycle	System.gc()	1	1119	1138	Shenandoah Old Gen=0,0,0,2147483648	Shenandoah Young Gen=0,423442400,484442112,2147483648
+0	gen-off	Shenandoah Pauses	Full GC	System.gc()	1	1119	1138	Shenandoah Old Gen=0,0,0,0	Shenandoah Young Gen=0,0,0,0
+426010216	plain-on	Shenandoah Cycles	end of GC cycle	System.gc()	1	1950	1961	Shenandoah=1571815424,426010216,1577058304,2147483648
+423441856	plain-off	Shenandoah Cycles	end of GC cycle	System.gc()	1	1387	1407	Shenandoah=1571815424,423441856,2147483648,2147483648
+0	passive	Shenandoah Cycles	end of GC cycle	Allocation Failure	1	1580	1584	Shenandoah=1571815424,261252368,2039480320,2147483648
+0	zgc	ZGC Minor Cycles	end of GC cycle	Allocation Rate	1	1554	1564	ZGC Old Generation=0,469762048,469762048,2147483648	ZGC Young Generation=8388608,25165824,1103101952,2147483648
+0	zgc	ZGC Major Pauses	end of GC pause	System.gc()	26	5071	5071	ZGC Old Generation=0,0,0,0	ZGC Young Generation=0,0,0,0
+251658240	zgc	ZGC Major Cycles	end of GC cycle	System.gc()	6	5071	5079	ZGC Old Generation=0,247463936,247463936,2147483648	ZGC Young Generation=8388608,4194304,1772093440,2147483648
+0	g1	G1 Young Generation	end of minor GC	G1 Evacuation Pause	1	594	600	G1 Eden Space=78643200,0,612368384,-1	G1 Old Gen=1494220800,28724048,952107008,2147483648	G1 Survivor Space=0,10485760,10485760,-1
+-1	g1	G1 Old Generation	end of major GC	System.gc()	1	4482	4512	G1 Eden Space=78643200,0,507510784,-1	G1 Old Gen=1494220800,214035632,338690048,2147483648	G1 Survivor Space=0,0,0,-1

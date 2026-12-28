@@ -1,6 +1,8 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
@@ -26,6 +28,36 @@ class PreviewPanTest {
 			assertEquals(drag[1], offset.y(), 1.0F, "y of drag " + drag[0] + "," + drag[1]);
 		}
 		assertEquals(PreviewPan.Offset.NONE, PreviewPan.mapOffset(5, 6, 5, 6, span, WIDTH, HEIGHT), "no drag, no shift");
+	}
+
+	@Test
+	void theWheelDuringADragLeavesTheGroundInTheHand() {
+		var view = new PreviewView();
+		view.followSpawn(1_000, -2_000);
+		var map = new PreviewMapStandIn(view);
+		var grip = new PreviewPan.Grip();
+		grip.take(20, 10, view);
+		map.drag(grip, 50, -10);
+		var held = map.shown(50, -10);
+		PreviewPan.Offset before = map.offset();
+		assertTrue(map.turn(1.0D, 50, -10));
+		grip.again(50, -10, view);
+		assertEquals(before.x(), map.offset().x(), 0.01F, "no jump under the wheel");
+		assertEquals(before.y(), map.offset().y(), 0.01F);
+		map.drag(grip, 70, 20);
+		assertEquals(held.x(), map.viewed(70, 20).x(), 1.0E-3D, "the block in the hand, at the new scale");
+		assertEquals(held.z(), map.viewed(70, 20).z(), 1.0E-3D);
+		assertEquals(before.x() + 20, map.offset().x(), 0.01F, "the picture on display goes with the mouse");
+		assertEquals(before.y() + 30, map.offset().y(), 0.01F);
+		map.frameArrives();
+		assertEquals(held.x(), map.shown(70, 20).x(), 0.5D, "and stays in the hand in the new picture");
+		assertEquals(held.z(), map.shown(70, 20).z(), 0.5D);
+		assertTrue(grip.pulled());
+
+		grip.take(60, 40, view);
+		assertTrue(map.turn(1.0D, 60, 40));
+		grip.again(60, 40, view);
+		assertFalse(grip.pulled(), "the wheel alone under a held button leaves the click");
 	}
 
 	@Test

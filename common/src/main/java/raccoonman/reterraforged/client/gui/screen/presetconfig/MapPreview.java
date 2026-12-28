@@ -142,10 +142,11 @@ final class MapPreview extends PreviewCanvas {
 		Integer color = this.spawnColor();
 		if (color == null || this.frame.tile() == null) return;
 		PreviewPan.Centre spawn = this.panel.terrain().spawn();
-		PreviewView view = this.panel.view();
 		int span = this.frame.visibleSpan();
-		int x = this.getX() + this.width / 2 + NoiseUtil.round((float) (spawn.x() - view.centerX()) / span * this.width);
-		int y = this.getY() + this.height / 2 + NoiseUtil.round((float) (spawn.z() - view.centerZ()) / span * this.height);
+		// On the picture, wherever that stands.
+		PreviewPan.Offset shift = this.frameOffset();
+		int x = this.getX() + this.width / 2 + NoiseUtil.round((float) (spawn.x() - this.frame.centerX()) / span * this.width + shift.x());
+		int y = this.getY() + this.height / 2 + NoiseUtil.round((float) (spawn.z() - this.frame.centerZ()) / span * this.height + shift.y());
 		if (x < this.getX() || x > this.getX() + this.width || y < this.getY() || y > this.getY() + this.height) return;
 		SpawnCross.draw(FluvialCanvas.of(graphics, Minecraft.getInstance().font), x, y, color);
 	}
@@ -154,7 +155,23 @@ final class MapPreview extends PreviewCanvas {
 	PreviewPan.Offset frameOffset() {
 		if (this.frame == null) return PreviewPan.Offset.NONE;
 		PreviewView view = this.panel.view();
+		if (view.anchor() != null) return this.anchoredOffset(view.anchor());
 		return PreviewPan.mapOffset(this.frame.centerX(), this.frame.centerZ(), view.centerX(), view.centerZ(), this.frame.visibleSpan(), this.width, this.height);
+	}
+
+	@Override
+	protected PreviewPan.Lens frameLens() {
+		return PreviewPan.Lens.map(this.frame.visibleSpan(), this.width, this.height);
+	}
+
+	@Override
+	protected PreviewPan.Lens viewLens() {
+		return PreviewPan.Lens.map(SIZE * this.sampleScale(), this.width, this.height);
+	}
+
+	@Override
+	protected double heightUnder(double mouseX, double mouseY) {
+		return 0.0D;
 	}
 
 	@Override

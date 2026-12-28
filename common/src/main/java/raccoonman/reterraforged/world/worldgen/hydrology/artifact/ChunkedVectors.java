@@ -42,7 +42,9 @@ public final class ChunkedVectors {
     private static void requireVersion(ChangeSet.Identity id, ArtifactKey raster, int stored, boolean reading) throws IOException {
         if (id.transportVersion() != PROVISIONAL)
             throw new UnsupportedArtifactVersionException("Chunked vectors", "transport", id.transportVersion(), PROVISIONAL);
-        if (id.algorithm() != StoredFormFiles.PROD_ALGORITHM_VERSION && !(reading && id.algorithm() == StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION))
+        boolean released = id.algorithm() == StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION
+            || id.algorithm() == StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
+        if (id.algorithm() != StoredFormFiles.PROD_ALGORITHM_VERSION && !(reading && released))
             throw new UnsupportedArtifactVersionException("Chunked vectors", "algorithm", id.algorithm(),
                 StoredFormFiles.PROD_ALGORITHM_VERSION);
         if (stored != StoredForm.VERSION || raster.kind() != ArtifactKind.RASTER

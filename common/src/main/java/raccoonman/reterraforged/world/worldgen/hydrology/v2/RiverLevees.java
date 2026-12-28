@@ -274,13 +274,12 @@ public final class RiverLevees {
                 double t = span == 0 ? 0 : Math.clamp((u * dx + v * dz) / span, 0, 1);
                 double distance = Math.hypot(u - dx * t, v - dz * t) - radius;
                 if (distance >= 4 * step && distance + margin > state.lattice.distance[1]) continue;
-                double fade = step * LeveeEdge.nodes(in.network.seed, in.originX + col * step, in.originZ + row * step, step);
                 double adjacent = distance + margin <= state.lattice.distance[1] && Double.isFinite(startWater)
                     ? startWater + t * (endWater - startWater) : Double.NEGATIVE_INFINITY;
                 int i = patch.at(key);
                 if (gaps != null && river >= 0 && distance <= 0 && patch.foreignCrest(i, river)
                     && net.streams.get(river).receivingStream >= 0) gaps.tributary(key);
-                hit |= patch.gap(i, river, distance, margin, fade, adjacent);
+                hit |= patch.gap(i, river, distance, margin, adjacent, in, col, row);
             }
         }
         return hit;

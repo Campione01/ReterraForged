@@ -823,6 +823,8 @@ public final class ChannelNetwork {
                     int[] ids = new int[size];
                     for (int k = 0, o = 0; k < count; k++) if (level[k] == lv) ids[o++] = k;
                     parallel.forTasks(size, t -> net.geometry(st, routing, ids[t], originX, originZ, streamOfNode, indexOfNode));
+                    // Exact terrain and the waiting checkpoints of a detour belong to the drained coordinator.
+                    if (net.verifyApproaches) for (int id : ids) net.finishLegacyGeometry(id, streamOfNode);
                 }
             }
             for (int k = 0; k < count; k++) {
@@ -1413,9 +1415,16 @@ public final class ChannelNetwork {
         if (epochAxes) limitToFineWidths(sm, committed);
         if (naturalHead) taperHead(sm);
         if (p.hydraulicLaw() && fromLake >= 0) keepOutletProfile(v, sm);
-        if (!epochAxes && verifyApproaches && sm.receivingStream >= 0) finishApproach(k, sm, streamOfNode, coarse, fromLake);
-        if (entrenched != null) entrenched.shoulders(k, sm, p.freeboard);
+        if (!epochAxes && (planformRun == null || !verifyApproaches)) finishLegacyGeometry(k, streamOfNode);
         return coarse;
+    }
+
+    private void finishLegacyGeometry(int k, int[] streamOfNode) {
+        Stream stream = streams.get(k);
+        if (verifyApproaches && stream.receivingStream >= 0) {
+            finishApproach(k, stream, streamOfNode, null, reaches.get(stream.reaches[0]).fromLake);
+        }
+        if (entrenched != null) entrenched.shoulders(k, stream, params.freeboard);
     }
 
     private void keepOutletProfile(double[][] v, Stream stream) {

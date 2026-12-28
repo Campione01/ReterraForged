@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
 import java.util.Objects;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,6 +18,28 @@ import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyWork
 public final class LandSamplers implements Executor, AutoCloseable {
 	static final int PENDING_TILES = 32;
 	private final HydrologyWorkers.WorkGroup leaves;
+	private final ConcurrentLinkedQueue<Pass> idle = new ConcurrentLinkedQueue<>();
+
+	/** A worker returns its scratch only after a complete tile. A new context gets a new reader. */
+	static final class Pass {
+		final TerrainSurfaceSampler source;
+		final LandColumns columns;
+		final int[] x = new int[LandColumns.MOST], z = new int[LandColumns.MOST];
+		final boolean[] land = new boolean[LandColumns.MOST];
+		final long[] asked = new long[LandColumns.MOST / Long.SIZE];
+
+		Pass(TerrainSurfaceSampler source) {
+			this.source = source;
+			this.columns = LandColumns.of(source);
+		}
+	}
+
+	Pass borrow(TerrainSurfaceSampler terrain) {
+		var pass = this.idle.poll();
+		return pass != null && pass.source == terrain ? pass : new Pass(terrain);
+	}
+
+	void release(Pass pass) { this.idle.offer(pass); }
 	private final int priority;
 	private final String name;
 	private final @Nullable Counters counters;
@@ -113,11 +136,14 @@ public final class LandSamplers implements Executor, AutoCloseable {
 	public void close() {
 		this.leaves.cancel();
 		this.leaves.awaitDrained();
+		this.idle.clear();
 	}
 
 	/** @return whether this source's leaf bodies have ended within the wait */
 	public boolean close(long nanos) {
 		this.leaves.cancel();
-		return this.leaves.awaitDrained(nanos);
+		if (!this.leaves.awaitDrained(nanos)) return false;
+		this.idle.clear();
+		return true;
 	}
 }

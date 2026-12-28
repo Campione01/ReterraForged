@@ -12,12 +12,12 @@ interface LandColumns {
 	int MOST = 128;
 
 	/** Tells for the first {@code count} columns, in block coordinates, whether they are LAND. */
-	void read(int[] blockX, int[] blockZ, int count, boolean[] land);
+	void read(int[] blockX, int[] blockZ, int count, boolean[] land, LandHeights.Page page);
 
 	static LandColumns of(TerrainSurfaceSampler terrain) {
 		if (terrain instanceof TerrainSurfaceSampler.HeightmapSampler sampler) return batched(sampler.heightmap());
 		var sample = new TerrainSurfaceSampler.Sample();
-		return (blockX, blockZ, count, land) -> {
+		return (blockX, blockZ, count, land, page) -> {
 			for (int i = 0; i < count; i++) {
 				terrain.sample(blockX[i], blockZ[i], sample);
 				land[i] = sample.land();
@@ -33,7 +33,7 @@ interface LandColumns {
 		float[] xs = new float[MOST], zs = new float[MOST];
 		float shallowOcean = map.controlPoints().shallowOcean, water = map.levels().water;
 		var sample = new TerrainSurfaceSampler.Sample();
-		return (blockX, blockZ, count, land) -> {
+		return (blockX, blockZ, count, land, page) -> {
 			for (int i = 0; i < count; i++) {
 				cells[i].reset();
 				xs[i] = blockX[i];
@@ -43,7 +43,11 @@ interface LandColumns {
 			map.finishSeabed(cells, count);
 			for (int i = 0; i < count; i++) {
 				land[i] = sample.set(cells[i].continentEdge, cells[i].height, shallowOcean, water, 0, 0).land();
+				if (page != null && land[i]) {
+					page.put(blockX[i], blockZ[i], cells[i].height, cells[i].continentX, cells[i].continentZ);
+				}
 			}
+			batch.reset();
 		};
 	}
 }

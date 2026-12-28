@@ -45,9 +45,11 @@ public final class StoredFormFiles {
 	public static final int RIVER_DELTAS_PROD_ALGORITHM_VERSION = 27;
 	/** Producer 28 of release 0.0.12 introduced {@link PredictedHeights}. */
 	public static final int COMPACT_FILES_PROD_ALGORITHM_VERSION = 28;
-	/** The first producer whose terrain input also names the rock settings of river beds. */
+	/** Producer 29 of 0.0.13-dev.1 first named the rock settings of river beds in the terrain input. */
 	public static final int RIVER_KINDS_PROD_ALGORITHM_VERSION = 29;
-	public static final int PROD_ALGORITHM_VERSION = RIVER_KINDS_PROD_ALGORITHM_VERSION;
+	/** Pools shoal into riffles where the header carries the poolLips mark. */
+	public static final int POOL_LIPS_PROD_ALGORITHM_VERSION = 30;
+	public static final int PROD_ALGORITHM_VERSION = POOL_LIPS_PROD_ALGORITHM_VERSION;
 	public static final int COVERAGE_PROD_ALGORITHM_VERSION = 19;
 	public static final int PORTABLE_PROD_ALGORITHM_VERSION = 18;
 	public static final int BLOCK_PROD_ALGORITHM_VERSION = 17;
@@ -596,13 +598,13 @@ public final class StoredFormFiles {
 	}
 
 	public static void requireReadableProducer(String format, int storedVersion, int algorithm) throws UnsupportedArtifactVersionException {
-		// Keep producers 22 and 25 through 28. Versions 23 and 24 were unpublished and have no compatible reader.
+		// Keep producers 22 and 25 through 29. Versions 23 and 24 were unpublished and have no compatible reader.
 		if (storedVersion == STORED_FORM_VERSION
 				&& (algorithm == BLOCK_PROD_ALGORITHM_VERSION || algorithm == PORTABLE_PROD_ALGORITHM_VERSION
 					|| algorithm == COVERAGE_PROD_ALGORITHM_VERSION || algorithm == SEGMENTED_PROD_ALGORITHM_VERSION
 						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION || algorithm == BANK_AND_LAKE_PROD_ALGORITHM_VERSION
 						|| algorithm == NATURAL_RIVERS_PROD_ALGORITHM_VERSION || algorithm == RIVER_DELTAS_PROD_ALGORITHM_VERSION
-						|| algorithm == COMPACT_FILES_PROD_ALGORITHM_VERSION)) return;
+						|| algorithm == COMPACT_FILES_PROD_ALGORITHM_VERSION || algorithm == RIVER_KINDS_PROD_ALGORITHM_VERSION)) return;
 		int expectedAlgorithm = switch (storedVersion) {
 			case StoredForm.LEGACY_VERSION -> LEGACY_PROD_ALGORITHM_VERSION;
 			case StoredForm.ADAPTIVE_VERSION -> ADAPTIVE_PROD_ALGORITHM_VERSION;
@@ -637,6 +639,7 @@ public final class StoredFormFiles {
 			throw new RequiredArtifactException("Invalid fluvial raster read parameter", failure);
 		}
 		if (header.prodAlgorithmVersion() < RIVER_KINDS_PROD_ALGORITHM_VERSION && read.extendedPlacement()
+				|| header.prodAlgorithmVersion() < POOL_LIPS_PROD_ALGORITHM_VERSION && read.poolLips
 				|| read.riverPlants && !read.riverSurface || !readParameters(read).equals(header.readParameters())) {
 			throw new RequiredArtifactException("Fluvial raster read parameters do not match the frozen schema");
 		}
@@ -690,7 +693,7 @@ public final class StoredFormFiles {
 		return switch (header.prodAlgorithmVersion()) {
 			case SEGMENTED_PROD_ALGORITHM_VERSION, CONFLUENCE_PROD_ALGORITHM_VERSION, BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
 				NATURAL_RIVERS_PROD_ALGORITHM_VERSION, RIVER_DELTAS_PROD_ALGORITHM_VERSION,
-				COMPACT_FILES_PROD_ALGORITHM_VERSION, PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
+				COMPACT_FILES_PROD_ALGORITHM_VERSION, RIVER_KINDS_PROD_ALGORITHM_VERSION, PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
 			default -> AdaptiveSegments.HISTORICAL;
 		};
 	}

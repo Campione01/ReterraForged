@@ -427,6 +427,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	private static final class Attempt {
+		final int number;
 		final int nodeBudget;
 		final long startedNanos;
 		final long startedMillis = System.currentTimeMillis();
@@ -434,7 +435,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		volatile @Nullable AttemptEnd end;
 		HydrologySnapshot.Reason quickReason = HydrologySnapshot.Reason.QUICK_HYDROLOGY;
 
-		Attempt(int nodeBudget, long startedNanos) {
+		Attempt(int number, int nodeBudget, long startedNanos) {
+			this.number = number;
 			this.nodeBudget = nodeBudget;
 			this.startedNanos = startedNanos;
 		}
@@ -547,6 +549,9 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			return this.flight.memory.waiter();
 		}
 
+		@Override public int attemptNumber() { return this.attempt.number; }
+		@Override public long parkedNanos() { return this.flight.memory.waitedNanos(); }
+
 		@Override
 		public boolean background() {
 			return !this.flight.machineFallback;
@@ -646,6 +651,8 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private final Set<String> settledDeferred = ConcurrentHashMap.newKeySet();
 	// Keep only the reason by island ID so resident landmass eviction does not restart a refused full solve.
 	private final Map<String, HydrologySnapshot.Reason> standardRefusals = new ConcurrentHashMap<>();
+	// A later flight can find the same unresolved island after its resident state was evicted.
+	private final Map<String, Integer> attempts = new ConcurrentHashMap<>();
 	// Per discovery cell: immutable resolved candidates and the canonical source's memo of complete discovery.
 	private final SparsePages<AtomicReferenceArray<CellView>> cells;
 	private final SparsePages<AtomicReferenceArray<DiscoveredCell>> discovered;
@@ -3635,7 +3642,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		LandmassKeeper.Conflict conflict = null;
 		// Pre-transaction orphans were written with STANDARD, using the current budget or another named quality.
 		for (int budget : settings.replayLegacyOrphan() ? budgets(settings.nodeBudget()) : new int[] { settings.nodeBudget() }) {
-			Attempt attempt = new Attempt(budget, this.scheduler.wallNanos());
+			Attempt attempt = new Attempt(this.attempts.merge(plan.id(), 1, Integer::sum), budget, this.scheduler.wallNanos());
 			flight.attempt = attempt;
 			try {
 				// An arrival can leave an already running solve to IDLE. Charge only while it actually runs as IDLE.
@@ -3822,6 +3829,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 	// Expose the kept result only after its completion statistics are available.
 	private void publish(Landmass landmass, Flight flight, Object result) {
+		this.attempts.remove(landmass.id());
 		if (this.deferredProfiles.containsKey(landmass.id())) this.settledDeferred.add(landmass.id());
 		landmass.completedAttempt = flight.attempt;
 		landmass.state.set(result);

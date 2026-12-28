@@ -93,12 +93,16 @@ class LocatorArrivalPriorityTest {
 		assertEquals(0, overlay.pendingRequests(), "closing must dismiss the queued requests");
 	}
 
-	/** Which request asked for a cell, by where the cell is: a player stands at 0, 0 with a ring of 1,536 blocks and moves east. */
-	private static String asker(int gridX, int gridZ) {
+	/** At 20 blocks/s the course runs 1,800 blocks east, with eight chunks of view plus the sea margin. */
+	private static String asker(int gridX, int gridZ, boolean hasView) {
 		if (gridX >= 100) return Integer.toString(gridX);
+		if (gridX == 0 && gridZ == 0) return "own cell";
 		if (Math.abs(gridX) == 6 && Math.abs(gridZ) == 6) return "neighbours";
 		long dx = Math.max(0, Math.max(gridX * 256, -gridX * 256 - 255)), dz = Math.max(0, Math.max(gridZ * 256, -gridZ * 256 - 255));
-		return dx * dx + dz * dz <= 1536 * 1536 ? "ring" : "way";
+		boolean insideRing = dx * dx + dz * dz <= 1536 * 1536;
+		long courseX = Math.max(0, Math.max(gridX * 256 - 1800, -gridX * 256 - 255));
+		if (hasView && courseX * courseX + dz * dz <= 1128 * 1128) return insideRing ? "course" : "course ahead";
+		return insideRing ? "ring" : "way";
 	}
 
 	private static HydrologyDomainDescriptor island() {
@@ -117,6 +121,23 @@ class LocatorArrivalPriorityTest {
 	@ValueSource(booleans = {true, false})
 	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
 	void theGroundOfAPlayerIsLocatedBeforeWhatWaitsAndTheRestInItsOrder(boolean idle) throws Exception {
+		var player = new StartAhead.Player(0.0, 0.0, 20.0, 0.0, 8 * 16);
+		assertOrder(player, idle, idle ? 9 : 8, idle
+			? List.of("100", "own cell", "course", "course ahead", "101", "102", "103", "ring", "neighbours", "way", "104")
+			: List.of("100", "own cell", "course", "course ahead", "ring", "way", "101", "102", "103", "104"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
+	void aHintWithoutAViewWaitsItsTurnInIdleMode(boolean idle) throws Exception {
+		var hint = new StartAhead.Player(0.0, 0.0, 20.0, 0.0);
+		assertOrder(hint, idle, idle ? 8 : 7, idle
+			? List.of("100", "101", "102", "103", "own cell", "ring", "neighbours", "way", "104")
+			: List.of("100", "own cell", "ring", "way", "101", "102", "103", "104"));
+	}
+
+	private static void assertOrder(StartAhead.Player player, boolean idle, int pending, List<String> expected) throws Exception {
 		var identity = island();
 		var plan = new LandmassSource.Plan(identity.id().value(), HydrologyDomainDescriptor.pack(0, 0), CoarseMask.of(identity.coarseSpacing(), identity.coarseLandMask()),
 			new LandmassSource.Refused("FIXTURE", "a computation would take the idle allowance"), identity);
@@ -128,7 +149,7 @@ class LocatorArrivalPriorityTest {
 
 			@Override
 			public CellDiscovery discoverCell(int gridX, int gridZ, int reach) {
-				String asker = asker(gridX, gridZ);
+				String asker = asker(gridX, gridZ, player.viewBlocks() >= 0);
 				if (located.isEmpty() || !located.getLast().equals(asker)) located.add(asker);
 				entered.countDown();
 				try {
@@ -164,12 +185,11 @@ class LocatorArrivalPriorityTest {
 				long now = System.nanoTime();
 				for (int left = IdleGenerationGate.REQUIRED_TICKS; left > 0; left--) tick(overlay, ticks, now - left * 20_000_000L);
 				var ahead = new StartAhead(overlay);
-				var player = List.of(new StartAhead.Player(0.0, 0.0, 20.0, 0.0));
-				if (idle) ahead.idlePlayers(player);
-				else ahead.players(player);
+				if (idle) ahead.idlePlayers(List.of(player));
+				else ahead.players(List.of(player));
 				request(overlay, 104, LandmassPriority.FAR_VIEW);
 				assertEquals(List.of("100"), located, "a request that runs is not stopped");
-				assertEquals(idle ? 8 : 7, overlay.pendingRequests());
+				assertEquals(pending, overlay.pendingRequests());
 			} finally {
 				release.countDown();
 			}
@@ -177,8 +197,7 @@ class LocatorArrivalPriorityTest {
 				tick(overlay, ticks, System.nanoTime());
 				return overlay.pendingRequests() == 0;
 			}, "all requests have been located");
-			assertEquals(idle ? List.of("100", "ring", "way", "101", "102", "103", "neighbours", "104")
-				: List.of("100", "ring", "way", "101", "102", "103", "104"), located);
+			assertEquals(expected, located);
 		}
 	}
 

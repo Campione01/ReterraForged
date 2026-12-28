@@ -238,7 +238,7 @@ class FluvialPreparationRefusalsTest {
 		assertEquals(LandmassPreparation.FailureKind.TOO_LARGE, refusal.canonicalRefusal().kind(), "the one refusal of over-limit land");
 		assertEquals(CanonicalLandmassResolver.IncompleteReason.EXTENT, refusal.canonicalRefusal().fineDiscovery().reason());
 		assertEquals(new FluvialPreparationRefusedException.Border(16, 16), refusal.border());
-		assertEquals(CanonicalLandmassResolver.Limits.PRODUCTION, refusal.canonicalRefusal().identityLimits());
+		assertEquals(CanonicalLandmassResolver.Limits.BEFORE_LARGE_LANDMASSES, refusal.canonicalRefusal().identityLimits());
 		assertEmptyStore(directory);
 	}
 

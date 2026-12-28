@@ -156,7 +156,7 @@ public final class FluvialReader implements AutoCloseable {
     private static long terrainRules(ReadParameters r) {
         return (r.confinedTerrainWrites ? 1 : 0) + (r.heldBetweenRivers ? 2 : 0) + (r.riverTable ? 4 : 0)
             + (r.lakeEnds ? 8 : 0) + (r.floorShore ? 16 : 0) + (r.riverSurface ? 32 : 0)
-            + (r.valleySides ? 64 : 0) + (r.riverPlants ? 128 : 0) + (r.bankKey() << 8);
+            + (r.valleySides ? 64 : 0) + (r.riverPlants ? 128 : 0) + (r.poolLips ? 256 : 0) + (r.bankKey() << 9);
     }
 
     ReaderDerived derived() { return derived; }
@@ -347,7 +347,7 @@ public final class FluvialReader implements AutoCloseable {
         return readerCapacity(max, max - 1, max, max, cells, true, true, true, true, true, true, true,
             true, true, building)
             + AdaptiveLeaves.arrayBytes(8L * max) + max * (Outlet.bytes(1) + 8L) + ShorePatch.BYTES
-            + 8L + AdaptiveLeaves.arrayBytes(4L * max);
+            + 16L + AdaptiveLeaves.arrayBytes(4L * max) + PoolLips.bytes(max);
     }
 
     /** Counts from a completed reader, with arcAt counted once and water still owned by the vectors. */
@@ -394,8 +394,11 @@ public final class FluvialReader implements AutoCloseable {
         // on an inherited drop that changes the approach from an earlier run.
         boolean correction = read.bendInherit >= 0.0 && maxStreamRuns >= 3;
         long shore = deferred && vectors.lakeCount > 0 && read.bendInherit >= 0 ? ShorePatch.BYTES : 0;
-        long lakeEnds = read.lakeEnds && vectors.table != null ? 8L + LakeEnds.bytes(vectors) : 0L;
-        return shore + outlets + lakeEnds + readerCapacity(vectors.x.length, vectors.streamCount, runs, samples, vectors.cellStart.length - 1, correction,
+        long lakeEnds = (read.lakeEnds || read.poolLips) && vectors.table != null
+            ? 8L + (read.lakeEnds ? LakeEnds.bytes(vectors) : 0L) : 0L;
+        long lips = read.poolLips && vectors.table != null ? 8L + PoolLips.bytes(vectors.table.rows()) : 0L;
+        return shore + outlets + lakeEnds + lips + readerCapacity(vectors.x.length, vectors.streamCount, runs, samples,
+            vectors.cellStart.length - 1, correction,
             vectors.readerCache != null, vectors.kind != null, dry, sides, sides && read.bendAsymmetry > 0,
             vectors.shoulder != null, sides && read.cut(vectors) == DryBankCut.SECTION,
             vectors.table != null, building);

@@ -30,6 +30,7 @@ final class AlignedOwnershipSampler {
 	private final GeodesicLandRegions.LandBits gridLand;
 	private final SubgridLandSearch search = new SubgridLandSearch();
 	private OwnershipRequestBatch requests;
+	private InlandTerrainBounds.DryPaths proofs;
 	private int outside;
 
 	AlignedOwnershipSampler(Heightmap map, LandmassOwnership geometry, TerrainBatch terrain, BooleanSupplier cancelled) {
@@ -111,12 +112,13 @@ final class AlignedOwnershipSampler {
 	}
 
 	private boolean provesPaths(PreparationLattice grid, int first, int last) {
+		if (this.proofs == null) this.proofs = new InlandTerrainBounds.DryPaths(this.map);
 		int x = grid.blockX(first % grid.width()), z = grid.blockZ(first / grid.width());
 		int east = grid.blockX(last % grid.width()), south = grid.blockZ(last / grid.width());
 		east = Math.max(east, aligned(east));
 		south = Math.max(south, aligned(south));
 		return east < Integer.MAX_VALUE && south < Integer.MAX_VALUE
-			&& InlandTerrainBounds.provesDryLand(this.map, Math.min(x, aligned(x)), Math.min(z, aligned(z)), east + 1, south + 1);
+			&& this.proofs.test(Math.min(x, aligned(x)), Math.min(z, aligned(z)), east + 1, south + 1);
 	}
 
 	private byte search(int x, int z) {

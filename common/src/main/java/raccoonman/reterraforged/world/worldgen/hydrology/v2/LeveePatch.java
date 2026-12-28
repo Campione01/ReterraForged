@@ -1,7 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
-import java.util.BitSet;
 
 /** The union of changed strips. All proposals read the same ground, including on the insides of close returns. */
 final class LeveePatch {
@@ -14,7 +13,7 @@ final class LeveePatch {
     private int size;
     private int[] slots, node, owner, station;
     private float[] target, water, distance, gain, belt;
-    private BitSet proposed;
+    private long[] proposed;
     private byte[] shape;
     long reserved;
 
@@ -31,15 +30,19 @@ final class LeveePatch {
         return i;
     }
 
-    int at(int key) { return size == 0 || key < 0 || !proposed.get(key) ? -1 : slots[slot(key)] - 1; }
+    int at(int key) {
+        if (size == 0 || key < 0 || key >= state.lattice.size || (proposed[key >>> 6] & 1L << key) == 0) return -1;
+        return slots[slot(key)] - 1;
+    }
 
     private void grow() {
         int length = Math.max(256, size * 2);
         // Two hash slots, three ints, five floats and one byte per proposal, plus the stack membership mask.
-        long bytes = 1024L + 48L * length + AdaptiveLeaves.arrayBytes(8L * ((state.lattice.size + 63L) >>> 6));
+        int words = Math.ceilDiv(state.lattice.size, Long.SIZE);
+        long bytes = 1024L + 48L * length + AdaptiveLeaves.arrayBytes((long) Long.BYTES * words);
         control.riverLease().reserveRequired(RiverLevees.PART, bytes - reserved);
         reserved = bytes;
-        if (size == 0) proposed = new BitSet(state.lattice.size);
+        if (size == 0) proposed = new long[words];
         node = size == 0 ? new int[length] : Arrays.copyOf(node, length);
         owner = size == 0 ? new int[length] : Arrays.copyOf(owner, length);
         station = size == 0 ? new int[length] : Arrays.copyOf(station, length);
@@ -59,7 +62,7 @@ final class LeveePatch {
             i = size++;
             node[i] = key;
             slots[slot(key)] = i + 1;
-            proposed.set(key);
+            proposed[key >>> 6] |= 1L << key;
             distance[i] = Float.POSITIVE_INFINITY;
             water[i] = Float.NEGATIVE_INFINITY;
             target[i] = belt[i] = state.z[key];
@@ -180,14 +183,21 @@ final class LeveePatch {
 
     /** First proposal in a row of the search rectangle, or the end of that row. */
     int next(int from, int end) {
-        if (size == 0) return end;
-        for (int key = from; key < end; key++) if (proposed.get(key)) return key;
-        return end;
+        if (size == 0 || from >= end) return end;
+        int word = from >>> 6, last = (end - 1) >>> 6;
+        long bits = proposed[word] & (-1L << from);
+        while (bits == 0) {
+            if (word == last) return end;
+            bits = proposed[++word];
+        }
+        return Math.min(end, (word << 6) + Long.numberOfTrailingZeros(bits));
     }
 
-    boolean gap(int i, int river, double distance, double margin, double fade, double adjacent) {
+    boolean gap(int i, int river, double distance, double margin, double adjacent, HydrologyInput in, int col, int row) {
         if (adjacent > water[i]) water[i] = (float) adjacent;
         if (river == owner[i] && (shape[i] == BELT || distance + margin >= this.distance[i] - 0.01)) return false;
+        double step = in.spacing;
+        double fade = step * LeveeEdge.nodes(in.network.seed, in.originX + col * step, in.originZ + row * step, step);
         double share = Planform.smooth(distance / fade);
         if (shape[i] == CREST) share = LeveeEdge.crest(share);
         if (share >= gain[i]) return false;
@@ -222,9 +232,8 @@ final class LeveePatch {
         for (int q = 0; q < flow.stackSize; q++) {
             if ((q & 65535) == 0) control.check();
             int key = flow.stack[q];
-            if (!proposed.get(key)) continue;
             int i = at(key);
-            if (gain[i] == 0) continue;
+            if (i < 0 || gain[i] == 0) continue;
             fit(i, run, surface, report, touched);
         }
     }

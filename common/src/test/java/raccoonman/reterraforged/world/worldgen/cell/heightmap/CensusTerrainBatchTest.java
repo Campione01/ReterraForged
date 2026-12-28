@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -91,6 +92,28 @@ class CensusTerrainBatchTest {
 			general.regionalMountainVariation = 1.0F;
 			compareNative(preset);
 		}
+	}
+
+	@Test
+	void zeroShelfWithoutMarineSeedsKeepsTheScalarCoastalHeights() throws Exception {
+		var preset = TestContexts.preset().forNewWorld();
+		preset.terrain().general.crossFadeRegionBorders = true;
+		preset.world().properties.shoreProfile = ShoreProfileMode.COASTAL;
+		preset.island().enableArchipelago = true;
+		preset.island().generationMode = IslandGenerationMode.ENHANCED;
+		var points = preset.world().controlPoints;
+		points.deepOcean = points.shallowOcean = points.islandCoast = points.islandInland = 0;
+		var oracle = context(preset, 29);
+		try {
+			var map = oracle.generator.getHeightmap();
+			assertTrue(InlandTerrainBounds.noMarineSeeds(map));
+			map.controlPoints().islandCoast = 0.2F;
+			assertFalse(InlandTerrainBounds.noMarineSeeds(map));
+			map.controlPoints().islandCoast = 0;
+		} finally {
+			oracle.close();
+		}
+		compareNative(preset);
 	}
 
 	@Test

@@ -14,14 +14,13 @@ public final class LakeEnds {
     // A submerged shoal split the cross-section and also limited the stored depth
     // to fit the narrower arm. Use the intact sections either side of the whole
     // shoal, stopping at the riffles that bound this pool.
-    static double poolBed(FluvialReader r, int q, double t, int x, int z, BlockSample out) {
+    static double poolBed(FluvialReader r, int q, double t, double at, double across, BlockSample out) {
         int place = ColumnClass.place(out.columnClass);
         if (!r.rp.lakeEnds || place != ColumnClass.PLACE_POOL && place != ColumnClass.PLACE_BAR
             && place != ColumnClass.PLACE_BED) return out.bed;
         var v = r.v;
         var table = v.table;
-        int s = r.streamOf(q);
-        double at = RiverSection.row(v, r.arcAt, s, q, t);
+        int s = out.stream;
         int i = (int) at, j = Math.min(i + 1, table.start[s + 1] - 1);
         if ((table.islandTop[i] | table.islandTop[j]) == 0 || island(table, i) || island(table, j)) return out.bed;
         int first = table.start[s], last = table.start[s + 1] - 1;
@@ -30,10 +29,9 @@ public final class LakeEnds {
         while (b < last && submerged(table, b)) b++;
         if (a == b || !pool(table, a, b, first, last)) return out.bed;
         double f = (at - a) / (b - a);
-        double half = RiverSection.halfWidth(RiverSection.width(v, q, t), r.rp.minHalfWidth);
+        double half = RiverSection.halfWidth(out.channelWidth, r.rp.minHalfWidth);
         double left = RiverSection.edge(table, s, at, half, -half, false);
         double right = RiverSection.edge(table, s, at, half, half, true);
-        double across = RiverSection.offset(v, q, t, x, z);
         if (across <= left || across >= right) return out.bed;
         double offset = half * RiverTable.DEEP_AT_SHARE * (table.deepAt[a] + f * (table.deepAt[b] - table.deepAt[a]));
         double radius = (right - left) * 0.5;

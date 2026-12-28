@@ -172,7 +172,7 @@ final class HydrologyRequests {
 	}
 
 	// A different connection than before forgets what the old one queued.
-	private void follow() {
+	void follow() {
 		Object current = this.connection.get();
 		if (current != this.owner) {
 			this.owner = current;

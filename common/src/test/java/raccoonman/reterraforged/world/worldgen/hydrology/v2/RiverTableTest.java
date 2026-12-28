@@ -132,9 +132,11 @@ class RiverTableTest {
         var store = store(directory);
         for (boolean second : new boolean[] {false, true}) {
             var form = plain.withRiverTable(filled(plain.vectors, second));
+            form.header.read.poolLips = second;
             var files = write(store, form);
             var read = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, files.raster(), files.vectors());
             assertTrue(read.header.read.riverTable);
+            assertEquals(second, read.header.read.poolLips);
             assertEquals(form.vectors.table, read.vectors.table);
             assertEquals(ContentHash.of(form), ContentHash.of(read));
         }
@@ -144,21 +146,25 @@ class RiverTableTest {
     void placementMarksFollowTheStoredTableAcrossOppositeProperties(@TempDir Path directory) throws Exception {
         var plain = ReleasedReadingTest.landmass();
         var store = store(directory);
-        for (var piece : List.of(RiverPieces.TYPES, RiverPieces.SURFACE, RiverPieces.PLANTS, RiverPieces.SIDES)) {
+        for (var piece : List.of(RiverPieces.TYPES, RiverPieces.SURFACE, RiverPieces.PLANTS, RiverPieces.SIDES, RiverPieces.POOL_LIPS)) {
             System.setProperty("rtf.fluvial." + piece.key(), "true");
         }
-        var both = write(store, plain.withRiverTable(neutral(plain)));
+        var all = write(store, RiverTable.lay(plain));
         System.setProperty("rtf.fluvial.sides", "false");
-        var plants = write(store, plain.withRiverTable(neutral(plain)));
+        System.setProperty("rtf.fluvial.poolLips", "false");
+        var plants = write(store, RiverTable.lay(plain));
         System.setProperty("rtf.fluvial.plants", "false");
-        var restored = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, both.raster(), both.vectors());
-        assertTrue(restored.header.read.riverPlants && restored.header.read.valleySides);
+        var restored = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, all.raster(), all.vectors());
+        assertTrue(restored.header.read.riverPlants && restored.header.read.valleySides && restored.header.read.poolLips);
         System.setProperty("rtf.fluvial.sides", "true");
+        System.setProperty("rtf.fluvial.poolLips", "true");
         var without = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, plants.raster(), plants.vectors());
         assertTrue(without.header.read.riverPlants);
         assertFalse(without.header.read.valleySides);
+        assertFalse(without.header.read.poolLips);
         assertFalse(plain.header.read.extendedPlacement());
         assertThrows(IllegalArgumentException.class, () -> new ReadParameters().set("riverPlants", "2"));
+        assertThrows(IllegalArgumentException.class, () -> new ReadParameters().set("poolLips", "2"));
     }
 
     @Test

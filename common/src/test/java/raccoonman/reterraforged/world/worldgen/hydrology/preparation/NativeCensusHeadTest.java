@@ -111,11 +111,23 @@ class NativeCensusHeadTest {
 			for (int workers : WORKERS) {
 				var scope = scope(new CanonicalLandmassResolver(), preset, seed, sampler);
 				owner(scope, -3072, 3328);
+				var serialBits = serial.cache().landBits();
+				var aheadBits = scope.cache().landBits();
 				try (var terrain = new NativeAdaptiveTerrain(map, descriptor, scope, SolveControl.NONE, workers, null, null)) {
-					terrain.ownerTerrain(sampler, IDLE_BYTES);
+					terrain.ownerTerrain((x, z, sample) -> {
+						sampler.sample(x, z, sample);
+						int gx = x / CanonicalLandmassResolver.CONNECTION_SPACING;
+						int gz = z / CanonicalLandmassResolver.CONNECTION_SPACING;
+						// Each tile has one writer. Only the two test cursors are shared between tiles.
+						synchronized (aheadBits) {
+							assertEquals(-1, aheadBits.peek(gx, gz), "look-ahead must not reread a known site");
+							assertEquals(sample.land() ? 1 : 0, serialBits.peek(gx, gz), "same site and LAND bit as the serial walk");
+						}
+					}, IDLE_BYTES);
 					assertEquals(expected, NativeAdaptiveDriverControls.build(lattice, terrain, seed, PRESET, SolveControl.NONE).sha256());
 				}
-				assertSameLabels(serial, scope);
+				// On this coast the serial flood answers 8,192 sites by square proofs before asking for heights.
+				assertSameLabels(serial, scope, 8_192);
 			}
 		} finally {
 			world.close();
@@ -123,10 +135,15 @@ class NativeCensusHeadTest {
 	}
 
 	private static void assertSameLabels(CanonicalLandmassResolver.Scope expected, CanonicalLandmassResolver.Scope actual) {
+		assertSameLabels(expected, actual, 0);
+	}
+
+	private static void assertSameLabels(CanonicalLandmassResolver.Scope expected, CanonicalLandmassResolver.Scope actual, int serialProofSavings) {
 		assertEquals(expected.cache().ownerships().stream().map(labels -> labels.key()).toList(),
 			actual.cache().ownerships().stream().map(labels -> labels.key()).toList());
 		assertEquals(expected.cache().landTiles(), actual.cache().landTiles(), "the look-ahead stays inside the regions the floods read");
-		assertEquals(expected.cache().gridTerrainSamples(), actual.cache().gridTerrainSamples());
+		assertEquals(expected.cache().geodesicStats().samples(), actual.cache().geodesicStats().samples(), "same classified sites, including proofs");
+		assertEquals(expected.cache().gridTerrainSamples() + serialProofSavings, actual.cache().gridTerrainSamples());
 	}
 
 	@Test

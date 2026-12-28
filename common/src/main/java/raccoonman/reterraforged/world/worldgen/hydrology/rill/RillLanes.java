@@ -24,6 +24,8 @@ public final class RillLanes {
 	static final int WINDOW = 128;
 	/** Working memory of one lane in bytes, without its guide. A route that needs more is left to the coordinator. */
 	static final long LANE_BYTES = 4L << 20;
+	/** Private point cell and reader of the 64 most recent raw pages, including page references and use counters. */
+	static final long POINT_BYTES = 2048;
 	/** Planned columns one attempt can keep. */
 	static final int ATTEMPT_COLUMNS = 1024;
 	/** Bytes the attempts of a window can keep until they are taken over: planner shell, witnesses and columns. */
@@ -48,7 +50,7 @@ public final class RillLanes {
 	 * @param rows the calling coordinator's pool
 	 * @param surveys makes a further reader of the planner's own survey, called on the worker that will use it. A reader serves
 	 *     one thread at a time, gives the same sites as the planner's survey and never calls the solve control. Its own memory
-	 *     must be a few hundred bytes. Never null
+	 *     includes the private terrain sampler charged to the lane. Never null
 	 * @param heldBytes planner capacity in bytes the caller has already reserved. Lanes are used only while the whole planner,
 	 *     lanes included, stays within it
 	 */
@@ -78,6 +80,11 @@ public final class RillLanes {
 
 	boolean holds(long plannerBytes) {
 		return plannerBytes <= this.heldBytes;
+	}
+
+	/** Creek readers and surveyed prefixes fit inside the granted source search. */
+	int creekWorkers(int heads) {
+		return Math.min(this.rows.threads(), heads);
 	}
 
 	/** Lanes that fit beside the planner's other bytes, at most one per route. Zero when there is no room for two. */

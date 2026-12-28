@@ -29,10 +29,12 @@ public enum RiverPieces {
     SURFACE("surface", true),
     GORGES("gorges", false),
     SIDES("sides", true),
-    PLANTS("plants", false);
+    PLANTS("plants", false),
+    /** A deep bed rises into its riffle along a slanting crest. */
+    POOL_LIPS("poolLips", true);
 
     private static final String PREFIX = "rtf.fluvial.";
-    /** One default for all: they belong to one version. */
+    /** New landmasses use every piece unless a comparison switches it off. */
     private static final boolean DEFAULT = true;
 
     private final String key;

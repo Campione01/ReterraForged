@@ -103,7 +103,7 @@ public final class WorldFluvialBundleExporter {
 		var store = new HydrologyArtifactStore(scratch, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
 		var service = new FluvialPreparationService(store, Math.clamp(Runtime.getRuntime().availableProcessors() - 2, 1, 16));
 		var spawn = spawnRequest(request);
-		var ready = service.prepare(spawn, () -> false, progress -> {});
+		var ready = service.prepare(spawn, () -> false, new SpawnPreparationLog());
 		exportPreparedV4(scratch, store, ready.manifest(), ready.canonicalLandmasses(), identity, ready.dispatch());
 		Path bundle = scratch.resolve(WorldFluvialBinding.BUNDLE_DIRECTORY);
 		return new WorldFluvialRepositoryLoader.BundleSource() {

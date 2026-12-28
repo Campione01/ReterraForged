@@ -245,6 +245,11 @@ public final class HydrologyConnectionHook implements HydrologyScreenHook, Runti
 		return this.current() != null && this.transport.serverListens();
 	}
 
+	/** Lets go of a connection the client has left, without waiting for the next screen or update. Game thread only. */
+	void follow() {
+		this.current();
+	}
+
 	// The current connection; a different one than before clears what the old one left.
 	@Nullable
 	private Object current() {

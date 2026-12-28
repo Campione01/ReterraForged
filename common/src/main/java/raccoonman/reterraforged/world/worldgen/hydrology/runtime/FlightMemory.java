@@ -74,6 +74,8 @@ final class FlightMemory implements LandmassScheduler.Room {
 
 	MemoryWaiter waiter() { return this.waiter.get(); }
 
+	long waitedNanos() { return this.waitedNanos; }
+
 	/**
 	 * Why this refusal is final for the landmass in this mode; null when it is one of the moment, which is remembered then.
 	 *

@@ -43,14 +43,10 @@ final class RillPreparation {
 	record Solved(HydrologyResult core, RillPlan plan, @Nullable FlowRouting routing) {}
 
 	/** The finished block columns before any rill. Any number of threads may read them, each with its own sample. */
-	private record Baseline(TerrainBlockSource source, FluvialReader reader, Q4PlacementGate.RillIndex lakeHeads, Levels levels, boolean creeks) {
-		RillPlanner.Site at(int x, int z, BlockSample column) {
+	private record Baseline(FluvialReader reader, Q4PlacementGate.RillIndex lakeHeads, Levels levels, boolean creeks) {
+		RillPlanner.Site at(int x, int z, BlockSample column, TerrainBlockSource.RillHeight height) {
 			if (excluded(this.lakeHeads, x, z) || !this.reader.owned(x, z)) return BLOCKED;
-			double base;
-			// The raw block heights have a single evaluator.
-			synchronized (this.source) {
-				base = this.source.rillBaseHeight(x, z);
-			}
+			double base = height.at(x, z);
 			if (!Double.isFinite(base)) return BLOCKED;
 			this.reader.sample(x, z, base, column);
 			if (!column.owned) return BLOCKED;
@@ -91,15 +87,17 @@ final class RillPreparation {
 			var column = new BlockSample();
 			var receipts = result.statistics.get("q4Admissions");
 			var lakeHeads = new Q4PlacementGate.RillIndex(receipts instanceof List<?> list ? list : List.of(), memory);
-			var baseline = new Baseline(prepared.source(), reader, lakeHeads, heightmap.levels(), RiverPieces.CREEKS.on());
+			var baseline = new Baseline(reader, lakeHeads, heightmap.levels(), RiverPieces.CREEKS.on());
+			TerrainBlockSource.RillHeight height = prepared.source()::rillBaseHeight;
 			var lanes = new RillLanes(rows, () -> {
 				var own = new BlockSample();
-				return (x, z) -> baseline.at(x, z, own);
+				var sampler = prepared.source().rillSampler();
+				return (x, z) -> baseline.at(x, z, own, sampler);
 			}, heldBytes - lakeHeads.bytes());
 			long started = System.nanoTime();
 			var rills = RillPlanner.planForPreparation(input, terrain, routing, network, (x, z) -> {
 				input.control.check();
-				return baseline.at(x, z, column);
+				return baseline.at(x, z, column, height);
 			}, bytes -> memory.accept(Math.addExact(lakeHeads.bytes(), bytes)), lanes);
 			long millis = (System.nanoTime() - started) / 1_000_000L;
 			LANE_ROUTES.addAndGet(lanes.takenRoutes());

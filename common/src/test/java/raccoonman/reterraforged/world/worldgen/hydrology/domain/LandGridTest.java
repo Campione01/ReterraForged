@@ -313,18 +313,28 @@ class LandGridTest {
 				terrain.sample(5 * 16, 7 * 16, sample);
 				boolean stored = !sample.land();
 				grid.store(cursor, 5, 7, stored);
+				grid.heights = new LandHeights();
 				// The passes over the tile and three rings around it run at once, on this thread.
 				grid.samplingPool(Runnable::run, 3);
 				grid.open(0, 0, terrain);
 				assertEquals(7 * 7 * 32 * 32 - 1, grid.terrainSamples());
-				int land = 0;
+				var heights = grid.heights.reader();
+				assertEquals(0, heights.height(5 * 16, 7 * 16));
+				int land = 0, hits = 0;
 				for (int gz = -3 * 32; gz < 4 * 32; gz++) for (int gx = -3 * 32; gx < 4 * 32; gx++) {
 					terrain.sample(gx * 16, gz * 16, sample);
 					boolean expected = gx == 5 && gz == 7 ? stored : sample.land();
 					if (expected) land++;
 					assertEquals(expected ? 1 : 0, grid.peek(cursor, gx, gz), gx + ", " + gz);
+					float saved = heights.height(gx * 16, gz * 16);
+					if (saved != 0) {
+						assertTrue(sample.land());
+						assertEquals(Float.floatToRawIntBits(sample.height()), Float.floatToRawIntBits(saved));
+						hits++;
+					}
 				}
 				assertTrue(land > 5_000 && land < 45_000, "land and sea: " + land);
+				assertTrue(hits > 0);
 			} finally {
 				context.close();
 			}

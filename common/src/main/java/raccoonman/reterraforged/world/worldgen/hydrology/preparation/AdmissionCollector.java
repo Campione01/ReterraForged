@@ -183,7 +183,7 @@ public final class AdmissionCollector {
 	 *
 	 * @param neededFreeBytes the free heap the refused step needs; {@link Long#MAX_VALUE} when it named no amount
 	 * @param waiter who waits now
-	 * @return the most free heap that was read, and whether a full collection was seen to complete; null when no round was allowed now,
+	 * @return free heap from the confirmed cycle, otherwise the best reading, and whether a full collection was seen to complete; null when no round was allowed now,
 	 *         another one runs, or this one was given up because nobody waits any more
 	 */
 	@Nullable Reading collectForPlayer(LongSupplier freeHeap, long neededFreeBytes, long maxHeapBytes, Supplier<MemoryWaiter> waiter) {
@@ -201,16 +201,22 @@ public final class AdmissionCollector {
 			before = Math.max(0L, freeHeap.getAsLong());
 			// Where only the histogram works, the request is a waste: with ExplicitGCInvokesConcurrent it lasts for a whole concurrent cycle.
 			if (this.lastTrigger != Trigger.HISTOGRAM) {
-				this.collection.run();
-				completed = signal != null && this.awaitCompletion(signal, this.lastTrigger == Trigger.NOTHING ? 0L : ANNOUNCED_NANOS, over);
+				request(signal);
+				// Concurrent explicit cycles on HotSpot finish inside System.gc(). Only delivery is timed, from its return.
+				if (signal != null) {
+					boolean announce = this.lastTrigger != Trigger.NOTHING || signal.cycleEnded();
+					completed = this.awaitCompletion(signal, announce ? ANNOUNCED_NANOS : 0L, over);
+				}
 			}
-			best = Math.max(0L, freeHeap.getAsLong());
+			best = completed ? signal.freeAfter(maxHeapBytes, freeHeap) : Math.max(0L, freeHeap.getAsLong());
 			if (!completed) {
 				provoked = this.provoke(freeHeap, neededFreeBytes, maxHeapBytes, signal, over);
 				best = Math.max(best, provoked.freeBytes);
 				completed = signal != null && signal.completed();
-				if (completed) best = Math.max(best, freeHeap.getAsLong());
-				else if (over.getAsBoolean()) return null;
+				if (completed) {
+					long earlier = best;
+					best = signal.freeAfter(maxHeapBytes, () -> Math.max(earlier, freeHeap.getAsLong()));
+				} else if (over.getAsBoolean()) return null;
 			}
 			this.lastTrigger = !completed ? Trigger.NOTHING : provoked.histograms > 0 ? Trigger.HISTOGRAM : Trigger.REQUEST;
 		} finally {
@@ -429,12 +435,12 @@ public final class AdmissionCollector {
 				this.lastCollection = now;
 				this.collections++;
 				try (var signal = cancelled == null ? null : this.watch.get()) {
-					this.collection.run();
+					request(signal);
 					boolean completed = signal != null && awaitCompletion(signal, FLOOR_NANOS, () -> {
 						LatticeSampler.checkCancelled(cancelled);
 						return false;
 					});
-					this.afterCollection = Math.max(0L, freeHeap.getAsLong());
+					this.afterCollection = completed ? signal.freeAfter(Runtime.getRuntime().maxMemory(), freeHeap) : Math.max(0L, freeHeap.getAsLong());
 					if (completed) this.confirmed = this.collections;
 					return new Reading(this.afterCollection, true, completed);
 				}
@@ -443,8 +449,18 @@ public final class AdmissionCollector {
 		return new Reading(Math.max(0L, freeHeap.getAsLong()), false);
 	}
 
+	private void request(@Nullable Completion signal) {
+		if (signal != null) signal.beforeRequest();
+		this.collection.run();
+		if (signal != null) signal.afterRequest();
+	}
+
 	interface Completion extends AutoCloseable {
 		boolean completed();
+		default void beforeRequest() {}
+		default void afterRequest() {}
+		default boolean cycleEnded() { return false; }
+		default long freeAfter(long maxHeapBytes, LongSupplier freeHeap) { return Math.max(0L, freeHeap.getAsLong()); }
 		@Override default void close() {}
 	}
 
@@ -494,23 +510,28 @@ public final class AdmissionCollector {
 	}
 
 	/** A young collection or one of the game's own cannot confirm what this class asks for: {@code System.gc()} and the class histogram. */
-	private static final class ExplicitGc implements Completion, NotificationListener {
+	static final class ExplicitGc implements Completion, NotificationListener {
 		private static final Set<String> CAUSES = Set.of("System.gc()", "Heap Inspection Initiated GC");
 		private final List<NotificationEmitter> emitters = new ArrayList<>();
 		private volatile boolean completed;
+		private final @Nullable ExplicitCycle cycle;
+
+		ExplicitGc(@Nullable ExplicitCycle cycle) { this.cycle = cycle; }
 
 		static @Nullable Completion watch() {
-			var watch = new ExplicitGc();
+			ExplicitGc watch = null;
 			try {
-				for (var collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+				var collectors = ManagementFactory.getGarbageCollectorMXBeans();
+				watch = new ExplicitGc(ExplicitCycle.forCollectors(collectors));
+				for (var collector : collectors) {
 					if (collector instanceof NotificationEmitter emitter) {
 						watch.emitters.add(emitter);
-						emitter.addNotificationListener(watch, null, null);
+						emitter.addNotificationListener(watch, null, collector.getName());
 					}
 				}
 				if (!watch.emitters.isEmpty()) return watch;
 			} catch (RuntimeException | LinkageError unavailable) {
-				watch.close();
+				if (watch != null) watch.close();
 			}
 			return null;
 		}
@@ -520,7 +541,9 @@ public final class AdmissionCollector {
 				|| !(event.getUserData() instanceof CompositeData data)) return;
 			try {
 				var info = GarbageCollectionNotificationInfo.from(data);
-				if (CAUSES.contains(info.getGcCause()) && "end of major GC".equals(info.getGcAction())) {
+				if (this.cycle != null) {
+					if (info.getGcName().equals(handback)) this.cycle.accept(info);
+				} else if (CAUSES.contains(info.getGcCause()) && "end of major GC".equals(info.getGcAction())) {
 					this.completed = true;
 				}
 			} catch (RuntimeException | LinkageError unavailable) {
@@ -528,7 +551,13 @@ public final class AdmissionCollector {
 			}
 		}
 
-		@Override public boolean completed() { return this.completed; }
+		@Override public void beforeRequest() { if (this.cycle != null) this.cycle.beforeRequest(); }
+		@Override public void afterRequest() { if (this.cycle != null) this.cycle.afterRequest(); }
+		@Override public boolean cycleEnded() { return this.cycle != null && this.cycle.cycleEnded(); }
+		@Override public boolean completed() { return this.cycle == null ? this.completed : this.cycle.completed(); }
+		@Override public long freeAfter(long maxHeapBytes, LongSupplier freeHeap) {
+			return this.cycle == null ? Completion.super.freeAfter(maxHeapBytes, freeHeap) : this.cycle.freeAfter(maxHeapBytes);
+		}
 
 		@Override public void close() {
 			for (var emitter : this.emitters) {

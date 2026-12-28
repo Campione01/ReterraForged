@@ -122,7 +122,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     private volatile boolean sealedCoverage;
     /** The landmass the attached store seeded first: the spawn landmass of the world's prepared landscape. */
     private volatile @Nullable String seededSpawn;
-    private raccoonman.reterraforged.world.worldgen.hydrology.domain.@Nullable LandSamplers samplingPool;
+    private volatile raccoonman.reterraforged.world.worldgen.hydrology.domain.@Nullable LandSamplers samplingPool;
     private final LongSupplier availableHeap;
     private final AdmissionCollector admission;
     /** The process-wide account of temporary flood and solve workspaces, unless a fixture supplies its own. */
@@ -178,7 +178,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
         }, RESIDENT_BITMAP_PAGES);
         long sentinel = HydrologyDomainDescriptor.pack(Integer.MIN_VALUE / COARSE, Integer.MIN_VALUE / COARSE);
         this.refusedPlan = new Plan(HydrologyDomainId.create(seed, this.fingerprint, Integer.MIN_VALUE, Integer.MIN_VALUE, REFUSED_IDENTITY).value(),
-            sentinel, CoarseMask.of(COARSE, new long[] {sentinel}), new Refused("TOO_LARGE", LandmassPreparation.OVER_LIMIT_MESSAGE));
+            sentinel, CoarseMask.of(COARSE, new long[] {sentinel}), new Refused("TOO_LARGE", LandmassPreparation.overLimitMessage(preparation.topology().limits())));
     }
 
     /** The one plan of every point whose land identity a fixed limit refused. */
@@ -384,7 +384,8 @@ public final class CanonicalLandmassSource implements LandmassSource {
         private CanonicalLandmassResolver.Scope resolver() {
             if (this.resolver == null) {
                 readBaseline();
-                this.resolver = new CanonicalLandmassResolver().scope(new IslandDomainResolver.Request(seed, fingerprint, 0, 0, this.lookupTerrain, this::cancelled, ignored -> {}),
+                this.resolver = preparation.topology().resolver().scope(
+                    new IslandDomainResolver.Request(seed, fingerprint, 0, 0, this.lookupTerrain, this::cancelled, ignored -> {}),
                     preparation.topology(), bytes -> admit(bytes, CanonicalLandmassResolver.SCOPE_MEMO_BYTES), this.prefetch);
             }
             return this.resolver;
@@ -655,7 +656,12 @@ public final class CanonicalLandmassSource implements LandmassSource {
             if (this.stamp == 0) this.stamp = reservations.stamp();
             var probe = stampProbe;
             if (probe != null) probe.accept(this.stamp);
-            synchronized (topologyUse) { insideTopology++; }
+            synchronized (topologyUse) {
+                // The flood allowance includes 48 MiB beyond the memo. Keep up to 32 MiB for the next lattice.
+                if (insideTopology++ == 0 && computations == 0 && this.prefetch && samplingPool != null) {
+                    preparation.topology().landBits().keepHeights();
+                }
+            }
             return true;
         }
 
@@ -948,6 +954,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
             var control = new PreparationWork() {
                 @Override public boolean background() { return work.background(); }
                 @Override public MemoryWaiter waiter() { return work.waiter(); }
+                @Override public int attemptNumber() { return work.attemptNumber(); }
+                @Override public long parkedNanos() { return work.parkedNanos(); }
+                @Override public long activeNanos() { return work.activeNanos(); }
                 @Override public boolean reportNativeProgress() { return !profile.isFast(); }
                 @Override public int checkpoint(boolean await) { return work.checkpoint(await); }
                 @Override public int threadPriority() { return work.threadPriority(); }
@@ -983,7 +992,8 @@ public final class CanonicalLandmassSource implements LandmassSource {
         } finally {
             // With a store, memory holds the topology only for the computations and lookups that use it: the store answers the rest.
             synchronized (this.topologyUse) {
-                if (--this.computations == 0 && this.geometryStore != null) {
+                if (--this.computations == 0) this.preparation.topology().landBits().releaseHeights();
+                if (this.computations == 0 && this.geometryStore != null) {
                     this.clearWanted = true;
                     if (this.insideTopology == 0) topologyIdle(true);
                 }

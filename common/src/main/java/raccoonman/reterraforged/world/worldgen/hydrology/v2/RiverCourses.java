@@ -93,7 +93,8 @@ final class RiverCourses {
                             CourseJoins.Certificate certificate, RowParallel workers, LongConsumer scratch, SolveControl control,
                             boolean byPlace) {
         int most = Math.clamp(drawn.length, 1, workers.threads());
-        long workspace = bytes(rivers, most, rules.valley != null, byPlace)
+        var grant = bytes(rivers, most, rules.valley != null, byPlace);
+        long workspace = grant.total + CourseChords.SCRATCH
             + RiverWork.bytes(workers.threads()) + workers.threads() * (CourseNeighbours.NEARBY_BYTES + 128);
         try {
             var kept = new BitSet();
@@ -101,9 +102,10 @@ final class RiverCourses {
             var affected = new BitSet();
             affected.set(0, drawn.length);
             List<River> last = rivers;
+            var neighbours = new CourseNeighbours(rivers, rules, false, index -> scratch.accept(workspace + index));
+            CourseJoins previous = null;
             while (true) {
                 List<River> round = last;
-                var neighbours = new CourseNeighbours(round, rules, false, index -> scratch.accept(workspace + index));
                 var receivers = rules.valley == null ? null : CourseApproach.receivers(round);
                 int[] tasks = affected.stream().toArray();
                 int lanes = Math.min(most, Math.max(1, tasks.length));
@@ -117,8 +119,10 @@ final class RiverCourses {
                 };
                 if (single != null) draw.run(0, 0);
                 else RiverWork.longest(workers, lanes, tasks.length, t -> round.get(tasks[t]).rows[CourseLine.X].length, draw);
-                var joins = new CourseJoins(round, drawn, rules, ground, certificate, refusedBends, control, byPlace);
-                BitSet refused = joins.lead();
+                if (previous == null) previous = new CourseJoins(round, drawn, rules, ground, certificate, refusedBends, control, byPlace);
+                else previous.retry(affected);
+                var joins = previous;
+                BitSet refused = joins.lead(workers, grant.trials);
                 var lost = new java.util.ArrayList<Lost>();
                 refused.stream().filter(k -> round.get(k).open).forEach(k -> lost.add(new Lost(k, bends(joins.refused(k)))));
                 if (lost.size() == refused.cardinality()) {
@@ -139,6 +143,8 @@ final class RiverCourses {
                     affected.set(k);
                     affected.set(last.get(k).receiver);
                 }
+                neighbours.keep(last, affected, rules);
+                joins.release(last, affected);
             }
         } finally {
             scratch.accept(0);
@@ -164,9 +170,11 @@ final class RiverCourses {
         return result;
     }
 
-    /** The new rows, once more with the bends, the stored bands of all rivers, and the workspaces of the longest rivers, one for each
-     * lane. The trials of the joins, one at a time, take less than the workspaces that are free again by then. */
-    private static long bytes(List<River> rivers, int lanes, boolean bends, boolean byPlace) {
+    private record Grant(long total, long trials) {}
+
+    /** The drawing workspaces are free before join trials. Leave the largest one for the coordinator to
+     * settle a pending bend and lend the rest to parallel bank surveys. */
+    private static Grant bytes(List<River> rivers, int lanes, boolean bends, boolean byPlace) {
         long bytes = 0;
         long[] workspaces = new long[rivers.size()];
         for (int k = 0; k < workspaces.length; k++) {
@@ -182,7 +190,7 @@ final class RiverCourses {
                 if (METRICS) bytes += AdaptiveLeaves.arrayBytes(stations);
             }
         }
-        if (rivers.isEmpty()) return 0;
+        if (rivers.isEmpty()) return new Grant(0, 0);
         if (bends) {
             bytes += AdaptiveLeaves.arrayBytes(8L * lanes) + lanes * (80L + AdaptiveLeaves.arrayBytes(16));
         }
@@ -190,8 +198,11 @@ final class RiverCourses {
             bytes += 4 * AdaptiveLeaves.arrayBytes(4L * (rivers.size() + 2)) + AdaptiveLeaves.arrayBytes(32L * rivers.size());
         }
         Arrays.sort(workspaces);
-        for (int k = 1; k <= lanes; k++) bytes += workspaces[workspaces.length - k];
-        return bytes + RiverWork.bytes(rivers.size());
+        long trials = 0;
+        for (int k = 2; k <= lanes; k++) trials += workspaces[workspaces.length - k];
+        bytes += trials + workspaces[workspaces.length - 1] + RiverWork.bytes(rivers.size());
+        if (bends && byPlace) bytes += CourseTrials.bytes(rivers.size(), lanes);
+        return new Grant(bytes, trials);
     }
 
     /**

@@ -15,6 +15,7 @@ class ReaderDerived {
 
     static ReaderDerived of(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                             double[] correction, double[] first, double[] last) {
+        if (r.rp.poolLips && r.v.table != null) return new WithPoolLips(r, key, runs, starts, levels, correction, first, last);
         if (r.rp.lakeEnds && r.v.table != null) return new WithLakes(r, key, runs, starts, levels, correction, first, last);
         return r.v.table == null ? new ReaderDerived(r, key, runs, starts, levels, correction, first, last)
             : new WithBanks(r, key, runs, starts, levels, correction, first, last);
@@ -43,16 +44,31 @@ class ReaderDerived {
     double[] levelSum() { return levelSum; }
     double[] levelCorrection() { return levelCorrection; }
     byte[] bankExtremes() { return null; }
+    byte[] poolLips() { return null; }
 
     int[] lakeEnds() { return null; }
 
-    private static final class WithLakes extends WithBanks {
+    private static final class WithPoolLips extends WithLakes {
+        private final byte[] lips;
+
+        WithPoolLips(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
+                     double[] correction, double[] first, double[] last) {
+            super(r, key, runs, starts, levels, correction, first, last);
+            lips = PoolLips.build(r.v, r.arcAt);
+        }
+
+        @Override byte[] poolLips() { return lips; }
+
+        @Override long bytes() { return super.bytes() + 8L + PoolLips.bytes(lips.length); }
+    }
+
+    private static class WithLakes extends WithBanks {
         private final int[] ends;
 
         WithLakes(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                   double[] correction, double[] first, double[] last) {
             super(r, key, runs, starts, levels, correction, first, last);
-            ends = LakeEnds.index(r.v);
+            ends = r.rp.lakeEnds ? LakeEnds.index(r.v) : null;
         }
 
         @Override int[] lakeEnds() { return ends; }

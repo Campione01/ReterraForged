@@ -215,6 +215,26 @@ class AlignedOwnershipSamplerTest {
 	}
 
 	@Test
+	void splitWindowsKeepWetStepsAcrossFlushesAndNegativeSquareEdges() {
+		var context = CanonicalWorldFixture.context(TestContexts.preset(), 42,
+			(x, z) -> (x & 31) != 31 || (z & 31) != 8, new AtomicInteger());
+		try {
+			var map = context.generator.getHeightmap();
+			var batch = new OwnershipRequestBatch(map, map.terrainBatch(256));
+			var wet = new boolean[256];
+			for (int lane = 0; lane < wet.length; lane++) {
+				int sx = 32 * ((lane & 15) - 8), sz = 32 * ((lane >> 4) - 8);
+				// Only the X-first path steps on (sx - 1, sz + 8).
+				batch.path(lane, sx - 7, sz + 8, sx, sz, lane % 3 == 0, true);
+			}
+			batch.resolve(wet, () -> false);
+			for (int lane = 0; lane < wet.length; lane++) assertEquals(lane % 3 == 0, wet[lane], "lane " + lane);
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
 	void landBlocksAnswerAsThePointSampler() {
 		var preset = TestContexts.preset();
 		preset.world().continent.continentScale = 600;

@@ -21,12 +21,31 @@ import java.util.function.BiPredicate;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 
 class CanonicalLandmassResolverTest {
 	private static final IslandDomainFingerprint FINGERPRINT = new IslandDomainFingerprint("1".repeat(64));
+
+	@Test
+	void anOlderWorldStillConsultsItsRefusedLandAfterClearingTopology() {
+		var old = new CanonicalLandmassResolver.SharedCache(42, FINGERPRINT, WorldRules.SLOPE_COVER);
+		var current = new CanonicalLandmassResolver.SharedCache(42, FINGERPRINT, WorldRules.LARGE_LANDMASSES);
+		var recorded = CanonicalLandmassResolver.Limits.BEFORE_LARGE_LANDMASSES;
+		assertEquals(recorded, old.limits());
+		assertEquals(CanonicalLandmassResolver.Limits.PRODUCTION, current.limits());
+		assertTrue(old.limits().maxFineRegionNodes() < current.limits().maxFineRegionNodes());
+		var patch = RefusedLand.Patch.of(RefusedLand.Grid.FINE, recorded,
+			CanonicalLandmassResolver.IncompleteReason.CLASSIFIED_NODES, new long[] {0});
+		old.refused().add(patch);
+		old.clear();
+		var request = request(terrain(CanonicalLandmassResolverTest::squares, true), 0, 0);
+		var scope = old.resolver().scope(request, old);
+		assertEquals(recorded, assertThrows(FineDiscoveryLimitException.class, () -> scope.ownershipAt(0, 0)).limits());
+		assertTrue(current.resolver().scope(request, current).ownershipAt(0, 0).isPresent());
+	}
 
 	@Test
 	void externalQueriesAndResolutionShareOneBoundedRawSampleSnapshot() {

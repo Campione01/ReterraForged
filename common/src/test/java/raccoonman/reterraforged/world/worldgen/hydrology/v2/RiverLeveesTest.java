@@ -163,6 +163,23 @@ class RiverLeveesTest {
         assertEquals(1, LeveeEdge.weight(first, first));
     }
 
+    @Test void gapScanStopsAtTheRowLimitEvenWhenTheNextWordHasProposals() {
+        var patch = new LeveePatch(state, flow, in.control);
+        int start = Math.ceilDiv(node(0, MID), Long.SIZE) * Long.SIZE;
+        int far = start + 2 * Long.SIZE;
+        assertEquals(far, patch.next(start, far));
+        patch.sweep(far, 0, 99);
+        patch.sweep(start - 1, 0, 99);
+        patch.sweep(start, 0, 99);
+        assertEquals(start - 2, patch.next(start - 3, start - 2));
+        assertEquals(start - 1, patch.next(start - 2, far + 1));
+        assertEquals(start, patch.next(start, far + 1));
+        assertEquals(far - 1, patch.next(start + 1, far - 1));
+        assertEquals(far, patch.next(start + 1, far + 1));
+        assertEquals(far + 1, patch.next(far + 1, far + 1));
+        assertEquals(-1, patch.at(grid.size + WIDTH));
+    }
+
     @Test void roundedBeltCutAndBankRiseLeaveNoProposal() {
         Arrays.fill(main.water, 100.66);
         Arrays.fill(main.baseWidth, 12);

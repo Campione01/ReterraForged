@@ -278,12 +278,14 @@ public class AdaptiveFlowStorageTest {
             .withDriverControls(new HydrologyInput.DriverControlSource(controls, "a".repeat(64))).withAdaptiveEpoch(adaptive);
         var detailed = HydrologySolver.solveDetailed(input, false);
         var published = HydrologySolver.solveForPublication(input);
-        // Only detailed retains cliff, and the empty layers of the last drop and of the drivers' supply. Both need the opening
-        // cover until the last heritage consumers finish. With it go three empty layers and the cohesion of the drivers.
+        // Only detailed keeps the cliff, the empty last-drop and driver supply layers, and the unleased channel starts
+        // through both callbacks. Publication drops the starts after packing, then the opening cover, three empty layers
+        // and driver cohesion after the last heritage consumers finish.
         long empty = new SparseColumn(n, 0f).retainedBytes();
         var cohesion = new SparseColumn(n, 0f);
         cohesion.set(center, 1f);
-        assertEquals(4L * n + 2 * empty, atShore.get(0) - atShore.get(1));
+        long starts = RiverPieces.STARTS.on() ? detailed.state.starts.heldBytes(detailed.state.regions) : 0L;
+        assertEquals(4L * n + 2 * empty + starts, atShore.get(0) - atShore.get(1));
         assertEquals(atShore.get(0), atFinish.get(0));
         assertEquals(4L * n + 3 * empty + cohesion.retainedBytes(), atShore.get(1) - atFinish.get(1));
         // Rock and rain are copies here and the alluvium stays, with single bits a node beside them.

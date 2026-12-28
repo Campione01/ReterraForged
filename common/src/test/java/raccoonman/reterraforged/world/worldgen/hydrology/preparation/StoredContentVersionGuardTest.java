@@ -53,7 +53,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
+	private static final int PINNED_VERSION = StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION;
 	/** How producers 24 and 25 are read. Worlds of the release 0.0.9 keep such landmasses, which name none of the later read parameters. */
 	private static final String RELEASED_READ = "9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc";
 	private record VersionPins(Map<String, String> stored, String read) {}
@@ -173,7 +173,7 @@ class StoredContentVersionGuardTest {
 		Map.entry(StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
 		Map.entry(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
 		Map.entry(StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, NATURAL_RIVERS_PINS),
-		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
+		Map.entry(StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
 			"foreign", "74b13a434f55343e7080deb072f81ee8e054b6e581d229ee09ced00e707266ea",
 			"foreignAndUnowned", "06364a4fb67579b7695882aa5ac89cec54ad8f102e8a3e56917e56dcb8d9e4e3",
 			"islandLakes", "78a350a9a15a338fd5aa8d2d694efe5c39ef302c81c5a389e7ce62d2b87391c4",
@@ -182,6 +182,17 @@ class StoredContentVersionGuardTest {
 			"river", "078bd2e89d56249f6fbe57b19226d1365aed77f9290bacb7af41a63cd4c9e0b0",
 			"separated", "c374166c1b151f069048ed3f913d702e6707269e86fdf1d5b4320492fa048bd8",
 			"unowned", "c46257e636de92093e1517602fd580ef7196025910fde21f1c774ab364ed0dc0"),
+			RELEASED_READ)),
+		// The pool mark is recorded even when the table holds no deep pool.
+		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
+			"foreign", "6cd8a65c0a4e01b1781ceab1a8c8fd712ccea044324de5426179241ef76a2443",
+			"foreignAndUnowned", "a1f9e43a73c922d86e3825a56bc38dfc0fe223762970613449799211379c6029",
+			"islandLakes", "ec2c3858d06af483e0c21fbc445dba3840dc0ac0c37638875a8edd61810d1ffe",
+			"lake", "dad6138acb668181b8b52158c34dbd5ba54d169dfc19d8f55fc1b93c90785728",
+			"mouth", "545a4ba2cbe6885ad931b670e9b09d943ce3e703a41f1fad35711da39e5498eb",
+			"river", "cfb6ff6a3a51ed8d8341fe82ea00d42ad69c838070e32ae69056f8aadf17b807",
+			"separated", "32c7b181dcbec9ba2bb59f475b341b634e5e36a8388113419e3b74c4c4ef615d",
+			"unowned", "0ee1fef641eba9ea5bc6feec7b9b194d2d6f05569d716a0074aaf8e286c703a9"),
 			RELEASED_READ)));
 	private static final String RULE = "a change of stored content is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
