@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 import net.minecraft.core.BlockPos;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassLog;
 
 /** One preparation call, including any internal geometry retry. Only terminal refusals format a line. */
 final class RefusalLog {
@@ -24,7 +25,9 @@ final class RefusalLog {
 	/** A drained coordinator can be suspended during recovery. Subtract that interval only once. */
 	Wait waiting() {
 		long from = System.nanoTime(), running = this.active.getAsLong();
+		LandmassLog.memoryWait(true);
 		return () -> {
+			LandmassLog.memoryWait(false);
 			this.activeWaiting += this.active.getAsLong() - running;
 			this.waiting += System.nanoTime() - from;
 		};

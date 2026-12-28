@@ -55,6 +55,23 @@ class LakeMarginTest {
         }
     }
 
+    @Test void bayGrassFollowsTheStoredShelfAndLeavesItsCaneAlone() {
+        var read = new ReadParameters();
+        read.bayGrass = true;
+        assertTrue(read.copy().bayGrass);
+        int bay = LakeMargin.encode(3, 4, 3, false, false, false);
+        int stands = 0;
+        for (int x = 0; x < 256; x++) {
+            int old = LakeMargin.cover(bay, 42, x, 71, 166, 0, 3, false, true);
+            int marks = LakeMargin.cover(bay, 42, x, 71, 166, 0, 3, false, true, true);
+            assertEquals(old == 0 ? 0 : old | (RiverGrowth.BAY_GRASS << 16), marks);
+            if (marks != 0) stands++;
+            assertEquals(LakeMargin.cover(bay, 42, x, 71, 166, 0, 1, true, true),
+                LakeMargin.cover(bay, 42, x, 71, 166, 0, 1, true, true, true));
+        }
+        assertTrue(stands > 0 && stands < 256);
+    }
+
     private static boolean westEdge(int z) {
         // The cliff keeps 319 dry unless the shift reaches 320. On this straight
         // shore the four bins contain 0, 4, 12 and 12 wet columns out of twelve.

@@ -399,6 +399,7 @@ final class ColumnComposer {
             }
         }
         beginChannels(t, firstRow, out);
+        double original = hgt;
         if (!ordinarySides) {
             if (sides && support > 0 && window.withinReach()) {
                 window.locateBank(r, x, z, out);
@@ -414,7 +415,7 @@ final class ColumnComposer {
                 hgt = sideBanks(r, x, z, hgt, support, t, nearest, offsetX, offsetZ, window.nearest, window.nearestT, edge,
                     window.nearestWidth, floorAbs, window.crowded, out);
                 if (rp.riverTable) hgt = DryBankCut.strip(r, x, z, window.nearest, window.nearestT,
-                    edge, window.nearestWidth, hgt, t.flags[nearest], out);
+                    edge, window.nearestWidth, original, hgt, t.flags[nearest], out);
                 if (rp.riverTable && Double.isFinite(out.water)) return recess(x, z, base, hgt, t, withJoins, out);
             }
             out.height = dryAt == null ? hgt : relictGround(r, x, z, hgt, cell, cx, cz, out);
@@ -536,7 +537,7 @@ final class ColumnComposer {
             hgt = sideBanks(r, x, z, hgt, support, t, nearest, offsetX, offsetZ, edgeQ, edgeT, edgeE, edgeW, floorAbs,
                 manyCandidates, out);
         }
-        if (rp.riverTable) hgt = DryBankCut.strip(r, x, z, edgeQ, edgeT, edgeE, edgeW, hgt, t.flags[nearest], out);
+        if (rp.riverTable) hgt = DryBankCut.strip(r, x, z, edgeQ, edgeT, edgeE, edgeW, original, hgt, t.flags[nearest], out);
             if (rp.riverTable && Double.isFinite(out.water)) return recess(x, z, base, hgt, t, withJoins, out);
         if (dryAt != null) hgt = relictGround(r, x, z, hgt, cell, cx, cz, out);
         out.height = hgt;
@@ -669,6 +670,7 @@ final class ColumnComposer {
         double ringT = ringed ? ChannelBanks.parameterOn(v, out.ringSegment, x, z) : 0.0;
         double ringBank = ringed ? RiverSection.sealRise(r, out.ringSegment, rp.riverTable ? ringT : out.ringParameter, x, z, hgt - ring) : 0.0;
         double ringTop = ring + ringBank;
+        boolean lowBank = ringed && rp.shortRims && hgt - ring < RiverTable.CREST_RISE;
         double ringFloor = Double.NEGATIVE_INFINITY;
         double ringLimit = Double.POSITIVE_INFINITY;
         // Beside a step of the water the bank does not step with it: it is at least the smoothed level of that reach.
@@ -713,7 +715,18 @@ final class ColumnComposer {
         if (dryPath(rp)) {
             // Optional bank crowns require a paid exact row. Keep the seal of the actual cardinal water.
             floorAbs = ringed ? Math.min(ringFloor, ringTop) : Double.NEGATIVE_INFINITY;
-            if (ringed && (out.shape & VALLEY_SIDE) != 0 && !out.creekSide()) floorAbs = Math.max(floorAbs, ring + 1);
+            // A fixed valley toe would put back a continuous step even between the raised rows.
+            if (lowBank && ringBank == 0 && support > 0 && hgt < ring + RiverTable.CREST_RISE
+                    && (hgt > ring || (out.shape & VALLEY_SIDE) != 0)
+                    && (out.shape & (LAKE_NEAR | TERRACE | GROOVE)) == 0 && !out.creekSide()
+                    && out.entrenched < 0 && !out.cliffBand && (t.flags[nearest] & StoredForm.WALL) == 0
+                    && RiverSection.rimGap(r, out.ringSegment, ringT)) {
+                double cut = Math.clamp(hgt - ring, 0, 1);
+                out.sideCut += cut;
+                hgt -= cut;
+            } else if (ringed && (out.shape & VALLEY_SIDE) != 0 && !out.creekSide()) {
+                floorAbs = Math.max(floorAbs, ring + 1);
+            }
         } else if (ringed) {
             floorAbs = ringFloor > ringLimit ? Math.min(ringFloor, Math.max(ringLimit, floorAbs)) : ringFloor;
         } else if (support < 1.0) {

@@ -869,11 +869,13 @@ class HydrologyBlockingPauseTest {
 		source.reservations = heap.account;
 		var keeper = new StoredLandmassKeeper(store, 1, heap.collector, heap.freeBytes::get);
 		var messages = new CopyOnWriteArrayList<String>();
+		var outcomes = new CopyOnWriteArrayList<String>();
 		var appender = new AbstractAppender("StoredButNotOpenedCapture", null, null, true, Property.EMPTY_ARRAY) {
 			@Override
 			public void append(LogEvent event) {
 				String text = event.getMessage().getFormattedMessage();
 				if (text.contains("It is stored, but there is no memory to open it")) messages.add(text);
+				if (text.contains("endGrantedBytes=")) outcomes.add(text);
 			}
 		};
 		var logger = (Logger) LogManager.getLogger("ReTerraForged");
@@ -907,6 +909,8 @@ class HydrologyBlockingPauseTest {
 		}
 		assertEquals(1, messages.size(), messages::toString);
 		assertTrue(messages.getFirst().contains("requiredBytes=" + (opening + 1)), messages::toString);
+		assertEquals(1, outcomes.size(), outcomes::toString);
+		assertTrue(outcomes.getFirst().contains("stored, not opened"), outcomes::toString);
 	}
 
 	@Test

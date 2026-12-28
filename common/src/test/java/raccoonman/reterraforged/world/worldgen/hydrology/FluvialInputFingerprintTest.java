@@ -181,6 +181,7 @@ class FluvialInputFingerprintTest {
 				var rockKey = FluvialInputFingerprint.forProducer(variation, strata, kinds);
 				assertTrue(named.add(rockKey));
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));
+				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
 			}
 			var changed = NativeStrata.Input.defaults(strata.seed(), strata.scale() + 1);
 			assertNotEquals(unnamed, FluvialInputFingerprint.forProducer(preset, changed, compact));

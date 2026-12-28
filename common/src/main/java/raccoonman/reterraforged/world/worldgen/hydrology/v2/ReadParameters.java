@@ -102,6 +102,10 @@ public final class ReadParameters {
     public boolean riverPlants;
     /** Pools shoal along the river and meet a slanting riffle. Absent through producer 29. */
     public boolean poolLips;
+    /** Tall grasses behind the cane on a sheltered lake shelf. */
+    public boolean bayGrass;
+    /** The low bank meets the water between short rises. */
+    public boolean shortRims;
     private DryBankCut bankCut;
     private int bankVertices;
 
@@ -200,6 +204,8 @@ public final class ReadParameters {
         if (valleySides) m.put("valleySides", 1.0);
         if (riverPlants) m.put("riverPlants", 1.0);
         if (poolLips) m.put("poolLips", 1.0);
+        if (bayGrass) m.put("bayGrass", 1.0);
+        if (shortRims) m.put("shortRims", 1.0);
         if (bankCut != DryBankCut.SECTION) m.put("bankCut", (double) bankCut.ordinal());
         if (bankVertices >= 0) m.put("bankVertices", (double) bankVertices);
         if (lakeEnds) m.put("lakeEnds", 1.0);
@@ -281,10 +287,12 @@ public final class ReadParameters {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverSurface must be 0 or 1");
                 riverSurface = v == 1.0;
             }
-            case "valleySides", "riverPlants", "poolLips" -> {
+            case "valleySides", "riverPlants", "poolLips", "bayGrass", "shortRims" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("River placement mark must be 0 or 1");
                 if (name.equals("valleySides")) valleySides = v == 1.0;
                 else if (name.equals("riverPlants")) riverPlants = v == 1.0;
+                else if (name.equals("bayGrass")) bayGrass = v == 1.0;
+                else if (name.equals("shortRims")) shortRims = v == 1.0;
                 else poolLips = v == 1.0;
             }
             case "bankCut" -> {

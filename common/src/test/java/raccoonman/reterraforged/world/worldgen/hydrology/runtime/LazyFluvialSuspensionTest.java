@@ -32,6 +32,8 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings.FastMode;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PlayHeap;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Land;
 
 @Timeout(value = 120 * TestDeadlines.WATCHDOG_MULTIPLIER, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -56,6 +58,54 @@ class LazyFluvialSuspensionTest {
 	LazyFluvialOverlay overlay() {
 		Exploration exploration = Exploration.inMemory(1).withSettings(this.settings::get).withWorkers(11, 3, 5);
 		return this.overlay = new LazyFluvialOverlay(this.source.world.bitmap(), this.source, LocalSeaRules.PROVISIONAL, SyntheticLandmasses.UNITS, exploration);
+	}
+
+	@Test
+	void isletLogsOnlyTheEndWithTheLongestSuspensionAndItsOwnGrant() throws Exception {
+		var heap = new PlayHeap(64L << 20);
+		var clock = heap.clockNanos;
+		var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
+		class Keeper implements LandmassKeeper, LandmassLog.Sink {
+			@Override public void computationInfo(String line) { lines.add(line); }
+			@Override public Kept recall(LandmassSource.Plan plan) { return null; }
+			@Override public Kept refuse(LandmassSource.Plan plan, int budget, LandmassSource.Refused refusal) { throw new AssertionError(); }
+			@Override public Kept keep(LandmassSource.Plan plan, int budget, LandmassSource.Computed computed, int workers)
+					throws java.io.IOException, Conflict {
+				return LandmassKeeper.inMemory().keep(plan, budget, computed, workers);
+			}
+		}
+		var account = heap.account;
+		var measured = new CooperativeSource() {
+			@Override public HeapReservations reservations() { return account; }
+			@Override public Outcome compute(Plan plan, Work work) {
+				try (var held = account.open()) {
+					held.admit(4L << 20, 4L << 20, 64L << 20, account.snapshot());
+					clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
+					heap.collector.collectForDiscovery(() -> 0L, 1L, () -> false);
+					heap.collector.reread(() -> 0L, 1L);
+					return super.compute(plan, work);
+				}
+			}
+		};
+		var land = measured.add(1, 0, 0);
+		var control = measured.controls.get(land.start);
+		var exploration = Exploration.inMemory(1).withKeeper(new Keeper()).withSettings(this.settings::get);
+		this.overlay = new LazyFluvialOverlay(measured.world.bitmap(), measured, LocalSeaRules.PROVISIONAL,
+			SyntheticLandmasses.UNITS, exploration, 4, 4, clock::get);
+		request(this.overlay, land, LandmassPriority.PREGENERATION);
+		assertTrue(TestDeadlines.await(control.entered, 20, TimeUnit.SECONDS));
+		this.settings.set(this.settings.get().withPaused(true));
+		this.overlay.settingsChanged();
+		await(() -> this.overlay.status().computing() == 0, "the coordinator suspended");
+		assertTrue(lines.isEmpty());
+		clock.addAndGet(TimeUnit.SECONDS.toNanos(7));
+		this.settings.set(this.settings.get().withPaused(false));
+		this.overlay.settingsChanged();
+		await(() -> this.overlay.status().computing() == 1, "the same coordinator resumed");
+		control.finish.countDown();
+		await(() -> ready(this.overlay, land), "published");
+		assertEquals(1, lines.size());
+		assertTrue(lines.getFirst().contains("active=1.000s suspended=19.000s longest=memory/10.000s peakGrantedBytes=4194304 endGrantedBytes=0"), lines::toString);
 	}
 
 	@Test
@@ -204,7 +254,7 @@ class LazyFluvialSuspensionTest {
 		volatile Thread thread;
 	}
 
-	private static final class CooperativeSource implements LandmassSource {
+	private static class CooperativeSource implements LandmassSource {
 		final SyntheticLandmasses world = new SyntheticLandmasses();
 		final Map<Long, Control> controls = new ConcurrentHashMap<>();
 		volatile boolean closed;

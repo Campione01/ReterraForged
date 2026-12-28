@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -42,7 +43,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.Fluvial
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBandTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -121,23 +125,31 @@ class SealedLandmassStoreTest {
 		opensOnlyWithItsSettings(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION);
 		opensOnlyWithItsSettings(StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION);
 		opensOnlyWithItsSettings(StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION);
+		opensOnlyWithItsSettings(StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION);
 	}
 
 	@ParameterizedTest
-	@ValueSource(ints = { StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION })
-	void exploredRiversKeepTheKeysOfTheirWriterAcrossASecondUpgrade(int founding) throws Exception {
+	@ValueSource(ints = { StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION,
+		StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION })
+	void exploredRiversKeepTheKeysOfTheirWriterAcrossUpgrades(int founding) throws Exception {
 		int kinds = StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION;
+		int pools = StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION;
 		var today = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
 		var previous = ArtifactFingerprint.hashUtf8("river kinds");
-		var seal = founding == kinds ? previous : OLDER_SETTINGS;
+		var lips = ArtifactFingerprint.hashUtf8("pool ends");
+		var seal = founding == pools ? lips : founding == kinds ? previous : OLDER_SETTINGS;
 		var created = LandmassStore.createSealed(this.root, REPOSITORY.withSettings(seal), StoreLandmasses.NODE_BUDGET,
 			new WorldRecord.Seal(today.withShaping(seal), BINDING)).finish();
 		var directory = LandmassStore.directory(this.root);
 		byte[] record = begunBy(founding, created.serialize());
 		Files.write(directory.resolve(WorldRecord.FILE_NAME), record);
-		IntFunction<World> identities = number -> number == kinds
-			? new World(REPOSITORY.withSettings(previous), today.withShaping(previous))
-			: projections(today, founding, seal).apply(number);
+		IntFunction<World> identities = number -> {
+			if (number == kinds) return new World(REPOSITORY.withSettings(previous), today.withShaping(previous));
+			if (number == pools) {
+				return new World(REPOSITORY.withSettings(lips), today.withShaping(lips));
+			}
+			return projections(today, founding, seal).apply(number);
+		};
 		var store = LandmassStore.openSealed(this.root, DOMAIN, identities, ignored -> {});
 		var geometry = GeodesicCheckpointProcess.regions(REPOSITORY.seed(), DOMAIN).a();
 		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { index.publish(geometry); }
@@ -145,25 +157,80 @@ class SealedLandmassStoreTest {
 			HydrologyArtifactCodecs.production(), LandmassStore.LIMITS));
 
 		var input = ArtifactFingerprint.hashUtf8("drawn river");
-		var old = drawnRiver();
-		var details = StoreLandmasses.details(0, old);
-		var files = OlderBuildFiles.write(directory, identities.apply(kinds).repository(), details.domainId(), input, old, kinds);
-		var entry = OlderBuildFiles.explore(directory, store.world().identityKey(), details.domainId(), files, details.nodeBudget(),
-			details.coarseLand(), details.enclosed(), details.riverContinents(), null);
-		LandmassCommitReceipt.of(entry, List.of(proof)).publish(directory);
+		var earlier = new ArrayList<LandmassEntry>();
+		var saved = new java.util.LinkedHashMap<Path, byte[]>();
+		for (int producer : new int[] { kinds, pools }) {
+			if (producer < founding) continue;
+			var old = drawnRiver();
+			old.header.read.poolLips = producer == pools;
+			old.header.read.bayGrass = old.header.read.shortRims = false;
+			var details = StoreLandmasses.details(earlier.size(), old);
+			var files = OlderBuildFiles.write(directory, identities.apply(producer).repository(), details.domainId(), input, old, producer);
+			var entry = OlderBuildFiles.explore(directory, store.world().identityKey(), details.domainId(), files, details.nodeBudget(),
+				details.coarseLand(), details.enclosed(), details.riverContinents(), null);
+			LandmassCommitReceipt.of(entry, List.of(proof)).publish(directory);
+			earlier.add(entry);
+			for (var key : List.of(files.keys().raster(), files.keys().vectors())) {
+				Path file = directory.resolve(key.fileName());
+				saved.put(file, Files.readAllBytes(file));
+			}
+		}
 
+		// Open the world with the old land already present before exploring a new landmass.
+		store = LandmassStore.openSealed(this.root, DOMAIN, identities, ignored -> {});
+		assertEquals(founding, store.world().prodAlgorithmVersion());
 		var next = drawnRiver();
 		next.header.read.poolLips = true;
-		var prepared = new PreparedLandmass(StoreLandmasses.details(1, next), next, ArtifactFingerprint.parse(ContentHash.of(next)), input);
+		var prepared = new PreparedLandmass(StoreLandmasses.details(earlier.size(), next), next, ArtifactFingerprint.parse(ContentHash.of(next)), input);
 		var added = store.commit(prepared, List.of(geometry.key()), HydrologyParallelism.direct(), () -> false).entry();
 		var reopened = LandmassStore.openSealed(this.root, DOMAIN, identities, ignored -> {});
-		try (var original = reopened.open(entry, 4); var current = reopened.open(added, 4)) {
-			assertFalse(original.island().reader().header().read.poolLips);
-			assertTrue(current.island().reader().header().read.poolLips);
-			assertEquals(StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
+		for (var entry : earlier) {
+			int producer = entry.storedForm().prodAlgorithmVersion();
+			try (var original = reopened.open(entry, 4)) {
+				var reader = original.island().reader();
+				assertEquals(producer == pools, reader.header().read.poolLips);
+				assertFalse(reader.header().read.bayGrass);
+				assertFalse(reader.header().read.shortRims);
+				if (founding == pools) assertPoolBanks(reader);
+			}
+			if (producer != founding) {
+				var missing = LandmassStore.openSealed(this.root, DOMAIN, number -> number == producer ? null : identities.apply(number), ignored -> {});
+				var failure = assertThrows(StoredLandmassException.class, () -> missing.open(entry, 4));
+				assertEquals(StoredLandmassException.Reason.UNSUPPORTED_VERSION, failure.reason());
+			}
+		}
+		for (var file : saved.entrySet()) assertArrayEquals(file.getValue(), Files.readAllBytes(file.getKey()));
+		try (var current = reopened.open(added, 4)) {
+			var marks = current.island().reader().header().read;
+			assertTrue(marks.poolLips && marks.bayGrass && marks.shortRims);
+			assertEquals(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
+			assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
 		}
 		assertArrayEquals(record, reopened.world().serialize());
 		assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, NewerLandmassMark.read(directory));
+	}
+
+	/** Compare every block across both banks and the ends of the drawn channel with its original placement. */
+	private static void assertPoolBanks(FluvialReader reopened) {
+		var release = drawnRiver();
+		release.header.read.poolLips = true;
+		release.header.read.bayGrass = release.header.read.shortRims = false;
+		try (var original = new FluvialReader(release)) {
+			var before = new BlockSample();
+			var after = new BlockSample();
+			for (int z = 180; z <= 220; z++) {
+				for (int x = 80; x <= 280; x++) {
+					original.sampleForPlacement(x, z, 91, before);
+					reopened.sampleForPlacement(x, z, 91, after);
+					assertEquals(before.height, after.height);
+					assertEquals(before.water, after.water);
+					assertEquals(before.bed, after.bed);
+					assertEquals(before.landform, after.landform);
+					assertEquals(before.columnClass, after.columnClass);
+					assertEquals(RiverDeposit.layers(original, before, x, z, true), RiverDeposit.layers(reopened, after, x, z, true));
+				}
+			}
+		}
 	}
 
 	private static StoredForm drawnRiver() {

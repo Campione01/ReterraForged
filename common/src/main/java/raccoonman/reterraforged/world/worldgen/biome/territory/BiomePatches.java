@@ -64,21 +64,58 @@ public final class BiomePatches {
 						river.seed((j + 2) * grid.stride + i + 2, cell, map);
 						continue;
 					}
-					if (cell.height <= map.levels().water || FluvialLandform.holdsWater(cell.fluvialLandform)
-							|| cell.terrain.isSubmerged() || cell.terrain.isCoast()) continue;
-					// A wetland without fluvial marks may be outside this overlay.
-					boolean possible = Site.groundMark(cell) && Site.candidate(cell) != Site.GREEN_STRIP && (cell.fluvialClass != 0 || cell.fluvialLandform != FluvialLandform.NONE
-						|| overlay == null || overlay.owns(x, z));
-					Site site = possible ? Site.of(cell, map, true, x, z, cells) : Site.NONE;
-					if (site != Site.NONE) site = BiomeGround.proposal(cell, map, x, z, site, false).site();
-					grid.set(i, j, (byte) site.ordinal());
-					any |= site != Site.NONE;
+					byte kind = ground(cell, map, cells, x, z, overlay);
+					grid.set(i, j, kind);
+					any |= kind > LAND;
 				}
 			}
 		}
 		if (river != null) any |= grid.banks(river, map, cells, left, top, overlay);
 		if (any) grid.finish(padding);
 		return grid;
+	}
+
+	private static byte ground(Cell cell, Heightmap map, CellLookup cells, int x, int z, @Nullable FluvialOverlay overlay) {
+		if (cell.height <= map.levels().water || FluvialLandform.holdsWater(cell.fluvialLandform)
+				|| cell.terrain.isSubmerged() || cell.terrain.isCoast()) return WATER;
+		// A wetland without fluvial marks may be outside this overlay.
+		boolean possible = Site.groundMark(cell) && Site.candidate(cell) != Site.GREEN_STRIP && (cell.fluvialClass != 0
+			|| cell.fluvialLandform != FluvialLandform.NONE || overlay == null || overlay.owns(x, z));
+		Site site = possible ? Site.of(cell, map, true, x, z, cells) : Site.NONE;
+		if (site != Site.NONE) site = BiomeGround.proposal(cell, map, x, z, site, false).site();
+		return (byte) site.ordinal();
+	}
+
+	/** Expensive point reads give both the ground and the river field in one visit. */
+	RiverStrip field(int padding) {
+		this.territories = new int[this.raw.length];
+		return new RiverStrip(this.side, this.stride, padding);
+	}
+
+	void point(Heightmap map, CellLookup cells, RiverStrip river, int left, int top, int i, int j) {
+		int x = left + i * QUART, z = top + j * QUART;
+		Cell cell = cells.lookup(x, z);
+		if (cell == null) return;
+		int p = (j + 2) * this.stride + i + 2;
+		if (RiverStrip.wetted(cell)) {
+			river.seed(p, cell, map);
+		} else {
+			this.raw[p] = ground(cell, map, cells, x, z, null);
+			if (this.raw[p] != WATER) this.bank(river, p, cell, map);
+		}
+	}
+
+	byte[] vote(RiverStrip river, Heightmap map, int left, int top, int padding) {
+		this.spread(river, map, left, top, null);
+		this.finish(padding);
+		return this.result;
+	}
+
+	private boolean bank(RiverStrip river, int p, Cell cell, Heightmap map) {
+		this.territories[p] = Float.floatToIntBits(cell.macroBiomeId);
+		if (this.raw[p] != LAND || Site.candidate(cell) != Site.GREEN_STRIP || !Site.mainland(cell, map)) return false;
+		river.ground(p, map.levels().scale(cell.height));
+		return true;
 	}
 
 	/** Ordinary dry tiles never allocate or evaluate a river field. */
@@ -89,13 +126,13 @@ public final class BiomePatches {
 			for (int i = 0, p = (j + 2) * this.stride + 2; i < this.side; i++, p++) {
 				if (this.raw[p] == WATER) continue;
 				Cell cell = cells.lookup(left + i * QUART, top + j * QUART);
-				this.territories[p] = Float.floatToIntBits(cell.macroBiomeId);
-				if (this.raw[p] != LAND || Site.candidate(cell) != Site.GREEN_STRIP || !Site.mainland(cell, map)) continue;
-				river.ground(p, map.levels().scale(cell.height));
-				open = true;
+				open |= this.bank(river, p, cell, map);
 			}
 		}
-		if (!open) return false;
+		return open && this.spread(river, map, left, top, overlay);
+	}
+
+	private boolean spread(RiverStrip river, Heightmap map, int left, int top, @Nullable FluvialOverlay overlay) {
 		river.spread();
 		int seed = map.climate() == null ? 0 : map.climate().randomSeed();
 		boolean any = false;
@@ -162,8 +199,8 @@ public final class BiomePatches {
 	}
 
 	/**
-	 * Direct and zoomed readers share a few immutable neighbourhoods. A map is read row by row, so those of a whole row have to stay. Threads
-	 * may overwrite each other's: whoever finds another one reads its own.
+	 * World generation shares direct grids. Searches and previews own local patches because their input is clipped to a search
+	 * or supplied by the current frame. A map is read row by row, so a row of patches has to stay.
 	 */
 	public static final class Window implements CellLookup {
 		private static final int KEPT = 8;
@@ -172,6 +209,7 @@ public final class BiomePatches {
 		private final @Nullable FluvialOverlay overlay;
 		private final Patch[] patches;
 		private final int frameTiles;
+		private final @Nullable BankGrids direct;
 
 		public Window(CellLookup source) {
 			this(source, source instanceof Tile tile ? tile.getBlockSize() : Size.make(128, 48));
@@ -182,16 +220,21 @@ public final class BiomePatches {
 		}
 
 		public Window(CellLookup source, Size extent, @Nullable FluvialOverlay overlay) {
-			this(source, extent, overlay, 0);
+			this(source, extent, overlay, 0, null);
+		}
+
+		public Window(CellLookup source, Size extent, FluvialOverlay overlay, BankGrids direct) {
+			this(source, extent, overlay, 0, direct);
 		}
 
 		/** A frame has one row reader. Keep every tile it can reach, including neighbours and all quart phases. */
 		public static Window preview(CellLookup source, Size extent, @Nullable FluvialOverlay overlay) {
 			int margin = Math.ceilDiv(extent.border() + 12, extent.size());
-			return new Window(source, extent, overlay, BiomeGround.NEAR_BLOCKS + 3 + 2 * margin);
+			return new Window(source, extent, overlay, BiomeGround.NEAR_BLOCKS + 3 + 2 * margin, null);
 		}
 
-		private Window(CellLookup source, Size extent, @Nullable FluvialOverlay overlay, int frameTiles) {
+		private Window(CellLookup source, Size extent, @Nullable FluvialOverlay overlay, int frameTiles, @Nullable BankGrids direct) {
+			this.direct = direct;
 			this.frameTiles = frameTiles;
 			this.patches = new Patch[frameTiles == 0 ? KEPT : frameTiles * frameTiles * QUART * QUART];
 			this.extent = extent;
@@ -245,6 +288,7 @@ public final class BiomePatches {
 		Site site(Heightmap map, int x, int z, Site candidate) {
 			int mask = ~this.extent.mask() | 3;
 			int left = (x & mask) - this.extent.border(), top = (z & mask) - this.extent.border();
+			if (this.direct != null) return SITES[this.direct.site(map, this.source, left, top, x, z)];
 			int slot = this.slot(x, z);
 			Patch patch = this.patches[slot];
 			Search search = this.source instanceof Search bounded ? bounded : null;

@@ -26,6 +26,7 @@ import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.minecraft.world.level.levelgen.placement.PlacementModifierType;
 import raccoonman.reterraforged.RTFCommon;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
@@ -58,27 +59,29 @@ public final class DynamicFeaturePlacement {
 			GeneratorContext generator) {
 		var plan = plans.get(feature);
 		if (plan == null) {
-			plan = resolve(feature, context);
+			plan = resolve(feature, context, generator);
 			var previous = plans.putIfAbsent(feature, plan);
 			if (previous != null) plan = previous;
 		}
 		return plan.apply(original, generator);
 	}
 
-	private Plan resolve(PlacedFeature feature, PlacementContext context) {
+	private Plan resolve(PlacedFeature feature, PlacementContext context, GeneratorContext generator) {
 		var modifiers = feature.placement();
 		for (int i = 0; i < modifiers.size(); i++) {
-			if (modifiers.get(i) instanceof HeightRangePlacement) return registeredPlan(feature, context);
+			if (modifiers.get(i) instanceof HeightRangePlacement) return registeredPlan(feature, context, generator);
 		}
 		return UNCHANGED;
 	}
 
-	private Plan registeredPlan(PlacedFeature feature, PlacementContext context) {
+	private Plan registeredPlan(PlacedFeature feature, PlacementContext context, GeneratorContext generator) {
 		var level = context.getLevel();
 		int min = context.getMinGenY();
 		int max = min + context.getGenDepth() - 1;
 		int sea = context.generator().getSeaLevel();
-		if (min == -64 && max == 319 && sea == 63) return UNCHANGED;
+		var properties = generator.preset.world().properties;
+		int groundMax = properties.airSections == 0 ? max : Math.min(max, WorldHeight.ground(properties) - 1);
+		if (min == -64 && max == 319 && sea == 63 && groundMax == max) return UNCHANGED;
 		// A clipped top would change below_top anchors when the two floors differ.
 		if (max < min || max >= level.getMaxBuildHeight()
 				|| max >= context.generator().getMinY() + context.generator().getGenDepth()) return UNCHANGED;
@@ -90,7 +93,8 @@ public final class DynamicFeaturePlacement {
 		// Data packs can replace minecraft: entries with narrower bounds.
 		boolean vanilla = "minecraft".equals(key.location().getNamespace()) && registry.registrationInfo(key)
 			.flatMap(info -> info.knownPackInfo()).map(KnownPack::isVanilla).orElse(false);
-		return classify(feature, new Frame(min, max, sea, key.location(), vanilla), registries, plans);
+		// Keep the same attempts and random draws in the rock, including the last cave band.
+		return classify(feature, new Frame(min, groundMax, sea, key.location(), vanilla, groundMax < max), registries, plans);
 	}
 
 	static Plan classify(PlacedFeature feature, Frame frame, HolderLookup.Provider registries) {
@@ -116,7 +120,11 @@ public final class DynamicFeaturePlacement {
 		}
 	}
 
-	record Frame(int min, int max, int sea, ResourceLocation id, boolean vanilla) {}
+	record Frame(int min, int max, int sea, ResourceLocation id, boolean vanilla, boolean airAbove) {
+		Frame(int min, int max, int sea, ResourceLocation id, boolean vanilla) {
+			this(min, max, sea, id, vanilla, false);
+		}
+	}
 
 	interface Plan {
 		List<PlacementModifier> apply(List<PlacementModifier> original, GeneratorContext generator);

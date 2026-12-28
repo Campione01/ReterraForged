@@ -227,6 +227,35 @@ final class CourseBranches {
 
     private void reach(int k, Stream s, FluvialReader.BendRuns runs, int first, int last) {
         double[] arc = runs.arcAt();
+        if (RiverPieces.LONG_ARMS.on()) {
+            var bank = banks.longest(arc, s.width, first, last);
+            if (bank != null) {
+                // The middle can be blocked by a join. Try both long profiles along this bank before splitting it.
+                double travel = arc[bank.end()] - arc[bank.start()];
+                int side = survey(k, s, runs, bank.start(), bank.end(), travel, bank.side(), Span.LONG, null);
+                if (side == 0) side = survey(k, s, runs, bank.start(), bank.end(), travel, bank.side(), Span.ISLAND, null);
+                int mid = side == 0 ? ChannelNetwork.atOrAfter(arc, arc[bank.start()] + 0.5 * travel) : placed.getLast().mid();
+                double centre = arc[mid];
+                if (RiverCourses.METRICS) {
+                    System.err.println("RTF_LONG_ARM parent=" + k + " mid=" + s.x[mid] + "," + s.z[mid]
+                        + " length=" + (arc[bank.end()] - arc[bank.start()]) + " placed=" + (side != 0));
+                }
+                if (side != 0) {
+                    // Keep the first fork and return together when splitting the rest of this wetland.
+                    int lo = Math.max(first, ChannelNetwork.atOrAfter(arc, centre - 300));
+                    int hi = Math.min(last, ChannelNetwork.atOrBefore(arc, centre + 300));
+                    if (choose(k, s, runs, lo, hi, 200, BranchBanks.BOTH ^ side) != 0) second++;
+                    intervals(k, s, runs, first, lo);
+                    intervals(k, s, runs, hi, last);
+                    return;
+                }
+            }
+        }
+        intervals(k, s, runs, first, last);
+    }
+
+    private void intervals(int k, Stream s, FluvialReader.BendRuns runs, int first, int last) {
+        double[] arc = runs.arcAt();
         double until = arc[last];
         boolean broad = false;
         for (int i = first; i <= last; i++) {
@@ -273,9 +302,14 @@ final class CourseBranches {
     }
 
     private int survey(int k, Stream s, FluvialReader.BendRuns runs, int lo, int hi, double travel, int wanted, Span size) {
+        Stream first = wanted == BranchBanks.LEFT || wanted == BranchBanks.RIGHT ? net.streams.getLast() : null;
+        return survey(k, s, runs, lo, hi, travel, wanted, size, first);
+    }
+
+    private int survey(int k, Stream s, FluvialReader.BendRuns runs, int lo, int hi, double travel,
+                       int wanted, Span size, Stream first) {
         double[] arc = runs.arcAt();
         if (arc[hi] - arc[lo] < BranchCourse.MIN_WOOD) return 0;
-        Stream first = wanted == BranchBanks.LEFT || wanted == BranchBanks.RIGHT ? net.streams.getLast() : null;
         int mid = lo;
         double high = 0;
         for (int q = lo + 1; q < hi; q++) {

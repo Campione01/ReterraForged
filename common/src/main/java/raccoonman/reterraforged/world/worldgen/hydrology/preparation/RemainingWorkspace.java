@@ -82,16 +82,25 @@ record RemainingWorkspace(long retained, long serialize, long verify, long publi
 		return RillPlanner.aprioriPlanningBytes(grid.nodes(), grid.spacing(), false);
 	}
 
+	/** Ownership and diagnostics live until the canonical source hands the product to the store. */
+	static long preparationBytes(LandmassPreparation.Computed computed) {
+		long bitmap = StoredFormFiles.arrayBytes(8L * Math.ceilDiv(computed.lattice().nodes(), Long.SIZE))
+			+ StoredFormFiles.arrayBytes(8L * Math.ceilDiv(computed.stored().tiles.length, Long.SIZE));
+		long observations = computed.coreResult().statistics != null && computed.coreResult().statistics.get("q4Admissions") instanceof List<?> receipts
+			? Q4LakePlacement.actualCertificatesBytes(receipts) : 0;
+		return Math.addExact(bitmap, observations);
+	}
+
+	static long productBytes(LandmassPreparation.Computed computed) {
+		var rills = computed.rills();
+		long plan = rills == null ? 0 : RillPlan.actualResultBytes(rills.columns().size());
+		return Math.addExact(frozen(computed.stored(), false), plan);
+	}
+
 	static RemainingWorkspace of(LandmassPreparation.Computed computed, int workers) {
 		var form = computed.stored();
 		var rills = computed.rills();
-		long source = frozen(form, false);
-		long bitmap = StoredFormFiles.arrayBytes(8L * Math.ceilDiv(computed.lattice().nodes(), Long.SIZE))
-			+ StoredFormFiles.arrayBytes(8L * Math.ceilDiv(form.tiles.length, Long.SIZE));
-		long observations = computed.coreResult().statistics != null && computed.coreResult().statistics.get("q4Admissions") instanceof List<?> receipts
-			? Q4LakePlacement.actualCertificatesBytes(receipts) : 0;
-		long plan = rills == null ? 0 : RillPlan.actualResultBytes(rills.columns().size());
-		long held = Math.addExact(Math.addExact(source, bitmap), Math.addExact(observations, plan));
+		long held = Math.addExact(productBytes(computed), preparationBytes(computed));
 		long read = StoredFormFiles.actualVerificationBytes(form, LIMITS);
 		long write = Math.max(RasterContainer.actualWriteBytes(form, workers, LIMITS), read);
 		long rillCodec = rills == null ? 0 : RillPlanArtifact.actualCodecBytes(rills.columns().size(), rills.hasSpecialRoles());

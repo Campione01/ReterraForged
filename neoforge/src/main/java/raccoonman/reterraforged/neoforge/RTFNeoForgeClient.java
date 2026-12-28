@@ -1,6 +1,8 @@
 package raccoonman.reterraforged.neoforge;
 
 import net.minecraft.client.Minecraft;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.ClientEdge;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets.Proposal;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.neoforged.fml.ModContainer;
@@ -33,6 +35,13 @@ class RTFNeoForgeClient {
 	 * them, and the server's updates come back to the screen with the connection they arrived on.
 	 */
 	public static void bindHydrology() {
+		RTFNeoForge.bindEdge((boundary, context) -> {
+			var client = Minecraft.getInstance();
+			if (client.getConnection() == context.listener() && (Object) client.player instanceof ClientEdge.Receiver receiver
+					&& NetworkRegistry.hasChannel(client.getConnection(), Proposal.TYPE.id())) {
+				receiver.reterraforged$boundary(boundary, proposal -> PacketDistributor.sendToServer(proposal));
+			}
+		});
 		HydrologyConnectionHook hook = HydrologyClient.bind(new HydrologyConnectionHook.Transport() {
 			@Override
 			public Object connection() {

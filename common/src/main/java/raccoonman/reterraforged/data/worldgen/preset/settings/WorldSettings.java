@@ -156,15 +156,28 @@ public class WorldSettings {
             ShoreProfileMode.CODEC.optionalFieldOf("shoreProfile", DEFAULT_SHORE_PROFILE),
             PresetCodecs.strictOptionalField(ShoreProfileMode.CODEC, "shoreProfile", DEFAULT_SHORE_PROFILE)
         );
-        public static final Codec<Properties> CODEC = Codec.mapPair(BASE_CODEC, Codec.mapPair(SEABED_MODE, SHORE_PROFILE)).xmap((pair) -> {
+        private static final MapCodec<Properties> GROUND = Codec.mapPair(BASE_CODEC, Codec.mapPair(SEABED_MODE, SHORE_PROFILE)).xmap((pair) -> {
             Properties properties = pair.getFirst();
             properties.seabedMode = pair.getSecond().getFirst();
             properties.shoreProfile = pair.getSecond().getSecond();
             return properties;
-        }, (properties) -> Pair.of(properties, Pair.of(properties.seabedMode, properties.shoreProfile))).codec();
+        }, (properties) -> Pair.of(properties, Pair.of(properties.seabedMode, properties.shoreProfile)));
+        private static final MapCodec<Pair<Integer, Integer>> HEIGHTS = Codec.mapPair(
+            PresetCodecs.omittedAtDefault(WorldHeight.SECTIONS, WorldHeight.AIR_SECTIONS, 0),
+            PresetCodecs.omittedAtDefault(WorldHeight.REFERENCE_HEIGHT, WorldHeight.REFERENCE, 0));
+        public static final Codec<Properties> CODEC = Codec.mapPair(GROUND, HEIGHTS).xmap(pair -> {
+                Properties properties = pair.getFirst();
+                properties.airSections = pair.getSecond().getFirst();
+                properties.heightReference = pair.getSecond().getSecond();
+                return properties;
+            }, properties -> Pair.of(properties, Pair.of(properties.airSections, properties.heightReference))).codec().validate(WorldHeight::validate);
 
         public SpawnType spawnType;
         public int worldHeight;
+        public int airSections;
+        public int heightReference;
+        // The preset owns the recipes. Only a new-world edit consults them to size the air.
+        transient TerrainSettings heightTerrain;
         public int worldDepth;
         public int seaLevel;
         public int oceanDepth;
@@ -221,13 +234,16 @@ public class WorldSettings {
         public Properties copy() {
             Properties copy = new Properties(this.spawnType, this.worldHeight, this.worldDepth, this.seaLevel, this.oceanDepth, this.lavaLevel, this.spawnX, this.spawnZ, this.shoreDepth);
             copy.seabedMode = this.seabedMode;
+            copy.airSections = this.airSections;
+            copy.heightReference = this.heightReference;
+            copy.heightTerrain = this.heightTerrain;
             copy.shoreProfile = this.shoreProfile;
             return copy;
         }
         
         @Deprecated
         public int terrainScaler() {
-        	return Math.min(this.worldHeight, 256);
+			return Math.min(WorldHeight.reference(this), WorldHeight.TERRAIN_UNITS);
         }
     }
 }

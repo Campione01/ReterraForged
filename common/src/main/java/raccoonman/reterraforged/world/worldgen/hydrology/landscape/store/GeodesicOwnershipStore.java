@@ -64,6 +64,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainI
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainIntegrity;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.RefusedLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CommitGrant;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassLog;
 
 /**
  * Complete immutable geometry is the authority. The catalog, 4096-block pages and descriptor records are derived and world-bound.
@@ -385,7 +387,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	 * Readers are not held up: they answer from the view as it was until the catalog is renamed, and from the new view after.
 	 */
 	public ArtifactKey publish(GeodesicOwnership ownership) throws IOException {
-		return this.publish(ownership, null);
+		return this.publish(ownership, null, null);
+	}
+
+	/** A sealed world's synchronous verification may borrow the drained solver's scratch for this ownership. */
+	public ArtifactKey publish(GeodesicOwnership ownership, @Nullable CommitGrant grant) throws IOException {
+		return this.publish(ownership, null, grant);
 	}
 
 	/** Publishes the verified geometry frame from the parent of this import's private layout directory. */
@@ -394,21 +401,23 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		if (!source.equals(this.artifactDirectory.getParent().resolve(ownership.key().fileName()))) {
 			throw new IllegalArgumentException("The verified geometry frame must be in the import staging directory");
 		}
-		return this.publish(ownership, source);
+		return this.publish(ownership, source, null);
 	}
 
-	private ArtifactKey publish(GeodesicOwnership ownership, @Nullable Path frame) throws IOException {
+	private ArtifactKey publish(GeodesicOwnership ownership, @Nullable Path frame, @Nullable CommitGrant grant) throws IOException {
 		this.check();
 		this.requireWorld(ownership);
+		long waiting = LandmassLog.beforeStoreLock();
 		this.writeLock.lock();
 		try {
+			LandmassLog.storeLocked(waiting);
 			// A later scoped writer may have appended geometry since this instance last published.
 			CatalogEntry entry = CatalogEntry.of(ownership);
 			Catalog before = this.refreshCatalog(entry);
 			ArtifactKey key = entry.key;
 			if (before.entries.containsKey(key.fingerprint().value())) {
 				if (frame != null) throw new IOException("The import already published " + key.fileName());
-				this.readGeometry(key);
+				this.readGeometry(key, this.observer, grant);
 				return key;
 			}
 			Projection projection = new Projection(ownership, this.worldIdentityKey);
@@ -422,7 +431,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 					this.probe.accept(Stage.INTENT_WRITTEN);
 				}
 				this.check();
-				this.writeGeometry(ownership, frame);
+				this.writeGeometry(ownership, frame, grant);
 				if (this.checkpointed) {
 					// A READY receipt or the catalog may refer to the final geometry name after this checkpoint.
 					this.check();
@@ -650,13 +659,17 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private void lockForRead(java.util.concurrent.locks.Lock lock) throws IOException {
+		long waiting = LandmassLog.beforeStoreLock();
 		for (;;) {
 			this.check();
 			if (this.readersStopping && !this.writeLock.isHeldByCurrentThread()) {
 				throw new java.util.concurrent.CancellationException("Geodesic lookup was cancelled");
 			}
 			try {
-				if (lock.tryLock(25, java.util.concurrent.TimeUnit.MILLISECONDS)) return;
+				if (lock.tryLock(25, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+					LandmassLog.storeLocked(waiting);
+					return;
+				}
 			} catch (InterruptedException interrupted) {
 				Thread.currentThread().interrupt();
 				throw new java.util.concurrent.CancellationException("Geodesic lookup was interrupted");
@@ -699,6 +712,10 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private GeodesicOwnership readGeometry(ArtifactKey key, GrantObserver observer) throws IOException {
+		return this.readGeometry(key, observer, null);
+	}
+
+	private GeodesicOwnership readGeometry(ArtifactKey key, GrantObserver observer, @Nullable CommitGrant grant) throws IOException {
 		requireKey(key);
 		Path path = direct(this.artifactDirectory, key.fileName());
 		ArtifactStreams.Header header = this.geometryHeader(path, key);
@@ -711,9 +728,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 				prefix = decoded.readNBytes(Math.min(512, header.uncompressedLength()));
 			}
 		}
-		long required = codec.requiredReadHeapBytes(header, prefix), available = Math.max(0L, this.availableHeap.getAsLong());
-		if (required > available && this.collector != null) available = this.collector.reread(this.availableHeap, required);
-		if (required > available) throw new MemoryRefusedException(required, available);
+		long required = codec.requiredReadHeapBytes(header, prefix);
+		if (grant == null || !grant.coversGeometry(required)) {
+			long available = Math.max(0L, this.availableHeap.getAsLong());
+			if (required > available && this.collector != null) available = this.collector.reread(this.availableHeap, required);
+			if (required > available) throw new MemoryRefusedException(required, available);
+		}
 		try {
 			observer.resize(required);
 			this.geometryLoads.increment();
@@ -731,7 +751,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		public long availableBytes() { return this.availableBytes; }
 	}
 
-	private void writeGeometry(GeodesicOwnership ownership, @Nullable Path frame) throws IOException {
+	private void writeGeometry(GeodesicOwnership ownership, @Nullable Path frame, @Nullable CommitGrant grant) throws IOException {
 		ArtifactKey key = ownership.key();
 		Path path = direct(this.artifactDirectory, key.fileName());
 		if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -749,7 +769,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			}
 		}
 		// A prior attempt may already have installed the frame. Validate it before advancing the catalog.
-		this.readGeometry(key);
+		this.readGeometry(key, this.observer, grant);
 	}
 
 	private ArtifactStreams.Header geometryHeader(Path path, ArtifactKey key) throws IOException {

@@ -11,6 +11,7 @@ import org.apache.logging.log4j.LogManager;
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.Holder;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -57,6 +58,14 @@ public class FluvialOverlayRegistry {
 		if (registration != null && this.entries.remove(registration)) {
 			registration.borrow.revoke();
 		}
+	}
+
+	/** A worldgen worker can be waiting on the tick thread for the landscape it samples. */
+	public boolean onServerThread() {
+		for (Registration registration : this.entries) {
+			if (registration.server.get() instanceof MinecraftServer server && server.isSameThread()) return true;
+		}
+		return false;
 	}
 
 	/** The live registration of the Overworld of a server, or null. */

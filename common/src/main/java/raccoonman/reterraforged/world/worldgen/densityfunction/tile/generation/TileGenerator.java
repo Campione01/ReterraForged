@@ -13,6 +13,7 @@ import raccoonman.reterraforged.concurrent.ThreadPools;
 import raccoonman.reterraforged.concurrent.pool.ArrayPool;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.WorldFilters;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BankGrids;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGround;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
 import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
@@ -28,9 +29,11 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
 import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Size;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile.Chunk;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileStarts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
@@ -60,6 +63,8 @@ public class TileGenerator {
 	@Nullable
 	private final FluvialOverlay overlay;
 	private final boolean farView;
+	private final @Nullable BankGrids banks;
+	private final @Nullable TileStarts<PendingTile> starts;
 	private boolean marksShores;
 
 	public TileGenerator(Heightmap heightmap, WorldFilters filters, int tileChunks, int tileBorder, int batchCount) {
@@ -74,6 +79,7 @@ public class TileGenerator {
 			boolean farView) {
 		this.heightmap = heightmap;
 		this.overlay = overlay;
+		this.starts = overlay == null ? null : new TileStarts<>();
 		this.farView = farView && overlay != null;
 		this.filters = filters;
 		this.cellPool = ArrayPool.of(IDLE_TILES, (length) -> {
@@ -88,6 +94,7 @@ public class TileGenerator {
 		this.tileBorder = tileBorder;
 		this.tileSizeBlocks = Size.blocks(tileChunks, tileBorder);
 		this.tileSizeChunks = Size.chunks(tileChunks, tileBorder);
+		this.banks = overlay == null ? null : new BankGrids(this.tileSizeBlocks, overlay);
 		this.batchSize = getBatchSize(batchCount, this.tileSizeChunks);
 		this.batchCount = batchCount;
 		// Only retain as many idle slots as one tile can use on the world pool.
@@ -99,7 +106,9 @@ public class TileGenerator {
 	}
 
 	public BiomePatches.Window bankWindow(CellLookup source) {
-		return new BiomePatches.Window(source, this.tileSizeBlocks, this.overlay);
+		// Locate windows clip their source to a changing owner and can read a finished, filtered tile.
+		if (this.banks == null || source instanceof BiomePatches.Search) return new BiomePatches.Window(source, this.tileSizeBlocks, this.overlay);
+		return new BiomePatches.Window(source, this.tileSizeBlocks, this.overlay, this.banks);
 	}
 	
 	@Nullable
@@ -152,6 +161,7 @@ public class TileGenerator {
 	public void close() {
 		// Late requests still work but cannot repopulate the released pool.
 		this.idleTerrain = null;
+		if (this.banks != null) this.banks.close();
 		try {
 			this.heightmap.continent().close();
 			this.filters.close();
@@ -165,6 +175,11 @@ public class TileGenerator {
 	
 	public CompletableFuture<Tile> generate(int tileX, int tileZ) {
 		return this.generateTile(tileX, tileZ, false, 1.0F, 0.0F, 0.0F, true);
+	}
+
+	/** While it is open, {@link #generate} on this thread at these coordinates works for the request: the overlay is checked before any executor submission. */
+	public @Nullable TileStarts.Scope startFor(int tileX, int tileZ, PendingTile request) {
+		return this.starts == null ? null : this.starts.offer(tileX, tileZ, request);
 	}
 
 	/**
@@ -234,7 +249,8 @@ public class TileGenerator {
 		return this.generateTile(0, 0, true, zoom, translateX, translateZ, applyOptionalFilters);
 	}
 
-	private CompletableFuture<Tile> generateTile(int tileX, int tileZ, boolean zoomed, float zoom, float translateX, float translateZ, boolean applyOptionalFilters) {
+	private CompletableFuture<Tile> generateTile(int tileX, int tileZ, boolean zoomed, float zoom, float translateX, float translateZ,
+			boolean applyOptionalFilters) {
 		Tile tile;
 		Executor executor = this.executor;
 		OverlayRead read;
@@ -327,6 +343,7 @@ public class TileGenerator {
 		if (overlay == null) {
 			return OverlayRead.NONE;
 		}
+		PendingTile request = zoomed ? null : this.starts.claim(tile.getX(), tile.getZ());
 		int minX = this.overlayMinBlock(tile.getBlockX());
 		int minZ = this.overlayMinBlock(tile.getBlockZ());
 		int maxX = this.overlayMaxBlock(minX);
@@ -338,7 +355,7 @@ public class TileGenerator {
 		var lease = overlay.retain(x0, z0, x1, z1);
 		boolean retained = false;
 		try {
-			boolean touched = overlay.intersects(x0, z0, x1, z1);
+			boolean touched = overlay.intersects(x0, z0, x1, z1, request);
 			if (this.farView) FluvialQueryOrigin.checkInterrupted();
 			if (!touched) return OverlayRead.NONE;
 			retained = true;

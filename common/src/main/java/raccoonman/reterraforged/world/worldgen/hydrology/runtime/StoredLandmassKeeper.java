@@ -23,6 +23,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Landmas
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PreparedLandmass;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredLandmassException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CommitGrant;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
@@ -240,8 +241,8 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 	}
 
 	LandmassPreparation.Readback reserveReadback(HeapReservations account, String domainId, LandmassSource.Computed computed, Runnable releaseCaches,
-		LandmassSource.Work work) {
-		return LandmassPreparation.reserveReadback(account, publicationBytes(computed, this.store.hasEntry(domainId)), this.freeHeap, this.admission,
+		LandmassSource.Work work, CommitGrant grant) {
+		return grant.readback(account, publicationBytes(computed, this.store.hasEntry(domainId)), this.freeHeap, this.admission,
 			releaseCaches, work::cancelled, work::waiter);
 	}
 
@@ -252,8 +253,7 @@ public final class StoredLandmassKeeper implements LandmassKeeper {
 	 * @param entryThere whether the store already has an entry of the landmass, which somebody else wrote since the solve began
 	 */
 	static long publicationBytes(LandmassSource.Computed computed, boolean entryThere) {
-		// The fresh heap reading already excludes the solved product. Reserve the
-		// largest additional live set through the commit before beginCommit.
+		// The product stays live alongside the largest scratch space through commit.
 		var form = computed.stored();
 		var raster = RasterContainer.actualPublicationBytes(form, LandmassStore.LIMITS);
 		var vectors = StoredFormFiles.actualPublicationBytes(form, LandmassStore.LIMITS);

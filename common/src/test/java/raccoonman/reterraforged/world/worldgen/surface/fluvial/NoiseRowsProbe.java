@@ -28,6 +28,7 @@ import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.RegistrySetBuilder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -39,6 +40,8 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.FixedBiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
@@ -61,6 +64,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+import raccoonman.reterraforged.data.worldgen.preset.PresetDimensionTypes;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
@@ -136,27 +140,34 @@ public final class NoiseRowsProbe {
 	}
 
 	NoiseRowsProbe(Preset preset) throws ReflectiveOperationException {
-		var vanilla = VanillaRegistries.createLookup();
+		this(preset, SEED, VanillaRegistries.createLookup(), null);
+	}
+
+	NoiseRowsProbe(Preset preset, int seed, HolderLookup.Provider vanilla, FluvialWorldBinding.Result binding) throws ReflectiveOperationException {
 		var noises = (HolderLookup.RegistryLookup<Noise>) TestContexts.noise(preset);
 		var registry = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
 		vanilla.lookupOrThrow(Registries.BIOME).listElements().forEach(biome -> registry.register(biome.key(), biome.value(), RegistrationInfo.BUILT_IN));
 		this.biomes = registry.freeze();
-		var source = new FixedBiomeSource(this.biomes.getHolderOrThrow(Biomes.PLAINS));
+		var source = binding == null ? new FixedBiomeSource(this.biomes.getHolderOrThrow(Biomes.PLAINS))
+			: MultiNoiseBiomeSource.createFromPreset(Holder.direct(new MultiNoiseBiomeSourceParameterList(
+				MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD, this.biomes.asLookup())));
 		this.settings = StrataTerrainFixture.presetSettings(preset, noises, vanilla);
 		this.generator = new NoiseBasedChunkGenerator(source, Holder.direct(this.settings));
-		this.randomState = RandomState.create(this.settings, vanilla.lookupOrThrow(Registries.NOISE), SEED);
+		this.randomState = RandomState.create(this.settings, vanilla.lookupOrThrow(Registries.NOISE), seed);
 
 		var presets = new MappedRegistry<>(RTFRegistries.PRESET, Lifecycle.stable());
 		presets.register(Preset.KEY, preset, RegistrationInfo.BUILT_IN);
 		var noiseRegistry = new MappedRegistry<>(RTFRegistries.NOISE, Lifecycle.stable());
 		noises.listElements().forEach(noise -> noiseRegistry.register(noise.key(), noise.value(), RegistrationInfo.BUILT_IN));
-		var registries = new RegistryAccess.ImmutableRegistryAccess(List.of(presets.freeze(), noiseRegistry.freeze(),
+		var registries = new RegistryAccess.ImmutableRegistryAccess(List.of(presets.freeze(), noiseRegistry.freeze(), this.biomes,
 			new MappedRegistry<>(Registries.DENSITY_FUNCTION, Lifecycle.stable()).freeze())).freeze();
 		var initialize = Arrays.stream(RandomState.class.getDeclaredMethods()).filter(method -> method.getName().equals("initializeContext")).findFirst().orElseThrow();
 		initialize.setAccessible(true);
-		BiFunction<Preset, HolderGetter<Noise>, FluvialWorldBinding.Result> noHydrology = (world, noise) -> FluvialWorldBinding.Result.NONE;
-		initialize.invoke(this.randomState, Level.OVERWORLD, vanilla.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD),
-			registries, source, source, noHydrology);
+		BiFunction<Preset, HolderGetter<Noise>, FluvialWorldBinding.Result> open = (world, noise) -> binding == null ? FluvialWorldBinding.Result.NONE : binding;
+		var dimensions = binding == null ? vanilla : new RegistrySetBuilder().add(Registries.DIMENSION_TYPE,
+			ctx -> PresetDimensionTypes.bootstrap(preset, ctx)).build(RegistryAccess.EMPTY);
+		initialize.invoke(this.randomState, Level.OVERWORLD, dimensions.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD),
+			registries, source, source, open);
 		this.context = ((RTFRandomState) (Object) this.randomState).generatorContext();
 
 		var fluidPicker = NoiseBasedChunkGenerator.class.getDeclaredMethod("createFluidPicker", NoiseGeneratorSettings.class);
@@ -339,8 +350,13 @@ public final class NoiseRowsProbe {
 	}
 
 	ProtoChunk fill(ChunkPos pos, DensityFunctions.BeardifierOrMarker beard) {
+		return fill(pos, beard, false);
+	}
+
+	ProtoChunk fill(ChunkPos pos, DensityFunctions.BeardifierOrMarker beard, boolean withBiomes) {
 		var chunk = new ProtoChunk(pos, UpgradeData.EMPTY, LevelHeightAccessor.create(this.minY, this.allRows * this.rowBlocks), this.biomes, null);
 		chunk.getOrCreateNoiseChunk(empty -> NoiseChunk.forChunk(empty, this.randomState, beard, this.settings, this.fluids, Blender.empty()));
+		if (withBiomes) this.generator.createBiomes(this.randomState, Blender.empty(), null, chunk).join();
 		this.generator.fillFromNoise(Blender.empty(), this.randomState, null, chunk).join();
 		if (this.context.generationTracker != null) {
 			assertTrue(((WorldGenTracker.Chunk) chunk).reterraforged$noiseStart() != 0);

@@ -7,6 +7,7 @@ import java.util.TreeMap;
 
 import com.google.gson.JsonElement;
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
@@ -59,14 +60,17 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		MiscellaneousSettings.CODEC.fieldOf("miscellaneous").forGetter(Preset::miscellaneous)
 	).apply(instance, Preset::new));
 
-	public static final Codec<Preset> DIRECT_CODEC = RecordCodecBuilder.create(instance -> instance.group(
+	public static final Codec<Preset> DIRECT_CODEC = RecordCodecBuilder.<Preset>create(instance -> instance.group(
 		BASE_CODEC.forGetter(preset -> preset),
 		fluvialErosionField().forGetter(Preset::fluvialErosion),
 		Codec.unboundedMap(ResourceLocation.CODEC, OverworldTerrainOverride.CODEC)
 			.optionalFieldOf("overworldTerrainOverrides", Map.of()).forGetter(Preset::overworldTerrainOverrides),
 		PresetCodecs.omittedAtDefault(WorldRules.CODEC, WorldRules.KEY, WorldRules.ORIGINAL).forGetter(Preset::rulesVersion),
 		BiomeSettings.FIELD.forGetter(Preset::biomes)
-	).apply(instance, Preset::withExtraSettings));
+	).apply(instance, Preset::withExtraSettings)).validate(preset ->
+		preset.rulesVersion < WorldRules.EXTRA_AIR && (preset.world.properties.airSections != 0 || preset.world.properties.heightReference != 0)
+			? DataResult.error(() -> "Height options require world rules " + WorldRules.EXTRA_AIR)
+			: DataResult.success(preset));
 	
 	@Deprecated
 	public static final ResourceKey<Preset> KEY = RTFRegistries.createKey(RTFRegistries.PRESET, "preset");
@@ -80,6 +84,7 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	}
 
 	public Preset {
+		world.properties.heightTerrain = terrain;
 		overworldTerrainOverrides = Collections.unmodifiableMap(new TreeMap<>(overworldTerrainOverrides));
 	}
 
@@ -119,10 +124,13 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 
 	/**
 	 * This preset as a world that does not exist yet gets it, with the present rules; never for the preset of an existing world. The
-	 * result shares its groups of settings with this one.
+	 * new world owns its height choice independently of the source preset.
 	 */
 	public Preset forNewWorld() {
-		return this.withExtraSettings(this.fluvialErosion, this.overworldTerrainOverrides, WorldRules.CURRENT, this.biomes);
+		var world = this.world.copy();
+		WorldHeight.refresh(world.properties);
+		return new Preset(world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers,
+			this.filters, this.structures, this.miscellaneous, this.fluvialErosion, this.overworldTerrainOverrides, WorldRules.CURRENT, this.biomes);
 	}
 
 	private Preset withExtraSettings(FluvialErosionSettings settings, Map<ResourceLocation, OverworldTerrainOverride> overrides, int rulesVersion, BiomeSettings biomes) {

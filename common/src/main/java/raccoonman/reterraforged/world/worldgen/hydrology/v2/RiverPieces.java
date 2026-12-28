@@ -31,11 +31,14 @@ public enum RiverPieces {
     SIDES("sides", true),
     PLANTS("plants", false),
     /** A deep bed rises into its riffle along a slanting crest. */
-    POOL_LIPS("poolLips", true);
+    POOL_LIPS("poolLips", true),
+    /** A single dry bar can split an eighteen-block channel into two boat passages. */
+    MIDDLE_BARS("middleBars", true),
+    BAY_GRASS("bayGrass", false),
+    LONG_ARMS("longArms", false),
+    SHORT_RIMS("shortRims", false);
 
     private static final String PREFIX = "rtf.fluvial.";
-    /** New landmasses use every piece unless a comparison switches it off. */
-    private static final boolean DEFAULT = true;
 
     private final String key;
     private final boolean table;
@@ -52,7 +55,12 @@ public enum RiverPieces {
 
     /** Whether this JVM solves with the piece. */
     public boolean on() {
-        return Boolean.parseBoolean(System.getProperty(PREFIX + key, Boolean.toString(DEFAULT)));
+        return Boolean.parseBoolean(System.getProperty(PREFIX + key, "true"));
+    }
+
+    /** Only the comparison with all four pieces disabled still writes the pool-lips producer. */
+    public static boolean riverPlan() {
+        return MIDDLE_BARS.on() || BAY_GRASS.on() || LONG_ARMS.on() || SHORT_RIMS.on();
     }
 
     /** Whether a new landmass is stored with a river table and says so in its header. */
@@ -70,6 +78,12 @@ public enum RiverPieces {
         BENDS.requires(FLOORS);
         SURFACE.requires(TYPES);
         PLANTS.requires(SURFACE);
+        MIDDLE_BARS.requires(TYPES);
+        BAY_GRASS.requires(LAKES);
+        BAY_GRASS.requires(PLANTS);
+        LONG_ARMS.requires(BENDS);
+        LONG_ARMS.requires(TYPES);
+        SHORT_RIMS.requires(TYPES);
     }
 
     private void requires(RiverPieces other) {

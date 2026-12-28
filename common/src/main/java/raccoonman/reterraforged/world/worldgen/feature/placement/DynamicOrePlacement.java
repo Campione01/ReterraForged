@@ -14,6 +14,8 @@ import com.mojang.serialization.DynamicOps;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.levelgen.VerticalAnchor;
+import net.minecraft.world.level.levelgen.heightproviders.TrapezoidHeight;
 import net.minecraft.world.level.levelgen.placement.CountPlacement;
 import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
 import net.minecraft.world.level.levelgen.placement.InSquarePlacement;
@@ -32,8 +34,9 @@ final class DynamicOrePlacement {
 	private DynamicOrePlacement() {}
 
 	static Plan plan(List<PlacementModifier> modifiers, Frame frame, DynamicOps<JsonElement> ops) {
+		boolean reference = frame.min() == BOTTOM && frame.max() == TOP && frame.sea() == SEA;
 		if (frame.min() > 0 || frame.sea() <= 8 || frame.sea() > frame.max()
-				|| frame.min() == BOTTOM && frame.max() == TOP && frame.sea() == SEA) return UNCHANGED;
+				|| reference && !frame.airAbove()) return UNCHANGED;
 		int height = -1, square = -1;
 		for (int i = 0; i < modifiers.size(); i++) {
 			PlacementModifier modifier = modifiers.get(i);
@@ -67,6 +70,8 @@ final class DynamicOrePlacement {
 		int plateau = type.equals("minecraft:uniform") ? Integer.MAX_VALUE
 			: provider.has("plateau") ? provider.get("plateau").getAsInt() : 0;
 		JsonObject lower = provider.getAsJsonObject("min_inclusive"), upper = provider.getAsJsonObject("max_inclusive");
+		boolean topRelative = frame.airAbove() && (lower.has("below_top") || upper.has("below_top"));
+		if (reference && !topRelative) return UNCHANGED;
 		int min = resolve(lower, BOTTOM, TOP), max = resolve(upper, BOTTOM, TOP);
 		if (plateau < 0 || max < min || (long) max - min >= 16384) return UNCHANGED;
 		int first = Math.max(frame.min(), (int) Math.floor(boundary(min, frame)));
@@ -92,7 +97,20 @@ final class DynamicOrePlacement {
 				weights[target - first] += probability * overlap;
 			}
 		}
-		if (identity && first == min && last == max) return UNCHANGED;
+		if (identity) {
+			boolean whole = reference || first == min && last == max;
+			if (topRelative) {
+				// Keep vanilla's integer draws, including when the result still needs clipping.
+				var start = VerticalAnchor.absolute(resolve(lower, frame.min(), frame.max()));
+				var end = VerticalAnchor.absolute(resolve(upper, frame.min(), frame.max()));
+				var result = new ArrayList<>(modifiers);
+				result.set(height, type.equals("minecraft:uniform") ? HeightRangePlacement.uniform(start, end)
+					: HeightRangePlacement.of(TrapezoidHeight.of(start, end, plateau)));
+				var grounded = List.copyOf(result);
+				if (whole) return (original, generator) -> grounded;
+				modifiers = grounded;
+			} else if (whole) return UNCHANGED;
+		}
 		for (int i = 1; i < weights.length; i++) weights[i] += weights[i - 1];
 		return weights[weights.length - 1] > 0 ? new Transform(modifiers, split, height, first, weights, identity) : UNCHANGED;
 	}

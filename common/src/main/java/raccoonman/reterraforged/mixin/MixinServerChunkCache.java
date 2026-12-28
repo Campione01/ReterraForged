@@ -16,6 +16,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ChunkHolder;
+import net.minecraft.server.level.GenerationChunkHolder;
 import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.DistanceManager;
@@ -26,11 +27,12 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.RiverWaits;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LocateChunkAccess;
 import raccoonman.reterraforged.world.worldgen.structure.locate.LocateTrace;
 
 @Mixin(ServerChunkCache.class)
-abstract class MixinServerChunkCache implements LocateChunkAccess {
+abstract class MixinServerChunkCache implements LocateChunkAccess, RiverWaits.Visible {
 	@Unique
 	private static final TicketType<Long> reterraforged$locateTicket = TicketType.create("rtf_structure_locate", Long::compare);
 
@@ -88,6 +90,11 @@ abstract class MixinServerChunkCache implements LocateChunkAccess {
 	@Shadow
 	private ChunkHolder getVisibleChunkIfPresent(long position) {
 		throw new AssertionError();
+	}
+
+	@Override
+	public GenerationChunkHolder reterraforged$visible(long position) {
+		return this.getVisibleChunkIfPresent(position);
 	}
 
 	@Inject(method = "getChunk", at = @At("HEAD"), cancellable = true)

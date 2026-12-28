@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 
@@ -746,6 +747,11 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		@Override
 		public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 			return this.delegate.intersects(minX, minZ, maxX, maxZ);
+		}
+
+		@Override
+		public boolean intersects(float minX, float minZ, float maxX, float maxZ, @Nullable PendingTile request) {
+			return this.delegate.intersects(minX, minZ, maxX, maxZ, request);
 		}
 
 		@Override

@@ -17,6 +17,10 @@ import raccoonman.reterraforged.server.ExplorationHooks;
 
 @Mixin(ServerPlayer.class)
 class MixinServerPlayerTeleport {
+	@Inject(method = { "die", "disconnect" }, at = @At("HEAD"))
+	private void reterraforged$leaveEdge(CallbackInfo callback) {
+		raccoonman.reterraforged.world.worldgen.hydrology.edge.ServerEdge.leave((ServerPlayer) (Object) this);
+	}
 	// Programmatic calls reach this entry before the native ticket, dismount and wake-up.
 	@Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z", require = 0,
 		at = @At("HEAD"), cancellable = true)
@@ -65,6 +69,7 @@ class MixinServerPlayerTeleport {
 		at = @At("HEAD"), cancellable = true)
 	private void reterraforged$holdDimensionTransfer(DimensionTransition transition, CallbackInfoReturnable<Entity> callback) {
 		ServerPlayer player = (ServerPlayer) (Object) this;
+		raccoonman.reterraforged.world.worldgen.hydrology.edge.ServerEdge.leave(player);
 		var position = transition.pos();
 		if (ExplorationHooks.holdTeleport(player, transition.newLevel(), position.x(), position.y(), position.z(), true,
 				() -> player.changeDimension(transition) != null)) callback.setReturnValue(null);

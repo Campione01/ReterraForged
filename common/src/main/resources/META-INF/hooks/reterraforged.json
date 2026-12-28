@@ -836,6 +836,147 @@
           "members": []
         },
         {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$checkStep",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "handleMovePlayer",
+          "desc": "(Lnet/minecraft/network/protocol/game/ServerboundMovePlayerPacket;)V",
+          "purpose": "Hold verified river crossings after speed validation and before jumping or collision.",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+              "name": "lastGoodX",
+              "desc": "D"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$pollEdge",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "tick",
+          "desc": "()V",
+          "purpose": "Retire resolved or superseded river tickets before travel.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$keepMotion",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "tick",
+          "desc": "()V",
+          "purpose": "Keep momentum and fall history through an enforced stationary tick.",
+          "anchors": [
+            {
+              "type": "FIELD",
+              "owner": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+              "name": "clientIsFloating",
+              "desc": "Z"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$releaseEdge",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "onDisconnect",
+          "desc": "(Lnet/minecraft/network/DisconnectionDetails;)V",
+          "purpose": "Release any outstanding river tickets when the connection closes.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$leaveEdge",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "die",
+          "desc": "(Lnet/minecraft/world/damagesource/DamageSource;)V",
+          "purpose": "Drop the held boundary when the player leaves play.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerPlayerTeleport-reterraforged$leaveEdge",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerPlayer",
+          "method": "disconnect",
+          "desc": "()V",
+          "purpose": "Drop the held boundary when the player leaves play.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinEdgeTravel-reterraforged$stopSelfTravel",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/Entity",
+          "method": "move",
+          "desc": "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
+          "purpose": "Stop self travel into a proven river dependency while other tick work continues.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinLocalPlayerEdge-reterraforged$beforeLocalStep",
+          "kind": "mixin",
+          "class": "net/minecraft/client/player/LocalPlayer",
+          "method": "move",
+          "desc": "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
+          "purpose": "Stop predicted travel at a server-proved river edge before collision or rendering.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinLocalPlayerEdge-reterraforged$settleLocalStep",
+          "kind": "mixin",
+          "class": "net/minecraft/client/player/LocalPlayer",
+          "method": "tick",
+          "desc": "()V",
+          "purpose": "Retain fall history and avoid building up thrust while held.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinEdgeVehicleCorrection-reterraforged$reseat",
+          "kind": "mixin",
+          "class": "net/minecraft/client/multiplayer/ClientPacketListener",
+          "method": "handleMoveVehicle",
+          "desc": "(Lnet/minecraft/network/protocol/game/ClientboundMoveVehiclePacket;)V",
+          "purpose": "Position the retained seats after the normal vehicle echo.",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$checkVehicleStep",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",
+          "method": "handleMoveVehicle",
+          "desc": "(Lnet/minecraft/network/protocol/game/ServerboundMoveVehiclePacket;)V",
+          "purpose": "Check the controlled root and rider sweeps after vehicle speed validation.",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/Entity",
+              "name": "getBoundingBox",
+              "desc": "()Lnet/minecraft/world/phys/AABB;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinEdgeTravel-reterraforged$releaseDismounted",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/Entity",
+          "method": "removeVehicle",
+          "desc": "()V",
+          "purpose": "Withdraw driver holds and discard prediction on dismount.",
+          "anchors": [],
+          "members": []
+        },
+        {
           "branch": "mixin-MixinPlayerConnectionTeleport-reterraforged$correctPosition",
           "kind": "mixin",
           "class": "net/minecraft/server/network/ServerGamePacketListenerImpl",

@@ -14,7 +14,9 @@ import raccoonman.reterraforged.concurrent.cache.CacheEntry;
 import raccoonman.reterraforged.concurrent.cache.CacheManager;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import net.minecraft.world.level.ChunkPos;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.RiverWaits;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
@@ -30,6 +32,7 @@ public class TileCache implements TileFactory {
 	private boolean queue;
 	private Cache<CacheEntry<Entry>> cache;
 	private TileGenerator generator;
+	private final @Nullable TileStarts<Long> queuedBy;
 	@Nullable
 	private final MirrorFluvialOverlay mirror;
 	private volatile boolean closed;
@@ -44,6 +47,7 @@ public class TileCache implements TileFactory {
 		this.queue = queue;
 		this.cache = CacheManager.createCache(256, 60L, 20L, TimeUnit.SECONDS);
 		this.generator = generator;
+		this.queuedBy = generator.getFluvialOverlay() == null ? null : new TileStarts<>();
 		this.mirror = generator.getFluvialOverlay() instanceof MirrorFluvialOverlay mirror ? mirror : null;
 	}
 
@@ -110,11 +114,22 @@ public class TileCache implements TileFactory {
 
 	@Override
 	public void queue(int tileX, int tileZ) {
+		this.queue(tileX, tileZ, PendingTile.NO_CHUNK);
+	}
+
+	@Override
+	public void queueAtChunk(int x, int z) {
+		this.queue(chunkToTile(x), chunkToTile(z), ChunkPos.asLong(x, z));
+	}
+
+	private void queue(int tileX, int tileZ, long chunk) {
 		// Nobody waits for a queued tile, so a closed cache does not start one. Nor does a search: it may not wait for hydrology, so its
 		// tile could fail where generation, which would find it here, only has to wait.
 		if(this.queue && !this.closed && HydrologySearch.reading(this.generator.getFluvialOverlay()) == null) {
 			this.requireLiveOwner();
-			this.computeEntry(tileX, tileZ);
+			try (var start = this.queuedBy == null || chunk == PendingTile.NO_CHUNK ? null : this.queuedBy.offer(tileX, tileZ, chunk)) {
+				this.computeEntry(tileX, tileZ);
+			}
 		}
 	}
 
@@ -178,7 +193,8 @@ public class TileCache implements TileFactory {
 		if(this.closed) {
 			return this.computeLate(tileX, tileZ, packedTilePos);
 		}
-		Pending created = new Pending();
+		Long chunk = this.queuedBy == null ? null : this.queuedBy.claim(tileX, tileZ);
+		Pending created = new Pending(new Result(chunk == null ? PendingTile.NO_CHUNK : chunk));
 		entry = this.cache.computeIfAbsent(packedTilePos, (k) -> created);
 		if(entry == created) {
 			// The cache may have been closed since the check above: it must stay empty, and this caller still gets its tile.
@@ -198,7 +214,7 @@ public class TileCache implements TileFactory {
 			if(late != null && !retryDue(late)) {
 				return late;
 			}
-			created = new Pending();
+			created = new Pending(new Result(PendingTile.NO_CHUNK));
 			this.lateKey = packedTilePos;
 			this.late = new SoftReference<>(created);
 		}
@@ -209,7 +225,8 @@ public class TileCache implements TileFactory {
 	// Runs outside the map lock: allocating and submitting a tile must not block other tile lookups.
 	private void generate(int tileX, int tileZ, Pending entry) {
 		CompletableFuture<Tile> tile;
-		try {
+		// Companion mods wrap this very call.
+		try (var start = this.generator.startFor(tileX, tileZ, (PendingTile) entry.result)) {
 			tile = this.generator.generate(tileX, tileZ);
 		} catch (Throwable failure) {
 			this.fail(entry, failure);
@@ -264,17 +281,30 @@ public class TileCache implements TileFactory {
 		return false;
 	}
 
+	private final class Result extends CompletableFuture<Entry> implements PendingTile {
+		private final long chunk;
+
+		Result(long chunk) { this.chunk = chunk; }
+		@Override public long queuedBy() { return this.chunk; }
+		@Override public Object cache() { return TileCache.this; }
+
+		@Override public Entry join() {
+			Entry ready = getNow(null);
+			if (ready != null) return ready;
+			if (TileCache.this.generator.getFluvialOverlay() == null) return super.join();
+			try (var reader = RiverWaits.reading(this)) {
+				return super.join();
+			}
+		}
+	}
+
 	private static final class Pending extends CacheEntry<Entry> {
 		private final CompletableFuture<Entry> result;
 		private volatile long settled;
 		private volatile long retryAt;
 		private final BitSet readersDone = new BitSet();
 
-		private Pending() {
-			this(new CompletableFuture<>());
-		}
-
-		private Pending(CompletableFuture<Entry> result) {
+		private Pending(Result result) {
 			super(result);
 			this.result = result;
 		}

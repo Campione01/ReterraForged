@@ -53,7 +53,7 @@ class CanonicalSettingsFingerprintTest {
                 var without = CanonicalSettingsFingerprint.of(settings);
                 var control = CanonicalSettingsFingerprint.of(settings, ErosionForcing.A);
                 var input = FluvialInputFingerprint.settings(settings, ErosionForcing.A);
-                System.clearProperty(property);
+                System.setProperty(property, "true");
                 assertTrue(piece.on(), piece.key());
                 assertTrue(CanonicalSettingsFingerprint.modelOverrides(Model.active()).get(piece.key()).getAsBoolean());
                 assertNotEquals(without, CanonicalSettingsFingerprint.of(settings), piece.key());
@@ -63,6 +63,26 @@ class CanonicalSettingsFingerprintTest {
                 if (given == null) System.clearProperty(property);
                 else System.setProperty(property, given);
             }
+        }
+    }
+
+    @Test
+    void disablingJustTheFourNewPiecesRestoresThePoolLipsIdentity() {
+        var settings = TestContexts.preset().fluvialErosion();
+        var saved = new java.util.HashMap<String, String>();
+        try {
+            var release = CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION);
+            for (var piece : java.util.List.of(RiverPieces.MIDDLE_BARS, RiverPieces.BAY_GRASS, RiverPieces.LONG_ARMS, RiverPieces.SHORT_RIMS)) {
+                String key = "rtf.fluvial." + piece.key();
+                saved.put(key, System.setProperty(key, "false"));
+            }
+            assertFalse(RiverPieces.riverPlan());
+            assertEquals(release, CanonicalSettingsFingerprint.of(settings));
+        } finally {
+            saved.forEach((key, value) -> {
+                if (value == null) System.clearProperty(key);
+                else System.setProperty(key, value);
+            });
         }
     }
 

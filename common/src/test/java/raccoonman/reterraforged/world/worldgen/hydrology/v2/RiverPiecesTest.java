@@ -15,13 +15,26 @@ class RiverPiecesTest {
         var keys = new java.util.HashSet<String>();
         for (var piece : RiverPieces.values()) {
             System.clearProperty("rtf.fluvial." + piece.key());
-            assertTrue(piece.on());
+            assertTrue(piece.on(), piece.key());
             keys.add(piece.key());
         }
         assertEquals(Set.of("widths", "dryPath", "floors", "fans", "starts", "types", "bends", "levees",
-            "creeks", "lakes", "mouths", "surface", "gorges", "sides", "plants", "poolLips"), keys);
+            "creeks", "lakes", "mouths", "surface", "gorges", "sides", "plants", "poolLips", "middleBars", "bayGrass", "longArms", "shortRims"), keys);
+        assertTrue(RiverPieces.riverPlan());
         RiverPieces.check();
         assertTrue(RiverPieces.table());
+
+        var plan = Set.of(RiverPieces.MIDDLE_BARS, RiverPieces.BAY_GRASS, RiverPieces.LONG_ARMS, RiverPieces.SHORT_RIMS);
+        for (var piece : plan) System.setProperty("rtf.fluvial." + piece.key(), "false");
+        assertFalse(RiverPieces.riverPlan());
+        assertTrue(RiverPieces.table());
+        RiverPieces.check();
+        for (var piece : plan) {
+            String key = "rtf.fluvial." + piece.key();
+            System.clearProperty(key);
+            assertTrue(RiverPieces.riverPlan(), piece.key());
+            System.setProperty(key, "false");
+        }
     }
 
     @Test void incompleteSolvesNameTheMissingInputs() {
@@ -31,6 +44,10 @@ class RiverPiecesTest {
         refuses("gorges", "floors", "bends");
         refuses("surface", "types");
         refuses("plants", "surface");
+        refuses("middleBars", "types");
+        refuses("longArms", "bends");
+        refuses("shortRims", "types");
+        refuses("bayGrass", "lakes");
     }
 
     private static void refuses(String key, String... dependencies) {

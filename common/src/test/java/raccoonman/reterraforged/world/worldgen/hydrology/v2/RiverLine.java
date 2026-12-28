@@ -7,8 +7,13 @@ import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+
 /** Historical fixtures opt into individual pieces from the all-off line. */
 public final class RiverLine implements BeforeEachCallback, AfterEachCallback, AutoCloseable {
+    // Select the process writer before a historical fixture temporarily disables the pieces.
+    static final int WRITER = StoredFormFiles.PROD_ALGORITHM_VERSION;
+
     private final Map<String, String> saved = new HashMap<>();
 
     public static RiverLine open() {

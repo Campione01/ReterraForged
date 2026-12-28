@@ -24,6 +24,7 @@ import javax.management.openmbean.CompositeData;
 
 import com.sun.management.GarbageCollectionNotificationInfo;
 import org.jetbrains.annotations.Nullable;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassLog;
 
 /**
  * What a memory refusal on the preparation path may do about garbage before it stands. Every memory preflight (geometry, sampling,
@@ -160,12 +161,21 @@ public final class AdmissionCollector {
 		long deadline = this.clock.getAsLong() + waitNanos;
 		var ticking = this.serverThread;
 		boolean waits = ticking == null || ticking.get() != Thread.currentThread();
-		for (;;) {
-			if (cancelled != null) LatticeSampler.checkCancelled(cancelled);
-			long free = Math.max(0L, freeHeap.getAsLong());
-			long left = deadline - this.clock.getAsLong();
-			if (free >= requiredBytes || !waits || left <= 0L || Thread.currentThread().isInterrupted() || leave.getAsBoolean()) return free;
-			this.park.accept(Math.min(left, TimeUnit.MILLISECONDS.toNanos(25)));
+		boolean waiting = false;
+		try {
+			for (;;) {
+				if (cancelled != null) LatticeSampler.checkCancelled(cancelled);
+				long free = Math.max(0L, freeHeap.getAsLong());
+				long left = deadline - this.clock.getAsLong();
+				if (free >= requiredBytes || !waits || left <= 0L || Thread.currentThread().isInterrupted() || leave.getAsBoolean()) return free;
+				if (!waiting) {
+					LandmassLog.memoryWait(true);
+					waiting = true;
+				}
+				this.park.accept(Math.min(left, TimeUnit.MILLISECONDS.toNanos(25)));
+			}
+		} finally {
+			if (waiting) LandmassLog.memoryWait(false);
 		}
 	}
 

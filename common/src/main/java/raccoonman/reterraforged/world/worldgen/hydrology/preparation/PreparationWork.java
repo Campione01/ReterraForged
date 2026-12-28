@@ -38,6 +38,9 @@ public interface PreparationWork {
 	/** Optional preview-only handoff of the final routing array. The receiver may retain it read-only. */
 	default @Nullable Consumer<float[]> previewFlow() { return null; }
 
+	/** The live store can take over the solve's reservation after the last cancellation check. */
+	default @Nullable CommitGrant commitGrant() { return null; }
+
 	/** The editor tracks native bands and publication batches. Runtime telemetry keeps its existing stages. */
 	default boolean reportNativeProgress() { return false; }
 

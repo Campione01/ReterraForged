@@ -20,6 +20,7 @@ import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings.CompatibilityMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.platform.ModLoaderUtil;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
@@ -46,7 +47,7 @@ public class PresetNoiseRouterData {
     	
     	CaveSettings caveSettings = preset.caves();
     	
-        int worldHeight = properties.worldHeight;
+		int worldHeight = WorldHeight.ground(properties);
         int worldDepth = properties.worldDepth;
         
         ctx.register(remapKey(NoiseRouterData.CONTINENTS), RTFDensityFunctions.cell(CellSampler.Field.CONTINENT));
@@ -123,8 +124,14 @@ public class PresetNoiseRouterData {
     }
 
     private static DensityFunction depth(DensityFunction offset, WorldSettings.Properties properties) {
-        int worldHeight = properties.worldHeight, worldDepth = properties.worldDepth;
-        return DensityFunctions.add(DensityFunctions.yClampedGradient(-worldDepth, worldHeight, yGradientRange(-worldDepth), yGradientRange(worldHeight)), offset);
+		int ground = WorldHeight.ground(properties), top = WorldHeight.get(properties);
+		int bottom = -properties.worldDepth;
+		DensityFunction gradient = DensityFunctions.yClampedGradient(bottom, ground, yGradientRange(bottom), yGradientRange(ground));
+		if (top > ground) {
+			// Keep the original interpolation (and its rounding) below the join.
+			gradient = DensityFunctions.add(gradient, DensityFunctions.yClampedGradient(ground, top, 0.0D, (ground - top) * UNIT));
+		}
+		return DensityFunctions.add(gradient, offset);
     }
 
     private static DensityFunction climateDepth(CaveSettings caves, DensityFunction depth, DensityFunction y, int worldDepth) {

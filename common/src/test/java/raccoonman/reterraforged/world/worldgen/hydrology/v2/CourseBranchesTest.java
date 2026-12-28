@@ -44,6 +44,31 @@ class CourseBranchesTest {
         return net;
     }
 
+    @Test void theFirstLongArmUsesTheLongestContinuousBankByDistance() {
+        var banks = new BranchBanks();
+        var s = swamp(28).streams.getFirst();
+        banks.start(s.x.length);
+        Arrays.fill(s.z, 384);
+        double[] arc = {0, 20, 50, 90, 140, 255, 300};
+        for (int i = 0; i < 6; i++) {
+            boolean left = i < 3;
+            banks.survey(ground(p -> p / 161 == 48 || (p / 161 < 48) == left ? 81 : 120), s, i, arc[i + 1] - arc[i]);
+        }
+        var longest = banks.longest(arc, s.width, 0, 6);
+        assertEquals(new BranchBanks.Opening(3, 6, BranchBanks.RIGHT), longest);
+        // A later left run and an equally long earlier right run keep the former left-first tie.
+        var tied = new BranchBanks();
+        tied.start(s.x.length);
+        double[] even = {0, 30, 60, 90, 120, 150, 180};
+        for (int i = 0; i < 6; i++) {
+            boolean left = i >= 3;
+            tied.survey(ground(p -> p / 161 == 48 || (p / 161 < 48) == left ? 81 : 120), s, i, 30);
+        }
+        assertEquals(new BranchBanks.Opening(3, 6, BranchBanks.LEFT), tied.longest(even, s.width, 0, 6));
+        s.width[4] = 23;
+        assertEquals(new BranchBanks.Opening(0, 3, BranchBanks.LEFT), banks.longest(arc, s.width, 0, 6));
+    }
+
     @Test void theSmallerArmIsAnActiveRiverWithTwoPinnedContactsAndItsOwnWetRows() {
         var net = swamp(20);
         var parent = net.streams.getFirst();

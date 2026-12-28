@@ -111,14 +111,19 @@ class ErosionForcingTest {
 	@Test
 	void productionIdentityIncludesRound6SettingsAndAControlForcingHasItsOwn() {
 		FluvialErosionSettings settings = FluvialErosionSettings.makeDefault();
-		// Producer 28 ends at deltas, 29 at plants. The order is part of the seal.
+		// Producer 28 ends at deltas, 29 at plants, 30 at pool lips. The order is part of the seal.
 		String rules = "round6=30/100/100/100/100\n\nrunoffProfile=climate-redistributed-v1"
 			+ "\nstrata={\"hardRate\":0.55,\"weakRetreat\":true,\"sideCut\":\"SECTION\",\"naturalCourses\":true,\"naturalReceivers\":true,\"riverDeltas\":true";
 		assertEquals(identity(settings, rules + "}"), CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION));
 		String pieces = ",\"widths\":true,\"dryPath\":true,\"floors\":true,\"fans\":true,\"starts\":true,\"types\":true,\"bends\":true"
 			+ ",\"levees\":true,\"creeks\":true,\"lakes\":true,\"mouths\":true,\"surface\":true,\"gorges\":true,\"sides\":true,\"plants\":true";
 		assertEquals(identity(settings, rules + pieces + "}"), CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION));
-		assertEquals(identity(settings, rules + pieces + ",\"poolLips\":true}"), CanonicalSettingsFingerprint.of(settings));
+		var pools = identity(settings, rules + pieces + ",\"poolLips\":true}");
+		assertEquals(pools, CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));
+		var plan = identity(settings, rules + pieces + ",\"poolLips\":true,\"middleBars\":true,\"bayGrass\":true,\"longArms\":true,\"shortRims\":true}");
+		assertEquals(plan, CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
+		assertEquals(plan, CanonicalSettingsFingerprint.of(settings));
+		assertNotEquals(pools, plan);
 		assertEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION));
 		assertNotEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.A));
 		assertEquals(FluvialInputFingerprint.settings(settings), FluvialInputFingerprint.settings(settings, ErosionForcing.PRODUCTION));

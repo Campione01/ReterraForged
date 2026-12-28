@@ -12,6 +12,7 @@ import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverGrowth;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ValueNoise;
 
 /** The gaps run along the bank. Smaller patches within each stand follow the soil and the water that actually settled. */
@@ -129,9 +130,11 @@ final class RiverVegetation {
 			if (reeds(p, x, y, z, soil, height)) p.reeds++;
 			return;
 		}
-		if (draw >= 0.52 * cluster) return;
+		boolean stand = (cell.fluvialGrowth & RiverGrowth.BAY_GRASS) != 0 && cluster >= 0.45;
+		if (draw >= (stand ? 0.88 : 0.52) * cluster) return;
 		double species = ValueNoise.at(p.seed + 97, x / 4.0, z / 4.0);
-		Block plant = species < 0.3 ? Blocks.FERN : species < 0.7 ? Blocks.TALL_GRASS : Blocks.SHORT_GRASS;
+		Block plant = stand && species >= 0.18 ? Blocks.TALL_GRASS
+			: species < 0.3 ? Blocks.FERN : species < 0.7 ? Blocks.TALL_GRASS : Blocks.SHORT_GRASS;
 		if (herb(p, x, y, z, plant)) p.plants++;
 	}
 

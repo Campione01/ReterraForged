@@ -4,6 +4,8 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 public final class RiverGrowth {
     public static final int RAPID = 1, BELT = 2, WIDE = 4, UPSTREAM_WOOD = 8, HEAD = 16, ROCKS = 32, GORGE = 64;
     public static final int TURF_EDGE = 128;
+    /** Dry lake shelves cannot hold river driftwood. */
+    public static final int BAY_GRASS = UPSTREAM_WOOD;
 
     private RiverGrowth() {}
 

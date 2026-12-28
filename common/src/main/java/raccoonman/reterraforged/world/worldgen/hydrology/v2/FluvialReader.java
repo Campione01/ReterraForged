@@ -156,7 +156,8 @@ public final class FluvialReader implements AutoCloseable {
     private static long terrainRules(ReadParameters r) {
         return (r.confinedTerrainWrites ? 1 : 0) + (r.heldBetweenRivers ? 2 : 0) + (r.riverTable ? 4 : 0)
             + (r.lakeEnds ? 8 : 0) + (r.floorShore ? 16 : 0) + (r.riverSurface ? 32 : 0)
-            + (r.valleySides ? 64 : 0) + (r.riverPlants ? 128 : 0) + (r.poolLips ? 256 : 0) + (r.bankKey() << 9);
+            + (r.valleySides ? 64 : 0) + (r.riverPlants ? 128 : 0) + (r.poolLips ? 256 : 0)
+            + (r.bayGrass ? 512 : 0) + (r.shortRims ? 1024 : 0) + (r.bankKey() << 11);
     }
 
     ReaderDerived derived() { return derived; }

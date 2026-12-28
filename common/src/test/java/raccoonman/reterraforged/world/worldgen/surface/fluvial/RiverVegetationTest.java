@@ -70,6 +70,37 @@ class RiverVegetationTest {
 		}
 	}
 
+	@Test void aShelteredStandFillsInBehindTheCaneOnlyOnMarkedShelves() throws Exception {
+		var plains = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+		var chunk = new FreezeTestChunk(new ChunkPos(0, 0), plains);
+		var c = new Cell();
+		c.fluvialFlags = Cell.RIVER_SURFACE | Cell.RIVER_PLANTS;
+		c.fluvialReach = RiverDeposit.shore(0, ColumnClass.GRAIN_MUD);
+		var p = new RiverPlants.Patch(0, 0, 42, null, chunk.reader(), chunk) {
+			@Override Cell cell(int x, int z) { return c; }
+			@Override int floor(int x, int z) { return 64; }
+			@Override boolean cold(int x, int z) { return false; }
+			@Override boolean quiet(int x, int y, int z) { return true; }
+		};
+		try (var tags = new RiverPlantsTest.Tags<>(BuiltInRegistries.BLOCK, BlockTags.DIRT, Blocks.GRASS_BLOCK)) {
+			int tall = 0;
+			for (int x = 1; x < 15; x++) {
+				chunk.setBlockState(new BlockPos(x, 64, 8), Blocks.GRASS_BLOCK.defaultBlockState(), false);
+				c.fluvialGrowth = RiverGrowth.BELT;
+				RiverVegetation.shore(p, x, 8, c, 0.9, 0.6);
+				assertTrue(p.state(x, 65, 8).isAir());
+				c.fluvialGrowth |= RiverGrowth.BAY_GRASS;
+				RiverVegetation.shore(p, x, 8, c, 0.9, 0.6);
+				if (p.state(x, 65, 8).is(Blocks.TALL_GRASS)) {
+					assertTrue(p.state(x, 66, 8).is(Blocks.TALL_GRASS));
+					tall++;
+				}
+			}
+			assertTrue(tall > 1);
+			assertEquals(0, p.reeds);
+		}
+	}
+
 	@Test void aSingleTuftAndAnOccasionalShrubHaveSupportWithoutAGreenStrip() throws Exception {
 		var plains = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
 		var chunk = new FreezeTestChunk(new ChunkPos(0, 0), plains);

@@ -15,7 +15,10 @@ public class Slider extends AbstractSliderButton {
 	private Format format;
 	@Nullable
 	private Callback callback;
-    
+	private float step;
+	/** Where the slider stood when an arrow key was pressed; NaN while none is. */
+	private double keyFrom = Double.NaN;
+
     public Slider(int x, int y, int width, int height, float initialValue, float min, float max, Component name, Format format, @Nullable Callback callback) {
         super(x, y, width, height, CommonComponents.EMPTY, 0.0);
         this.name = name;
@@ -67,8 +70,27 @@ public class Slider extends AbstractSliderButton {
         return this.format.scale(this.lerpValue(value));
     }
     
+	/** The arrow keys move the slider by this much, for a setting that takes only such steps. */
+	public Slider stepsOf(float step) {
+		this.step = step;
+		return this;
+	}
+
+	@Override
+	public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+		this.keyFrom = this.step > 0 ? this.value : Double.NaN;
+		try {
+			return super.keyPressed(keyCode, scanCode, modifiers);
+		} finally {
+			this.keyFrom = Double.NaN;
+		}
+	}
+
     @Override
     public void applyValue() {
+		if (!Double.isNaN(this.keyFrom)) {
+			this.value = this.getSliderValue((float) (this.lerpValue(this.keyFrom) + Math.signum(this.value - this.keyFrom) * this.step));
+		}
     	if(this.callback != null) {
         	this.value = this.callback.apply(this, this.value);
     	}

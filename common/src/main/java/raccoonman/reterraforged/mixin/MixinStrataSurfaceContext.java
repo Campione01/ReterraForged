@@ -6,16 +6,35 @@ import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
+import raccoonman.reterraforged.world.worldgen.surface.DeepRock;
 import raccoonman.reterraforged.world.worldgen.surface.StrataBiomeContext;
 import raccoonman.reterraforged.world.worldgen.surface.StrataBiomeExclusions;
 
 @Mixin(SurfaceRules.Context.class)
-class MixinStrataSurfaceContext implements StrataBiomeContext {
+class MixinStrataSurfaceContext implements StrataBiomeContext, DeepRock.Column {
+	@Shadow int stoneDepthAbove;
+	@Shadow int stoneDepthBelow;
 	@Unique private BiomeManager reterraforged$strataManager;
 	@Unique private Registry<Biome> reterraforged$strataRegistry;
 	@Unique private StrataBiomeExclusions reterraforged$strataFilter;
 	@Unique private boolean reterraforged$strataFilterReady;
+
+	@Override
+	public Registry<Biome> reterraforged$registryForRock() {
+		return this.reterraforged$strataRegistry;
+	}
+
+	@Override
+	public int reterraforged$floorDepth() {
+		return this.stoneDepthAbove;
+	}
+
+	@Override
+	public int reterraforged$ceilingDepth() {
+		return this.stoneDepthBelow;
+	}
 
 	@Override
 	public void reterraforged$bindStrataBiomes(BiomeManager manager, Registry<Biome> registry) {

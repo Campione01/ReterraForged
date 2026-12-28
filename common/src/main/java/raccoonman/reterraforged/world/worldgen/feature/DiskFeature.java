@@ -39,6 +39,7 @@ public class DiskFeature extends Feature<DiskConfiguration> {
             float radius2 = (radius * radius)  * 0.65F;
             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
             var target = FluvialDiskTarget.rtf(level, config.target());
+            int upper = Math.min(level.getMaxBuildHeight(), generator.getGenDepth() - 1);
 
             for(int x = pos.getX() - radius; x <= pos.getX() + radius; ++x) {
                 for(int z = pos.getZ() - radius; z <= pos.getZ() + radius; ++z) {
@@ -46,7 +47,7 @@ public class DiskFeature extends Feature<DiskConfiguration> {
                     int dz = z - pos.getZ();
                     float rad2 = DOMAIN.compute(x, z, 0) * radius2;
                     if (dx * dx + dz * dz <= rad2) {
-                        for(int y = pos.getY() - ySize; y <= pos.getY() + ySize && y + 1 < generator.getGenDepth(); ++y) {
+                        for(int y = pos.getY() - ySize; y <= pos.getY() + ySize && y < upper; ++y) {
                             blockPos.set(x, y, z);
                             
                             if(target.test(level, blockPos)) {

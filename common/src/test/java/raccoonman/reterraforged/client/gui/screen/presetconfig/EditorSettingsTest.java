@@ -27,12 +27,14 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.Pr
 import raccoonman.reterraforged.client.gui.widget.Label;
 import raccoonman.reterraforged.client.gui.widget.Slider;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /** Every setting of the list {@code editor-settings.txt} has a control on one of the tabs that changes it in the file, and nothing else. */
 class EditorSettingsTest {
 	private static final String TIME_BUDGET = "preparation.timeBudgetSeconds";
 	private static final String EROSION = "filters.erosion";
+	private static final String WORLD = "world.properties.";
 
 	private final Set<String> found = new TreeSet<>();
 	private final List<String> several = new ArrayList<>();
@@ -90,6 +92,8 @@ class EditorSettingsTest {
 				changed.removeIf(key -> key.startsWith(EROSION + "."));
 				changed.add(EROSION);
 			}
+			// The height its mountains were made for and the air above them go with a dragged height.
+			if (changed.contains(WORLD + "worldHeight")) changed.removeAll(Set.of(WORLD + WorldHeight.REFERENCE, WORLD + WorldHeight.AIR_SECTIONS));
 			if (used.timeBudgetSeconds != budget) changed.add(TIME_BUDGET);
 			if (changed.size() > 1) this.several.add(tab + ", " + EditorStandIn.name(widget) + " changes " + changed);
 			this.found.addAll(changed);

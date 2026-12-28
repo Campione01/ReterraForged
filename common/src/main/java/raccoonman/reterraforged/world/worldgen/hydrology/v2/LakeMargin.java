@@ -47,11 +47,16 @@ final class LakeMargin {
         double distance = touches ? 1 : (hint >>> 16 & 255) * 0.125;
         double span = Math.sqrt(reader.v.lakeNodes[lake]) * reader.h.spacing;
         int seed = Float.floatToIntBits((float) level) ^ lake * 0x632be5ab;
-        return cover(hint, seed, x, z, span, rise, distance, touches, plants);
+        return cover(hint, seed, x, z, span, rise, distance, touches, plants, reader.rp.bayGrass);
     }
 
     static int cover(int hint, int seed, int x, int z, double span, double rise,
                      double distance, boolean touches, boolean plants) {
+        return cover(hint, seed, x, z, span, rise, distance, touches, plants, false);
+    }
+
+    static int cover(int hint, int seed, int x, int z, double span, double rise,
+                     double distance, boolean touches, boolean plants, boolean bayGrass) {
         boolean closed = (hint & CLOSED) != 0;
         boolean steep = (hint & STEEP) != 0;
         boolean exposed = (hint & OPEN) != 0;
@@ -77,6 +82,7 @@ final class LakeMargin {
         int reach = RiverDeposit.shore((hint >>> 24 & RiverDeposit.AXIS)
             | (seep ? RiverDeposit.SWAMP : 0) | (edge ? RiverDeposit.LOW : 0), grain);
         if (plants) reach |= (wet ? RiverGrowth.BELT : RiverGrowth.ROCKS) << 16;
+        if (plants && bayGrass && span >= POND && wet && !edge && !seep) reach |= RiverGrowth.BAY_GRASS << 16;
         return reach;
     }
 }

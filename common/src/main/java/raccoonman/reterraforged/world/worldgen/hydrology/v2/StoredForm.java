@@ -181,6 +181,8 @@ public final class StoredForm {
             marked.valleySides |= RiverPieces.SIDES.on();
             marked.riverPlants |= RiverPieces.PLANTS.on() && marked.riverSurface;
             marked.lakeEnds |= RiverPieces.LAKES.on();
+            marked.shortRims |= RiverPieces.SHORT_RIMS.on();
+            marked.bayGrass |= marked.riverPlants && marked.lakeEnds && RiverPieces.BAY_GRASS.on();
             return new Header(version, originX, originZ, spacing, width, height, seaLevel, marked, terraceDrainage, drainageJoins);
         }
 

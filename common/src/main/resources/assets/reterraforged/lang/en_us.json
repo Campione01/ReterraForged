@@ -763,7 +763,7 @@
   "reterraforged.gui.slider.worldDepth": "World Depth",
   "reterraforged.gui.slider.worldDepth.tooltip": "Controls the minimum y level",
   "reterraforged.gui.slider.worldHeight": "World Height",
-  "reterraforged.gui.slider.worldHeight.tooltip": "Controls the world height",
+  "reterraforged.gui.slider.worldHeight.tooltip": "Controls the world height; mountain height scales with it",
   "reterraforged.gui.slider.zoom": "Zoom",
   "reterraforged.gui.slider.zoom.tooltip": "Controls the zoom level of the preview map",
   "reterraforged.gui.structureSettings.title": "Structure Settings",

@@ -281,8 +281,7 @@ public final class LandmassPreparation {
 	}
 
 	/**
-	 * Heap for the arrays that a solved island needs beside itself while it is stored, checked and opened. Its solved form is still
-	 * live in the fresh heap reading. No editor estimate or protected peak enters this admission.
+	 * Heap for writing, checking and opening a solved island. A live solve can transfer its grant through commit.
 	 */
 	public static final class Readback implements AutoCloseable {
 		private final HeapReservations account;
@@ -293,8 +292,14 @@ public final class LandmassPreparation {
 		private long admittedBytes;
 
 		private Readback(HeapReservations account, LongSupplier availableHeap, AdmissionCollector collector, Runnable releaseCaches) {
+			this(account, account.open(Origin.OTHER), 0L, availableHeap, collector, releaseCaches);
+		}
+
+		Readback(HeapReservations account, HeapReservations.Reservation held, long scratch, LongSupplier availableHeap,
+			AdmissionCollector collector, Runnable releaseCaches) {
 			this.account = account;
-			this.held = account.open(Origin.OTHER);
+			this.held = held;
+			this.admittedBytes = scratch;
 			this.availableHeap = availableHeap;
 			this.collector = collector;
 			this.releaseCaches = releaseCaches;
@@ -310,6 +315,8 @@ public final class LandmassPreparation {
 		 * @throws HeapReservations.Shortage they are not there; what was admitted before stays
 		 */
 		public void atLeast(long bytes) {
+			// The entry is durable. Only the opening workspace remains in this grant.
+			if (this.held.bytes() > this.admittedBytes) this.held.producer(this.admittedBytes, 0L, 0L);
 			if (bytes > this.admittedBytes) this.admit(bytes, this.releaseCaches, () -> false);
 		}
 
@@ -809,6 +816,11 @@ public final class LandmassPreparation {
 		}
 		public Computed { riverContinents = riverContinents.clone(); geometryArtifacts = List.copyOf(geometryArtifacts); }
 		@Override public long[] riverContinents() { return this.riverContinents.clone(); }
+		long memberBytes() {
+			long mask = BlockCompositionAssembly.Lease.array(8L * this.descriptor.coarseLandMaskView().remaining());
+			return Math.addExact(16L << 10, Math.addExact(mask + this.descriptor.coastalBytes(),
+				8L * this.riverContinents.length + 4096L * this.geometryArtifacts.size()));
+		}
 		public HydrologyBounds bounds() { return this.ownership.bounds(); }
 		public boolean coversBlock(int x, int z) { return contains(this.lattice, x, z); }
 		public StoredForm stored() { return this.coreResult.stored; }
@@ -1234,6 +1246,12 @@ public final class LandmassPreparation {
 			if (!fast && recipient != null) {
 				recipient.accept(heap);
 				run.heap = null; // The publishing run now owns the lease, including cleanup on failure.
+			} else {
+				var grant = work.commitGrant();
+				if (grant != null) {
+					grant.take(heap.reservation, computed);
+					heap.transferred = true;
+				}
 			}
 			return computed;
 		} catch (FastPreparation.UnsupportedDomainException refused) {
@@ -1673,6 +1691,7 @@ public final class LandmassPreparation {
 		private final Plan plan;
 		private final HeapReservations reservations;
 		private final HeapReservations.Reservation reservation;
+		private boolean transferred;
 		final HeapRegions regions;
 		private record FixedReading(HeapReservations.Snapshot baseline, long available) {}
 		private FixedReading fixedReading;
@@ -2234,11 +2253,7 @@ public final class LandmassPreparation {
 		}
 
 		private void computed(Computed computed) {
-			// The completed member still owns its descriptor, artifact identity and continent list.
-			var descriptor = computed.descriptor();
-			long mask = BlockCompositionAssembly.Lease.array(8L * descriptor.coarseLandMask().length);
-			this.memberBytes = Math.addExact(16L << 10, Math.addExact(mask + descriptor.coastalBytes(),
-				8L * computed.riverContinents.length + 4096L * computed.geometryArtifacts.size()));
+			this.memberBytes = computed.memberBytes();
 			releaseReaders();
 			if (this.compiled == null) return;
 			// At this boundary Q4 is final, workers have drained the exact survey and
@@ -3139,7 +3154,7 @@ public final class LandmassPreparation {
 				cleanup.add(this::releaseHeights);
 				cleanup.add(this::releaseSolver);
 				cleanup.add(this.parts::clear);
-				cleanup.add(this.reservation::close);
+				if (!this.transferred) cleanup.add(this.reservation::close);
 			}
 		}
 

@@ -503,6 +503,24 @@ public final class RiverSection {
         return bank(r, q, t, x, z, level, ground, ground);
     }
 
+    /** A gap in the ordinary rim has two level sides. Rock walls keep the ground sentinel. */
+    static boolean rimGap(FluvialReader r, int q, double t) {
+        if (ChannelBanks.gorge(r.v, q) || r.kindAt != null && r.kindAt[q] != ChannelVectors.KIND_ACTIVE) return false;
+        var table = r.v.table;
+        int s = r.streamOf(q);
+        double at = row(r.v, r.arcAt, s, q, t);
+        int i = (int) at, j = Math.min(i + 1, table.start[s + 1] - 1);
+        int rim = RiverTable.rimHeight(r.rp.shortRims, 0);
+        if ((RiverTable.bank(table.bankLeft, i, rim) | RiverTable.bank(table.bankLeft, j, rim)
+            | RiverTable.bank(table.bankRight, i, rim) | RiverTable.bank(table.bankRight, j, rim)) != 0) return false;
+        int kind = table.types.type()[table.types.pieceAt((int) Math.round(at))] & 255;
+        return switch (kind) {
+            case RiverTypes.POOL_RIFFLE, RiverTypes.MEANDERING, RiverTypes.BRAIDED, RiverTypes.DESERT_GUEST,
+                RiverTypes.SNOW, RiverTypes.KARST -> true;
+            default -> false;
+        };
+    }
+
     /** Mandatory rise above water. An untouched bank needs only the water seal, even on high ground. */
     static double sealRise(FluvialReader r, int q, double t, int x, int z, double aboveWater) {
         if (r.v.table == null) return r.rp.freeboard;
@@ -518,9 +536,10 @@ public final class RiverSection {
         double share = at - row;
         double ex = (double) v.x[q + 1] - v.x[q], ez = (double) v.z[q + 1] - v.z[q];
         double right = ex * ((double) z - v.z[q]) - ez * ((double) x - v.x[q]);
-        if (right > 0.0) return between(table.bankRight, row, next, share, level, ground, limit);
-        double left = between(table.bankLeft, row, next, share, level, ground, limit);
-        return right < 0.0 ? left : Math.min(left, between(table.bankRight, row, next, share, level, ground, limit));
+        int rim = RiverTable.rimHeight(r.rp.shortRims, limit - level);
+        if (right > 0.0) return between(table.bankRight, row, next, share, level, ground, limit, rim);
+        double left = between(table.bankLeft, row, next, share, level, ground, limit, rim);
+        return right < 0.0 ? left : Math.min(left, between(table.bankRight, row, next, share, level, ground, limit, rim));
     }
 
     /** No bank of the segment is lower over the water than this. */
@@ -545,10 +564,11 @@ public final class RiverSection {
      *
      * @param arcAt length of the line from the first vertex of the river to each vertex, blocks
      */
-    static byte[] bankExtremes(ChannelVectors v, double[] arcAt) {
+    static byte[] bankExtremes(ChannelVectors v, double[] arcAt, boolean shortRims) {
         RiverTable table = v.table;
         if (table == null) return null;
         byte[] extremes = new byte[2 * v.x.length];
+        int highRim = RiverTable.rimHeight(shortRims, RiverTable.CREST_RISE);
         for (int s = 0; s < v.streamCount; s++) {
             int first = table.start[s], last = table.start[s + 1] - 1;
             for (int q = v.start[s]; q + 1 < v.start[s + 1]; q++) {
@@ -557,8 +577,11 @@ public final class RiverSection {
                 int lowest = RiverTable.BANK_AS_GROUND, highest = 0;
                 boolean ground = false;
                 for (int row = from; row <= to; row++) {
-                    int left = table.bankLeft[row] & 255, right = table.bankRight[row] & 255;
-                    lowest = Math.min(lowest, Math.min(left, right));
+                    int left = RiverTable.bank(table.bankLeft, row, highRim), right = RiverTable.bank(table.bankRight, row, highRim);
+                    // A gap may contribute zero at the toe or one block higher up.
+                    if (shortRims && ((table.bankLeft[row] & 255) == RiverTable.SHORT_BANK
+                            || (table.bankRight[row] & 255) == RiverTable.SHORT_BANK)) lowest = 0;
+                    else lowest = Math.min(lowest, Math.min(left, right));
                     if (left == RiverTable.BANK_AS_GROUND) ground = true;
                     else highest = Math.max(highest, left);
                     if (right == RiverTable.BANK_AS_GROUND) ground = true;
@@ -587,8 +610,8 @@ public final class RiverSection {
         return at >= length ? last : last - 1 + (at - end) / (length - end);
     }
 
-    private static double between(byte[] banks, int row, int next, double share, double level, double ground, double limit) {
-        int a = banks[row] & 255, b = banks[next] & 255;
+    private static double between(byte[] banks, int row, int next, double share, double level, double ground, double limit, int rim) {
+        int a = RiverTable.bank(banks, row, rim), b = RiverTable.bank(banks, next, rim);
         if (a != RiverTable.BANK_AS_GROUND && (share == 0 || b != RiverTable.BANK_AS_GROUND)) {
             double from = a * RiverTable.FINE_BLOCKS;
             return level + (from + share * (b * RiverTable.FINE_BLOCKS - from));

@@ -12,7 +12,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
  * the unavoidable initial grant. Only a complete proof of all remaining phases
  * on the live reservation can publish a guarantee. */
 @FunctionalInterface
-interface FullModeMemoryForecast {
+public interface FullModeMemoryForecast {
+	/** Expected peak bytes for a queued exploration solve, before the scheduler gives it a slot. */
+	static long ahead(LandmassPreparation preparation, Plan plan, GeneratorContext terrain, int workers, HeapRegions regions) {
+		return MODEL.estimate(preparation.memoryInput(plan, workers, Placement.from(terrain), regions)).bytes();
+	}
+
 	/** One filtered view, before applying the sediment view count. Tile bytes include the brush. */
 	record Placement(NativeAdaptivePlacementBase.Layout layout, long tileBytes, long coastalBytes, boolean erosionBrush) {
 		static Placement from(GeneratorContext context) {

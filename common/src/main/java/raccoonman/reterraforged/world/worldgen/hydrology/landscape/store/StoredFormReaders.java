@@ -2,8 +2,13 @@ package raccoonman.reterraforged.world.worldgen.hydrology.landscape.store;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.IntFunction;
+import java.util.stream.Stream;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.FluvialTransportIdentities.World;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
@@ -11,6 +16,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContaine
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RasterTileCache;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
@@ -21,7 +27,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  * Readers for the current stored form and published earlier producers. Decision 19 governs preparation reuse.
  */
 public final class StoredFormReaders {
-	private static final List<Versioned> READERS = List.of(
+	private static final List<Versioned> READERS = Stream.of(
 		new Versioned(StoredForm.LEGACY_VERSION, StoredFormFiles.LEGACY_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredForm.ADAPTIVE_VERSION, StoredFormFiles.ADAPTIVE_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredForm.EPOCH_HISTORY_VERSION, StoredFormFiles.EPOCH_HISTORY_PROD_ALGORITHM_VERSION),
@@ -37,10 +43,24 @@ public final class StoredFormReaders {
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION),
-		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION)
-	);
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION)
+	).filter(reader -> reader.algorithm() <= StoredFormFiles.PROD_ALGORITHM_VERSION).toList();
 
 	private StoredFormReaders() {
+	}
+
+	/** Only releases between the seal and today's writer need another projection. Producers through 28 used the seal. */
+	static Map<Integer, FluvialRepository.Identity> earlierWriters(int founding, IntFunction<World> identities) {
+		var writers = new HashMap<Integer, FluvialRepository.Identity>();
+		for (var reader : READERS) {
+			int producer = reader.algorithm();
+			if (producer <= founding || producer <= StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION
+				|| producer == StoredFormFiles.PROD_ALGORITHM_VERSION) continue;
+			var world = identities.apply(producer);
+			if (world != null) writers.put(producer, world.repository());
+		}
+		return Map.copyOf(writers);
 	}
 
 	/**

@@ -1876,6 +1876,31 @@ class LandmassPreparationTest {
 		assertInstanceOf(ClimateRunoffControls.Receipt.class, solved.coreResult().statistics.get("climateRunoff"));
 	}
 
+	@Test
+	void geometryUsesTheRemainingGrantAndPeersLoseTheSampleCreditAtHandoff() {
+		var preparation = smallPreparedInputFixture();
+		var computed = assertInstanceOf(Computed.class, preparation.compute(preparedInputPlan(preparation), work(() -> false)));
+		long mib = 1L << 20;
+		long retained = RemainingWorkspace.productBytes(computed) + computed.memberBytes() + RemainingWorkspace.preparationBytes(computed);
+		long phase = retained + 8 * mib;
+		var account = new HeapReservations(new AdmissionCollector(System::nanoTime, () -> {}));
+		try (var grant = new CommitGrant(); var peer = account.open()) {
+			var solve = account.open();
+			solve.admitSolve(phase, phase, 2 * mib, 0, phase, account.snapshot());
+			solve.parts(4 * mib, 4 * mib, 0, 0, phase + 4 * mib, account.snapshot());
+			var before = account.snapshot();
+			assertEquals(2 * mib, account.settled());
+			grant.take(solve, computed);
+			assertEquals(0, account.settled());
+			assertTrue(grant.coversGeometry(12 * mib));
+			solve.parts(0, 0, 0, 0, 0, before);
+			assertTrue(grant.coversGeometry(8 * mib));
+			assertFalse(grant.coversGeometry(8 * mib + 1));
+			assertThrows(HeapReservations.Shortage.class, () -> peer.admit(2 * mib, 2 * mib, phase + mib, before));
+		}
+		assertEquals(0, account.reserved());
+	}
+
 	private static LandmassPreparation smallPreparedInputFixture() {
 		return CanonicalWorldFixture.preparation(realistic(), SEED, () -> 256L << 20,
 			(x, z) -> Math.abs(x) <= 96 && Math.abs(z) <= 96, new AtomicInteger());

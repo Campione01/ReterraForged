@@ -10,7 +10,13 @@ import net.minecraft.world.phys.Vec3;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentHooks;
 
 @Mixin(Boat.class)
-abstract class MixinBoatCurrent {
+abstract class MixinBoatCurrent implements raccoonman.reterraforged.world.worldgen.hydrology.edge.DrivenVehicle.Steering {
+	@Shadow private float deltaRotation;
+
+	@Override public void reterraforged$cancelTurn() {
+		this.deltaRotation = 0.0F;
+	}
+
 	@Shadow
 	private Boat.Status status;
 	@Shadow

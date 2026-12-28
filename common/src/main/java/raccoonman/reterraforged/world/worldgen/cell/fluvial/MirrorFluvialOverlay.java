@@ -5,6 +5,7 @@ import java.util.function.IntPredicate;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavailableException;
 
 /** A level's read-only view of the exact Overworld landscape it borrowed. */
@@ -53,6 +54,11 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	@Override
 	public boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 		return this.owner().intersects(minX, minZ, maxX, maxZ);
+	}
+
+	@Override
+	public boolean intersects(float minX, float minZ, float maxX, float maxZ, PendingTile request) {
+		return this.owner().intersects(minX, minZ, maxX, maxZ, request);
 	}
 
 	@Override

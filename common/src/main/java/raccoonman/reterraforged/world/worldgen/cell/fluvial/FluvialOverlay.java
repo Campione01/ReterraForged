@@ -5,6 +5,7 @@ import java.util.function.IntPredicate;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 
 /**
  * The REALISTIC hydrology result as the generator sees it: a read-only overlay on RTF's own terrain. A generator without an
@@ -42,6 +43,10 @@ public interface FluvialOverlay {
 	 */
 	default boolean intersects(float minX, float minZ, float maxX, float maxZ) {
 		return true;
+	}
+
+	default boolean intersects(float minX, float minZ, float maxX, float maxZ, @Nullable PendingTile request) {
+		return intersects(minX, minZ, maxX, maxZ);
 	}
 
 	/** Can any river or creek wet a column of this inclusive block rectangle? Unknown is true. */

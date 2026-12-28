@@ -35,6 +35,7 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
     private static final int ROUGHNESS_OCTAVES = 2;
     private static final float ROUGHNESS_STRENGTH = 10.0F;
     private static final float LOWLANDS_HEIGHT = 0.1F;
+    private static final float MAX_HEIGHT = 0.65F;
 
     private Noise cone;
     private Noise height;
@@ -64,12 +65,18 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
     public record Placement(RegionModule regions, float blocksPerUnit, int topBlockY) {
     }
 
+    /** Even a cone with no room for its rim keeps its apron and the lowlands underneath. */
+    public static double maximumFoot(TerrainSettings.Terrain settings, int seaLevel, int units, double gain) {
+        float base = Math.min(seaLevel, units) * settings.baseScale;
+        return base + units * (MAX_HEIGHT * CentredCone.APRON + LOWLANDS_HEIGHT) * settings.verticalScale * gain;
+    }
+
     /** @param placement null for the original recipe */
     public VolcanoPopulator(Seed seed, RegionConfig region, Levels levels, TerrainSettings.Terrain settings, @Nullable Placement placement) {
         float midpoint = 0.3F;
         float range = 0.3F;
         Noise heightLookup = Noises.perlin(seed.next(), 2, 1);
-        heightLookup = Noises.map(heightLookup, 0.45F, 0.65F);
+        heightLookup = Noises.map(heightLookup, 0.45F, MAX_HEIGHT);
 
         Noise heightNoise = Noises.worley(region.seed(), region.scale(), CellFunction.NOISE_LOOKUP, DistanceFunction.EUCLIDEAN, heightLookup);
         heightNoise = Noises.warp(heightNoise, region.warpX(), region.warpZ(), region.warpStrength());

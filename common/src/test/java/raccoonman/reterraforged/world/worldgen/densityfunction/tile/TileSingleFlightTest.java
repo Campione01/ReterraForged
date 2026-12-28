@@ -33,8 +33,12 @@ import raccoonman.reterraforged.concurrent.cache.map.StampedBoundLongMap;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.WorldFilters;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCacheFixtures.HeldInsertMap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCacheFixtures.Scripted;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 
 /** One tile per key, whatever the callers do: together, after a failure, while it is submitted, expired or evicted. */
 class TileSingleFlightTest {
@@ -60,6 +64,51 @@ class TileSingleFlightTest {
 	static void release() {
 		threads.shutdownNow();
 		source.close();
+	}
+
+	@Test
+	void onlyTheCachedCallHandsItsRequestToTheOverlayEvenAfterACustomGeneratorThrows() throws Exception {
+		record Request(Object cache, long queuedBy) implements PendingTile {}
+		var seen = new ArrayList<PendingTile>();
+		var overlay = new FluvialOverlay() {
+			@Override public boolean intersects(float x0, float z0, float x1, float z1, PendingTile request) {
+				seen.add(request);
+				return false;
+			}
+			@Override public boolean owns(float x, float z) { return false; }
+			@Override public void mark(Cell cell, float x, float z) {}
+			@Override public boolean compose(Cell cell, float x, float z) { return false; }
+		};
+		var filters = new WorldFilters(source);
+		var fault = new IllegalStateException("before the overlay");
+		var generator = new TileGenerator(source.generator.getHeightmap(), filters, 1, 1, 1, overlay) {
+			boolean first = true;
+			@Override public CompletableFuture<Tile> generate(int x, int z) {
+				if (this.first) {
+					this.first = false;
+					throw fault;
+				}
+				return super.generate(x, z);
+			}
+		};
+		try {
+			generator.setExecutor(threads);
+			var request = new Request(source.cache, 2);
+			assertSame(fault, assertThrows(IllegalStateException.class, () -> {
+				try (var start = generator.startFor(1, -1, new Request(source.cache, 1))) {
+					generator.generate(1, -1);
+				}
+			}));
+			try (Tile direct = TestDeadlines.get(generator.generate(1, -1), 20, TimeUnit.SECONDS);
+					var start = generator.startFor(1, -1, request);
+					Tile cached = TestDeadlines.get(generator.generate(1, -1), 20, TimeUnit.SECONDS)) {
+				assertEquals(2, seen.size());
+				assertNull(seen.getFirst());
+				assertSame(request, seen.getLast());
+			}
+		} finally {
+			filters.close();
+		}
 	}
 
 	@Test

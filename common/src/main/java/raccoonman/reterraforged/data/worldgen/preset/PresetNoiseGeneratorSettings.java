@@ -11,6 +11,7 @@ import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -25,13 +26,12 @@ public class PresetNoiseGeneratorSettings {
 		
 		WorldSettings worldSettings = preset.world();
 		WorldSettings.Properties properties = worldSettings.properties;
-		int worldHeight = properties.worldHeight;
 		int worldDepth = properties.worldDepth;
 		
 		CaveSettings caveSettings = preset.caves();
 
 		ctx.register(OVERWORLD, new NoiseGeneratorSettings(
-			NoiseSettings.create(-worldDepth, worldDepth + worldHeight, 1, 2), 
+			NoiseSettings.create(-worldDepth, WorldHeight.span(properties), 1, 2),
 			Blocks.STONE.defaultBlockState(), Blocks.WATER.defaultBlockState(), 
 			PresetNoiseRouterData.overworld(preset, densityFunctions, noiseParams, noises),
 			PresetSurfaceRuleData.overworld(preset, densityFunctions, noises),

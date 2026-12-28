@@ -59,6 +59,20 @@ class PreviewHeightsTest {
 	}
 
 	@Test
+	void theCutoffMovesButHeightsBelowItKeepTheirColours() {
+		var properties = new WorldSettings.Properties(SpawnType.WORLD_ORIGIN, 1024, 80, 63, -45);
+		var lower = PreviewHeights.of(properties);
+		properties.airSections = 12;
+		var raised = PreviewHeights.of(properties);
+		for (var mode : HEIGHT_VIEWS) {
+			for (int y : new int[] {-50, 62, 150, 700, 1023}) assertEquals(color(lower, mode, y), color(raised, mode, y));
+			assertEquals(PreviewHeights.CUT_OFF, color(lower, mode, 1171));
+			assertNotEquals(PreviewHeights.CUT_OFF, color(raised, mode, 1171));
+			assertEquals(PreviewHeights.CUT_OFF, color(raised, mode, 1217));
+		}
+	}
+
+	@Test
 	void everyOtherViewKeepsItsColours() {
 		var world = heights(1024, 512, 63);
 		for (RenderMode view : RenderMode.values()) {

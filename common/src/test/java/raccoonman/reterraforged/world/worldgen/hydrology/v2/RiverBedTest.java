@@ -233,6 +233,104 @@ class RiverBedTest {
             && ColumnClass.grain(p.columnClass) == ColumnClass.GRAIN_COARSE_GRAVEL;
     }
 
+    @Test void aShortRimKeepsTheOriginalSectionAndStripAtALeveeCrest() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 400, 90, 24).to(500, 400, 90, 24, 20));
+        var table = rows(v, RiverTypes.MEANDERING);
+        Arrays.fill(table.bankLeft, (byte) 0);
+        Arrays.fill(table.bankRight, (byte) RiverTable.SHORT_BANK);
+        Arrays.fill(table.phase, (byte) 128);
+        try (var reader = read(flat, v, table)) {
+            assertTrue(reader.header().read.shortRims);
+            assertEquals(91, RiverSection.bankTop(reader, 4, 0, 180, 416, 90, 92.5));
+            assertEquals(90, RiverSection.bankTop(reader, 4, 0, 180, 416, 90, 91));
+            assertEquals(90, RiverSection.bankTop(reader, 4, 0, 180, 384, 90, 92.5));
+            assertEquals(3.5, DryBankCut.stripWidth(table, 20, true, 24, RiverTable.rimHeight(true, 2.5)));
+            var out = new BlockSample();
+            out.distanceToWater = 4;
+            assertEquals(92.5, DryBankCut.strip(reader, 180, 416, 4, 0, 4, 24, 92.5, StoredForm.OWNED, out));
+            assertEquals(90, out.edgeLevel);
+            assertEquals(91, DryBankCut.strip(reader, 180, 416, 4, 0, 4, 24, 92.5, 91, StoredForm.OWNED, out));
+            assertEquals(90, DryBankCut.strip(reader, 180, 416, 4, 0, 4, 24, 91, StoredForm.OWNED, out));
+        }
+        assertEquals(254, RiverTable.bank(table.bankRight, 20, RiverTable.rimHeight(false, 0)));
+    }
+
+    @Test void aGapUsesTheNearestKindEvenBeforeTheNextRow() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 400, 90, 24).to(500, 400, 90, 24, 4));
+        var columns = RiverTable.neutral(v, 0).columns();
+        var table = RiverTable.of(v.start, v.x, v.z, columns, new int[]{0, 1, 2, 3},
+            new byte[]{RiverTypes.MEANDERING, RiverTypes.MOUTH, RiverTypes.POOL_RIFFLE, RiverTypes.ANASTOMOSING}, new byte[4]);
+        try (var reader = read(flat, v, table)) {
+            assertTrue(RiverSection.rimGap(reader, 0, 0.25));
+            assertFalse(RiverSection.rimGap(reader, 0, 0.5));
+            assertFalse(RiverSection.rimGap(reader, 0, 0.75));
+            assertTrue(RiverSection.rimGap(reader, 1, 0.75));
+            assertFalse(RiverSection.rimGap(reader, 2, 0.75));
+        }
+    }
+
+    @Test void onlyALevelOrdinaryIntervalCanLeaveTheRimOpen() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 400, 90, 18).to(940, 400, 90, 18, 20));
+        for (int kind : new int[] { RiverTypes.MEANDERING, RiverTypes.MEANDERING | RiverTypes.GORGE, RiverTypes.BEDROCK }) {
+            var table = rows(v, kind);
+            Arrays.fill(table.bankLeft, (byte) 0);
+            Arrays.fill(table.bankRight, (byte) 0);
+            try (var reader = read(flat, v, table)) {
+                assertEquals(kind == RiverTypes.MEANDERING, RiverSection.rimGap(reader, 0, 0.1));
+            }
+            table.bankLeft[1] = 8;
+            try (var reader = read(flat, v, table)) {
+                assertFalse(RiverSection.rimGap(reader, 0, 0.1));
+            }
+        }
+    }
+
+    @Test void anOrdinaryGentleBankHasShortSeparatedRimsAtMostNineIntervalsInThirtyTwo() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 400, 90, 18).to(940, 400, 90, 18, 20));
+        String key = "rtf.fluvial." + RiverPieces.SHORT_RIMS.key();
+        String prior = System.setProperty(key, "true");
+        try {
+            var table = rows(v, RiverTypes.POOL_RIFFLE);
+            RiverRows.write(table, v, Collections.singletonList(new ChannelNetwork.Stream()), null, 1, null, SolveControl.NONE, null);
+            int groups = 0;
+            for (var side : new byte[][] { table.bankLeft, table.bankRight }) {
+                int mask = 0, run = 0;
+                for (int i = 1; i < side.length; i++) {
+                    boolean raised = RiverTable.bank(side, i - 1, 0) != 0 || RiverTable.bank(side, i, 0) != 0;
+                    if (raised && run == 0) groups++;
+                    run = raised ? run + 1 : 0;
+                    mask = (mask << 1) | (raised ? 1 : 0);
+                    assertTrue(run <= 3);
+                    assertTrue(Integer.bitCount(mask) <= 9);
+                }
+            }
+            assertTrue(groups >= 8);
+        } finally {
+            if (prior == null) System.clearProperty(key);
+            else System.setProperty(key, prior);
+        }
+    }
+
+    @Test void aShortDropInsideAGentleWindowDoesNotRestartTheRim() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 400, 90, 18)
+            .to(320, 400, 90, 18, 4).to(380, 400, 89, 18, 4).to(600, 400, 89, 18, 4));
+        var table = rows(v, RiverTypes.POOL_RIFFLE);
+        RiverRows.write(table, v, Collections.singletonList(new ChannelNetwork.Stream()), null, 1, null, SolveControl.NONE, null);
+        // The middle drops one in sixty locally, but every 128-block span drops at most one.
+        int mask = 0;
+        for (int i = 1; i < table.rows(); i++) {
+            int ends = RiverTable.bank(table.bankLeft, i - 1, 0) | RiverTable.bank(table.bankRight, i - 1, 0)
+                | RiverTable.bank(table.bankLeft, i, 0) | RiverTable.bank(table.bankRight, i, 0);
+            mask = (mask << 1) | (ends == 0 ? 0 : 1);
+            assertTrue(Integer.bitCount(mask) <= 9, "bank row " + i);
+        }
+    }
+
     @Test void dryBarsChangeSidesAlongAStraightRiverFromTenBlocksWide() {
         var flat = GateFixtures.flatForm(0, null, 0, 0);
         for (int width : new int[]{9, 10, 14, 30}) {

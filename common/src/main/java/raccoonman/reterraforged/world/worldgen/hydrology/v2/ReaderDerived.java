@@ -82,7 +82,7 @@ class ReaderDerived {
         WithBanks(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                   double[] correction, double[] first, double[] last) {
             super(r, key, runs, starts, levels, correction, first, last);
-            extremes = RiverSection.bankExtremes(r.v, r.arcAt);
+            extremes = RiverSection.bankExtremes(r.v, r.arcAt, r.rp.shortRims);
         }
 
         @Override byte[] bankExtremes() { return extremes; }

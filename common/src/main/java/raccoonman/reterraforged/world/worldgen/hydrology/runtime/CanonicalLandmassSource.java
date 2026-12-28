@@ -47,6 +47,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Fl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.GeodesicOwnershipStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.AdmissionCollector;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CommitGrant;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModeMemoryForecast;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FullModeProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.HeapReservations;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LandmassPreparation;
@@ -109,6 +111,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     /** The place of a refused lookup, for the first lookup of the {@link #retry} that runs on that thread now. */
     private final Map<Thread, Long> retrySeniority = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile java.util.function.@Nullable LongConsumer stampProbe;
+    private volatile @Nullable Runnable beforeCommitGrant;
     private final Plan refusedPlan;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean closingResources = new AtomicBoolean();
@@ -927,6 +930,18 @@ public final class CanonicalLandmassSource implements LandmassSource {
 
     @Override
     public Outcome compute(Plan plan, Work work) {
+        return compute(plan, work, null);
+    }
+
+    long aheadBytes(Plan plan, int budget, boolean fast, int workers) {
+        var quality = this.effectiveSettings(budget).effective().namedQuality().orElse(null);
+        var rule = quality == null ? new LandmassPreparation.Budget(budget) : new LandmassPreparation.Named(quality);
+        var planned = this.preparation.plan(plan.identity(), rule, fast ? ComputationProfile.FAST : ComputationProfile.STANDARD);
+        return planned instanceof LandmassPreparation.Plan ready
+            ? FullModeMemoryForecast.ahead(this.preparation, ready, this.probe, workers, this.reservations.regions()) : 0L;
+    }
+
+    Outcome compute(Plan plan, Work work, @Nullable CommitGrant grant) {
         Objects.requireNonNull(plan.identity(), "Canonical computation needs a complete identity");
         synchronized (this.topologyUse) {
             check();
@@ -952,6 +967,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
             var planning = this.preparation.plan(plan.identity(), rule, profile);
             if (planning instanceof LandmassPreparation.Refused refused) return refusal(refused);
             var control = new PreparationWork() {
+                @Override public @Nullable CommitGrant commitGrant() { return grant; }
                 @Override public boolean background() { return work.background(); }
                 @Override public MemoryWaiter waiter() { return work.waiter(); }
                 @Override public int attemptNumber() { return work.attemptNumber(); }
@@ -970,11 +986,14 @@ public final class CanonicalLandmassSource implements LandmassSource {
             if (result instanceof LandmassPreparation.Refused refused) return refusal(refused);
             if (result instanceof LandmassPreparation.Cancelled) throw new CancellationException("Landmass computation cancelled");
             var computed = (LandmassPreparation.Computed) result;
+            var probe = this.beforeCommitGrant;
+            if (grant != null && probe != null) probe.run();
+            if (control.cancelled()) throw new CancellationException("Landmass computation cancelled before storage");
             List<ArtifactKey> durableGeometry = List.of();
             if (this.sealedCoverage) {
                 if (geometry == null) throw new IllegalStateException("Sealed landmass has no geometry store");
                 try {
-                    for (var ownership : computed.geometryArtifacts()) geometry.publish(ownership);
+                    for (var ownership : computed.geometryArtifacts()) geometry.publish(ownership, grant);
                 } catch (IOException failure) {
                     StoredLandmassKeeper.checkMemoryFailure(failure);
                     throw new UncheckedIOException("Cannot publish geometry for " + plan.id(), failure);
@@ -1084,6 +1103,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
     /** Test hook: told the place of every lookup when it enters the topology. */
     void stampProbe(java.util.function.@Nullable LongConsumer probe) { this.stampProbe = probe; }
 
+    /** Test hook after the solve drains, before any synchronous store operation. */
+    void beforeCommitGrant(Runnable probe) { this.beforeCommitGrant = probe; }
+
     /** Test hook, before {@link #attachStore}: the clock the publisher of the attached store measures its retries with. */
     synchronized void publisherClock(LongSupplier clock) {
         if (this.geometryStore != null) throw new IllegalStateException("The geometry store is already attached");
@@ -1154,10 +1176,10 @@ public final class CanonicalLandmassSource implements LandmassSource {
     /** Lookups in flight now. */
     int activeLookups() { return this.active.get(); }
 
-    LandmassPreparation.@Nullable Readback reserveReadback(String domainId, Computed computed, Runnable releaseCaches, Work work) {
+    LandmassPreparation.@Nullable Readback reserveReadback(String domainId, Computed computed, Runnable releaseCaches, Work work, CommitGrant grant) {
         var store = this.landmassStore;
         if (store == null) return null;
-        return LandmassPreparation.reserveReadback(this.reservations, StoredLandmassKeeper.publicationBytes(computed, store.hasEntry(domainId)),
+        return grant.readback(this.reservations, StoredLandmassKeeper.publicationBytes(computed, store.hasEntry(domainId)),
             this.availableHeap, this.admission, releaseCaches, work::cancelled, work::waiter);
     }
 

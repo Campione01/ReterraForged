@@ -9,6 +9,7 @@ import net.minecraft.util.valueproviders.UniformInt;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 
 public final class PresetDimensionTypes {
@@ -17,9 +18,8 @@ public final class PresetDimensionTypes {
 	public static void bootstrap(Preset preset, BootstrapContext<DimensionType> ctx) {
 		WorldSettings worldSettings = preset.world();
 		WorldSettings.Properties properties = worldSettings.properties;
-		int worldHeight = properties.worldHeight;
 		int worldDepth = properties.worldDepth;
-		int totalHeight = worldDepth + worldHeight;
+		int totalHeight = WorldHeight.span(properties);
 		
 		ctx.register(OVERWORLD, new DimensionType(OptionalLong.empty(), true, false, false, true, 1.0, true, false,
 			-worldDepth, totalHeight, totalHeight, BlockTags.INFINIBURN_OVERWORLD, BuiltinDimensionTypes.OVERWORLD_EFFECTS,

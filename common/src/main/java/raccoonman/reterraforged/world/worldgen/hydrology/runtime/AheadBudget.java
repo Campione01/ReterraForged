@@ -17,14 +17,20 @@ final class AheadBudget {
 	private final CoarseMask mask;
 	private final BooleanSupplier manual;
 	private final LongPredicate almostDone;
+	final long forecast;
 	private int rank = Integer.MAX_VALUE;
 	private volatile double lastArrival = Double.POSITIVE_INFINITY;
 	private double deadline;
 
 	AheadBudget(CoarseMask mask, BooleanSupplier manual, LongPredicate almostDone) {
+		this(mask, manual, almostDone, 0L);
+	}
+
+	AheadBudget(CoarseMask mask, BooleanSupplier manual, LongPredicate almostDone, long forecast) {
 		this.mask = mask;
 		this.manual = manual;
 		this.almostDone = almostDone;
+		this.forecast = forecast;
 	}
 
 	static int workers(int processors, int allowed) {
@@ -56,6 +62,10 @@ final class AheadBudget {
 
 	boolean automatic() {
 		return !this.manual.getAsBoolean();
+	}
+
+	boolean finishing(long now) {
+		return this.almostDone.test(now);
 	}
 
 	int rank() {

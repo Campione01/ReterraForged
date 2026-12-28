@@ -22,6 +22,7 @@ import net.minecraft.world.level.levelgen.heightproviders.UniformHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.CaveSettings.CompatibilityMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.Properties;
 import raccoonman.reterraforged.platform.ModLoaderUtil;
 import raccoonman.reterraforged.world.worldgen.floatproviders.LegacyCanyonYScale;
@@ -83,7 +84,7 @@ public class PresetConfiguredCarvers {
 
 	private static CarverYRange boundedRange(Properties properties, long requestedMin, long requestedMax) {
 		long dimensionMin = -(long) properties.worldDepth;
-		long dimensionMax = (long) properties.worldHeight - 1L;
+		long dimensionMax = WorldHeight.get(properties) - 1L;
 		long min = Math.clamp(requestedMin, dimensionMin, dimensionMax);
 		long max = Math.clamp(requestedMax, min, dimensionMax);
 		return new CarverYRange((int) min, (int) max);

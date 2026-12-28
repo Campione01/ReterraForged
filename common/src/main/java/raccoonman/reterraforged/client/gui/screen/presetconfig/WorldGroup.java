@@ -14,6 +14,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 
@@ -95,11 +96,14 @@ final class WorldGroup extends SettingsGroup {
 		WorldSettings.Properties properties = this.properties = world.properties;
 		this.spawnType = this.choice(Arrays.asList(SpawnType.values()), properties.spawnType, RTFTranslationKeys.GUI_BUTTON_SPAWN_TYPE, Change.MAP,
 			value -> properties.spawnType = value);
-		this.worldHeight = PresetWidgets.createIntSlider(properties.worldHeight, 0, 1024, RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT, (slider, value) -> {
-			properties.worldHeight = Math.max(stepped(slider, value), HEIGHT_STEP);
-			editor.changed(Change.MAP);
+		this.worldHeight = PresetWidgets.createIntSlider(properties.worldHeight, 0, this.highest(), RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT, (slider, value) -> {
+			int height = WorldHeight.nearest(properties, (int) slider.scaleValue(value));
+			if (height != properties.worldHeight) {
+				WorldHeight.set(properties, height);
+				editor.changed(Change.MAP);
+			}
 			return slider.getSliderValue(properties.worldHeight);
-		});
+		}).stepsOf(HEIGHT_STEP);
 		this.worldDepth = PresetWidgets.createIntSlider(properties.worldDepth, 0, 1024, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH, (slider, value) -> {
 			int depth = stepped(slider, value);
 			boolean other = properties.worldDepth != depth;
@@ -107,10 +111,11 @@ final class WorldGroup extends SettingsGroup {
 			this.showOceanDepth();
 			if (other) editor.changed(Change.MAP);
 			return slider.getSliderValue(depth);
-		});
+		}).stepsOf(HEIGHT_STEP);
 		this.seaLevel = this.whole(properties.seaLevel, 0, 255, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL, Change.MAP, value -> {
 			properties.seaLevel = value;
 			this.showOceanDepth();
+			this.showWorldHeight();
 		});
 		this.oceanDepth = this.whole(properties.oceanDepth, 0, properties.maximumOceanDepth(), RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH, Change.MAP,
 			value -> properties.oceanDepth = value);
@@ -125,6 +130,8 @@ final class WorldGroup extends SettingsGroup {
 
 	@Override
 	void show(Rows rows) {
+		// The settings of the mountains stand on another tab.
+		this.showWorldHeight();
 		rows.heading(RTFTranslationKeys.GUI_LABEL_CONTINENT)
 			.add(this.continentType, this.continentShape, this.continentScale, this.continentJitter, this.continentSkipping, this.continentSizeVariance,
 				this.continentNoiseOctaves, this.continentNoiseGain, this.continentNoiseLacunarity);
@@ -190,7 +197,16 @@ final class WorldGroup extends SettingsGroup {
 		this.oceanDepth.setMax(this.properties.maximumOceanDepth(), this.properties.oceanDepth);
 	}
 
+	private void showWorldHeight() {
+		this.worldHeight.setMax(this.highest(), this.properties.worldHeight);
+	}
+
+	/** Up to here the summits fit into the game's own limit. A preset that stands higher keeps its place on the slider. */
+	private int highest() {
+		return Math.max(WorldHeight.largest(this.properties), Math.max(WorldHeight.reference(this.properties), this.properties.worldHeight));
+	}
+
 	private static int stepped(Slider slider, double value) {
-		return (int) slider.lerpValue((float) value) / HEIGHT_STEP * HEIGHT_STEP;
+		return (int) slider.scaleValue(value) / HEIGHT_STEP * HEIGHT_STEP;
 	}
 }

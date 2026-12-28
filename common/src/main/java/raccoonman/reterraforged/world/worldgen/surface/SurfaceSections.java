@@ -113,7 +113,13 @@ public final class SurfaceSections implements AutoCloseable {
 		}
 		int x = SectionPos.sectionRelative(pos.getX());
 		int z = SectionPos.sectionRelative(pos.getZ());
-		BlockState replaced = section.setBlockState(x, SectionPos.sectionRelative(pos.getY()), z, state, false);
+		int y = SectionPos.sectionRelative(pos.getY());
+		// This column already has primed heightmaps. Identical stone changes no height or section
+		// count, has no fluid tick, and cannot own a freeze mark (only a water block can).
+		if (state == Blocks.STONE.defaultBlockState() && section.getBlockState(x, y, z) == state) {
+			return state;
+		}
+		BlockState replaced = section.setBlockState(x, y, z, state, false);
 		if (!state.is(Blocks.WATER)) {
 			FluvialFreezeProtection.discard(this.chunk, pos);
 		}

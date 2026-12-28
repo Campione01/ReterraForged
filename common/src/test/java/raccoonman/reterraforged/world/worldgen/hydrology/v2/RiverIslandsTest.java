@@ -122,9 +122,21 @@ class RiverIslandsTest {
         checkSite(flat, wide, 20, true);
     }
 
+    @Test void moderateRiversCanCarryOneDryBarAndTwoBoatPassages() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        checkSite(flat, GateFixtures.drawnVectors(flat, straight(17)), 20, false, true);
+        for (int width = 18; width < 24; width++) {
+            checkSite(flat, GateFixtures.drawnVectors(flat, straight(width)), 20, true, true);
+        }
+    }
+
     private static void checkSite(StoredForm flat, ChannelVectors v, int rows, boolean dry) {
+        checkSite(flat, v, rows, dry, false);
+    }
+
+    private static void checkSite(StoredForm flat, ChannelVectors v, int rows, boolean dry, boolean middleBars) {
         var table = RiverTable.neutral(v, 1);
-        var deposits = new RiverIslands(table, v, 42);
+        var deposits = new RiverIslands(table, v, 42, middleBars);
         var rhythm = new RiverRhythm(42);
         rhythm.shape = 0.6;
         int q = 0;
@@ -144,6 +156,11 @@ class RiverIslandsTest {
                 assertEquals(BlockSample.BANK, out.landform);
                 assertTrue(Double.isNaN(out.water));
                 assertTrue(out.height >= WATER);
+                for (double at = 1; at < rows; at += 0.25) {
+                    double half = v.width[0] * 0.5;
+                    checkArm(table, at, half, -half);
+                    checkArm(table, at, half, half);
+                }
             } else {
                 assertEquals(BlockSample.CHANNEL, out.landform);
                 assertEquals(WATER, out.water);

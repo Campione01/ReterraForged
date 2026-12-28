@@ -14,14 +14,20 @@ final class RiverIslands {
     private final RiverTable table;
     private final ChannelVectors lines;
     private final int seed;
+    private final double singleWidth;
     private int first = -1, last, vertex, kind, barFrom, barTo;
     private double narrow, wide, leftBar, rightBar, steep, shape, roll, phase;
     private boolean selected;
 
     RiverIslands(RiverTable table, ChannelVectors lines, int seed) {
+        this(table, lines, seed, RiverPieces.MIDDLE_BARS.on());
+    }
+
+    RiverIslands(RiverTable table, ChannelVectors lines, int seed, boolean middleBars) {
         this.table = table;
         this.lines = lines;
         this.seed = seed;
+        this.singleWidth = middleBars ? 18 : SINGLE_BLOCKS;
     }
 
     static boolean single(int kind) {
@@ -83,7 +89,7 @@ final class RiverIslands {
             gravel(middle, room);
             return;
         }
-        if (single(kind) && narrow < SINGLE_BLOCKS || length < 3 * arm || room < BANK_GAP + ISLAND_BLOCKS * 0.5) {
+        if (single(kind) && narrow < singleWidth || length < 3 * arm || room < BANK_GAP + ISLAND_BLOCKS * 0.5) {
             shoal(middle, room);
             return;
         }
@@ -174,6 +180,8 @@ final class RiverIslands {
             centers[row] = (byte) (middle / CENTER + curve);
             widths[row] = (byte) (half / STEP);
             tops[row] = half == 0 ? 0 : (byte) (wooded ? RiverTable.ISLAND_WOODED | 16 : Math.round(8 * taper));
+            // Let the new bare tips meet the water seal. The channel on either side keeps its width.
+            if (single(kind) && narrow < SINGLE_BLOCKS && taper < 0.25 + 0.35 * shape) tops[row] = 0;
         }
     }
 

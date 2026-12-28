@@ -29,6 +29,19 @@ public final class RiverTable {
     public static final double PHASE_SHARE = 1.0 / 256.0;
     /** Value of a bank that leaves the ground as it is. */
     public static final int BANK_AS_GROUND = 255;
+    /** Only with the shortRims header mark. An interrupted one-block bank retains its original side. */
+    static final int SHORT_BANK = 254;
+    static final double CREST_RISE = 1.95;
+
+    /** Height in eighths to use in place of SHORT_BANK. Older tables use the full unsigned range. */
+    static int rimHeight(boolean shortRims, double aboveWater) {
+        return !shortRims ? SHORT_BANK : aboveWater >= CREST_RISE ? 8 : 0;
+    }
+
+    static int bank(byte[] side, int row, int rimHeight) {
+        int value = side[row] & 255;
+        return value == SHORT_BANK ? rimHeight : value;
+    }
     /** Bit of {@link #islandTop}: trees stand on the island. */
     public static final int ISLAND_WOODED = 0x80;
     /** Bits of {@link #grain} and of {@link #causes} below their second value. */
@@ -88,7 +101,7 @@ public final class RiverTable {
     public final byte[] deepAt;
     /** How much deeper the bed lies than the depth of the vertices says, {@link #FINE_BLOCKS}, signed. */
     public final byte[] deepBy;
-    /** Height of each bank over the water, {@link #FINE_BLOCKS}, unsigned, or {@link #BANK_AS_GROUND}. */
+    /** Height in unsigned eighths, {@link #BANK_AS_GROUND} or a marked {@link #SHORT_BANK}. */
     public final byte[] bankLeft, bankRight;
     /** What shaped the left bank in the four low bits, the right bank in the others. */
     public final byte[] causes;

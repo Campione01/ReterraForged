@@ -51,6 +51,7 @@ public final class CanonicalSettingsFingerprint {
     public static @Nullable ArtifactFingerprint ofWorld(FluvialErosionSettings settings, int producer) {
         if (producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return of(settings);
         return switch (producer) {
+            case StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofPoolLips(settings);
             case StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofRiverKinds(settings);
             case StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION ->
                 ReleasedSettingsFingerprint.ofRiverDeltas(settings);

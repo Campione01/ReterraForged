@@ -5,6 +5,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.NoiseSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -23,7 +24,7 @@ public final class PresetAquiferFluidPicker implements Aquifer.FluidPicker {
 	private Aquifer.FluidStatus status;
 
 	public static boolean matches(WorldSettings.Properties props, NoiseSettings shape, int sea) {
-		return sea == props.seaLevel && shape.minY() == -props.worldDepth && shape.height() == props.worldDepth + props.worldHeight;
+		return sea == props.seaLevel && shape.minY() == -props.worldDepth && shape.height() == WorldHeight.span(props);
 	}
 
 	public static boolean needed(Preset preset) {

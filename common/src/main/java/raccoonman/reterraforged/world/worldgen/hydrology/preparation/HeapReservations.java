@@ -109,6 +109,9 @@ public final class HeapReservations {
 
 	/** A thread that owns reservations and can be asked to give them up. */
 	public interface Holder {
+		/** Reservation delta in bytes, under the account monitor. Only update counters here. */
+		default void grantChanged(long delta) {}
+
 		/**
 		 * A player waits for memory this thread's reservations hold. Background work stops at its next safe point, closes them and is
 		 * queued again. Work a player waits for, and work that is writing its result, keeps them and ends by itself. It returns at
@@ -335,6 +338,7 @@ public final class HeapReservations {
 			reservation.holdings++;
 		}
 		if (bytes < reservation.bytes) this.releases++;
+		if (reservation.owner != null) reservation.owner.grantChanged(bytes - reservation.bytes);
 		this.total += bytes - reservation.bytes;
 		reservation.bytes = bytes;
 		if (!this.computing.isEmpty()) return;
@@ -722,7 +726,7 @@ public final class HeapReservations {
 			long inReading = 0;
 			for (var other : open) {
 				if (other == self || other.bytes == 0) continue;
-				inReading += Math.min(other.bytes, baseline.settledOf(other));
+				if (!other.samplesReleased) inReading += Math.min(other.bytes, baseline.settledOf(other));
 				if (self != null && other.rank > self.rank) {
 					this.juniors += other.bytes;
 					this.junior.add(other);
@@ -755,6 +759,7 @@ public final class HeapReservations {
 	public final class Reservation implements AutoCloseable {
 		/** bytes: reserved now. settled: the part known to be allocated. */
 		private long bytes, settled, peak, publicationCompleted, publicationPages;
+		private boolean samplesReleased;
 		private @Nullable IdleCredit idleCredit;
 		/** Asked for the whole workspace last. A worker can change a part of it. */
 		private Thread coordinator = Thread.currentThread();
@@ -1044,11 +1049,52 @@ public final class HeapReservations {
 			synchronized (HeapReservations.this) {
 				checkOpen();
 				long held = Math.min(retained - sampled, Math.min(this.partLive, transferred));
-				this.partsChanged = this.partLive != 0;
-				this.partBytes = this.partLive = this.kept = 0;
-				this.keeps = false;
-				this.room = null;
+				retireSolve();
 				resize(retained, sampled, held);
+			}
+		}
+
+		private void retireSolve() {
+			this.partsChanged = this.partLive != 0;
+			this.partBytes = this.partLive = this.kept = 0;
+			this.keeps = false;
+			this.room = null;
+		}
+
+		/** A peer may still have a snapshot from sampling. The store owns none of those input columns. */
+		void endSampling() {
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				this.samplesReleased = true;
+				resize(this.phaseBytes, 0L, this.publicationCompleted, this.publicationPages, null);
+			}
+		}
+
+		/** A covered commit only returns capacity. Growth gets one ordinary check against the heap and peers. */
+		boolean tryCommit(long product, long scratch, LongSupplier freeHeap) {
+			long required = Math.addExact(product, scratch);
+			Snapshot baseline = snapshot;
+			long available = required > bytes() ? Math.max(0L, freeHeap.getAsLong()) : 0L;
+			synchronized (HeapReservations.this) {
+				checkOpen();
+				var revoked = revoked();
+				if (revoked != null) throw revoked;
+				if (required > this.bytes) {
+					// Extending a reduced phase must stay inside both peaks already reached.
+					if (required > this.peak || required - this.bytes > peakTotal - total) return false;
+					try {
+						// Only a live reading already excludes the product. A fixed budget must cover both.
+						checkRoom(measuresHeap() ? scratch : required, 0L, available, baseline);
+						checkProjection(required, 1L, product, 0L, false);
+					} catch (Shortage denied) {
+						return false;
+					}
+				}
+				retireSolve();
+				this.protectedPeak = this.rollbackFloor = this.optionalGrant = 0L;
+				// The product is a capacity bound. Peers cannot credit it as a measured allocation.
+				resize(required, 0L, product);
+				return true;
 			}
 		}
 

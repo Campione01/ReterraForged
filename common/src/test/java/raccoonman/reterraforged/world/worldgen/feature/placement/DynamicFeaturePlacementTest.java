@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import com.mojang.serialization.Lifecycle;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
@@ -40,7 +42,9 @@ import net.minecraft.world.level.levelgen.heightproviders.HeightProviderType;
 import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
+import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import raccoonman.reterraforged.RTFCommon;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -86,6 +90,45 @@ class DynamicFeaturePlacementTest {
 			standard.close();
 		}
 		assertNotSame(plans, current.featurePlacements());
+	}
+
+	@Test
+	void upperCoalKeepsVanillaDrawsWhenOnlyAirRaisesTheTop() {
+		TestContexts.bootstrapMinecraft();
+		var registries = VanillaRegistries.createLookup();
+		var coal = registries.lookupOrThrow(Registries.PLACED_FEATURE).getOrThrow(OrePlacements.ORE_COAL_UPPER).value();
+		var features = new MappedRegistry<>(Registries.PLACED_FEATURE, Lifecycle.stable());
+		features.register(OrePlacements.ORE_COAL_UPPER, coal, new RegistrationInfo(Optional.of(KnownPack.vanilla("core")), Lifecycle.stable()));
+		var access = new RegistryAccess.ImmutableRegistryAccess(List.of(features.freeze()));
+		var reads = new AtomicInteger();
+		var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.EXTRA_AIR);
+		var world = preset.world().properties;
+		world.worldHeight = 320;
+		world.worldDepth = 64;
+		world.seaLevel = 63;
+		world.airSections = 4;
+		var ordinary = placement(registries, access, reads, coal, world.worldDepth + WorldHeight.ground(world));
+		var raised = placement(registries, access, reads, coal, WorldHeight.span(world));
+		var generator = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 1, TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT);
+		try {
+			var adjusted = DynamicFeaturePlacement.modifiers(coal, coal.placement(), raised, generator);
+			var vanilla = RandomSource.create(23);
+			var withAir = RandomSource.create(23);
+			var expected = beforeBiome(coal.placement(), ordinary, vanilla);
+			assertFalse(expected.isEmpty());
+			assertEquals(expected, beforeBiome(adjusted, raised, withAir));
+			assertEquals(vanilla.nextLong(), withAir.nextLong());
+		} finally {
+			generator.close();
+		}
+	}
+
+	private static List<BlockPos> beforeBiome(List<PlacementModifier> stages, PlacementContext context, RandomSource random) {
+		Stream<BlockPos> positions = Stream.of(BlockPos.ZERO);
+		for (var stage : stages.subList(0, stages.size() - 1)) {
+			positions = positions.flatMap(pos -> stage.getPositions(context, random, pos));
+		}
+		return positions.toList();
 	}
 
 	@Test

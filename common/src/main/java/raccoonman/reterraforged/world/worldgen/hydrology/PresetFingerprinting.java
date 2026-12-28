@@ -21,6 +21,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMo
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
@@ -35,6 +36,12 @@ final class PresetFingerprinting {
 			.result()
 			.orElseThrow(() -> new IllegalStateException("Failed to encode preset for fingerprint"))
 			.getAsJsonObject();
+		// Only the regional hard limit clips the terrain at the top of the air sections.
+		var general = preset.terrain().general;
+		if (general.regionalMountainVariation == 0.0F || general.extendedRelief) {
+			encoded.getAsJsonObject("world").getAsJsonObject("properties").remove(WorldHeight.AIR_SECTIONS);
+		}
+		if (preset.rulesVersion() == WorldRules.EXTRA_AIR) encoded.addProperty(WorldRules.KEY, WorldRules.LARGE_LANDMASSES);
 		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.
 		encoded.getAsJsonObject("miscellaneous").remove(SnowLayerSettings.KEY);
 		// The biome management changes the climate a landscape is computed from, by its size and nothing else.

@@ -27,6 +27,7 @@ import raccoonman.reterraforged.data.worldgen.preset.OverworldTerrainDiscovery.S
 import raccoonman.reterraforged.data.worldgen.preset.settings.OverworldTerrainOverride;
 import raccoonman.reterraforged.data.worldgen.preset.settings.OverworldTerrainOverride.Kind;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 
 public final class OverworldTerrainHeights {
 
@@ -139,7 +140,7 @@ public final class OverworldTerrainHeights {
 	public static List<Row> exportRows(RegistryAccess registries, Preset preset) {
 		var snapshot = snapshot(registries);
 		var properties = preset.world().properties;
-		var target = new Bounds(-properties.worldDepth, properties.worldHeight, properties.worldDepth + properties.worldHeight);
+		var target = new Bounds(-properties.worldDepth, WorldHeight.get(properties), WorldHeight.span(properties));
 		var plan = new Plan(snapshot.plan().scan(), target, Map.copyOf(preset.overworldTerrainOverrides()));
 		var inputs = new LinkedHashMap<>(inputs(registries, snapshot));
 		var previousOwner = inputs.get(OVERWORLD);

@@ -28,6 +28,10 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.handling.IPayloadHandler;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets.Boundary;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets.Proposal;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.ServerEdge;
 import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.client.data.RTFLanguageProvider;
@@ -83,7 +87,20 @@ public class RTFNeoForge {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, PlayerRespawnPositionEvent.class, RTFNeoForge::creditsArrival);
     }
 
+    private static volatile IPayloadHandler<Boundary> edgeUpdates;
+
+    static void bindEdge(IPayloadHandler<Boundary> listener) { edgeUpdates = listener; }
+
     private static void registerHydrologyPayloads(RegisterPayloadHandlersEvent event) {
+        event.registrar("1").optional()
+            .playToServer(Proposal.TYPE, Proposal.CODEC, (payload, context) -> ServerEdge.propose((ServerPlayer) context.player(), payload))
+            .playToClient(Boundary.TYPE, Boundary.CODEC, (payload, context) -> {
+                var handler = edgeUpdates;
+                if (handler != null) handler.handle(payload, context);
+            });
+        EdgePackets.bind(player -> NetworkRegistry.hasChannel(player.connection, Boundary.TYPE.id())
+                && NetworkRegistry.hasChannel(player.connection, Proposal.TYPE.id()),
+            (player, payload) -> PacketDistributor.sendToPlayer(player, payload));
         // Negotiate requests and updates together so older decoders never receive new reason tags.
         event.registrar(HydrologyPayloads.PROTOCOL_VERSION).optional()
             .playToServer(HydrologyStatusRequestV1.TYPE, HydrologyStatusRequestV1.CODEC, (payload, context) -> {

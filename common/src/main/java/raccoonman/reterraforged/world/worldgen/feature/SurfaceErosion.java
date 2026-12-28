@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
@@ -96,7 +97,7 @@ public final class SurfaceErosion {
 		this.baresSnowyGround = context.preset.miscellaneous().naturalSnowDecorator;
 		this.slopeCover = context.preset.rulesVersion() >= WorldRules.SLOPE_COVER;
 		this.minY = -properties.worldDepth;
-		this.maxYExclusive = properties.worldHeight;
+		this.maxYExclusive = WorldHeight.get(properties);
 	}
 
 	/** The erosion of a world, or null where there is none: no RTF terrain, or {@link #isOn} answers no for its preset. */

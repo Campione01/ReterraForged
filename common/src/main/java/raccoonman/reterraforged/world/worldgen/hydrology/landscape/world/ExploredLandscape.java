@@ -30,6 +30,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.runtime.CoarseLandBitma
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.Exploration;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.ExplorationStatus;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassKeeper;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassLog;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSource;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassUnavailableException;
@@ -369,10 +370,12 @@ public final class ExploredLandscape implements FluvialWorldSession {
 	}
 
 	// The store's keeper, with one line in the log for every landmass it opens, commits or refuses.
-	private static final class KeeperLog implements LandmassKeeper {
+	private static final class KeeperLog implements LandmassKeeper, LandmassLog.Sink {
 		final Set<String> seededIds;
 		final StoredLandmassKeeper stored;
 		final Consumer<String> info;
+
+		@Override public void computationInfo(String line) { this.info.accept(line); }
 
 		@Override
 		public boolean canRecallEvicted() {
@@ -429,7 +432,7 @@ public final class ExploredLandscape implements FluvialWorldSession {
 			if (!kept.damaged() && kept.recalled()) {
 				this.logRacedWinner(plan, kept);
 			} else if (!kept.damaged()) {
-				this.info.accept(String.format(Locale.ROOT,
+				LandmassLog.committed(this.info, String.format(Locale.ROOT,
 					"REALISTIC landmass %s at %d, %d computed (%s, %d ms) and committed to the world's store: stored form %s, %d bytes", plan.id(), plan.startBlockX(),
 					plan.startBlockZ(), quality(nodeBudget), computed.timing().prepareMillis(), kept.storedFormHash(), kept.bytes()));
 			}
@@ -442,14 +445,14 @@ public final class ExploredLandscape implements FluvialWorldSession {
 			if (!kept.damaged() && kept.recalled()) {
 				this.logRacedWinner(plan, kept);
 			} else if (!kept.damaged()) {
-				this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d keeps RTF's own rivers for good (%s): %s; committed to the world's store", plan.id(),
+				LandmassLog.committed(this.info, String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d keeps RTF's own rivers for good (%s): %s; committed to the world's store", plan.id(),
 					plan.startBlockX(), plan.startBlockZ(), refusal.kind(), refusal.detail()));
 			}
 			return kept;
 		}
 
 		private void logRacedWinner(LandmassSource.Plan plan, Kept kept) {
-			this.info.accept(String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d opened after a concurrent commit (%s): stored form %s, %d bytes",
+			LandmassLog.committed(this.info, String.format(Locale.ROOT, "REALISTIC landmass %s at %d, %d opened after a concurrent commit (%s): stored form %s, %d bytes",
 				plan.id(), plan.startBlockX(), plan.startBlockZ(), quality(kept.nodeBudget()), kept.storedFormHash(), kept.bytes()));
 		}
 

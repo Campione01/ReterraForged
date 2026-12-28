@@ -10,6 +10,7 @@ import org.spongepowered.asm.mixin.Implements;
 import org.spongepowered.asm.mixin.Interface;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -37,6 +38,7 @@ import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
+import raccoonman.reterraforged.world.worldgen.surface.DeepRock;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.surface.RTFSurfaceSystem;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
@@ -49,6 +51,7 @@ import raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule;
 @Implements(@Interface(iface = RTFSurfaceSystem.class, prefix = RTFCommon.MOD_ID + "$RTFSurfaceSystem$"))
 class MixinSurfaceSystem {
 	private static final ResourceLocation GEOLOGY_RANDOM = RTFCommon.location("geology");
+	@Unique private final DeepRock reterraforged$deepRock = new DeepRock();
 	private RandomState randomState;
 	private Map<ResourceLocation, List<List<StrataRule.Layer>>> strata;
 	@Shadow
@@ -88,8 +91,10 @@ class MixinSurfaceSystem {
 		Object base = original.call(rule, input);
 		if ((Object) this.randomState instanceof RTFRandomState state) {
 			GeneratorContext context = state.generatorContext();
-			if (context != null && context.fluvialOverlay() != null) {
+			if (context != null) {
 				SurfaceRules.Context surfaceContext = (SurfaceRules.Context) input;
+				base = this.reterraforged$deepRock.bind(rule, surfaceContext, (SurfaceRules.SurfaceRule) base);
+				if (context.fluvialOverlay() == null) return base;
 				return FluvialSurfaceRule.wrap((SurfaceRules.SurfaceRule) base, context, surfaceContext.chunk,
 					this.defaultBlock, surfaceContext.biomeGetter);
 			}

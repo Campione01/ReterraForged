@@ -18,6 +18,10 @@ final class RiverRows {
     private double lastJoin = Double.NEGATIVE_INFINITY;
     private double nextDrop;
     private int spitSide;
+    private final boolean shortRims = RiverPieces.SHORT_RIMS.on();
+    private static final int WINDOW = 128 / RiverTable.ROW_BLOCKS;
+    private final int firstRow;
+    private int head, tail, unchecked, gentleThrough = -1, rimStart = -11, rimLength;
 
     static boolean secondIsland(List<ChannelNetwork.Stream> rivers) {
         for (var river : rivers) {
@@ -213,7 +217,8 @@ final class RiverRows {
         this.arc = arc;
         this.joins = joins;
         this.outlet = outlet;
-        chord = first = lines.start[stream];
+        head = tail = chord = first = lines.start[stream];
+        unchecked = firstRow = table.start[stream];
         last = lines.start[stream + 1] - 1;
         piece = table.types.pieceAt(table.start[stream]);
         this.seed = seed * 977 + Math.round(lines.x[first]) * 73856093 + Math.round(lines.z[first]) * 19349663;
@@ -248,6 +253,11 @@ final class RiverRows {
             double strength = strength(row, start, end, width);
             double poolBend = bend(apex, width);
             rhythm.advance(at, at - previous, width, kind, slope, poolBend, strength, outlet);
+            if (shortRims && rhythm.inGroup && row - rimStart >= 11) {
+                // Interpolation covers at most three intervals per start, nine in any 32 rows.
+                rimStart = row;
+                rimLength = rhythm.shape < 0.5 ? 1 : 2;
+            }
             double bend = width >= 8 && slope < 0.025 ? bend(at, width) : poolBend;
             previous = at;
             table.phase[row] = (byte) (256 * rhythm.phase);
@@ -369,6 +379,28 @@ final class RiverRows {
         table.grain[row] = (byte) (grain | (int) Math.round(7 * rhythm.strength) << RiverTable.GRAIN_STRENGTH_SHIFT);
     }
 
+    /** Only a locally steep bank can need the longer test. Skip starts whose window can no longer reach this row.
+     * Stop at the first match and keep both cursors there until another bank needs them. */
+    private boolean gentleWindow(int row) {
+        if (row <= gentleThrough) return true;
+        unchecked = Math.max(unchecked, row - WINDOW);
+        while (unchecked <= row) {
+            double at = (unchecked - firstRow) * (double) RiverTable.ROW_BLOCKS;
+            double end = at + 128;
+            if (end > arc[last]) return false;
+            while (head + 1 < last && arc[head + 1] <= at) head++;
+            while (tail + 1 < last && arc[tail + 1] < end) tail++;
+            double from = lines.water[head] + portion(head, at) * ((double) lines.water[head + 1] - lines.water[head]);
+            double to = lines.water[tail] + portion(tail, end) * ((double) lines.water[tail + 1] - lines.water[tail]);
+            int start = unchecked++;
+            if (from - to < 128 * 0.008) {
+                gentleThrough = start + WINDOW;
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whether a bar of a straight reach comes out of the water here. */
     private boolean banks(int row, int kind, double w, double bend, double afterJoin, double slope, boolean cap) {
         double side = Math.abs(bend) >= 0.2 ? bend : rhythm.side;
@@ -411,6 +443,7 @@ final class RiverRows {
         table.causes[row] = (byte) (side > 0 ? outer | inner << RiverTable.CAUSE_RIGHT_SHIFT
             : inner | outer << RiverTable.CAUSE_RIGHT_SHIFT);
         int high = slopeBank ? RiverTable.BANK_AS_GROUND : marsh || outer == RiverTable.CAUSE_WATERING_PLACE ? 0 : 8;
+        if (shortRims && high == 8 && !cap && row - rimStart >= rimLength && (slope < 0.008 || gentleWindow(row))) high = RiverTable.SHORT_BANK;
         int low = slopeBank && !spit ? RiverTable.BANK_AS_GROUND : 0;
         if (cap) high = low;
         table.bankLeft[row] = (byte) (side > 0 ? high : low);

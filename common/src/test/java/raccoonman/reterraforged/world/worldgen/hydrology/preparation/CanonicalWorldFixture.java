@@ -76,6 +76,14 @@ public final class CanonicalWorldFixture {
 		return new LandmassPreparation(preset, noises, seed, availableHeap, () -> new FixtureContext(preset, noises, seed, flat(land), closed), admission);
 	}
 
+	public static LandmassPreparation preparation(Preset preset, long seed, LongSupplier availableHeap, Land land, AtomicInteger closed,
+		AdmissionCollector admission, boolean authorRills) {
+		var noises = TestContexts.noise(preset);
+		return new LandmassPreparation(preset, noises, seed, availableHeap, () -> new FixtureContext(preset, noises, seed, flat(land), closed),
+			ErosionForcing.PRODUCTION, ErosionOverrides.PRODUCTION, authorRills, FluvialPreparationRequest.Origin.OTHER,
+			FluvialPreparationRequest.freezeStrata(preset, seed), admission);
+	}
+
 	public static GeneratorContext context(Preset preset, long seed, Land land, AtomicInteger closed) {
 		return context(preset, seed, flat(land), closed);
 	}

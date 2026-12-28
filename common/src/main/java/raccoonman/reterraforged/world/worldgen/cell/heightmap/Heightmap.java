@@ -10,6 +10,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SeabedMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
@@ -290,9 +291,17 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
 
         Noise ground = PresetNoiseData.getNoise(noiseLookup, PresetTerrainTypeNoise.GROUND);
         
+        // The chain also reads the authored vertical scale when selecting its noise. Apply the gain only once.
+        float gain = WorldHeight.factor(world.properties);
+        var chainSettings = terrainSettings.mountains;
+        if (gain != 1.0F) {
+            terrainSettings.mountains = chainSettings.copy();
+            terrainSettings.mountains.verticalScale *= gain;
+            terrainSettings.volcano.verticalScale *= gain;
+        }
         var landRecipes = TerrainProvider.generateTerrain(ctx.seed, terrainSettings, regionConfig, levels, noiseLookup,
             preset.rulesVersion() >= WorldRules.MIXTURE_SCALES, preset.rulesVersion() >= WorldRules.CENTRED_VOLCANOES
-                ? new VolcanoPopulator.Placement(regionModule, general.globalHorizontalScale, world.properties.worldHeight) : null);
+			? new VolcanoPopulator.Placement(regionModule, general.globalHorizontalScale, WorldHeight.ground(world.properties)) : null);
         RegionSelector terrainRegions = new RegionSelector(landRecipes,
 			TerrainProvider.mountainRegions(landRecipes, ctx.seed, terrainSettings, ground));
         CellPopulator terrainRegionBorders = Populators.makeBorder(ctx.seed, ground, terrainSettings.plains, terrainSettings.steppe, general.globalVerticalScale);
@@ -304,17 +313,17 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
             terrainBlend = regionCrossFade;
         }
 		float variation = NoiseUtil.clamp(general.regionalMountainVariation, 0.0F, 1.0F);
-		var center = chain(mountainSeed, ground, general, terrainSettings.mountains, 0.65F);
+		var center = chain(mountainSeed, ground, general, chainSettings, gain, 0.65F);
 		CellPopulator mountains = center;
 		TerrainCeiling ceiling = null;
 		if (variation > 0.0F) {
 			Seed extra = mountainSeed.offset(719);
-			var low = chain(extra, ground, general, RegionalMountainPopulator.profile(terrainSettings.mountains, -variation),
+			var low = chain(extra, ground, general, RegionalMountainPopulator.profile(chainSettings, -variation), gain,
 				general.extendedRelief ? 0.65F + 0.20F * variation : 0.65F);
-			var high = chain(extra, ground, general, RegionalMountainPopulator.profile(terrainSettings.mountains, variation),
+			var high = chain(extra, ground, general, RegionalMountainPopulator.profile(chainSettings, variation), gain,
 				general.extendedRelief ? 0.65F - 0.25F * variation : 0.65F);
 			if (general.extendedRelief) ceiling = TerrainCeiling.make(world.properties);
-			float maximum = ceiling == null ? Math.max(0.0F, world.properties.worldHeight / (float) levels.worldHeight) : Float.POSITIVE_INFINITY;
+			float maximum = ceiling == null ? Math.max(0.0F, WorldHeight.get(world.properties) / (float) levels.worldHeight) : Float.POSITIVE_INFINITY;
 			mountains = new RegionalMountainPopulator(new RegionalMountainPopulator.Region(low, center, high), maximum);
 		}
         Continent continent = world.continent.continentType.create(ctx.seed, ctx);
@@ -381,10 +390,11 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
             preset.managesBiomes() ? terrainRegions : null, ceiling);
 	}
 	
-	private static TerrainPopulator chain(Seed seed, Noise ground, TerrainSettings.General general, TerrainSettings.Terrain terrain, float erosion) {
+	private static TerrainPopulator chain(Seed seed, Noise ground, TerrainSettings.General general, TerrainSettings.Terrain terrain, float gain, float erosion) {
 		boolean legacy = general.legacyMountainScaling;
+		float scale = legacy ? general.globalVerticalScale : general.globalVerticalScale * terrain.verticalScale;
 		return Populators.makeMountainChain(seed, ground, terrain, legacy ? 1.0F : terrain.horizontalScale * 2.25F,
-			legacy ? general.globalVerticalScale : general.globalVerticalScale * terrain.verticalScale, general.fancyMountains, legacy, erosion);
+			scale * gain, general.fancyMountains, legacy, erosion);
 	}
 
 	/** Below the land blender, neither ocean terrain nor the archipelago reads region fields. */

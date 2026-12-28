@@ -30,6 +30,11 @@ enum DryBankCut {
     /** The nearest wetted edge owns the flat. Other segments still own their seal and the valley behind it. */
     static double strip(FluvialReader r, int x, int z, int q, double t, double edge, double width,
                         double graded, int flags, BlockSample out) {
+        return strip(r, x, z, q, t, edge, width, graded, graded, flags, out);
+    }
+
+    static double strip(FluvialReader r, int x, int z, int q, double t, double edge, double width,
+                        double original, double graded, int flags, BlockSample out) {
         RiverBand.remember(r, out, q, t, edge);
         if ((out.shape & ColumnComposer.VALLEY_SIDE) != 0) {
             if (!Double.isFinite(out.sideRoof) || edge >= 10 || !Double.isFinite(out.edgeLevel)) return graded;
@@ -41,18 +46,18 @@ enum DryBankCut {
             strip.bankFloor = out.bankFloor;
             strip.water = Double.NaN;
             strip.sideCut = 0;
-            double old = stripGround(r, x, z, q, t, edge, width, out.sideRoof, flags, strip);
+            double old = stripGround(r, x, z, q, t, edge, width, original, out.sideRoof, flags, strip);
             if (Double.isFinite(strip.water)) return graded;
             out.sideRoof = Math.min(old, out.sideRoof);
             if (out.sideRoof >= graded) return graded;
             out.sideCut += graded - out.sideRoof;
             return out.sideRoof;
         }
-        return stripGround(r, x, z, q, t, edge, width, graded, flags, out);
+        return stripGround(r, x, z, q, t, edge, width, original, graded, flags, out);
     }
 
     private static double stripGround(FluvialReader r, int x, int z, int q, double t, double edge, double width,
-                                      double graded, int flags, BlockSample out) {
+                                      double original, double graded, int flags, BlockSample out) {
         if (edge >= 7 && width >= 18) {
             if (edge >= 40 || edge >= RiverSection.sideReach(r, q, width)
                 || out.entrenched >= 0 || out.cliffBand || (flags & StoredForm.WALL) != 0
@@ -106,13 +111,15 @@ enum DryBankCut {
                 return toe(graded - cut, level, out);
             }
         }
-        double a = stripWidth(table, i, right, width), b = stripWidth(table, j, right, width);
+        // Use the surface entering the section. Its own cut may already have taken the crest below the threshold.
+        int rim = RiverTable.rimHeight(r.rp.shortRims, original - level);
+        double a = stripWidth(table, i, right, width, rim), b = stripWidth(table, j, right, width, rim);
         double span = a + RiverSection.sectionShare(at - i) * (b - a);
         if ((nearest == i ? a : b) == 0 || edge >= span + limit) return graded;
         int cause = table.causes[nearest] >> shift & 15;
         boolean watering = cause == RiverTable.CAUSE_WATERING_PLACE;
         boolean beach = cause == RiverTable.CAUSE_BAR || width < 8;
-        double rise = beach || watering ? 0 : (right ? table.bankRight : table.bankLeft)[nearest] * RiverTable.FINE_BLOCKS;
+        double rise = beach || watering ? 0 : RiverTable.bank(right ? table.bankRight : table.bankLeft, nearest, rim) * RiverTable.FINE_BLOCKS;
         // Limit only the additional beach cut. Restoring the valley excavation would leave a wall at the water.
         double back = edge < span ? 0 : 1 + edge - span;
         double cut = Math.max(0, Math.min(graded - (level + rise), limit) - back);
@@ -177,8 +184,8 @@ enum DryBankCut {
         return Math.max(level, ground);
     }
 
-    static double stripWidth(RiverTable table, int row, boolean right, double width) {
-        int bank = (right ? table.bankRight : table.bankLeft)[row] & 255;
+    static double stripWidth(RiverTable table, int row, boolean right, double width, int rim) {
+        int bank = RiverTable.bank(right ? table.bankRight : table.bankLeft, row, rim);
         int shift = right ? RiverTable.CAUSE_RIGHT_SHIFT : 0;
         int cause = table.causes[row] >> shift & 15;
         if (bank > 8 || cause == RiverTable.CAUSE_SCAR || cause == RiverTable.CAUSE_SLUMP

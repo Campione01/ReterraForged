@@ -146,22 +146,31 @@ class RiverTableTest {
     void placementMarksFollowTheStoredTableAcrossOppositeProperties(@TempDir Path directory) throws Exception {
         var plain = ReleasedReadingTest.landmass();
         var store = store(directory);
-        for (var piece : List.of(RiverPieces.TYPES, RiverPieces.SURFACE, RiverPieces.PLANTS, RiverPieces.SIDES, RiverPieces.POOL_LIPS)) {
+        assertEquals(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, RiverLine.WRITER);
+        for (var piece : List.of(RiverPieces.TYPES, RiverPieces.SURFACE, RiverPieces.PLANTS, RiverPieces.SIDES, RiverPieces.POOL_LIPS,
+                RiverPieces.LAKES, RiverPieces.BAY_GRASS, RiverPieces.SHORT_RIMS)) {
             System.setProperty("rtf.fluvial." + piece.key(), "true");
         }
         var all = write(store, RiverTable.lay(plain));
         System.setProperty("rtf.fluvial.sides", "false");
         System.setProperty("rtf.fluvial.poolLips", "false");
+        System.setProperty("rtf.fluvial.bayGrass", "false");
+        System.setProperty("rtf.fluvial.shortRims", "false");
         var plants = write(store, RiverTable.lay(plain));
         System.setProperty("rtf.fluvial.plants", "false");
         var restored = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, all.raster(), all.vectors());
         assertTrue(restored.header.read.riverPlants && restored.header.read.valleySides && restored.header.read.poolLips);
+        assertTrue(restored.header.read.bayGrass && restored.header.read.shortRims);
+        System.setProperty("rtf.fluvial.bayGrass", "true");
+        System.setProperty("rtf.fluvial.shortRims", "true");
         System.setProperty("rtf.fluvial.sides", "true");
         System.setProperty("rtf.fluvial.poolLips", "true");
         var without = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, plants.raster(), plants.vectors());
         assertTrue(without.header.read.riverPlants);
         assertFalse(without.header.read.valleySides);
         assertFalse(without.header.read.poolLips);
+        assertFalse(without.header.read.bayGrass);
+        assertFalse(without.header.read.shortRims);
         assertFalse(plain.header.read.extendedPlacement());
         assertThrows(IllegalArgumentException.class, () -> new ReadParameters().set("riverPlants", "2"));
         assertThrows(IllegalArgumentException.class, () -> new ReadParameters().set("poolLips", "2"));

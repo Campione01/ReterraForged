@@ -100,7 +100,8 @@ public final class StoredWorldExpressionTest {
 		Map.entry(StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "ef5f17674ff019602c66e0850d89e14db9b4e0132cb7309414ab02f62e5db75c"),
 		Map.entry(StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "c284fea3f4b2e041ed6ed7a377afd18bd9ae61114c867ba08fa3e8b0b28ebb21"),
 		Map.entry(StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "7133adecb7c1ad7d0338b5accc42ebe91c90688fef09cb9e9ba5e3e1b0b001b3"),
-		Map.entry(StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "b89230219a639f7070eb97a0cb66c6f607c88e94f57a81c3198c5a6972b7962b"));
+		Map.entry(StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "b89230219a639f7070eb97a0cb66c6f607c88e94f57a81c3198c5a6972b7962b"),
+		Map.entry(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, "47b822afba1fb225d07eef371ef0140e40e356b9a31701add0381edaa525e3ed"));
 	// Keep the historical LEGACY expression immutable. The same verified payload
 	// rekeyed for the current reader uses the SECTION expression.
 	private static final Map<Integer, String> OVERLAY_SHA256 = Map.of(
@@ -111,7 +112,8 @@ public final class StoredWorldExpressionTest {
 		StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
-		StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
+		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
 	private static final String BUMP = "bump PROD_ALGORITHM_VERSION first, then regenerate: ";
 	private static final int STORE_VERSION_OFFSET = 2 * Integer.BYTES;

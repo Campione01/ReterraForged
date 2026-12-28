@@ -56,6 +56,7 @@
 		"MixinEndPortalBlock",
 		"MixinServerPlayerTeleport",
 		"MixinPlayerConnectionTeleport",
+		"MixinEdgeTravel",
 		"MixinTeleportCommand",
 		"MixinBiomeSource",
 		"MixinServerLevel",
@@ -110,6 +111,8 @@
 		"MixinCreateWorldScreen",
 		"MixinMinecraftWorldLoad",
 		"MixinMinecraftFrameTiming",
+		"MixinLocalPlayerEdge",
+		"MixinEdgeVehicleCorrection",
 		"MixinIntegratedServer"
   	],
   	"server": [
