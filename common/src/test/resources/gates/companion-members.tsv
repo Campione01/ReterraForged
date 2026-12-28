@@ -1,4 +1,17 @@
 # Members of ReTerraForged that companion mods use or hook, private ones included: class, member, descriptor, kind.
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain			class
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain	DRY	B	field
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain	LAKE	B	field
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain	RIVER	B	field
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain	SEA	B	field
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain	NO_WATER	I	field
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain	sample	(Lnet/minecraft/server/level/ServerLevel;IIIII)Lraccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid;	method
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid			class
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid	<init>	([I[I[B[Lnet/minecraft/core/Holder;)V	ctor
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid	biomes	()[Lnet/minecraft/core/Holder;	method
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid	floorY	()[I	method
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid	kind	()[B	method
+raccoonman/reterraforged/compat/roadweaver/RoadWeaverTerrain$Grid	waterY	()[I	method
 raccoonman/reterraforged/concurrent/Resource			class
 raccoonman/reterraforged/concurrent/SimpleResource	<init>	(Ljava/lang/Object;Ljava/util/function/Consumer;)V	ctor
 raccoonman/reterraforged/concurrent/ThreadPools	<clinit>	()V	method
@@ -325,6 +338,7 @@ raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	at	(IILraccoonman
 raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	dirtOn	(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;	method
 raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	of	(Lraccoonman/reterraforged/world/worldgen/GeneratorContext;)Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion;	method
 raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	spares	(Lnet/minecraft/core/Holder;)Z	method
+raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion	surfaceAt	(Lraccoonman/reterraforged/world/worldgen/cell/Cell;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Ljava/util/function/IntFunction;)Lnet/minecraft/world/level/block/state/BlockState;	method
 raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	DIRT	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field
 raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	KEEP	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field
 raccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground	ROCK	Lraccoonman/reterraforged/world/worldgen/feature/SurfaceErosion$Ground;	field

@@ -43,13 +43,19 @@ public final class HigherTopProbe {
 		NoiseRowsProbe.registerFunctions();
 		var vanilla = VanillaRegistries.createLookup();
 		var original = TestContexts.withRules(read("RTF_OWNER_PRESET"), WorldRules.LARGE_LANDMASSES);
-		var chosen = read("RTF_HEIGHT_1216").forNewWorld();
+		var chosen = withAir(read("RTF_HEIGHT_1216"));
 		var x = TestContexts.withRules(read("RTF_HEIGHT_PRESET"), WorldRules.LARGE_LANDMASSES);
-		var higher = x.forNewWorld();
+		var higher = withAir(x);
 		for (int seed : new int[]{42, 22}) {
 			compare("owner", original, chosen, seed, vanilla, report);
 			compare("X", x, higher, seed, vanilla, report);
 		}
+	}
+
+	private static Preset withAir(Preset preset) {
+		var saved = TestContexts.withRules(preset.copy(), WorldRules.EXTRA_AIR);
+		saved.world().properties.airSections = 12;
+		return saved;
 	}
 
 	private static Preset read(String name) throws IOException {

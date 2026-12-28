@@ -19,11 +19,22 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
-public record Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDistance, Levels levels, ClimateModule biomeNoise) {
+public record Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDistance, Levels levels, ClimateModule biomeNoise,
+		@Nullable ClimateModule.Batch batch) {
 	private static final float EDGE_BLEND = 0.4F;
 
+	public Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDistance, Levels levels, ClimateModule biomeNoise) {
+		this(randomSeed, offsetX, offsetZ, offsetDistance, levels, biomeNoise, null);
+	}
+
+	public Climate withBatch(ClimateModule.Batch batch) {
+		return new Climate(randomSeed, offsetX, offsetZ, offsetDistance, levels, biomeNoise, batch);
+	}
+
 	public void apply(Cell cell, float x, float z, boolean applyClimate) {
-		this.biomeNoise.apply(cell, x, z, x, z, true);
+		int index = batch == null ? 0 : batch.next();
+		if (batch == null || cell.terrain == TerrainType.MUSHROOM_FIELDS) this.biomeNoise.apply(cell, x, z, x, z, true);
+		else batch.apply(cell, index, x, z);
 		if (this.submergeCoast(cell)) return;
 		if (cell.biomeRegionEdge < EDGE_BLEND || cell.terrain == TerrainType.MOUNTAIN_CHAIN) {
 			float distance = this.offsetAt(cell.biomeRegionEdge);
@@ -33,6 +44,8 @@ public record Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDi
 			float oz = z;
 			x += dx;
 			z += dz;
+			// The second pass only writes the same place's climate when neither coordinate moved.
+			if (batch != null && x == ox && z == oz && batch.usesPlaces()) return;
 			this.biomeNoise.apply(cell, x, z, ox, oz, false);
 		}
 	}

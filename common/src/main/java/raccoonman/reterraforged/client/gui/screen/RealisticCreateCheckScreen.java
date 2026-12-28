@@ -30,6 +30,7 @@ public final class RealisticCreateCheckScreen extends Screen {
 	private final RealisticCreateCheck.Job job;
 	private final Runnable cancel;
 	private final Component note;
+	private Button cancelButton;
 	private List<String> noteLines = List.of();
 	private RealisticCard.Box card = new RealisticCard.Box(0, 0, 0, 0, 0);
 	private final FluvialProgressBar.Smooth smooth = new FluvialProgressBar.Smooth();
@@ -38,7 +39,8 @@ public final class RealisticCreateCheckScreen extends Screen {
 		super(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_CREATE_CHECK_TITLE));
 		this.job = job;
 		this.cancel = cancel;
-		this.note = Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_CREATE_CHECK_NOTE);
+		// At final import vanilla has already discarded the Create World screen and its settings.
+		this.note = job.key() == null ? Component.empty() : Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_CREATE_CHECK_NOTE);
 	}
 
 	public RealisticCreateCheck.Job job() {
@@ -57,14 +59,14 @@ public final class RealisticCreateCheckScreen extends Screen {
 	protected void init() {
 		Locale locale = RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected());
 		int cap = RealisticRefusalScreen.columnCap(this.width);
-		this.noteLines = RealisticRefusalScreen.paragraph(this.note.getString(), this.font::width, cap, locale);
+		this.noteLines = this.job.key() == null ? List.of() : RealisticRefusalScreen.paragraph(this.note.getString(), this.font::width, cap, locale);
 		int widest = Math.max(this.font.width(outlineFiles(888, 888)), this.font.width(landmasses(888, 888)));
 		for (String line : this.noteLines) {
 			widest = Math.max(widest, this.font.width(line));
 		}
 		int column = RealisticCard.column(widest, this.font.width(this.title), cap);
 		this.card = RealisticCard.place(this.width, this.height, column, bodyHeight(this.noteLines.size(), this.font.lineHeight));
-		this.addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, (button) -> this.cancel.run())
+		this.cancelButton = this.addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, (button) -> this.cancel.run())
 			.bounds(this.width / 2 - 100, this.card.buttonsY(), 200, RealisticCard.BUTTON_HEIGHT).build());
 	}
 
@@ -76,6 +78,7 @@ public final class RealisticCreateCheckScreen extends Screen {
 
 	@Override
 	public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+		this.cancelButton.active = this.job.cancellable();
 		super.render(graphics, mouseX, mouseY, partialTick);
 		this.draw(FluvialCanvas.of(graphics, this.font), Util.getMillis());
 	}
@@ -102,6 +105,12 @@ public final class RealisticCreateCheckScreen extends Screen {
 	@Override
 	public Component getNarrationMessage() {
 		return CommonComponents.joinForNarration(this.title, this.note);
+	}
+
+	@Override
+	public void removed() {
+		if (this.job.key() == null) this.job.cancel();
+		super.removed();
 	}
 
 	@Override

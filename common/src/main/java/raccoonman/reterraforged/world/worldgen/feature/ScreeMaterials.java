@@ -1,9 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.feature;
 
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
+import com.google.common.collect.MapMaker;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -33,7 +33,7 @@ public final class ScreeMaterials {
 	/** A value of its own for each block. */
 	private final Noise grain;
 	/** The biomes asked so far, and whether moss grows in them. */
-	private final Map<Biome, Boolean> mossyBiomes = new ConcurrentHashMap<>();
+	private final Map<Biome, Boolean> mossyBiomes = new MapMaker().weakKeys().makeMap();
 
 	/** Whoever has a {@link GeneratorContext} asks that. @param seed that of the surface settings */
 	public ScreeMaterials(int seed) {

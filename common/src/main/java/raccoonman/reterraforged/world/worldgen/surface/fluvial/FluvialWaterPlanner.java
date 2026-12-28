@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan.Role;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 
 /**
  * Plans the fluvial water of one chunk using the game's fluid rules. Where the REALISTIC snow policy keeps a settled ice cap
@@ -247,6 +248,7 @@ public final class FluvialWaterPlanner {
 		if (hasRills) {
 			repairUnfedRills(settler, freezes, columns, landform, sizeX, sizeZ, originX, originZ, minBlockX, minBlockZ);
 		}
+		BrookPools pools = null;
 		for (int z = 0; z < CHUNK_SIZE; z++) {
 			for (int x = 0; x < CHUNK_SIZE; x++) {
 				int index = (x + reach[0] + 1) + (z + reach[1] + 1) * sizeX;
@@ -284,17 +286,27 @@ public final class FluvialWaterPlanner {
 						profile[y - bed[index] - 1] = settler.get(index, y);
 					}
 					// Flowing water can later become a source, so keep the same weather decision at its generated top.
-					boolean iceCap = profile[profile.length - 1] == WaterPlan.ICE;
+					int last = profile.length - 1;
+					boolean iceCap = profile[last] == WaterPlan.ICE;
 					int blockX = minBlockX + x, blockZ = minBlockZ + z;
 					Column sampled = columns.at(blockX, blockZ);
-					boolean openChannel = sampled.riverSurface() && !iceCap;
 					if (rill && sampled.legacyRill()) {
 						plan.keepLiquid(column);
-					} else if (!rill && (sampled.mouthWater() || (iceCap || freezer.freezes(blockX, top, blockZ))
-							&& (openChannel || !freezer.keepsIce(blockX, top, blockZ, landform[index], sampled.lakeLandBiome())))) {
-						plan.keepLiquid(column);
-						if (iceCap) {
-							profile[profile.length - 1] = profile.length == 1 ? WaterPlan.SOURCE_OVER_UNCHANGED_BED : WaterPlan.SOURCE;
+					} else if (!rill && (sampled.mouthWater() || iceCap || freezer.freezes(blockX, top, blockZ))) {
+						// Only the exposed, settled source may change. Keep the falling sheet and its supply.
+						boolean brook = levels.riverFaceCover && sampled.brook() && (iceCap || profile[last] == WaterPlan.SOURCE)
+							&& FluvialFreezePolicy.keepsChannelIce(true, top, columns, blockX, blockZ);
+						boolean snow = !sampled.mouthWater() && (brook || iceCap || !sampled.riverSurface())
+							&& freezer.keepsIce(blockX, top, blockZ, landform[index], sampled.lakeLandBiome());
+						if (snow && brook) {
+							if (pools == null) pools = new BrookPools(columns, minBlockX, minBlockZ);
+							profile[last] = pools.cap(blockX, blockZ, sampled, profile[last], last == 0);
+						}
+						if (!snow || sampled.riverSurface() && profile[last] != WaterPlan.ICE) {
+							plan.keepLiquid(column);
+							if (profile[last] == WaterPlan.ICE) {
+								profile[last] = last == 0 ? WaterPlan.SOURCE_OVER_UNCHANGED_BED : WaterPlan.SOURCE;
+							}
 						}
 					}
 					plan.setWater(column, bed[index], surface[index], landform[index], type);
@@ -981,8 +993,17 @@ public final class FluvialWaterPlanner {
 	}
 
 	record Column(int top, int bed, byte landform, @Nullable Biome lakeLandBiome, Role role, boolean mouthWater,
-			boolean riverSurface, boolean smallPool) {
-		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null, Role.CREEK, false, false, false);
+			byte reach, boolean smallPool) {
+		private static final byte NO_RIVER = -1;
+		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null, Role.CREEK, false, NO_RIVER, false);
+
+		boolean riverSurface() {
+			return this.reach != NO_RIVER;
+		}
+
+		boolean brook() {
+			return this.riverSurface() && (this.reach & RiverDeposit.LARGE) == 0;
+		}
 
 		boolean legacyRill() {
 			return FluvialLandform.isRill(this.landform) && this.role == Role.CREEK;
@@ -1029,7 +1050,8 @@ public final class FluvialWaterPlanner {
 			boolean riverSurface = cell.fluvialSurface() && cell.fluvialLandform == FluvialLandform.CHANNEL;
 			return new Column(top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform, cell.fluvialLakeLandBiome,
 				cell.fluvialRill == null ? Role.CREEK : cell.fluvialRill.role(), cell.fluvialMouthWater(),
-				riverSurface, riverSurface && FluvialFreezePolicy.smallPool(cell));
+				riverSurface ? (byte) (cell.fluvialReach & (RiverDeposit.AXIS | RiverDeposit.LARGE)) : Column.NO_RIVER,
+				riverSurface && FluvialFreezePolicy.smallPool(cell));
 		}
 
 		Column at(int x, int z) {

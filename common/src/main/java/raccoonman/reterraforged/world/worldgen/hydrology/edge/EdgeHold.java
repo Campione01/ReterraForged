@@ -16,6 +16,12 @@ final class EdgeHold implements AutoCloseable {
 	private final Consumer<ChunkPos> add, remove;
 	private final @Nullable Predicate<ChunkPos> pending;
 	private boolean corrected;
+	private @Nullable HoldLog log;
+	private boolean lost;
+
+	void begin(HoldLog log) { this.log = log; }
+
+	void lost() { this.lost = true; }
 
 	EdgeHold(Consumer<ChunkPos> add, Consumer<ChunkPos> remove, @Nullable Predicate<ChunkPos> pending) {
 		this.add = add;
@@ -31,7 +37,10 @@ final class EdgeHold implements AutoCloseable {
 	boolean poll(boolean canLoad, Predicate<ChunkPos> rivers, Consumer<ChunkPos> announce) {
 		if (canLoad != (this.pending != null)) return false;
 		int before = this.held.size();
-		if (!retain(this.pending != null ? this.pending : rivers)) return false;
+		if (!retain(this.pending != null ? this.pending : rivers)) {
+			end(this.lost ? HoldLog.End.LOST : HoldLog.End.READY);
+			return false;
+		}
 		if (this.held.size() != before) announce.accept(this.held.iterator().next());
 		return true;
 	}
@@ -61,5 +70,15 @@ final class EdgeHold implements AutoCloseable {
 		return true;
 	}
 
-	@Override public void close() { retain(chunk -> false); }
+	void end(HoldLog.End reason) {
+		if (this.log != null) {
+			this.log.end(reason);
+			this.log = null;
+		}
+	}
+
+	@Override public void close() {
+		retain(chunk -> false);
+		end(HoldLog.End.LOST);
+	}
 }

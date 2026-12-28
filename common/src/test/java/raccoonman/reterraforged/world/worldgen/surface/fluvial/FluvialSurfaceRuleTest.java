@@ -71,6 +71,23 @@ class FluvialSurfaceRuleTest {
 	}
 
 	@Test
+	void aDirtFaceKeepsItsGrassCapAndRockWhileDressingOnlyTheExposedEarth() {
+		var dirt = Blocks.DIRT.defaultBlockState();
+		var turf = Blocks.GRASS_BLOCK.defaultBlockState();
+		var stone = Blocks.STONE.defaultBlockState();
+		var rule = new FluvialSurfaceRule((x, y, z) -> y == 83 ? turf : y == 81 ? stone : dirt,
+			stone, new RealisticFluvialOverlay(List.of(), UNITS), LEVELS, (cell, x, z) -> {
+				cell.height = LEVELS.scale(83);
+				cell.fluvialFlags = Cell.BLUFF;
+				cell.fluvialClass = ColumnClass.earthFace(3);
+			});
+		assertSame(turf, rule.tryApply(1, 83, 3));
+		assertTrue(rule.tryApply(1, 82, 3) != dirt);
+		assertSame(stone, rule.tryApply(1, 81, 3));
+		assertSame(dirt, rule.tryApply(1, 80, 3));
+	}
+
+	@Test
 	void aWholeColumnReadsOneFaceAndUnderwaterSandDoesNotAskForTheBankBiome() {
 		var registry = biomes(List.of(Biomes.PLAINS, Biomes.WOODED_BADLANDS, Biomes.SNOWY_BEACH));
 		int[] reads = new int[2];

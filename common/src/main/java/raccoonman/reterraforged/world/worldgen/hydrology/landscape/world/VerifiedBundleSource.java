@@ -22,18 +22,34 @@ final class VerifiedBundleSource implements WorldFluvialRepositoryLoader.BundleS
 	private static final int RETAINED_BYTES = 4 << 20;
 
 	private final WorldFluvialRepositoryLoader.BundleSource source;
+	private final boolean requireNames;
 	private final Map<String, Frame> frames = new HashMap<>();
 	private int available = RETAINED_BYTES;
 
 	VerifiedBundleSource(WorldFluvialRepositoryLoader.BundleSource source) {
 		this.source = source;
+		this.requireNames = false;
 	}
 
-	private record Frame(long length, ArtifactFingerprint digest, @Nullable byte[] bytes) {}
+	record Frame(long length, ArtifactFingerprint digest, @Nullable byte[] bytes) {}
+
+	/** Only digests cross the boundary between the temporary packs and the world's live resources. */
+	VerifiedBundleSource(WorldFluvialRepositoryLoader.BundleSource source, Map<String, Frame> checked) {
+		this.source = source;
+		this.requireNames = true;
+		this.available = 0;
+		this.frames.putAll(checked);
+	}
+
+	Map<String, Frame> proofs() {
+		return Map.copyOf(this.frames);
+	}
 
 	@Override
 	public @Nullable Set<String> names() throws IOException {
-		return this.source.names();
+		var names = this.source.names();
+		if (names == null && this.requireNames) throw new IOException("Missing selected datapack file list");
+		return names;
 	}
 
 	@Override

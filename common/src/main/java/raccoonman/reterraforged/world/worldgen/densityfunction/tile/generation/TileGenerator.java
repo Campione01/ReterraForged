@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGround;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
 import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.climate.ClimateModule;
 import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
@@ -37,7 +38,9 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileStarts;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.BeachPatch;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.DesertBank;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverCover;
 
 public class TileGenerator {
 	/** The cells of this many tiles wait for the next ones. That is about how many are open at a time: a finished tile gives its cells back. */
@@ -385,13 +388,14 @@ public class TileGenerator {
 			for (int cZ = chunkZ; cZ < maxZ; cZ++) {
 				for (int cX = chunkX; cX < maxX; cX++) {
 					lane.sample(tile.getChunkWriter(cX, cZ), zoomed, zoom, translateX, translateZ);
+					Heightmap climate = lane.locateClimate(this.heightmap);
 					Rivermap rivers = null;
 					for (int i = 0; i < lane.cells.length; i++) {
 						float worldX = lane.x[i], worldZ = lane.z[i];
 						Cell cell = lane.cells[i];
 						boolean owned = overlay != null && overlay.owns(worldX, worldZ);
 						rivers = shape(this.heightmap, overlay, cell, worldX, worldZ, owned, scratch, rivers);
-						this.heightmap.applyClimate(cell, worldX, worldZ, true);
+						climate.applyClimate(cell, worldX, worldZ, true);
 						if (owned) FluvialMarks.afterClimate(overlay, cell, this.heightmap, worldX, worldZ);
 					}
 				}
@@ -423,9 +427,17 @@ public class TileGenerator {
 		private final Cell[] cells = new Cell[16 * 16];
 		private final float[] x = new float[cells.length], z = new float[cells.length];
 		private final TerrainBatch batch;
+		private final ClimateModule.Batch climate;
+		private final Heightmap climateView;
 
 		ChunkTerrain(Heightmap heightmap) {
 			this.batch = heightmap.terrainBatch(this.cells.length);
+			this.climate = heightmap.climate().biomeNoise().batch(this.cells.length);
+			this.climateView = climate == null ? heightmap : heightmap.withClimateBatch(climate);
+		}
+
+		Heightmap locateClimate(Heightmap heightmap) {
+			return climate != null && batch.locate(climate, x, z, cells.length) ? climateView : heightmap;
 		}
 
 		void sample(Chunk chunk, boolean zoomed, float zoom, float translateX, float translateZ) {
@@ -486,8 +498,9 @@ public class TileGenerator {
 		int originZ = tile.getBlockZ() - size.border();
 		boolean changed = false;
 		Object scratch = tile instanceof PreviewFrame frame ? frame.scratch.get(overlay) : overlay.newScratch();
-		SideSteps steps = zoomed ? null : SideSteps.tile(scratch, cells, size.total(), originX, originZ, this.heightmap.levels().worldHeight);
+		SideSteps steps = zoomed ? null : SideSteps.tile(scratch, cells, size.total(), originX, originZ, this.heightmap.levels());
 		DesertBank bank = null;
+		BeachPatch beach = null;
 		for (int z = 0; z < size.total(); z++) {
 			for (int x = 0; x < size.total(); x++) {
 				int blockX = originX + x;
@@ -499,6 +512,10 @@ public class TileGenerator {
 					if (steps != null) steps.column(index);
 					Cell cell = cells[index];
 					changed |= this.marksShores ? overlay.composeWithShores(cell, worldX, worldZ, scratch) : overlay.compose(cell, worldX, worldZ, scratch);
+					if (!zoomed && this.heightmap.levels().riverFaceCover && RiverCover.needsPatch(cell)) {
+						if (beach == null) beach = new BeachPatch();
+						beach.add(index);
+					}
 					if (!zoomed && RiverDeposit.oasis(cell.fluvialReach) && cell.fluvialSurface() && cell.fluvialRill == null) {
 						if (bank == null) bank = new DesertBank();
 						bank.add(index);
@@ -507,6 +524,7 @@ public class TileGenerator {
 			}
 		}
 		if (!zoomed) SideSteps.finish(scratch);
+		if (beach != null) beach.finish(cells, size.total(), this.heightmap.levels());
 		if (bank != null) bank.finish(cells, size.total());
 		if (changed) {
 			this.filters.reapplyRequiredFilters(tile);

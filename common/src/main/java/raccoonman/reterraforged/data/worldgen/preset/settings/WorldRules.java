@@ -56,8 +56,12 @@ public final class WorldRules {
 	public static final int LARGE_LANDMASSES = 4;
 	/** The world can have a mountain scale reference and space above its highest terrain. */
 	public static final int EXTRA_AIR = 5;
+	/** River banks, their biome strips, exposed riffles and the ice between falls. */
+	public static final int RIVER_FACE_COVER = 6;
+	/** World height specifies only the first unavailable Y. */
+	public static final int PLAIN_HEIGHT = 6;
 	/** What a new world gets. A rule with a higher number applies in no world. */
-	public static final int CURRENT = EXTRA_AIR;
+	public static final int CURRENT = RIVER_FACE_COVER;
 	/** Refuses the world of a later version in words the log can show: the game itself only says that a data pack failed to load. */
 	static final Codec<Integer> CODEC = Codec.INT.validate(number -> {
 		if (number > CURRENT) {

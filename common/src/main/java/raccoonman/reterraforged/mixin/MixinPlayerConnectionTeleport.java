@@ -121,7 +121,7 @@ abstract class MixinPlayerConnectionTeleport implements ServerEdge.Owner {
 	private void reterraforged$holdConnectionTeleport(double x, double y, double z, float yaw, float pitch,
 			Set<RelativeMovement> relatives, CallbackInfo callback) {
 		if (this.reterraforged$positionCorrection) return;
-		ServerEdge.release(this);
+		ServerEdge.teleported(this);
 		var connection = (ServerGamePacketListenerImpl) (Object) this;
 		var player = connection.player;
 		var target = player.serverLevel();

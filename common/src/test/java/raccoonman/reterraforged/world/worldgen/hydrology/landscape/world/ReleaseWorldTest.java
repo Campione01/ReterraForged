@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -18,6 +19,7 @@ import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -30,18 +32,36 @@ import org.junit.jupiter.params.provider.ValueSource;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.RegistryAccess;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.test.TestJvm;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CanonicalSettingsFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassEntry;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.OlderBuildFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreLandmasses;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoreSteps;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredFormReaders;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBandTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup;
 
@@ -74,6 +94,118 @@ class ReleaseWorldTest {
 			assertRead(session, preset, noises);
 		}
 		assertEquals(before, WorldFluvialRepositoryLoaderTest.tree(world), "a world that is only read must not change");
+	}
+
+	/** Read the two archived islands without asking for the third, unexplored one. */
+	@ParameterizedTest
+	@ValueSource(ints = { StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION })
+	void releasedLandmassesReadWithoutExploring(int producer) throws Exception {
+		boolean deltas = producer == StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
+		String root = deltas ? ReleaseWorldFixture.DELTAS : ReleaseWorldFixture.COMPACT;
+		Path world = Files.createDirectory(this.temp.resolve("world"));
+		ReleaseWorldFixture.unpack(world, root);
+		var before = WorldFluvialRepositoryLoaderTest.tree(world);
+		var preset = ReleaseWorldFixture.decode(JsonParser.parseString(ReleaseWorldFixture.resource(root + ReleaseWorldFixture.PRESET)));
+		assertEquals(deltas ? WorldRules.SURFACE_SETTINGS : WorldRules.ORIGINAL, preset.rulesVersion());
+		var noises = ReleaseWorldFixture.noises(preset);
+		try (var session = ReleaseWorldFixture.open(world, preset, noises, ignored -> {})) {
+			assertEquals(producer, session.store().world().prodAlgorithmVersion());
+			var stored = entries(session.store());
+			assertEquals(2, stored.size());
+			for (var entry : stored.values()) assertEquals(producer, entry.storedForm().prodAlgorithmVersion());
+			if (deltas) {
+				assertEquals(ReleaseWorldFixture.resource(root + ReleaseWorldFixture.COLUMNS).lines().toList(),
+					ReleaseWorldFixture.oldTile(session.overlay(), preset, noises));
+			} else {
+				assertRead(session, preset, noises, producer, root);
+			}
+			assertTrue(session.overlay().stats().flights().stream().allMatch(flight -> flight.result().equals("RECALLED")));
+		}
+		assertEquals(before, WorldFluvialRepositoryLoaderTest.tree(world));
+	}
+
+	/** A drawn river in a rules 5 world. Compare its original columns to the ones served by each producer's file reader. */
+	@ParameterizedTest
+	@ValueSource(ints = { StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION,
+		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION })
+	void storedRiversKeepTheirPlacement(int producer) throws Exception {
+		var preset = TestContexts.withRules(preset(), WorldRules.EXTRA_AIR);
+		checkStoredRiver(producer, preset, preset);
+	}
+
+	@Test
+	void devThreeKeepsTheAirAndMountainReferenceOfItsSavedRiver() throws Exception {
+		var original = TestContexts.withRules(preset(), WorldRules.EXTRA_AIR);
+		var properties = original.world().properties;
+		properties.worldHeight = 1536;
+		properties.airSections = 16;
+		properties.heightReference = 1024;
+		var saved = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, original).getOrThrow();
+		var reopened = ReleaseWorldFixture.decode(saved).copy();
+		assertEquals(WorldRules.EXTRA_AIR, reopened.rulesVersion());
+		assertEquals(1792, WorldHeight.get(reopened.world().properties));
+		assertEquals(1.5F, WorldHeight.factor(reopened.world().properties));
+		checkStoredRiver(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, original, reopened);
+		assertEquals(saved.toString(), Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, reopened).getOrThrow().toString());
+	}
+
+	private void checkStoredRiver(int producer, Preset preset, Preset reopened) throws Exception {
+		var identity = FluvialRepository.Identity.ofWorld(preset, ReleaseWorldFixture.SEED, producer);
+		assertEquals(identity, FluvialRepository.Identity.ofWorld(reopened, ReleaseWorldFixture.SEED, producer));
+		var river = RiverBandTest.table(RiverBandTest.straight(16));
+		var h = river.header;
+		var read = ReadParameters.stored();
+		read.riverTable = read.riverSurface = read.valleySides = read.riverPlants = read.lakeEnds = true;
+		read.poolLips = producer >= StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION;
+		read.bayGrass = read.shortRims = producer >= StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION;
+		var header = new StoredForm.Header(StoredFormFiles.STORED_FORM_VERSION, h.originX, h.originZ, h.spacing, h.width, h.height, identity.seaLevel(), read);
+		var form = new StoredForm(header, river.tiles, river.vectors);
+		var details = StoreLandmasses.details(0, form);
+		String id = details.domainId();
+		var files = OlderBuildFiles.write(this.temp, identity, id, ArtifactFingerprint.hashUtf8("drawn river"), form, producer);
+		var entry = OlderBuildFiles.explore(this.temp, identity.inputFingerprint(), id, files, details.nodeBudget(), details.coarseLand(),
+			details.enclosed(), details.riverContinents(), null);
+		var before = WorldFluvialRepositoryLoaderTest.tree(this.temp);
+		var artifacts = HydrologyArtifactStore.at(this.temp, LandmassStore.LIMITS, HydrologyArtifactCodecs.production(), CompressionCodec.NONE,
+			HydrologyArtifactStore.Mode.WORLD);
+		var reader = StoredFormReaders.require(id, entry.storedForm().storedFormVersion(), entry.storedForm().prodAlgorithmVersion());
+		var keys = files.keys();
+		Path raster = this.temp.resolve(keys.raster().fileName());
+		var verified = reader.verifyContent(artifacts, raster, keys.raster(), keys.vectors());
+		var opened = reader.open(artifacts, raster, verified.raster(), entry, 4, HydrologyParallelism.direct());
+		try (var original = new FluvialReader(form); var restored = opened.reader()) {
+			assertEquals(read.asMap(), restored.header().read.asMap());
+			var box = entry.ownedBox();
+			var drawn = new RealisticFluvialOverlay.Island(original, box.minX(), box.minZ(), box.maxX(), box.maxZ(), entry.riverContinents());
+			var noises = ReleaseWorldFixture.noises(preset);
+			var expected = riverColumns(preset, noises, drawn, identity.unitsPerNormalized());
+			var actual = riverColumns(reopened, noises, opened, identity.unitsPerNormalized());
+			assertEquals(expected.size(), actual.size());
+			for (int i = 0; i < expected.size(); i++) assertEquals(expected.get(i), actual.get(i));
+		}
+		assertEquals(before, WorldFluvialRepositoryLoaderTest.tree(this.temp));
+	}
+
+	private static List<String> riverColumns(Preset preset, HolderGetter<Noise> noises, RealisticFluvialOverlay.Island island, int units) {
+		var context = context(preset, noises, new RealisticFluvialOverlay(List.of(island), units));
+		try {
+			var columns = new ArrayList<String>();
+			var cell = new Cell();
+			int channel = 0, bank = 0;
+			for (int z = 180; z <= 220; z++) {
+				for (int x = 80; x <= 280; x++) {
+					context.lookup.applyCell(cell.reset(), x, z, true, true);
+					if (cell.fluvialLandform == FluvialLandform.CHANNEL) channel++;
+					if (cell.fluvialLandform == FluvialLandform.BANK) bank++;
+					columns.add(x + " " + z + " " + ReleaseWorldFixture.column(cell) + " class " + cell.fluvialClass + " flags " + cell.fluvialFlags
+						+ " reach " + cell.fluvialReach + " growth " + cell.fluvialGrowth);
+				}
+			}
+			assertTrue(channel > 0 && bank > 0, "the window must cross the channel and its banks");
+			return columns;
+		} finally {
+			context.close();
+		}
 	}
 
 	@Test
@@ -131,6 +263,49 @@ class ReleaseWorldTest {
 		assumeTrue(file != null && !file.isBlank(), ReleaseWorldFixture.OWNER_PRESET + " is not set");
 		assertSame(Map.of(ReleaseWorldFixture.OWNER, identities().get(ReleaseWorldFixture.OWNER)),
 			Map.of(ReleaseWorldFixture.OWNER, identity(ReleaseWorldFixture.OWNER, ReleaseWorldFixture.ownersPreset(file))), REFUSED);
+	}
+
+	@Test
+	void fullExplorationContinuesAcrossTheReleaseElevenBoundary() throws Exception {
+		int old = StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION;
+		int current = StoredFormFiles.PROD_ALGORITHM_VERSION;
+		String root = ReleaseWorldFixture.DELTAS;
+		Path world = Files.createDirectory(this.temp.resolve("world"));
+		ReleaseWorldFixture.unpack(world, root);
+		var preset = ReleaseWorldFixture.decode(JsonParser.parseString(ReleaseWorldFixture.resource(root + ReleaseWorldFixture.PRESET)));
+		var noises = ReleaseWorldFixture.noises(preset);
+		var tile = ReleaseWorldFixture.resource(root + ReleaseWorldFixture.COLUMNS).lines().toList();
+		Set<String> original;
+		var next = ReleaseWorldFixture.UNTOUCHED;
+		try (var session = ReleaseWorldFixture.open(world, preset, noises, ignored -> {})) {
+			assertEquals(1, preset.rulesVersion());
+			assertEquals(old, session.store().world().prodAlgorithmVersion());
+			assertEquals(0, StoreSteps.checkMark(session.store(), old));
+			original = entries(session.store()).keySet();
+			assertEquals(2, original.size());
+			assertEquals(tile, ReleaseWorldFixture.oldTile(session.overlay(), preset, noises));
+			assertFalse(session.overlay().effectiveFastMode(session.store().settings()));
+			assertTrue(session.overlay().owns(next.getX(), next.getZ()));
+		}
+		try (var session = ReleaseWorldFixture.open(world, preset, noises, ignored -> {})) {
+			var store = session.store();
+			assertEquals(1, preset.rulesVersion());
+			assertEquals(old, store.world().prodAlgorithmVersion());
+			var all = entries(store);
+			assertEquals(3, all.size());
+			assertTrue(all.keySet().containsAll(original));
+			for (var entry : all.values()) {
+				assertEquals(original.contains(entry.domainId()) ? old : current, entry.storedForm().prodAlgorithmVersion());
+				assertEquals(ComputationProfile.STANDARD, entry.profile());
+			}
+			assertEquals(tile, ReleaseWorldFixture.oldTile(session.overlay(), preset, noises));
+			assertTrue(session.overlay().owns(next.getX(), next.getZ()));
+			assertTrue(session.overlay().stats().flights().stream().allMatch(f -> f.result().equals("RECALLED")));
+			assertEquals(current, StoreSteps.checkMark(store, current));
+			var refusal = assertThrows(FluvialOverlayUnavailableException.class, () -> StoreSteps.checkMark(store, old));
+			assertEquals(FluvialOverlayUnavailableException.Reason.UNSUPPORTED_VERSION, refusal.reason());
+			assertEquals(FluvialOverlayUnavailableException.VersionDirection.NEWER, refusal.versionDirection());
+		}
 	}
 
 	@ParameterizedTest

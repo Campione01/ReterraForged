@@ -15,7 +15,6 @@ import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import raccoonman.reterraforged.client.gui.widget.WidgetList;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
-import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 
 /** The left side of the editor: the list of the open tab. The groups of a preset are made once and keep what is open and typed in them. */
 final class SettingsPanel implements SettingsHost {
@@ -243,11 +242,7 @@ final class SettingsPanel implements SettingsHost {
 	@Override
 	public void changed(Change what) {
 		switch (what) {
-			case MAP -> {
-				// Higher mountains need more air above them, on whichever tab they were raised.
-				WorldHeight.refresh(this.preset().world().properties);
-				this.screen.mapEdited();
-			}
+			case MAP -> this.screen.mapEdited();
 			case COMPUTATION -> this.hydrology.updateDraft();
 			case WORLD -> { }
 		}

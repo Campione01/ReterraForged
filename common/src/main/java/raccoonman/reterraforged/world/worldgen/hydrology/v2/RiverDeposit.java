@@ -95,6 +95,7 @@ public final class RiverDeposit {
     public static boolean highDeposit(short reach, short marks) {
         int band = ColumnClass.band(marks);
         if ((reach & (LOW | WOODED)) != 0 || band == ColumnClass.BAND_WET_EDGE || band == ColumnClass.BAND_FLOODED) return false;
+        if (ColumnClass.middleBar(marks) != 0) return false;
         int place = ColumnClass.place(marks), cause = cause(reach);
         return place == ColumnClass.PLACE_SPIT || place == ColumnClass.PLACE_BAR
             || cause == RiverTable.CAUSE_SPIT || cause == RiverTable.CAUSE_BAR;
@@ -103,15 +104,21 @@ public final class RiverDeposit {
     /** Change only the surface grain. Keep sculpted relief and all the reader's water marks. */
     public static short cover(short column, int deposit) {
         int grain = deposit >>> 24 & 7;
-        return grain == 0 || column == 0 || ColumnClass.sill(column) ? column : (short) ((column & ~7) | grain);
+        return grain == 0 || column == 0 || ColumnClass.sill(column) || ColumnClass.middleBar(column) != 0
+            ? column : (short) ((column & ~7) | grain);
     }
 
     public static int column(FluvialReader reader, BlockSample sample, int x, int z, boolean plants) {
         return (int) layers(reader, sample, x, z, plants);
     }
 
-    /** Low word for the bank, growth and grain. The high word is an optional wet cover only. */
+    /** A tile and a point use the cover rules of their own generator. */
     public static long layers(FluvialReader reader, BlockSample sample, int x, int z, boolean plants) {
+        return layers(reader, sample, x, z, plants, SideSteps.dresses(sample));
+    }
+
+    /** Low word for bank, growth and grain. High word for wet cover or dry bank material. */
+    public static long layers(FluvialReader reader, BlockSample sample, int x, int z, boolean plants, boolean dress) {
         if (reader.rp.riverSurface && sample.owned && loop(reader.v, sample)) {
             int flags = OLD_BED;
             if (sample.landform == BlockSample.WETLAND && sample.stream >= 0 && !Double.isFinite(sample.water)
@@ -182,7 +189,14 @@ public final class RiverDeposit {
                 && (v.table.islandTop[row] & RiverTable.ISLAND_WOODED) != 0
                 && Double.isFinite(RiverSection.island(v.table, s, at,
                     RiverSection.offset(v, q, t, x, z)))) flags |= WOODED;
+        if (dress && reader.rp.riverSurface && sample.waterSegment < 0 && ColumnClass.middleBar(sample.columnClass) == 0) {
+            flags |= (long) SandBand.cover(reader, sample, x, z, type, s, q, t, at, width, shift) << 32;
+        }
         if (kind == RiverTypes.DESERT_GUEST && reader.rp.riverSurface) {
+            // The strip reads its wet donor. Desert reaches return before the usual gorge mark in RiverGrowth.
+            if (dress && sample.waterSegment >= 0 && (type & RiverTypes.GORGE) != 0) {
+                return flags | RiverGrowth.GORGE << 16;
+            }
             int place = ColumnClass.place(sample.columnClass);
             if (sample.waterSegment >= 0 || ColumnClass.band(sample.columnClass) == ColumnClass.BAND_NONE
                     || place == ColumnClass.PLACE_BAR || place == ColumnClass.PLACE_SPIT || place == ColumnClass.PLACE_LEVEE) return flags;

@@ -11,6 +11,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class RiverPiecesTest {
     @Test void oneDefaultAndTheComparisonLine() {
         assertFalse(RiverPieces.table());
+        assertFalse(RiverPieces.guidedJoins());
+        assertFalse(RiverPieces.headHollows());
+        assertFalse(RiverPieces.riffleFronts());
+        assertFalse(RiverPieces.looseBanks());
+        assertFalse(RiverPieces.lakeRidges());
         RiverPieces.check();
         var keys = new java.util.HashSet<String>();
         for (var piece : RiverPieces.values()) {
@@ -20,21 +25,13 @@ class RiverPiecesTest {
         }
         assertEquals(Set.of("widths", "dryPath", "floors", "fans", "starts", "types", "bends", "levees",
             "creeks", "lakes", "mouths", "surface", "gorges", "sides", "plants", "poolLips", "middleBars", "bayGrass", "longArms", "shortRims"), keys);
-        assertTrue(RiverPieces.riverPlan());
+        assertTrue(RiverPieces.guidedJoins());
+        assertTrue(RiverPieces.headHollows());
+        assertTrue(RiverPieces.riffleFronts());
+        assertTrue(RiverPieces.looseBanks());
+        assertTrue(RiverPieces.lakeRidges());
         RiverPieces.check();
         assertTrue(RiverPieces.table());
-
-        var plan = Set.of(RiverPieces.MIDDLE_BARS, RiverPieces.BAY_GRASS, RiverPieces.LONG_ARMS, RiverPieces.SHORT_RIMS);
-        for (var piece : plan) System.setProperty("rtf.fluvial." + piece.key(), "false");
-        assertFalse(RiverPieces.riverPlan());
-        assertTrue(RiverPieces.table());
-        RiverPieces.check();
-        for (var piece : plan) {
-            String key = "rtf.fluvial." + piece.key();
-            System.clearProperty(key);
-            assertTrue(RiverPieces.riverPlan(), piece.key());
-            System.setProperty(key, "false");
-        }
     }
 
     @Test void incompleteSolvesNameTheMissingInputs() {

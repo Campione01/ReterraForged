@@ -634,7 +634,7 @@ final class LandmassScheduler {
 			this.updateForeground();
 			if (wasIdle) SPECULATIVE_OWNER.compareAndSet(job, null);
 			if (job.state == State.RUNNING || job.state == State.SUSPENDING || job.state == State.SUSPENDED) {
-				job.workers = this.workersFor(job);
+				this.assignWorkers(job);
 			}
 			this.dispatch();
 		}
@@ -890,6 +890,11 @@ final class LandmassScheduler {
 		return this.closed ? closedFailure() : LandmassUnavailableException.serverStops();
 	}
 
+	private void assignWorkers(Job job) {
+		job.workers = this.workersFor(job);
+		job.coordinator.assigned(job.priority, job.workers);
+	}
+
 	private int workersFor(Job job) {
 		LandmassPriority priority = job.priority;
 		int allowance = priority == LandmassPriority.IDLE ? this.admittedIdleWorkers
@@ -908,10 +913,10 @@ final class LandmassScheduler {
 	// A limit changed: running jobs get their new allowance, and the queue is looked at again.
 	private void changed() {
 		for (Job job : this.running) {
-			job.workers = this.workersFor(job);
+			this.assignWorkers(job);
 		}
 		for (Job job : this.suspended) {
-			job.workers = this.workersFor(job);
+			this.assignWorkers(job);
 		}
 		this.dispatch();
 	}
@@ -1002,7 +1007,7 @@ final class LandmassScheduler {
 		}
 		for (Job job : this.running) {
 			if (!job.committing && (job.priority == LandmassPriority.IDLE || job.smallArrival)) {
-				job.workers = this.workersFor(job);
+				this.assignWorkers(job);
 			}
 		}
 		// Background work started next to a parked job someone waits for would take what the awaited collection frees.
@@ -1028,7 +1033,7 @@ final class LandmassScheduler {
 			next.yielded = false;
 			if (this.suspended.remove(next)) {
 				next.pauseSince = Long.MIN_VALUE;
-				next.workers = this.workersFor(next);
+				this.assignWorkers(next);
 				long now = this.wallNanos();
 				next.suspendedNanos += now - next.suspendedSince;
 				var log = next.coordinator.log;
@@ -1193,9 +1198,24 @@ final class LandmassScheduler {
 		return left;
 	}
 
+	// Called under the heap account monitor. A chunk may have joined during suspension.
+	private static boolean blockingRestore() {
+		return Thread.currentThread() instanceof Coordinator coordinator && coordinator.job.priority == LandmassPriority.BLOCKING;
+	}
+
 	// A restore holds no workspace after unwinding its lookup. Another solve may
 	// need this very slot in order to close a reservation named by the shortage.
-	static boolean awaitRestoreRoom(BooleanSupplier wait) {
+	static boolean awaitRestoreRoom(HeapReservations account, HeapReservations.Shortage shortage, long required, LongSupplier freeHeap,
+			BooleanSupplier cancelled) {
+		var restore = new HeapReservations.Restore(required, freeHeap, LandmassScheduler::blockingRestore, LandmassLog.current());
+		return account.awaitRoom(shortage, cancelled, CanonicalLandmassSource.FLOOD_ROOM_WAIT_NANOS, wait -> awaitRestoreRoom(() -> {
+			boolean room = wait.getAsBoolean();
+			if (cancelled.getAsBoolean()) throw new CancellationException("Landmass computation cancelled");
+			return room;
+		}), restore);
+	}
+
+	private static boolean awaitRestoreRoom(BooleanSupplier wait) {
 		return Thread.currentThread() instanceof Coordinator coordinator
 			? coordinator.admission.await(wait, false) : wait.getAsBoolean();
 	}
@@ -1263,13 +1283,20 @@ final class LandmassScheduler {
 	// The capability belongs to this specific coordinator, never to a worker that
 	// borrows the graph callback. Drop the job reference when the thread exits.
 	private static final class Coordinator extends LandmassLog.Worker implements AdmissionCollector.GraphCoordinator, HeapReservations.Holder {
+		private Job job;
 		private AdmissionWait admission;
 		private volatile HeapReservations.Holder holder;
 
-		Coordinator(Runnable body, String name, AdmissionWait admission, HeapReservations.Holder holder) {
+		Coordinator(Runnable body, String name, Job job, AdmissionWait admission, HeapReservations.Holder holder) {
 			super(body, name);
+			this.job = job;
 			this.admission = admission;
 			this.holder = holder;
+		}
+
+		@Override public String landmassId() {
+			var active = this.log;
+			return active == null ? null : active.shortId;
 		}
 
 		@Override public void grantChanged(long delta) {
@@ -1300,6 +1327,7 @@ final class LandmassScheduler {
 			try {
 				super.run();
 			} finally {
+				this.job = null;
 				this.admission = null;
 				this.holder = null;
 			}
@@ -1324,13 +1352,14 @@ final class LandmassScheduler {
 		this.startedBodies++;
 		String threadName = this.name + "-" + this.threads.incrementAndGet();
 		LandmassLog.Worker thread = job.resumable
-			? new Coordinator(() -> this.execute(job), threadName, (wait, collection) -> this.awaitAdmission(job, wait, collection),
+			? new Coordinator(() -> this.execute(job), threadName, job, (wait, collection) -> this.awaitAdmission(job, wait, collection),
 				new HeapReservations.Holder() {
 					@Override public void giveWay() { LandmassScheduler.this.giveWay(job); }
 					@Override public boolean goesOn(boolean asked) { return LandmassScheduler.goesOn(job, asked); }
 				})
 			: new LandmassLog.Worker(() -> this.execute(job), threadName);
 		job.coordinator = thread;
+		thread.assigned(job.priority, job.workers);
 		if (job.ahead != null) AutomaticWorkspace.ACTIVE.add(job);
 		thread.setDaemon(true);
 		thread.setPriority(job.threadPriority);

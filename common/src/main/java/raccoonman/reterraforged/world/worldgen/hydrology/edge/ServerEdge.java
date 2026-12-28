@@ -1,7 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.edge;
 
 import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.jetbrains.annotations.Nullable;
@@ -46,7 +45,13 @@ public final class ServerEdge {
 		boolean ticket = canLoad(player);
 		this.hold = new EdgeHold(pos -> this.level.getChunkSource().addRegionTicket(TICKET, pos, 0, id),
 			pos -> this.level.getChunkSource().removeRegionTicket(TICKET, pos, 0, id),
-			ticket ? pos -> RiverWaits.pendingFull(this.level, pos) : null);
+			ticket ? this::pending : null);
+	}
+
+	private boolean pending(ChunkPos pos) {
+		if (RiverWaits.pendingFull(this.level, pos)) return true;
+		if (RiverWaits.check(this.level, pos.x, pos.z) != RiverWaits.Answer.READY) this.hold.lost();
+		return false;
 	}
 
 	private static boolean controls(ServerPlayer player, Entity root) {
@@ -68,13 +73,28 @@ public final class ServerEdge {
 	}
 
 	private boolean poll(Owner owner) {
-		return this.hold.poll(canLoad(owner.reterraforged$driver()), pos -> rivers(this.level, pos),
-			pos -> tell(owner, this.root, pos, Kind.HOLD));
+		return this.hold.poll(canLoad(owner.reterraforged$driver()), pos -> {
+			var answer = RiverWaits.check(this.level, pos.x, pos.z);
+			if (answer == RiverWaits.Answer.OTHER) this.hold.lost();
+			return answer == RiverWaits.Answer.RIVERS;
+		}, pos -> tell(owner, this.root, pos, Kind.HOLD));
 	}
 
-	private static Set<ChunkPos> entered(@Nullable ServerEdge edge, ServerLevel level, Entity root, double x, double z, float yaw) {
-		var hits = new LinkedHashSet<ChunkPos>();
-		DrivenVehicle.collect(root, x, z, yaw, pos -> needs(edge, level, pos), hits);
+	private static final class Hits extends LinkedHashSet<ChunkPos> {
+		private static final long serialVersionUID = 1L;
+		private String landmass;
+
+		boolean needed(@Nullable ServerEdge edge, ServerLevel level, ChunkPos pos) {
+			if (edge != null || !isEmpty()) return needs(edge, level, pos);
+			var proof = RiverWaits.proof(level, pos.x, pos.z);
+			this.landmass = proof.landmass();
+			return proof.answer() == RiverWaits.Answer.RIVERS;
+		}
+	}
+
+	private static Hits entered(@Nullable ServerEdge edge, ServerLevel level, Entity root, double x, double z, float yaw) {
+		var hits = new Hits();
+		DrivenVehicle.collect(root, x, z, yaw, pos -> hits.needed(edge, level, pos), hits);
 		return hits;
 	}
 
@@ -112,12 +132,14 @@ public final class ServerEdge {
 		var offer = owner.reterraforged$notice();
 		if (offer == null || !offer.accepts(reply)) return;
 		var root = player.getRootVehicle();
+		var hits = new Hits();
 		if (!controls(player, root) || !offer.matches(player.level().dimension().location(), root.getId())
-				|| !needs(owner.reterraforged$edge(), player.serverLevel(), offer.chunk())) {
+				|| !hits.needed(owner.reterraforged$edge(), player.serverLevel(), offer.chunk())) {
 			clear(owner);
 			return;
 		}
-		hold(owner, player, root, Set.of(offer.chunk()));
+		hits.add(offer.chunk());
+		hold(owner, player, root, hits);
 	}
 
 	public static boolean self(ServerPlayer player, Vec3 delta) {
@@ -159,7 +181,7 @@ public final class ServerEdge {
 		ServerEdge edge = owner.reterraforged$edge();
 		if (edge == null && !RiverWaits.active()) return false;
 		if (edge != null && (edge.root != root || edge.level != player.serverLevel())) {
-			release(owner);
+			release(owner, edge.level != player.serverLevel() ? HoldLog.End.TELEPORT : HoldLog.End.DISMOUNT);
 			edge = null;
 		}
 		if (!controls(player, root)) {
@@ -181,7 +203,7 @@ public final class ServerEdge {
 			}
 			// The server's speculative self travel is reset by the connection. Only accepted input retreats.
 			if (packet) {
-				if (edge != null) release(owner);
+				if (edge != null) release(owner, HoldLog.End.RETREAT);
 				ahead(owner, player, root, dx, dz);
 			}
 			return !packet && edge != null;
@@ -190,10 +212,11 @@ public final class ServerEdge {
 		return true;
 	}
 
-	private static void hold(Owner owner, ServerPlayer player, Entity root, Set<ChunkPos> hits) {
+	private static void hold(Owner owner, ServerPlayer player, Entity root, Hits hits) {
 		var edge = owner.reterraforged$edge();
 		if (edge == null) {
 			edge = new ServerEdge(player, root);
+			edge.hold.begin(HoldLog.begin(player, root, hits.getFirst(), hits.landmass));
 			owner.reterraforged$edge(edge);
 		}
 		try {
@@ -214,7 +237,8 @@ public final class ServerEdge {
 					|| !controls(player, player.getRootVehicle()) || !rivers(player.serverLevel(), offer.chunk()))) clear(owner);
 			return;
 		}
-		if (edge.level != player.serverLevel() || !controls(player, edge.root) || !edge.poll(owner)) release(owner);
+		if (edge.level != player.serverLevel()) teleported(owner);
+		else if (!controls(player, edge.root) || !edge.poll(owner)) release(owner);
 	}
 
 	public void restore() {
@@ -227,9 +251,18 @@ public final class ServerEdge {
 	}
 
 	public static void release(Owner owner) {
+		release(owner, HoldLog.End.LOST);
+	}
+
+	public static void dismounted(Owner owner) { release(owner, HoldLog.End.DISMOUNT); }
+
+	public static void teleported(Owner owner) { release(owner, HoldLog.End.TELEPORT); }
+
+	private static void release(Owner owner, HoldLog.End reason) {
 		var edge = owner.reterraforged$edge();
 		if (edge != null) {
 			owner.reterraforged$edge(null);
+			edge.hold.end(reason);
 			edge.hold.close();
 		}
 		clear(owner);

@@ -24,7 +24,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochHistoryFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LandformFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TerraceDrainage;
@@ -51,8 +50,9 @@ public final class StoredFormFiles {
 	/** Pools shoal into riffles where the header carries the poolLips mark. */
 	public static final int POOL_LIPS_PROD_ALGORITHM_VERSION = 30;
 	public static final int RIVER_PLAN_PROD_ALGORITHM_VERSION = 31;
+	public static final int FINER_RIVERS_PROD_ALGORITHM_VERSION = 32;
 	/** All keys, headers and world records in this process must agree on one writer. */
-	public static final int PROD_ALGORITHM_VERSION = RiverPieces.riverPlan() ? RIVER_PLAN_PROD_ALGORITHM_VERSION : POOL_LIPS_PROD_ALGORITHM_VERSION;
+	public static final int PROD_ALGORITHM_VERSION = FINER_RIVERS_PROD_ALGORITHM_VERSION;
 	public static final int COVERAGE_PROD_ALGORITHM_VERSION = 19;
 	public static final int PORTABLE_PROD_ALGORITHM_VERSION = 18;
 	public static final int BLOCK_PROD_ALGORITHM_VERSION = 17;
@@ -608,7 +608,8 @@ public final class StoredFormFiles {
 						|| algorithm == CONFLUENCE_PROD_ALGORITHM_VERSION || algorithm == BANK_AND_LAKE_PROD_ALGORITHM_VERSION
 						|| algorithm == NATURAL_RIVERS_PROD_ALGORITHM_VERSION || algorithm == RIVER_DELTAS_PROD_ALGORITHM_VERSION
 						|| algorithm == COMPACT_FILES_PROD_ALGORITHM_VERSION || algorithm == RIVER_KINDS_PROD_ALGORITHM_VERSION
-						|| algorithm == POOL_LIPS_PROD_ALGORITHM_VERSION)) return;
+						|| algorithm == POOL_LIPS_PROD_ALGORITHM_VERSION
+						|| algorithm == RIVER_PLAN_PROD_ALGORITHM_VERSION)) return;
 		int expectedAlgorithm = switch (storedVersion) {
 			case StoredForm.LEGACY_VERSION -> LEGACY_PROD_ALGORITHM_VERSION;
 			case StoredForm.ADAPTIVE_VERSION -> ADAPTIVE_PROD_ALGORITHM_VERSION;
@@ -625,6 +626,9 @@ public final class StoredFormFiles {
 	private static void requireWritable(StoredForm.Header header) {
 		if (header.version != STORED_FORM_VERSION) {
 			throw new IllegalArgumentException("This build writes fluvial stored form " + STORED_FORM_VERSION + ", got " + header.version);
+		}
+		if (header.read.variedBars && !header.read.riverTable) {
+			throw new IllegalArgumentException("The variedBars mark requires a river table");
 		}
 	}
 
@@ -645,6 +649,10 @@ public final class StoredFormFiles {
 		if (header.prodAlgorithmVersion() < RIVER_KINDS_PROD_ALGORITHM_VERSION && read.extendedPlacement()
 				|| header.prodAlgorithmVersion() < POOL_LIPS_PROD_ALGORITHM_VERSION && read.poolLips
 				|| read.shortRims && (header.prodAlgorithmVersion() < RIVER_PLAN_PROD_ALGORITHM_VERSION || !read.riverTable)
+				|| read.headHollows && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.valleySides || !read.riverTable)
+				|| read.riffleFronts && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.poolLips || !read.riverTable)
+				|| read.variedBars && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.riverTable)
+				|| read.looseBanks && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.valleySides || !read.riverTable)
 				|| read.bayGrass && (header.prodAlgorithmVersion() < RIVER_PLAN_PROD_ALGORITHM_VERSION || !read.riverPlants || !read.lakeEnds)
 				|| read.riverPlants && !read.riverSurface || !readParameters(read).equals(header.readParameters())) {
 			throw new RequiredArtifactException("Fluvial raster read parameters do not match the frozen schema");
@@ -700,7 +708,7 @@ public final class StoredFormFiles {
 			case SEGMENTED_PROD_ALGORITHM_VERSION, CONFLUENCE_PROD_ALGORITHM_VERSION, BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
 				NATURAL_RIVERS_PROD_ALGORITHM_VERSION, RIVER_DELTAS_PROD_ALGORITHM_VERSION,
 				COMPACT_FILES_PROD_ALGORITHM_VERSION, RIVER_KINDS_PROD_ALGORITHM_VERSION,
-				POOL_LIPS_PROD_ALGORITHM_VERSION, RIVER_PLAN_PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
+				POOL_LIPS_PROD_ALGORITHM_VERSION, RIVER_PLAN_PROD_ALGORITHM_VERSION, FINER_RIVERS_PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
 			default -> AdaptiveSegments.HISTORICAL;
 		};
 	}

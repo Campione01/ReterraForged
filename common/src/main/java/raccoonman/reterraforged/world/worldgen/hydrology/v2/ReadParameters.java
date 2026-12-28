@@ -106,6 +106,14 @@ public final class ReadParameters {
     public boolean bayGrass;
     /** The low bank meets the water between short rises. */
     public boolean shortRims;
+    /** Ease the shoulders around a tapered head, including its spring pool. */
+    public boolean headHollows;
+    /** A single water step follows the slant of its riffle. */
+    public boolean riffleFronts;
+    /** Grade loose banks from the edge of the exposed bar. */
+    public boolean looseBanks;
+    /** Asymmetric mid-channel bars with graded sediment. Absent through producer 31. */
+    public boolean variedBars;
     private DryBankCut bankCut;
     private int bankVertices;
 
@@ -206,6 +214,10 @@ public final class ReadParameters {
         if (poolLips) m.put("poolLips", 1.0);
         if (bayGrass) m.put("bayGrass", 1.0);
         if (shortRims) m.put("shortRims", 1.0);
+        if (headHollows) m.put("headHollows", 1.0);
+        if (riffleFronts) m.put("riffleFronts", 1.0);
+        if (looseBanks) m.put("looseBanks", 1.0);
+        if (variedBars) m.put("variedBars", 1.0);
         if (bankCut != DryBankCut.SECTION) m.put("bankCut", (double) bankCut.ordinal());
         if (bankVertices >= 0) m.put("bankVertices", (double) bankVertices);
         if (lakeEnds) m.put("lakeEnds", 1.0);
@@ -287,12 +299,16 @@ public final class ReadParameters {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverSurface must be 0 or 1");
                 riverSurface = v == 1.0;
             }
-            case "valleySides", "riverPlants", "poolLips", "bayGrass", "shortRims" -> {
+            case "valleySides", "riverPlants", "poolLips", "bayGrass", "shortRims", "headHollows", "riffleFronts", "looseBanks", "variedBars" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("River placement mark must be 0 or 1");
                 if (name.equals("valleySides")) valleySides = v == 1.0;
                 else if (name.equals("riverPlants")) riverPlants = v == 1.0;
                 else if (name.equals("bayGrass")) bayGrass = v == 1.0;
                 else if (name.equals("shortRims")) shortRims = v == 1.0;
+                else if (name.equals("headHollows")) headHollows = v == 1.0;
+                else if (name.equals("riffleFronts")) riffleFronts = v == 1.0;
+                else if (name.equals("looseBanks")) looseBanks = v == 1.0;
+                else if (name.equals("variedBars")) variedBars = v == 1.0;
                 else poolLips = v == 1.0;
             }
             case "bankCut" -> {

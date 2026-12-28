@@ -59,6 +59,11 @@ final class RiverSill {
         return rows.grain[i] == ROCK && rows.reach[i] == ColumnClass.PLACE_STEP && rows.deepAt[i] == 0;
     }
 
+    // An earlier river can have a different length in the two packs of the drainage check.
+    static int crestSeed(RiverTable rows, int start, int crest) {
+        return 31 * (crest - start) + (rows.phase[crest] & 255);
+    }
+
     // One lip may occupy both rows of an interpolation. Use its first station for
     // every offset, including when the river tapers through a tooth-count boundary.
     private void locate(FluvialReader r, int stream, int i, int q) {
@@ -77,7 +82,7 @@ final class RiverSill {
         double span = arc[q + 1] - arc[q];
         double t = span > 0 ? (at - arc[q]) / span : 0;
         half = RiverSection.halfWidth(RiverSection.width(r.v, q, t), r.rp.minHalfWidth);
-        seed = 31 * first + (rows.phase[first] & 255);
+        seed = crestSeed(rows, r.rp.riffleFronts ? start : 0, first);
         teeth = half < 7 ? 2 : half < 10 ? 2 + (seed & 1) : 3 + (seed & 1);
         reach = half < 10 ? 2 : 4;
         limit = Math.min(arc[last], (stop - start) * (double) RiverTable.ROW_BLOCKS);

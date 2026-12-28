@@ -223,7 +223,7 @@ final class RiverRows {
         piece = table.types.pieceAt(table.start[stream]);
         this.seed = seed * 977 + Math.round(lines.x[first]) * 73856093 + Math.round(lines.z[first]) * 19349663;
         rhythm = new RiverRhythm(this.seed);
-        deposits = new RiverIslands(table, lines, this.seed);
+        deposits = new RiverIslands(table, lines, this.seed, RiverPieces.MIDDLE_BARS.on(), arc, firstRow);
         for (int q = first; q < last; q++) {
             double dx = (double) lines.x[q + 1] - lines.x[q], dz = (double) lines.z[q + 1] - lines.z[q];
             arc[q + 1] = arc[q] + Math.sqrt(dx * dx + dz * dz);
@@ -268,7 +268,7 @@ final class RiverRows {
                 || width >= 1.3 * Math.max(2, sample(lines.width, at - 3 * width)));
             boolean sideBar = banks(row, kind, width, bend, afterJoin, slope, row == start || row + 1 == end);
             if (row != start && row + 1 != end && GorgeTrace.allowsIsland(table.types, piece, row)) {
-                islands(row, kind, at, width, slope, afterJoin, middle, sideBar);
+                islands(row, kind, at, width, slope, afterJoin, middle, sideBar, bend);
             }
         }
     }
@@ -452,12 +452,13 @@ final class RiverRows {
         return !spit && inside && sharp < 0.25;
     }
 
-    private void islands(int row, int kind, double at, double w, double slope, double afterJoin, boolean middle, boolean sideBar) {
+    private void islands(int row, int kind, double at, double w, double slope, double afterJoin, boolean middle, boolean sideBar,
+                         double bend) {
         if (w < RiverKinds.BAND_LEAST_WIDTH_BLOCKS || slope >= 0.025 || afterJoin < 1.5
             || (table.types.type()[piece] & RiverTypes.GORGE) != 0 || outlet && at <= LakeOutletSill.RUN) return;
         boolean branches = kind == RiverTypes.BRAIDED || kind == RiverTypes.ANASTOMOSING;
         if (!branches && (w < 18 || !RiverIslands.single(kind))) return;
         if (Math.abs(rhythm.phase - 0.5) > 0.32 + 0.09 * rhythm.shape) return;
-        deposits.include(row, chord, kind, w, slope, rhythm, branches || middle, sideBar);
+        deposits.include(row, chord, kind, w, slope, rhythm, branches || middle, sideBar, bend);
     }
 }

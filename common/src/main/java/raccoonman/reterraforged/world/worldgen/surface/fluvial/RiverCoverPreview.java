@@ -34,7 +34,7 @@ public final class RiverCoverPreview {
 		cell.fluvialLandform = mark;
 		var plan = island.rills();
 		var rill = sample.placedRill(plan, x, z);
-		long layers = RiverDeposit.layers(reader, sample, x, z, cell.fluvialPlants() && rill == null);
+		long layers = RiverDeposit.layers(reader, sample, x, z, cell.fluvialPlants() && rill == null, levels.riverFaceCover);
 		int deposit = (int) layers;
 		WetBed.apply(cell, layers, mark == FluvialLandform.CHANNEL && rill == null);
 		cell.fluvialGorgeWall = Double.isNaN(sample.water) && sample.entrenched >= 0 && sample.sideCut > 0.0;

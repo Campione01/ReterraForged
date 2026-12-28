@@ -66,6 +66,118 @@ class RiverIslandsTest {
         assertTrue(lengths.size() > 1 && spans.size() > 1);
     }
 
+    @Test void aFourBlockMixLeansDownstreamWithoutCuttingTheBar() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var table = RiverTable.neutral(GateFixtures.drawnVectors(flat, straight(48)), 1);
+        Arrays.fill(table.islandHalf, 1, 30, (byte) 48);
+        var out = new BlockSample();
+        for (boolean mature : new boolean[]{false, true}) {
+            for (int row = 1; row <= 28; row++) table.islandTop[row] = MiddleBars.top(mature, row, 27, row - 18);
+            // A young bar changes from gravel to sand, an established one from turf to sand.
+            int previous = 0;
+            for (int across : new int[]{-4, 4}) {
+                int first = -1, mixed = 0;
+                for (int block = 64; block < 88; block++) {
+                    int row = block / RiverTable.ROW_BLOCKS;
+                    double f = block / (double) RiverTable.ROW_BLOCKS - row;
+                    int height = MiddleBars.surface(table, 0, row, row + 1, f, across, block, AXIS, false, out);
+                    int part = ColumnClass.middleBar(out.columnClass);
+                    double noise = ShoreCurve.noise(73, block, AXIS, 5);
+                    assertEquals(mature && row + f + 0.45 * noise < 18.5 ? 2 : 1, height);
+                    if (part == ColumnClass.BAR_GRAVEL_MIX || part == ColumnClass.BAR_SAND_MIX || part == ColumnClass.BAR_TURF_MIX) {
+                        if (mixed++ == 0) first = block;
+                    }
+                }
+                assertEquals(4, mixed);
+                assertTrue(first > previous);
+                previous = first;
+            }
+        }
+    }
+
+    @Test void variedBarsAlternateAndKeepBothPassagesThroughTheirWholeLength() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, straight(40));
+        var table = RiverTable.neutral(v, 1);
+        StoredForm form;
+        try (var line = RiverLine.open()) {
+            System.setProperty("rtf.fluvial.middleBars", "true");
+            double[] arc = new double[v.x.length];
+            Arrays.setAll(arc, i -> v.x[i] - START);
+            var deposits = new RiverIslands(table, v, 42, RiverPieces.MIDDLE_BARS.on(), arc, 0);
+            var rhythm = new RiverRhythm(42);
+            for (int n = 0; n < 10; n++) {
+                for (int row = 1 + 21 * n; row < 20 + 21 * n; row++) {
+                    int q = (row - 1) / 2;
+                    deposits.include(row, q, RiverTypes.MEANDERING, 40, 0, rhythm, true, false, 0);
+                }
+                deposits.finish();
+            }
+            form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        }
+        assertTrue(form.header.read.variedBars);
+        int count = 0;
+        double previous = 0;
+        var out = new BlockSample();
+        try (var reader = new FluvialReader(form)) {
+            for (int row = 1; row < table.rows(); row++) {
+                if (table.islandHalf[row] == 0) continue;
+                int first = row, peak = row;
+                while (table.islandHalf[row + 1] != 0) {
+                    row++;
+                    if (table.islandHalf[row] > table.islandHalf[peak]) peak = row;
+                }
+                double width = table.islandHalf[peak] * 2 * RiverTable.ISLAND_HALF_BLOCKS;
+                int length = (row - first) * RiverTable.ROW_BLOCKS;
+                assertTrue(width >= 5 && width <= 16);
+                assertTrue(length >= 3 * width && length <= 10 * width && length <= 200);
+                double offset = middle(table.islandAt, (row + first) * 0.5);
+                assertTrue(Math.abs(offset) >= 0.12 * 40);
+                assertTrue(previous == 0 || previous * offset < 0);
+                previous = offset;
+                for (double at = first; at <= row; at += 0.25) {
+                    assertTrue(Math.abs(middle(table.islandAt, at)) <= 10);
+                    checkArm(table, at, 20, -20);
+                    checkArm(table, at, 20, 20);
+                }
+                for (int tip : new int[]{first, row}) {
+                    int z = AXIS + (int) Math.round(middle(table.islandAt, tip));
+                    reader.sample(START + tip * RiverTable.ROW_BLOCKS, z, WATER + 2, out);
+                    int part = tip == first ? ColumnClass.BAR_HEAD : ColumnClass.BAR_TAIL;
+                    assertEquals(part, ColumnClass.middleBar(out.columnClass));
+                    assertEquals(WATER + 1, out.height);
+                }
+                count++;
+            }
+        }
+        assertTrue(count >= 2 && count < 10);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {13, 10})
+    void aPinchBesideTheLastRowOrInsideTheBarLeavesOnlyWater(int pinch) {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var line = new GateFixtures.Drawn();
+        int end = 13, step = RiverTable.ROW_BLOCKS;
+        for (int row = 0; row <= end; row++) {
+            line.at(START + row * step, AXIS, WATER, row == pinch && row < end ? 10 : 40);
+        }
+        line.at(START + end * step + 1, AXIS, WATER, pinch == end ? 8 : 40);
+        var v = GateFixtures.drawnVectors(flat, line);
+        var table = RiverTable.neutral(v, 1);
+        double[] arc = new double[v.x.length];
+        Arrays.setAll(arc, i -> v.x[i] - START);
+        var bars = new MiddleBars(42, table, v, arc, 0);
+        for (int row = 1; row <= end; row++) bars.measure(row, 1, v.width[row], 0, row);
+        assertTrue(bars.lay(end, true));
+        assertTrue(table.islandHalf[pinch - 1] > 0);
+        if (pinch < end) assertTrue(table.islandHalf[pinch + 1] > 0);
+        assertEquals(0, table.islandHalf[pinch]);
+        assertEquals(0, table.islandTop[pinch]);
+        assertEquals(0, table.islandAt[pinch]);
+        assertTrue(Double.isNaN(RiverSection.island(table, 0, pinch, 0)));
+    }
+
     private static double middle(byte[] centers, double at) {
         int i = (int) at;
         return (centers[i] + (at - i) * (centers[i + 1] - centers[i])) * RiverTable.ISLAND_AT_BLOCKS;
@@ -76,6 +188,97 @@ class RiverIslandsTest {
         double right = RiverSection.edge(table, 0, at, half, across, true);
         assertTrue(right - left >= 4);
         assertTrue(Math.ceil(right) - Math.floor(left) - 1 >= 4);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {RiverTypes.MEANDERING, RiverTypes.BRAIDED})
+    void aWoodedCycleAlwaysKeepsOneRaisedCoreBetweenGravelAndSand(int kind) {
+        var form = cycle(kind, 40, 0, true);
+        var rows = form.vectors.table;
+        int head = -1, tail = -1;
+        for (int i = 0; i < rows.rows(); i++) {
+            if (rows.islandHalf[i] == 0) continue;
+            if (head < 0) head = i;
+            else assertEquals(tail + 1, i);
+            tail = i;
+        }
+        assertTrue(head >= 0 && tail > head);
+        assertEquals(9, rows.islandTop[head]);
+        assertEquals(8, rows.islandTop[tail]);
+        int middle = (head + tail) / 2;
+        assertEquals(RiverTable.ISLAND_WOODED | 16, rows.islandTop[middle] & 255);
+        assertTrue(rows.islandHalf[middle] * RiverTable.ISLAND_HALF_BLOCKS >= 4);
+        assertTrue(RiverGrowth.upstreamWood(rows, 0, (middle + 1) * RiverTable.ROW_BLOCKS));
+        int x = START + middle * RiverTable.ROW_BLOCKS;
+        int z = AXIS + (int) Math.round(rows.islandAt[middle] * RiverTable.ISLAND_AT_BLOCKS);
+        try (var reader = new FluvialReader(form)) {
+            var out = new BlockSample();
+            reader.sample(x, z, WATER + 2, out);
+            assertEquals(WATER + 2, out.height);
+            assertEquals(ColumnClass.BAR_CORE, ColumnClass.middleBar(out.columnClass));
+            int flags = RiverDeposit.column(reader, out, x, z, true);
+            assertNotEquals(0, flags & RiverDeposit.WOODED);
+            assertNotEquals(0, flags >>> 16 & RiverGrowth.WIDE);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {20, 40})
+    void aSwampKeepsItsOriginalIslandAndCover(int width) {
+        sameSpindle(RiverTypes.ANASTOMOSING, width, 0);
+    }
+
+    @Test void aWoodedCycleWithOnlySevenBlocksOfRoomKeepsItsSpindle() {
+        sameSpindle(RiverTypes.MEANDERING, 28, 12);
+    }
+
+    private static void sameSpindle(int kind, int width, int shelf) {
+        var before = cycle(kind, width, shelf, false);
+        var after = cycle(kind, width, shelf, true);
+        assertFalse(before.header.read.variedBars);
+        assertTrue(after.header.read.variedBars);
+        assertTrue(Arrays.deepEquals(before.vectors.table.columns(), after.vectors.table.columns()));
+        var rows = after.vectors.table;
+        assertTrue(rows.islandHalf[20] > 0);
+        try (var a = new FluvialReader(before); var b = new FluvialReader(after)) {
+            var prior = new BlockSample();
+            var now = new BlockSample();
+            for (int row = 2; row < 40; row++) {
+                int x = START + row * RiverTable.ROW_BLOCKS;
+                int z = AXIS + (int) Math.round(rows.islandAt[row] * RiverTable.ISLAND_AT_BLOCKS);
+                a.sample(x, z, WATER + 2, prior);
+                b.sample(x, z, WATER + 2, now);
+                assertEquals(BlockSample.BANK, now.landform);
+                assertEquals(prior.height, now.height);
+                assertEquals(prior.columnClass, now.columnClass);
+                assertEquals(0, ColumnClass.middleBar(now.columnClass));
+                assertEquals(RiverDeposit.column(a, prior, x, z, true), RiverDeposit.column(b, now, x, z, true));
+            }
+        }
+    }
+
+    private static StoredForm cycle(int kind, int width, int shelf, boolean varied) {
+        try (var line = RiverLine.open()) {
+            System.setProperty("rtf.fluvial.middleBars", Boolean.toString(varied));
+            System.setProperty("rtf.fluvial.surface", "true");
+            System.setProperty("rtf.fluvial.plants", "true");
+            var flat = GateFixtures.flatForm(0, null, 0, 0);
+            var v = GateFixtures.drawnVectors(flat, straight(width));
+            var table = RiverTable.neutral(v, 1);
+            table.types.type()[0] = (byte) kind;
+            double[] arc = new double[v.x.length];
+            Arrays.setAll(arc, i -> v.x[i] - START);
+            var deposits = new RiverIslands(table, v, 42, RiverPieces.MIDDLE_BARS.on(), arc, 0);
+            var rhythm = new RiverRhythm(42);
+            rhythm.roll = 0.95;
+            rhythm.shape = 0.6;
+            for (int row = 1; row <= 40; row++) {
+                table.barLeft[row] = (byte) Math.round(shelf / RiverTable.FINE_BLOCKS);
+                deposits.include(row, (row - 1) / 2, kind, width, 0, rhythm, true, false, 0);
+            }
+            deposits.finish();
+            return new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        }
     }
 
     @Test void aSwampCanDivideBelowTwentyFourAndOnlyOpenArmsCarryTheCurrent() {
@@ -107,6 +310,7 @@ class RiverIslandsTest {
         assertTrue(flowing > 0);
     }
 
+    @org.junit.jupiter.api.extension.ExtendWith(RiverLine.class)
     @Test void theWholeDepositStaysUnderWaterWhenTooShortTooNarrowOrPinchedBetweenRows() {
         var flat = GateFixtures.flatForm(0, null, 0, 0);
         var narrow = new GateFixtures.Drawn().at(START, AXIS, WATER, 24)
@@ -136,27 +340,45 @@ class RiverIslandsTest {
 
     private static void checkSite(StoredForm flat, ChannelVectors v, int rows, boolean dry, boolean middleBars) {
         var table = RiverTable.neutral(v, 1);
-        var deposits = new RiverIslands(table, v, 42, middleBars);
+        double[] arc = new double[v.x.length];
+        Arrays.setAll(arc, i -> v.x[i] - START);
+        var deposits = new RiverIslands(table, v, 42, middleBars, arc, 0);
         var rhythm = new RiverRhythm(42);
         rhythm.shape = 0.6;
-        int q = 0;
-        for (int row = 1; row <= rows; row++) {
-            double at = START + row * RiverTable.ROW_BLOCKS;
-            while (v.x[q + 1] <= at) q++;
-            double width = RiverSection.width(v, q, (at - v.x[q]) / (v.x[q + 1] - v.x[q]));
-            deposits.include(row, q, RiverTypes.MEANDERING, width, 0, rhythm, true, false);
+        // A moderate reach can skip an opening. Check the whole reach and sample the bar on its own axis.
+        int cycles = middleBars ? table.rows() / (rows + 1) : 1;
+        int q = 0, end = 0;
+        for (int n = 0; n < cycles; n++) {
+            int start = 1 + n * (rows + 1);
+            end = start + rows - 1;
+            for (int row = start; row <= end; row++) {
+                double at = START + row * RiverTable.ROW_BLOCKS;
+                while (v.x[q + 1] <= at) q++;
+                double width = RiverSection.width(v, q, (at - v.x[q]) / (v.x[q + 1] - v.x[q]));
+                deposits.include(row, q, RiverTypes.MEANDERING, width, 0, rhythm, true, false, 0);
+            }
+            deposits.finish();
         }
-        deposits.finish();
-        int x = START + rows / 2 * RiverTable.ROW_BLOCKS;
+        int center = rows / 2;
+        if (middleBars && dry) {
+            for (int row = 1; row <= end; row++) {
+                if (table.islandHalf[row] > table.islandHalf[center]) center = row;
+            }
+            assertTrue(table.islandHalf[center] > 0);
+        }
+        int x = START + center * RiverTable.ROW_BLOCKS;
+        int z = AXIS + (int) Math.round(table.islandAt[center] * RiverTable.ISLAND_AT_BLOCKS);
         var out = new BlockSample();
-        try (var reader = new FluvialReader(new StoredForm(flat.header, flat.tiles, v).withRiverTable(table))) {
-            reader.sample(x, AXIS, WATER + 2, out);
+        var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        assertEquals(middleBars, form.header.read.variedBars);
+        try (var reader = new FluvialReader(form)) {
+            reader.sample(x, z, WATER + 2, out);
             assertEquals(ColumnClass.PLACE_BAR, ColumnClass.place(out.columnClass));
             if (dry) {
                 assertEquals(BlockSample.BANK, out.landform);
                 assertTrue(Double.isNaN(out.water));
                 assertTrue(out.height >= WATER);
-                for (double at = 1; at < rows; at += 0.25) {
+                for (double at = 1; at < end; at += 0.25) {
                     double half = v.width[0] * 0.5;
                     checkArm(table, at, half, -half);
                     checkArm(table, at, half, half);
@@ -165,7 +387,7 @@ class RiverIslandsTest {
                 assertEquals(BlockSample.CHANNEL, out.landform);
                 assertEquals(WATER, out.water);
                 assertEquals(WATER - 1, out.bed);
-                assertEquals(0, RiverCurrent.at(reader, x, AXIS, out));
+                assertEquals(0, RiverCurrent.at(reader, x, z, out));
                 for (byte half : table.islandHalf) assertEquals(0, half);
             }
         }

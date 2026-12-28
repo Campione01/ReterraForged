@@ -50,7 +50,7 @@ public final class FluvialInputFingerprint {
 			case StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION,
 				StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION -> false;
 			case StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION -> true;
+				StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION -> true;
 			default -> throw new IllegalArgumentException("Unknown terrain projection for producer " + producer);
 		};
 		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset), strata, rock);

@@ -84,7 +84,7 @@ class RiverWaitsTest {
 	@Test
 	void aLiveRequiredStepBlocksOnlyItsWorldAndOnlyUntilPublication() throws Exception {
 		var world = new SyntheticLandmasses();
-		world.add(LazyFluvialOverlayTest.a());
+		var land = world.add(LazyFluvialOverlayTest.a());
 		world.gate = new CountDownLatch(1);
 		var target = new Holder(-8);
 		var source = new Holder(0);
@@ -113,6 +113,7 @@ class RiverWaitsTest {
 					var answer = RiverWaits.check(world, overlay, cache, holders, target);
 					System.out.println("EDGE vanilla query ns=" + (System.nanoTime() - start));
 					assertEquals(Answer.RIVERS, answer);
+					assertEquals(land.id(), RiverWaits.proof(world, overlay, cache, holders, target).landmass());
 					var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
 					field.setAccessible(true);
 					target.loaded = (LevelChunk) ((sun.misc.Unsafe) field.get(null)).allocateInstance(LevelChunk.class);

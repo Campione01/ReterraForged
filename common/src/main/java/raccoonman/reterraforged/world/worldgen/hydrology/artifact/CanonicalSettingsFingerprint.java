@@ -51,6 +51,7 @@ public final class CanonicalSettingsFingerprint {
     public static @Nullable ArtifactFingerprint ofWorld(FluvialErosionSettings settings, int producer) {
         if (producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return of(settings);
         return switch (producer) {
+            case StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofRiverPlan(settings);
             case StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofPoolLips(settings);
             case StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofRiverKinds(settings);
             case StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION ->
@@ -110,6 +111,12 @@ public final class CanonicalSettingsFingerprint {
 
     private static JsonObject riverPieces(JsonObject changed) {
         for (var piece : RiverPieces.values()) if (piece.on()) changed.addProperty(piece.key(), true);
+        if (RiverPieces.guidedJoins()) changed.addProperty("guidedJoins", true);
+        if (RiverPieces.headHollows()) changed.addProperty("headHollows", true);
+        if (RiverPieces.riffleFronts()) changed.addProperty("riffleFronts", true);
+        if (RiverPieces.looseBanks()) changed.addProperty("looseBanks", true);
+        if (RiverPieces.lakeRidges()) changed.addProperty("lakeRidges", true);
+        if (RiverPieces.MIDDLE_BARS.on()) changed.addProperty("variedBars", true);
         return changed;
     }
 }

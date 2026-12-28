@@ -19,11 +19,32 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverCoast;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverGrowth;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SandBand;
 import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 
 /** The cover of one finished column. A bank decision to keep the local soil also takes precedence over old exact layers. */
-final class RiverCover {
+public final class RiverCover {
 	private RiverCover() {}
+
+	/** Geometry and water are final. A dressed face wins over a beach, then loose apron cover can use the remaining soil. */
+	public enum Bank { FACE, BEACH, SOIL, APRON, OTHER }
+
+	public static Bank bank(Cell cell) {
+		if ((cell.fluvialFlags & Cell.BLUFF) != 0) return Bank.FACE;
+		if (cell.fluvialRill == null && !cell.fluvialGorgeWall && !wet(cell)) {
+			int code = WetBed.bank(cell);
+			if (code == SandBand.BEACH) return Bank.BEACH;
+			if (code == SandBand.SOIL) return Bank.SOIL;
+		}
+		return ColumnClass.place(cell.fluvialClass) == ColumnClass.PLACE_SCREE ? Bank.APRON : Bank.OTHER;
+	}
+
+	/** Exposed mineral lake shelves need the same dry neighbours as river beaches. */
+	public static boolean needsPatch(Cell cell) {
+		if (bank(cell) == Bank.BEACH) return true;
+		return cell.fluvialSurface() && RiverDeposit.shore(cell.fluvialReach)
+			&& RiverDeposit.shoreGrain(cell.fluvialReach) == ColumnClass.GRAIN_GRAVEL_SAND && !wet(cell);
+	}
 
 	static boolean applies(Cell c) {
 		return c.fluvialSurface() && (c.fluvialClass != 0 || RiverDeposit.shore(c.fluvialReach) || CreekCover.special(c) || FluvialLandform.holdsWater(c.fluvialLandform)
@@ -38,21 +59,28 @@ final class RiverCover {
 
 	@Nullable
 	static Block top(Cell c, Levels levels, int seed, BlockPos floor, @Nullable Holder<Biome> local, @Nullable RockBeds rock) {
-		return top(c, levels, seed, floor, local, rock, new RiverPatchField(false));
+		boolean wet = wet(c);
+		if (!wet && RiverDeposit.highDeposit(c.fluvialReach, c.fluvialClass) && !CreekCover.special(c)) return null;
+		int reach = RiverDeposit.bedReach(c.fluvialReach, WetBed.cover(c));
+		return paint(c, levels, seed, floor, local, rock, new RiverPatchField(false), wet, reach);
 	}
 
+	/** The caller has already excluded high dry deposits and resolved the wet donor. */
 	@Nullable
-	static Block top(Cell c, Levels levels, int seed, BlockPos floor, @Nullable Holder<Biome> local, @Nullable RockBeds rock,
-			RiverPatchField field) {
+	static Block paint(Cell c, Levels levels, int seed, BlockPos floor, @Nullable Holder<Biome> local, @Nullable RockBeds rock,
+			RiverPatchField field, boolean wet, int reach) {
 		int x = floor.getX(), y = floor.getY(), z = floor.getZ();
-		int reach = RiverDeposit.bedReach(c.fluvialReach, WetBed.cover(c));
-		boolean wet = wet(c);
 		boolean snowy = c.biome == BiomeType.TUNDRA || c.biome == BiomeType.ALPINE;
 		if (!wet && (snowy || local != null && local.value().coldEnoughToSnow(floor.above()))) return null;
-		var key = local == null ? null : local.unwrapKey().orElse(null);
-		boolean foreign = local != null && (key == null || !"minecraft".equals(key.location().getNamespace()));
+		if (!wet && levels.riverFaceCover && ColumnClass.place(c.fluvialClass) == ColumnClass.PLACE_BAR) {
+			int bar = ColumnClass.middleBar(c.fluvialClass);
+			if (bar != 0) {
+				int patch = bar >= ColumnClass.BAR_GRAVEL_MIX ? RiverPatches.soil(seed, 2 * x, 2 * z) : 0;
+				return middleBar(bar, reach, foreign(local), patch);
+			}
+		}
+		boolean foreign = foreign(local);
 		if (CreekCover.special(c) && !snowy) return CreekCover.bed(c, foreign, seed, x, z, field);
-		if (!wet && RiverDeposit.highDeposit(c.fluvialReach, c.fluvialClass)) return null;
 
 		boolean pale = false;
 		if (wet && (reach & RiverDeposit.KARST) != 0 && rock != null) {
@@ -66,6 +94,10 @@ final class RiverCover {
 			mask = RiverPatches.margin(seed, x, z) << 8;
 		}
 		RiverMix mix = select(c, wet, foreign, snowy, pale, Math.max(0, mask));
+		if (levels.riverFaceCover && ColumnClass.place(c.fluvialClass) == ColumnClass.PLACE_RIFFLE
+				&& (wet ? mix == RiverMix.BED : ColumnClass.band(c.fluvialClass) == ColumnClass.BAND_WET_EDGE)) {
+			mix = RiverMix.RIFFLE;
+		}
 		if (mix.fixed) return mix.first;
 		if (wet && mix == RiverMix.RIFFLE && WaterSurfaceResolver.surfaceY(c, levels) - y >= 4) mix = RiverMix.DEEP;
 		boolean river = !RiverDeposit.shore(reach) && (c.fluvialLandform == FluvialLandform.CHANNEL || c.fluvialClass != 0);
@@ -79,7 +111,11 @@ final class RiverCover {
 
 	@Nullable
 	static Block choose(Cell c, boolean wet, boolean foreign, boolean snowy, boolean pale, int depth, int patch) {
-		if (!wet && RiverDeposit.highDeposit(c.fluvialReach, c.fluvialClass)) return null;
+		if (!wet) {
+			int bar = ColumnClass.middleBar(c.fluvialClass);
+			if (bar != 0) return snowy ? null : middleBar(bar, c.fluvialReach, foreign, patch);
+			if (RiverDeposit.highDeposit(c.fluvialReach, c.fluvialClass)) return null;
+		}
 		var mix = select(c, wet, foreign, snowy, pale, patch);
 		if (depth >= 4 && mix == RiverMix.RIFFLE) mix = RiverMix.DEEP;
 		return mix.pick(patch, c.fluvialClass);
@@ -113,6 +149,17 @@ final class RiverCover {
 		boolean outside = !low || (mask >>> 8 & 255) >= 115;
 		if (!wet) {
 			if (snowy) return RiverMix.KEEP;
+			Bank bank = bank(c);
+			if (foreign && bank == Bank.SOIL) return RiverMix.KEEP;
+			if (!foreign) {
+				if (bank == Bank.BEACH) return desert ? sand : RiverMix.SAND_BAR;
+				if (bank == Bank.SOIL) {
+					if (RiverDeposit.guest(reach) && (low || deposit || ColumnClass.band(marks) == ColumnClass.BAND_FLOODED)) {
+						return low ? RiverMix.TURF : RiverMix.CLOSED_TURF;
+					}
+					return scar && low ? RiverMix.SCAR : RiverMix.KEEP;
+				}
+			}
 			if (flat && mouth) return RiverCoast.beach(c.fluvialReach) ? RiverMix.SAND : RiverMix.MUD;
 			if (place == ColumnClass.PLACE_BACK_SWAMP && !RiverDeposit.guest(reach)) {
 				if (foreign || ColumnClass.strength(marks) == 0) return RiverMix.KEEP;
@@ -185,6 +232,25 @@ final class RiverCover {
 		if (place == ColumnClass.PLACE_STEP || grain == ColumnClass.GRAIN_ROCK) return RiverMix.STONE;
 		if (grain == ColumnClass.GRAIN_COARSE_GRAVEL || bar) return RiverMix.RIFFLE;
 		return RiverMix.BED;
+	}
+
+	static boolean foreign(@Nullable Holder<Biome> local) {
+		if (local == null) return false;
+		var key = local.unwrapKey().orElse(null);
+		return key == null || !"minecraft".equals(key.location().getNamespace());
+	}
+
+	@Nullable
+	private static Block middleBar(int part, int reach, boolean foreign, int patch) {
+		Block sand = (reach & RiverDeposit.BADLANDS) != 0 ? RiverMix.RED_SAND.first : RiverMix.SAND.first;
+		return switch (part) {
+			case ColumnClass.BAR_HEAD -> Blocks.GRAVEL;
+			case ColumnClass.BAR_CORE -> foreign ? null : RiverMix.TURF.first;
+			case ColumnClass.BAR_GRAVEL_MIX -> patch < 166 ? Blocks.GRAVEL : sand;
+			case ColumnClass.BAR_SAND_MIX -> patch < 90 ? Blocks.GRAVEL : sand;
+			case ColumnClass.BAR_TURF_MIX -> patch < 128 ? sand : foreign ? null : RiverMix.TURF.first;
+			default -> sand;
+		};
 	}
 
 	/** Sandstone belongs below the sand. Keep existing water under a bed undisturbed. */

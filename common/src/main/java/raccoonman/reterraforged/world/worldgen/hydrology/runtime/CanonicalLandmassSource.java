@@ -1061,20 +1061,15 @@ public final class CanonicalLandmassSource implements LandmassSource {
 
     private boolean admitAgain(LandmassUnavailableException refused, @Nullable Work work) {
         if (refused.requiredHeapBytes() < 0 || this.closed.get()) return false;
-        if (refused.getCause() instanceof HeapReservations.Shortage shortage && !awaitRoom(shortage, work)) return false;
+        if (refused.getCause() instanceof HeapReservations.Shortage shortage && !awaitRoom(shortage, refused.requiredHeapBytes(), work)) return false;
         LongSupplier heap = refused.getCause() instanceof GeodesicOwnershipStore.MemoryRefusedException ? this.storeHeap : this.availableHeap;
         BooleanSupplier stopped = () -> this.cancelled() || work != null && work.cancelled();
         return this.admission.collectForDiscovery(heap, refused.requiredHeapBytes(), stopped) >= refused.requiredHeapBytes();
     }
 
-    private boolean awaitRoom(HeapReservations.Shortage shortage, @Nullable Work work) {
+    private boolean awaitRoom(HeapReservations.Shortage shortage, long required, @Nullable Work work) {
         if (work == null) return this.reservations.awaitRoom(shortage, this::cancelled, FLOOD_ROOM_WAIT_NANOS);
-        BooleanSupplier cancelled = () -> this.cancelled() || work.cancelled();
-        return this.reservations.awaitRoom(shortage, cancelled, FLOOD_ROOM_WAIT_NANOS, wait -> LandmassScheduler.awaitRestoreRoom(() -> {
-            boolean room = wait.getAsBoolean();
-            if (cancelled.getAsBoolean()) throw new CancellationException("Landmass computation cancelled");
-            return room;
-        }));
+        return LandmassScheduler.awaitRestoreRoom(this.reservations, shortage, required, this.availableHeap, () -> this.cancelled() || work.cancelled());
     }
 
     /**

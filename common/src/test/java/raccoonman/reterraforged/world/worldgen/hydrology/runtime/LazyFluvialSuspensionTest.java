@@ -60,20 +60,52 @@ class LazyFluvialSuspensionTest {
 		return this.overlay = new LazyFluvialOverlay(this.source.world.bitmap(), this.source, LocalSeaRules.PROVISIONAL, SyntheticLandmasses.UNITS, exploration);
 	}
 
+	private record Keeper(List<String> lines) implements LandmassKeeper, LandmassLog.Sink {
+		@Override public void computationInfo(String line) { lines.add(line); }
+		@Override public Kept recall(LandmassSource.Plan plan) { return null; }
+		@Override public Kept refuse(LandmassSource.Plan plan, int budget, LandmassSource.Refused refusal) { throw new AssertionError(); }
+		@Override public Kept keep(LandmassSource.Plan plan, int budget, LandmassSource.Computed computed, int workers)
+				throws java.io.IOException, Conflict {
+			return LandmassKeeper.inMemory().keep(plan, budget, computed, workers);
+		}
+	}
+
+	@Test
+	void waitingChunkPromotesOneIdleSolveAndItsLogShowsBothAllowances() throws Exception {
+		var nodes = new long[16]; // A square just over the one square kilometre threshold for a start line.
+		for (int i = 0; i < nodes.length; i++) nodes[i] = CoarseMask.pack(i % 4, i / 4);
+		var land = this.source.world.add(new Land(1, nodes, -100, -100, 868, 868, 2.0));
+		var control = new Control();
+		this.source.controls.put(land.start, control);
+		var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
+		this.settings.set(this.settings.get().withFastMode(FastMode.FAST));
+		var exploration = Exploration.inMemory(1).withKeeper(new Keeper(lines)).withSettings(this.settings::get).withWorkers(12, 4, 2);
+		this.overlay = new LazyFluvialOverlay(this.source.world.bitmap(), this.source, LocalSeaRules.PROVISIONAL, SyntheticLandmasses.UNITS, exploration);
+		long now = System.nanoTime();
+		for (int i = 1; i <= IdleGenerationGate.REQUIRED_TICKS; i++) {
+			this.overlay.completedIdleTick(i, now - (IdleGenerationGate.REQUIRED_TICKS - i) * 20_000_000L, 8_000_000L, 50_000_000L, 2);
+		}
+		request(this.overlay, land, LandmassPriority.IDLE);
+		assertTrue(TestDeadlines.await(control.entered, 20, TimeUnit.SECONDS));
+		assertEquals(1, lines.size());
+		assertTrue(lines.getFirst().endsWith(" started mode=Quick attempt=1 for=idle workers=2"), lines::toString);
+		var chunk = new java.util.concurrent.FutureTask<>(() -> owns(this.overlay, land));
+		var asker = new Thread(chunk, "blocking-chunk");
+		this.askers.add(asker);
+		asker.start();
+		await(() -> control.allowance.get() == 12, "the waiting chunk promotes the idle solve");
+		control.finish.countDown();
+		assertTrue(TestDeadlines.get(chunk, 20, TimeUnit.SECONDS));
+		assertEquals(1, control.calls.get());
+		assertEquals(2, lines.size());
+		assertTrue(lines.getLast().endsWith(" endGrantedBytes=0 for=blocking workers=2..12"), lines::toString);
+	}
+
 	@Test
 	void isletLogsOnlyTheEndWithTheLongestSuspensionAndItsOwnGrant() throws Exception {
 		var heap = new PlayHeap(64L << 20);
 		var clock = heap.clockNanos;
 		var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
-		class Keeper implements LandmassKeeper, LandmassLog.Sink {
-			@Override public void computationInfo(String line) { lines.add(line); }
-			@Override public Kept recall(LandmassSource.Plan plan) { return null; }
-			@Override public Kept refuse(LandmassSource.Plan plan, int budget, LandmassSource.Refused refusal) { throw new AssertionError(); }
-			@Override public Kept keep(LandmassSource.Plan plan, int budget, LandmassSource.Computed computed, int workers)
-					throws java.io.IOException, Conflict {
-				return LandmassKeeper.inMemory().keep(plan, budget, computed, workers);
-			}
-		}
 		var account = heap.account;
 		var measured = new CooperativeSource() {
 			@Override public HeapReservations reservations() { return account; }
@@ -89,7 +121,7 @@ class LazyFluvialSuspensionTest {
 		};
 		var land = measured.add(1, 0, 0);
 		var control = measured.controls.get(land.start);
-		var exploration = Exploration.inMemory(1).withKeeper(new Keeper()).withSettings(this.settings::get);
+		var exploration = Exploration.inMemory(1).withKeeper(new Keeper(lines)).withSettings(this.settings::get);
 		this.overlay = new LazyFluvialOverlay(measured.world.bitmap(), measured, LocalSeaRules.PROVISIONAL,
 			SyntheticLandmasses.UNITS, exploration, 4, 4, clock::get);
 		request(this.overlay, land, LandmassPriority.PREGENERATION);

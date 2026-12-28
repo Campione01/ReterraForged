@@ -54,7 +54,7 @@ public final class FluvialFreezePolicy {
 		};
 	}
 
-	private static boolean keepsChannelIce(boolean pool, int top, FluvialWaterPlanner.Columns columns, int x, int z) {
+	static boolean keepsChannelIce(boolean pool, int top, FluvialWaterPlanner.Columns columns, int x, int z) {
 		if (columns.top(x, z) != top) return false;
 		int west = columns.top(x - 1, z), east = columns.top(x + 1, z);
 		int north = columns.top(x, z - 1), south = columns.top(x, z + 1);

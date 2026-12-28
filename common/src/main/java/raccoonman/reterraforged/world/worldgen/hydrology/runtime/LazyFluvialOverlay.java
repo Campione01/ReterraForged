@@ -2898,7 +2898,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			Throwable failure = null;
 			try {
 				if (priority == LandmassPriority.BLOCKING) {
-					try (var ignored = RiverWaits.blocking(this, tile, flight.done)) {
+					try (var ignored = RiverWaits.blocking(this, tile, flight.done, landmass.id())) {
 						awaitQuietly(flight.done);
 					}
 				} else awaitCancellable(flight.done);

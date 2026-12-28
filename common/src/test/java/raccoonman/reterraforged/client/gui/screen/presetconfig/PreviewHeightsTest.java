@@ -9,9 +9,14 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
@@ -23,6 +28,59 @@ class PreviewHeightsTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void plainHeightKeepsTheTerrainAndHeightColoursOfRulesFour(boolean extended) {
+		var old = TestContexts.withRules(TestContexts.preset(), WorldRules.LARGE_LANDMASSES);
+		old.world().properties.worldHeight = 320;
+		old.terrain().general.regionalMountainVariation = 1.0F;
+		old.terrain().general.extendedRelief = extended;
+		old.terrain().volcano.weight = 16.0F;
+		old.terrain().volcano.verticalScale = 4.0F;
+		var plain = old.copy().forNewWorld();
+		assertEquals(WorldRules.PLAIN_HEIGHT, plain.rulesVersion());
+		var before = PreviewHeights.of(old.world().properties);
+		var after = PreviewHeights.of(plain.world().properties);
+		assertEquals(before.topY(), after.topY());
+		var first = context(old);
+		var second = context(plain);
+		try {
+			var source = first.generator.getHeightmap();
+			var target = second.generator.getHeightmap();
+			assertEquals(extended, source.ceiling() != null);
+			assertEquals(source.ceiling(), target.ceiling());
+			Cell a = new Cell(), b = new Cell();
+			boolean volcano = false, mountain = false;
+			for (int z = -8192; z < 8192; z += 128) {
+				for (int x = -8192; x < 8192; x += 128) {
+					source.applyTerrain(a.reset(), x, z);
+					target.applyTerrain(b.reset(), x, z);
+					volcano |= a.terrain.isVolcano();
+					mountain |= a.terrain == TerrainType.MOUNTAIN_CHAIN;
+					assertEquals(a.terrain.getId(), b.terrain.getId());
+					assertEquals(Float.floatToRawIntBits(a.height), Float.floatToRawIntBits(b.height));
+					for (RenderMode mode : HEIGHT_VIEWS) {
+						assertEquals(before.color(mode, a), after.color(mode, b));
+					}
+				}
+			}
+			assertTrue(volcano, "sample a volcano");
+			assertTrue(mountain, "sample a mountain chain");
+			for (RenderMode mode : HEIGHT_VIEWS) {
+				assertEquals(PreviewHeights.CUT_OFF, color(after, mode, 321));
+				assertEquals(color(before, mode, 320), color(after, mode, 320));
+			}
+		} finally {
+			second.close();
+			first.close();
+		}
+	}
+
+	private static GeneratorContext context(Preset preset) {
+		return GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42,
+			TestContexts.TILE_SIZE, 1, TestContexts.BATCH_COUNT, null);
 	}
 
 	@Test

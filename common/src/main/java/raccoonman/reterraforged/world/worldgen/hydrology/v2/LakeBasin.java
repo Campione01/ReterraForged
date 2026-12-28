@@ -8,6 +8,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 final class LakeBasin {
     private static final int SIZE = 32;
     private static final int HALO = 16;
+    private static final int MAX_ROW_SQUARES = 56;
     static final int SIDE = SIZE + 2 * HALO;
     private static final int COUNT = SIDE * SIDE;
     private static final float DIAGONAL = (float) Math.sqrt(2);
@@ -42,14 +43,23 @@ final class LakeBasin {
             plan = rills == null ? null : new WeakReference<>(rills);
         }
 
-        boolean matches(RillPlan rills) {
-            return rills == null ? plan == null : plan != null && plan.refersTo(rills);
+        boolean matches(int left, int top, RillPlan rills) {
+            return this.left == left && this.top == top
+                && (rills == null ? plan == null : plan != null && plan.refersTo(rills));
         }
 
         static long bytes() {
             return 168L + AdaptiveLeaves.arrayBytes(4L * SIZE) + AdaptiveLeaves.arrayBytes(2L * COUNT) + 2 * AdaptiveLeaves.arrayBytes(2L * CORE)
                 + 2 * AdaptiveLeaves.arrayBytes(8L * CORE) + AdaptiveLeaves.arrayBytes(4L * CORE);
         }
+    }
+
+    // Composition visits a whole row of squares before returning to the first one on the next block row.
+    record Held(Object reader, Surface surface) {}
+
+    static Held[] row(int width) {
+        // One extra square for unaligned edges. Even on large configured tiles keep less than 2 MB per worker.
+        return new Held[Math.min(MAX_ROW_SQUARES, Math.ceilDiv(width, SIZE) + 1)];
     }
 
     private static ShorePatch slot(FluvialReader r, int x, int z) {
@@ -87,21 +97,32 @@ final class LakeBasin {
             b.plan = rills;
             b.left = left;
             b.top = top;
-            ShorePatch slot = slot(r, x, z);
-            Surface s = slot == null ? null : slot.basin;
-            if (s == null || s.left != left || s.top != top || !s.matches(rills)) {
-                s = slot == null ? null : new Surface(left, top, rills);
-                b.fill(r, tile, s);
-                if (slot != null) {
-                    b.project(r, s);
-                    slot.basin = s;
-                }
-            }
-            b.surface = s;
-            if (s != null) b.lake = s.lake;
+            b.surface = b.read(r, tile, slot(r, x, z), out.steps);
+            if (b.surface != null) b.lake = b.surface.lake;
             b.reader = r.identity;
         }
         out.basinCell = b.surface == null ? (z - top) * SIDE + x - left : (z & (SIZE - 1)) * SIZE + (x & (SIZE - 1));
+    }
+
+    private Surface read(FluvialReader r, StoredForm.Tile tile, ShorePatch slot, SideSteps steps) {
+        if (slot == null) {
+            fill(r, tile, null);
+            return null;
+        }
+        Held[] row = steps == null ? null : steps.lakeRow();
+        int index = row == null ? 0 : Math.floorMod((left + HALO) >> 5, row.length);
+        Held held = row == null ? null : row[index];
+        if (held != null && held.reader == r.identity && held.surface.matches(left, top, plan)) return held.surface;
+
+        Surface s = slot.basin;
+        if (s == null || !s.matches(left, top, plan)) {
+            s = new Surface(left, top, plan);
+            fill(r, tile, s);
+            project(r, s);
+            slot.basin = s;
+        }
+        if (row != null) row[index] = new Held(r.identity, s);
+        return s;
     }
 
     private void project(FluvialReader r, Surface s) {

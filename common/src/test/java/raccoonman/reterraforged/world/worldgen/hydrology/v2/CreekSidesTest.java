@@ -210,7 +210,7 @@ class CreekSidesTest {
                 new RealisticFluvialOverlay.Island(b, 0, AXIS + 3, 1016, 1016)), 256);
             Cell[] cells = new Cell[edge * edge];
             var tile = new BlockSample();
-            var steps = SideSteps.tile(tile, cells, edge, left, north, 256);
+            var steps = SideSteps.tile(tile, cells, edge, left, north, land.levels());
             for (int i = 0; i < cells.length; i++) {
                 int x = left + i % edge, z = north + i / edge;
                 Cell cell = cells[i] = new Cell();
@@ -234,7 +234,7 @@ class CreekSidesTest {
                     assertEquals(100, (int) (256 * c.height));
                 }
                 if (z == AXIS - 3) {
-                    assertTrue(RiverBluffs.bank(point, c));
+                    assertTrue(RiverBluffs.bank(point, c, land.levels().riverFaceCover));
                     assertEquals(100, (int) (256 * c.height));
                 }
                 if (z == AXIS + 2) assertEquals(91, (int) (256 * c.height));

@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.function.Consumer;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -63,16 +64,31 @@ public final class FluvialWorldPreflight {
 
 	@Nullable
 	public static Refusal check(LevelStorageAccess storage, WorldStem stem, boolean creatingWorld) {
-		RegistryAccess registries = stem.registries().compositeAccess();
-		Preset preset = registries.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY))
-			.map(holder -> holder.value()).orElse(null);
-		if (preset == null || preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
+		Preset preset = realisticPreset(stem);
+		if (preset == null) {
 			return checkInactivePreset(storage, creatingWorld);
 		}
-		if (registries.lookup(Registries.LEVEL_STEM).flatMap(stems -> stems.get(LevelStem.OVERWORLD)).isEmpty()) {
+		if (!hasOverworld(stem)) {
 			return null;
 		}
 		return Realistic.check(storage, stem, preset, creatingWorld);
+	}
+
+	private static @Nullable Preset realisticPreset(WorldStem stem) {
+		RegistryAccess registries = stem.registries().compositeAccess();
+		return registries.lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY))
+			.map(holder -> holder.value()).filter(preset -> preset.rivers().hydrologyMode == HydrologyMode.REALISTIC).orElse(null);
+	}
+
+	private static boolean hasOverworld(WorldStem stem) {
+		return stem.registries().compositeAccess().lookup(Registries.LEVEL_STEM).flatMap(stems -> stems.get(LevelStem.OVERWORLD)).isPresent();
+	}
+
+	public static boolean deferCreation(LevelStorageAccess storage, WorldStem stem, Runnable resume, Consumer<Refusal> refused) {
+		Preset preset = realisticPreset(stem);
+		if (preset == null || !hasOverworld(stem)) return false;
+		FreshWorldImport.start(storage, stem, Realistic.request(storage, stem, preset), resume, refused);
+		return true;
 	}
 
 	private static @Nullable Refusal checkInactivePreset(@Nullable LevelStorageAccess storage, boolean creatingWorld) {
@@ -93,10 +109,14 @@ public final class FluvialWorldPreflight {
 	}
 
 	public static void closeRefusedWorld(LevelStorageAccess storage, WorldStem stem, Refusal refusal) {
+		closeWorld(storage, stem, refusal.deleteNewWorld());
+	}
+
+	static void closeWorld(LevelStorageAccess storage, WorldStem stem, boolean deleteNewWorld) {
 		try {
 			stem.close();
 			// deleteLevel requires the held lock and removes it at the end. Never delete an unproven folder.
-			if (refusal.deleteNewWorld() && isFresh(storage, true)) {
+			if (deleteNewWorld && isFresh(storage, true)) {
 				storage.deleteLevel();
 			}
 		} catch (IOException | RuntimeException failure) {
@@ -121,7 +141,7 @@ public final class FluvialWorldPreflight {
 		return attributes.isDirectory() && !attributes.isOther();
 	}
 
-	private static boolean isFresh(LevelStorageAccess storage, boolean afterVerification) {
+	static boolean isFresh(LevelStorageAccess storage, boolean afterVerification) {
 		try {
 			if (!canDeleteWithoutLevelData(storage)) {
 				return false;
@@ -182,12 +202,15 @@ public final class FluvialWorldPreflight {
 
 		@Nullable
 		static Refusal check(LevelStorageAccess storage, WorldStem stem, Preset preset, boolean creatingWorld) {
+			return verify(request(storage, stem, preset), creatingWorld, creatingWorld && isFresh(storage, false), WorldFluvialRepositoryLoader.standard()::verify);
+		}
+
+		static FluvialOverlayRequest request(LevelStorageAccess storage, WorldStem stem, Preset preset) {
 			// The world's own noise registry, as the server binds with it: its datapack files lie wherever the loader keeps them.
 			HolderGetter<Noise> noises = stem.registries().compositeAccess().lookup(RTFRegistries.NOISE)
 				.<HolderGetter<Noise>>map(lookup -> lookup).orElse(null);
-			FluvialOverlayRequest request = new FluvialOverlayRequest(storage.getLevelPath(LevelResource.ROOT), stem.resourceManager(),
+			return new FluvialOverlayRequest(storage.getLevelPath(LevelResource.ROOT), stem.resourceManager(),
 				WorldFluvialBinding.DIMENSION_ID, stem.worldData().worldGenOptions().seed(), preset, noises);
-			return verify(request, creatingWorld, creatingWorld && isFresh(storage, false), WorldFluvialRepositoryLoader.standard()::verify);
 		}
 
 		// The fixed set's binding in its committed location is evidence of an older build's world even if the file is damaged.

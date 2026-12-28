@@ -23,6 +23,35 @@ class CourseAnglesTest {
         return rows;
     }
 
+    private static CourseJoins nearMouth(double[][] trunk) {
+        var valley = new CourseValley(800, 16, 1);
+        var arm = straight(trunk[X][30], 0, 8, 90, 4);
+        java.util.Arrays.fill(arm[WATER], trunk[WATER][30]);
+        var rivers = java.util.List.of(new RiverCourses.River(trunk, 40, new BitSet(), 1, -1, -1),
+            new RiverCourses.River(arm, 8, new BitSet(), 2, 0, 30));
+        var joins = new CourseJoins(rivers, new CourseLine.Drawn[2], valley.rules, valley,
+            (river, trial, from) -> true, new int[CourseJoins.Refusal.values().length], SolveControl.NONE, false);
+        assertTrue(joins.lead().isEmpty());
+        joins.remember(rivers, new CourseNeighbours(rivers, valley.rules, true));
+        return joins;
+    }
+
+    @Test void roundingTheReceiverKeepsHalfAWidthClearAtItsMouth() {
+        var trunk = straight(160, 0, 40, 0, 24);
+        trunk[Z][34] = 8;
+        var joins = nearMouth(trunk);
+        trunk[Z][34] = 0;
+        joins.refresh(0);
+        assertEquals(12, trunk[X][40] - trunk[X][joins.lastStation(1)]);
+    }
+
+    @Test void aDownstreamJoinCannotCrossAFallCreatedByFloatStorage() {
+        var trunk = straight(160, 0, 40, 0, 24);
+        java.util.Arrays.fill(trunk[WATER], 0, 31, 80.999999);
+        java.util.Arrays.fill(trunk[WATER], 31, 41, 80.9);
+        assertEquals(30, nearMouth(trunk).lastStation(1));
+    }
+
     @Test void keepPinsAndLevelsOfAllJoinsAndRoundBothBanksOnOpenGround() {
         var rules = new CourseValley(800, 16, 1).rules;
         var ground = new CourseLine.Ground() {
@@ -91,6 +120,46 @@ class CourseAnglesTest {
                 assertTrue(3 * widths[i] * Math.abs(ChannelNetwork.menger(line[X], line[Z], q - 1, q, q + 1)) <= 1);
             }
         }
+    }
+
+    @Test void aShortReverseJoinCanMeetTheSameLevelDownstreamButCannotViolateTheWaterCertificate() {
+        var rules = new CourseValley(800, 16, 1).rules;
+        var ground = new CourseLine.Ground() {
+            @Override public double height(double x, double z) { return 81; }
+            @Override public CourseLine.Refusal refusal(double x, double z) { return null; }
+            @Override public boolean terrace(double x, double z, double top) { return false; }
+        };
+        var rivers = new ArrayList<RiverCourses.River>();
+        var main = straight(1600, 0, 400, 0, 24);
+        for (int i = 0; i <= 400; i++) main[WATER][i] = 80.4 - i * 0.001;
+        java.util.Arrays.fill(main[WATER], 284, 401, 79.99);
+        rivers.add(new RiverCourses.River(main, 400, new BitSet(), 1, -1, -1));
+        for (int i = 1; i <= 3; i++) {
+            int pin = 90 * i;
+            var arm = straight(main[X][pin], 0, 8, i == 2 ? -90 : 147, 3);
+            java.util.Arrays.fill(arm[WATER], main[WATER][pin]);
+            rivers.add(new RiverCourses.River(arm, 8, new BitSet(), i, 0, pin));
+        }
+        var joins = new CourseJoins(rivers, new CourseLine.Drawn[rivers.size()], rules, ground,
+            (river, trial, from) -> river != 3, new int[CourseJoins.Refusal.values().length], SolveControl.NONE, false);
+        assertTrue(joins.lead().isEmpty());
+        joins.remember(rivers, new CourseNeighbours(rivers, rules, true));
+        var unchanged = joins.rows(3)[X].clone();
+        assertEquals(283, joins.lastStation(3));
+        JoinGuide.finish(rivers, joins, joins.receiversFirst(), SolveControl.NONE);
+        joins.checkContacts();
+        assertTrue(joins.join(1) > 90);
+        for (int k = 1; k <= 2; k++) {
+            var line = joins.rows(k);
+            double angle = Math.toDegrees(CourseAngles.bearing(line, joins.distances(k), 8, 6));
+            assertTrue(Math.abs(angle) >= 35 && Math.abs(angle) <= 65, "angle " + angle);
+            assertEquals(k == 1 ? 1 : -1, Math.signum(angle));
+            assertEquals(main[X][joins.join(k)], line[X][8]);
+            assertEquals(main[WATER][joins.join(k)], line[WATER][8]);
+            assertEquals(80, ground.waterTopY(line[WATER][8]));
+        }
+        assertEquals(270, joins.join(3));
+        assertArrayEquals(unchanged, joins.rows(3)[X]);
     }
 
     private static void checkBend(double[][] line, double[][] before, double[] arc, double width, double side) {

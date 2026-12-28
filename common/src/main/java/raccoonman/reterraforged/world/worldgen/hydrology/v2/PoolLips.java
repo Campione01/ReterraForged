@@ -91,13 +91,15 @@ final class PoolLips {
         double progress = 1 - (a + (at - i) * (b - a)) / FULL;
         if (progress >= 1) return bed;
         double side = 2 * across / width;
-        int seed = r.v.start[s] * 31 + s;
+        int start = r.v.table.start[s];
+        int seed = r.rp.riffleFronts ? r.v.table.phase[start] & 255 : r.v.start[s] * 31 + s;
         double skew = ((seed & 1) == 0 ? 0.13 : -0.13) * side;
         double bow = 0.09 * side * side;
         double sweep = 0.12 + skew + bow;
         // Noise moves the crest by at most 0.06. Below its earliest position the share is zero.
         if (progress <= sweep - 0.06 && sweep + 0.06 < 1) return water - 3;
-        sweep += 0.12 * (ValueNoise.at(seed, at / 8, across / 6) - 0.5);
+        double station = r.rp.riffleFronts ? at - start : at;
+        sweep += 0.12 * (ValueNoise.at(seed, station / 8, across / 6) - 0.5);
         double share = Planform.smooth((progress - sweep) / (1 - sweep));
         return water - 3 - excess * share;
     }

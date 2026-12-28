@@ -11,7 +11,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 /** Retreat the exposed side of a river bluff into the dry ground, keeping every wet column. */
 final class RiverBluffs {
     private static final int CORE = 32, RUN = 9, HALO = RUN + 2;
-    private static final int FIXED = 0, LAND = 1, RIVER = 2, WATER = 3;
+    private static final int FIXED = 0, LAND = 1, SNOW = 2, RIVER = 3, WATER = 4;
     private final int size;
     private final int[] ground;
     private final short[] cap;
@@ -32,12 +32,13 @@ final class RiverBluffs {
         cap = new short[ground.length];
     }
 
-    static boolean bank(BlockSample out, Cell c) {
-        return out.owned && c.fluvialRill == null && !Double.isFinite(out.water) && eligible(out, c)
+    static boolean bank(BlockSample out, Cell c, boolean cover) {
+        return out.owned && c.fluvialRill == null && !Double.isFinite(out.water) && eligible(out)
+            && (cover || !SideSteps.snowy(c))
             && (out.distanceToWater <= SideSteps.BANK || out.creekSide() || out.landform == BlockSample.BANK);
     }
 
-    private static boolean eligible(BlockSample out, Cell c) {
+    private static boolean eligible(BlockSample out) {
         var row = out.exactColumn;
         if (row != null && row.overridesPlacement()) {
             if (row.section() != null || row.wet() != Round6Contracts.WetKind.DRY) return false;
@@ -48,16 +49,19 @@ final class RiverBluffs {
         }
         return out.relict < 0 && out.terraceLevel == 0 && out.landform != BlockSample.DELTA
             && out.landform != BlockSample.WETLAND && out.landform != BlockSample.SEA
-            && ColumnClass.place(out.columnClass) != ColumnClass.PLACE_LEVEE
-            && !SideSteps.snowy(c);
+            && ColumnClass.place(out.columnClass) != ColumnClass.PLACE_LEVEE;
     }
 
-    private static int height(int value) { return value >> 2; }
-    private static int kind(int value) { return value & 3; }
-    private static int column(int top, int kind) { return (top << 2) | kind; }
+    private static int height(int value) { return value >> 3; }
+    private static int kind(int value) { return value & 7; }
+    private static int column(int top, int kind) { return (top << 3) | kind; }
 
     private static int rill(RillPlan.Column rill) {
         return rill.isWet() ? column(rill.waterY(), RIVER) : column(rill.bedY(), FIXED);
+    }
+
+    private static int oppositeHeight(Cell c, int units) {
+        return c.fluvialRill != null && !c.fluvialRill.isWet() ? c.fluvialRill.bedY() : (int) (c.height * units);
     }
 
     // Both readers use visible integer tops. The cut is computed from the complete
@@ -73,10 +77,15 @@ final class RiverBluffs {
             if (water > y) return column(water, form == FluvialLandform.CHANNEL ? RIVER : WATER);
             return column(y, FIXED);
         }
-        return column(y, land ? LAND : FIXED);
+        return column(y, land ? bankKind(c) : FIXED);
     }
 
-    static void tile(Cell[] cells, BitSet banks, int size, int left, int north, int units) {
+    // Snow protects the height on both read paths. Only the dirt below it can change.
+    private static int bankKind(Cell c) {
+        return SideSteps.snowy(c) ? SNOW : LAND;
+    }
+
+    static void tile(Cell[] cells, BitSet banks, boolean cover, int size, int left, int north, int units) {
         RiverBluffs bluff = null;
         for (int p = banks.nextSetBit(0); p >= 0; p = banks.nextSetBit(p + 1)) {
             int x = p % size, z = p / size;
@@ -90,7 +99,15 @@ final class RiverBluffs {
                 if (wet.fluvialRill != null && !wet.fluvialRill.isWet()) continue;
                 int level = wet.fluvialRill != null ? wet.fluvialRill.waterY() : (int) (wet.fluvialWaterLevel * units);
                 if (wet.fluvialBlock != null && wet.fluvialBlock.overridesPlacement()) level = wet.fluvialBlock.waterTopY();
-                if (y - level <= 4) continue;
+                boolean snow = SideSteps.snowy(c);
+                if (y - level <= 4 || snow) {
+                    if (cover && y - level >= 3 && (snow || oppositeHeight(cells[p - dx - size * dz], units) > y)) {
+                        int drop = y - level;
+                        if ((c.fluvialFlags & Cell.BLUFF) != 0) drop = Math.max(drop, ColumnClass.bluffDepth(c.fluvialClass));
+                        dress(c, ColumnClass.earthFace(drop));
+                    }
+                    continue;
+                }
                 if (bluff == null) {
                     bluff = new RiverBluffs(size);
                     bluff.left = left;
@@ -106,7 +123,7 @@ final class RiverBluffs {
         for (int p = banks.nextSetBit(0); p >= 0; p = banks.nextSetBit(p + 1)) {
             int x = p % size, z = p / size;
             if (x == 0 || z == 0 || x + 1 == size || z + 1 == size) continue;
-            int result = bluff.result(p);
+            int result = bluff.result(p, false);
             if (result != 0) bluff.apply(cells[p], result);
         }
     }
@@ -132,7 +149,7 @@ final class RiverBluffs {
             page.z = north;
             if (page.tops != null) Arrays.fill(page.tops, 0);
             for (int j = 0; j < CORE; j++) for (int i = 0; i < CORE; i++) {
-                int result = result((HALO + j) * size + HALO + i);
+                int result = result((HALO + j) * size + HALO + i, terrain.levels().riverFaceCover);
                 if (result == 0) continue;
                 if (page.tops == null) page.tops = new int[CORE * CORE];
                 page.tops[j * CORE + i] = result;
@@ -179,7 +196,8 @@ final class RiverBluffs {
                 ground[p] = column(level, kind);
             } else {
                 ground[p] = cell.fluvialRill != null ? rill(cell.fluvialRill)
-                    : column(top, owner.rp.valleySides && bank(sample, cell) ? LAND : FIXED);
+                    : column(top, owner.rp.valleySides && bank(sample, cell, terrain.levels().riverFaceCover)
+                        ? bankKind(cell) : FIXED);
             }
         }
         for (int z = 1; z < size - 1; z++) for (int x = 1; x < size - 1; x++) {
@@ -266,18 +284,23 @@ final class RiverBluffs {
         }
     }
 
-    private int result(int p) {
-        if (kind(ground[p]) != LAND) return 0;
+    private int result(int p, boolean point) {
+        boolean snow = kind(ground[p]) == SNOW;
+        if (kind(ground[p]) != LAND && !(point && snow)) return 0;
         int y = cap[p] == 0 ? height(ground[p]) : cap[p], low = y;
         boolean foot = false, exposed = false;
+        int dirt = 0;
         for (int k = 0; k < 4; k++) {
             int q = p + FluvialReader.OFFSET_X[k] + size * FluvialReader.OFFSET_Z[k];
             int y2 = cap[q] == 0 ? height(ground[q]) : cap[q];
             low = Math.min(low, y2);
             exposed |= cap[q] != 0 && y - y2 > 1 || kind(ground[q]) == RIVER && y - y2 > 4;
             foot |= kind(ground[q]) == RIVER && y <= y2 + 2;
+            if (point && kind(ground[q]) == RIVER && y - y2 >= 3 && (snow || height(ground[p + (p - q)]) > y)) {
+                dirt = Math.max(dirt, y - y2);
+            }
         }
-        if (cap[p] == 0 && !exposed) return 0;
+        if (snow || cap[p] == 0 && !exposed) return dirt == 0 ? 0 : y << 16 | ColumnClass.earthFace(dirt);
         int x = left + p % size, z = north + p / size;
         boolean scree = foot && y - low <= 2 && ValueNoise.at(983, x / 5.0, z / 5.0) > 0.49;
         int drop = Math.min(ColumnClass.STRENGTH_MAX, y - low);
@@ -292,6 +315,10 @@ final class RiverBluffs {
             c.height = (float) ((y + 0.25) / units);
             c.fluvialBlock = null;
         }
+        dress(c, result);
+    }
+
+    private static void dress(Cell c, int result) {
         c.fluvialFlags |= Cell.BLUFF;
         c.fluvialClass = (short) (ColumnClass.SIDE | ColumnClass.HARD_SIDE | result);
     }

@@ -31,11 +31,13 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.GateFixtures;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /**
@@ -53,7 +55,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION;
+	private static final int PINNED_VERSION = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
 	/** How producers 24 and 25 are read. Worlds of the release 0.0.9 keep such landmasses, which name none of the later read parameters. */
 	private static final String RELEASED_READ = "9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc";
 	private record VersionPins(Map<String, String> stored, String read) {}
@@ -195,7 +197,7 @@ class StoredContentVersionGuardTest {
 			"unowned", "0ee1fef641eba9ea5bc6feec7b9b194d2d6f05569d716a0074aaf8e286c703a9"),
 			RELEASED_READ)),
 		// The stored table now records the bay grass and short rim placement rules.
-		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
+		Map.entry(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
 			"foreign", "8bb110d0c266ba6df95fe9763bbad50370f23a721e7434c274ae753b9531cc82",
 			"foreignAndUnowned", "70c9d149c883a0da81105e9d4a86a76bf11503dd18527d46c032975f05710b66",
 			"islandLakes", "71d5d0424eeeded4bdf8425be1e7f8b5d9e4ddd318f7ae0929f4bad071fa249e",
@@ -204,6 +206,18 @@ class StoredContentVersionGuardTest {
 			"river", "4549cccbf3e19f9743cf689f612d5fabdcb5a7ca1c4c46189d3253155c26d89a",
 			"separated", "0ecd4d1fd196fa87112b2db1af721091467f5bf0480640bc126e0965b6eacb53",
 			"unowned", "494bc7d624aba31db1168a19a641eecf551a9a2ca34e5e89277fbd480ac7a7ba"),
+			RELEASED_READ)),
+		// The table names head hollows, riffle fronts, loose banks and varied bars.
+		// Only islandLakes also changes exact columns at bent falls, their bank survey ring and submerged pool lips.
+		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
+			"foreign", "2f8fde4f627ff2df0778735447ad2320f53c13bc02713cc1c9c356b9f87e8626",
+			"foreignAndUnowned", "5fe1868b529602d5ce5775b2573eac0ceb655dfe6c15a3e861e3d8c7a557bcc9",
+			"islandLakes", "bee388eb8efa9895e2848cb8e5e6feee7a95f317233a15dd064e5193941a1875",
+			"lake", "cf4d94c498acfbd32c77ed9144ba8a696ae018a2ce57e9f18b616a10cc9c5d5b",
+			"mouth", "272a4177c3008615f8fbf9f8fbc59b75d8c88b5df8c28c63083f596adf2a8a38",
+			"river", "15eaee19ceb4f1c240dd3114669db1fb70384024958109541385bce1caada5d2",
+			"separated", "a549c63e138c411fd5082dc90f160d46a38a550b842bf2e8d1e615246bec56fe",
+			"unowned", "dc3dc65a66e0a96852e17d05c50bfc77c78537115b6d37fbbd8946f93b96ee27"),
 			RELEASED_READ)));
 	private static final String RULE = "a change of stored content is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
@@ -311,7 +325,11 @@ class StoredContentVersionGuardTest {
 	void storedContentIsPinnedWithTheAlgorithmVersion() {
 		var solved = solveFixtures();
 		Map<String, String> actual = new TreeMap<>();
+		var previous = PINS.get(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION).stored();
 		solved.forEach((name, value) -> actual.put(name, value.hash()));
+		for (String name : new String[]{"foreign", "unowned", "separated", "foreignAndUnowned", "river", "mouth", "lake"}) {
+			assertEquals(previous.get(name), solved.get(name).riverPlanHash(), name + " changed beyond the river marks");
+		}
 		// What each fixture is there for.
 		String plain = stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::square)).hash();
 		var distinct = new HashSet<>(actual.values());
@@ -453,8 +471,8 @@ class StoredContentVersionGuardTest {
 		return new Read(HexFormat.of().formatHex(digest.digest()), columns, lake, shore, rockSide, raised, deposits, bareChanged);
 	}
 
-	record Solved(String hash, int spacing, float rainRange, float erodibilityRange, int unownedNodes, int frozenOwned, int relevels,
-		int lakeNodesDropped) {}
+	record Solved(String hash, String riverPlanHash, int spacing, float rainRange, float erodibilityRange, int unownedNodes, int frozenOwned,
+		int relevels, int lakeNodesDropped) {}
 
 	private static Solved stored(CanonicalWorldFixture.Surface surface) {
 		Preset preset = TestContexts.preset();
@@ -492,7 +510,8 @@ class StoredContentVersionGuardTest {
 		assertEquals(computed.storedFormHash().value(), detailed.contentHash);
 		int relevels = (Integer) ((Map<?, ?>) detailed.statistics.get("13_lakeExits")).get("relevels");
 		int dropped = (Integer) ((Map<?, ?>) detailed.statistics.get("14_lakeBeds")).get("droppedAtRelevel");
-		return new Solved(computed.storedFormHash().value(), computed.lattice().spacing(), rainHigh - rainLow, rockHigh - rockLow, unowned, frozen,
-			relevels, dropped);
+		var previous = RiverLine.withRiverPlanHeader(computed.coreResult().stored);
+		return new Solved(computed.storedFormHash().value(), ContentHash.of(previous), computed.lattice().spacing(),
+			rainHigh - rainLow, rockHigh - rockLow, unowned, frozen, relevels, dropped);
 	}
 }

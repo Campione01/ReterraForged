@@ -89,6 +89,82 @@ class LakeShoreTest {
         }
     }
 
+    @Test void ridgeMovesOnTheLatticeAndLeavesBothSpillsAndEqualPlanesAlone() {
+        for (float high : new float[]{LEVEL, LEVEL + 2}) {
+            var form = draw((x, z) -> z < 48 ? 1 : z > 48 ? 2 : 0, LEVEL, high);
+            var tile = form.tiles[0];
+            int centre = (48 + StoredForm.APRON_LO) * StoredForm.EDGE + StoredForm.APRON_LO;
+            for (int i = 0; i < SIDE; i++) tile.flags[centre + i] |= StoredForm.FILLED;
+            var previous = tile.lake.clone();
+            int spill = 48 * SIDE + 34, channel = 48 * SIDE + 64;
+            LakeRidge.project(form.header, form.tiles, form.vectors, n -> n == spill ? NodeFlags.LAKE_OUTLET
+                : n == channel ? NodeFlags.CHANNEL : n / SIDE == 48 ? NodeFlags.FILLED | NodeFlags.BREACHED : NodeFlags.LAKE, SolveControl.NONE);
+            assertArrayEquals(new float[]{LEVEL, high}, form.vectors.lakeLevel);
+            if (high == LEVEL) {
+                assertArrayEquals(previous, tile.lake);
+                continue;
+            }
+            int[] counts = new int[2];
+            int widest = 0, moved = 0;
+            for (int x = 0; x < SIDE; x++) {
+                int width = 0;
+                for (int z = 0; z < SIDE; z++) {
+                    int p = centre + x + (z - 48) * StoredForm.EDGE;
+                    if (tile.lake[p] == 0) width++;
+                    else counts[tile.lake[p] - 1]++;
+                    if (x == 34 || x == 64) assertEquals(previous[p], tile.lake[p]);
+                }
+                assertTrue(width >= 1 && width <= 4);
+                if (tile.lake[centre + x] != 0) moved++;
+                widest = Math.max(widest, width);
+            }
+            assertTrue(moved > 0 && widest >= 3);
+            assertArrayEquals(counts, form.vectors.lakeNodes);
+        }
+    }
+
+    @Test void aLakeIdOutsideOwnershipGivesTheRidgeNoRoom() {
+        var form = draw((x, z) -> z < 48 ? 1 : z > 48 ? 2 : 0, LEVEL, LEVEL + 2);
+        var tile = form.tiles[0];
+        int first = (47 + StoredForm.APRON_LO) * StoredForm.EDGE + StoredForm.APRON_LO;
+        for (int x = 0; x < SIDE; x++) {
+            tile.flags[first + x] &= ~StoredForm.OWNED;
+            tile.flags[first + x + StoredForm.EDGE] |= StoredForm.FILLED;
+        }
+        var heights = tile.zFinal.clone();
+        var changes = tile.dz.clone();
+        LakeRidge.project(form.header, form.tiles, form.vectors, n -> n / SIDE == 48 ? NodeFlags.FILLED : NodeFlags.LAKE, SolveControl.NONE);
+        for (int p = first; p < first + SIDE; p++) {
+            assertEquals(StoredForm.LAKE, tile.flags[p]);
+            assertEquals(1, tile.lake[p]);
+            assertEquals(heights[p], tile.zFinal[p]);
+            assertEquals(changes[p], tile.dz[p]);
+        }
+        assertTrue(form.vectors.lakeNodes[1] < 47 * SIDE);
+    }
+
+    @Test void theLastWideRowReturnsToTheSaddleBeforeAnUnbridgeableNarrowing() {
+        var form = draw((x, z) -> z == 48 || x % 5 == 0 && Math.abs(z - 48) == 2 ? 0 : z < 48 ? 1 : 2, LEVEL, LEVEL + 2);
+        var tile = form.tiles[0];
+        int first = (48 + StoredForm.APRON_LO) * StoredForm.EDGE + StoredForm.APRON_LO;
+        for (int x = 0; x < SIDE; x++) tile.flags[first + x] |= StoredForm.FILLED;
+        LakeRidge.project(form.header, form.tiles, form.vectors, n -> n / SIDE == 48 ? NodeFlags.FILLED : NodeFlags.LAKE, SolveControl.NONE);
+        int shifted = 0;
+        for (int x = 1; x < SIDE; x++) {
+            if (x % 5 == 0) assertEquals(0, tile.lake[first + x - 1], "before pinch at " + x);
+            if (tile.lake[first + x] != 0) shifted++;
+            for (int z = -5; z <= 5; z++) {
+                int p = first + x + z * StoredForm.EDGE;
+                if (tile.lake[p] == 0) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    int other = tile.lake[p - 1 + dz * StoredForm.EDGE];
+                    assertTrue(other == 0 || other == tile.lake[p], "contact at " + x + "," + z);
+                }
+            }
+        }
+        assertTrue(shifted > 0);
+    }
+
     @Test void thirtyDegreeShoreDoesNotKeepTheLatticeStepsAfterMajoritySmoothing() {
         // Same 506 columns and 7x7 majority with read.lakeEnds off.
         int lattice = 18;

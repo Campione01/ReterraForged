@@ -65,12 +65,6 @@ public class VolcanoPopulator implements CellPopulator, WeightedPopulator {
     public record Placement(RegionModule regions, float blocksPerUnit, int topBlockY) {
     }
 
-    /** Even a cone with no room for its rim keeps its apron and the lowlands underneath. */
-    public static double maximumFoot(TerrainSettings.Terrain settings, int seaLevel, int units, double gain) {
-        float base = Math.min(seaLevel, units) * settings.baseScale;
-        return base + units * (MAX_HEIGHT * CentredCone.APRON + LOWLANDS_HEIGHT) * settings.verticalScale * gain;
-    }
-
     /** @param placement null for the original recipe */
     public VolcanoPopulator(Seed seed, RegionConfig region, Levels levels, TerrainSettings.Terrain settings, @Nullable Placement placement) {
         float midpoint = 0.3F;

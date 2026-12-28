@@ -11,7 +11,9 @@ import java.util.Arrays;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.DamagedMark;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 
 /**
  * The mark of a world that holds landmasses of a newer producer than the one its record names. The record keeps the producer that
@@ -47,6 +49,15 @@ final class NewerLandmassMark {
 		}
 
 		DamagedMark.Damage damage() { return this.damage; }
+	}
+
+	static int requireReadable(Path directory, String where, int latest) throws DamagedMarkException, FluvialOverlayUnavailableException {
+		int producer = read(directory);
+		if (producer > latest) {
+			throw FluvialOverlayUnavailableException.unsupportedVersion("the landscape in " + where + " holds landmasses of producer algorithm "
+				+ producer + " (this build reads " + latest + ")", VersionDirection.NEWER);
+		}
+		return producer;
 	}
 
 	/** The producer the mark names, or 0 when the world has none. Changes nothing, whatever it finds. */

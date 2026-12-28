@@ -592,7 +592,12 @@ public final class LandmassStore {
 	/** Project the seal and each subsequent producer that wrote landmasses with its own keys. */
 	public static LandmassStore openSealed(Path storeRoot, IslandDomainFingerprint expectedDomain, IntFunction<World> identities,
 		Consumer<String> warn) throws FluvialOverlayUnavailableException {
-		return openStore(storeRoot, null, Objects.requireNonNull(expectedDomain), Objects.requireNonNull(identities), warn, EntryAdmission.SHARED, Map.of());
+		return openSealed(storeRoot, expectedDomain, identities, warn, null);
+	}
+
+	public static LandmassStore openSealed(Path storeRoot, IslandDomainFingerprint expectedDomain, IntFunction<World> identities,
+		Consumer<String> warn, @Nullable SeedVectorProof vectors) throws FluvialOverlayUnavailableException {
+		return openStore(storeRoot, null, Objects.requireNonNull(expectedDomain), Objects.requireNonNull(identities), warn, EntryAdmission.SHARED, Map.of(), vectors);
 	}
 
 	/** Opens an unsealed canonical world. Legacy seeded identities are refused before an old quality fingerprint can mask their age. */
@@ -743,10 +748,17 @@ public final class LandmassStore {
 		@Nullable IntFunction<World> identities, Consumer<String> warn, EntryAdmission admission,
 		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
 		throws FluvialOverlayUnavailableException {
+		return openStore(storeRoot, expected, expectedDomain, identities, warn, admission, predecessors, null);
+	}
+
+	private static LandmassStore openStore(Path storeRoot, @Nullable FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
+		@Nullable IntFunction<World> identities, Consumer<String> warn, EntryAdmission admission,
+		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors, @Nullable SeedVectorProof vectors)
+		throws FluvialOverlayUnavailableException {
 		LandmassStore store;
 		try {
 			store = admitted(admission.opening(), admission.freeHeap(),
-				() -> openOnce(storeRoot, expected, expectedDomain, identities, warn, admission, predecessors));
+				() -> openOnce(storeRoot, expected, expectedDomain, identities, warn, admission, predecessors, vectors));
 		} catch (MemoryRefusedException refused) {
 			throw notEnoughMemory(storeRoot.toString(), refused);
 		} catch (FluvialOverlayUnavailableException | RuntimeException | OutOfMemoryError failure) {
@@ -761,7 +773,7 @@ public final class LandmassStore {
 
 	private static LandmassStore openOnce(Path storeRoot, @Nullable FluvialRepository.Identity expected, @Nullable IslandDomainFingerprint expectedDomain,
 		@Nullable IntFunction<World> identities, Consumer<String> warn, EntryAdmission admission,
-		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors)
+		Map<ArtifactFingerprint, IslandDomainFingerprint> predecessors, @Nullable SeedVectorProof vectors)
 		throws FluvialOverlayUnavailableException {
 		Path directory = directory(storeRoot);
 		String where = storeRoot.toString();
@@ -796,7 +808,7 @@ public final class LandmassStore {
 			store.requireCanonicalIdentityOnce(carried, Objects.requireNonNull(expectedDomain));
 			store.requireNoNewerProducer(where);
 			store.recoverPendingCommits(where);
-			store.verifySeeded(where);
+			store.verifySeeded(where, vectors);
 			store.verifySealedCoverage(where);
 			return store;
 		}
@@ -820,7 +832,7 @@ public final class LandmassStore {
 		if (current != world) store = construct(storeRoot, expected, current, warn, admission, expected, Map.of());
 		if (expectedDomain != null) store.requireCanonicalIdentityOnce(expected, expectedDomain);
 		store.recoverPendingCommits(where);
-		store.verifySeeded(where);
+		store.verifySeeded(where, null);
 		return store;
 	}
 
@@ -1223,7 +1235,7 @@ public final class LandmassStore {
 		this.seededSlots = Map.copyOf(canonical);
 	}
 
-	private void verifySeeded(String where) throws FluvialOverlayUnavailableException {
+	private void verifySeeded(String where, @Nullable SeedVectorProof vectors) throws FluvialOverlayUnavailableException {
 		List<LandmassEntry> verified = new ArrayList<>();
 		Map<String, Slot> slots = new LinkedHashMap<>();
 		List<WorldRecord.Seeded> named = this.world.seeded();
@@ -1240,8 +1252,8 @@ public final class LandmassStore {
 				}
 				StoredFormReader reader = this.reader(entry);
 				RasterContainer.VerifiedIndex index = this.requireArtifacts(entry, true);
-				// Decodes and checks the vectors; the read layer itself is not kept.
-				reader.open(this.artifacts, this.rasterPath(entry), index, entry, 1, HydrologyParallelism.direct());
+				if (vectors == null) reader.open(this.artifacts, this.rasterPath(entry), index, entry, 1, HydrologyParallelism.direct());
+				else vectors.verify(reader, this.artifacts, this.rasterPath(entry), index, entry);
 				verified.add(entry);
 				slots.put(id, new Slot(entry, null, 0));
 			} catch (StoredLandmassException failure) {
@@ -2480,14 +2492,10 @@ public final class LandmassStore {
 	private void requireNoNewerProducer(String where) throws FluvialOverlayUnavailableException {
 		synchronized (this.markLock) {
 			try {
-				this.markedProducer = NewerLandmassMark.read(this.directory);
+				this.markedProducer = NewerLandmassMark.requireReadable(this.directory, where, StoredFormFiles.PROD_ALGORITHM_VERSION);
 			} catch (NewerLandmassMark.DamagedMarkException damaged) {
 				throw FluvialOverlayUnavailableException.damagedMark("the landscape in " + where + " cannot tell whether a newer version stored in it: its mark "
 					+ damaged.getMessage(), new DamagedMark(NewerLandmassMark.FILE_NAME, damaged.damage()), damaged);
-			}
-			if (this.markedProducer > StoredFormFiles.PROD_ALGORITHM_VERSION) {
-				throw FluvialOverlayUnavailableException.unsupportedVersion("the landscape in " + where + " holds landmasses of producer algorithm "
-					+ this.markedProducer + " (this build reads " + StoredFormFiles.PROD_ALGORITHM_VERSION + ")", VersionDirection.NEWER);
 			}
 		}
 	}

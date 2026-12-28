@@ -763,7 +763,7 @@
   "reterraforged.gui.slider.worldDepth": "世界深度",
   "reterraforged.gui.slider.worldDepth.tooltip": "控制最小 Y 层",
   "reterraforged.gui.slider.worldHeight": "世界高度",
-  "reterraforged.gui.slider.worldHeight.tooltip": "控制世界高度，山脉按比例升降",
+  "reterraforged.gui.slider.worldHeight.tooltip": "控制世界高度",
   "reterraforged.gui.slider.zoom": "缩放",
   "reterraforged.gui.slider.zoom.tooltip": "控制预览地图的缩放级别",
   "reterraforged.gui.structureSettings.title": "结构设置",

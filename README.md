@@ -2,7 +2,21 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.11.1 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.13 is neither built nor tested for Fabric.
+
+## 0.0.13
+
+- Realistic Hydrology: new rivers in both full mode and Quick Hydrology. Channels widen with their flow and have pools, riffles and beaches on the inner side of bends; tributaries join at an angle, and old, partly filled channels lie beside bends. Bars in wide rivers differ in size and shape. Streams begin in shallow hollows and fall in steps through the mountains, and big rivers cut deep gorges through plateaus. In dry land, grass and sugar cane keep close to the water.
+- The preset editor has seven tabs on top and one large map on the right, in 2D or 3D. Click the map to set the spawn; the wheel zooms about the pointer.
+- New worlds: "Biome Distribution" gives every biome, modded ones included, the climate that suits it and lets it cover wide stretches of land. Rare biomes stay rare. On the "Biomes" tab, the "Biome Mods" map shows which biome of which mod is where, and "Frequency" changes how often a mod's biomes appear.
+- New worlds: volcanoes stand in the middle of volcano regions, grass and coarse dirt return to steep slopes between the rock, and island coasts have more bays and headlands.
+- "Erosion Type" on the "Terrain" page: "Droplets" as before, or "Gullies" (Phacelle), which also lets scree cover bare rock. The one file behind "Gullies" is under MPL-2.0; its source and licence are in the jar.
+- "Precomputed Islands" and "New Islands" on the "Rivers" tab set the hydrology separately. New worlds prepare the spawn island in full mode and compute islands found while exploring with Quick Hydrology. In a running world, a single island can be computed in either mode.
+- Worlds created with 0.0.13 have realistic rivers on continents larger than 2,147 km² too, using Quick Hydrology.
+- "World Height" goes up to 2,032 in steps of 16. It sets the top of the world and nothing else; the "Elevation Colors" and "Contours" maps mark summits that would be cut.
+- Fly towards land whose rivers are still being computed and only you wait at its edge; the server and the other players go on. Large continents are computed one at a time in the background.
+- Creating a world keeps the window responsive while the hydrology data is checked, and can be cancelled until saving begins.
+- Existing worlds keep their height, terrain rules, biomes and computed landmasses; landmasses computed in 0.0.13 have the new rivers. Back up your world first, since there may be no way back to an older version. The server and all players need the same version.
 
 ## 0.0.11.1
 

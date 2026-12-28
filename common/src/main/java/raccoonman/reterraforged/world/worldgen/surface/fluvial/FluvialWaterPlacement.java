@@ -332,7 +332,7 @@ public final class FluvialWaterPlacement {
 	private static WaterPlan plan(GeneratorContext context, int minBlockX, int minBlockZ, FluvialWaterPlanner.Freezer freezer,
 			@Nullable BedFacts facts) {
 		WorldLookup lookup = context.lookup;
-		Cell scratch = new Cell();
+		Cell scratch = lookup.inBoundedSearch() ? new Cell() : new Cell.WaterSample();
 		return FluvialWaterPlanner.plan(context.levels, (x, z) -> {
 			lookup.applyCell(scratch.reset(), x, z, false, false);
 			if (facts != null && scratch.fluvialSurface()) facts.surface(x, z, scratch);

@@ -317,6 +317,7 @@ public final class RiverTable {
         // Only the rows are shared. The reference keeps its own shoulders, index, water and ground.
         var reference = before.withTableVectors(a.withBoundTable(b.table));
         reference.header.read.poolLips = formed.header.read.poolLips;
+        reference.header.read.riffleFronts = formed.header.read.riffleFronts;
         return reference;
     }
 
@@ -376,6 +377,7 @@ public final class RiverTable {
         // Only finished grades have pool ends. A reader used to test bed contact
         // earlier in the solve must not supply the finished profile from its cache.
         laid.header.read.poolLips |= RiverPieces.POOL_LIPS.on();
+        laid.header.read.riffleFronts |= typed && laid.header.read.poolLips && RiverPieces.riffleFronts();
         return laid;
     }
 

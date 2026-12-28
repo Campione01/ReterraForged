@@ -41,7 +41,10 @@ final class PresetFingerprinting {
 		if (general.regionalMountainVariation == 0.0F || general.extendedRelief) {
 			encoded.getAsJsonObject("world").getAsJsonObject("properties").remove(WorldHeight.AIR_SECTIONS);
 		}
-		if (preset.rulesVersion() == WorldRules.EXTRA_AIR) encoded.addProperty(WorldRules.KEY, WorldRules.LARGE_LANDMASSES);
+		// Rules 5 and 6 by themselves change neither the terrain input nor the island's footprint.
+		if (preset.rulesVersion() == WorldRules.EXTRA_AIR || preset.rulesVersion() == WorldRules.RIVER_FACE_COVER) {
+			encoded.addProperty(WorldRules.KEY, WorldRules.LARGE_LANDMASSES);
+		}
 		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.
 		encoded.getAsJsonObject("miscellaneous").remove(SnowLayerSettings.KEY);
 		// The biome management changes the climate a landscape is computed from, by its size and nothing else.

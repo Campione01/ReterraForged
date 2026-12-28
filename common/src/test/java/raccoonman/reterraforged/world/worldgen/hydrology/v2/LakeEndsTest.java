@@ -2,16 +2,56 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 class LakeEndsTest {
     private static final float LEVEL = 299.75f;
     private static final double BED = 276;
     private static final int X = 344, Z = 480;
     private static final int[] BROAD = {40, 40, 80, 80};
+
+    @Test
+    void aTileReusesTheWholeRowAtTwoOutletsOfASmallLake() {
+        var flat = GateFixtures.flatForm(0, new int[]{40, 40, 47, 47}, BED, LEVEL);
+        var lines = GateFixtures.drawnVectors(flat,
+            new GateFixtures.Drawn().at(320, 352, LEVEL, 8).to(280, 352, LEVEL - 1, 8, 8),
+            new GateFixtures.Drawn().at(376, 352, LEVEL, 8).to(416, 352, LEVEL - 1, 8, 8));
+        var table = RiverTable.neutral(lines, 1);
+        table.reach[table.start[0]] = table.reach[table.start[1]] = ColumnClass.PLACE_ROCK;
+        var h = flat.header;
+        var read = h.read.copy();
+        read.lakeEnds = read.riverTable = true;
+        var header = new StoredForm.Header(StoredForm.VERSION, h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, read);
+        var form = new StoredForm(header, flat.tiles, lines.withTable(table));
+        try (var reader = FluvialReader.fromStored(header, form.source(), form.vectors, AdaptiveFacts.EMPTY);
+             var other = FluvialReader.fromStored(header, form.source(), form.vectors, AdaptiveFacts.EMPTY)) {
+            var out = new BlockSample();
+            SideSteps.tile(out, new Cell[192 * 192], 192, 224, 224, 256);
+            var row = new LakeBasin.Surface[6];
+            for (int z = 352; z <= 353; z++) {
+                for (int i = 0; i < row.length; i++) {
+                    LakeBasin.locate(reader, form.tiles[0], 224 + i * 32, z, null, out);
+                    if (z == 352) row[i] = out.basin.surface;
+                    else assertSame(row[i], out.basin.surface);
+                }
+            }
+            assertEquals(2, reader.derived().lakeEnds().length);
+            LakeBasin.locate(reader, form.tiles[0], 320, 353, RillPlan.EMPTY, out);
+            assertNotSame(row[3], out.basin.surface);
+            LakeBasin.locate(other, form.tiles[0], 352, 353, null, out);
+            assertNotSame(row[4], out.basin.surface);
+            SideSteps.finish(out);
+            assertNull(out.steps);
+        }
+    }
 
     @Test
     void armsAreSubmergedAtTheHighLakesOwnLevel() {

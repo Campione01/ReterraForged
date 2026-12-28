@@ -176,8 +176,6 @@ public class WorldSettings {
         public int worldHeight;
         public int airSections;
         public int heightReference;
-        // The preset owns the recipes. Only a new-world edit consults them to size the air.
-        transient TerrainSettings heightTerrain;
         public int worldDepth;
         public int seaLevel;
         public int oceanDepth;
@@ -236,7 +234,6 @@ public class WorldSettings {
             copy.seabedMode = this.seabedMode;
             copy.airSections = this.airSections;
             copy.heightReference = this.heightReference;
-            copy.heightTerrain = this.heightTerrain;
             copy.shoreProfile = this.shoreProfile;
             return copy;
         }

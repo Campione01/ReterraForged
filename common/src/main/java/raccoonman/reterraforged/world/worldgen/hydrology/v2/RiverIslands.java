@@ -15,19 +15,17 @@ final class RiverIslands {
     private final ChannelVectors lines;
     private final int seed;
     private final double singleWidth;
+    private final MiddleBars bars;
     private int first = -1, last, vertex, kind, barFrom, barTo;
     private double narrow, wide, leftBar, rightBar, steep, shape, roll, phase;
     private boolean selected;
 
-    RiverIslands(RiverTable table, ChannelVectors lines, int seed) {
-        this(table, lines, seed, RiverPieces.MIDDLE_BARS.on());
-    }
-
-    RiverIslands(RiverTable table, ChannelVectors lines, int seed, boolean middleBars) {
+    RiverIslands(RiverTable table, ChannelVectors lines, int seed, boolean middleBars, double[] arc, int start) {
         this.table = table;
         this.lines = lines;
         this.seed = seed;
         this.singleWidth = middleBars ? 18 : SINGLE_BLOCKS;
+        bars = middleBars ? new MiddleBars(seed, table, lines, arc, start) : null;
     }
 
     static boolean single(int kind) {
@@ -35,7 +33,8 @@ final class RiverIslands {
             || kind == RiverTypes.DESERT_GUEST || kind == RiverTypes.SNOW;
     }
 
-    void include(int row, int chord, int type, double width, double slope, RiverRhythm rhythm, boolean site, boolean sideBar) {
+    void include(int row, int chord, int type, double width, double slope, RiverRhythm rhythm,
+                 boolean site, boolean sideBar, double bend) {
         if (first >= 0 && (row != last + 1 || type != kind || rhythm.phase < phase)) finish();
         if (first < 0) {
             first = row;
@@ -51,6 +50,7 @@ final class RiverIslands {
         // Account for a constriction between rows even when neither four-block station falls on it.
         while (vertex < chord) measure(lines.width[++vertex]);
         measure(width);
+        if (bars != null && type != RiverTypes.ANASTOMOSING) bars.measure(row, first, width, bend, chord);
         leftBar = Math.max(leftBar, (table.barLeft[row] & 255) * RiverTable.FINE_BLOCKS);
         rightBar = Math.max(rightBar, (table.barRight[row] & 255) * RiverTable.FINE_BLOCKS);
         steep = Math.max(steep, slope);
@@ -86,13 +86,22 @@ final class RiverIslands {
         boolean wooded = narrow >= 28 && steep < 0.008 && kind != RiverTypes.DESERT_GUEST
             && (swamp || roll > (braided ? 0.9 : 0.79));
         if (braided && !wooded) {
-            gravel(middle, room);
+            if (bars == null || bars.keep(last, narrow, wide, true)) gravel(middle, room);
             return;
         }
         if (single(kind) && narrow < singleWidth || length < 3 * arm || room < BANK_GAP + ISLAND_BLOCKS * 0.5) {
             shoal(middle, room);
             return;
         }
+        if (bars != null && !swamp) {
+            if (!wooded && !bars.keep(last, narrow, wide, false)) return;
+            if (bars.lay(last, wooded)) {
+                sinkSideBar();
+                return;
+            }
+            if (!wooded) return;
+        }
+        // A swamp keeps its divide. A wooded reach without room for the new core keeps its old island.
         double radius = Math.min(room - BANK_GAP, wooded ? 4 + 4 * shape : 3.5 + 2.5 * shape);
         spindle(middle, radius, room - BANK_GAP, wooded);
         sinkSideBar();
@@ -115,6 +124,12 @@ final class RiverIslands {
         boolean paired = table.island2Half != null && half - 0.5 * PAIR_GAP >= 8;
         int capacity = (int) Math.min(18, paired ? half - 0.5 * PAIR_GAP : 2 * half);
         int least = Math.min(8, capacity);
+        if (bars != null) {
+            double limit = CENTER * Math.floor(narrow * 0.25 / CENTER) - Math.abs(middle);
+            if (paired) capacity = Math.min(capacity, (int) Math.floor(2 * limit - PAIR_GAP));
+            capacity = Math.min(capacity, (int) Math.floor(0.40 * narrow));
+            least = Math.max(least, (int) Math.ceil(0.12 * wide));
+        }
         int step = RiverTable.ROW_BLOCKS;
         int head = first + 1, previous = first - 2;
         boolean right = shape < 0.5;
@@ -138,7 +153,7 @@ final class RiverIslands {
     }
 
     private int pick(int row, int salt, int low, int high) {
-        double draw = ValueNoise.at(seed + salt, lines.x[vertex] / 24, lines.z[vertex] / 24 + row - first);
+        double draw = ValueNoise.at(seed + salt, lines.x[vertex] / 24, lines.z[vertex] / 24 + (row - first));
         return low + (int) Math.round(draw * (high - low));
     }
 
@@ -153,14 +168,20 @@ final class RiverIslands {
             double t = (double) (row - peak) / (row < peak ? peak - head + 1 : tail + 1 - peak);
             double taper = t < 0 ? Math.sqrt(1 - t * t) : 1 - t * t * (2 - t);
             double half = row < head || row > tail ? 0 : Math.max(1, Math.floor(radius * taper / STEP) * STEP);
+            if (bars != null && (row == head || row == tail)) half = 1;
             // Both inner and outer edges stay in their half of the section, even at zero width.
             double outer = CENTER * Math.floor((space - half) / CENTER);
             double inner = paired ? CENTER * Math.ceil((0.5 * PAIR_GAP + half) / CENTER) : -outer;
+            if (bars != null) {
+                outer = Math.min(outer, CENTER * Math.floor(narrow * 0.25 / CENTER) - Math.abs(middle));
+                if (!paired) inner = -outer;
+            }
             double along = (double) (row - head + 1) / (tail - head + 2);
             double side = inner + (outer - inner) * (lean + (1 - 2 * lean) * along);
             centers[row] = (byte) Math.round((middle + (right ? side : -side)) / CENTER);
             widths[row] = (byte) Math.round(half / STEP);
-            tops[row] = (byte) Math.round(8 * taper);
+            tops[row] = bars == null || half == 0 ? (byte) Math.round(8 * taper)
+                : MiddleBars.top(radius >= 5 && tail - head >= 10, row - head, tail - head, row - peak);
         }
     }
 

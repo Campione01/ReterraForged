@@ -218,7 +218,13 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         int stream = r.streamOf(q);
         double row = RiverSection.row(r.v, r.arcAt, stream, q, t);
         double across = RiverSection.offset(r.v, q, t, x, z);
-        if (!RiverSill.notch(r, stream, row, across, probe)) return level;
+        if (!RiverSill.notch(r, stream, row, across, probe)) {
+            // channelWater already excludes islands. A recess keeps the level of its own bank station.
+            if (!r.rp.riffleFronts || Math.abs(across) >= RiverSection.halfWidth(RiverSection.width(r.v, q, t), r.rp.minHalfWidth)) return level;
+            int front = RiffleFront.move(r, stream, row, across, x, z, probe);
+            if (front == 0) return level;
+            if (front == RiffleFront.SHOAL) return Double.NEGATIVE_INFINITY;
+        }
         return r.effectiveLevel(probe.waterSegment, probe.waterParameter);
     }
 

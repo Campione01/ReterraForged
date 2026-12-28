@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.climate.ClimateModule;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper2;
 import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper3;
@@ -103,6 +104,10 @@ public final class CensusTerrainBatch {
     void reset() {
         land.n = work.n = 0;
         noise.reset();
+    }
+
+    boolean locate(ClimateModule.Batch climate, float[] x, float[] z, int n) {
+        return climate.locate(noise, sites, x, z, n);
     }
 
     @SuppressWarnings("removal")

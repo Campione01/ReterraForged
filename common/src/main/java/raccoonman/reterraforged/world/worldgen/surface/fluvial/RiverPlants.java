@@ -118,11 +118,16 @@ public final class RiverPlants {
 		}
 
 		boolean cold(int x, int z) {
+			return unsuitable(x, z, false);
+		}
+
+		boolean unsuitable(int x, int z, boolean nativeOnly) {
 			var type = cell(x, z).biome;
 			if (type == BiomeType.TUNDRA || type == BiomeType.ALPINE) return true;
 			int y = Math.max(floor(x, z), water(x, z));
-			return state(x, y, z).is(BlockTags.SNOW) || state(x, y + 1, z).is(BlockTags.SNOW)
-				|| biome(x, z).value().coldEnoughToSnow(this.pos.set(x, y + 1, z));
+			if (state(x, y, z).is(BlockTags.SNOW) || state(x, y + 1, z).is(BlockTags.SNOW)) return true;
+			var local = biome(x, z);
+			return nativeOnly && RiverCover.foreign(local) || local.value().coldEnoughToSnow(this.pos.set(x, y + 1, z));
 		}
 
 		BlockState state(int x, int y, int z) {

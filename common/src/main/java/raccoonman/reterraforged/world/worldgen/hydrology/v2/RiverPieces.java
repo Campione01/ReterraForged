@@ -58,10 +58,12 @@ public enum RiverPieces {
         return Boolean.parseBoolean(System.getProperty(PREFIX + key, "true"));
     }
 
-    /** Only the comparison with all four pieces disabled still writes the pool-lips producer. */
-    public static boolean riverPlan() {
-        return MIDDLE_BARS.on() || BAY_GRASS.on() || LONG_ARMS.on() || SHORT_RIMS.on();
-    }
+    // The producer's refinements follow the same inputs even in the historical comparison fixtures.
+    public static boolean guidedJoins() { return BENDS.on() && TYPES.on(); }
+    public static boolean headHollows() { return STARTS.on() && SIDES.on(); }
+    public static boolean riffleFronts() { return TYPES.on() && POOL_LIPS.on(); }
+    public static boolean looseBanks() { return TYPES.on() && SIDES.on(); }
+    public static boolean lakeRidges() { return LAKES.on(); }
 
     /** Whether a new landmass is stored with a river table and says so in its header. */
     public static boolean table() {

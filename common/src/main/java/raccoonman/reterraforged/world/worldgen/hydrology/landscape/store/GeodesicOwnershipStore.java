@@ -371,8 +371,9 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 	public record Stats(long geometryLoads, long pageReads, long pageRebuilds, long catalogReads, long catalogRebuilds, long ownerReads,
 		int cachedPages, int cachedOwners, long coarseSamples) { }
-	enum Stage { INTENT_WRITTEN, GEOMETRY_VERIFIED, CATALOG_PUBLISHED, PAGE_PUBLISHED }
+	enum Stage { INTENT_WRITTEN, GEOMETRY_VERIFIED, CATALOG_PUBLISHED, PAGES_STAGED, PAGES_FORCED, PAGE_PUBLISHED, RENAMES_FORCED }
 	void probe(Consumer<Stage> probe) { this.probe = Objects.requireNonNull(probe); }
+	StoreFiles.PageForce pageForce = StoreFiles::forcePage;
 	/** Test hook: whether a publication's projection stands in for pages it has not written. */
 	boolean publicationInFlight() { return this.publishing != null; }
 	public Stats stats() {
@@ -451,13 +452,16 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 					this.retagUnaffected(after, entry);
 				}
 				this.probe.accept(Stage.CATALOG_PUBLISHED);
-				for (long page : touched) {
-					if (this.projectionWritesStopped) break;
-					this.check();
-					Page merged = this.page(page);
-					this.writePage(page, merged);
-					publication.unwritten.remove(page);
-					this.probe.accept(Stage.PAGE_PUBLISHED);
+				if (this.checkpointed) {
+					for (long page : touched) {
+						if (this.projectionWritesStopped) break;
+						this.check();
+						this.writePage(page, this.page(page));
+						publication.unwritten.remove(page);
+						this.probe.accept(Stage.PAGE_PUBLISHED);
+					}
+				} else {
+					this.publishImportPages(touched, publication);
 				}
 				synchronized (this) { this.publishing = null; }
 				if (!this.checkpointed) Files.deleteIfExists(this.directory.resolve(PENDING));
@@ -476,6 +480,41 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		} finally {
 			this.unlockWrite();
 		}
+	}
+
+	/** A missing page is recoverable. An unforced file under its final name could look like foreign data after a crash. */
+	private void publishImportPages(List<Long> touched, Publishing publication) throws IOException {
+		var staged = new ArrayList<Path>(touched.size());
+		int renamed = 0;
+		try {
+			for (long page : touched) {
+				this.checkImportPages();
+				this.writePage(page, this.page(page), staged);
+			}
+			this.probe.accept(Stage.PAGES_STAGED);
+			this.checkImportPages();
+			StoreFiles.forceStagedPages(staged, this.pageForce);
+			this.probe.accept(Stage.PAGES_FORCED);
+			for (long page : touched) {
+				this.checkImportPages();
+				Path target = direct(this.pagesDirectory, pageName(page));
+				this.moveFrame(staged.get(renamed), target, false);
+				renamed++;
+				publication.unwritten.remove(page);
+				this.probe.accept(Stage.PAGE_PUBLISHED);
+			}
+			// The pages share a directory. The last rename covers the ones before it in the NTFS log.
+			this.pageForce.force(direct(this.pagesDirectory, pageName(touched.getLast())), true);
+			this.probe.accept(Stage.RENAMES_FORCED);
+		} catch (IOException | RuntimeException | Error failure) {
+			for (int i = renamed; i < staged.size(); i++) StoreFiles.discard(staged.get(i), failure);
+			throw failure;
+		}
+	}
+
+	private void checkImportPages() throws IOException {
+		this.check();
+		if (this.projectionWritesStopped) throw new java.util.concurrent.CancellationException("Geodesic page publication stopped");
 	}
 
 	/** Checks the same coverage conflicts as publication without keeping full regions or replaying pack streams. */
@@ -1280,6 +1319,10 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private void writePage(long pageKey, Page page) throws IOException {
+		this.writePage(pageKey, page, null);
+	}
+
+	private void writePage(long pageKey, Page page, @Nullable List<Path> staged) throws IOException {
 		List<ArtifactKey> regions = page.regions.stream().sorted(Comparator.comparing(key -> key.fingerprint().value())).toList();
 		List<OwnerRef> owners = page.ownerRefs.stream().sorted(Comparator.comparing(ref -> ref.fingerprint.value())).toList();
 		int[] regionNumbers = new int[regions.size()], ownerNumbers = new int[owners.size()];
@@ -1287,7 +1330,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		for (int i = 0; i < ownerNumbers.length; i++) ownerNumbers[page.ownerOrdinals.get(owners.get(i).fingerprint)] = i;
 		var runs = new GeodesicPageRuns(pageKey, page);
 		long payload = 112L + 32L * regions.size() + 108L * owners.size() + runs.bytes(regionNumbers, ownerNumbers);
-		this.writeFrame(this.pagesDirectory, pageName(pageKey), PAGE_MAGIC, payload, out -> {
+		this.writeFrame(this.pagesDirectory, pageName(pageKey), PAGE_MAGIC, payload, 0L, this.observer, staged, out -> {
 			out.writeInt(x(pageKey)); out.writeInt(z(pageKey)); out.write(page.dependency.bytes());
 			for (long word : page.known) out.writeLong(word);
 			for (long word : page.land) out.writeLong(word);
@@ -1535,6 +1578,11 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	private void writeFrame(Path parent, String name, int magic, long length, long extra, GrantObserver observer, Payload payload) throws IOException {
+		this.writeFrame(parent, name, magic, length, extra, observer, null, payload);
+	}
+
+	private void writeFrame(Path parent, String name, int magic, long length, long extra, GrantObserver observer,
+			@Nullable List<Path> batch, Payload payload) throws IOException {
 		this.check();
 		boolean projection = this.checkpointed && (magic == PAGE_MAGIC || magic == OWNER_MAGIC);
 		if (projection && this.projectionWritesStopped) return;
@@ -1563,7 +1611,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 				if (output.size() != size - ArtifactFingerprint.BYTE_LENGTH) throw new IOException("Wrong geodesic frame payload length");
 				output.write(checksum(frame.data, output.size()));
 			}
-			staged = StoreFiles.stage(parent, name, frame.data, null, !projection);
+			staged = StoreFiles.stage(parent, name, frame.data, null, !projection && batch == null);
 		} catch (IOException | RuntimeException | Error failure) {
 			try { observer.resize(0L); }
 			catch (RuntimeException | Error release) { if (release != failure) failure.addSuppressed(release); }
@@ -1571,19 +1619,28 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		}
 		try {
 			observer.resize(0L);
-			this.files.writeLock().lock();
-			try {
-				this.check();
-				if (projection && this.projectionWritesStopped) {
-					Files.deleteIfExists(staged);
-					return;
-				}
-				StoreFiles.move(staged, target);
-			} finally { this.files.writeLock().unlock(); }
+			if (batch != null) {
+				batch.add(staged);
+				return;
+			}
+			this.moveFrame(staged, target, projection);
 			// A lost catalog rename leaves the old valid catalog. Its derived geometry index can be recomputed.
 			if (!projection && (!this.checkpointed || magic != CATALOG_MAGIC)) StoreFiles.force(target);
 		} catch (IOException | RuntimeException | Error failure) { StoreFiles.discard(staged, failure); throw failure; }
 	}
+
+	private void moveFrame(Path staged, Path target, boolean projection) throws IOException {
+		this.files.writeLock().lock();
+		try {
+			this.check();
+			if (projection && this.projectionWritesStopped) {
+				Files.deleteIfExists(staged);
+				return;
+			}
+			StoreFiles.move(staged, target);
+		} finally { this.files.writeLock().unlock(); }
+	}
+
 	/** The exact frame, including its checksum. No buffer growth or snapshot is needed for hashing or staging. */
 	private static final class FrameOutput extends OutputStream {
 		final byte[] data;

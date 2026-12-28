@@ -10,8 +10,9 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRun
  * The shaping identity in the worlds of the releases 0.0.9, producer {@link StoredFormFiles#BANK_AND_LAKE_PROD_ALGORITHM_VERSION},
  * 0.0.10, producer {@link StoredFormFiles#NATURAL_RIVERS_PROD_ALGORITHM_VERSION}, 0.0.11 and 0.0.12, producers
  * {@link StoredFormFiles#RIVER_DELTAS_PROD_ALGORITHM_VERSION} and {@link StoredFormFiles#COMPACT_FILES_PROD_ALGORITHM_VERSION},
- * 0.0.13-dev.1, producer {@link StoredFormFiles#RIVER_KINDS_PROD_ALGORITHM_VERSION}, and the pool ends of
- * {@link StoredFormFiles#POOL_LIPS_PROD_ALGORITHM_VERSION}.
+ * 0.0.13-dev.1, producer {@link StoredFormFiles#RIVER_KINDS_PROD_ALGORITHM_VERSION}, the pool ends of
+ * {@link StoredFormFiles#POOL_LIPS_PROD_ALGORITHM_VERSION} and the river plan of 0.0.13-dev.3,
+ * {@link StoredFormFiles#RIVER_PLAN_PROD_ALGORITHM_VERSION}.
  * <p>
  * Frozen: the fields, their order, the mapping version, the rock constants and the river rules are those
  * {@link CanonicalSettingsFingerprint} had in those releases. It must not follow them when they change, or those worlds are refused as
@@ -43,6 +44,10 @@ final class ReleasedSettingsFingerprint {
 	static ArtifactFingerprint ofRiverKinds(FluvialErosionSettings settings) { return of(settings, KINDS); }
 
 	static ArtifactFingerprint ofPoolLips(FluvialErosionSettings settings) { return of(settings, KINDS + ",\"poolLips\":true"); }
+
+	static ArtifactFingerprint ofRiverPlan(FluvialErosionSettings settings) {
+		return of(settings, KINDS + ",\"poolLips\":true,\"middleBars\":true,\"bayGrass\":true,\"longArms\":true,\"shortRims\":true");
+	}
 
 	private static ArtifactFingerprint of(FluvialErosionSettings settings, String rules) {
 		String text = "round6=" + settings.landscapeAge + "/" + settings.sedimentTicks + "/" + settings.meanderTicks + "/" + settings.historyTicks

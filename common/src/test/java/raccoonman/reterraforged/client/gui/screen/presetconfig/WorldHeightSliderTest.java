@@ -1,7 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -15,7 +14,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
-/** The slider of the World tab moves the mountains, and ends where their summits still fit into the game. */
+/** The World tab sets the first unavailable block. Its two sliders use whole sections. */
 class WorldHeightSliderTest {
 	@BeforeAll
 	static void bootstrap() {
@@ -23,19 +22,20 @@ class WorldHeightSliderTest {
 	}
 
 	@Test
-	void theSliderMovesTheMountainsAndEndsWhereTheirSummitsFit() {
+	void theSliderMovesOnlyTheTopOfTheWorld() {
 		Preset preset = tall();
 		var properties = preset.world().properties;
 		var group = new WorldGroup(new EditorStandIn(preset));
 		Slider slider = slider(group);
-		int end = WorldHeight.largest(properties);
-		assertTrue(end > 1024 && end < WorldHeight.MAX, "the end is " + end);
-		assertEquals(end, slider.getMax());
+		assertEquals(16, slider.getMin());
+		assertEquals(2032, slider.getMax());
 		assertEquals(1024, slider.scaleValue(slider.getValue()));
 
 		drag(slider, 1.0D);
-		assertEquals(end, properties.worldHeight);
-		assertEquals(end / 1024.0F, WorldHeight.factor(properties));
+		assertEquals(2032, properties.worldHeight);
+		assertEquals(1.0F, WorldHeight.factor(properties));
+		assertEquals(0, properties.heightReference);
+		assertEquals(0, properties.airSections);
 		assertEquals(WorldHeight.MAX, WorldHeight.get(properties));
 		drag(slider, slider.getSliderValue(1024));
 		assertEquals(1024, properties.worldHeight);
@@ -45,21 +45,21 @@ class WorldHeightSliderTest {
 	}
 
 	@Test
-	void theEndFollowsTheMountainsOfAnotherTab() {
+	void theEndIsIndependentOfTheMountainsOfAnotherTab() {
 		Preset preset = tall();
 		var group = new WorldGroup(new EditorStandIn(preset));
 		double before = slider(group).getMax();
 		preset.terrain().mountains.verticalScale *= 0.8F;
-		assertTrue(slider(group).getMax() > before, "lower mountains leave more of the slider");
+		assertEquals(before, slider(group).getMax());
 		preset.terrain().mountains.verticalScale *= 10.0F;
 		Slider slider = slider(group);
-		assertEquals(1024, slider.getMax(), "a preset that stands higher keeps its place");
+		assertEquals(WorldHeight.MAX, slider.getMax());
 		drag(slider, 1.0D);
-		assertEquals(1024, preset.world().properties.worldHeight);
+		assertEquals(WorldHeight.MAX, preset.world().properties.worldHeight);
 	}
 
 	@Test
-	void theArrowKeysGoOneStepAndTheEndFollowsTheSea() {
+	void theArrowKeysGoOneStepAndTheEndIgnoresSeaLevel() {
 		Preset preset = tall();
 		var properties = preset.world().properties;
 		properties.seaLevel = 63;
@@ -81,8 +81,29 @@ class WorldHeightSliderTest {
 
 		double before = height.getMax();
 		drag((Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL), 0.0D);
-		assertTrue(height.getMax() > before, "a lower sea leaves more room for the mountains");
+		assertEquals(before, height.getMax());
 		assertEquals(1008, height.scaleValue(height.getValue()));
+	}
+
+	@Test
+	void bothSlidersStopAtTheLastWholeSection() {
+		var preset = tall();
+		var world = preset.world().properties;
+		var rows = EditorStandIn.rows(new WorldGroup(new EditorStandIn(preset)));
+		var height = (Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT);
+		var depth = (Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH);
+		assertEquals(0, depth.getMin());
+		assertEquals(1024, depth.getMax());
+		for (Slider first : new Slider[]{height, depth}) {
+			drag(first, 1);
+			drag(first == height ? depth : height, 1);
+			assertEquals(2032, world.worldHeight);
+			assertEquals(1024, world.worldDepth);
+			assertEquals(3056, WorldHeight.span(world));
+			drag(height, 0);
+			drag(depth, 0);
+			assertEquals(WorldHeight.MIN, WorldHeight.span(world));
+		}
 	}
 
 	@Test
@@ -90,14 +111,13 @@ class WorldHeightSliderTest {
 		Preset preset = tall();
 		var properties = preset.world().properties;
 		properties.worldHeight = 1000;
-		WorldHeight.refresh(properties);
 		assertEquals(0, properties.airSections);
 		Slider slider = slider(new WorldGroup(new EditorStandIn(preset)));
 		drag(slider, slider.getSliderValue(1100));
 		assertEquals(1088, properties.worldHeight);
-		assertEquals(1000, WorldHeight.reference(properties));
+		assertEquals(1088, WorldHeight.reference(properties));
 		var read = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset).getOrThrow()).getOrThrow();
-		assertEquals(1.088F, WorldHeight.factor(read.world().properties));
+		assertEquals(1.0F, WorldHeight.factor(read.world().properties));
 
 		properties.worldDepth = 50;
 		drag(slider, 0.5D);

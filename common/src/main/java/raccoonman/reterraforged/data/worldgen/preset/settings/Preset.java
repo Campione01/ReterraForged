@@ -68,7 +68,7 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		PresetCodecs.omittedAtDefault(WorldRules.CODEC, WorldRules.KEY, WorldRules.ORIGINAL).forGetter(Preset::rulesVersion),
 		BiomeSettings.FIELD.forGetter(Preset::biomes)
 	).apply(instance, Preset::withExtraSettings)).validate(preset ->
-		preset.rulesVersion < WorldRules.EXTRA_AIR && (preset.world.properties.airSections != 0 || preset.world.properties.heightReference != 0)
+		preset.rulesVersion != WorldRules.EXTRA_AIR && (preset.world.properties.airSections != 0 || preset.world.properties.heightReference != 0)
 			? DataResult.error(() -> "Height options require world rules " + WorldRules.EXTRA_AIR)
 			: DataResult.success(preset));
 	
@@ -84,7 +84,6 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	}
 
 	public Preset {
-		world.properties.heightTerrain = terrain;
 		overworldTerrainOverrides = Collections.unmodifiableMap(new TreeMap<>(overworldTerrainOverrides));
 	}
 
@@ -128,7 +127,9 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	 */
 	public Preset forNewWorld() {
 		var world = this.world.copy();
-		WorldHeight.refresh(world.properties);
+		world.properties.worldHeight = WorldHeight.get(world.properties);
+		world.properties.airSections = 0;
+		world.properties.heightReference = 0;
 		return new Preset(world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers,
 			this.filters, this.structures, this.miscellaneous, this.fluvialErosion, this.overworldTerrainOverrides, WorldRules.CURRENT, this.biomes);
 	}

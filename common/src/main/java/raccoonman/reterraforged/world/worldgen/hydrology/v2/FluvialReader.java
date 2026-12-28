@@ -157,7 +157,8 @@ public final class FluvialReader implements AutoCloseable {
         return (r.confinedTerrainWrites ? 1 : 0) + (r.heldBetweenRivers ? 2 : 0) + (r.riverTable ? 4 : 0)
             + (r.lakeEnds ? 8 : 0) + (r.floorShore ? 16 : 0) + (r.riverSurface ? 32 : 0)
             + (r.valleySides ? 64 : 0) + (r.riverPlants ? 128 : 0) + (r.poolLips ? 256 : 0)
-            + (r.bayGrass ? 512 : 0) + (r.shortRims ? 1024 : 0) + (r.bankKey() << 11);
+            + (r.bayGrass ? 512 : 0) + (r.shortRims ? 1024 : 0) + (r.headHollows ? 2048 : 0)
+            + (r.riffleFronts ? 4096 : 0) + (r.looseBanks ? 8192 : 0) + (r.variedBars ? 16384 : 0) + (r.bankKey() << 15);
     }
 
     ReaderDerived derived() { return derived; }
@@ -348,7 +349,7 @@ public final class FluvialReader implements AutoCloseable {
         return readerCapacity(max, max - 1, max, max, cells, true, true, true, true, true, true, true,
             true, true, building)
             + AdaptiveLeaves.arrayBytes(8L * max) + max * (Outlet.bytes(1) + 8L) + ShorePatch.BYTES
-            + 16L + AdaptiveLeaves.arrayBytes(4L * max) + PoolLips.bytes(max);
+            + 16L + AdaptiveLeaves.arrayBytes(4L * max) + PoolLips.bytes(max) + RiffleFront.bytes(max);
     }
 
     /** Counts from a completed reader, with arcAt counted once and water still owned by the vectors. */
@@ -398,6 +399,7 @@ public final class FluvialReader implements AutoCloseable {
         long lakeEnds = (read.lakeEnds || read.poolLips) && vectors.table != null
             ? 8L + (read.lakeEnds ? LakeEnds.bytes(vectors) : 0L) : 0L;
         long lips = read.poolLips && vectors.table != null ? 8L + PoolLips.bytes(vectors.table.rows()) : 0L;
+        if (read.riffleFronts && vectors.table != null) lips += RiffleFront.bytes(vectors.table.rows());
         return shore + outlets + lakeEnds + lips + readerCapacity(vectors.x.length, vectors.streamCount, runs, samples,
             vectors.cellStart.length - 1, correction,
             vectors.readerCache != null, vectors.kind != null, dry, sides, sides && read.bendAsymmetry > 0,

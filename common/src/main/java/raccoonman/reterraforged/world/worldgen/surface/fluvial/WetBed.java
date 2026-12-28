@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverGrowth;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SandBand;
 
 /** A borrowed bed has four places and three grain bits. Only dry banks need the other five growth marks. */
 public final class WetBed {
@@ -13,12 +14,16 @@ public final class WetBed {
 
 	private WetBed() {}
 
-	/** High three flag bits: zero for the local bed, otherwise one of the five combinations from RiverDeposit.marks. */
+	/** High three bits hold the local bed (0), a wet donor (1–5), or a dry bank decision (6–7). */
 	public static void apply(Cell cell, long layers, boolean channel) {
 		cell.fluvialReach = (short) layers;
 		cell.fluvialGrowth = (byte) (layers >>> 16);
 		cell.fluvialFlags &= ~KIND;
-		int bed = channel ? (int) (layers >>> 32) : 0;
+		int bed = (int) (layers >>> 32);
+		if (!channel) {
+			if (bed == SandBand.SOIL || bed == SandBand.BEACH) cell.fluvialFlags |= bed << KIND_SHIFT;
+			return;
+		}
 		if (bed == 0) return;
 		int kind = switch (bed & ~63) {
 			case RiverDeposit.KARST -> 2;
@@ -34,7 +39,7 @@ public final class WetBed {
 
 	public static short cover(Cell cell) {
 		int kind = (cell.fluvialFlags & KIND) >>> KIND_SHIFT;
-		if (kind == 0) return 0;
+		if (kind == 0 || kind >= SandBand.SOIL) return 0;
 		int marks = switch (kind) {
 			case 2 -> RiverDeposit.KARST;
 			case 3 -> RiverDeposit.SWAMP;
@@ -45,7 +50,17 @@ public final class WetBed {
 		return (short) (marks | (8 + Integer.compress(cell.fluvialGrowth, BED)));
 	}
 
+	public static int bank(Cell cell) {
+		int kind = (cell.fluvialFlags & KIND) >>> KIND_SHIFT;
+		return kind >= SandBand.SOIL ? kind : 0;
+	}
+
+	static void keepSoil(Cell cell) {
+		cell.fluvialFlags = (byte) ((cell.fluvialFlags & ~KIND) | SandBand.SOIL << KIND_SHIFT);
+	}
+
 	public static byte growth(Cell cell) {
-		return (cell.fluvialFlags & KIND) == 0 ? cell.fluvialGrowth : (byte) (cell.fluvialGrowth & WET_GROWTH);
+		int kind = (cell.fluvialFlags & KIND) >>> KIND_SHIFT;
+		return kind == 0 || kind >= SandBand.SOIL ? cell.fluvialGrowth : (byte) (cell.fluvialGrowth & WET_GROWTH);
 	}
 }

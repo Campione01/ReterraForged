@@ -108,6 +108,7 @@ final class PackedTile extends Tile {
 		byte[] row = this.rows[z >> 4];
 		int head = head(x);
 		int column = column(row, head, x, z);
+		if (into instanceof Cell.WaterSample && this.loadWater(row, head, column, into)) return;
 		into.height = decimal(row, head, column, HEIGHT);
 		into.seabedHeight = decimal(row, head, column, SEABED_HEIGHT);
 		into.coastalIslandRelief = decimal(row, head, column, COASTAL_ISLAND_RELIEF);
@@ -142,9 +143,23 @@ final class PackedTile extends Tile {
 		into.fakeWaterBiome = named(FAKE_WATER_BIOMES, water & ((1 << GROWTH_SHIFT) - 1));
 		into.fluvialGrowth = (byte) (water >>> GROWTH_SHIFT);
 		into.beachNoise = decimal(row, head, column, BEACH_NOISE);
-		into.fluvialWaterLevel = decimal(row, head, column, FLUVIAL_WATER_LEVEL);
 		into.fluvialBankBaseHeight = decimal(row, head, column, FLUVIAL_BANK_BASE_HEIGHT);
 		into.fluvialBankBaseGradient = decimal(row, head, column, FLUVIAL_BANK_BASE_GRADIENT);
+		this.loadFluvial(row, head, column, into);
+	}
+
+	private boolean loadWater(byte[] row, int head, int column, Cell into) {
+		Terrain terrain = this.terrains[value(row, head, column, TERRAIN)];
+		// WorldLookup continues with uncached generation on a null terrain. Leave it the full cell in that case.
+		if (terrain == null) return false;
+		into.terrain = terrain;
+		into.height = decimal(row, head, column, HEIGHT);
+		this.loadFluvial(row, head, column, into);
+		return true;
+	}
+
+	private void loadFluvial(byte[] row, int head, int column, Cell into) {
+		into.fluvialWaterLevel = decimal(row, head, column, FLUVIAL_WATER_LEVEL);
 		int flags = value(row, head, column, FLUVIAL_FLAGS);
 		into.erosionMask = (flags & EROSION_MASK) != 0;
 		into.fluvialGorgeWall = (flags & GORGE_WALL) != 0;

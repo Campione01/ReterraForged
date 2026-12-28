@@ -27,6 +27,9 @@ final class CourseLine {
 
         /** Level of the sea in blocks. Still water on land never stands below it. */
         default double seaLevel() { return Double.NEGATIVE_INFINITY; }
+
+        /** Top block of the water as placed, including the world's sea tolerance. */
+        default int waterTopY(double water) { return (int) Math.floor(water); }
     }
 
     /** Why a station may not lie where the course wants it. The {@link Ground} answers with the first three. */

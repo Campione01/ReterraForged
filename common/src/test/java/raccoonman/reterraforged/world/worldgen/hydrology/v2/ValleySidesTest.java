@@ -30,6 +30,27 @@ class ValleySidesTest {
         return out;
     }
 
+    @Test void aTaperedHeadLosesItsHighSideStepsButKeepsTheUpstreamScarpAndWater() {
+        var plain = GateFixtures.flatForm(0, null, 0, 0, "bendAsymmetry", "1", "cliffBands", "1");
+        var line = new GateFixtures.Drawn().at(100, AXIS, 90, 1.5).to(900, AXIS, 90, 3, 8);
+        var v = GateFixtures.drawnVectors(plain, line);
+        var form = new StoredForm(plain.header, plain.tiles, v).withRiverTable(RiverTable.neutral(v, 1));
+        form.header.read.valleySides = true;
+        form.header.read.headHollows = false;
+        try (var reader = new FluvialReader(form)) {
+            var before = read(reader, 100, AXIS + 4, 99);
+            var water = read(reader, 100, AXIS, 99);
+            var far = read(reader, 220, AXIS + 4, 99);
+            form.header.read.headHollows = true;
+            var side = read(reader, 100, AXIS + 4, 99);
+            assertTrue(side.height < before.height);
+            assertTrue(side.height >= 90);
+            assertTrue(read(reader, 96, AXIS, 99).height > side.height);
+            assertEquals(water.water, read(reader, 100, AXIS, 99).water);
+            assertEquals(far.height, read(reader, 220, AXIS + 4, 99).height);
+        }
+    }
+
     @Test void wallsChangeSidesAlongAStraightCourseAndObeyTurns() {
         assertTrue(ValleySides.exposure(0.4, 100, 42, true) > 0.9);
         assertTrue(ValleySides.exposure(-0.4, 100, 42, true) < -0.9);
@@ -59,6 +80,22 @@ class ValleySidesTest {
             double ordinary = read(off, 440, AXIS + 17, 99).height;
             assertEquals(Planform.smooth(1.0 / 8), shallow.sideShare, 1e-9);
             assertEquals(ordinary + shallow.sideShare * (99 - shallow.sideWide - ordinary), shallow.height, 1e-9);
+        }
+    }
+
+    @Test void looseShoulderMeetsTheSandBarWithoutEasingRockOrGorges() {
+        try (var r = valley(true, 0, RiverTypes.DESERT_GUEST)) {
+            var table = r.v.table;
+            java.util.Arrays.fill(table.causes, (byte) RiverTable.CAUSE_BAR);
+            java.util.Arrays.fill(table.barLeft, (byte) 32);
+            double bank = LooseBank.target(r, 0, 0.5, 104, AXIS - 7, 10, 2, 90, 94, 1);
+            assertTrue(bank >= 90 && bank <= 90 + 2 * 2.0 / 3);
+            table.types.type()[0] = RiverTypes.MEANDERING;
+            assertEquals(90, LooseBank.target(r, 0, 0.5, 104, AXIS - 7, 10, 2, 90, 92, 0.02));
+            table.types.type()[0] |= RiverTypes.GORGE;
+            assertEquals(94, LooseBank.target(r, 0, 0.5, 104, AXIS - 7, 10, 2, 90, 94, 1));
+            table.types.type()[0] = RiverTypes.BEDROCK;
+            assertEquals(94, LooseBank.target(r, 0, 0.5, 104, AXIS - 7, 10, 2, 90, 94, 1));
         }
     }
 

@@ -1,8 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -13,19 +15,27 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RillPlanArtifact;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.artifact.WorldFluvialManifestSerializer;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CanonicalWorldFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Terminal;
 
-/** Pin the original f45bec65 drainage measurements and the five envelopes written by producer 31. */
+/** Pin the original f45bec65 drainage measurements and the same island under both river writers. */
 class EpochBitParityTest {
     private static final int SEA = 160, WIDTH = SEA + 5;
     private static final Round6Contracts.EpochKey START = new Round6Contracts.EpochKey("strip", 15, 0);
@@ -77,7 +87,7 @@ class EpochBitParityTest {
             assertEquals(START, flow.key());
             assertEquals(entry, receipt("rollback", flow, routing));
         }
-        storedIsland(directory);
+        var current = storedIsland(directory);
         assertEquals(List.of(
             "entry saddles=197 stack=10748 rows=4 flow=55938977b0de58bb602ba422c45d9dddea5d3f876996c0bd5949865aba9602e6 material=6c7808ba55ad1228bbe5a8714943c2eb74510301d1f8e71499edfa85757b62e0",
             "transport saddles=197 stack=10748 rows=4 flow=55938977b0de58bb602ba422c45d9dddea5d3f876996c0bd5949865aba9602e6 material=ee7bbedee3fc5be37dac16f07d393acaacfd7306347d8ac59b6fd34c50890f2f",
@@ -91,6 +101,13 @@ class EpochBitParityTest {
             "rills sha256=2d822c67b74cfd4a162ed69631d5836d003157ffb36609905c031c88bf45e01b",
             "manifest sha256=77b3b1a8e1d76137f9a89f3dc1e11db52e020635194a525f48d7d5087e455a17"
         ), receipts);
+        assertEquals(List.of(
+            "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=32 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=a75133c1962c445195bd0f3b156b3799712026d0dbbb54c15d6a400d7b3614fa",
+            "raster sha256=d2d2088803f00a50f54c512389513f744fad0a40d53e9de4718b9249c7172c94",
+            "vectors sha256=5c7b0740279e5d62331dd6212293e740ac85ed55dfba45566bba86bbf527ce74",
+            "rills sha256=b1df96fcbb235fbdc6bab2eda951fc7d7fd8964837e83b4602f822b475364026",
+            "manifest sha256=1e0b460af5d33fa4a31560704f83fc8c9da5798c8d77f14269d4ee7771395053"
+        ), current);
     }
 
     private record Receipt(String flow, String material) {}
@@ -208,7 +225,7 @@ class EpochBitParityTest {
         @Override public Crossing crossing(Leaf from, Leaf to, Crossing base) { return base; }
     }
 
-    private void storedIsland(Path directory) throws IOException {
+    private List<String> storedIsland(Path directory) throws IOException {
         TestContexts.bootstrapMinecraft();
         var preset = TestContexts.preset();
         preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
@@ -233,12 +250,57 @@ class EpochBitParityTest {
         assertNotNull(island.rills());
         var stored = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, island.rasterKey(), island.vectorsKey());
         assertEquals(island.storedFormHash().value(), ContentHash.of(stored));
-        receipts.add("island domain=" + island.domainId() + " algorithm=" + StoredFormFiles.PROD_ALGORITHM_VERSION
-            + " inputContentHash=" + result.islands().getFirst().inputContentHash() + " storedFormHash=" + island.storedFormHash());
-        for (var key : List.of(canonical.geometryKeys().getFirst(), island.rasterKey(), island.vectorsKey(),
-                island.rills(), result.manifestKey())) {
-            var bytes = Files.readAllBytes(store.directory().resolve(key.fileName()));
-            receipts.add(key.kind().extension() + " sha256=" + ArtifactFingerprint.hash(bytes));
+        var input = result.islands().getFirst().inputContentHash();
+        var previous = FluvialRepository.Identity.ofWorld(preset, request.worldSeed(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
+        assertEquals(result.manifest().inputFingerprint(), previous.inputFingerprint());
+        var plan = rebind(store, island, input, RiverLine.withRiverPlanHeader(stored), previous);
+        var prior = plan.island(0);
+        receipts.add(islandReceipt(prior, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, input));
+        receipts.add(fileReceipt(store, canonical.geometryKeys().getFirst()));
+        receipts.add(fileReceipt(store, prior.rasterKey()));
+        receipts.add(fileReceipt(store, prior.vectorsKey()));
+        receipts.add(fileReceipt(store, prior.rills()));
+        receipts.add(fileReceipt(store, plan.key()));
+        return List.of(islandReceipt(island, StoredFormFiles.PROD_ALGORITHM_VERSION, input),
+            fileReceipt(store, island.rasterKey()), fileReceipt(store, island.vectorsKey()),
+            fileReceipt(store, island.rills()), fileReceipt(store, result.manifestKey()));
+    }
+
+    private static String islandReceipt(WorldFluvialManifest.IslandEntryV3 island, int producer, ArtifactFingerprint input) {
+        return "island domain=" + island.domainId() + " algorithm=" + producer
+            + " inputContentHash=" + input + " storedFormHash=" + island.storedFormHash();
+    }
+
+    private static String fileReceipt(HydrologyArtifactStore store, ArtifactKey key) throws IOException {
+        return key.kind().extension() + " sha256=" + ArtifactFingerprint.hash(Files.readAllBytes(store.directory().resolve(key.fileName())));
+    }
+
+    /** The rill payload includes the stored hash. Rebind the decoded plan, never plan the rills again. */
+    private static WorldFluvialManifest.V3 rebind(HydrologyArtifactStore store, WorldFluvialManifest.IslandEntryV3 island,
+                                                  ArtifactFingerprint input, StoredForm form, FluvialRepository.Identity id) throws IOException {
+        String domain = island.domainId();
+        var stored = ArtifactFingerprint.parse(ContentHash.of(form));
+        var plan = RillPlanArtifact.read(store, island.rills(), domain, island.storedFormHash());
+        var rills = RillPlanArtifact.write(store, domain, stored, plan);
+        var h = StoredFormFiles.rasterHeader(domain, id.unitsPerNormalized(), input, form.header, stored);
+        var header = new RasterContainer.Header(h.storedFormVersion(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION,
+            domain, h.originX(), h.originZ(), h.spacing(), h.width(), h.height(), h.seaLevel(), h.readParameters(),
+            h.unitsPerNormalized(), h.tile(), h.apronLow(), h.apronHigh(), h.tilesX(), h.tilesZ(), stored, input, h.profile());
+        var raster = StoredFormFiles.rasterFingerprint(id.seed(), id.inputFingerprint(), id.settingsFingerprint(), header);
+        var vectors = HydrologyArtifactFingerprints.vectors(raster, stored);
+        var bound = new WorldFluvialManifest.IslandEntryV3(island.selectionOrdinal(), domain, raster, vectors, stored,
+            island.originX(), island.originZ(), island.width(), island.height(), island.spacing(), island.ownedMinX(),
+            island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(), island.enclosed(), island.riverContinents(), rills);
+        store.writeRaster(bound.rasterKey(), header, StoredFormFiles.rasterTiles(form));
+        var keys = new StoredFormFiles.Written(bound.rasterKey(), bound.vectorsKey(), stored);
+        try (var file = FileChannel.open(store.directory().resolve(keys.vectors().fileName()), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            StoredFormFiles.writeVectorsFile(file, keys, domain, form, HydrologyArtifactCodecs.production(), ArtifactLimits.PREVIEW,
+                HydrologyParallelism.direct());
         }
+        var manifest = WorldFluvialManifest.V3.create(id.seed(), id.inputFingerprint(), id.settingsFingerprint(),
+            new WorldFluvialManifest.IslandEntryV3[]{bound});
+        var serializer = new WorldFluvialManifestSerializer.V3(manifest.key(), id.seed(), id.inputFingerprint(), id.settingsFingerprint());
+        store.write(manifest.key(), manifest, serializer, CompressionCodec.DEFLATE);
+        return manifest;
     }
 }

@@ -20,6 +20,7 @@ import raccoonman.reterraforged.world.worldgen.biome.Weirdness;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.climate.Climate;
+import raccoonman.reterraforged.world.worldgen.cell.climate.ClimateModule;
 import raccoonman.reterraforged.world.worldgen.cell.continent.Continent;
 import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper2;
 import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper3;
@@ -213,6 +214,13 @@ public record Heightmap(CellPopulator terrain, CellPopulator region, Continent c
         VolcanoPopulator.modifyVolcanoType(cell, this.levels);
 	}
 	
+	/** Only the chunk's climate pass sees this view. Its river and point queries keep the original map. */
+	public Heightmap withClimateBatch(ClimateModule.Batch batch) {
+		return new Heightmap(terrain, region, continent, climate.withBatch(batch), levels, controlPoints, terrainFrequency,
+			beachNoise, fakeWaterBiomeResolver, skipsIslandRivers, shoreDepth, unclampedSeabed, coastalProfile, oceanCoverage,
+			managedLand, ceiling);
+	}
+
 	public void applyClimate(Cell cell, float x, float z, boolean applyClimate) {
 		float riverValleyThreshold = 0.675F;
         if(cell.riverMask < riverValleyThreshold && !isIslandTerrain(cell)) {

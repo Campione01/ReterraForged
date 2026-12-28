@@ -19,12 +19,13 @@ import raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule;
 /** Follow the existing bound rule to its final strata instance and compile the preceding choices once. */
 final class BiomeRock {
 	private record Prefix(int size, long first, RockDepths.Mask mask) {}
+	private record Binding(Prefix prefix, Class<?> bound) {}
 	private static final Prefix EMPTY = new Prefix(0, Integer.MIN_VALUE, RockDepths.NEVER);
 	private static final Plan NONE = new Plan(List.of(), 0, null);
 
 	// A generator may prepend freshly constructed tests to the same namespaced source at every chunk.
 	// Only their effective depth bounds matter. Keep the expensive inner plan on the stable source.
-	private final ConcurrentMap<RuleSource, ConcurrentMap<Prefix, Plan>> cache = new MapMaker().weakKeys().makeMap();
+	private final ConcurrentMap<RuleSource, ConcurrentMap<Binding, Plan>> cache = new MapMaker().weakKeys().makeMap();
 
 	SurfaceRule bind(RuleSource source, SurfaceRules.Context context, SurfaceRule original, DeepRock.Column column) {
 		try {
@@ -40,7 +41,9 @@ final class BiomeRock {
 			}
 			RuleSource stable = source;
 			var plans = cache.computeIfAbsent(stable, ignored -> new ConcurrentHashMap<>());
-			Plan plan = plans.computeIfAbsent(prefix, head -> inspect(head, stable, original, context, column.reterraforged$registryForRock()));
+			// The same source can bind as namespace dispatch or as a sequence, depending on the chunk.
+			var binding = new Binding(prefix, original.getClass());
+			Plan plan = plans.computeIfAbsent(binding, key -> inspect(key.prefix, stable, original, context, column.reterraforged$registryForRock()));
 			if (plan == NONE) return original;
 			SurfaceRule strata = original;
 			for (Step step : plan.path) {
@@ -104,13 +107,20 @@ final class BiomeRock {
 				if (bound == null) return decline("bound sequence differs");
 				Step step;
 				if (RockRuleTree.kind(node, RockRuleTree.NAMESPACED)) {
-					if (!RockRuleTree.kind(bound, RockRuleTree.BOUND_NAMESPACED)
-							|| !((Map<?, ?>) DeepRock.read(bound, "rules")).keySet().equals(((Map<?, ?>) DeepRock.read(node, "sources")).keySet())) {
+					Map<?, ?> sources = (Map<?, ?>) DeepRock.read(node, "sources");
+					if (RockRuleTree.kind(bound, RockRuleTree.BOUND_NAMESPACED)) {
+						if (!((Map<?, ?>) DeepRock.read(bound, "rules")).keySet().equals(sources.keySet())) return decline("different namespace keys");
+						before.add(tree.namespaces(node));
+						step = new Step(DeepRock.accessor(bound, "baseRule"), 0);
+					} else if (sources.size() == 1 && sources.get("minecraft") instanceof RuleSource minecraft
+							&& DeepRock.vanilla(bound, "SequenceRule")) {
+						// ModernFix binds the sole namespace before the base. Its rule now runs without a namespace test.
+						before.add(tree.rule(minecraft));
+						step = Step.last(bound, 2);
+					} else {
 						return decline("different namespace dispatch");
 					}
-					before.add(tree.namespaces(node));
 					node = DeepRock.read(node, "base");
-					step = new Step(DeepRock.accessor(bound, "baseRule"), 0);
 				} else {
 					List<?> arms = RockRuleTree.children(node);
 					if (arms == null || arms.isEmpty()) return decline("no terminal strata");

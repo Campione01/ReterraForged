@@ -1674,6 +1674,10 @@ public final class ChannelNetwork {
 
             @Override public double seaLevel() { return state.seaLevel; }
 
+            @Override public int waterTopY(double water) {
+                return state.q4Placement == null ? (int) Math.floor(water) : state.q4Placement.gate().quantizer().waterTopY(water);
+            }
+
             // The border of a basin is no obstacle of its own. A divide is higher than the banks, a river behind it has its half of
             // the gap, and beside a mouth every strip of beach is a basin that drains straight into the sea.
             @Override public CourseLine.Refusal refusal(double x, double z) {

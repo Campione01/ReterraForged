@@ -51,6 +51,17 @@ class WorldRulesCodecTest {
 	}
 
 	@Test
+	void theNewCoverBelongsOnlyToANewWorld() {
+		var source = Presets.makeRTFDefault().forNewWorld();
+		var saved = encode(source);
+		saved.addProperty(WorldRules.KEY, WorldRules.EXTRA_AIR);
+		var read = decode(saved);
+		assertEquals(saved, encode(read.copy()));
+		assertFalse(new raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels(read).riverFaceCover);
+		assertTrue(new raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels(source).riverFaceCover);
+	}
+
+	@Test
 	void numbersOfNoKnownRulesAreRefused() {
 		for (String wrong : List.of("null", "true", "\"1\"", "-1", String.valueOf(WorldRules.CURRENT + 1))) {
 			JsonObject json = encode(Presets.makeRTFDefault());

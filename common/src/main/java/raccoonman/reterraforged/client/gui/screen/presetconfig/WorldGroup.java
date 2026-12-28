@@ -20,7 +20,7 @@ import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 
 /** The continents, the points of the way from the sea to the land, and the measures of the world. */
 final class WorldGroup extends SettingsGroup {
-	private static final int HEIGHT_STEP = 16;
+	private static final int HEIGHT_STEP = WorldHeight.STEP;
 
 	private final WorldSettings.Properties properties;
 
@@ -96,10 +96,10 @@ final class WorldGroup extends SettingsGroup {
 		WorldSettings.Properties properties = this.properties = world.properties;
 		this.spawnType = this.choice(Arrays.asList(SpawnType.values()), properties.spawnType, RTFTranslationKeys.GUI_BUTTON_SPAWN_TYPE, Change.MAP,
 			value -> properties.spawnType = value);
-		this.worldHeight = PresetWidgets.createIntSlider(properties.worldHeight, 0, this.highest(), RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT, (slider, value) -> {
-			int height = WorldHeight.nearest(properties, (int) slider.scaleValue(value));
-			if (height != properties.worldHeight) {
-				WorldHeight.set(properties, height);
+		this.worldHeight = PresetWidgets.createIntSlider(properties.worldHeight, WorldHeight.MIN, WorldHeight.MAX, RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT, (slider, value) -> {
+			int height = stepped(slider, value);
+			if (height != properties.worldHeight && WorldHeight.valid(height, properties.worldDepth)) {
+				properties.worldHeight = height;
 				editor.changed(Change.MAP);
 			}
 			return slider.getSliderValue(properties.worldHeight);
@@ -115,7 +115,6 @@ final class WorldGroup extends SettingsGroup {
 		this.seaLevel = this.whole(properties.seaLevel, 0, 255, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL, Change.MAP, value -> {
 			properties.seaLevel = value;
 			this.showOceanDepth();
-			this.showWorldHeight();
 		});
 		this.oceanDepth = this.whole(properties.oceanDepth, 0, properties.maximumOceanDepth(), RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH, Change.MAP,
 			value -> properties.oceanDepth = value);
@@ -130,8 +129,6 @@ final class WorldGroup extends SettingsGroup {
 
 	@Override
 	void show(Rows rows) {
-		// The settings of the mountains stand on another tab.
-		this.showWorldHeight();
 		rows.heading(RTFTranslationKeys.GUI_LABEL_CONTINENT)
 			.add(this.continentType, this.continentShape, this.continentScale, this.continentJitter, this.continentSkipping, this.continentSizeVariance,
 				this.continentNoiseOctaves, this.continentNoiseGain, this.continentNoiseLacunarity);
@@ -195,15 +192,6 @@ final class WorldGroup extends SettingsGroup {
 	/** The preset keeps a depth the world has no room for, so that it is there again when the world gets deeper. */
 	private void showOceanDepth() {
 		this.oceanDepth.setMax(this.properties.maximumOceanDepth(), this.properties.oceanDepth);
-	}
-
-	private void showWorldHeight() {
-		this.worldHeight.setMax(this.highest(), this.properties.worldHeight);
-	}
-
-	/** Up to here the summits fit into the game's own limit. A preset that stands higher keeps its place on the slider. */
-	private int highest() {
-		return Math.max(WorldHeight.largest(this.properties), Math.max(WorldHeight.reference(this.properties), this.properties.worldHeight));
 	}
 
 	private static int stepped(Slider slider, double value) {

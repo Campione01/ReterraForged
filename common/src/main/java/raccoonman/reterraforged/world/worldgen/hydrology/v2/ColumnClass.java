@@ -16,6 +16,13 @@ public final class ColumnClass {
     public static final int GRAIN_FINE_SAND = 4;
     public static final int GRAIN_MUD = 5;
 
+    // Grain 6 is a dry mid-channel deposit. Its strength bits name the part of the bar.
+    private static final int GRAIN_BAR = 6;
+    public static final int BAR_HEAD = 1, BAR_TAIL = 2, BAR_CORE = 3, BAR_RIM = 4;
+
+    /** Dry transition patches within a middle bar, ordered from the coarse end. */
+    public static final int BAR_GRAVEL_MIX = 5, BAR_SAND_MIX = 6, BAR_TURF_MIX = 7;
+
     /** Place. From {@link #PLACE_BED} to {@link #PLACE_DRY_BED} these are also the kinds of a reach, see {@link RiverTable#reach}. */
     public static final int PLACE_NONE = 0;
     public static final int PLACE_BED = 1;
@@ -70,7 +77,25 @@ public final class ColumnClass {
         return (short) (grain | place << PLACE_SHIFT | band << BAND_SHIFT | strength << STRENGTH_SHIFT);
     }
 
-    public static int grain(short column) { return column & (1 << GRAIN_BITS) - 1; }
+    static short deposit(int part) {
+        return (short) (GRAIN_BAR | PLACE_BAR << PLACE_SHIFT | part << STRENGTH_SHIFT);
+    }
+
+    /** Zero outside a varied middle bar, including on earlier land. */
+    public static int middleBar(short column) {
+        return (column & 7) == GRAIN_BAR ? strength(column) : 0;
+    }
+
+    public static int grain(short column) {
+        int grain = column & (1 << GRAIN_BITS) - 1;
+        if (grain != GRAIN_BAR) return grain;
+        return switch (strength(column)) {
+            case BAR_HEAD -> GRAIN_COARSE_GRAVEL;
+            case BAR_GRAVEL_MIX, BAR_SAND_MIX -> GRAIN_GRAVEL_SAND;
+            case BAR_CORE -> GRAIN_LEAVE;
+            default -> GRAIN_FINE_SAND;
+        };
+    }
 
     public static int place(short column) { return column >> PLACE_SHIFT & (1 << PLACE_BITS) - 1; }
 
@@ -82,6 +107,15 @@ public final class ColumnClass {
     }
 
     public static int strength(short column) { return column >> STRENGTH_SHIFT & (1 << STRENGTH_BITS) - 1; }
+
+    /** An earth face starts three blocks above its water. */
+    public static short earthFace(int drop) {
+        return of(GRAIN_GRAVEL_SAND, PLACE_SCAR, BAND_NONE, Math.min(STRENGTH_MAX, drop - 3));
+    }
+
+    public static int bluffDepth(short marks) {
+        return place(marks) == PLACE_SCAR ? 3 + strength(marks) : strength(marks);
+    }
 
     public static boolean sill(short column) {
         return place(column) == PLACE_STEP && grain(column) == GRAIN_ROCK && strength(column) == STRENGTH_MAX;

@@ -122,7 +122,10 @@ class ErosionForcingTest {
 		assertEquals(pools, CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));
 		var plan = identity(settings, rules + pieces + ",\"poolLips\":true,\"middleBars\":true,\"bayGrass\":true,\"longArms\":true,\"shortRims\":true}");
 		assertEquals(plan, CanonicalSettingsFingerprint.ofWorld(settings, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
-		assertEquals(plan, CanonicalSettingsFingerprint.of(settings));
+		var finer = identity(settings, rules + pieces + ",\"poolLips\":true,\"middleBars\":true,\"bayGrass\":true,\"longArms\":true,\"shortRims\":true"
+			+ ",\"guidedJoins\":true,\"headHollows\":true,\"riffleFronts\":true,\"looseBanks\":true,\"lakeRidges\":true,\"variedBars\":true}");
+		assertEquals(finer, CanonicalSettingsFingerprint.of(settings));
+		assertNotEquals(plan, finer);
 		assertNotEquals(pools, plan);
 		assertEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.PRODUCTION));
 		assertNotEquals(CanonicalSettingsFingerprint.of(settings), CanonicalSettingsFingerprint.of(settings, ErosionForcing.A));

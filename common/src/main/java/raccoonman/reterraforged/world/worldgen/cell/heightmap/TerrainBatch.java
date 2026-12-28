@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.climate.ClimateModule;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationMetrics;
 import raccoonman.reterraforged.world.worldgen.noise.module.CensusNoiseBatch;
 
@@ -43,6 +44,11 @@ public final class TerrainBatch {
      */
     public void filters(Cell[] cells, float[] x, float[] z, int n) {
         kernel.sample(cells, x, z, n, false, true);
+    }
+
+    /** Reuse the sampling scratch once the terrain has been written back. */
+    public boolean locate(ClimateModule.Batch climate, float[] x, float[] z, int n) {
+        return kernel.locate(climate, x, z, n);
     }
 
     /**

@@ -125,6 +125,7 @@ public final class RealisticCreatePreflight {
 			return true;
 		}
 		HolderGetter<Noise> noises = registries.lookup(RTFRegistries.NOISE).<HolderGetter<Noise>>map(lookup -> lookup).orElse(null);
+		FreshWorldImport.clearPending();
 		Path worldRoot = minecraft.getLevelSource().getBaseDir().resolve(ui.getTargetFolder());
 		Path folder = bridge.reterraforged$tempDataPackDir();
 		LoadedPacks packs;
@@ -158,8 +159,11 @@ public final class RealisticCreatePreflight {
 			long checked = seed;
 			var key = new RealisticCreateCheck.Key(packs.packs(), files, header[0].binding(), checked);
 			handedOver = true;
-			return RealisticCreateCheck.proceed(state, key, (progress) -> loader.verifyBundle(request(worldRoot, packs, checked, preset, noises), progress),
+			boolean allowed = RealisticCreateCheck.proceed(state, key,
+				job -> job.proof = loader.verifyForCreate(request(worldRoot, packs, checked, preset, noises), job),
 				packs, new ScreenHost(minecraft, screen, state, ui.getSettings()), pressed);
+			if (allowed) FreshWorldImport.offer(worldRoot, state.takeProof());
+			return allowed;
 		} catch (IOException | RuntimeException unreadable) {
 			LOGGER.warn("Could not read the datapacks of the world being created; the REALISTIC check runs when it loads", unreadable);
 			return true;

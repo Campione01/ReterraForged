@@ -81,6 +81,8 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
  */
 public final class ReleaseWorldFixture {
 	static final String ROOT = "/fluvial/release-0.0.9/";
+	/** 0.0.11 at a52fe7af9, this fixture's preset promoted by that release's forNewWorld(). */
+	static final String DELTAS = "/fluvial/release-0.0.11/";
 	/** The same fixture made by 0.0.12 at f2ee9184. */
 	static final String COMPACT = "/fluvial/release-0.0.12/";
 	static final String WORLD = "world.zip", PRESET = "preset.json", COLUMNS = "columns.txt", PRESETS = "presets.json", IDENTITIES = "identities.txt";
@@ -183,6 +185,10 @@ public final class ReleaseWorldFixture {
 		return columns(overlay, preset, noises, STORED);
 	}
 
+	static List<String> oldTile(FluvialOverlay overlay, Preset preset, HolderGetter<Noise> noises) {
+		return columns(overlay, preset, noises, List.of(new Window("tile", 2176, -128, 128, 128, 128, 1)));
+	}
+
 	/** The columns of the landmass that the release did not store. */
 	static List<String> addedColumns(FluvialOverlay overlay, Preset preset, HolderGetter<Noise> noises) {
 		return columns(overlay, preset, noises, ADDED);
@@ -226,7 +232,7 @@ public final class ReleaseWorldFixture {
 	}
 
 	/** What the hydrology says about a column. Floats are written so that they read back exactly. */
-	private static String column(Cell cell) {
+	static String column(Cell cell) {
 		var text = new StringBuilder(160);
 		text.append("height ").append(cell.height).append(" water ").append(cell.fluvialWaterLevel).append(" landform ").append(cell.fluvialLandform)
 			.append(" terrain ").append(cell.terrain.getName()).append(" river ").append(cell.riverMask).append(' ').append(cell.erosionMask)

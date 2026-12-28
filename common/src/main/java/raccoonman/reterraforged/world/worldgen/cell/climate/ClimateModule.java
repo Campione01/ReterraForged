@@ -19,6 +19,8 @@ import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil.Vec2f;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 import raccoonman.reterraforged.world.worldgen.noise.function.EdgeFunction;
+import raccoonman.reterraforged.world.worldgen.noise.module.CensusNoiseBatch;
+import raccoonman.reterraforged.world.worldgen.noise.module.NearestSites;
 import raccoonman.reterraforged.world.worldgen.noise.module.LegacyMoisture;
 import raccoonman.reterraforged.world.worldgen.noise.module.LegacyTemperature;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
@@ -109,6 +111,92 @@ public class ClimateModule {
 
 	/** The biome region of a place: its grid cell, its middle in region units, and the distances to the two nearest middles. */
 	private record Region(int cellX, int cellZ, float centerX, float centerZ, float edgeDistance, float edgeDistance2) {}
+
+	@Nullable
+	public Batch batch(int capacity) {
+		return getClass() == ClimateModule.class || getClass() == EnhancedIslandClimateModule.class ? new Batch(capacity) : null;
+	}
+
+	/** The first climate lookup of a tile chunk. River marks and the second, displaced lookup still run in column order. */
+	public final class Batch {
+		private final int[] cellX, cellZ;
+		private final float[] centerX, centerZ, first, second;
+		private final ContinentalClimate.Place[] places;
+		private int column;
+
+		private Batch(int capacity) {
+			cellX = continental == null ? new int[capacity] : null;
+			cellZ = continental == null ? new int[capacity] : null;
+			places = continental == null ? null : new ContinentalClimate.Place[capacity];
+			centerX = new float[capacity];
+			centerZ = new float[capacity];
+			first = new float[capacity];
+			second = new float[capacity];
+		}
+
+		public boolean locate(CensusNoiseBatch noise, NearestSites sites, float[] x, float[] z, int n) {
+			column = 0;
+			noise.begin(x, z, n);
+			noise.eval(warpX, x, z, 0, n, centerX);
+			noise.eval(warpZ, x, z, 0, n, centerZ);
+			for (int i = 0; i < n; i++) {
+				centerX[i] = (x[i] + centerX[i] * warpStrength) * biomeFreq;
+				centerZ[i] = (z[i] + centerZ[i] * warpStrength) * biomeFreq;
+			}
+			if (!sites.group(centerX, centerZ, n)) return false;
+			var lanes = sites.cells();
+			for (int group = 0; group < lanes.groups(); group++) {
+				int gx = lanes.cellX(group), gz = lanes.cellZ(group);
+				for (int site = 0; site < 9; site++) {
+					int cx = gx + NearestSites.column(site), cz = gz + NearestSites.row(site);
+					Vec2f vector = NoiseUtil.cell(seed, cx, cz);
+					sites.place(site, cx + vector.x(), cz + vector.y());
+				}
+				sites.measure(group, false);
+				int best = -1;
+				ContinentalClimate.Place place = null;
+				for (int pos = lanes.from(group); pos < lanes.to(group); pos++) {
+					int nearest = sites.winner(pos, best);
+					int i = lanes.lane(pos);
+					if (places != null) {
+						if (nearest != best) {
+							place = continental.at(gx + NearestSites.column(nearest), gz + NearestSites.row(nearest),
+								sites.siteX(nearest), sites.siteZ(nearest));
+						}
+						places[i] = place;
+					} else {
+						cellX[i] = gx + NearestSites.column(nearest);
+						cellZ[i] = gz + NearestSites.row(nearest);
+						centerX[i] = sites.siteX(nearest);
+						centerZ[i] = sites.siteZ(nearest);
+					}
+					best = nearest;
+					first[i] = sites.lowest(pos);
+					second[i] = sites.second(pos);
+				}
+			}
+			return true;
+		}
+
+		boolean usesPlaces() {
+			return places != null;
+		}
+
+		int next() {
+			return column++;
+		}
+
+		void apply(Cell cell, int i, float x, float z) {
+			if (places != null) {
+				cell.biomeRegionEdge = edgeValue(first[i], second[i]);
+				modifyTerrain(cell, places[i].continentEdge());
+				places[i].write(cell);
+				return;
+			}
+			Region region = new Region(cellX[i], cellZ[i], centerX[i], centerZ[i], first[i], second[i]);
+			ClimateModule.this.apply(cell, region, x, z, true);
+		}
+	}
 
 	/** The land value of the region that {@link #applyCoast} asked for last. One thread owns it, for one climate. */
 	public static final class LastRegion {
@@ -212,7 +300,10 @@ public class ClimateModule {
 	}
 
 	public void apply(Cell cell, float x, float z, float originalX, float originalZ, boolean mask) {
-		Region region = this.regionAt(x, z);
+		this.apply(cell, this.regionAt(x, z), originalX, originalZ, mask);
+	}
+
+	private void apply(Cell cell, Region region, float originalX, float originalZ, boolean mask) {
 		float centerX = region.centerX;
 		float centerZ = region.centerZ;
 		if (this.continental != null) {

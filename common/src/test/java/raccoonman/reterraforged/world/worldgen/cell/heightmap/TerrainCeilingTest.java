@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 class TerrainCeilingTest {
@@ -31,22 +32,21 @@ class TerrainCeilingTest {
 	}
 
 	@Test
-	void extendedReliefFitsSteepMountainsWithoutExtraSectionsAtEveryHeight() {
+	void extraAirInRulesFiveLeavesTheCeilingAtGroundHeight() {
 		var preset = TestContexts.preset();
 		preset.terrain().general.regionalMountainVariation = 1.0F;
 		preset.terrain().general.extendedRelief = true;
 		preset.terrain().mountains.verticalScale = 10.0F;
-		var world = preset.forNewWorld().world().properties;
+		var world = TestContexts.withRules(preset, WorldRules.EXTRA_AIR).world().properties;
 		assertEquals(384, WorldHeight.ground(world));
 		assertEquals(0, world.airSections);
 		assertEquals(368 / 256.0F, TerrainCeiling.make(world).maximum());
-		assertEquals(2032, WorldHeight.largest(world));
-		WorldHeight.set(world, 512);
-		assertEquals(0, world.airSections);
+		world.worldHeight = 512;
+		var ceiling = TerrainCeiling.make(world);
 		world.airSections = 4;
-		assertEquals(496 / 256.0F, TerrainCeiling.make(world).maximum());
-		WorldHeight.set(world, 2032);
-		assertEquals(0, world.airSections);
+		assertEquals(576, WorldHeight.get(world));
+		assertEquals(ceiling, TerrainCeiling.make(world));
+		assertEquals(496 / 256.0F, ceiling.maximum());
 	}
 
 	@Test

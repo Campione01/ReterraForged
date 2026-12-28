@@ -52,6 +52,12 @@ public final class RiverCurrent {
             wet = ChannelBanks.channelWater(r, x, z, scratch, true) > Double.NEGATIVE_INFINITY;
         }
         if (!wet || r.kindAt != null && r.kindAt[scratch.waterSegment] != ChannelVectors.KIND_ACTIVE) return 0;
+        if (r.rp.riffleFronts) {
+            int q = scratch.waterSegment, stream = r.streamOf(q);
+            double t = scratch.waterParameter;
+            RiffleFront.move(r, stream, RiverSection.row(r.v, r.arcAt, stream, q, t),
+                RiverSection.offset(r.v, q, t, x, z), x, z, scratch);
+        }
         return along(r, scratch.waterSegment, scratch.waterParameter, x, z, pool);
     }
 

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "addon": "reterraforged",
-  "addonVersion": "0.0.13-dev.2",
+  "addonVersion": "0.0.13",
   "hosts": [
     {
       "modId": "minecraft",
@@ -1849,6 +1849,1447 @@
               "desc": "()Lnet/minecraft/world/level/biome/Climate$Sampler;"
             }
           ]
+        },
+        {
+          "branch": "mixin-NoiseBasedAquiferAccessor-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/Aquifer$NoiseBasedAquifer",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/Aquifer$NoiseBasedAquifer",
+              "name": "globalFluidPicker",
+              "desc": "Lnet/minecraft/world/level/levelgen/Aquifer$FluidPicker;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinBeardifier-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/Beardifier",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/Beardifier",
+              "name": "pieceIterator",
+              "desc": "Lit/unimi/dsi/fastutil/objects/ObjectListIterator;",
+              "access": [
+                "protected",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/Beardifier",
+              "name": "junctionIterator",
+              "desc": "Lit/unimi/dsi/fastutil/objects/ObjectListIterator;",
+              "access": [
+                "protected",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinSurfaceColumn-reterraforged$writeToHeldSection",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/SurfaceSystem$1",
+          "method": "setBlock",
+          "desc": "(ILnet/minecraft/world/level/block/state/BlockState;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/chunk/ChunkAccess",
+              "name": "setBlockState",
+              "desc": "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinLargeDripstone-reterraforged$clipLargeDripstone",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/feature/LargeDripstoneFeature$LargeDripstone",
+          "method": "placeBlocks",
+          "desc": "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/level/levelgen/feature/LargeDripstoneFeature$WindOffsetter;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/WorldGenLevel",
+              "name": "setBlock",
+              "desc": "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Z"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-WorldGenRegionAccessor-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/WorldGenRegion",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/level/WorldGenRegion",
+              "name": "generatingStep",
+              "desc": "Lnet/minecraft/world/level/chunk/status/ChunkStep;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinMultiNoiseBiomeSource-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/MultiNoiseBiomeSource",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/level/biome/MultiNoiseBiomeSource",
+              "name": "parameters",
+              "desc": "()Lnet/minecraft/world/level/biome/Climate$ParameterList;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinManagedBiomeSource-reterraforged$shareOutTheLand",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/MultiNoiseBiomeSource",
+          "method": "getNoiseBiome",
+          "desc": "(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinImposterProtoChunk-reterraforged$takeCarverBiome",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/chunk/ImposterProtoChunk",
+          "method": "<init>",
+          "desc": "(Lnet/minecraft/world/level/chunk/LevelChunk;Z)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBiomeSource-reterraforged$sampleReadyBiome",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/BiomeSource",
+          "method": "findClosestBiome3d",
+          "desc": "(Lnet/minecraft/core/BlockPos;IIILjava/util/function/Predicate;Lnet/minecraft/world/level/biome/Climate$Sampler;Lnet/minecraft/world/level/LevelReader;)Lcom/mojang/datafixers/util/Pair;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/biome/BiomeSource",
+              "name": "getNoiseBiome",
+              "desc": "(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBiomeSource-reterraforged$skipUnavailableBiome",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/biome/BiomeSource",
+          "method": "findClosestBiome3d",
+          "desc": "(Lnet/minecraft/core/BlockPos;IIILjava/util/function/Predicate;Lnet/minecraft/world/level/biome/Climate$Sampler;Lnet/minecraft/world/level/LevelReader;)Lcom/mojang/datafixers/util/Pair;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/util/Set",
+              "name": "contains",
+              "desc": "(Ljava/lang/Object;)Z"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinLocateCommand-reterraforged$reportIncompleteBiomeSearch",
+          "kind": "mixin",
+          "class": "net/minecraft/server/commands/LocateCommand",
+          "method": "locateBiome",
+          "desc": "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/commands/arguments/ResourceOrTagArgument$Result;)I",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/level/ServerLevel",
+              "name": "findClosestBiome3d",
+              "desc": "(Ljava/util/function/Predicate;Lnet/minecraft/core/BlockPos;III)Lcom/mojang/datafixers/util/Pair;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinLocateCommand-reterraforged$reportIncompleteStructureSearch",
+          "kind": "mixin",
+          "class": "net/minecraft/server/commands/LocateCommand",
+          "method": "locateStructure",
+          "desc": "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/commands/arguments/ResourceOrTagKeyArgument$Result;)I",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/chunk/ChunkGenerator",
+              "name": "findNearestMapStructure",
+              "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/HolderSet;Lnet/minecraft/core/BlockPos;IZ)Lcom/mojang/datafixers/util/Pair;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinLocateCommand-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/commands/LocateCommand",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/commands/LocateCommand",
+              "name": "ERROR_BIOME_NOT_FOUND",
+              "desc": "Lcom/mojang/brigadier/exceptions/DynamicCommandExceptionType;",
+              "access": [
+                "private",
+                "static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/commands/LocateCommand",
+              "name": "ERROR_STRUCTURE_NOT_FOUND",
+              "desc": "Lcom/mojang/brigadier/exceptions/DynamicCommandExceptionType;",
+              "access": [
+                "private",
+                "static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$limitBiomePreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "renderBiomePreviewMap",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$sampleReadyPreviewBiome",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "renderBiomePreviewMap",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/level/ServerLevel",
+              "name": "getBiome",
+              "desc": "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$lockWithPendingPreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "lockMap",
+          "desc": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$scaleWithPendingTarget",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "scaleMap",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$sendMapMetadata",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "getUpdatePacket",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/network/protocol/Packet;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$avoidPlaceholderMapData",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "getSavedData",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;)Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$preservePreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "inventoryTick",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;IZ)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/item/MapItem",
+              "name": "update",
+              "desc": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$avoidPendingMapLookup",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "inventoryTick",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;IZ)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$useLoadedTerrain",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "update",
+          "desc": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinMapItem-reterraforged$skipUnloadedTerrain",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/MapItem",
+          "method": "update",
+          "desc": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/Level",
+              "name": "getChunk",
+              "desc": "(II)Lnet/minecraft/world/level/chunk/LevelChunk;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-reterraforged$measureExplorationMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "method": "run",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-reterraforged$installWarmMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "method": "run",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/item/MapItem",
+              "name": "create",
+              "desc": "(Lnet/minecraft/world/level/Level;IIBZZ)Lnet/minecraft/world/item/ItemStack;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-reterraforged$decorateWarmMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "method": "run",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/level/saveddata/maps/MapItemSavedData",
+              "name": "addTargetDecoration",
+              "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/BlockPos;Ljava/lang/String;Lnet/minecraft/core/Holder;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-reterraforged$openExplorationMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "method": "run",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/level/ServerLevel",
+              "name": "findNearestMapStructure",
+              "desc": "(Lnet/minecraft/tags/TagKey;Lnet/minecraft/core/BlockPos;IZ)Lnet/minecraft/core/BlockPos;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-reterraforged$deferPreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "method": "run",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/item/MapItem",
+              "name": "renderBiomePreviewMap",
+              "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-reterraforged$givePendingMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "method": "run",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/storage/loot/LootContext;)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorationMapFunction-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+              "name": "zoom",
+              "desc": "B",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction",
+              "name": "mapDecoration",
+              "desc": "Lnet/minecraft/core/Holder;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinExplorerMapData-reterraforged$trackExplorerMapViewer",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/saveddata/maps/MapItemSavedData",
+          "method": "tickCarriedBy",
+          "desc": "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapData-reterraforged$buildExplorerMapUpdate",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/saveddata/maps/MapItemSavedData",
+          "method": "getUpdatePacket",
+          "desc": "(Lnet/minecraft/world/level/saveddata/maps/MapId;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/network/protocol/Packet;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerMapData-reterraforged$readPreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/saveddata/maps/MapItemSavedData",
+          "method": "load",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/core/HolderLookup$Provider;)Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerMapData-reterraforged$writePreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/saveddata/maps/MapItemSavedData",
+          "method": "save",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/core/HolderLookup$Provider;)Lnet/minecraft/nbt/CompoundTag;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapResend-reterraforged$sendExplorerMapUpdate",
+          "kind": "mixin",
+          "class": "net/minecraft/server/network/ServerCommonPacketListenerImpl",
+          "method": "send",
+          "desc": "(Lnet/minecraft/network/protocol/Packet;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapCartography-reterraforged$setupPendingMapResult",
+          "kind": "mixin",
+          "class": "net/minecraft/world/inventory/CartographyTableMenu",
+          "method": "setupResultSlot",
+          "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapCartography-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/inventory/CartographyTableMenu",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/inventory/CartographyTableMenu",
+              "name": "access",
+              "desc": "Lnet/minecraft/world/inventory/ContainerLevelAccess;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/inventory/CartographyTableMenu",
+              "name": "resultContainer",
+              "desc": "Lnet/minecraft/world/inventory/ResultContainer;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinExplorerMapCrafting-reterraforged$pendingRecipeData",
+          "kind": "mixin",
+          "class": "net/minecraft/world/item/crafting/MapExtendingRecipe",
+          "method": "matches",
+          "desc": "(Lnet/minecraft/world/item/crafting/CraftingInput;Lnet/minecraft/world/level/Level;)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/item/MapItem",
+              "name": "getSavedData",
+              "desc": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;)Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapContainer-reterraforged$resolveContainerMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity",
+          "method": "getItem",
+          "desc": "(I)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapInventory-reterraforged$resolveExplorerMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/player/Inventory",
+          "method": "getItem",
+          "desc": "(I)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapInventory-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/player/Inventory",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/player/Inventory",
+              "name": "player",
+              "desc": "Lnet/minecraft/world/entity/player/Player;",
+              "access": [
+                "public",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/world/entity/player/Inventory",
+              "name": "setItem",
+              "desc": "(ILnet/minecraft/world/item/ItemStack;)V",
+              "access": [
+                "public",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinExplorerMapFrame-reterraforged$resolveFramedMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/decoration/ItemFrame",
+          "method": "getItem",
+          "desc": "()Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapFrame-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/decoration/ItemFrame",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/decoration/ItemFrame",
+              "name": "DATA_ITEM",
+              "desc": "Lnet/minecraft/network/syncher/EntityDataAccessor;",
+              "access": [
+                "private",
+                "static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinExplorerMapDrop-reterraforged$resolveDroppedMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/item/ItemEntity",
+          "method": "getItem",
+          "desc": "()Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapClick-reterraforged$refreshBeforeTake",
+          "kind": "mixin",
+          "class": "net/minecraft/world/inventory/AbstractContainerMenu",
+          "method": "clicked",
+          "desc": "(IILnet/minecraft/world/inventory/ClickType;Lnet/minecraft/world/entity/player/Player;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapMinecart-reterraforged$resolveCartMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/vehicle/AbstractMinecartContainer",
+          "method": "getItem",
+          "desc": "(I)Lnet/minecraft/world/item/ItemStack;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphin-reterraforged$newFeeding",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin",
+          "method": "setGotFish",
+          "desc": "(Z)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphin-reterraforged$saveTreasureSearch",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin",
+          "method": "addAdditionalSaveData",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphin-reterraforged$loadTreasureSearch",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin",
+          "method": "readAdditionalSaveData",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-reterraforged$awaitTreasure",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "method": "canUse",
+          "desc": "()Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-reterraforged$consumeTreasure",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "method": "start",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-reterraforged$continueStartedGuidance",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "method": "canContinueToUse",
+          "desc": "()Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-reterraforged$skipUnstartedGuidance",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "method": "tick",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-reterraforged$keepFeedingAfterDeferredStart",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "method": "stop",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-reterraforged$useClaimedTreasure",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "method": "start",
+          "desc": "()V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/level/ServerLevel",
+              "name": "findNearestMapStructure",
+              "desc": "(Lnet/minecraft/tags/TagKey;Lnet/minecraft/core/BlockPos;IZ)Lnet/minecraft/core/BlockPos;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinDolphinSwimToTreasureGoal-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/animal/Dolphin$DolphinSwimToTreasureGoal",
+              "name": "dolphin",
+              "desc": "Lnet/minecraft/world/entity/animal/Dolphin;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinServerChunkCache-reterraforged$suspendSearchDuringChunkUpdates",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache",
+          "method": "runDistanceManagerUpdates",
+          "desc": "()Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerChunkCache-reterraforged$readReadySearchChunk",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache",
+          "method": "getChunk",
+          "desc": "(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinServerChunkCache-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/level/ServerChunkCache",
+              "name": "distanceManager",
+              "desc": "Lnet/minecraft/server/level/DistanceManager;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/server/level/ServerChunkCache",
+              "name": "getChunkFutureMainThread",
+              "desc": "(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Ljava/util/concurrent/CompletableFuture;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/level/ServerChunkCache",
+              "name": "level",
+              "desc": "Lnet/minecraft/server/level/ServerLevel;",
+              "access": [
+                "public",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/level/ServerChunkCache",
+              "name": "mainThread",
+              "desc": "Ljava/lang/Thread;",
+              "access": [
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "method",
+              "owner": "net/minecraft/server/level/ServerChunkCache",
+              "name": "getVisibleChunkIfPresent",
+              "desc": "(J)Lnet/minecraft/server/level/ChunkHolder;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinRoadWeaverServerChunkCache-reterraforged$publishWarmRoadWeaverStarts",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache",
+          "method": "getChunk",
+          "desc": "(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRoadWeaverServerChunkCache-reterraforged$publishWarmRoadWeaverFuture",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache",
+          "method": "getChunkFutureMainThread",
+          "desc": "(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRoadWeaverServerChunkCache-members",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/server/level/ServerChunkCache",
+              "name": "level",
+              "desc": "Lnet/minecraft/server/level/ServerLevel;",
+              "access": [
+                "public",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinBlockableEventLoop-reterraforged$suspendSearchWhilePumping",
+          "kind": "mixin",
+          "class": "net/minecraft/util/thread/BlockableEventLoop",
+          "method": "managedBlock",
+          "desc": "(Ljava/util/function/BooleanSupplier;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBlockableEventLoop-reterraforged$suspendSearchWhileRunning",
+          "kind": "mixin",
+          "class": "net/minecraft/util/thread/BlockableEventLoop",
+          "method": "doRunTask",
+          "desc": "(Ljava/lang/Runnable;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/lang/Runnable",
+              "name": "run",
+              "desc": "()V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBlockableEventLoop-reterraforged$suspendSearchWhileRunning",
+          "kind": "mixin",
+          "class": "net/minecraft/util/thread/BlockableEventLoop",
+          "method": "execute",
+          "desc": "(Ljava/lang/Runnable;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/lang/Runnable",
+              "name": "run",
+              "desc": "()V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBlockableEventLoop-reterraforged$suspendSearchWhileRunning",
+          "kind": "mixin",
+          "class": "net/minecraft/util/thread/BlockableEventLoop",
+          "method": "executeBlocking",
+          "desc": "(Ljava/lang/Runnable;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/lang/Runnable",
+              "name": "run",
+              "desc": "()V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBlockableEventLoop-reterraforged$suspendSearchWhileRunning",
+          "kind": "mixin",
+          "class": "net/minecraft/util/thread/BlockableEventLoop",
+          "method": "submit",
+          "desc": "(Ljava/lang/Runnable;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/lang/Runnable",
+              "name": "run",
+              "desc": "()V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinBlockableEventLoop-reterraforged$suspendSearchWhileSupplying",
+          "kind": "mixin",
+          "class": "net/minecraft/util/thread/BlockableEventLoop",
+          "method": "submit",
+          "desc": "(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/util/function/Supplier",
+              "name": "get",
+              "desc": "()Ljava/lang/Object;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinChunkCacheExecutor-reterraforged$suspendSearchWhilePollingChunks",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerChunkCache$MainThreadExecutor",
+          "method": "pollTask",
+          "desc": "()Z",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinVillagerMapListings-reterraforged$trackCartographerRoll",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/AbstractVillager",
+          "method": "addOffersFromItemListings",
+          "desc": "(Lnet/minecraft/world/item/trading/MerchantOffers;[Lnet/minecraft/world/entity/npc/VillagerTrades$ItemListing;I)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinVillagerMapListings-reterraforged$recordListingDraw",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/AbstractVillager",
+          "method": "addOffersFromItemListings",
+          "desc": "(Lnet/minecraft/world/item/trading/MerchantOffers;[Lnet/minecraft/world/entity/npc/VillagerTrades$ItemListing;I)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "java/util/ArrayList",
+              "name": "remove",
+              "desc": "(I)Ljava/lang/Object;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinVillagerMapListings-reterraforged$reserveSelectedSlot",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/AbstractVillager",
+          "method": "addOffersFromItemListings",
+          "desc": "(Lnet/minecraft/world/item/trading/MerchantOffers;[Lnet/minecraft/world/entity/npc/VillagerTrades$ItemListing;I)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$ItemListing",
+              "name": "getOffer",
+              "desc": "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/util/RandomSource;)Lnet/minecraft/world/item/trading/MerchantOffer;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapTrade-reterraforged$prepareSelectedMap",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+          "method": "getOffer",
+          "desc": "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/util/RandomSource;)Lnet/minecraft/world/item/trading/MerchantOffer;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/server/level/ServerLevel",
+              "name": "findNearestMapStructure",
+              "desc": "(Lnet/minecraft/tags/TagKey;Lnet/minecraft/core/BlockPos;IZ)Lnet/minecraft/core/BlockPos;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapTrade-reterraforged$deferPreview",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+          "method": "getOffer",
+          "desc": "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/util/RandomSource;)Lnet/minecraft/world/item/trading/MerchantOffer;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/item/MapItem",
+              "name": "renderBiomePreviewMap",
+              "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinExplorerMapTrade-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+              "name": "destination",
+              "desc": "Lnet/minecraft/tags/TagKey;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+              "name": "emeraldCost",
+              "desc": "I",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+              "name": "displayName",
+              "desc": "Ljava/lang/String;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+              "name": "destinationType",
+              "desc": "Lnet/minecraft/core/Holder;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+              "name": "maxUses",
+              "desc": "I",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TreasureMapForEmeralds",
+              "name": "villagerXp",
+              "desc": "I",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinTypeSpecificVillagerTrade-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/VillagerTrades$TypeSpecificTrade",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/npc/VillagerTrades$TypeSpecificTrade",
+              "name": "trades",
+              "desc": "Ljava/util/Map;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$changeCartographerData",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "setVillagerData",
+          "desc": "(Lnet/minecraft/world/entity/npc/VillagerData;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$refreshPrefetchAfterUnlock",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "increaseMerchantCareer",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$retryPrefetch",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "tick",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$checkMapsBeforeOpening",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "mobInteract",
+          "desc": "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/npc/Villager",
+              "name": "getOffers",
+              "desc": "()Lnet/minecraft/world/item/trading/MerchantOffers;"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$checkMapsBeforeRestock",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "restock",
+          "desc": "()V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$orderFinishedMapsAfterTrading",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "setTradingPlayer",
+          "desc": "(Lnet/minecraft/world/entity/player/Player;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$cancelDeadCartographer",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "die",
+          "desc": "(Lnet/minecraft/world/damagesource/DamageSource;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$writeMapSlots",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "addAdditionalSaveData",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerOffers-reterraforged$readMapSlots",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/npc/Villager",
+          "method": "readAdditionalSaveData",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerZombification-reterraforged$copyReservations",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/monster/Zombie",
+          "method": "killedEntity",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;)Z",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/monster/ZombieVillager",
+              "name": "setTradeOffers",
+              "desc": "(Lnet/minecraft/world/item/trading/MerchantOffers;)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerZombie-reterraforged$clearChangedProfession",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/monster/ZombieVillager",
+          "method": "setVillagerData",
+          "desc": "(Lnet/minecraft/world/entity/npc/VillagerData;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerZombie-reterraforged$saveReservations",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/monster/ZombieVillager",
+          "method": "addAdditionalSaveData",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerZombie-reterraforged$readReservations",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/monster/ZombieVillager",
+          "method": "readAdditionalSaveData",
+          "desc": "(Lnet/minecraft/nbt/CompoundTag;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerZombie-reterraforged$restoreReservations",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/monster/ZombieVillager",
+          "method": "finishConversion",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;)V",
+          "anchors": [
+            {
+              "type": "INVOKE",
+              "owner": "net/minecraft/world/entity/npc/Villager",
+              "name": "setVillagerXp",
+              "desc": "(I)V"
+            }
+          ],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerZombie-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/entity/monster/ZombieVillager",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/entity/monster/ZombieVillager",
+              "name": "tradeOffers",
+              "desc": "Lnet/minecraft/world/item/trading/MerchantOffers;",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-AccessorCartographerMerchantContainer-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/inventory/MerchantContainer",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/inventory/MerchantContainer",
+              "name": "selectionHint",
+              "desc": "I",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinCartographerMenu-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/inventory/MerchantMenu",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/inventory/MerchantMenu",
+              "name": "trader",
+              "desc": "Lnet/minecraft/world/item/trading/Merchant;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/inventory/MerchantMenu",
+              "name": "tradeContainer",
+              "desc": "Lnet/minecraft/world/inventory/MerchantContainer;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinCartographerEntities-reterraforged$resumeTrackedCartographer",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerLevel$EntityCallbacks",
+          "method": "onTrackingStart",
+          "desc": "(Lnet/minecraft/world/entity/Entity;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerEntities-reterraforged$suspendUntrackedCartographer",
+          "kind": "mixin",
+          "class": "net/minecraft/server/level/ServerLevel$EntityCallbacks",
+          "method": "onTrackingEnd",
+          "desc": "(Lnet/minecraft/world/entity/Entity;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinCartographerRandom-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/LegacyRandomSource",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/LegacyRandomSource",
+              "name": "MULTIPLIER",
+              "desc": "J",
+              "access": [
+                "private",
+                "static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/LegacyRandomSource",
+              "name": "seed",
+              "desc": "Ljava/util/concurrent/atomic/AtomicLong;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/LegacyRandomSource",
+              "name": "gaussianSource",
+              "desc": "Lnet/minecraft/world/level/levelgen/MarsagliaPolarGaussian;",
+              "access": [
+                "private",
+                "!static",
+                "final"
+              ]
+            }
+          ]
+        },
+        {
+          "branch": "mixin-MixinCartographerGaussian-members",
+          "kind": "mixin",
+          "class": "net/minecraft/world/level/levelgen/MarsagliaPolarGaussian",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/MarsagliaPolarGaussian",
+              "name": "haveNextNextGaussian",
+              "desc": "Z",
+              "access": [
+                "private",
+                "!static"
+              ]
+            },
+            {
+              "kind": "field",
+              "owner": "net/minecraft/world/level/levelgen/MarsagliaPolarGaussian",
+              "name": "nextNextGaussian",
+              "desc": "D",
+              "access": [
+                "private",
+                "!static"
+              ]
+            }
+          ]
         }
       ]
     },
@@ -3256,7 +4697,7 @@
       "modId": "roadweaver",
       "verified": [
         {
-          "version": "2.3.2",
+          "version": "2.3.2-1.21.1",
           "jar": "[阡陌交通] roadweaver-neoforge-2.3.2-1.21.1.jar",
           "sha256": "e3537faea7b76a13abd2e7b84b80381ad70f24a145bb09f820d69f66daeb75b0",
           "date": "2026-12-25"
@@ -3310,6 +4751,24 @@
               ]
             }
           ]
+        },
+        {
+          "branch": "mixin-MixinRoadWeaverStructureInjector-reterraforged$deferRoadWeaverStarts",
+          "kind": "mixin",
+          "class": "net/shiroha233/roadweaver/structures/precompute/StructureInjector",
+          "method": "injectPendingStructures",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)V",
+          "anchors": [],
+          "members": []
+        },
+        {
+          "branch": "mixin-MixinRoadWeaverSignTextService-reterraforged$deferRoadWeaverSignQueue",
+          "kind": "mixin",
+          "class": "net/shiroha233/roadweaver/features/path/decoration/text/SignTextService",
+          "method": "onChunkReady",
+          "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;)V",
+          "anchors": [],
+          "members": []
         }
       ]
     }

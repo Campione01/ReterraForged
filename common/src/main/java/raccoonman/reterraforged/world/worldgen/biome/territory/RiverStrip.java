@@ -7,6 +7,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverGrowth;
 import raccoonman.reterraforged.world.worldgen.noise.module.Simplex;
 
 /** A distance field on the finished tile. Only wet river columns can supply a bank. */
@@ -23,6 +25,7 @@ final class RiverStrip {
 	private final short[] height;
 	private final byte[] distance, width;
 	private final int[] water;
+	private boolean[] guest;
 
 	RiverStrip(int side, int stride, int padding) {
 		this.side = side;
@@ -56,6 +59,10 @@ final class RiverStrip {
 		this.distance[p] = 0;
 		this.height[p] = (short) map.levels().scale(cell.fluvialWaterLevel);
 		this.width[p] = (byte) (cell.terrain.isRiver() && cell.fluvialLandform == FluvialLandform.CHANNEL ? 96 : 4);
+		if (map.levels().riverFaceCover && RiverDeposit.guest(cell.fluvialReach) && (cell.fluvialGrowth & RiverGrowth.GORGE) == 0) {
+			if (this.guest == null) this.guest = new boolean[this.width.length];
+			this.guest[p] = true;
+		}
 	}
 
 	void ground(int p, int y) {
@@ -128,6 +135,14 @@ final class RiverStrip {
 		int q = this.nearest[p];
 		if (q == 0 || q == p) return false;
 		float distance = this.distance[p] * .4F - 2;
+		if (this.guest != null && this.guest[q]) {
+			// Taper from the actual wet edge, before the end of the overlap. Keep one field across tile boundaries.
+			float wet = Simplex.sample((3 * x + 4 * z) / 410F, (4 * x - 3 * z) / 410F, seed ^ EAST);
+			float edge = Simplex.sample((4 * x - 3 * z) / 153F, (3 * x + 4 * z) / 153F, seed ^ SOUTH);
+			int rise = Math.max(0, this.height[p] - this.height[q]);
+			float reach = 18 + 9 * wet + 4 * edge - 2 * rise;
+			return distance <= Math.min(this.padding * 4 - 4, Math.max(6, reach));
+		}
 		boolean small = this.width[q] < 8;
 		if (small && distance > 12) return false;
 		int sx = q % this.stride, sz = q / this.stride;

@@ -409,10 +409,15 @@ class WorldLandmassLoaderTest {
 		return new DeferredIsland(id, x, z, quality);
 	}
 
-	private static WorldFluvialRepositoryLoader.BundleSource namedBundle(Path bundle) {
+	static WorldFluvialRepositoryLoader.BundleSource namedBundle(Path bundle) {
+		return namedBundle(bundle, ignored -> {});
+	}
+
+	static WorldFluvialRepositoryLoader.BundleSource namedBundle(Path bundle, Consumer<String> opened) {
 		return new WorldFluvialRepositoryLoader.BundleSource() {
 			@Override
 			public InputStream open(String name) throws IOException {
+				opened.accept(name);
 				return Files.newInputStream(bundle.resolve(name));
 			}
 
@@ -674,6 +679,21 @@ class WorldLandmassLoaderTest {
 			assertTrue(session.store().explored().isEmpty());
 		}
 		assertEquals(before, tree(world.store()));
+	}
+
+	@Test
+	void createProofImportsTheSameWorldWithOneFinalPayloadRead(@TempDir Path baseline) throws Exception {
+		CreateProofChecks.compareImports(world(), baseline);
+	}
+
+	@Test
+	void createProofRejectsAChangedFrameWithTheSameNameAndPayload() throws Exception {
+		CreateProofChecks.rejectChangedFrame(world());
+	}
+
+	@Test
+	void createProofCancelsDuringTheRasterCopyWithoutPublishing() throws Exception {
+		CreateProofChecks.cancelDuringCopy(world());
 	}
 
 	@Test

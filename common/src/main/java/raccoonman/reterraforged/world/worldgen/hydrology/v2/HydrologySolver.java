@@ -1101,6 +1101,7 @@ public final class HydrologySolver {
             if (restoration != null) ValleyGradeProjection.release(st, zFinal, flags);
         }
         ChannelVectors vectors = ChannelVectors.build(net, st, vectorRead, in.originX, in.originZ);
+        LakeRidge.shape(header, tiles, vectors, st, control);
         var stored = new StoredForm(header, tiles, vectors, StoredForm.CaptureTable.of(solved.captures));
         return new Packed(stored, keepDelta ? dz : null);
     }

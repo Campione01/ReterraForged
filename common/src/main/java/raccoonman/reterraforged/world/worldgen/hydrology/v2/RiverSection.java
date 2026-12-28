@@ -178,11 +178,14 @@ public final class RiverSection {
     static double island(RiverTable table, int stream, double at, double offset) {
         int i = (int) at, j = Math.min(i + 1, table.start[stream + 1] - 1);
         double f = at - i;
-        if (inside(table.islandAt, table.islandHalf, i, j, f, offset)) return top(table.islandTop, i, j, f);
-        if (table.island2Half != null && inside(table.island2At, table.island2Half, i, j, f, offset)) {
-            return top(table.island2Top, i, j, f);
-        }
-        return Double.NaN;
+        byte[] tops = islandTops(table, i, j, f, offset);
+        return tops == null ? Double.NaN : top(tops, i, j, f);
+    }
+
+    private static byte[] islandTops(RiverTable table, int i, int j, double f, double offset) {
+        if (inside(table.islandAt, table.islandHalf, i, j, f, offset)) return table.islandTop;
+        return table.island2Half != null && inside(table.island2At, table.island2Half, i, j, f, offset)
+            ? table.island2Top : null;
     }
 
     private static boolean inside(byte[] centers, byte[] widths, int i, int j, double f, double offset) {
@@ -244,7 +247,9 @@ public final class RiverSection {
         int stream = out.stream;
         int nearest = (int) Math.round(at);
         double half = halfWidth(out.channelWidth, r.rp.minHalfWidth);
-        double high = island(table, stream, at, across);
+        int i = (int) at, j = Math.min(i + 1, table.start[stream + 1] - 1);
+        byte[] tops = islandTops(table, i, j, at - i, across);
+        double high = tops == null ? Double.NaN : top(tops, i, j, at - i);
         boolean beach = bar(table, stream, at, half, across) && GravelBar.attached(r, stream, x, z, Math.abs(across) / half);
         if (beach) high = 0;
         double inward = half - Math.abs(across);
@@ -254,14 +259,23 @@ public final class RiverSection {
             projection = feature(table, stream, at, across > 0);
             high = projection == RiverTable.CAUSE_ROCK ? 1 : 0;
         }
-        double left = edge(table, stream, at, half, across, false);
-        double right = edge(table, stream, at, half, across, true);
+        // Only a wet bed needs the two margins of its arm.
+        double left = 0, right = 0;
+        if (!Double.isFinite(high)) {
+            left = edge(table, stream, at, half, across, false);
+            right = edge(table, stream, at, half, across, true);
+        }
         out.waterSegment = q;
         out.waterParameter = t;
-        if (!Double.isFinite(high) && RiverSill.notch(r, stream, at, across, out)) {
+        int front = 0;
+        if (!Double.isFinite(high) && (RiverSill.notch(r, stream, at, across, out)
+                || r.rp.riffleFronts && (front = RiffleFront.move(r, stream, at, across, x, z, out)) != 0)) {
             q = out.waterSegment;
             t = out.waterParameter;
-            water = r.effectiveLevel(q, t);
+            if (front == RiffleFront.SHOAL) {
+                high = 0;
+                projection = RiverTable.CAUSE_ROCK;
+            } else water = r.effectiveLevel(q, t);
             at = row(v, r.arcAt, stream, q, t);
             nearest = (int) Math.round(at);
         }
@@ -269,10 +283,14 @@ public final class RiverSection {
         if (Double.isFinite(high) || across <= left || across >= right) place = ColumnClass.PLACE_BAR;
         int grain = table.grain[nearest] & 255;
         int material = beach ? ColumnClass.GRAIN_COARSE_GRAVEL : grain & ((1 << RiverTable.GRAIN_STRENGTH_SHIFT) - 1);
+        if (front == RiffleFront.GRAVEL && place != ColumnClass.PLACE_BAR) place = ColumnClass.PLACE_RIFFLE;
         if (beach && feature(table, stream, at, across > 0) == RiverTable.CAUSE_SPIT) place = ColumnClass.PLACE_SPIT;
         if (projection == RiverTable.CAUSE_ROOTS) {
             material = ColumnClass.GRAIN_LEAVE;
             place = ColumnClass.PLACE_ROOT_SPUR;
+        } else if (front == RiffleFront.SHOAL) {
+            // Describe the exposed part. Its material belongs to the world's surface rules.
+            place = ColumnClass.PLACE_RIFFLE;
         } else if (projection == RiverTable.CAUSE_ROCK) {
             material = ColumnClass.GRAIN_ROCK;
             place = ColumnClass.PLACE_ROCK;
@@ -284,6 +302,7 @@ public final class RiverSection {
         if (!Double.isFinite(high)) {
             out.water = water;
             out.bed = bed(r, q, t, water, nd * nd, stream, at, across, half, left, right);
+            if (front == RiffleFront.GRAVEL) out.bed = Math.min(out.bed, water - 2);
             if (place == ColumnClass.PLACE_BAR && out.bed < water - 1 && (table.islandTop[(int) at] != 0
                 || table.islandTop[Math.min((int) at + 1, table.start[stream + 1] - 1)] != 0)) {
                 out.columnClass = ColumnClass.of(material, table.reach[nearest] & 255, 0, grain >> RiverTable.GRAIN_STRENGTH_SHIFT);
@@ -292,6 +311,10 @@ public final class RiverSection {
         }
         double sealed = GravelBar.seal(r, x, z, water, out);
         if (beach || projection != 0) water = sealed;
+        else if (r.rp.variedBars && (table.types.type()[table.types.pieceAt(nearest)] & 127) != RiverTypes.ANASTOMOSING
+                && MiddleBars.graded(tops, table.start[stream], nearest)) {
+            high = MiddleBars.surface(table, stream, i, j, at - i, across, x, z, tops == table.island2Top, out);
+        }
         out.waterSegment = -1;
         out.absolute = true;
         out.height = Math.max(water + high, sealed);

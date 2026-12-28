@@ -15,6 +15,7 @@ class ReaderDerived {
 
     static ReaderDerived of(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                             double[] correction, double[] first, double[] last) {
+        if (r.rp.riffleFronts && r.v.table != null) return new WithFronts(r, key, runs, starts, levels, correction, first, last);
         if (r.rp.poolLips && r.v.table != null) return new WithPoolLips(r, key, runs, starts, levels, correction, first, last);
         if (r.rp.lakeEnds && r.v.table != null) return new WithLakes(r, key, runs, starts, levels, correction, first, last);
         return r.v.table == null ? new ReaderDerived(r, key, runs, starts, levels, correction, first, last)
@@ -48,7 +49,22 @@ class ReaderDerived {
 
     int[] lakeEnds() { return null; }
 
-    private static final class WithPoolLips extends WithLakes {
+    byte[] fronts() { return null; }
+
+    private static final class WithFronts extends WithPoolLips {
+        private final byte[] fronts;
+
+        WithFronts(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
+                   double[] correction, double[] first, double[] last) {
+            super(r, key, runs, starts, levels, correction, first, last);
+            fronts = RiffleFront.build(r.v, r.arcAt);
+        }
+
+        @Override byte[] fronts() { return fronts; }
+        @Override long bytes() { return super.bytes() + RiffleFront.bytes(fronts.length); }
+    }
+
+    private static class WithPoolLips extends WithLakes {
         private final byte[] lips;
 
         WithPoolLips(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,

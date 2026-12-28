@@ -2,7 +2,6 @@ package raccoonman.reterraforged.data.worldgen.preset.settings;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -46,17 +45,22 @@ class WorldHeightTest {
 			var preset = TestContexts.preset().forNewWorld();
 			var world = preset.world().properties;
 			world.worldDepth = 80;
-			WorldHeight.set(world, height);
+			assertTrue(WorldHeight.valid(height, world.worldDepth));
+			world.worldHeight = height;
 			int top = WorldHeight.get(world);
 			JsonObject data = encode(preset);
-			assertEquals(WorldRules.EXTRA_AIR, data.get(WorldRules.KEY).getAsInt());
-			assertEquals(top > height, properties(data).has(WorldHeight.AIR_SECTIONS));
+			assertEquals(WorldRules.PLAIN_HEIGHT, data.get(WorldRules.KEY).getAsInt());
+			assertEquals(height, top);
+			assertFalse(properties(data).has(WorldHeight.AIR_SECTIONS));
+			assertFalse(properties(data).has(WorldHeight.REFERENCE));
 			var decoded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, data).getOrThrow().copy();
 			var read = decoded.world().properties;
 			assertEquals(top, WorldHeight.get(read));
 			assertEquals(height, WorldHeight.ground(read));
 			assertEquals((top - height) / WorldHeight.STEP, read.airSections);
-			assertEquals(384, WorldHeight.reference(read));
+			assertEquals(height, WorldHeight.reference(read));
+			assertEquals(Math.min(256, height), read.terrainScaler());
+			assertEquals(1.0F, WorldHeight.factor(read));
 			assertEquals(data.toString(), encode(decoded).toString());
 
 			var registries = new RegistrySetBuilder().add(Registries.DIMENSION_TYPE,
@@ -72,46 +76,24 @@ class WorldHeightTest {
 	}
 
 	@Test
-	void onlyMovingTheSliderScalesHandwrittenTallTerrain() {
-		var p = TestContexts.withRules(TestContexts.preset(), WorldRules.LARGE_LANDMASSES);
-		p.world().properties.worldHeight = 1536;
-		var data = encode(p);
-		assertFalse(properties(data).has(WorldHeight.AIR_SECTIONS));
+	void earlierHandwrittenHeightSurvivesTheCodec() {
+		var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.LARGE_LANDMASSES);
+		preset.world().properties.worldHeight = 1536;
+		var data = encode(preset);
 		var loaded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
 		assertEquals(data.toString(), encode(loaded.copy()).toString());
-		var chosen = loaded.copy().forNewWorld().world().properties;
-		assertEquals(1536, WorldHeight.ground(chosen));
-		assertEquals(1536, WorldHeight.get(chosen));
-		WorldHeight.set(chosen, 1216);
-		assertEquals(1536, chosen.heightReference);
-		assertEquals(1216.0F / 1536, WorldHeight.factor(chosen));
-		WorldHeight.set(chosen, 1536);
-		assertEquals(0, chosen.heightReference);
-		assertEquals(0, chosen.airSections);
-		assertEquals(1536, WorldHeight.ground(loaded.world().properties));
-	}
-
-	@Test
-	void firstDragOfAShortWorldUsesTheDensityGradientsUnits() {
-		var preset = TestContexts.preset();
-		preset.world().properties.worldHeight = 128;
-		var world = preset.forNewWorld().world().properties;
-		assertEquals(128, world.terrainScaler());
-		assertEquals(0, world.heightReference);
-		WorldHeight.set(world, 512);
-		assertEquals(256, world.heightReference);
-		assertEquals(256, world.terrainScaler());
-		assertEquals(2.0F, WorldHeight.factor(world));
+		assertEquals(1536, WorldHeight.get(loaded.world().properties));
+		assertEquals(1.0F, WorldHeight.factor(loaded.world().properties));
 	}
 
 	@Test
 	void invalidSelectionsAndCorruptOrIncompatibleShapesAreRefused() {
-		var p = TestContexts.preset().forNewWorld();
+		var p = TestContexts.withRules(TestContexts.preset(), WorldRules.EXTRA_AIR);
 		var world = p.world().properties;
-		WorldHeight.set(world, 1216);
+		world.worldHeight = 1216;
+		world.heightReference = 1024;
 		for (int top : new int[] {0, 1215, WorldHeight.MAX + WorldHeight.STEP}) {
-			assertThrows(IllegalArgumentException.class, () -> WorldHeight.set(world, top));
-			assertEquals(1216, WorldHeight.get(world));
+			assertFalse(WorldHeight.valid(top, world.worldDepth));
 		}
 		var data = encode(p);
 		for (String bad : List.of("null", "true", "-1", "12.5", "127")) {
@@ -128,67 +110,84 @@ class WorldHeightTest {
 			assertEquals(reference, Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, data).getOrThrow().world().properties.heightReference);
 		}
 		data = encode(p);
+		data.addProperty(WorldRules.KEY, WorldRules.PLAIN_HEIGHT);
+		assertTrue(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, data).isError());
 		data.addProperty(WorldRules.KEY, WorldRules.LARGE_LANDMASSES);
 		assertTrue(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, data).isError());
-		world.worldDepth = -WorldHeight.MAX;
-		assertThrows(IllegalArgumentException.class, () -> WorldHeight.set(world, WorldHeight.MAX));
-		world.worldDepth = -DimensionType.MIN_Y;
-		WorldHeight.set(world, WorldHeight.MAX);
-		assertEquals(DimensionType.Y_SIZE, WorldHeight.span(world));
-		world.worldDepth += WorldHeight.STEP;
-		assertThrows(IllegalArgumentException.class, () -> WorldHeight.set(world, WorldHeight.MAX));
+		assertFalse(WorldHeight.valid(WorldHeight.MAX, -WorldHeight.MAX));
+		assertTrue(WorldHeight.valid(WorldHeight.MAX, -DimensionType.MIN_Y));
+		assertFalse(WorldHeight.valid(WorldHeight.MAX, -DimensionType.MIN_Y + WorldHeight.STEP));
 	}
 
 	@Test
 	@EnabledIfEnvironmentVariable(named = "RTF_HEIGHT_1216", matches = ".+")
-	void onlyANewWorldOfTheOwnersUnchangedPresetGainsAir() throws IOException {
+	void theRulesFiveOwnerPresetKeepsItsAirAndReference() throws IOException {
 		assertEquals(-1L, Files.mismatch(Path.of(System.getenv("RTF_OWNER_PRESET")), Path.of(System.getenv("RTF_HEIGHT_1216"))));
 		var before = JsonParser.parseString(Files.readString(Path.of(System.getenv("RTF_OWNER_PRESET")))).getAsJsonObject();
 		var after = JsonParser.parseString(Files.readString(Path.of(System.getenv("RTF_HEIGHT_1216")))).getAsJsonObject();
 		var old = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, before).getOrThrow();
-		var next = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, after).getOrThrow().forNewWorld();
 		assertEquals(properties(before).toString(), properties(encode(old)).toString());
-		assertEquals(12, properties(encode(next)).get(WorldHeight.AIR_SECTIONS).getAsInt());
 		assertEquals(1024, WorldHeight.get(old.world().properties));
-		assertEquals(1216, WorldHeight.get(next.world().properties));
-		var initial = encode(next);
-		var p = next.world().properties;
-		assertEquals(1024, WorldHeight.ground(p));
-		assertEquals(1744, WorldHeight.largest(p));
-		WorldHeight.set(p, 1280);
-		assertEquals(1504, WorldHeight.get(p));
-		WorldHeight.set(p, 1536);
-		assertEquals(1792, WorldHeight.get(p));
-		assertEquals(1.5F, WorldHeight.factor(p));
-		var reopened = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, encode(next)).getOrThrow();
+
+		after.addProperty(WorldRules.KEY, WorldRules.EXTRA_AIR);
+		properties(after).addProperty(WorldHeight.AIR_SECTIONS, 12);
+		var air = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, after).getOrThrow();
+		assertEquals(1024, WorldHeight.ground(air.world().properties));
+		assertEquals(1216, WorldHeight.get(air.world().properties));
+
+		properties(after).addProperty("worldHeight", 1536);
+		properties(after).addProperty(WorldHeight.REFERENCE, 1024);
+		properties(after).addProperty(WorldHeight.AIR_SECTIONS, 16);
+		var reopened = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, after).getOrThrow();
 		assertEquals(1024, WorldHeight.reference(reopened.world().properties));
 		assertEquals(1.5F, WorldHeight.factor(reopened.world().properties));
 		assertEquals(1792, WorldHeight.get(reopened.world().properties));
-		WorldHeight.set(p, WorldHeight.largest(p));
-		assertEquals(WorldHeight.MAX, WorldHeight.get(p));
-		assertThrows(IllegalArgumentException.class, () -> WorldHeight.set(p, WorldHeight.largest(p) + WorldHeight.STEP));
-		WorldHeight.set(p, 512);
-		assertEquals(0.5F, WorldHeight.factor(p));
-		WorldHeight.set(p, 1024);
-		assertEquals(initial.toString(), encode(next).toString());
-		assertFalse(properties(encode(next)).has(WorldHeight.REFERENCE));
+		assertEquals(properties(after), properties(encode(reopened.copy())));
 	}
 
 	@Test
-	void evenAFullyLoweredConeNeedsRoomForItsFoot() {
-		var preset = TestContexts.preset();
-		preset.world().properties.worldHeight = 320;
-		preset.world().properties.seaLevel = 144;
-		preset.terrain().mountains.verticalScale = 0.1F;
-		preset.terrain().mountains.baseScale = 1.0F;
-		var volcano = preset.terrain().volcano;
-		volcano.weight = 1.0F;
-		volcano.baseScale = 2.0F;
-		volcano.verticalScale = 1.0F;
-		// Base 288 plus up to 57 blocks of apron and lowlands, then 32 clear.
-		assertEquals(384, WorldHeight.get(preset.forNewWorld().world().properties));
-		volcano.weight = 0.0F;
-		assertEquals(320, WorldHeight.get(preset.forNewWorld().world().properties));
+	void untouchedPresetKeepsItsTop() {
+		assertPlain(1024, 0, 0, 1024);
+	}
+
+	@Test
+	void airOnlyBecomesPartOfTheTop() {
+		assertPlain(1024, 12, 0, 1216);
+	}
+
+	@Test
+	void draggedUpKeepsTheTopAndLosesTheGain() {
+		assertPlain(1536, 16, 1024, 1792);
+	}
+
+	@Test
+	void draggedDownKeepsTheTopAndLosesTheGain() {
+		assertPlain(512, 0, 1024, 512);
+	}
+
+	private static void assertPlain(int ground, int sections, int reference, int expected) {
+		var source = TestContexts.withRules(TestContexts.preset(), WorldRules.EXTRA_AIR);
+		var original = source.world().properties;
+		original.worldHeight = ground;
+		original.heightReference = reference;
+		original.airSections = sections;
+		var saved = encode(source);
+		var loaded = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow();
+		assertEquals(expected, WorldHeight.get(loaded.world().properties));
+		assertEquals(reference == 0 ? 1.0F : (float) ground / reference, WorldHeight.factor(loaded.world().properties));
+		var next = loaded.forNewWorld();
+		var world = next.world().properties;
+		assertEquals(WorldRules.PLAIN_HEIGHT, next.rulesVersion());
+		assertEquals(expected, world.worldHeight);
+		assertEquals(expected, WorldHeight.get(world));
+		assertEquals(1.0F, WorldHeight.factor(world));
+		var data = encode(next);
+		assertFalse(properties(data).has(WorldHeight.AIR_SECTIONS));
+		assertFalse(properties(data).has(WorldHeight.REFERENCE));
+		assertEquals(saved.get("terrain"), data.get("terrain"));
+		assertEquals(data, encode(next.forNewWorld()));
+		world.worldHeight = WorldHeight.MAX;
+		assertEquals(saved.toString(), encode(loaded).toString());
 	}
 
 	@Test

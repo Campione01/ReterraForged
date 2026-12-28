@@ -1,7 +1,10 @@
 package raccoonman.reterraforged.world.worldgen.feature;
 
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion.Ground;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ValueNoise;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 
@@ -23,6 +26,23 @@ public final class ValleyCover {
 		// Turn the centres away from the axes of the river survey.
 		if (betweenOutcrops((12.0 * x + 5.0 * z) / 13, (12.0 * z - 5.0 * x) / 13)) return Ground.KEEP;
 		return exposure >= bare ? Ground.ROCK : Ground.DIRT;
+	}
+
+	/** The profile can reach a meadow without cutting it. Only the part on a low stream bank has loose cover. */
+	static Ground apron(Cell cell, int x, int z) {
+		int band = ColumnClass.band(cell.fluvialClass);
+		int reach = cell.fluvialReach;
+		if (band == ColumnClass.BAND_WET_EDGE || RiverDeposit.shore(reach) || (reach & RiverDeposit.DRY) != 0
+				|| cell.terrain.isLake() || (cell.fluvialClass & ColumnClass.HARD_SIDE) != 0) {
+			return Ground.SCREE;
+		}
+		if (band != ColumnClass.BAND_FLOODED || cell.fluvialLandform != FluvialLandform.BANK
+				|| !Float.isFinite(cell.fluvialBankBaseHeight)) return Ground.KEEP;
+
+		// LOW reaches three blocks, FLOODED six. Keep fewer stones in the outer band.
+		// The rotated axes have length five, so the two fields span six and three blocks.
+		double cover = 0.75 * exposure(731, x, z, 30, 0) + 0.25 * exposure(617, x, z, 15, 0);
+		return cover > ((reach & RiverDeposit.LOW) != 0 ? 0.38 : 0.72) ? Ground.SCREE : Ground.KEEP;
 	}
 
 	// Rotation keeps patches off the block axes. A height offset shortens them across contours.

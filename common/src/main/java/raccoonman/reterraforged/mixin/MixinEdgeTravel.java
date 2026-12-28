@@ -33,7 +33,7 @@ abstract class MixinEdgeTravel {
 		var entity = (Entity) (Object) this;
 		if (entity.isPassenger()) return;
 		if (entity instanceof ServerPlayer player && player.connection instanceof ServerEdge.Owner owner
-				&& owner.reterraforged$edge() != null && owner.reterraforged$edge().mounted()) ServerEdge.release(owner);
+				&& owner.reterraforged$edge() != null && owner.reterraforged$edge().mounted()) ServerEdge.dismounted(owner);
 		if (entity instanceof ClientEdge.Receiver client) client.reterraforged$dismount();
 	}
 }

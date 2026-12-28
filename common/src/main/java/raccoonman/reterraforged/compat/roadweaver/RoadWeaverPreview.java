@@ -93,7 +93,7 @@ public final class RoadWeaverPreview extends SavedData {
 	/** A real chunk request can share an outstanding preview's STARTS task. */
 	public static void ordinaryDemand(ServerLevel level, long position) {
 		RoadWeaverPreview preview = from(level);
-		if (preview != null && preview.active.contains(position)) {
+		if (preview != null && !preview.active.isEmpty() && preview.active.contains(position)) {
 			try (var accounting = LocateTickAccounting.open(level)) {
 				preview.setOrdinary(position);
 			}
@@ -165,7 +165,8 @@ public final class RoadWeaverPreview extends SavedData {
 	/** A warm STARTS holder has no second notification; publish before the engine reads its starts. */
 	public static void beforeOrdinaryRead(ServerLevel level, @Nullable ChunkAccess chunk) {
 		RoadWeaverPreview preview = from(level);
-		if (preview == null || chunk == null) return;
+		// Deferred starts can outlive their preview lease. Only an empty state table rules them all out.
+		if (preview == null || chunk == null || preview.states.isEmpty()) return;
 		long position = chunk.getPos().toLong();
 		ChunkState state = preview.states.get(position);
 		if (state == null || !state.deferred) return;

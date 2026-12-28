@@ -28,6 +28,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.PointMaterialV2;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ValueNoise;
 import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 
@@ -66,6 +67,7 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 	private Block deposit;
 	private boolean keepSnow;
 	private boolean bluff;
+	private boolean snowBank;
 	@Nullable
 	private Tile.Chunk tile;
 	@Nullable
@@ -122,9 +124,17 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		if (!this.loaded || this.x != x || this.z != z) {
 			this.loadFace(x, z);
 		}
+		// Snow rests on the soil above. The yellow face below it is the sand layer of the strata.
+		if (this.snowBank && material != null && material.is(Blocks.SAND)) material = this.rock;
 		if (this.bluff) {
 			if (y > this.top || y <= this.bottom || material != null && (material.is(Blocks.BEDROCK)
 					|| material.is(Blocks.SNOW_BLOCK) || material.is(Blocks.POWDER_SNOW) || material.is(Blocks.SNOW))) return material;
+			if (ColumnClass.place(this.cell.fluvialClass) == ColumnClass.PLACE_SCAR) {
+				if (material == null || !material.is(Blocks.DIRT) && !material.is(Blocks.COARSE_DIRT)) return material;
+				int draw = RiverPatches.soil(this.seed, x + y, z - y);
+				if (draw < 83) return Blocks.COARSE_DIRT.defaultBlockState();
+				if (draw < 164) return RiverCover.supported(Blocks.GRAVEL, this.chunk, this.above, x, y, z);
+			}
 			if (y == this.top && this.deposit != null) return RiverCover.supported(this.deposit, this.chunk, this.above, x, y, z);
 			BlockState bed = RockBeds.stoneAt(this.context, this.above.set(x, y, z));
 			return bed == null ? this.rock : bed;
@@ -163,12 +173,14 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		} else {
 			this.columns.read(this.cell.reset(), x, z);
 		}
+		this.snowBank = this.levels.riverFaceCover && this.cell.fluvialSurface() && this.cell.fluvialLandform == FluvialLandform.BANK
+			&& !RiverDeposit.shore(this.cell.fluvialReach) && SideSteps.snowy(this.cell);
 		// The ledge has one cap. The full measured drop under a riser exposes rock.
-		this.bluff = (this.cell.fluvialFlags & Cell.BLUFF) != 0;
+		this.bluff = RiverCover.bank(this.cell) == RiverCover.Bank.FACE;
 		if (this.bluff) {
 			short marks = this.cell.fluvialClass;
 			this.top = WaterSurfaceResolver.floorY(this.cell, this.levels);
-			this.bottom = this.top - Math.max(1, ColumnClass.strength(marks));
+			this.bottom = this.top - Math.max(1, ColumnClass.bluffDepth(marks));
 			if ((marks & ColumnClass.LEDGE) != 0) {
 				boolean turf = this.cell.biome != BiomeType.DESERT && ValueNoise.at(this.seed, x / 4.0, z / 4.0) > 0.37;
 				this.deposit = turf ? Blocks.GRASS_BLOCK : Blocks.COARSE_DIRT;
@@ -187,9 +199,9 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 			var local = ownership && this.biomes != null ? this.biomes.apply(this.above) : null;
 			if (this.cell.biome == BiomeType.DESERT && !(wet && ColumnClass.sill(this.cell.fluvialClass))
 					&& this.badlands(x, z)) this.cell.fluvialReach |= RiverDeposit.BADLANDS;
-			var beds = wet && this.context != null && (RiverDeposit.bedReach(this.cell.fluvialReach, WetBed.cover(this.cell))
-				& RiverDeposit.KARST) != 0 ? this.context.rockBeds() : null;
-			this.deposit = RiverCover.top(this.cell, this.levels, this.seed, this.above, local, beds, this.patches);
+			int reach = RiverDeposit.bedReach(this.cell.fluvialReach, WetBed.cover(this.cell));
+			var beds = wet && this.context != null && (reach & RiverDeposit.KARST) != 0 ? this.context.rockBeds() : null;
+			this.deposit = RiverCover.paint(this.cell, this.levels, this.seed, this.above, local, beds, this.patches, wet, reach);
 			return;
 		}
 		int floor = this.levels.scale(this.cell.height);

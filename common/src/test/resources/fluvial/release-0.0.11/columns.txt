@@ -1,0 +1,6 @@
+tile 2176 -128 834910cefef63218
+column 2176 -128: height 0.44022438 water 0.0 landform 0 terrain plateau river 1.0 false terrace 0 gorge false bank NaN 0.0 climate false
+column 2220 -128: height 0.38923573 water 0.0 landform 1 terrain plateau river 1.0 false terrace 0 gorge false bank NaN 0.0 climate false
+column 2268 -97: height 0.33532837 water 0.0 landform 10 terrain plateau river 1.0 false terrace 0 gorge false bank NaN 0.0 climate false
+column 2279 -90: height 0.32389426 water 0.3278005 landform 4 terrain lake river 1.0 true terrace 0 gorge false bank NaN 0.0 climate false
+column 2278 -91: height 0.32618248 water 0.0 landform 6 terrain plateau river 1.0 false terrace 0 gorge false bank NaN 0.0 climate false

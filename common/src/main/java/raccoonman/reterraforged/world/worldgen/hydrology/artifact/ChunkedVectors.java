@@ -44,7 +44,8 @@ public final class ChunkedVectors {
             throw new UnsupportedArtifactVersionException("Chunked vectors", "transport", id.transportVersion(), PROVISIONAL);
         boolean released = id.algorithm() == StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION
             || id.algorithm() == StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION
-            || id.algorithm() == StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION;
+            || id.algorithm() == StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION
+            || id.algorithm() == StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION;
         if (id.algorithm() != StoredFormFiles.PROD_ALGORITHM_VERSION && !(reading && released))
             throw new UnsupportedArtifactVersionException("Chunked vectors", "algorithm", id.algorithm(),
                 StoredFormFiles.PROD_ALGORITHM_VERSION);

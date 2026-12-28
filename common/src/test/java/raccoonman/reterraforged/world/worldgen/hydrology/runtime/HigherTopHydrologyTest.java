@@ -71,7 +71,7 @@ class HigherTopHydrologyTest {
 	@EnabledIfEnvironmentVariable(named = "RTF_HEIGHT_1216", matches = ".+")
 	void bothOwnerFilesKeepTheSameRiverKeys() throws IOException {
 		var original = TestContexts.withRules(readPreset("RTF_OWNER_PRESET"), WorldRules.LARGE_LANDMASSES);
-		var higher = readPreset("RTF_HEIGHT_1216").forNewWorld();
+		var higher = withAir(readPreset("RTF_HEIGHT_1216"));
 		assertEquals(1024, WorldHeight.get(original.world().properties));
 		assertEquals(1216, WorldHeight.get(higher.world().properties));
 		assertSameKeys(original, higher);
@@ -86,7 +86,9 @@ class HigherTopHydrologyTest {
 		assertEquals(first.inputFingerprint(), second.inputFingerprint());
 		assertEquals(first.settingsFingerprint(), second.settingsFingerprint());
 		var scaled = after.copy();
-		WorldHeight.set(scaled.world().properties, 1536);
+		scaled.world().properties.heightReference = 1024;
+		scaled.world().properties.worldHeight = 1536;
+		scaled.world().properties.airSections = 16;
 		assertNotEquals(first.inputFingerprint(), FluvialPreparationRequest.forEditor(scaled, TestContexts.noise(scaled), SEED).inputFingerprint());
 	}
 
@@ -131,7 +133,8 @@ class HigherTopHydrologyTest {
 		var tallerGround = current.copy();
 		tallerGround.world().properties.worldHeight = 1216;
 		var dragged = current.copy();
-		WorldHeight.set(dragged.world().properties, 1216);
+		dragged.world().properties.heightReference = 1024;
+		dragged.world().properties.worldHeight = 1216;
 		assertNotEquals(IslandDomainFingerprint.from(tallerGround), IslandDomainFingerprint.from(dragged));
 		assertNotEquals(FluvialInputFingerprint.climateRunoff(tallerGround), FluvialInputFingerprint.climateRunoff(dragged));
 		for (var different : List.of(tallerGround, TestContexts.withRules(original, WorldRules.SLOPE_COVER))) {

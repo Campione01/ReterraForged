@@ -20,6 +20,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeRidge;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeltas;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverFans;
@@ -252,6 +253,7 @@ public final class FastPreparation {
 					(byte[]) null, shore.details(), shore.laid());
 				control.check();
 				var vectors = (ChannelVectors) BUILD_VECTORS.invokeExact(network, state, header.read, header.originX, header.originZ);
+				LakeRidge.shape(header, tiles, vectors, state, control);
 				return RiverTable.lay(new StoredForm(header, tiles, vectors), network, input);
 			} catch (RuntimeException | Error failure) {
 				throw failure;

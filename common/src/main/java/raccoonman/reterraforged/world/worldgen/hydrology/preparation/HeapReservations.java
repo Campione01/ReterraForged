@@ -109,6 +109,9 @@ public final class HeapReservations {
 
 	/** A thread that owns reservations and can be asked to give them up. */
 	public interface Holder {
+		/** The landmass for the current attempt, read without taking any lock. */
+		default @Nullable String landmassId() { return null; }
+
 		/** Reservation delta in bytes, under the account monitor. Only update counters here. */
 		default void grantChanged(long delta) {}
 
@@ -559,30 +562,78 @@ public final class HeapReservations {
 	 * the heap, not beside them. False when cancelled, interrupted or after {@code timeoutNanos}.
 	 */
 	public boolean awaitRoom(Shortage shortage, BooleanSupplier cancelled, long timeoutNanos) {
-		return awaitRoomUntil(shortage, cancelled, this.clock.getAsLong() + timeoutNanos);
+		return awaitRoomUntil(shortage, cancelled, this.clock.getAsLong() + timeoutNanos, null);
 	}
 
 	/** Yield a drained solve outside the account monitor. Dispatch consumes the same timeout as the wait. */
 	public boolean awaitRoom(Shortage shortage, BooleanSupplier cancelled, long timeoutNanos, Predicate<BooleanSupplier> admission) {
+		return awaitRoom(shortage, cancelled, timeoutNanos, admission, null);
+	}
+
+	/** The fixed lookup requirement and the live heap and priority. Both suppliers run under the account monitor. */
+	public record Restore(long required, LongSupplier freeHeap, BooleanSupplier blocking, @Nullable RestoreLog log) {}
+
+	public record Blocker(@Nullable String landmassId, long rank, long bytes) {}
+
+	public interface RestoreLog {
+		void restoreWaiting(long bytes, List<Blocker> blockers);
+		void restoreWaitEnded(long nanos, String reason);
+	}
+
+	public boolean awaitRoom(Shortage shortage, BooleanSupplier cancelled, long timeoutNanos, Predicate<BooleanSupplier> admission,
+			@Nullable Restore restore) {
 		long deadline = this.clock.getAsLong() + timeoutNanos;
 		synchronized (this) {
 			if (shortage.blockers.stream().noneMatch(blocker -> !blocker.closed)) return true;
 		}
-		return admission.test(() -> awaitRoomUntil(shortage, cancelled, deadline));
+		return admission.test(() -> awaitRoomUntil(shortage, cancelled, deadline, restore));
 	}
 
-	private boolean awaitRoomUntil(Shortage shortage, BooleanSupplier cancelled, long deadline) {
-		synchronized (this) {
-			while (shortage.blockers.stream().anyMatch(blocker -> !blocker.closed)) {
-				if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || this.clock.getAsLong() >= deadline) return false;
-				try {
-					this.wait(25);
-				} catch (InterruptedException interrupted) {
-					Thread.currentThread().interrupt();
-					return false;
+	private boolean awaitRoomUntil(Shortage shortage, BooleanSupplier cancelled, long deadline, @Nullable Restore restore) {
+		var need = restore == null ? null : new MemoryNeed(Math.max(restore.required, shortage.need().bytes()), true, false);
+		RestoreLog log = restore == null ? null : restore.log;
+		long started = 0L;
+		boolean waiting = false;
+		String reason = "cancelled";
+		try {
+			for (;;) {
+				List<Blocker> blockers;
+				synchronized (this) {
+					if (shortage.blockers.stream().noneMatch(b -> !b.closed)) {
+						reason = "blockers closed";
+						return true;
+					}
+					if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) return false;
+					long now = this.clock.getAsLong();
+					if (now >= deadline) {
+						reason = "timeout";
+						return false;
+					}
+					// A retry still takes its own grant. A senior flood must keep its turn even if it shrinks.
+					if (restore != null && restore.blocking.getAsBoolean() && shortage.blockers.stream().allMatch(b -> b.closed || b.solve)
+						&& restore.freeHeap.getAsLong() >= restore.required && fits(need)) {
+						reason = "room";
+						return true;
+					}
+					if (log == null || waiting) {
+						try {
+							this.wait(25);
+						} catch (InterruptedException interrupted) {
+							Thread.currentThread().interrupt();
+							return false;
+						}
+						continue;
+					}
+					started = now;
+					blockers = shortage.blockers.stream().filter(b -> !b.closed)
+						.map(b -> new Blocker(b.owner == null ? null : b.owner.landmassId(), b.rank, b.bytes)).toList();
 				}
+				log.restoreWaiting(need.bytes(), blockers);
+				waiting = true;
+				// A release during logging may already have notified the account.
 			}
-			return true;
+		} finally {
+			if (waiting) log.restoreWaitEnded(this.clock.getAsLong() - started, reason);
 		}
 	}
 
@@ -765,7 +816,7 @@ public final class HeapReservations {
 		private Thread coordinator = Thread.currentThread();
 		/** The owner's stamp: a lower one is senior. */
 		private final long rank;
-		private boolean closed;
+		private boolean closed, solve;
 		private volatile @Nullable Reservation revokedBy;
 
 		private final long headroom;
@@ -1130,11 +1181,13 @@ public final class HeapReservations {
 				checkOpen();
 				long allocated = workspace == this.bytes ? workspace : Math.min(this.bytes, workspace);
 				if (workspace <= this.bytes) {
+					this.solve = false;
 					resize(workspace, allocated);
 					return;
 				}
 				var beside = checkRoom(required, allocated, available, baseline);
 				checkProjection(workspace, allowance, allocated, allocated, false);
+				this.solve = false;
 				resize(workspace, allocated);
 				// The next steps of this reservation would not fit beside its juniors: they give way now, before it needs the heap.
 				long room = Math.max(beside.alone - beside.seniors - beside.juniors, roomAfterCollection(allocated, 0L));
@@ -1191,6 +1244,7 @@ public final class HeapReservations {
 				long corridor = Math.min(index.reserved(), pending);
 				long coarse = Math.min(liveLimit, pending - corridor);
 				var credit = excluded > 0 || coarse > 0 || corridor > 0 ? new IdleCredit(excluded, coarse, corridor) : null;
+				this.solve = true;
 				resize(workspace, allocated, shared, 0L, credit);
 			}
 		}

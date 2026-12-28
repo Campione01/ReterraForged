@@ -81,7 +81,7 @@ final class CourseJoins extends CourseJoinState {
             }
             if (settled(k, receiver, result, batch)) continue;
             joins[k] = index[receiver][river.join()];
-            if (river.tail() < 0) alone[k] -= rules.mouth(rows[receiver][CourseLine.WIDTH][joins[k]]);
+            if (river.tail() < 0) alone[k] = mouthLimit(k);
             else if (batch != null && !river.open()) {
                 Tail tail;
                 try {
@@ -143,6 +143,15 @@ final class CourseJoins extends CourseJoinState {
     void refresh(int river) {
         replace(river, rows[river]);
         open[river] = rows[river][0].length;
+        alone[river] = mouthLimit(river);
+    }
+
+    private double mouthLimit(int k) {
+        var river = rivers.get(k);
+        int mouth = index[k][river.mouth()];
+        if (river.receiver() < 0) return arc[k][mouth];
+        if (river.tail() < 0) return arc[k][mouth] - rules.mouth(rows[river.receiver()][CourseLine.WIDTH][joins[k]]);
+        return arc[k][Math.min(mouth, contacts.accepted[k])];
     }
 
     double[] distances(int river) { return arc[river]; }
@@ -154,17 +163,45 @@ final class CourseJoins extends CourseJoinState {
     }
 
     Refusal turn(int k, int from, double[][] trial) {
+        return turn(k, from, trial, joins[k]);
+    }
+
+    /** A move on the same level may not cross another tributary or the receiver's own mouth. */
+    int lastStation(int k) {
+        int parent = rivers.get(k).receiver(), pin = joins[k];
+        int origin = index[parent][rivers.get(k).join()];
+        double width = rows[parent][CourseLine.WIDTH][origin];
+        double limit = Math.min(alone[parent] - width * 0.5, arc[parent][origin] + CourseRules.JOIN_DOWNSTREAM_WIDTHS * width);
+        int last = ChannelNetwork.atOrBefore(arc[parent], limit);
+        for (int child = contacts.head[parent]; child >= 0; child = contacts.next[child]) {
+            if (child != k && joins[child] >= pin) last = Math.min(last, joins[child] - 1);
+        }
+        int to = pin;
+        double[] water = rows[parent][CourseLine.WATER];
+        while (to < last && sameLevel(water[pin], water[to + 1])) to++;
+        return to;
+    }
+
+    private boolean sameLevel(double start, double end) {
+        return end <= start && start - end <= CourseRules.JOIN_LEVEL_BLOCKS && ground.waterTopY((float) start) == ground.waterTopY((float) end);
+    }
+
+    Refusal turn(int k, int from, double[][] trial, int pin) {
         for (int child = contacts.head[k]; child >= 0; child = contacts.next[child]) {
             if (firstWet(child, contacts.first[child], receiver(child, trial)) != contacts.accepted[child]) {
                 return Refusal.OTHER_RIVER;
             }
         }
-        var tail = new Tail(k, from);
+        var tail = new Tail(k, from, pin);
+        boolean fixed = pin == joins[k];
+        if (!fixed && tail.aboveFall(pin)) return Refusal.FALL;
+        if (!fixed && tail.leavesStrip(trial)) return Refusal.THIN_STRIP;
         tail.surveyBanks();
-        Refusal refusal = tail.verdict(trial, new Bend(from, joins[k], null, 0), true);
+        Refusal refusal = tail.verdict(trial, new Bend(from, pin, null, 0), fixed);
         if (refusal != null) return refusal;
         int start = Math.min(from, contacts.first[k]);
-        if (!pinsStay(k, trial) || !attached(k, trial)) return Refusal.WATER_LEVEL;
+        double level = fixed ? contacts.level[k] : tail.trunk.line[CourseLine.WATER][pin];
+        if (!pinsStay(k, trial) || !attached(k, trial, pin, level)) return Refusal.WATER_LEVEL;
         for (int child = contacts.head[k]; child >= 0; child = contacts.next[child]) {
             if (joins[child] >= from && trial[CourseLine.BED][joins[child]] != rows[k][CourseLine.BED][joins[child]]) {
                 return Refusal.WATER_LEVEL;
@@ -173,9 +210,11 @@ final class CourseJoins extends CourseJoinState {
         for (int r = CourseLine.X; r <= CourseLine.BED; r++) {
             System.arraycopy(trial[r], from, rows[k][r], from, tail.end - from + 1);
         }
-        refresh(k);
+        joins[k] = pin;
+        contacts.level[k] = level;
         contacts.first[k] = start;
         contacts.accepted[k] = firstWet(k, start, tail.trunk);
+        refresh(k);
         bends[k] = bends[k] < 0 ? from : Math.min(from, bends[k]);
         return null;
     }
@@ -319,13 +358,17 @@ final class CourseJoins extends CourseJoinState {
     }
 
     private boolean attached(int k, double[][] trial) {
+        return contacts == null || attached(k, trial, joins[k], contacts.level[k]);
+    }
+
+    private boolean attached(int k, double[][] trial, int pin, double level) {
         int parent = rivers.get(k).receiver();
-        if (parent < 0 || contacts == null) return true;
-        int pin = joins[k], last = trial[0].length - 1;
+        if (parent < 0) return true;
+        int last = trial[0].length - 1;
         var line = rows[parent];
         return trial[0][last] == line[0][pin] && trial[1][last] == line[1][pin]
-            && (float) trial[CourseLine.WATER][last] == (float) contacts.level[k]
-            && line[CourseLine.WATER][pin] == contacts.level[k];
+            && (float) trial[CourseLine.WATER][last] == (float) level
+            && line[CourseLine.WATER][pin] == level;
     }
 
     boolean contact(int k, int from, double[][] trial, boolean displaced) {
@@ -423,19 +466,19 @@ final class CourseJoins extends CourseJoinState {
         private int next;
         private double[][] proposal;
 
-        /** The second fit keeps the contact selected by the ordinary pass. */
-        Tail(int river, int from) {
+        /** The final fit tests one station. Only the accepted trial moves a contact. */
+        Tail(int river, int from, int station) {
             this.river = river;
             receiver = rivers.get(river).receiver();
             line = rows[river];
             along = arc[river];
             end = line[0].length - 1;
             first = from;
-            highest = pin = joins[river];
+            highest = pin = station;
             width = rows[receiver][CourseLine.WIDTH][pin];
             lowest = uppermost = arc[receiver][pin];
             rain = 1;
-            trunk = receiver(river, rows[receiver]);
+            trunk = new Receiver(receiver, pin, CourseApproach.MAX_BLOCKS + 2 * width, rows[receiver]);
         }
 
         /** @param early for an open river: from farther up than its tail */

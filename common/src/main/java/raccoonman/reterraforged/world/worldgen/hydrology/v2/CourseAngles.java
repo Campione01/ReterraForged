@@ -44,7 +44,8 @@ final class CourseAngles {
         }
         return " measuredJoins=" + result.measured + " steepJoins=" + result.steep + " turned=" + result.turned
             + " turnedKept=" + result.keptTurns + " lastResort=" + result.rescued + " angleRefusals=" + result.refused
-            + JoinBend.finish(original, joined, order, control);
+            + JoinBend.finish(original, joined, order, control)
+            + (RiverPieces.guidedJoins() ? JoinGuide.finish(original, joined, order, control) : "");
     }
 
     static int lastFixed(RiverCourses.River river, CourseJoins joined, int k) {
@@ -113,11 +114,11 @@ final class CourseAngles {
 
     // Preserve every station, width, upstream tangent and the exact final knot. The handles
     // vary with the chord, so short steep approaches cannot create a hook on the last link.
-    private static boolean curve(double[][] line, double[][] trial, double[] arc, double[] way, int from,
-                                 double width, double exit, boolean arcs) {
+    static boolean curve(double[][] line, double[][] trial, double[] arc, double[] way, int from,
+                         double width, double exit, boolean arcs) {
         int end = arc.length - 1;
         double x = line[X][from], z = line[Z][from];
-        double dx = line[X][end] - x, dz = line[Z][end] - z;
+        double dx = trial[X][end] - x, dz = trial[Z][end] - z;
         double chord = Math.hypot(dx, dz);
         if (!(chord > 0)) return false;
         double lead = from > 0 ? StrictMath.atan2(z - line[Z][from - 1], x - line[X][from - 1]) : StrictMath.atan2(dz, dx);

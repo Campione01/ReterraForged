@@ -11,6 +11,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFinger
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader.BundleCheckProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader.BundleHeader;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialRepositoryLoader.CreateProof;
 
 /**
  * The second half of the REALISTIC check at Create. Once the cheap checks have passed on the client thread, every landmass
@@ -34,7 +35,7 @@ public final class RealisticCreateCheck {
 
 	@FunctionalInterface
 	public interface FullCheck {
-		void run(BundleCheckProgress progress) throws FluvialOverlayUnavailableException;
+		void run(Job progress) throws FluvialOverlayUnavailableException;
 	}
 
 	/** Where the check shows itself: on the client, Minecraft and its Create World screen. */
@@ -68,6 +69,14 @@ public final class RealisticCreateCheck {
 		private Job running;
 		@Nullable
 		private Key passed;
+		@Nullable
+		private CreateProof proof;
+
+		@Nullable CreateProof takeProof() {
+			var result = this.proof;
+			this.proof = null;
+			return result;
+		}
 
 		public boolean checking() {
 			return this.running != null;
@@ -75,6 +84,7 @@ public final class RealisticCreateCheck {
 
 		/** Stops the check on its way, as leaving the Create World screen does; its result is not used. */
 		public void cancel() {
+			this.proof = null;
 			if (this.running != null) {
 				this.running.cancel();
 				this.running = null;
@@ -84,7 +94,9 @@ public final class RealisticCreateCheck {
 
 	/** One full check, followed by its progress screen from the check's own thread. */
 	public static final class Job implements BundleCheckProgress {
-		private final Key key;
+		private final @Nullable Key key;
+		@Nullable CreateProof proof;
+		private volatile boolean committing;
 		private final long pressedNanos;
 		private final long cheapMillis;
 		private volatile boolean cancelled;
@@ -96,13 +108,13 @@ public final class RealisticCreateCheck {
 		private volatile long bytesVerified;
 		private volatile long bytesRead;
 
-		Job(Key key, long pressedNanos) {
+		Job(@Nullable Key key, long pressedNanos) {
 			this.key = key;
 			this.pressedNanos = pressedNanos;
 			this.cheapMillis = (System.nanoTime() - pressedNanos) / 1_000_000L;
 		}
 
-		public Key key() {
+		public @Nullable Key key() {
 			return this.key;
 		}
 
@@ -138,8 +150,17 @@ public final class RealisticCreateCheck {
 			return this.cancelled;
 		}
 
-		void cancel() {
-			this.cancelled = true;
+		@Override
+		public synchronized void committing() {
+			this.committing = true;
+		}
+
+		boolean cancellable() {
+			return !this.committing && !this.cancelled;
+		}
+
+		synchronized void cancel() {
+			if (!this.committing) this.cancelled = true;
 		}
 
 		public int outlineFilesTotal() {
@@ -253,11 +274,13 @@ public final class RealisticCreateCheck {
 		switch (outcome) {
 			case Passed passed -> {
 				state.passed = job.key;
+				state.proof = job.proof;
 				host.showCreate();
 				host.create();
 			}
 			case Unchecked unchecked -> {
 				state.passed = job.key;
+				state.proof = null;
 				host.showCreate();
 				host.create();
 			}

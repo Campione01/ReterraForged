@@ -95,13 +95,19 @@ class HeightFeaturePlacementTest {
 	@EnabledIfEnvironmentVariable(named = "RTF_HEIGHT_PRESET", matches = ".+")
 	void extraAirKeepsTheDrawsAndOreBlocksOfX() throws Exception {
 		var original = read("RTF_HEIGHT_PRESET");
-		compare("X", TestContexts.withRules(original, WorldRules.LARGE_LANDMASSES), original.forNewWorld());
+		compare("X", TestContexts.withRules(original, WorldRules.LARGE_LANDMASSES), rulesFive(original));
 	}
 
 	@Test
 	@EnabledIfEnvironmentVariable(named = "RTF_HEIGHT_1216", matches = ".+")
 	void theTwoOwnerFilesGiveTheSameDrawsAndOreBlocks() throws Exception {
-		compare("owner", TestContexts.withRules(read("RTF_OWNER_PRESET"), WorldRules.LARGE_LANDMASSES), read("RTF_HEIGHT_1216").forNewWorld());
+		compare("owner", TestContexts.withRules(read("RTF_OWNER_PRESET"), WorldRules.LARGE_LANDMASSES), rulesFive(read("RTF_HEIGHT_1216")));
+	}
+
+	private static Preset rulesFive(Preset original) {
+		var preset = TestContexts.withRules(original.copy(), WorldRules.EXTRA_AIR);
+		preset.world().properties.airSections = (RAISED - GROUND) / WorldHeight.STEP;
+		return preset;
 	}
 
 	private static Preset read(String variable) throws IOException {

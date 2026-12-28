@@ -24,6 +24,7 @@ public final class PackedErosion implements Filter {
 	private final int seed;
 	private final FilterSettings.Erosion settings;
 	private final Modifier range;
+	private final float rampStart, rampEnd;
 	private final int side;
 	@Nullable private final Runnable checkCancelled;
 	private final AtomicReference<Drops> spare = new AtomicReference<>();
@@ -31,8 +32,8 @@ public final class PackedErosion implements Filter {
 	public static IntFunction<PackedErosion> factory(GeneratorContext context, @Nullable Runnable checkCancelled) {
 		int seed = seed(context);
 		var settings = context.preset.filters().erosion.copy();
-		var range = Modifier.range(context.levels.ground, context.levels.ground(RAMP_BLOCKS));
-		return side -> new PackedErosion(seed, settings, range, side, checkCancelled);
+		float start = context.levels.ground, end = context.levels.ground(RAMP_BLOCKS);
+		return side -> new PackedErosion(seed, settings, start, end, side, checkCancelled);
 	}
 
 	/** Matches Erosion.Factory's seed before mixing each iteration and chunk. */
@@ -40,10 +41,12 @@ public final class PackedErosion implements Filter {
 		return context.seed.root() + 12_768;
 	}
 
-	private PackedErosion(int seed, FilterSettings.Erosion settings, Modifier range, int side, @Nullable Runnable checkCancelled) {
+	private PackedErosion(int seed, FilterSettings.Erosion settings, float start, float end, int side, @Nullable Runnable checkCancelled) {
 		this.seed = seed;
 		this.settings = settings;
-		this.range = range;
+		this.range = Modifier.range(start, end);
+		this.rampStart = start;
+		this.rampEnd = end;
 		this.side = side;
 		this.checkCancelled = checkCancelled;
 	}
@@ -118,6 +121,7 @@ public final class PackedErosion implements Filter {
 		private final boolean[] masked;
 		private final byte[] axis;
 		private final Brush[] brushes;
+		private final InteriorBrush interior;
 
 		Drops(int side) {
 			this.side = side;
@@ -129,6 +133,8 @@ public final class PackedErosion implements Filter {
 			this.masked = new boolean[area];
 			this.axis = axis(side);
 			this.brushes = brushes(side);
+			this.interior = new InteriorBrush(side, this.brushes, rampStart, rampEnd, range,
+				this.height, this.erosion, this.strength, this.masked);
 		}
 
 		void apply(Filterable map, int iterations, @Nullable Runnable checkCancelled, @Nullable Erosion.Witness witness) {
@@ -149,6 +155,7 @@ public final class PackedErosion implements Filter {
 			float maxPos = this.side - 2;
 			var random = new FastRandom(PackedErosion.this.seed);
 			for (int i = 0; i < iterations; i++) {
+				if (i % InteriorBrush.REFRESH == 0) this.interior.measure();
 				long iterationSeed = NoiseUtil.seed(PackedErosion.this.seed, i);
 				for (int z = 0; z < chunks; z++) {
 					if (checkCancelled != null) checkCancelled.run();
@@ -226,11 +233,15 @@ public final class PackedErosion implements Filter {
 			float old = this.height[index];
 			float change = PackedErosion.this.range.getValueModifier(old) * this.strength[index] * amount;
 			this.height[index] = old + change;
+			if (!(change >= 0)) this.interior.invalidate(index);
 			this.deposit[index] += change;
 		}
 
 		private float erode(int center, int x, int z, float amount, float sediment) {
-			Brush brush = this.brushes[this.axis[z] * WIDTH + this.axis[x]];
+			int shape = this.axis[z] * WIDTH + this.axis[x];
+			int kind = this.interior.take(x, z, shape, amount);
+			if (kind != 0) return this.interior.apply(center, kind, amount, sediment);
+			Brush brush = this.brushes[shape];
 			int[] offsets = brush.offsets;
 			float[] weights = brush.weights;
 			for (int i = 0; i < offsets.length; i++) {

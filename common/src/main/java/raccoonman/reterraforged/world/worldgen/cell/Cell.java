@@ -19,6 +19,9 @@ public class Cell {
 
     /** Keeps island shoreline terrain available to the biome sampler. */
     public static final class BiomeSample extends Cell {}
+
+    /** Scratch for one water plan. A packed tile fills only height, terrain and the planner's fluvial fields. */
+    public static final class WaterSample extends Cell {}
     private static final Cell DEFAULTS = new Cell();
     private static final Cell EMPTY = new Cell() {
 

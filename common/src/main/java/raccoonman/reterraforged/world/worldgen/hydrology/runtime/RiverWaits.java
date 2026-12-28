@@ -18,6 +18,9 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 /** Only blocking calls publish. Never infer the generating chunk from the coordinates of a terrain sample. */
 public final class RiverWaits {
 	public enum Answer { READY, RIVERS, OTHER }
+	public record Proof(Answer answer, @Nullable String landmass) {}
+	private static final Proof READY = new Proof(Answer.READY, null);
+	private static final Proof OTHER = new Proof(Answer.OTHER, null);
 
 	/** The existing server-thread lookup. It does not schedule a step. */
 	public interface Visible {
@@ -50,9 +53,11 @@ public final class RiverWaits {
 		final LazyFluvialOverlay owner;
 		final @Nullable PendingTile tile;
 		final CountDownLatch flight;
+		final Proof proof;
 
-		Mark(LazyFluvialOverlay owner, @Nullable PendingTile tile, CountDownLatch flight) {
+		Mark(LazyFluvialOverlay owner, @Nullable PendingTile tile, CountDownLatch flight, String landmass) {
 			super(C2meWaits.current());
+			this.proof = new Proof(Answer.RIVERS, landmass);
 			this.owner = owner;
 			this.tile = tile;
 			this.flight = flight;
@@ -78,9 +83,9 @@ public final class RiverWaits {
 		@Override public void close() { readers.remove(this); }
 	}
 
-	static @Nullable Registration blocking(LazyFluvialOverlay owner, @Nullable PendingTile tile, CountDownLatch flight) {
+	static @Nullable Registration blocking(LazyFluvialOverlay owner, @Nullable PendingTile tile, CountDownLatch flight, String landmass) {
 		if (flight.getCount() == 0) return null;
-		Mark mark = new Mark(owner, tile, flight);
+		Mark mark = new Mark(owner, tile, flight, landmass);
 		waits.add(mark);
 		return mark;
 	}
@@ -102,16 +107,20 @@ public final class RiverWaits {
 
 	/** Server thread only. An unknown dependency is left to the ordinary chunk path. */
 	public static Answer check(ServerLevel level, int chunkX, int chunkZ) {
+		return proof(level, chunkX, chunkZ).answer();
+	}
+
+	public static Proof proof(ServerLevel level, int chunkX, int chunkZ) {
 		var source = level.getChunkSource();
-		if (!((Object) source instanceof Visible visible)) return Answer.OTHER;
+		if (!((Object) source instanceof Visible visible)) return OTHER;
 		var target = visible.reterraforged$visible(ChunkPos.asLong(chunkX, chunkZ));
-		if (target == null) return Answer.OTHER;
+		if (target == null) return OTHER;
 		if (waits.isEmpty() || !((Object) source.randomState() instanceof RTFRandomState state)) {
-			return ready(target) ? Answer.READY : Answer.OTHER;
+			return ready(target) ? READY : OTHER;
 		}
 		var context = state.generatorContext();
-		if (context == null || context.fluvialOverlay() == null) return ready(target) ? Answer.READY : Answer.OTHER;
-		return check(level, context.fluvialOverlay().searchOwner(), context.cache, visible, target);
+		if (context == null || context.fluvialOverlay() == null) return ready(target) ? READY : OTHER;
+		return proof(level, context.fluvialOverlay().searchOwner(), context.cache, visible, target);
 	}
 
 	/** Only for a previously proved chunk with a ticket. Missing, failed and cancelled work releases it. */
@@ -135,13 +144,21 @@ public final class RiverWaits {
 	}
 
 	static Answer check(Object level, Object owner, Object cache, Visible visible, GenerationChunkHolder target) {
+		return proof(level, owner, cache, visible, target).answer();
+	}
+
+	static Proof proof(Object level, Object owner, Object cache, Visible visible, GenerationChunkHolder target) {
 		if (target.getClass() == ChunkHolder.class || !(target instanceof ChunkHolder)) {
 			return checkMarks(owner, target, mark -> mark.tile != null && mark.tile.cache() == cache && vanilla(target, visible, mark.tile.queuedBy()));
 		}
-		return scheduled(owner, target, worker -> worker.task != null && worker.task.reachedFrom(level, visible, target));
+		return scheduledProof(owner, target, worker -> worker.task != null && worker.task.reachedFrom(level, visible, target));
 	}
 
 	static Answer scheduled(Object owner, GenerationChunkHolder target, Predicate<Worker> required) {
+		return scheduledProof(owner, target, required).answer();
+	}
+
+	private static Proof scheduledProof(Object owner, GenerationChunkHolder target, Predicate<Worker> required) {
 		return checkMarks(owner, target, mark -> {
 			if (required.test(mark)) return true;
 			for (Reader reader : readers) {
@@ -153,14 +170,14 @@ public final class RiverWaits {
 		});
 	}
 
-	private static Answer checkMarks(Object owner, GenerationChunkHolder target, Predicate<Mark> required) {
-		if (ready(target)) return Answer.READY;
+	private static Proof checkMarks(Object owner, GenerationChunkHolder target, Predicate<Mark> required) {
+		if (ready(target)) return READY;
 		for (Mark mark : waits) {
 			if (mark.owner != owner || mark.flight.getCount() == 0) continue;
 			if (!required.test(mark)) continue;
-			if (mark.flight.getCount() != 0 && waits.contains(mark)) return ready(target) ? Answer.READY : Answer.RIVERS;
+			if (mark.flight.getCount() != 0 && waits.contains(mark)) return ready(target) ? READY : mark.proof;
 		}
-		return Answer.OTHER;
+		return OTHER;
 	}
 
 	// An unfinished FULL request with a known non-FULL disk result must schedule every member of the generation layer.

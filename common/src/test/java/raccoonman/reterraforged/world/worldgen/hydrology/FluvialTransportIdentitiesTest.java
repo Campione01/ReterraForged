@@ -66,6 +66,11 @@ class FluvialTransportIdentitiesTest {
 		var extended = FluvialTransportIdentities.World.forProducer(preset, active, kinds);
 		var pools = FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION);
 		assertEquals(active, FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.PROD_ALGORITHM_VERSION).transport());
+		var plan = FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
+		assertEquals(plan.transport().terrain(), active.terrain());
+		assertNotEquals(plan.transport().shaping(), active.shaping());
+		assertNotEquals(plan.transport().shaping(), pools.transport().shaping());
+		assertEquals(plan, FluvialTransportIdentities.World.forProducer(preset, plan.transport(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
 		assertEquals(pools.transport().terrain(), active.terrain());
 		assertNotEquals(active.shaping(), pools.transport().shaping());
 		assertEquals(pools, FluvialTransportIdentities.World.forProducer(preset, pools.transport(), StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));

@@ -23,6 +23,9 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
@@ -33,6 +36,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SandBand;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -54,8 +58,51 @@ class RiverCoverTest {
 		biomes.freeze();
 	}
 
+	@Test
+	void aRejectedSingleSandBlockKeepsTheForeignBiomesSoil() {
+		var bank = new Cell();
+		bank.biome = BiomeType.DESERT;
+		bank.fluvialLandform = FluvialLandform.BANK;
+		bank.fluvialClass = ColumnClass.of(0, ColumnClass.PLACE_BAR, ColumnClass.BAND_WET_EDGE, 0);
+		WetBed.apply(bank, RiverDeposit.DESERT | RiverDeposit.LOW | (long) SandBand.BEACH << 32, false);
+		var floor = new BlockPos(0, 80, 0);
+		var local = biomes.getHolderOrThrow(CUSTOM);
+		assertSame(Blocks.SAND, RiverCover.top(bank, LEVELS, 42, floor, local, null));
+		var patch = new BeachPatch();
+		patch.add(0);
+		patch.finish(new Cell[]{bank}, 1, LEVELS);
+		assertEquals(RiverCover.Bank.SOIL, RiverCover.bank(bank));
+		assertNull(RiverCover.top(bank, LEVELS, 42, floor, local, null));
+	}
+
+	@Test
+	void bareSoilBreaksUpInsideTheGreenBank() {
+		var bank = new Cell();
+		bank.biome = BiomeType.DESERT;
+		bank.fluvialClass = ColumnClass.of(0, 0, ColumnClass.BAND_FLOODED, 0);
+		WetBed.apply(bank, RiverDeposit.DESERT | (long) SandBand.SOIL << 32, false);
+		assertSame(Blocks.DIRT, RiverCover.choose(bank, false, false, false, false, 0, 0));
+		assertSame(Blocks.GRASS_BLOCK, RiverCover.choose(bank, false, false, false, false, 0, 21));
+	}
+
 	private static ProtoChunk chunk() {
 		return new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
+	}
+
+	@Test
+	void exposedRiffleAtTheWaterKeepsItsGravelInsteadOfGrowingTurf() {
+		var cell = new Cell();
+		cell.fluvialLandform = FluvialLandform.BANK;
+		cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_LEAVE, ColumnClass.PLACE_RIFFLE, ColumnClass.BAND_WET_EDGE, 0);
+		var p = Presets.makeRTFDefault();
+		for (int version : new int[]{WorldRules.EXTRA_AIR, WorldRules.RIVER_FACE_COVER}) {
+			var levels = new Levels(new Preset(p.world(), p.surface(), p.caves(), p.climate(), p.terrain(), p.island(),
+				p.fakeWaterBiomes(), p.rivers(), p.filters(), p.structures(), p.miscellaneous(), p.fluvialErosion(),
+				p.overworldTerrainOverrides(), version, p.biomes()));
+			var top = RiverCover.top(cell, levels, 42, new BlockPos(1240, 71, 1601), null, null);
+			if (version == WorldRules.EXTRA_AIR) assertNull(top);
+			else assertTrue(Set.of(Blocks.GRAVEL, Blocks.COBBLESTONE, Blocks.ANDESITE, Blocks.TUFF).contains(top));
+		}
 	}
 
 	@Test

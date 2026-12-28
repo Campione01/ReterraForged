@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -33,6 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import raccoonman.reterraforged.test.TestDeadlines;
@@ -685,6 +689,145 @@ class GeodesicOwnershipStoreTest {
 	}
 
 	@Test
+	void importWritesTheSameFilesAsSerialPagePublicationIncludingSharedPages() throws Exception {
+		var land = line(0, 800, 0);
+		land.addAll(line(0, 32, 64));
+		land.addAll(line(512, 544, 96));
+		var regions = List.of(this.field(land, 0, 0, true), this.field(land, 0, 64, false), this.field(land, 512, 96, false));
+		var serial = this.reader("serial");
+		var imported = this.reader("import");
+		try (var reference = GeodesicOwnershipStore.checkpointed(serial, WORLD, SEED, PRESET, () -> Long.MAX_VALUE, () -> {});
+				var store = this.store(imported)) {
+			for (var region : regions) {
+				reference.publish(region);
+				store.publish(region);
+				assertEquals(tree(serial.directory()), tree(imported.directory()));
+			}
+		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({"PAGES_STAGED,0", "PAGES_FORCED,0", "PAGE_PUBLISHED,5", "RENAMES_FORCED,10"})
+	void interruptedImportAnswersFromTheCommittedGeometry(GeodesicOwnershipStore.Stage stop, int expectedPages) throws Exception {
+		var value = this.field(line(0, 800, 0), 0, 0, false);
+		var artifacts = this.reader("stop-" + stop);
+		Path pages = index(artifacts).resolve("pages");
+		var renamed = new AtomicInteger();
+		try (var store = this.store(artifacts)) {
+			store.probe(stage -> {
+				if (stage == GeodesicOwnershipStore.Stage.PAGE_PUBLISHED) renamed.incrementAndGet();
+				if (stage == stop && renamed.get() == expectedPages) throw new CancellationException("interrupted import");
+			});
+			assertThrows(CancellationException.class, () -> store.publish(value));
+		}
+		assertTrue(Files.isRegularFile(index(artifacts).resolve("publication.pending")));
+		assertEquals(expectedPages, tree(pages).size());
+		// A process exit can leave even an incomplete temporary frame behind.
+		var orphan = StoreFiles.stage(pages, "0_0.page", new byte[0], null, false);
+		try (var cold = this.store(artifacts)) {
+			if (expectedPages < 10) assertNull(cold.screenView().page(0, 0));
+			for (int x = 0; x <= 800 * 16; x += 16) assertPoint(value, cold.findPoint(x, 0).orElseThrow(), x, 0);
+			assertTrue(cold.findPoint(0, 16).isEmpty());
+			assertEquals(value.key(), cold.publish(value));
+			assertEquals(0L, Files.size(orphan));
+		}
+	}
+
+	@Test
+	void allStagedPagesAreForcedTogetherBeforeOrderedRenamesAndOneFinalForce() throws Exception {
+		var value = this.field(line(0, 800, 0), 0, 0, false);
+		var artifacts = this.reader("force-order");
+		Path pages = index(artifacts).resolve("pages");
+		var names = new ArrayList<String>();
+		for (int z = -1; z <= 0; z++) for (int x = -1; x <= 3; x++) names.add(x + "_" + z + ".page");
+		var forced = ConcurrentHashMap.<String>newKeySet();
+		var workers = ConcurrentHashMap.<Thread>newKeySet();
+		var together = new CountDownLatch(2);
+		var active = new AtomicInteger();
+		var peak = new AtomicInteger();
+		var renamed = new AtomicInteger();
+		var finalForces = new AtomicInteger();
+		try (var store = this.store(artifacts)) {
+			store.pageForce = (path, finalName) -> {
+				if (finalName) {
+					assertEquals(names.size(), renamed.get());
+					assertEquals(pages.resolve(names.getLast()), path);
+					assertTrue(Files.exists(index(artifacts).resolve("publication.pending")));
+					StoreFiles.forcePage(path, true);
+					finalForces.incrementAndGet();
+					return;
+				}
+				assertFalse(Thread.currentThread().isVirtual());
+				workers.add(Thread.currentThread());
+				peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+				try {
+					assertEquals(0, renamed.get());
+					assertTrue(path.toString().endsWith(StoreFiles.TEMPORARY_SUFFIX));
+					try (var entries = Files.list(pages)) {
+						assertEquals(names.size(), entries.filter(p -> p.toString().endsWith(StoreFiles.TEMPORARY_SUFFIX)).count());
+					}
+					together.countDown();
+					assertTrue(TestDeadlines.await(together, 10, TimeUnit.SECONDS));
+					StoreFiles.forcePage(path, false);
+					String name = path.getFileName().toString();
+					assertTrue(forced.add(name.substring(0, name.indexOf(".page.") + 5)));
+				} catch (InterruptedException interrupted) {
+					throw new AssertionError(interrupted);
+				} finally {
+					active.decrementAndGet();
+				}
+			};
+			store.probe(stage -> {
+				if (stage != GeodesicOwnershipStore.Stage.PAGE_PUBLISHED) return;
+				assertEquals(0, active.get());
+				assertEquals(java.util.Set.copyOf(names), forced);
+				assertTrue(Files.isRegularFile(pages.resolve(names.get(renamed.getAndIncrement()))));
+			});
+			store.publish(value);
+		}
+		assertTrue(peak.get() >= 2 && peak.get() <= 8);
+		assertTrue(workers.size() <= 8);
+		assertEquals(1, finalForces.get());
+		assertFalse(Files.exists(index(artifacts).resolve("publication.pending")));
+		assertEquals(java.util.Set.copyOf(names), tree(pages).keySet());
+	}
+
+	@Test
+	void aFailedForceDrainsAllPagesAndReportsTheFirstInPublicationOrder() throws Exception {
+		var value = this.field(line(0, 800, 0), 0, 0, false);
+		var artifacts = this.reader("force-failure");
+		var first = new IOException("first page");
+		var second = new CountDownLatch(1);
+		var finished = new AtomicInteger();
+		try (var store = this.store(artifacts)) {
+			store.pageForce = (path, renamed) -> {
+				try {
+					assertFalse(renamed);
+					String name = path.getFileName().toString();
+					if (name.startsWith("-1_-1.page.")) {
+						assertTrue(TestDeadlines.await(second, 10, TimeUnit.SECONDS));
+						throw first;
+					}
+					if (name.startsWith("0_-1.page.")) {
+						second.countDown();
+						throw new IOException("second page");
+					}
+					StoreFiles.forcePage(path, false);
+				} catch (InterruptedException interrupted) {
+					throw new AssertionError(interrupted);
+				} finally {
+					finished.incrementAndGet();
+				}
+			};
+			assertSame(first, assertThrows(IOException.class, () -> store.publish(value)));
+			assertEquals(10, finished.get());
+			assertTrue(tree(index(artifacts).resolve("pages")).isEmpty());
+			assertTrue(Files.isRegularFile(index(artifacts).resolve("publication.pending")));
+			for (int x = 0; x <= 800 * 16; x += 16) assertPoint(value, store.findPoint(x, 0).orElseThrow(), x, 0);
+		}
+	}
+
+	@Test
 	void anInterruptedPublicationKeepsItsIntentAndExposesOnlyCommittedGeometry() throws Exception {
 		GeodesicOwnership value = this.field(line(0, 32, 0), 0, 0, false);
 		for (var stage : GeodesicOwnershipStore.Stage.values()) {
@@ -851,7 +994,10 @@ class GeodesicOwnershipStoreTest {
 			assertNull(failure.get());
 			assertEquals(List.of(GeodesicOwnershipStore.Stage.INTENT_WRITTEN, GeodesicOwnershipStore.Stage.GEOMETRY_VERIFIED, GeodesicOwnershipStore.Stage.CATALOG_PUBLISHED),
 				stages.subList(0, 3));
-			assertTrue(stages.size() >= 4 && stages.subList(3, stages.size()).stream().allMatch(stage -> stage == GeodesicOwnershipStore.Stage.PAGE_PUBLISHED), stages.toString());
+			assertEquals(List.of(GeodesicOwnershipStore.Stage.PAGES_STAGED, GeodesicOwnershipStore.Stage.PAGES_FORCED), stages.subList(3, 5));
+			assertTrue(stages.size() >= 7 && stages.subList(5, stages.size() - 1).stream()
+				.allMatch(stage -> stage == GeodesicOwnershipStore.Stage.PAGE_PUBLISHED), stages.toString());
+			assertEquals(GeodesicOwnershipStore.Stage.RENAMES_FORCED, stages.getLast());
 			assertPoint(published, store.findPoint(16, 64 * 16).orElseThrow(), 16, 64 * 16);
 		}
 		this.samples.set(0);

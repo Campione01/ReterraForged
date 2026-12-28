@@ -3,12 +3,66 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SideStepsTest {
+    @Test void aThreeBlockFaceGetsCoverOnlyAgainstRisingLandWithNewRules() {
+        int n = 9, p = 4 * n + 4;
+        var banks = new java.util.BitSet();
+        banks.set(p);
+        for (int drop : new int[]{1, 2, 3, 4}) {
+            for (boolean uphill : new boolean[]{true, false}) for (boolean on : new boolean[]{true, false}) {
+                var cells = new Cell[n * n];
+                java.util.Arrays.setAll(cells, i -> new Cell());
+                cells[p].height = (80 + drop) / 256F;
+                cells[p - 1].height = (80 + drop + (uphill ? 1 : 0)) / 256F;
+                cells[p + 1].fluvialLandform = FluvialLandform.CHANNEL;
+                cells[p + 1].fluvialWaterLevel = 80 / 256F;
+                RiverBluffs.tile(cells, banks, on, n, 0, 0, 256);
+                boolean marked = on && uphill && drop >= 3;
+                assertEquals(marked, (cells[p].fluvialFlags & Cell.BLUFF) != 0);
+                assertEquals(marked ? drop : 0, ColumnClass.bluffDepth(cells[p].fluvialClass));
+                assertEquals(80 + drop, (int) (cells[p].height * 256F));
+            }
+        }
+    }
+
+    @Test void aDryGullyBehindTheBankContributesItsBedToTheRise() {
+        int n = 9, p = 4 * n + 4;
+        var banks = new java.util.BitSet();
+        banks.set(p);
+        for (int bed : new int[]{82, 84}) {
+            var cells = new Cell[n * n];
+            java.util.Arrays.setAll(cells, i -> new Cell());
+            cells[p].height = 83 / 256F;
+            cells[p - 1].height = 86 / 256F;
+            cells[p - 1].fluvialRill = new RillPlan.Column(3, 4, bed, bed, RillPlan.Role.DRY_GULLY);
+            cells[p + 1].fluvialLandform = FluvialLandform.CHANNEL;
+            cells[p + 1].fluvialWaterLevel = 80 / 256F;
+            RiverBluffs.tile(cells, banks, true, n, 0, 0, 256);
+            assertEquals(bed > 83, (cells[p].fluvialFlags & Cell.BLUFF) != 0);
+        }
+    }
+
+    @Test void theDirtBelowSnowCanChangeButAHighFrozenBankCannotRetreat() {
+        int n = 32, p = n * 16 + 16;
+        var banks = new java.util.BitSet();
+        banks.set(p);
+        var cells = new Cell[n * n];
+        java.util.Arrays.setAll(cells, i -> new Cell());
+        cells[p].height = 89 / 256F;
+        cells[p].biome = BiomeType.ALPINE;
+        cells[p + 1].fluvialLandform = FluvialLandform.CHANNEL;
+        cells[p + 1].fluvialWaterLevel = 80 / 256F;
+        RiverBluffs.tile(cells, banks, true, n, 0, 0, 256);
+        assertEquals(89, (int) (cells[p].height * 256F));
+        assertEquals(9, ColumnClass.bluffDepth(cells[p].fluvialClass));
+    }
+
     @Test void aShoulderChainFitsInFullOrLeavesTheLedge() {
         // The rightmost column would lift each of the five columns to its left
         // by four. One short allowance must cancel the entire chain.

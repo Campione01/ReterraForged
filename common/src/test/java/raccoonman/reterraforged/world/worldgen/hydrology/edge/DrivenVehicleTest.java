@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import com.google.common.collect.ImmutableList;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.server.level.ServerLevel;
@@ -162,6 +164,44 @@ class DrivenVehicleTest {
 		assertFalse(ServerEdge.packet(player, player, player.getX() - 0.01, player.getZ(), 90, 0));
 		assertNull(player.edge);
 		assertTrue(tickets.isEmpty());
+	}
+
+	@ParameterizedTest
+	@EnumSource(HoldLog.End.class)
+	void oneLineAtTheEndOfTheWholeHold(HoldLog.End end) throws Exception {
+		var player = shell(Seat.class);
+		var level = shell(ServerLevel.class);
+		place(player, 8, 8, 0.3);
+		set(Entity.class, player, "level", level);
+		var chunk = new ChunkPos(1, 0);
+		var pending = new HashSet<>(Set.of(chunk));
+		var hold = new EdgeHold(p -> {}, p -> {}, pending::contains);
+		long[] clock = { 100 };
+		var lines = new ArrayList<String>();
+		hold.begin(new HoldLog("flying", chunk, "island", () -> clock[0], (severity, text) -> lines.add(severity + " " + text)));
+		hold.replace(pending);
+		player.edge = shell(ServerEdge.class);
+		set(ServerEdge.class, player.edge, "root", player);
+		set(ServerEdge.class, player.edge, "level", level);
+		set(ServerEdge.class, player.edge, "hold", hold);
+		ServerEdge.tick(player, player);
+		assertTrue(lines.isEmpty());
+		boolean slow = end == HoldLog.End.READY;
+		clock[0] += slow ? 30_125_000_000L : 30_000_000_000L;
+		switch (end) {
+			case READY -> {
+				pending.clear();
+				ServerEdge.tick(player, player);
+			}
+			case RETREAT -> assertFalse(ServerEdge.packet(player, player, 7, 8, 0, 0));
+			case DISMOUNT -> ServerEdge.dismounted(player);
+			case TELEPORT -> ServerEdge.teleported(player);
+			case LOST -> ServerEdge.release(player);
+		}
+		assertNull(player.edge);
+		ServerEdge.release(player);
+		assertEquals(List.of((slow ? "INFO" : "DEBUG") + " REALISTIC hold flying chunk=[1,0] landmass=island seconds="
+			+ (slow ? "30.125" : "30.000") + " ended=" + end.text), lines);
 	}
 
 	@Test void turningAroundBeforeClearDropsOldHeadingAndKeepsAnUpwardImpulse() throws Exception {

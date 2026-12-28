@@ -490,6 +490,141 @@ class LandmassSchedulerSuspensionTest {
 	}
 
 	@Test
+	void aRestoreSeesTheShrinkOnlyAfterAChunkJoins() throws Exception {
+		var heap = new PlayHeap(1000L << 20);
+		try (var solve = heap.account.open()) {
+			assertTrue(heap.step(solve, 700L << 20, () -> false, () -> false, false));
+			var shortage = heap.account.refusal(0, 300L << 20, 800L << 20, heap.account.snapshot());
+			var polled = new CountDownLatch(2);
+			var result = new CompletableFuture<Boolean>();
+			var job = this.scheduler.submitResumable(LandmassPriority.PREGENERATION, run -> {
+				boolean room = LandmassScheduler.awaitRestoreRoom(heap.account, shortage, 300L << 20, heap.freeBytes::get, () -> {
+					if (heap.account.reserved() == 500L << 20) polled.countDown();
+					return run.cancelled();
+				});
+				assertEquals(12, run.checkpoint(false));
+				result.complete(room);
+			}, result::completeExceptionally);
+			await(() -> job.state() == LandmassScheduler.State.SUSPENDED, "restore yielded its slot");
+			assertTrue(heap.step(solve, 500L << 20, () -> false, () -> false, false));
+			assertTrue(TestDeadlines.await(polled, 2, TimeUnit.SECONDS));
+			assertFalse(result.isDone(), "a background restore still waits for close");
+			this.scheduler.promote(job, LandmassPriority.BLOCKING);
+			assertTrue(TestDeadlines.get(result, 2, TimeUnit.SECONDS));
+			assertEquals(1, job.runs());
+			assertEquals(500L << 20, solve.bytes());
+		}
+	}
+
+	@Test
+	void twoBlockingRestoresCanWakeTogetherButOnlyOneGetsTheRoom() throws Exception {
+		this.scheduler.concurrency(2);
+		long max = 1000L << 20, required = 300L << 20;
+		var heap = new PlayHeap(max);
+		var account = heap.account;
+		var awake = new CountDownLatch(2);
+		var tried = new CountDownLatch(2);
+		var admitted = new AtomicInteger();
+		var refused = new AtomicInteger();
+		try (var solve = account.open()) {
+			assertTrue(heap.step(solve, 700L << 20, () -> false, () -> false, false));
+			for (String name : List.of("first", "second")) {
+				var shortage = account.refusal(account.stamp(), required, 800L << 20, account.snapshot());
+				this.submit(name, LandmassPriority.BLOCKING, run -> {
+					assertTrue(LandmassScheduler.awaitRestoreRoom(account, shortage, required, heap.freeBytes::get, run::cancelled));
+					awake.countDown();
+					gate(run, awake);
+					try (var retry = account.open(shortage.seniority())) {
+						try {
+							retry.admit(required, required, max, account.snapshot());
+							admitted.incrementAndGet();
+						} catch (HeapReservations.Shortage denied) {
+							assertTrue(denied.othersInTheWay());
+							refused.incrementAndGet();
+						}
+						tried.countDown();
+						gate(run, tried);
+					}
+				});
+			}
+			await(() -> this.scheduler.suspended() == 2, "both restores wait for the solve");
+			assertTrue(heap.step(solve, 500L << 20, () -> false, () -> false, false));
+			assertTrue(this.scheduler.awaitQuiet(10000L * TestDeadlines.WATCHDOG_MULTIPLIER));
+			assertTrue(this.failures.isEmpty(), this.failures::toString);
+			assertEquals(1, admitted.get());
+			assertEquals(1, refused.get());
+			assertEquals(800L << 20, account.peakReserved());
+			assertEquals(500L << 20, account.reserved());
+		}
+		assertEquals(0, account.live());
+		assertEquals(0L, account.reserved());
+	}
+
+	@Test
+	void restoreLogsOnlyAnActualWaitAndNamesEveryOpenBlocker() throws Exception {
+		this.scheduler.concurrency(2);
+		var heap = new PlayHeap(1000L << 20);
+		var account = heap.account;
+		var holding = new CompletableFuture<HeapReservations.Reservation>();
+		var finish = new CountDownLatch(1);
+		var lines = new CopyOnWriteArrayList<String>();
+		var keeper = new WaitKeeper(account, lines);
+		var mask = CoarseMask.of(new long[] {0L});
+		var far = new LandmassSource.Plan("a".repeat(32), 0L, mask, null);
+		var near = new LandmassSource.Plan("b".repeat(32), 0L, mask, null);
+		this.scheduler.submitResumable(LandmassPriority.PREGENERATION, run -> {
+			LandmassLog.begin(far, false, 1, 0, heap.clockNanos::get, keeper);
+			try (var solve = account.open()) {
+				assertTrue(heap.step(solve, 700L << 20, run::cancelled, () -> false, false));
+				holding.complete(solve);
+				gate(run, finish);
+			} finally {
+				LandmassLog.end("READY");
+			}
+		}, holding::completeExceptionally);
+		try {
+			var owner = TestDeadlines.get(holding, 2, TimeUnit.SECONDS);
+			try (var other = account.open()) {
+				assertTrue(heap.step(other, 50L << 20, () -> false, () -> false, false));
+				long required = 300L << 20;
+				var shortage = account.refusal(0, required, 800L << 20, account.snapshot());
+				var done = new CompletableFuture<Boolean>();
+				this.scheduler.submitResumable(LandmassPriority.BLOCKING, run -> {
+					LandmassLog.begin(near, false, 3, 0, heap.clockNanos::get, keeper);
+					try {
+						assertTrue(LandmassScheduler.awaitRestoreRoom(account, shortage, required, heap.freeBytes::get, run::cancelled));
+						// This time the same two blockers are still open, but there is room on entry.
+						done.complete(LandmassScheduler.awaitRestoreRoom(account, shortage, required, heap.freeBytes::get, run::cancelled));
+					} finally {
+						LandmassLog.end("READY");
+					}
+				}, done::completeExceptionally);
+				await(() -> !lines.isEmpty() || done.isDone(), "restore starts waiting");
+				assertEquals(List.of("REALISTIC landmass bbbbbbbb (0.0655 km²) restore waiting for memory attempt=3 for=blocking "
+					+ "needMiB=300 blockers=[aaaaaaaa heldMiB=700, rank=2 heldMiB=50]"), lines);
+				heap.passSeconds(2);
+				assertTrue(heap.step(owner, 450L << 20, () -> false, () -> false, false));
+				assertTrue(TestDeadlines.get(done, 2, TimeUnit.SECONDS));
+				var waits = lines.stream().filter(line -> line.contains(" restore ")).toList();
+				assertEquals(2, waits.size());
+				assertEquals("REALISTIC landmass bbbbbbbb (0.0655 km²) restore wait ended attempt=3 elapsedMs=2000 reason=room", waits.getLast());
+			}
+		} finally {
+			finish.countDown();
+		}
+	}
+
+	private record WaitKeeper(HeapReservations account, List<String> lines) implements LandmassKeeper, LandmassLog.Sink {
+		@Override public void computationInfo(String line) {
+			assertFalse(Thread.holdsLock(account));
+			lines.add(line);
+		}
+		@Override public Kept recall(LandmassSource.Plan plan) { throw new AssertionError(); }
+		@Override public Kept refuse(LandmassSource.Plan plan, int budget, LandmassSource.Refused refusal) { throw new AssertionError(); }
+		@Override public Kept keep(LandmassSource.Plan plan, int budget, LandmassSource.Computed computed, int workers) { throw new AssertionError(); }
+	}
+
+	@Test
 	void restoreRoomKeepsTheOriginalDeadlineAcrossDispatch() {
 		long timeout = CanonicalLandmassSource.FLOOD_ROOM_WAIT_NANOS;
 		var clock = new AtomicLong();

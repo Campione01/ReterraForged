@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.feature;
 
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
 import com.mojang.serialization.JsonOps;
@@ -31,10 +32,11 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverCover;
 
 /**
  * The surface settings of a preset: where the ground is bare rock, coarse dirt or scree. Generation applies it to every finished surface,
- * and whoever shows a column without its chunk asks {@link #ground} for the same answer. It keeps the preset's values of the moment it was
+ * and whoever shows a column without its chunk asks {@link #surfaceAt} for the same block. It keeps the preset's values of the moment it was
  * made, never changes, and any thread may use it.
  */
 public final class SurfaceErosion {
@@ -76,6 +78,7 @@ public final class SurfaceErosion {
 	private final ScreeMaterials screeMaterials;
 	private final boolean baresSnowyGround;
 	private final boolean slopeCover;
+	private final int slopeSeed;
 	private final int minY;
 	private final int maxYExclusive;
 
@@ -96,6 +99,7 @@ public final class SurfaceErosion {
 		this.screeMaterials = context.screeMaterials();
 		this.baresSnowyGround = context.preset.miscellaneous().naturalSnowDecorator;
 		this.slopeCover = context.preset.rulesVersion() >= WorldRules.SLOPE_COVER;
+		this.slopeSeed = context.seed.root() + 731;
 		this.minY = -properties.worldDepth;
 		this.maxYExclusive = WorldHeight.get(properties);
 	}
@@ -128,53 +132,50 @@ public final class SurfaceErosion {
 	 * @return never null
 	 */
 	public Ground ground(Cell cell, BlockState top, Holder<Biome> biome, BlockPos aboveGround) {
-		return this.ground(cell, top, () -> biome, aboveGround, this.slopeColumn());
+		return this.cover(cell, top, biome, aboveGround, null).ground;
 	}
 
-	private @Nullable SlopeCover slopeColumn() {
-		return this.slopeCover ? new SlopeCover(this.context.seed.root(), this.levels.worldHeight) : null;
-	}
-
-	/** Generation has to look the biome up, so it is asked for only where the ground would change. */
-	private Ground ground(Cell cell, BlockState top, Supplier<Holder<Biome>> biomeAtTop, BlockPos aboveGround,
-			@Nullable SlopeCover slope) {
-		if ((cell.fluvialFlags & Cell.BLUFF) != 0) return Ground.KEEP;
+	/** Generation looks up the biome only where the column could change. */
+	private @Nullable SlopeCover cover(Cell cell, BlockState top, @Nullable Holder<Biome> known, BlockPos aboveGround,
+			@Nullable Writer writer) {
+		if ((cell.fluvialFlags & Cell.BLUFF) != 0) return SlopeCover.KEEP;
 		int surfaceY = aboveGround.getY() - 1;
-		if (surfaceY < this.levels.waterY || surfaceY > this.levels.scale(cell.height)) return Ground.KEEP;
+		if (surfaceY < this.levels.waterY || surfaceY > this.levels.scale(cell.height)) return SlopeCover.KEEP;
 		boolean soil = top.is(RTFBlockTags.ERODIBLE);
 		boolean side = side(cell);
 		boolean bare = side && exposedRock(top);
 		boolean ordinary = soil || bare || this.phacelle && screeSurface(top);
-		boolean hill = slope != null && slope.begin(cell, top, surfaceY) && !side && !this.shaped(cell)
+		boolean hill = this.slopeCover && SlopeCover.eligible(cell, top, surfaceY, this.levels.worldHeight) && !side && !this.shaped(cell)
 			&& (soil || exposedRock(top));
-		if (!ordinary && !hill) return Ground.KEEP;
+		if (!ordinary && !hill) return SlopeCover.KEEP;
 		Ground ground;
 		boolean coverRock = false;
 		if (bare) {
 			// A surface rule may already have left bare stone. Do not dress a cave below the planned floor.
-			if (surfaceY + 1 < this.levels.scale(cell.height) || this.protectedSide(cell)) return Ground.KEEP;
+			if (surfaceY + 1 < this.levels.scale(cell.height) || this.protectedSide(cell)) return SlopeCover.KEEP;
 			ground = ValleyCover.ground(cell.fluvialClass, aboveGround.getX(), aboveGround.getZ());
-			if (ground == Ground.ROCK) return Ground.KEEP;
+			if (ground == Ground.ROCK) return SlopeCover.KEEP;
 			if (ground == Ground.KEEP) ground = Ground.DIRT;
 		} else {
 			ground = this.at(aboveGround.getX(), aboveGround.getZ(), cell);
 			// Only exposed rock can regain soil. Existing turf, dirt and scree keep their own rules.
 			coverRock = hill && (soil ? ground == Ground.ROCK : !ordinary || ground != Ground.SCREE);
-			if (!coverRock && (ground == Ground.KEEP || !soil && ground != Ground.SCREE)) return Ground.KEEP;
+			if (!coverRock && (ground == Ground.KEEP || !soil && ground != Ground.SCREE)) return SlopeCover.KEEP;
 		}
-		Holder<Biome> biome = biomeAtTop.get();
-		if (spares(biome) || (side || apron(cell)) && biome.is(Biomes.ERODED_BADLANDS)) return Ground.KEEP;
+		Holder<Biome> biome = writer == null ? known : (writer.biome = writer.biomeAtTop.get());
+		if (biome == null) return null;
+		if (spares(biome) || (side || apron(cell)) && biome.is(Biomes.ERODED_BADLANDS)) return SlopeCover.KEEP;
 		// A biome can supply its own bare rock. Erodible soil follows the slope in every biome.
 		if ((bare || coverRock && !soil)
-				&& biome.unwrapKey().filter(key -> "minecraft".equals(key.location().getNamespace())).isEmpty()) return Ground.KEEP;
+				&& !biome.is(key -> "minecraft".equals(key.location().getNamespace()))) return SlopeCover.KEEP;
 		if (coverRock) {
 			if (!biome.is(Biomes.ERODED_BADLANDS) && !snowy(top, biome, aboveGround)) {
-				return slope.choose(cell, aboveGround, soil && !top.is(Blocks.COARSE_DIRT));
+				return SlopeCover.choose(cell, aboveGround, soil && !top.is(Blocks.COARSE_DIRT), this.slopeSeed, this.levels.worldHeight);
 			}
-			if (!soil) return Ground.KEEP;
+			if (!soil) return SlopeCover.KEEP;
 		}
 		boolean needsMildGround = this.phacelle || !this.baresSnowyGround || ground == Ground.DIRT || side || riverBank(cell) || apron(cell);
-		return needsMildGround && snowy(top, biome, aboveGround) ? Ground.KEEP : ground;
+		return needsMildGround && snowy(top, biome, aboveGround) ? SlopeCover.KEEP : SlopeCover.ordinary(ground);
 	}
 
 	/**
@@ -185,11 +186,11 @@ public final class SurfaceErosion {
 	 * @return never null
 	 */
 	public Ground at(int blockX, int blockZ, Cell cell) {
-		if ((cell.fluvialFlags & Cell.BLUFF) != 0) return Ground.KEEP;
+		var bank = RiverCover.bank(cell);
+		if (bank == RiverCover.Bank.FACE || apron(cell) && bank != RiverCover.Bank.APRON) return Ground.KEEP;
 		if (side(cell)) return this.protectedSide(cell) ? Ground.KEEP : ValleyCover.ground(cell.fluvialClass, blockX, blockZ);
 		if (ledge(cell) || this.shaped(cell)) return Ground.KEEP;
-		// The valley section already identified the deposit. Its stones use the same palette as a slide.
-		if (apron(cell)) return Ground.SCREE;
+		if (bank == RiverCover.Bank.APRON) return this.levels.riverFaceCover ? ValleyCover.apron(cell, blockX, blockZ) : Ground.SCREE;
 		if (this.phacelle && this.screeOnSlope(cell, blockX, blockZ)) return Ground.SCREE;
 		if (rock(this.config, this.random, cell, blockX, blockZ)) return Ground.ROCK;
 		if (!this.phacelle && dropletScree(this.config, this.random, cell, blockX, blockZ)) return Ground.SCREE;
@@ -263,9 +264,8 @@ public final class SurfaceErosion {
 		var cell = new Cell();
 		var pos = new BlockPos.MutableBlockPos();
 		var above = new BlockPos.MutableBlockPos();
-		Supplier<Holder<Biome>> biomeAtTop = () -> biomes.getBiome(pos);
-		SlopeCover slope = this.slopeColumn();
-		boolean readRock = this.phacelle || slope != null || this.context.fluvialOverlay() != null;
+		var writer = new Writer(chunk, pos, above, () -> biomes.getBiome(pos));
+		boolean readRock = this.phacelle || this.slopeCover || this.context.fluvialOverlay() != null;
 		for (int x = 0; x < CHUNK; x++) {
 			for (int z = 0; z < CHUNK; z++) {
 				int blockX = chunkPos.getBlockX(x), blockZ = chunkPos.getBlockZ(z);
@@ -277,69 +277,145 @@ public final class SurfaceErosion {
 						&& !(this.phacelle && (top.is(BlockTags.DIRT) || top.is(Blocks.GRAVEL)))) continue;
 				terrain.read(x, z, cell);
 				above.set(blockX, surfaceY + 1, blockZ);
-				this.applyColumn(chunk, cell, pos, above, top, biomeAtTop, stone, slope);
+				this.applyColumn(writer, cell, top, stone);
 			}
 		}
 	}
 
-	// The last replacement can turn a solid seal under gravel into more gravel over a cave.
-	private static void supportBank(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int top, BlockState stone) {
-		int y = top;
-		BlockState state = chunk.getBlockState(pos.setY(y));
-		while (state.getBlock() instanceof FallingBlock && y > chunk.getMinBuildHeight()) {
-			state = chunk.getBlockState(pos.setY(--y));
+	/** The reusable cursor of the writing pass. Prediction never creates or keeps one. */
+	static final class Writer implements IntFunction<BlockState> {
+		final ChunkAccess chunk;
+		final BlockPos.MutableBlockPos pos;
+		private final BlockPos above;
+		private final Supplier<Holder<Biome>> biomeAtTop;
+		private Holder<Biome> biome;
+
+		Writer(ChunkAccess chunk, BlockPos.MutableBlockPos pos, BlockPos above, Supplier<Holder<Biome>> biomeAtTop) {
+			this.chunk = chunk;
+			this.pos = pos;
+			this.above = above;
+			this.biomeAtTop = biomeAtTop;
 		}
-		if (y < top && FallingBlock.isFree(state)) chunk.setBlockState(pos.setY(y + 1), stone, false);
+
+		@Override public BlockState apply(int depth) {
+			return this.chunk.getBlockState(this.pos.setY(this.above.getY() - 1 - depth));
+		}
+	}
+
+	/**
+	 * The top block after surface erosion, for a caller on either side without a world or a chunk.
+	 * Any number of threads may ask. No argument is changed or retained.
+	 *
+	 * @param finished the finished cell from the terrain tile
+	 * @param aboveGround world block position one above the ground, as for {@link #ground}. This is the snow-line sample.
+	 * @param rules the ground block one below aboveGround as left by surface rules, before erosion
+	 * @param biome the biome at the ground block
+	 * @param above the state at aboveGround, including air
+	 * @param stone the world's default stone
+	 * @param below original states at positive depths in blocks from the ground. A falling bank may ask for 1,
+	 *              and rock without beds may ask for 3 through 31. May be null or answer null for missing data.
+	 * @return the resulting state, rules itself for untouched ground, or null if a needed input is missing
+	 */
+	public @Nullable BlockState surfaceAt(Cell finished, BlockPos aboveGround, BlockState rules, @Nullable Holder<Biome> biome,
+			@Nullable BlockState above, @Nullable BlockState stone, @Nullable IntFunction<BlockState> below) {
+		if (rules == null) return null;
+		// WORLD_SURFACE_WG selects the uppermost non-air block, including snow and water.
+		if (above != null && !above.isAir()) return rules;
+		if (finished == null || aboveGround == null) return null;
+		return this.surfaceAt(finished, aboveGround, rules, biome, above, stone, below, null);
 	}
 
 	void applyColumn(ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, BlockPos above, BlockState top,
 			Supplier<Holder<Biome>> biomeAtTop, BlockState stone) {
-		this.applyColumn(chunk, cell, pos, above, top, biomeAtTop, stone, this.slopeColumn());
+		this.applyColumn(new Writer(chunk, pos, above, biomeAtTop), cell, top, stone);
 	}
 
-	private void applyColumn(ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, BlockPos above, BlockState top,
-			Supplier<Holder<Biome>> biomeAtTop, BlockState stone, @Nullable SlopeCover slope) {
-		int surfaceY = pos.getY();
-		Ground ground = this.ground(cell, top, biomeAtTop, above, slope);
-		if (ground == Ground.KEEP) return;
-		boolean hill = slope != null && slope.selected();
-		if ((this.phacelle || side(cell) || apron(cell) || hill) && chunk.getBlockState(above).is(Blocks.SNOW)) return;
-		if (hill) {
-			slope.apply(chunk, pos, top, this.beds, stone);
-			return;
+	private void applyColumn(Writer writer, Cell cell, BlockState top, BlockState stone) {
+		this.surfaceAt(cell, writer.above, top, null, null, stone, writer, writer);
+	}
+
+	private @Nullable BlockState surfaceAt(Cell cell, BlockPos aboveGround, BlockState top, @Nullable Holder<Biome> biome,
+			@Nullable BlockState above, @Nullable BlockState stone, @Nullable IntFunction<BlockState> below, @Nullable Writer writer) {
+		SlopeCover cover = this.cover(cell, top, biome, aboveGround, writer);
+		if (cover == null) return null;
+		if (cover == SlopeCover.KEEP || cover == SlopeCover.OUTCROP && exposedRock(top)) return top;
+		if (writer == null && above == null) return null;
+		if (this.phacelle || side(cell) || apron(cell) || cover.selected()) {
+			if (writer != null) above = writer.chunk.getBlockState(aboveGround);
+			if (above.is(Blocks.SNOW)) return top;
 		}
-		switch (ground) {
-			case KEEP -> {}
-			case ROCK -> this.expose(chunk, pos, surfaceY, stone);
+		if (cover.selected()) return cover.surfaceAt(aboveGround, top, this.beds, stone, writer);
+
+		int y = aboveGround.getY() - 1;
+		int x = aboveGround.getX(), z = aboveGround.getZ();
+		BlockState material;
+		switch (cover.ground) {
+			case ROCK -> material = this.expose(writer, aboveGround, stone, below);
 			case DIRT -> {
-				if (side(cell) && exposedRock(top)) {
-					ColumnDecorator.replaceSolid(chunk, pos, dirtOn(cell, top, pos.getX(), pos.getZ()));
-					for (int below = 1; below < SOIL_BLOCKS; below++) {
-						if (!exposedRock(chunk.getBlockState(pos.setY(surfaceY - below)))) break;
-						ColumnDecorator.replaceSolid(chunk, pos, Blocks.DIRT.defaultBlockState());
+				material = dirtOn(cell, top, x, z);
+				if (writer != null) {
+					if (side(cell) && exposedRock(top)) {
+						ColumnDecorator.replaceSolid(writer.chunk, writer.pos, material);
+						for (int d = 1; d < SOIL_BLOCKS; d++) {
+							if (!exposedRock(writer.apply(d))) break;
+							ColumnDecorator.replaceSolid(writer.chunk, writer.pos, Blocks.DIRT.defaultBlockState());
+						}
+					} else if (material != top) {
+						ColumnDecorator.fillDownSolid(writer.chunk, writer.pos, y, y - DIRT_BLOCKS, material);
 					}
-				} else layDirt(chunk, pos, surfaceY, top);
+				}
 			}
 			case SCREE -> {
-				Holder<Biome> biome = biomeAtTop.get();
-				if (this.phacelle) {
-					// Only the top two blocks of exposed beds receive the deposit.
-					if (top.is(RTFBlockTags.ERODIBLE) && !exposedRock(top)) {
-						if (rock(this.config, this.random, cell, pos.getX(), pos.getZ())) this.expose(chunk, pos, surfaceY, stone);
-						else if (dirt(this.config, this.random, cell, pos.getX(), pos.getZ())) layDirt(chunk, pos, surfaceY, top);
+				if (writer != null) {
+					biome = writer.biome;
+					if (this.phacelle) {
+						if (top.is(RTFBlockTags.ERODIBLE) && !exposedRock(top)) {
+							if (rock(this.config, this.random, cell, x, z)) this.expose(writer, aboveGround, stone, below);
+							else if (dirt(this.config, this.random, cell, x, z)) layDirt(writer.chunk, writer.pos, y, top);
+						}
+					} else if (dirt(this.config, this.random, cell, x, z) && !snowy(top, biome, aboveGround)) {
+						layDirt(writer.chunk, writer.pos, y, top);
 					}
-				} else if (dirt(this.config, this.random, cell, pos.getX(), pos.getZ()) && !snowy(top, biome, above)) {
-					layDirt(chunk, pos, surfaceY, top);
 				}
-				layScree(chunk, pos, surfaceY, this.screeAt(cell, top, biome, above));
+				material = this.screeAt(cell, top, biome, aboveGround);
+				if (writer != null) layScree(writer.chunk, writer.pos, y, material);
 			}
+			default -> throw new AssertionError(cover);
 		}
-		if (riverBank(cell) || apron(cell)) supportBank(chunk, pos, surfaceY, stone);
+		boolean bank = riverBank(cell) || apron(cell);
+		if ((writer == null || bank) && (top.isAir() || !top.getFluidState().isEmpty())) material = top;
+		if (material == null || !bank) return material;
+		return this.supportBank(writer, y, material, stone, below, cover.ground != Ground.DIRT || material != top);
 	}
 
-	private void expose(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int surfaceY, BlockState stone) {
-		if (this.beds != null) exposeBeds(chunk, pos, surfaceY, this.beds);
-		else exposeRock(chunk, pos, surfaceY, this.plainStone ? stone : null);
+	// A column of gravel over a cave needs one solid block. Only a gap immediately below can change the top.
+	private @Nullable BlockState supportBank(@Nullable Writer writer, int top, BlockState material, @Nullable BlockState stone,
+			@Nullable IntFunction<BlockState> below, boolean coversSecond) {
+		int min = writer == null ? this.minY : writer.chunk.getMinBuildHeight();
+		int depth = 0;
+		BlockState state = material;
+		while (state.getBlock() instanceof FallingBlock && top - depth > min) {
+			if (writer == null && depth > 0) return material;
+			if (below == null || (state = below.apply(++depth)) == null) return null;
+			// A solid second block would have received the same falling material in the writing pass.
+			if (writer == null && coversSecond && !state.isAir() && state.getFluidState().isEmpty()) return material;
+		}
+		if (depth > 0 && FallingBlock.isFree(state)) {
+			if (writer != null) writer.chunk.setBlockState(writer.pos.setY(top - depth + 1), stone, false);
+			if (depth == 1) return stone;
+		}
+		return material;
+	}
+
+	private @Nullable BlockState expose(@Nullable Writer writer, BlockPos above, @Nullable BlockState stone,
+			@Nullable IntFunction<BlockState> below) {
+		int y = above.getY() - 1;
+		if (this.beds != null) {
+			int shift = this.beds.shift(above.getX(), above.getZ());
+			if (writer != null) exposeBeds(writer.chunk, writer.pos, y, this.beds, shift);
+			return this.beds.at(shift + y);
+		}
+		return exposeRock(writer == null ? null : writer.chunk, writer == null ? null : writer.pos, y, this.plainStone, stone, below);
 	}
 
 	private static boolean screeSurface(BlockState top) {
@@ -441,22 +517,28 @@ public final class SurfaceErosion {
 
 	/** Lifts the uppermost rock below the soil to the top, as {@code instead} unless that is null. Without rock in reach it is gravel. */
 	static void exposeRock(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int surfaceY, @Nullable BlockState instead) {
+		exposeRock(chunk, pos, surfaceY, instead != null, instead, null);
+	}
+
+	private static @Nullable BlockState exposeRock(@Nullable ChunkAccess chunk, @Nullable BlockPos.MutableBlockPos pos, int surfaceY,
+			boolean plain, @Nullable BlockState stone, @Nullable IntFunction<BlockState> below) {
 		int depth = SEARCH_BLOCKS;
 		BlockState material = Blocks.GRAVEL.defaultBlockState();
-		for (int below = SOIL_BLOCKS; below < SEARCH_BLOCKS; below++) {
-			BlockState state = chunk.getBlockState(pos.setY(surfaceY - below));
+		for (int d = SOIL_BLOCKS; d < SEARCH_BLOCKS; d++) {
+			BlockState state = chunk != null ? chunk.getBlockState(pos.setY(surfaceY - d)) : below == null ? null : below.apply(d);
+			if (state == null) return null;
 			if (state.is(RTFBlockTags.ROCK)) {
-				material = instead == null ? state : instead;
-				depth = below + 1;
+				material = plain ? stone : state;
+				depth = d + 1;
 				break;
 			}
 		}
-		ColumnDecorator.fillDownSolid(chunk, pos, surfaceY, surfaceY - depth, material);
+		if (chunk != null) ColumnDecorator.fillDownSolid(chunk, pos, surfaceY, surfaceY - depth, material);
+		return material;
 	}
 
 	/** Puts the bed of each height in place of the soil, from the top down to the uppermost rock below it. */
-	private static void exposeBeds(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int surfaceY, RockBeds beds) {
-		int shift = beds.shift(pos.getX(), pos.getZ());
+	private static void exposeBeds(ChunkAccess chunk, BlockPos.MutableBlockPos pos, int surfaceY, RockBeds beds, int shift) {
 		for (int below = 0; below < SEARCH_BLOCKS; below++) {
 			pos.setY(surfaceY - below);
 			if (below >= SOIL_BLOCKS && chunk.getBlockState(pos).is(RTFBlockTags.ROCK)) return;

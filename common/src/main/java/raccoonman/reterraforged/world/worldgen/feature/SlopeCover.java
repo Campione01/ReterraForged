@@ -5,7 +5,6 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
 import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
@@ -14,23 +13,35 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion.Ground;
 import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 
-/** Cover between outcrops on steep ground. The caller reuses one column at a time. */
-final class SlopeCover {
+/** Immutable surface choices. Only the four hillside variants replace a bounded layer of soil. */
+enum SlopeCover {
+	KEEP(Ground.KEEP, 0, null), ROCK(Ground.ROCK, 0, null), DIRT(Ground.DIRT, 0, null), SCREE(Ground.SCREE, 0, null),
+	OUTCROP(Ground.ROCK, 4, null), TURF(Ground.DIRT, 3, Blocks.GRASS_BLOCK.defaultBlockState()),
+	EARTH(Ground.DIRT, 2, Blocks.DIRT.defaultBlockState()), COARSE(Ground.DIRT, 2, Blocks.COARSE_DIRT.defaultBlockState());
+
 	// On a plane rising one block per block, Steepness sums 16 blocks and scales by 10.
 	private static final double RISE_SCALE = 160;
-	private final int seed;
-	private final int units;
-	private BlockState cap;
-	private int depth;
+	final Ground ground;
+	private final int depth;
+	private final @Nullable BlockState cap;
 
-	SlopeCover(int seed, int units) {
-		this.seed = seed + 731;
-		this.units = units;
+	SlopeCover(Ground ground, int depth, @Nullable BlockState cap) {
+		this.ground = ground;
+		this.depth = depth;
+		this.cap = cap;
 	}
 
-	boolean begin(Cell cell, BlockState top, int y) {
-		this.depth = 0;
-		if (cell.gradient * this.units < 0.70 * RISE_SCALE || y + 1 < (int) (cell.height * this.units)) return false;
+	static SlopeCover ordinary(Ground ground) {
+		return switch (ground) {
+			case KEEP -> KEEP;
+			case ROCK -> ROCK;
+			case DIRT -> DIRT;
+			case SCREE -> SCREE;
+		};
+	}
+
+	static boolean eligible(Cell cell, BlockState top, int y, int units) {
+		if (cell.gradient * units < 0.70 * RISE_SCALE || y + 1 < (int) (cell.height * units)) return false;
 		if (cell.fluvialLandform != FluvialLandform.NONE && cell.fluvialLandform != FluvialLandform.WALL
 				|| Float.isFinite(cell.fluvialBankBaseHeight) || cell.fluvialGorgeWall || cell.fluvialTerraceLevel != 0
 				|| cell.fluvialRill != null || (cell.fluvialFlags & (Cell.BLUFF | Cell.CREEK_SIDE)) != 0
@@ -54,21 +65,15 @@ final class SlopeCover {
 		return this.depth != 0;
 	}
 
-	Ground choose(Cell cell, BlockPos above, boolean keepTurf) {
-		double rise = cell.gradient * this.units / RISE_SCALE;
-		double exposure = ValleyCover.exposure(this.seed, above.getX(), above.getZ(), 75, cell.height * this.units / 6.5);
+	static SlopeCover choose(Cell cell, BlockPos above, boolean keepTurf, int seed, int units) {
+		double rise = cell.gradient * units / RISE_SCALE;
+		double exposure = ValleyCover.exposure(seed, above.getX(), above.getZ(), 75, cell.height * units / 6.5);
 		double soil = threshold(rise) - exposure;
-		if (soil <= 0) {
-			this.cap = null;
-			this.depth = 4;
-			return Ground.ROCK;
-		}
+		if (soil <= 0) return OUTCROP;
 		// Loose earth borders the rock and collects in hollows. Turf roots in the wider gaps.
-		double fringe = 0.14 + Math.min(0.12, Math.max(0, cell.sediment * this.units));
-		if (soil >= fringe && keepTurf) return Ground.KEEP;
-		this.cap = (soil >= fringe ? Blocks.GRASS_BLOCK : soil < fringe * 0.45 ? Blocks.COARSE_DIRT : Blocks.DIRT).defaultBlockState();
-		this.depth = soil >= fringe ? 3 : 2;
-		return Ground.DIRT;
+		double fringe = 0.14 + Math.min(0.12, Math.max(0, cell.sediment * units));
+		if (soil >= fringe) return keepTurf ? KEEP : TURF;
+		return soil < fringe * 0.45 ? COARSE : EARTH;
 	}
 
 	// Quantiles of the interpolated patch values at approximately 45, 55 and 65 degrees.
@@ -78,22 +83,24 @@ final class SlopeCover {
 		return Math.max(0.06, 0.50 - (rise - 1.43) * (0.36 / 0.715));
 	}
 
-	void apply(ChunkAccess chunk, BlockPos.MutableBlockPos pos, BlockState top, @Nullable RockBeds beds, BlockState stone) {
-		boolean rock = this.cap == null;
-		if (rock && SurfaceErosion.exposedRock(top)) return;
-
-		int y = pos.getY();
-		int shift = rock && beds != null ? beds.shift(pos.getX(), pos.getZ()) : 0;
-		for (int below = 0; below < this.depth; below++) {
-			BlockState present = below == 0 ? top : chunk.getBlockState(pos.setY(y - below));
-			if (below > 0 && !natural(present) && !present.is(Blocks.SAND) && !present.is(Blocks.CLAY)) break;
-			BlockState material;
-			if (rock) {
-				material = beds == null ? stone : beds.at(shift + y - below);
-			} else {
-				material = below == 0 ? this.cap : Blocks.DIRT.defaultBlockState();
+	/** Without a writer only the surface is needed. A column's shift is the same at every depth. */
+	@Nullable BlockState surfaceAt(BlockPos above, BlockState top, @Nullable RockBeds beds, @Nullable BlockState stone,
+			@Nullable SurfaceErosion.Writer writer) {
+		boolean rock = this == OUTCROP;
+		int y = above.getY() - 1;
+		int shift = rock && beds != null ? beds.shift(above.getX(), above.getZ()) : 0;
+		BlockState surface = rock ? (beds == null ? stone : beds.at(shift + y)) : this.cap;
+		if (writer != null) {
+			var chunk = writer.chunk;
+			var pos = writer.pos;
+			if (surface != top) chunk.setBlockState(pos, surface, false);
+			for (int below = 1; below < this.depth; below++) {
+				BlockState present = chunk.getBlockState(pos.setY(y - below));
+				if (!natural(present) && !present.is(Blocks.SAND) && !present.is(Blocks.CLAY)) break;
+				BlockState material = rock ? (beds == null ? stone : beds.at(shift + y - below)) : Blocks.DIRT.defaultBlockState();
+				if (material != present) chunk.setBlockState(pos, material, false);
 			}
-			if (material != present) chunk.setBlockState(pos, material, false);
 		}
+		return surface;
 	}
 }

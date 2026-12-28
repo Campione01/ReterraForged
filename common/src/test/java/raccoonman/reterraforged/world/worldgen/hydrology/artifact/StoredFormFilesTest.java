@@ -649,6 +649,8 @@ class StoredFormFilesTest {
 			"RiverFans.java:STREAM_BLOCKS", "RiverFans.java:LEAST_RADIUS", "RiverFans.java:GREATEST_RADIUS", "RiverFans.java:GREATEST_HEIGHT",
 			// Candidate distances and angles in the fixed order in which a tributary tries them.
 			"CourseAngles.java:RUNS", "CourseAngles.java:TANGENTS", "CourseAngles.java:LAST",
+			// Guided joins only iterate these private tables of approach lengths and headings.
+			"JoinGuide.java:LEADS", "JoinGuide.java:HEADINGS", "JoinGuide.java:LAST",
 			// The lake contour builds its spline weights once for twelve fixed offsets, independent of every lake.
 			"LakeBasin.java:WEIGHTS",
 			// The empty list of a mask without regained shore: it has no element to change.

@@ -34,6 +34,14 @@ final class RiverVegetation {
 				if (CreekCover.special(cell)) CreekCover.plant(p, x, z, cell);
 				continue;
 			}
+			if (ColumnClass.place(cell.fluvialClass) == ColumnClass.PLACE_BAR) {
+				int part = ColumnClass.middleBar(cell.fluvialClass);
+				// Wooded soil follows the original belt and shrub rules. Its wet rim still carries cane.
+				if (part != 0 && (part == ColumnClass.BAR_RIM || (cell.fluvialReach & RiverDeposit.WOODED) == 0)) {
+					if (p.context.levels.riverFaceCover && !RiverCover.wet(cell)) middleBar(p, x, z, part);
+					continue;
+				}
+			}
 			if (!p.group(x, z) || RiverPlants.bare(cell)) continue;
 			if (cell.fluvialClass == 0 && !RiverDeposit.shore(cell.fluvialReach)) continue;
 			if (RiverDeposit.tuft(cell.fluvialReach, cell.fluvialGrowth)) {
@@ -142,16 +150,33 @@ final class RiverVegetation {
 		return cell.biome == BiomeType.DESERT || (cell.fluvialReach & (RiverDeposit.DESERT | RiverDeposit.DRY)) != 0;
 	}
 
+	// On a bar the stored part replaces the bank belt. Reject bare patches before consulting the biome.
+	private static void middleBar(RiverPlants.Patch p, int x, int z, int part) {
+		boolean rim = part == ColumnClass.BAR_RIM;
+		if (!rim && part != ColumnClass.BAR_CORE && part != ColumnClass.BAR_TURF_MIX) return;
+		double cluster = ValueNoise.at(p.seed + 33, x / 5.0, z / 5.0);
+		if (cluster < 0.22 || ValueNoise.at(p.seed + 7, x, z) >= (rim ? cluster : 0.55 * cluster)) return;
+		int y = p.floor(x, z);
+		BlockState soil = p.state(x, y, z);
+		if (rim) {
+			if ((p.earth(soil) || soil.is(BlockTags.SAND)) && p.state(x, y + 1, z).isAir() && !p.cold(x, z)
+					&& reeds(p, x, y, z, soil, 1 + (int) (3 * ValueNoise.at(p.seed + 113, x, z)))) p.reeds++;
+		} else if (soil.is(Blocks.GRASS_BLOCK) && p.state(x, y + 1, z).isAir() && !p.unsuitable(x, z, true)) {
+			double species = ValueNoise.at(p.seed + 97, x / 3.0, z / 3.0);
+			if (herb(p, x, y, z, species < 0.55 ? Blocks.SHORT_GRASS : Blocks.TALL_GRASS)) p.plants++;
+		}
+	}
+
 	static void bank(RiverPlants.Patch p, int x, int z, Cell cell, double cluster, double draw) {
 		int y = p.floor(x, z);
 		BlockState soil = p.state(x, y, z);
 		boolean dirt = p.earth(soil);
 		if ((!dirt && !soil.is(BlockTags.SAND)) || !p.state(x, y + 1, z).isAir() || p.cold(x, z)) return;
-		boolean arid = desert(cell);
 		if (ColumnClass.band(cell.fluvialClass) == ColumnClass.BAND_WET_EDGE) {
 			if (draw < cluster && reeds(p, x, y, z, soil, 1 + (int) (3 * ValueNoise.at(p.seed + 113, x, z)))) p.reeds++;
 			return;
 		}
+		boolean arid = desert(cell);
 		if (arid && (!dirt || (cell.fluvialReach & RiverDeposit.LOW) == 0 || (cell.fluvialReach & RiverDeposit.DRY) != 0)) {
 			if (draw < 0.07 * cluster && herb(p, x, y, z, Blocks.DEAD_BUSH)) p.plants++;
 			return;

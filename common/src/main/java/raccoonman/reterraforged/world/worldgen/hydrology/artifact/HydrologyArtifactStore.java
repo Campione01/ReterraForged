@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -60,6 +62,7 @@ public final class HydrologyArtifactStore {
 	private final HydrologyArtifactStore stagingOwner;
 	private final AtomicReplacement replacement;
 	private final HydrologyPreviewCache previewCache;
+	private final @Nullable MessageDigest requiredReadDigest;
 	private final ConcurrentMap<ArtifactKey, CompletableFuture<?>> inFlight = new ConcurrentHashMap<>();
 	private Set<String> pins = Set.of();
 
@@ -91,6 +94,18 @@ public final class HydrologyArtifactStore {
 
 	private HydrologyArtifactStore(Path directory, ArtifactLimits limits, ArtifactCompressionRegistry compressions, CompressionCodec preferredCodec,
 		Mode mode, HydrologyArtifactStore stagingOwner, AtomicReplacement replacement) throws IOException {
+		this(directory, limits, compressions, preferredCodec, mode, stagingOwner, replacement, null);
+	}
+
+	/** A private reader for a single vector validation. Hash the exact serialized bytes supplied to the decoder. */
+	public HydrologyArtifactStore digestingRequiredRead(MessageDigest digest) throws IOException {
+		return new HydrologyArtifactStore(this.directory, this.limits, this.compressions, this.preferredCodec, Mode.WORLD, null,
+			this.replacement, digest);
+	}
+
+	private HydrologyArtifactStore(Path directory, ArtifactLimits limits, ArtifactCompressionRegistry compressions, CompressionCodec preferredCodec,
+		Mode mode, HydrologyArtifactStore stagingOwner, AtomicReplacement replacement, @Nullable MessageDigest requiredReadDigest) throws IOException {
+		this.requiredReadDigest = requiredReadDigest;
 		if (directory == null || limits == null || compressions == null || preferredCodec == null || mode == null) {
 			throw new IllegalArgumentException("Artifact store configuration cannot be null");
 		}
@@ -331,7 +346,8 @@ public final class HydrologyArtifactStore {
 		Path path = this.path(key);
 		if (!Files.isRegularFile(path)) throw new RequiredArtifactException("Required artifact is missing: " + key.fileName());
 		try (InputStream input = Files.newInputStream(path)) {
-			T value = ArtifactStreams.read(input, key, this.compressions, this.limits, serializer, requiredCodec, cancelled);
+			InputStream source = this.requiredReadDigest == null ? input : new DigestInputStream(input, this.requiredReadDigest);
+			T value = ArtifactStreams.read(source, key, this.compressions, this.limits, serializer, requiredCodec, cancelled);
 			this.markUsed(key);
 			return value;
 		} catch (RequiredArtifactException exception) {

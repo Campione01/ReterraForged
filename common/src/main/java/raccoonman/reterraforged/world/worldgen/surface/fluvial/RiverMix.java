@@ -17,6 +17,7 @@ enum RiverMix {
 	GULLY(72, Blocks.GRASS_BLOCK, Blocks.COARSE_DIRT),
 	MEADOW(70, Blocks.MUD, Blocks.CLAY),
 	OASIS(16, Blocks.DIRT, Blocks.GRASS_BLOCK),
+	CLOSED_TURF(5, Blocks.DIRT, Blocks.GRASS_BLOCK),
 	LOW_HOLLOW(36, Blocks.MUD, null),
 	HOLLOW(25, Blocks.MUD, null),
 	WADI(72, Blocks.SAND, Blocks.GRAVEL),

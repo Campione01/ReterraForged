@@ -80,6 +80,14 @@ final class ValleySides {
         // The hillside has a grade of its own. Both the incision and its derivative
         // vanish at the rim so the section meets that grade.
         double cut = taper(surface - target, edge, reach);
+        if (r.rp.looseBanks && hard < 0.5 && edge < 20 && width >= 8) {
+            double hill = surface - strength * cut;
+            double loose = LooseBank.target(r, q, window.nearestT, x, z, width, edge, plane, hill, strength);
+            if (loose < hill) {
+                cut = Math.max(surface - hill, taper(surface - loose, edge, reach));
+                strength = 1;
+            }
+        }
         out.sideShare = Math.min(1, strength);
         out.sideWide = cut;
         // The remaining reach includes the bank zone of every overlapping stream.

@@ -680,6 +680,50 @@ class SealedWorldImportTest {
 	}
 
 	@Test
+	void savedPreflightPassesItsVectorCheckToOnlyTheNextOpen(@TempDir Path directory) throws Exception {
+		var request = request(directory.resolve("world"));
+		request.preset().fluvialErosion().worldPolicy = FluvialWorldPolicy.FOLLOWS_EXPLORATION;
+		var bundle = export(directory, request, FluvialTransportIdentities.active(request), OWNED_BOX);
+		loader(bundle).verify(request);
+		var log = new ArrayList<String>();
+		var saved = new WorldFluvialRepositoryLoader(ignored -> fail("must not reimport"), 2, log::add, ignored -> {});
+		var live = new FluvialOverlayRequest(request.worldRoot(), ResourceManager.Empty.INSTANCE, DIMENSION, SEED,
+			request.preset(), TestContexts.noise(request.preset()));
+		saved.verify(live);
+		try (var session = saved.open(live).session()) {
+			assertTrue(log.stream().anyMatch(s -> s.endsWith("reusedVectorChecks=1")), log::toString);
+		}
+		log.clear();
+		try (var session = saved.open(live).session()) {
+			assertTrue(log.stream().noneMatch(s -> s.contains("reusedVectorChecks")));
+		}
+	}
+
+	@Test
+	void savedPreflightCannotHideACorruptVectorWithTheSameLengthAndTime(@TempDir Path directory) throws Exception {
+		var request = request(directory.resolve("world"));
+		request.preset().fluvialErosion().worldPolicy = FluvialWorldPolicy.FOLLOWS_EXPLORATION;
+		var bundle = export(directory, request, FluvialTransportIdentities.active(request), OWNED_BOX);
+		loader(bundle).verify(request);
+		var saved = forbiddenBundle("a changed store must not reimport");
+		var live = new FluvialOverlayRequest(request.worldRoot(), ResourceManager.Empty.INSTANCE, DIMENSION, SEED,
+			request.preset(), TestContexts.noise(request.preset()));
+		saved.verify(live);
+		String name = readBundleMetadata(bundle).manifest().islands().getFirst().vectors().key().fileName();
+		var path = LandmassStore.directory(storeRoot(request)).resolve(name);
+		var stamp = Files.getLastModifiedTime(path);
+		byte[] bytes = Files.readAllBytes(path);
+		bytes[bytes.length - 1] ^= 1;
+		Files.write(path, bytes);
+		Files.setLastModifiedTime(path, stamp);
+		var before = snapshot(directory);
+		var failure = assertThrows(FluvialOverlayUnavailableException.class, () -> saved.open(live));
+		assertEquals(Reason.CORRUPT, failure.reason());
+		assertTrue(failure.getMessage().contains(name), failure::getMessage);
+		assertEquals(before, snapshot(directory));
+	}
+
+	@Test
 	void fixedImportUsesOnlySeededCoverageAndRestartNeverConsultsTheBundle(@TempDir Path directory) throws Exception {
 		var request = request(directory.resolve("world"));
 		var identity = FluvialTransportIdentities.active(request);
@@ -1269,7 +1313,7 @@ class SealedWorldImportTest {
 		}
 	}
 
-	private static byte[] withAlternateDeflateLevel(byte[] original) {
+	static byte[] withAlternateDeflateLevel(byte[] original) {
 		byte[] alternate = original.clone();
 		int payloadStart = ArtifactStreams.HEADER_BYTES;
 		int cmf = Byte.toUnsignedInt(alternate[payloadStart]);

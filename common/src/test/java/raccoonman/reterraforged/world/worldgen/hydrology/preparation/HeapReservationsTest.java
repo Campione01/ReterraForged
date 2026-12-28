@@ -383,6 +383,86 @@ class HeapReservationsTest {
 	}
 
 	@Test
+	void restoreChecksTheWholeGrowthAndAllCurrentGrantsBesideTheReserve() {
+		long max = 1000 * MIB, fixed = 350 * MIB;
+		var clock = new AtomicLong();
+		var account = new HeapReservations(new AdmissionCollector(clock::get, () -> {}), () -> clock.getAndAdd(SECOND), max, () -> max);
+		try (var solve = account.open()) {
+			solve.admitSolve(600 * MIB, 600 * MIB, 0, 0, max, NOTHING);
+			HeapReservations.Shortage shortage;
+			try (var lookup = account.open()) {
+				lookup.admit(100 * MIB, 100 * MIB, max, NOTHING);
+				shortage = assertThrows(HeapReservations.Shortage.class,
+					() -> lookup.admitFlood(fixed, 350 * MIB, 50 * MIB, max, NOTHING));
+			}
+			assertEquals(300 * MIB, shortage.required());
+			assertEquals(400 * MIB, shortage.need().bytes());
+			var raw = new AtomicLong(fixed);
+			var restore = new HeapReservations.Restore(fixed, raw::get, () -> true, null);
+			solve.admitSolve(400 * MIB, 400 * MIB, 0, 0, max, NOTHING);
+			try (var later = account.open()) {
+				later.admit(MIB, MIB, max, NOTHING);
+				assertFalse(account.awaitRoom(shortage, () -> false, 2 * SECOND, wait -> wait.getAsBoolean(), restore));
+			}
+			assertFalse(account.awaitRoom(shortage, () -> false, 2 * SECOND, wait -> wait.getAsBoolean(),
+				new HeapReservations.Restore(400 * MIB + 1, () -> max, () -> true, null)), "the fixed need can be larger");
+			raw.decrementAndGet();
+			assertFalse(account.awaitRoom(shortage, () -> false, 2 * SECOND, wait -> wait.getAsBoolean(), restore), "raw reading short");
+			raw.incrementAndGet();
+			assertFalse(account.awaitRoom(shortage, () -> true, 2 * SECOND, wait -> wait.getAsBoolean(), restore));
+			assertFalse(account.awaitRoom(shortage, () -> false, SECOND, wait -> wait.getAsBoolean(), restore), "deadline wins over room");
+			assertTrue(account.awaitRoom(shortage, () -> false, 2 * SECOND, wait -> wait.getAsBoolean(), restore));
+			assertEquals(400 * MIB, account.reserved(), "waking grants nothing");
+		}
+	}
+
+	@Test
+	void restoreLogEndsOnceOnCloseTimeoutOrCancellation() {
+		for (String reason : java.util.List.of("blockers closed", "timeout", "cancelled")) {
+			var heap = new PlayHeap(1000 * MIB);
+			var account = heap.account;
+			var events = new ArrayList<String>();
+			try (var solve = account.open()) {
+				solve.admitSolve(700 * MIB, 700 * MIB, 0, 0, 1000 * MIB, NOTHING);
+				var shortage = account.refusal(0, 200 * MIB, 800 * MIB, NOTHING);
+				var restore = new HeapReservations.Restore(200 * MIB, heap.freeBytes::get, () -> true, new HeapReservations.RestoreLog() {
+					@Override public void restoreWaiting(long bytes, java.util.List<HeapReservations.Blocker> blockers) {
+						assertFalse(Thread.holdsLock(account));
+						events.add("start");
+						heap.passSeconds(1);
+						if (reason.equals("blockers closed")) solve.close();
+					}
+					@Override public void restoreWaitEnded(long nanos, String cause) {
+						assertFalse(Thread.holdsLock(account));
+						assertEquals(SECOND, nanos);
+						events.add(cause);
+					}
+				});
+				assertEquals(reason.equals("blockers closed"), account.awaitRoom(shortage,
+					() -> !events.isEmpty() && reason.equals("cancelled"), SECOND, wait -> wait.getAsBoolean(), restore));
+				assertEquals(java.util.List.of("start", reason), events);
+			}
+		}
+	}
+
+	@Test
+	void restoreCannotPassAnOpenFloodAmongSolveBlockers() {
+		long max = 1000 * MIB;
+		var clock = new AtomicLong();
+		var account = new HeapReservations(new AdmissionCollector(clock::get, () -> {}), () -> clock.getAndAdd(SECOND), max, () -> max);
+		try (var solve = account.open(); var flood = account.open()) {
+			solve.admitSolve(400 * MIB, 400 * MIB, 0, 0, max, NOTHING);
+			flood.admit(300 * MIB, 300 * MIB, max, NOTHING);
+			var shortage = account.refusal(0, 200 * MIB, 800 * MIB, NOTHING);
+			flood.admit(MIB, MIB, max, NOTHING);
+			var restore = new HeapReservations.Restore(200 * MIB, () -> max, () -> true, null);
+			assertFalse(account.awaitRoom(shortage, () -> false, 2 * SECOND, wait -> wait.getAsBoolean(), restore));
+			flood.close();
+			assertTrue(account.awaitRoom(shortage, () -> false, 2 * SECOND, wait -> wait.getAsBoolean(), restore));
+		}
+	}
+
+	@Test
 	void aRequestThatDoesNotFitAloneIsNotOthersInTheWay() {
 		var reservations = account();
 		var lone = reservations.open();

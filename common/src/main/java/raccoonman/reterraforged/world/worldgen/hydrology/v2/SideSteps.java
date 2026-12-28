@@ -7,6 +7,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /** The original terrain and the provisional cut on each side of a dry face. */
@@ -23,7 +24,9 @@ public final class SideSteps {
     private int[] profiles;
     private Cell[] cells;
     private BitSet changed, banks;
+    private boolean dress;
     private RiverBluffs bluffs;
+    private LakeBasin.Held[] lakes;
     private int minX, minZ, size, index;
     private double units;
 
@@ -40,6 +43,12 @@ public final class SideSteps {
     }
 
     /** Tile composition already supplies all four neighbours. Read them after the last column. */
+    public static SideSteps tile(Object scratch, Cell[] cells, int size, int x, int z, Levels levels) {
+        SideSteps steps = tile(scratch, cells, size, x, z, levels.worldHeight);
+        if (steps != null) steps.dress = levels.riverFaceCover;
+        return steps;
+    }
+
     public static SideSteps tile(Object scratch, Cell[] cells, int size, int x, int z, int units) {
         if (!(scratch instanceof BlockSample out)) return null;
         SideSteps steps = new SideSteps();
@@ -60,6 +69,12 @@ public final class SideSteps {
     // A tile is read in rows. Keep every touched square across the next seven rows.
     static int rowSize(BlockSample out) {
         return out.steps == null || out.steps.cells == null ? 0 : out.steps.size / ChannelWindow.SQUARE + 2;
+    }
+
+    LakeBasin.Held[] lakeRow() {
+        if (cells == null) return null;
+        if (lakes == null) lakes = LakeBasin.row(size);
+        return lakes;
     }
 
     // A scratch may outlive the overlay. Its cached pages depend on every island in the overlay.
@@ -83,9 +98,15 @@ public final class SideSteps {
         }
     }
 
+    static boolean dresses(BlockSample out) {
+        SideSteps steps = out.steps;
+        return steps != null && steps.cells != null ? steps.dress
+            : out.terrainSource != null && out.terrainSource.levels().riverFaceCover;
+    }
+
     /** The bank is measured after exact floors and rills, before any shoulder can move. */
     public static boolean bluff(FluvialReader r, int x, int z, Columns source, BlockSample out, Cell c) {
-        if (!r.rp.valleySides || !RiverBluffs.bank(out, c)) return false;
+        if (!r.rp.valleySides || !RiverBluffs.bank(out, c, dresses(out))) return false;
         SideSteps steps = out.steps;
         if (steps != null && steps.cells != null) {
             if (steps.banks == null) steps.banks = new BitSet(steps.size * steps.size);
@@ -141,7 +162,7 @@ public final class SideSteps {
         if (scratch instanceof BlockSample out && out.steps != null && out.steps.cells != null) {
             SideSteps steps = out.steps;
             if (steps.banks != null) {
-                RiverBluffs.tile(steps.cells, steps.banks, steps.size, steps.minX, steps.minZ, (int) steps.units);
+                RiverBluffs.tile(steps.cells, steps.banks, steps.dress, steps.size, steps.minX, steps.minZ, (int) steps.units);
             }
             if (steps.changed != null) steps.resolve();
             out.steps = null;

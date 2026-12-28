@@ -14,6 +14,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.RelativeMovement;
 import net.minecraft.world.level.portal.DimensionTransition;
 import raccoonman.reterraforged.server.ExplorationHooks;
+import raccoonman.reterraforged.world.worldgen.hydrology.edge.ServerEdge;
 
 @Mixin(ServerPlayer.class)
 class MixinServerPlayerTeleport {
@@ -69,7 +70,7 @@ class MixinServerPlayerTeleport {
 		at = @At("HEAD"), cancellable = true)
 	private void reterraforged$holdDimensionTransfer(DimensionTransition transition, CallbackInfoReturnable<Entity> callback) {
 		ServerPlayer player = (ServerPlayer) (Object) this;
-		raccoonman.reterraforged.world.worldgen.hydrology.edge.ServerEdge.leave(player);
+		if (player.connection instanceof ServerEdge.Owner owner) ServerEdge.teleported(owner);
 		var position = transition.pos();
 		if (ExplorationHooks.holdTeleport(player, transition.newLevel(), position.x(), position.y(), position.z(), true,
 				() -> player.changeDimension(transition) != null)) callback.setReturnValue(null);

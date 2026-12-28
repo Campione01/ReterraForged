@@ -41,7 +41,9 @@ import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
@@ -303,6 +305,105 @@ class FluvialFreezePolicyTest {
 				assertTrue(plan.keepsLiquid(column), "a pool mark cannot freeze a fall");
 				for (byte block : plan.profile(column)) assertNotEquals(WaterPlan.ICE, block);
 			}
+		}
+	}
+
+	private static Levels brookLevels(int rules) {
+		return new Levels(TestContexts.withRules(TestContexts.preset(), rules));
+	}
+
+	@Test
+	void shortPoolsKeepOnlyTheRimAndSnowyBanksKeepTheirSoil() {
+		var old = brookLevels(WorldRules.EXTRA_AIR);
+		var now = brookLevels(WorldRules.RIVER_FACE_COVER);
+		Cell cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler brook = (x, z) -> {
+			cell.reset();
+			if (z < 1 || z == 3 || z == 9 || z > 14) return cell;
+			// Both streams cross the west chunk edge. They have 23 and 24 level columns.
+			int top = x < -5 ? 94 : x < (z < 9 ? 18 : 19) ? 90 : 86;
+			cell.height = now.scale(80) + now.unit * .25F;
+			cell.fluvialWaterLevel = now.scale(top) + now.unit * .25F;
+			cell.fluvialLandform = z < 3 ? FluvialLandform.LAKE : FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialClass = ColumnClass.of(1, ColumnClass.PLACE_POOL, 0, 0);
+			return cell;
+		};
+		var before = FluvialWaterPlanner.plan(old, brook, 0, 0, (x, y, z) -> true);
+		var after = FluvialWaterPlanner.plan(now, brook, 0, 0, (x, y, z) -> true);
+		assertSameGeometry(before, after);
+		assertEquals(WaterPlan.ICE, cap(before, 8, 6));
+		assertEquals(WaterPlan.ICE, cap(after, 8, 1));
+		assertEquals(WaterPlan.ICE, cap(after, 8, 12));
+		for (int z = 4; z <= 8; z++) {
+			boolean rim = z == 4 || z == 8;
+			assertEquals(rim, cap(after, 8, z) == WaterPlan.ICE);
+			assertEquals(!rim, after.keepsLiquid(WaterPlan.column(8, z)));
+		}
+		var sand = Blocks.SAND.defaultBlockState();
+		var rock = Blocks.STONE.defaultBlockState();
+		var snow = Blocks.SNOW_BLOCK.defaultBlockState();
+		FluvialSurfaceRule.ColumnReader bank = (c, x, z) -> {
+			c.biome = x == 2 ? BiomeType.GRASSLAND : BiomeType.TUNDRA;
+			c.fluvialLandform = FluvialLandform.BANK;
+			c.fluvialFlags = Cell.RIVER_SURFACE;
+			c.height = now.scale(95);
+			if (x == 3) c.fluvialReach = RiverDeposit.shore(0, ColumnClass.GRAIN_GRAVEL_SAND);
+		};
+		var face = new FluvialSurfaceRule((x, y, z) -> y == 95 ? snow : sand, rock, null, now, bank);
+		assertSame(snow, face.tryApply(1, 95, 0));
+		assertSame(rock, face.tryApply(1, 91, 0));
+		assertSame(sand, face.tryApply(2, 91, 0));
+		assertSame(sand, face.tryApply(3, 91, 0));
+		assertSame(sand, new FluvialSurfaceRule((x, y, z) -> sand, rock, null, old, bank).tryApply(1, 91, 0));
+	}
+
+	@Test
+	void aFallOnAChunkEdgeOpensATongueOnBothSidesWithoutChangingTheWaterBelow() {
+		var old = brookLevels(WorldRules.EXTRA_AIR);
+		var now = brookLevels(WorldRules.RIVER_FACE_COVER);
+		var snow = FluvialWaterPlacement.freezer(new BiomeManager((x, y, z) -> biomes.getOrThrow(Biomes.FROZEN_RIVER), 0L));
+		Cell cell = new Cell();
+		for (int width : new int[] { 7, 12, 14 }) {
+			FluvialWaterPlanner.ColumnSampler brook = (x, z) -> {
+				cell.reset();
+				if (z < 1 || z > width) return cell;
+				cell.height = now.scale(80) + now.unit * .25F;
+				cell.fluvialWaterLevel = now.scale(x < 0 ? 94 : 90) + now.unit * .25F;
+				cell.fluvialLandform = FluvialLandform.CHANNEL;
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				cell.fluvialReach = (short) (width < 8 ? 0 : RiverDeposit.MEDIUM);
+				// A pool mark ends in the flat. It must neither close the tongue nor split the quiet centre.
+				int place = Math.abs(x) < 8 ? ColumnClass.PLACE_POOL : ColumnClass.PLACE_BED;
+				cell.fluvialClass = ColumnClass.of(1, place, 0, 0);
+				return cell;
+			};
+			boolean uneven = false;
+			for (int minX : new int[] { -16, 0 }) {
+				var before = FluvialWaterPlanner.plan(old, brook, minX, 0, snow);
+				var after = FluvialWaterPlanner.plan(now, brook, minX, 0, snow);
+				assertSameGeometry(before, after);
+				boolean tongue = false;
+				for (int d = 1; d <= 16; d++) {
+					int x = minX < 0 ? 16 - d : d - 1;
+					int open = 0;
+					for (int z = 1; z <= width; z++) {
+						int index = WaterPlan.column(x, z);
+						byte[] a = before.profile(index), b = after.profile(index);
+						for (int y = 0; y < a.length - 1; y++) assertEquals(a[y], b[y]);
+						byte cap = b[b.length - 1];
+						if (width > 12 || d == 1) assertEquals(a[a.length - 1], cap);
+						else if (d > 12) assertEquals(WaterPlan.ICE, cap);
+						else if (d == 3) assertEquals(z == 1 || z == width, cap == WaterPlan.ICE);
+						assertEquals(cap != WaterPlan.ICE, after.keepsLiquid(index));
+						if (cap != WaterPlan.ICE) open++;
+						if (z <= width / 2 && d > 1) uneven |= cap != cap(after, x, width + 1 - z);
+					}
+					tongue |= d >= 5 && open > 0 && open < width - 2;
+				}
+				if (width <= 12) assertTrue(tongue, "a narrower opening before the full sheet");
+			}
+			if (width <= 12) assertTrue(uneven, "the two shelves need not end together");
 		}
 	}
 

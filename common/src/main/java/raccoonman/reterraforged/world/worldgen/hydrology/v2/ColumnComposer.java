@@ -404,6 +404,7 @@ final class ColumnComposer {
             if (sides && support > 0 && window.withinReach()) {
                 window.locateBank(r, x, z, out);
                 ValleySides.shape(r, window, t, x, z, hgt, out);
+                if (rp.headHollows) HeadHollow.shape(r, window, t.flags[nearest], x, z, hgt, out);
             }
             if ((out.shape & VALLEY_SIDE) == 0 || (out.sideShare < 1 || rp.confinedTerrainWrites) && !window.groundOnly()) {
                 window.measureDry(r, x, z, hgt, out);

@@ -57,7 +57,7 @@ final class RiverJoin {
         return result + Planform.smooth(nd / ratio) * (other - result);
     }
 
-    private static int contact(ChannelVectors v, int parent, int end) {
+    static int contact(ChannelVectors v, int parent, int end) {
         int cell = ColumnComposer.channelCell(v, Math.round(v.x[end]), Math.round(v.z[end]));
         if (cell < 0) return -1;
         for (int k = v.cellStart[cell]; k < v.cellStart[cell + 1]; k++) {
