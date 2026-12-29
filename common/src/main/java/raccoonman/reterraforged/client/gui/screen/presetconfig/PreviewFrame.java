@@ -5,6 +5,7 @@ import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 
 /**
  * One picture of a preview: a square of land around a block. A draft has no land yet, only what a READY result knows of the place.
@@ -41,6 +42,11 @@ record PreviewFrame(@Nullable PreviewTerrain.Land land, int centerX, int centerZ
 	/** The world coordinate of the first sample on either axis lies this far before that of the middle. */
 	float origin() {
 		return PreviewTerrain.SIZE * this.sampleScale / 2.0F;
+	}
+
+	/** Where the READY facts of this picture are read. */
+	ReadyPreviewBase.Viewport readyView() {
+		return new ReadyPreviewBase.Viewport(this.centerX - this.origin(), this.centerZ - this.origin(), this.sampleScale, PreviewTerrain.SIZE, PreviewTerrain.SIZE);
 	}
 
 	/** The height a column stands at in the 3D view, as it is painted: a READY column at its solid top, else the tile's surface; NaN without either. */

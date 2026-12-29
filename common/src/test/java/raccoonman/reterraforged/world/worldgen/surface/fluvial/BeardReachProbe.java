@@ -1,14 +1,18 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 
 import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 
+import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.levelgen.Beardifier;
@@ -16,6 +20,7 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
+import raccoonman.reterraforged.compat.beard.ForestCode;
 import raccoonman.reterraforged.compat.hooks.TransformedClass;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -28,6 +33,21 @@ public final class BeardReachProbe {
 	private final int top, y;
 
 	public static void main(String[] args) throws Exception {
+		onAHill(BeardReachProbe::compare);
+	}
+
+	/** The same game after The Twilight Forest has changed the beardifier. */
+	public static final class Forest {
+		public static void main(String[] args) throws Exception {
+			onAHill(BeardReachProbe::compareInTheForest);
+		}
+	}
+
+	private interface Program {
+		void run(BeardReachProbe probe) throws Exception;
+	}
+
+	private static void onAHill(Program program) throws Exception {
 		TestContexts.bootstrapMinecraft();
 		NoiseRowsProbe.registerFunctions();
 		var preset = TestContexts.preset();
@@ -35,7 +55,7 @@ public final class BeardReachProbe {
 		try {
 			var levels = ((RTFRandomState) (Object) game.randomState).generatorContext().levels;
 			var hill = game.lowest(height -> Math.abs(height - levels.water(40)));
-			new BeardReachProbe(game, hill).compare();
+			program.run(new BeardReachProbe(game, hill));
 		} finally {
 			((RTFRandomState) (Object) game.randomState).closeGeneratorContext();
 		}
@@ -49,6 +69,9 @@ public final class BeardReachProbe {
 			}
 		}
 	}
+
+	/** The field that the mod puts into the class, null in the game without it. */
+	private static final Field LIST = Arrays.stream(Beardifier.class.getFields()).filter(field -> field.getName().equals(ForestCode.LIST)).findFirst().orElse(null);
 
 	private BeardReachProbe(NoiseRowsProbe game, ChunkPos hill) {
 		this.game = game;
@@ -90,22 +113,65 @@ public final class BeardReachProbe {
 		assertEquals(this.top, StructureBeard.endOf(NoiseRowsProbe.beard(List.of(), List.of()), this.top));
 	}
 
+	private void compareInTheForest() throws Exception {
+		this.run("no list", Integer.MIN_VALUE, () -> {});
+		this.run("empty list", Integer.MIN_VALUE, () -> TestBeards.forest());
+		this.run("empty list with others", this.y + 24, () -> {
+			TestBeards.forest();
+			TestBeards.moogPiece(this.y, true);
+			TestBeards.yung(this.y + 16, false);
+			TestBeards.road(this.y + 8, false);
+		});
+		int high = this.top - 20;
+		this.run("list", this.top, () -> TestBeards.forest(this.y, high));
+		this.run("list with others", this.top, () -> {
+			TestBeards.forest(high);
+			TestBeards.moogPiece(this.y, false);
+			TestBeards.road(this.y + 8, false);
+		});
+
+		TestBeards.reset();
+		for (var list : List.of(new LookedAt(0, 0), new LookedAt(0, 1), new LookedAt(1, 1))) {
+			var beard = NoiseRowsProbe.beard(List.of(), List.of());
+			LIST.set(beard, list);
+			assertEquals(list.size == 0 ? Integer.MIN_VALUE : this.top, StructureBeard.endOf(beard, this.top), list.toString());
+		}
+		this.run("changed", this.y, () -> TestBeards.road(this.y, true));
+	}
+
+	/** The iterator of the mod's list, wherever it stands. Whoever moves it fails. */
+	private record LookedAt(int place, int size) implements ObjectListIterator<DensityFunction> {
+		@Override public boolean hasNext() { return this.place < this.size; }
+		@Override public boolean hasPrevious() { return this.place > 0; }
+		@Override public int nextIndex() { return this.place; }
+		@Override public int previousIndex() { return this.place - 1; }
+		@Override public DensityFunction next() { throw new AssertionError("moved on"); }
+		@Override public DensityFunction previous() { throw new AssertionError("moved back"); }
+	}
+
+	private Beardifier beard(Beardifier.Rigid... pieces) throws ReflectiveOperationException {
+		var beard = NoiseRowsProbe.beard(List.of(pieces), List.of());
+		if (TestBeards.forest != null) LIST.set(beard, TestBeards.forest.iterator());
+		return beard;
+	}
+
 	private void run(String name, int expected, Runnable setup, Beardifier.Rigid... pieces) throws Exception {
 		TestBeards.reset();
 		setup.run();
-		var reference = NoiseRowsProbe.beard(List.of(pieces), List.of());
+		var reference = this.beard(pieces);
 		var before = this.game.fill(this.hill, new EveryBlock(reference));
 		int old = TestBeards.questions;
 		assertTrue(old > 0, name);
 
 		TestBeards.reset();
 		setup.run();
-		var beard = NoiseRowsProbe.beard(List.of(pieces), List.of());
+		var beard = this.beard(pieces);
 		if (TestBeards.moogPieces != null) TestBeards.moogPieces.next();
 		int end = StructureBeard.endOf(beard, this.top);
 		if (TestBeards.moogPieces != null) assertTrue(TestBeards.moogPieces.hasNext(), name);
 		assertEquals(expected, end, name);
-		assertTrue(end < this.top);
+		boolean whole = TestBeards.forest != null && !TestBeards.forest.isEmpty();
+		assertEquals(whole, end == this.top, name);
 		boolean changed = name.equals("changed");
 		if (!changed) {
 			for (int y = Math.max(this.game.minY, end); y < this.top; y++) {
@@ -124,6 +190,9 @@ public final class BeardReachProbe {
 			assertInstanceOf(CornerBiomes.class, CornerBiomes.forChunk(new BiomeManager(after, 42L), after));
 		} else if (changed) {
 			assertEquals(old + 256, now);
+		} else if (whole) {
+			assertEquals(old, now, name);
+			assertFalse(after.getBlockState(this.hill.getBlockAt(15, this.top - 20, 15)).isAir(), name);
 		} else {
 			assertEquals(old - (this.top - end) * 256 + 256, now, name);
 		}

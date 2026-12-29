@@ -26,7 +26,7 @@ class SpawnMarkerHeightTest {
 		solid[SIZE + 2] = 90;
 		fluid[SIZE + 2] = 95;
 		var grid = new ReadyPreviewFacts.Grid(RenderMode.FLUVIAL_LANDFORM, SIZE, new PreviewProjection.Identity("hash", 1L, "hash"),
-			new int[SIZE * SIZE], solid, fluid, new float[SIZE * SIZE]);
+			new int[SIZE * SIZE], solid, fluid, new float[SIZE * SIZE], new int[SIZE * SIZE]);
 		var cell = new Cell();
 		cell.height = 0.2F;
 		assertEquals(LEVELS.scale(90), PreviewFrame.columnHeight(grid, cell, LEVELS, false, 2, 1),

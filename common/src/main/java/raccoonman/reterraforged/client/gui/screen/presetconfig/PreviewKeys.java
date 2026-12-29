@@ -20,15 +20,15 @@ final class PreviewKeys {
 	// Edge, gap, swatch, gap.
 	private static final int TEXT_X = 3 + SWATCH + 3;
 	private static final int UNCOMPUTED_GROUND = 0xFF5E8C3E;
-	// The key shows a channel a little short of the brightest, as most channels on the map are.
-	private static final float FLOW_KEY_AREA = 1048576.0F;
+	// The key shows a channel a little short of the brightest.
+	private static final double FLOW_KEY_WIDTH = 40.0;
 
 	/** One entry of the flow view's key: a colour the view paints water in (ABGR, as NativeImage stores it) and its name. */
 	record FlowKey(int color, String label) {
 	}
 
 	static final List<FlowKey> FLOW_KEYS = List.of(
-		new FlowKey(RenderMode.flowChannel(Double.NaN, FLOW_KEY_AREA), RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_CHANNEL),
+		new FlowKey(RenderMode.flowChannel(FLOW_KEY_WIDTH), RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_CHANNEL),
 		new FlowKey(RenderMode.FLOW_LAKE, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_LAKE),
 		new FlowKey(RenderMode.FLOW_WETLAND, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND),
 		new FlowKey(RenderMode.FLOW_OUTLET, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_OUTLET));

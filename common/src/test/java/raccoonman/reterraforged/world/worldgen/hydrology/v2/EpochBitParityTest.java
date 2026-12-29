@@ -41,6 +41,7 @@ class EpochBitParityTest {
     private static final Round6Contracts.EpochKey START = new Round6Contracts.EpochKey("strip", 15, 0);
     private static final Round6Contracts.EpochKey NEXT = new Round6Contracts.EpochKey("strip", 15, 1);
     private final List<String> receipts = new java.util.ArrayList<>();
+    private List<String> released;
 
     @Test
     void epochAndStoredBytes(@TempDir Path directory) throws IOException {
@@ -107,6 +108,13 @@ class EpochBitParityTest {
             "vectors sha256=5c7b0740279e5d62331dd6212293e740ac85ed55dfba45566bba86bbf527ce74",
             "rills sha256=b1df96fcbb235fbdc6bab2eda951fc7d7fd8964837e83b4602f822b475364026",
             "manifest sha256=1e0b460af5d33fa4a31560704f83fc8c9da5798c8d77f14269d4ee7771395053"
+        ), released);
+        assertEquals(List.of(
+            "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=33 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=a75133c1962c445195bd0f3b156b3799712026d0dbbb54c15d6a400d7b3614fa",
+            "raster sha256=50d499d3bd63b5efa69745912ca7c190ae031d8b06e824b1d9d780d99a0b7878",
+            "vectors sha256=f67eb69ffd9dbea08be1dca147cda1061b661b0ae32c7c25d8d0e994e60da352",
+            "rills sha256=b1df96fcbb235fbdc6bab2eda951fc7d7fd8964837e83b4602f822b475364026",
+            "manifest sha256=3f1132bf70ae4559659a905f575e9e7407161893cf8568cc4fc243ced250056e"
         ), current);
     }
 
@@ -253,7 +261,7 @@ class EpochBitParityTest {
         var input = result.islands().getFirst().inputContentHash();
         var previous = FluvialRepository.Identity.ofWorld(preset, request.worldSeed(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
         assertEquals(result.manifest().inputFingerprint(), previous.inputFingerprint());
-        var plan = rebind(store, island, input, RiverLine.withRiverPlanHeader(stored), previous);
+        var plan = rebind(store, island, input, RiverLine.withRiverPlanHeader(stored), previous, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
         var prior = plan.island(0);
         receipts.add(islandReceipt(prior, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, input));
         receipts.add(fileReceipt(store, canonical.geometryKeys().getFirst()));
@@ -261,6 +269,14 @@ class EpochBitParityTest {
         receipts.add(fileReceipt(store, prior.vectorsKey()));
         receipts.add(fileReceipt(store, prior.rills()));
         receipts.add(fileReceipt(store, plan.key()));
+        int version = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
+        var identity = FluvialRepository.Identity.ofWorld(preset, request.worldSeed(), version);
+        var finer = rebind(store, island, input, stored, identity, version);
+        var old = finer.island(0);
+        var reopened = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, old.rasterKey(), old.vectorsKey());
+        assertEquals(old.storedFormHash().value(), ContentHash.of(reopened));
+        released = List.of(islandReceipt(old, version, input), fileReceipt(store, old.rasterKey()),
+            fileReceipt(store, old.vectorsKey()), fileReceipt(store, old.rills()), fileReceipt(store, finer.key()));
         return List.of(islandReceipt(island, StoredFormFiles.PROD_ALGORITHM_VERSION, input),
             fileReceipt(store, island.rasterKey()), fileReceipt(store, island.vectorsKey()),
             fileReceipt(store, island.rills()), fileReceipt(store, result.manifestKey()));
@@ -277,13 +293,13 @@ class EpochBitParityTest {
 
     /** The rill payload includes the stored hash. Rebind the decoded plan, never plan the rills again. */
     private static WorldFluvialManifest.V3 rebind(HydrologyArtifactStore store, WorldFluvialManifest.IslandEntryV3 island,
-                                                  ArtifactFingerprint input, StoredForm form, FluvialRepository.Identity id) throws IOException {
+                                                  ArtifactFingerprint input, StoredForm form, FluvialRepository.Identity id, int producer) throws IOException {
         String domain = island.domainId();
         var stored = ArtifactFingerprint.parse(ContentHash.of(form));
         var plan = RillPlanArtifact.read(store, island.rills(), domain, island.storedFormHash());
-        var rills = RillPlanArtifact.write(store, domain, stored, plan);
+        var rills = stored.equals(island.storedFormHash()) ? island.rills() : RillPlanArtifact.write(store, domain, stored, plan);
         var h = StoredFormFiles.rasterHeader(domain, id.unitsPerNormalized(), input, form.header, stored);
-        var header = new RasterContainer.Header(h.storedFormVersion(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION,
+        var header = new RasterContainer.Header(h.storedFormVersion(), producer,
             domain, h.originX(), h.originZ(), h.spacing(), h.width(), h.height(), h.seaLevel(), h.readParameters(),
             h.unitsPerNormalized(), h.tile(), h.apronLow(), h.apronHigh(), h.tilesX(), h.tilesZ(), stored, input, h.profile());
         var raster = StoredFormFiles.rasterFingerprint(id.seed(), id.inputFingerprint(), id.settingsFingerprint(), header);

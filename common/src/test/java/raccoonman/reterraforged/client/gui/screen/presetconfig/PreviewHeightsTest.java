@@ -40,7 +40,7 @@ class PreviewHeightsTest {
 		old.terrain().volcano.weight = 16.0F;
 		old.terrain().volcano.verticalScale = 4.0F;
 		var plain = old.copy().forNewWorld();
-		assertEquals(WorldRules.PLAIN_HEIGHT, plain.rulesVersion());
+		assertEquals(WorldRules.CURRENT, plain.rulesVersion());
 		var before = PreviewHeights.of(old.world().properties);
 		var after = PreviewHeights.of(plain.world().properties);
 		assertEquals(before.topY(), after.topY());
@@ -87,7 +87,6 @@ class PreviewHeightsTest {
 	void landAndSeaHaveTheirOwnColoursUpToTheTopAndDownToTheFloor() {
 		var tall = heights(1024, 1024, 63);
 		for (RenderMode view : HEIGHT_VIEWS) {
-			// 4 blocks above a contour line, which are 8 blocks apart from Y 62 on.
 			int[] ground = { 66, 162, 258, 354, 610, 866, 1018 };
 			for (int i = 1; i < ground.length; i++) {
 				assertNotEquals(color(tall, view, ground[i - 1]), color(tall, view, ground[i]), view + " at Y " + ground[i]);
@@ -97,6 +96,27 @@ class PreviewHeightsTest {
 				assertNotEquals(color(tall, view, sea[i - 1]), color(tall, view, sea[i]), view + " at Y " + sea[i]);
 			}
 		}
+	}
+
+	@Test
+	void theContourLinesAreOneSampleWideAndEquallyFarApartAtEveryScale() {
+		var world = heights(1024, 64, 63);
+		for (int scale : new int[] { 1, 4, 16 }) {
+			int lines = 0, before = -1;
+			for (int i = 0; i < 50; i++) {
+				// Ground that rises by half a block for each block.
+				int y = 63 + i * scale / 2, next = 63 + (i + 1) * scale / 2;
+				boolean line = world.color(RenderMode.TOPOGRAPHIC, cell(world, y), cell(world, next), cell(world, y), scale) == RenderMode.CONTOUR;
+				if (!line) continue;
+				assertTrue(before < 0 || i - before > 1, "a line is one sample wide");
+				before = i;
+				lines++;
+			}
+			assertEquals(3, lines, "50 samples uphill at scale " + scale);
+			assertNotEquals(RenderMode.CONTOUR, world.color(RenderMode.TOPOGRAPHIC, cell(world, 71), cell(world, 71), cell(world, 71), scale), "flat ground at the height of a line");
+			assertNotEquals(RenderMode.CONTOUR, world.color(RenderMode.TOPOGRAPHIC, cell(world, 64), cell(world, 40), cell(world, 64), scale), "a shore");
+		}
+		assertEquals(color(world, RenderMode.HYPSOMETRIC, 100), world.color(RenderMode.HYPSOMETRIC, cell(world, 100), cell(world, 300), cell(world, 100), 1));
 	}
 
 	@Test

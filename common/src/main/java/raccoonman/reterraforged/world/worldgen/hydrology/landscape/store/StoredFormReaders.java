@@ -45,7 +45,8 @@ public final class StoredFormReaders {
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION),
 		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION),
-		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION)
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION),
+		new Versioned(StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION)
 	).filter(reader -> reader.algorithm() <= StoredFormFiles.PROD_ALGORITHM_VERSION).toList();
 
 	private StoredFormReaders() {

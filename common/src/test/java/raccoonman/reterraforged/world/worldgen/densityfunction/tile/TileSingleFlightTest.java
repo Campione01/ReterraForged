@@ -19,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.StampedLock;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -109,6 +110,36 @@ class TileSingleFlightTest {
 		} finally {
 			filters.close();
 		}
+	}
+
+	@Test
+	void twoMissesForTheLastSlotDoNotEvictTheFirstTile() throws Exception {
+		var map = new StampedBoundLongMap<Object>(2);
+		Object first = new Object();
+		map.put(1L, first);
+		var missed = new CountDownLatch(2);
+		// Both have released their read stamp before either can take the write stamp.
+		TileCacheFixtures.field(StampedBoundLongMap.class, "lock").set(map, new StampedLock() {
+			@Override
+			public long writeLock() {
+				missed.countDown();
+				try {
+					assertTrue(missed.await(5, TimeUnit.SECONDS));
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw new AssertionError(interrupted);
+				}
+				return super.writeLock();
+			}
+		});
+		int before = map.changes();
+		var a = threads.submit(() -> map.computeIfAbsent(2L, key -> new Object()));
+		var b = threads.submit(() -> map.computeIfAbsent(2L, key -> new Object()));
+		Object winner = a.get(10, TimeUnit.SECONDS);
+		assertSame(winner, b.get(10, TimeUnit.SECONDS));
+		assertSame(winner, map.get(2L));
+		assertSame(first, map.get(1L));
+		assertEquals(before + 1, map.changes());
 	}
 
 	@Test

@@ -6,9 +6,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 
@@ -61,6 +64,8 @@ import raccoonman.reterraforged.compat.roadweaver.RoadWeaverPreview;
 import raccoonman.reterraforged.test.TestDeadlines;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -233,6 +238,73 @@ class ExplorerMapFallbackTest {
 		level.drain();
 		assertEquals(level.direct, level.recovery.claim(two).target().position());
 		assertEquals(2, level.references);
+	}
+
+	/** Whole landmasses would be computed for maps that nobody may ever buy. */
+	@Test
+	void landIsComputedForMapsOnlyWhereSomebodyAsksOrAVillagerMayLookAhead() throws Exception {
+		var query = new StructureLocateService.Query(StructureTags.ON_TREASURE_MAPS, BlockPos.ZERO, 50, true);
+		var rivers = new Undecided();
+		var level = level(rivers);
+		level.candidates = true;
+		level.recovery.warm(query, 1);
+		for (int i = 0; i < 20; i++) level.drain();
+		assertEquals(0, level.searches, "a player who walks by");
+
+		assertNotNull(level.recovery.prefetch(query));
+		TestDeadlines.await(() -> {
+			level.drain();
+			return !rivers.requests.isEmpty();
+		}, 5, TimeUnit.SECONDS, "a villager that is about to offer a map");
+		assertEquals(Set.of(FluvialOverlay.Priority.IDLE), Set.copyOf(rivers.requests));
+
+		level.recovery.request(query, () -> { });
+		TestDeadlines.await(() -> {
+			level.drain();
+			return rivers.requests.contains(FluvialOverlay.Priority.START_AHEAD);
+		}, 5, TimeUnit.SECONDS, "a player who opens the trades");
+	}
+
+	@Test
+	void aVillagerLooksNoFurtherWhileIdleGenerationIsOff() throws Exception {
+		var query = new StructureLocateService.Query(StructureTags.ON_TREASURE_MAPS, BlockPos.ZERO, 50, true);
+		var rivers = new Undecided();
+		var level = level(rivers);
+		level.candidates = true;
+		var before = level.recovery.prefetch(query);
+		assertTrue(level.recovery.prefetchActive(before));
+		rivers.looksAhead = false;
+		assertNull(level.recovery.prefetch(query));
+		for (int i = 0; i < 20; i++) level.drain();
+		assertFalse(level.recovery.prefetchActive(before), "the villager may be too far from any player to give it up");
+		assertEquals(0, rivers.questions.get());
+		assertTrue(rivers.requests.isEmpty());
+
+		level.recovery.request(query, () -> { });
+		TestDeadlines.await(() -> {
+			level.drain();
+			return rivers.requests.contains(FluvialOverlay.Priority.START_AHEAD);
+		}, 5, TimeUnit.SECONDS, "a player who opens the trades");
+	}
+
+	/** Rivers of which nothing is computed yet. */
+	private static final class Undecided implements FluvialOverlay, FluvialOverlay.Lazy {
+		final Queue<Priority> requests = new ConcurrentLinkedQueue<>();
+		final AtomicInteger questions = new AtomicInteger();
+		volatile boolean looksAhead = true;
+
+		@Override public boolean owns(float x, float z) { return true; }
+		@Override public void mark(Cell cell, float x, float z) { }
+		@Override public boolean compose(Cell cell, float x, float z) { return false; }
+		@Override public boolean ready(int minX, int minZ, int maxX, int maxZ) { return false; }
+		@Override public void request(int minX, int minZ, int maxX, int maxZ, Priority priority) { this.requests.add(priority); }
+		@Override public boolean looksAhead() { return this.looksAhead; }
+
+		@Override
+		public RangeStatus classifyRange(int minX, int minZ, int maxX, int maxZ) {
+			this.questions.incrementAndGet();
+			return RangeStatus.NEEDS_PREPARATION;
+		}
 	}
 
 	@Test
@@ -589,6 +661,10 @@ class ExplorerMapFallbackTest {
 	}
 
 	private static TestLevel level() throws Exception {
+		return level(new SyntheticOverlay(SyntheticOverlay.Mode.MASK_ONLY, 0, 0, new Levels(384, 63)));
+	}
+
+	private static TestLevel level(FluvialOverlay overlay) throws Exception {
 		var field = Unsafe.class.getDeclaredField("theUnsafe");
 		field.setAccessible(true);
 		var unsafe = (Unsafe) field.get(null);
@@ -605,7 +681,6 @@ class ExplorerMapFallbackTest {
 		level.work = new CartographyWork();
 		level.probes = new ArrayList<>();
 		level.clock = new AtomicLong();
-		var overlay = new SyntheticOverlay(SyntheticOverlay.Mode.MASK_ONLY, 0, 0, new Levels(384, 63));
 		level.recovery = new LevelStructureLocateService(level, (GeneratorContext) unsafe.allocateInstance(GeneratorContext.class),
 			overlay, level, ring -> List.of(), null, (world, chunk) -> {
 				if (!level.denyPreview) return RoadWeaverPreview.begin(world, chunk);

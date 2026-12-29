@@ -415,7 +415,10 @@ final class ChannelBanks {
             if (bank < 0 || distance >= RiverSection.recess(r, bank, at, x, z, width)) return Double.NEGATIVE_INFINITY;
             bestQ = bank;
             bestT = at;
-        } else if (RiverSection.landAt(r, bestQ, bestT, x, z)) return Double.NEGATIVE_INFINITY;
+        } else if (RiverSection.landAt(r, bestQ, bestT, x, z, true, all ? out.bars : null, bestNd)) {
+            // A partial ring search can choose a different segment from the one that owns a shared answer.
+            return Double.NEGATIVE_INFINITY;
+        }
         out.waterSegment = bestQ;
         out.waterParameter = bestT;
         return r.effectiveLevel(bestQ, bestT);

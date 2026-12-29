@@ -2,6 +2,7 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -54,6 +55,23 @@ class PresetFoldersTest {
 		var read = new PresetFolders(List.of(this.folder.resolve("missing"), this.folder)).read(null);
 		assertEquals(List.of("capitals", "good"), names(read.presets()));
 		assertEquals(new TreeSet<>(List.of("bytes.json", "empty.json", "shape.json", "syntax.json", "trailing.json")), new TreeSet<>(read.unreadable()));
+	}
+
+	@Test
+	void aFilePutInTakenOutOrChangedMakesTheListAnOldOne() throws IOException {
+		var folders = new PresetFolders(List.of(this.folder.resolve("missing"), this.folder));
+		var empty = folders.listed();
+		this.file("a.json", preset, 0);
+		var one = folders.listed();
+		assertNotEquals(empty, one);
+		assertEquals(one, folders.listed());
+		this.file("notes.txt", "no preset", 0);
+		this.file(".a.json.1.tmp", preset, 0);
+		assertEquals(one, folders.listed(), "neither of them is a preset");
+		this.file("a.json", preset, 1);
+		assertNotEquals(one, folders.listed());
+		Files.delete(this.folder.resolve("a.json"));
+		assertEquals(empty, folders.listed());
 	}
 
 	@Test

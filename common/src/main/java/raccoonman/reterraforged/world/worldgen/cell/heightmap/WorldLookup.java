@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.cell.heightmap;
 
+import java.util.concurrent.atomic.AtomicReferenceArray;
+
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
@@ -9,6 +11,7 @@ import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeTrials;
 import raccoonman.reterraforged.world.worldgen.biome.territory.Site;
 import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
@@ -24,6 +27,8 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 import raccoonman.reterraforged.world.worldgen.structure.StrongholdRingLookup;
 
 public class WorldLookup {
+	private static final int SUMMIT_SLOTS_SIDE = 8;
+
 	// A cached token does not keep this lookup or its tile cache alive.
 	private final Object cacheIdentity = new Object();
 	private float waterLevel;
@@ -41,7 +46,8 @@ public class WorldLookup {
 	private final CellSamples samples;
 	private final @Nullable FluvialScratch scratch;
 	private final BiomePatches.Window directBanks;
-	private volatile SnowCaps.Direct summits;
+	// A slot for each of 8 by 8 neighbouring windows, so that threads at work in different places leave each other's answers alone.
+	private final AtomicReferenceArray<SnowCaps.Direct> summits = new AtomicReferenceArray<>(SUMMIT_SLOTS_SIDE * SUMMIT_SLOTS_SIDE);
 	
 	public WorldLookup(GeneratorContext context) {
 		this.cache = context.cache;
@@ -58,7 +64,7 @@ public class WorldLookup {
 		this.levels = context.levels;
 		boolean loadsTiles = this.requiresTile(false);
 		this.samples = new CellSamples(loadsTiles, loadsTiles ? null : this.cache);
-		this.directBanks = this.levels.biomeRules.sites() && this.overlay != null ? context.generator.bankWindow(this::directCell) : null;
+		this.directBanks = this.levels.biomeRules.sites() && this.overlay != null ? context.generator.bankWindow(new DirectBanks()) : null;
 	}
 	
 	public boolean smallSummit(int quartX, int quartZ) {
@@ -71,9 +77,11 @@ public class WorldLookup {
 			if (tile != null) return tile.smallSummit(quartX, quartZ);
 		}
 		int left = quartX & ~31, top = quartZ & ~31;
-		SnowCaps.Direct direct = this.summits;
+		int slot = (left >> 5 & SUMMIT_SLOTS_SIDE - 1) + (top >> 5 & SUMMIT_SLOTS_SIDE - 1) * SUMMIT_SLOTS_SIDE;
+		SnowCaps.Direct direct = this.summits.get(slot);
 		if (direct == null || direct.left() != left || direct.top() != top) {
-			this.summits = direct = SnowCaps.Direct.make(this.heightmap, left, top, this.overlay != null);
+			direct = SnowCaps.Direct.make(this.heightmap, left, top, this.overlay != null);
+			this.summits.set(slot, direct);
 		}
 		return direct.caps().small(quartX, quartZ);
 	}
@@ -176,10 +184,20 @@ public class WorldLookup {
 		return cell;
 	}
 
-	private Cell directCell(int x, int z) {
-		Cell cell = new Cell.BiomeSample();
-		this.compute(cell, x, z, true);
-		return cell;
+	private final class DirectBanks implements CellLookup {
+		@Override
+		public Cell lookup(int x, int z) {
+			Cell cell = new Cell.BiomeSample();
+			WorldLookup.this.compute(cell, x, z, true);
+			return cell;
+		}
+
+		@Override
+		public byte landform(int x, int z) {
+			Cell cell = new Cell.LandformSample();
+			WorldLookup.this.compute(cell, x, z, true);
+			return cell.fluvialLandform;
+		}
 	}
 
 	public boolean applyCell(Cell cell, int x, int z, boolean load, boolean applyClimate) {

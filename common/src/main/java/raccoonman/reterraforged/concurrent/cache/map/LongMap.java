@@ -16,6 +16,11 @@ public interface LongMap<T> {
     void remove(long key, Consumer<T> ifPreset);
     
     int removeIf(Predicate<T> predicate);
+
+    /** Remove this object only. Maps without a keyed identity operation keep the original scan. */
+    default void removeIfSame(long key, T entry) {
+        this.removeIf(mapped -> mapped == entry);
+    }
     
     void put(long key, T value);
     

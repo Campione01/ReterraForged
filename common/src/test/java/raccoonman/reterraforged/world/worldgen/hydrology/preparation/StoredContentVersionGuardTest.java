@@ -55,7 +55,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
+	private static final int PINNED_VERSION = StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION;
 	/** How producers 24 and 25 are read. Worlds of the release 0.0.9 keep such landmasses, which name none of the later read parameters. */
 	private static final String RELEASED_READ = "9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc";
 	private record VersionPins(Map<String, String> stored, String read) {}
@@ -209,6 +209,16 @@ class StoredContentVersionGuardTest {
 			RELEASED_READ)),
 		// The table names head hollows, riffle fronts, loose banks and varied bars.
 		// Only islandLakes also changes exact columns at bent falls, their bank survey ring and submerged pool lips.
+		Map.entry(StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
+			"foreign", "2f8fde4f627ff2df0778735447ad2320f53c13bc02713cc1c9c356b9f87e8626",
+			"foreignAndUnowned", "5fe1868b529602d5ce5775b2573eac0ceb655dfe6c15a3e861e3d8c7a557bcc9",
+			"islandLakes", "bee388eb8efa9895e2848cb8e5e6feee7a95f317233a15dd064e5193941a1875",
+			"lake", "cf4d94c498acfbd32c77ed9144ba8a696ae018a2ce57e9f18b616a10cc9c5d5b",
+			"mouth", "272a4177c3008615f8fbf9f8fbc59b75d8c88b5df8c28c63083f596adf2a8a38",
+			"river", "15eaee19ceb4f1c240dd3114669db1fb70384024958109541385bce1caada5d2",
+			"separated", "a549c63e138c411fd5082dc90f160d46a38a550b842bf2e8d1e615246bec56fe",
+			"unowned", "dc3dc65a66e0a96852e17d05c50bfc77c78537115b6d37fbbd8946f93b96ee27"),
+			RELEASED_READ)),
 		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
 			"foreign", "2f8fde4f627ff2df0778735447ad2320f53c13bc02713cc1c9c356b9f87e8626",
 			"foreignAndUnowned", "5fe1868b529602d5ce5775b2573eac0ceb655dfe6c15a3e861e3d8c7a557bcc9",

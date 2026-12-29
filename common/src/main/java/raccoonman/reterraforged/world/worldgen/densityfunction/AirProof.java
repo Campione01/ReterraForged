@@ -77,7 +77,7 @@ public final class AirProof {
 	}
 
 	private static void logFullHeight(String reason) {
-		RTFCommon.LOGGER.info("Noise is computed up to the top of the world, the air above the ground included: {}", reason);
+		RTFCommon.LOGGER.warn("Noise is computed up to the top of the world, the air above the ground included: {}", reason);
 	}
 
 	/**

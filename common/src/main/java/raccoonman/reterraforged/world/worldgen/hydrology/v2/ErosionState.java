@@ -108,6 +108,10 @@ public final class ErosionState {
     double epochOriginZ;
     double adaptiveDatumScale = 1.0;
     private byte[] epochKinds;
+    byte[] mouthKinds;
+
+    /** Borrow the same node classifications the delta writer uses, only while drawing the network. */
+    public void mouthKinds(byte[] kinds) { mouthKinds = kinds; }
     HydrologyInput.Q4Placement q4Placement;
     ReadParameters epochRead;
     byte[] epochOwned;

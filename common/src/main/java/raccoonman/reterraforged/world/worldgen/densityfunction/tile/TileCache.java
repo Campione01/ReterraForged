@@ -194,7 +194,7 @@ public class TileCache implements TileFactory {
 			return this.computeLate(tileX, tileZ, packedTilePos);
 		}
 		Long chunk = this.queuedBy == null ? null : this.queuedBy.claim(tileX, tileZ);
-		Pending created = new Pending(new Result(chunk == null ? PendingTile.NO_CHUNK : chunk));
+		Pending created = new Pending(packedTilePos, new Result(chunk == null ? PendingTile.NO_CHUNK : chunk));
 		entry = this.cache.computeIfAbsent(packedTilePos, (k) -> created);
 		if(entry == created) {
 			// The cache may have been closed since the check above: it must stay empty, and this caller still gets its tile.
@@ -214,7 +214,7 @@ public class TileCache implements TileFactory {
 			if(late != null && !retryDue(late)) {
 				return late;
 			}
-			created = new Pending(new Result(PendingTile.NO_CHUNK));
+			created = new Pending(packedTilePos, new Result(PendingTile.NO_CHUNK));
 			this.lateKey = packedTilePos;
 			this.late = new SoftReference<>(created);
 		}
@@ -298,15 +298,22 @@ public class TileCache implements TileFactory {
 		}
 	}
 
-	private static final class Pending extends CacheEntry<Entry> {
+	private static final class Pending extends CacheEntry<Entry> implements Cache.Keyed {
+		private final long key;
 		private final CompletableFuture<Entry> result;
 		private volatile long settled;
 		private volatile long retryAt;
 		private final BitSet readersDone = new BitSet();
 
-		private Pending(Result result) {
+		private Pending(long key, Result result) {
 			super(result);
+			this.key = key;
 			this.result = result;
+		}
+
+		@Override
+		public long cacheKey() {
+			return this.key;
 		}
 
 		// A tile still being generated never expires, and a finished one counts from the moment it was ready.

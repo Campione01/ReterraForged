@@ -17,6 +17,7 @@ import com.google.gson.JsonParser;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 
 /** The elevation modes of the preview and the names the render mode cycles show. */
 class RenderModeTest {
@@ -32,6 +33,15 @@ class RenderModeTest {
 		Cell water = cell(levels.scale(20));
 		assertEquals(RenderMode.HYPSOMETRIC.getColor(water, levels), RenderMode.TOPOGRAPHIC.getColor(water, levels), "both paint water below sea level alike");
 		assertEquals(RenderMode.TEMPERATURE.getColor(water, levels), RenderMode.HYPSOMETRIC.getColor(water, levels));
+	}
+
+	@Test
+	void theTransitionPointsShowEveryWater() {
+		Levels levels = new Levels(256, 63);
+		Cell river = cell(levels.scale(100)), lake = cell(levels.scale(60));
+		river.terrain = TerrainType.RIVER;
+		lake.terrain = TerrainType.LAKE;
+		assertEquals(RenderMode.TRANSITION_POINTS.getColor(river, levels), RenderMode.TRANSITION_POINTS.getColor(lake, levels));
 	}
 
 	@Test

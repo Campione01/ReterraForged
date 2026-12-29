@@ -6,11 +6,13 @@ import java.util.Locale;
 
 import org.jetbrains.annotations.Nullable;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainCategory;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 
 /** What the view on display shows at a place, or else its biome, in the words of the settings and of the game. What has no such word is empty. */
 final class PreviewValueLine {
@@ -30,7 +32,7 @@ final class PreviewValueLine {
 			case BIOME -> RTFTranslationKeys.GUI_LABEL_PREVIEW_REGION;
 			case MACRO_NOISE -> RTFTranslationKeys.GUI_LABEL_PREVIEW_NOISE;
 			case HYPSOMETRIC, TOPOGRAPHIC -> RTFTranslationKeys.GUI_LABEL_PREVIEW_HEIGHT;
-			// The terrain in the view of the terrain regions is named anyway.
+			case FLUVIAL_EROSION, FLUVIAL_DEPOSIT -> RTFTranslationKeys.enumValue(view);
 			default -> RTFTranslationKeys.GUI_LABEL_PREVIEW_BIOME;
 		};
 	}
@@ -43,6 +45,8 @@ final class PreviewValueLine {
 			case BIOME -> number(cell.biomeRegionId);
 			case MACRO_NOISE -> number(cell.macroBiomeId);
 			case HYPSOMETRIC, TOPOGRAPHIC -> Integer.toString(Mth.floor(cell.height * heights.levels().worldHeight));
+			// The line names the terrain anyway, and a rough biome could contradict the view of the biomes.
+			case TERRAIN_REGION -> "";
 			default -> text(roughBiomeKey(cell));
 		};
 	}
@@ -50,6 +54,47 @@ final class PreviewValueLine {
 	/** The same for a sample of a frame whose biomes this view shows: by its name where the biome is known. */
 	static String value(RenderMode view, Cell cell, PreviewHeights heights, @Nullable BiomeMap biomes, int x, int z) {
 		return biomes == null || biomes.biome(x, z) == null ? value(view, cell, heights) : biomes.biomeName(x, z).getString();
+	}
+
+	/**
+	 * The same for a view of the computed rivers: blocks worn away or laid down, the block on top or the landform, the old channel, the water. Empty
+	 * where it shows none.
+	 */
+	static String value(ReadyPreviewFacts.Grid facts, int x, int z) {
+		int color = facts.color(x, z, 0);
+		return switch (facts.mode()) {
+			case FLUVIAL_EROSION, FLUVIAL_DEPOSIT -> {
+				float blocks = Float.intBitsToFloat(facts.reading(x, z));
+				yield blocks >= 0.05F ? String.format(Locale.ROOT, "%.1f", blocks) : "";
+			}
+			case FLUVIAL_LANDFORM -> {
+				int reading = facts.reading(x, z);
+				yield reading > 0 ? BuiltInRegistries.BLOCK.byId(reading).getName().getString() : text(landformKey(-reading));
+			}
+			case FLUVIAL_PALEOCHANNEL -> color == 0 || color == RenderMode.FLOW_LAND ? "" : text(RTFTranslationKeys.enumValue(facts.mode()));
+			case FLUVIAL_FLOW -> text(waterKey(color));
+			default -> "";
+		};
+	}
+
+	/** The landform with this {@link Round6Contracts.Material#code}; null for one that the view does not set apart. */
+	@Nullable
+	private static String landformKey(int code) {
+		if (code == Round6Contracts.Material.ALLUVIAL_PLAIN.code) return RTFTranslationKeys.GUI_LABEL_PREVIEW_VALLEY_FLOOR;
+		if (code == Round6Contracts.Material.TERRACE_GRAVEL.code) return RTFTranslationKeys.GUI_LABEL_PREVIEW_TERRACE;
+		if (code == Round6Contracts.Material.BEDROCK_GORGE_WALL.code) return RTFTranslationKeys.GUI_LABEL_PREVIEW_ROCK_WALL;
+		if (code == Round6Contracts.Material.COLLUVIAL_SLOPE.code || code == Round6Contracts.Material.TALUS.code) return RTFTranslationKeys.GUI_LABEL_PREVIEW_SCREE;
+		if (code == Round6Contracts.Material.OXBOW_WETLAND.code || code == Round6Contracts.Material.WETLAND_MUD.code) return RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND;
+		return code == Round6Contracts.Material.DRY_PALEOCHANNEL.code ? RTFTranslationKeys.enumValue(RenderMode.FLUVIAL_PALEOCHANNEL) : null;
+	}
+
+	/** Null for land and sea, which the terrain names. */
+	@Nullable
+	private static String waterKey(int color) {
+		if (color == 0 || color == RenderMode.FLOW_LAND || color == RenderMode.FLOW_SEA) return null;
+		if (color == RenderMode.FLOW_LAKE) return RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_LAKE;
+		if (color == RenderMode.FLOW_WETLAND) return RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND;
+		return color == RenderMode.FLOW_OUTLET ? RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_OUTLET : RIVER;
 	}
 
 	/** Two names where two landforms run into one another. */

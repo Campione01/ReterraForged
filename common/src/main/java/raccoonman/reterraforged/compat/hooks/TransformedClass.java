@@ -42,6 +42,11 @@ public final class TransformedClass {
 	}
 
 	public static @Nullable String change(Class<?> type, Class<?> marked, BiPredicate<String, String> sameFormula) {
+		return change(type, marked, sameFormula, method -> false);
+	}
+
+	/** @param knownCode as in {@link #change(String, IClassBytecodeProvider, Predicate)} */
+	public static @Nullable String change(Class<?> type, Class<?> marked, BiPredicate<String, String> sameFormula, Predicate<MethodNode> knownCode) {
 		boolean seesOurs = false;
 		String other = null;
 		try {
@@ -59,7 +64,11 @@ public final class TransformedClass {
 		} catch (LinkageError unreadable) {
 			return unreadable.toString();
 		}
-		return seesOurs ? change(Type.getInternalName(type), MixinService.getService().getBytecodeProvider()) : "no marks to read";
+		return seesOurs ? change(Type.getInternalName(type), MixinService.getService().getBytecodeProvider(), knownCode) : "no marks to read";
+	}
+
+	public static @Nullable String change(String name, IClassBytecodeProvider provider) {
+		return change(name, provider, method -> false);
 	}
 
 	/**
@@ -68,21 +77,25 @@ public final class TransformedClass {
 	 *
 	 * @param name with slashes
 	 * @param provider that of Mixin's service: it gives the class after the transformers of all mods and before any mixin
+	 * @param knownCode asked once for each method that differs: takes the instructions of a known transformer out of it and says whether they
+	 *        were there. What is left has to be the code of the jar
 	 * @return what is different, or why it cannot be told; null when the code is that of the jar
 	 */
-	public static @Nullable String change(String name, IClassBytecodeProvider provider) {
+	public static @Nullable String change(String name, IClassBytecodeProvider provider, Predicate<MethodNode> knownCode) {
 		try {
 			ClassNode file = ClassFiles.read(name), now = provider.getClassNode(name, true);
 			if (file == null || now == null) {
 				return "no class file of " + name;
 			}
-			Map<String, byte[]> original = methods(file), current = methods(now);
+			Map<String, MethodNode> original = methods(file), current = methods(now);
 			if (!original.keySet().equals(current.keySet())) {
 				return "other methods in " + name;
 			}
-			for (var method : original.entrySet()) {
-				if (!Arrays.equals(method.getValue(), current.get(method.getKey()))) {
-					return "other code in " + name + "." + method.getKey();
+			for (var entry : original.entrySet()) {
+				byte[] code = code(entry.getValue());
+				MethodNode method = current.get(entry.getKey());
+				if (!Arrays.equals(code, code(method)) && !(knownCode.test(method) && Arrays.equals(code, code(method)))) {
+					return "other code in " + name + "." + entry.getKey();
 				}
 			}
 			return null;
@@ -92,10 +105,10 @@ public final class TransformedClass {
 		}
 	}
 
-	private static Map<String, byte[]> methods(ClassNode type) {
-		Map<String, byte[]> methods = new TreeMap<>();
+	private static Map<String, MethodNode> methods(ClassNode type) {
+		Map<String, MethodNode> methods = new TreeMap<>();
 		for (MethodNode method : type.methods) {
-			methods.put(method.name + method.desc, code(method));
+			methods.put(method.name + method.desc, method);
 		}
 		return methods;
 	}
@@ -114,6 +127,8 @@ public final class TransformedClass {
 	private static byte[] write(MethodNode method) {
 		var plain = new MethodNode(method.access, method.name, method.desc, null, null);
 		plain.instructions = method.instructions;
+		// The labels keep their places of an earlier writing, and instructions may have gone since.
+		plain.instructions.resetLabels();
 		plain.tryCatchBlocks = method.tryCatchBlocks;
 		plain.maxStack = method.maxStack;
 		plain.maxLocals = method.maxLocals;

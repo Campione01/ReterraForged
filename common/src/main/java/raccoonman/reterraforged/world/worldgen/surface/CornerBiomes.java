@@ -64,7 +64,7 @@ public final class CornerBiomes extends BiomeManager {
 				change = unreadable.toString();
 			}
 			if (change == null) return true;
-			RTFCommon.LOGGER.info("The surface asks for each block's biome, because the game's BiomeManager has been changed: {}", change);
+			RTFCommon.LOGGER.warn("The surface asks for each block's biome, because the game's BiomeManager has been changed: {}", change);
 			return false;
 		}
 	}

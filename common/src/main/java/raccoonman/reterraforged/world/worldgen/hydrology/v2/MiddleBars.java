@@ -7,7 +7,7 @@ final class MiddleBars {
     private static final int STEP = RiverTable.ROW_BLOCKS;
     private static final double UNIT = RiverTable.ISLAND_AT_BLOCKS;
     // The coarse head stands an eighth proud in the row. Placement grades both bare surfaces to one block.
-    private static final byte GRAVEL = 9, SAND = 8, OLD = 16;
+    static final byte GRAVEL = 9, SAND = 8, OLD = 16;
 
     private static final double HALF = RiverTable.ISLAND_HALF_BLOCKS;
     private static final double GAP = RiverIslands.BANK_GAP;
@@ -174,7 +174,7 @@ final class MiddleBars {
 
     /** Keep the surveyed heights. Only the cover boundary leans downstream across the section. */
     static int surface(RiverTable table, int stream, int i, int j, double f, double across, int x, int z,
-                       boolean second, BlockSample out) {
+                       boolean second, BlockSample out, ChannelVectors lines, double[] arc) {
         byte[] tops = second ? table.island2Top : table.islandTop;
         byte[] centers = second ? table.island2At : table.islandAt;
         byte[] widths = second ? table.island2Half : table.islandHalf;
@@ -188,6 +188,10 @@ final class MiddleBars {
         int height = top != OLD ? 1 : distance <= 1 ? 0 : core >= 0 ? 2 : 1;
         int part = height == 0 ? ColumnClass.BAR_RIM
             : border(tops, table.start[stream], table.start[stream + 1], i, f, offset, radius, core, top);
+        if (SideSteps.barFront(out) && (part == ColumnClass.BAR_HEAD || part == ColumnClass.BAR_TAIL
+            || part == ColumnClass.BAR_GRAVEL_MIX || part == ColumnClass.BAR_SAND_MIX)) {
+            part = BarFront.grain(table, lines, arc, stream, widths, centers, tops, i, f, offset, radius, noise, part);
+        }
         out.columnClass = ColumnClass.deposit(part);
         return height;
     }

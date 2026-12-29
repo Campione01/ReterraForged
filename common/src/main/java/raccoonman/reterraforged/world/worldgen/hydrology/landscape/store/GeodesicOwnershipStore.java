@@ -99,7 +99,9 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	private static final int SCREEN_CATALOG_REGIONS = 8192, SCREEN_CATALOG_BYTES = 64 * SCREEN_CATALOG_REGIONS + 4096;
 	/** Review B m6: an owner record of a fine-only descriptor at the fine-region ceiling fits, with headroom. */
 	static final int MAX_OWNER_BYTES = Math.toIntExact(ownerRecordBytes(CanonicalLandmassResolver.Limits.PRODUCTION.maxFineRegionNodes()) + (64 << 10));
-	private static final int PAGE_CACHE_SIZE = 8, OWNER_CACHE_SIZE = 8;
+	/** The upper count bounds the search for the oldest: pages of open sea weigh next to nothing. */
+	private static final int MIN_CACHED_PAGES = 8, MAX_CACHED_PAGES = 1024, OWNER_CACHE_SIZE = 8;
+	private static final long PAGE_CACHE_BYTES = 32L << 20;
 	private static final long OWNER_CACHE_BYTES = 64L << 20;
 	private static final String CATALOG = "catalog.bin", PENDING = "publication.pending";
 	private static final String DOMAIN_SUFFIX = ArtifactKey.suffix(ArtifactKind.DOMAIN);
@@ -139,7 +141,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	private volatile @Nullable Publishing publishing;
 	/** Counts cache insertions (under the monitor). A hit stamps its entry with it; the entry with the oldest stamp is dropped first. */
 	private volatile long cacheClock;
-	private long ownerBytes;
+	private long pageBytes, ownerBytes;
 	private final LongAdder geometryLoads = new LongAdder(), pageReads = new LongAdder(), pageRebuilds = new LongAdder(), catalogReads = new LongAdder(),
 		catalogRebuilds = new LongAdder(), ownerReads = new LongAdder(), coarseSamples = new LongAdder();
 	private volatile boolean closed, readersStopping, projectionWritesStopped;
@@ -376,6 +378,8 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	StoreFiles.PageForce pageForce = StoreFiles::forcePage;
 	/** Test hook: whether a publication's projection stands in for pages it has not written. */
 	boolean publicationInFlight() { return this.publishing != null; }
+	/** Test hook for the page a reader can still hold across publication. */
+	Page cachedPage(long key) { return this.pages.get(key); }
 	public Stats stats() {
 		int cachedPages, cachedOwners;
 		synchronized (this) { cachedPages = this.pages.size(); cachedOwners = this.owners.size(); }
@@ -473,6 +477,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 						this.catalog = null;
 						this.publishing = null;
 						this.pages.clear();
+						this.pageBytes = 0;
 					}
 				}
 				throw failure;
@@ -573,11 +578,14 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		aligned(blockX, blockZ);
 		Page page = this.page(pageKey(blockX, blockZ));
 		int local = localPoint(blockX, blockZ);
-		int region = page.regionAt(local);
-		if (region < 0) return Optional.empty();
-		int owner = page.ownerAt(local);
-		return Optional.of(new Point(page.regions.get(region), owner < 0 ? null : this.owner(page.ownerRefs.get(owner)),
-			page.distance[local] < 0 ? null : page.source[local], page.distance[local]));
+		GeodesicPageRuns runs = page.runs;
+		int run = runs.find(local);
+		if (run < 0) return Optional.empty();
+		int owner = runs.ownerAt(run);
+		long source = runs.source(run, local);
+		int distance = runs.distance(run, local, source);
+		return Optional.of(new Point(page.regions.get(runs.regionAt(run)), owner < 0 ? null : this.owner(page.ownerRefs.get(owner)),
+			distance < 0 ? null : source, distance));
 	}
 
 	/** -1 means unknown, never an assertion that a failed or absent field is unowned. */
@@ -598,10 +606,10 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		private ScreenPage(Page page) {
 			for (int index = 0; index < this.terrain.length; index++) {
 				int fine = (index / COARSE_SIDE * SIDE + index % COARSE_SIDE) * (SIDE / COARSE_SIDE);
-				int region = page.regionAt(fine);
-				int owner = page.ownerAt(fine);
+				int run = page.runs.find(fine);
+				int owner = run < 0 ? -1 : page.runs.ownerAt(run);
 				long bit = 1L << (index & 63);
-				this.terrain[index] = (byte) (region >= 0 || (page.land[index >>> 6] & bit) != 0 ? 1
+				this.terrain[index] = (byte) (run >= 0 || (page.land[index >>> 6] & bit) != 0 ? 1
 					: (page.known[index >>> 6] & bit) != 0 ? 0 : -1);
 				if (owner >= 0) this.owners[index] = page.ownerRefs.get(owner).id;
 			}
@@ -722,6 +730,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 				this.catalog = null;
 				this.publishing = null;
 				this.pages.clear();
+				this.pageBytes = 0;
 				this.owners.clear();
 				this.ownerBytes = 0;
 			}
@@ -862,8 +871,10 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			var cached = this.pages.entrySet().iterator();
 			while (cached.hasNext()) {
 				var page = cached.next();
-				if (!page.getValue().dependency.equals(dependency(page.getKey(), found.candidates(page.getKey())))) cached.remove();
-				else page.getValue().catalogTag = found.tag;
+				if (!page.getValue().dependency.equals(dependency(page.getKey(), found.candidates(page.getKey())))) {
+					this.pageBytes -= page.getValue().cacheBytes();
+					cached.remove();
+				} else page.getValue().catalogTag = found.tag;
 			}
 			this.catalog = found;
 			return found;
@@ -1098,28 +1109,35 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	}
 
 	/** Under the monitor. */
-	private void cachePage(long key, Page page) {
+	void cachePage(long key, Page page) {
 		page.lastUsed = ++this.cacheClock;
-		this.pages.put(key, page);
-		while (this.pages.size() > PAGE_CACHE_SIZE) {
+		Page previous = this.pages.put(key, page);
+		this.pageBytes += page.cacheBytes() - (previous == null ? 0L : previous.cacheBytes());
+		while ((this.pageBytes > PAGE_CACHE_BYTES || this.pages.size() > MAX_CACHED_PAGES) && this.pages.size() > MIN_CACHED_PAGES) {
 			Long eldest = null;
 			long stamp = Long.MAX_VALUE;
-			for (var cached : this.pages.entrySet()) {
-				if (cached.getValue() != page && cached.getValue().lastUsed < stamp) {
-					stamp = cached.getValue().lastUsed;
-					eldest = cached.getKey();
+			// A scan can cross many coarse pages. Avoid creating a map entry for each one.
+			for (Long candidate : this.pages.keySet()) {
+				Page cached = this.pages.get(candidate);
+				if (cached != page && cached.lastUsed < stamp) {
+					stamp = cached.lastUsed;
+					eldest = candidate;
 				}
 			}
 			if (eldest == null) break;
-			this.pages.remove(eldest);
+			this.pageBytes -= this.pages.remove(eldest).cacheBytes();
 		}
 	}
 
 	private Page merged(Page previous, long pageKey, Projection projection) throws IOException {
 		try {
-			boolean fine = previous.region != null || projection.nodes.containsKey(pageKey);
-			this.observer.resize(Page.arrayCapacity(previous.region != null) + Page.arrayCapacity(fine));
-			return merge(previous, pageKey, projection, this::check);
+			IntArrayList indices = projection.nodes.get(pageKey);
+			int points = indices == null ? 0 : indices.size();
+			int regions = previous.regions.size() + (points == 0 ? 0 : 1);
+			int owners = previous.ownerRefs.size() + Math.min(projection.ownership.ownerCount(), points);
+			long packed = points == 0 ? 0L : previous.runs.mergedStorage(points);
+			this.observer.resize(Page.baseBytes(regions, owners) + previous.runs.storage() + Page.arrayCapacity(indices != null) + packed);
+			return merge(previous, pageKey, projection, indices, this::check);
 		} finally { this.observer.resize(0L); }
 	}
 
@@ -1128,13 +1146,12 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		void check() throws IOException;
 	}
 
-	private static Page merge(Page previous, long pageKey, Projection projection, MergeCheck control) throws IOException {
+	private static Page merge(Page previous, long pageKey, Projection projection, @Nullable IntArrayList indices, MergeCheck control) throws IOException {
 		Page page = previous.copy();
 		GeodesicOwnership ownership = projection.ownership;
 		mergeCoarse(page.known, page.land, pageKey, ownership.coarseObservations());
-		IntArrayList indices = projection.nodes.get(pageKey);
 		if (indices == null) return page;
-		page.allocate();
+		var open = new GeodesicPageRuns.Open(page.runs);
 		int regionOrdinal = page.regionOrdinal(ownership.key());
 		var region = ownership.region();
 		for (int at = 0; at < indices.size(); at++) {
@@ -1142,20 +1159,21 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			int n = indices.getInt(at);
 			long node = region.node(n);
 			int index = Math.floorMod(z(node), SIDE) * SIDE + Math.floorMod(x(node), SIDE);
-			if (page.region[index] >= 0 && !page.regions.get(page.region[index]).equals(ownership.key())) {
+			if (open.region[index] >= 0 && !page.regions.get(open.region[index]).equals(ownership.key())) {
 				throw overlappingRegions();
 			}
 			HydrologyDomainDescriptor descriptor = ownership.ownerAtNode(n);
 			int ownerOrdinal = descriptor == null ? -1 : page.ownerOrdinal(projection.ownerRef(descriptor));
 			int label = region.sourceOrdinalAtNode(n), distance = region.distanceStepsAtNode(n);
 			long source = label < 0 ? 0L : region.coarseSource(label);
-			if (page.region[index] >= 0) {
-				OwnerRef old = page.owner[index] < 0 ? null : page.ownerRefs.get(page.owner[index]);
+			if (open.region[index] >= 0) {
+				OwnerRef old = open.owner[index] < 0 ? null : page.ownerRefs.get(open.owner[index]);
 				OwnerRef now = ownerOrdinal < 0 ? null : page.ownerRefs.get(ownerOrdinal);
-				if (!sameOwner(old, now) || page.distance[index] != distance || page.source[index] != source) throw new IOException("A repeated region changed a point label");
-			} else page.pointCount++;
-			page.region[index] = regionOrdinal; page.owner[index] = ownerOrdinal; page.source[index] = source; page.distance[index] = distance;
+				if (!sameOwner(old, now) || open.distance[index] != distance || open.source[index] != source) throw new IOException("A repeated region changed a point label");
+			}
+			open.region[index] = regionOrdinal; open.owner[index] = ownerOrdinal; open.source[index] = source; open.distance[index] = distance;
 		}
+		page.runs = open.pack(pageKey);
 		return page;
 	}
 
@@ -1228,20 +1246,18 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		final List<OwnerRef> ownerRefs = new ArrayList<>();
 		final Map<ArtifactKey, Integer> regionOrdinals = new HashMap<>();
 		final Map<ArtifactFingerprint, Integer> ownerOrdinals = new HashMap<>();
-		int[] region, owner, distance;
-		long[] source;
-		int pointCount;
+		GeodesicPageRuns runs = GeodesicPageRuns.EMPTY;
 		Page(ArtifactFingerprint dependency) { this.dependency = dependency; }
 		static long arrayCapacity(boolean fine) {
 			return 2L * arrayBytes(4L * Long.BYTES) + (fine ? 3L * arrayBytes(4L * POINTS) + arrayBytes(8L * POINTS) : 0L);
 		}
-		void allocate() {
-			if (this.region != null) return;
-			this.region = new int[POINTS]; this.owner = new int[POINTS]; this.distance = new int[POINTS]; this.source = new long[POINTS];
-			Arrays.fill(this.region, -1); Arrays.fill(this.owner, -1); Arrays.fill(this.distance, -1);
+		/** Arrays plus allowances for the page, map entry, and each palette key or reference with its ordinal. */
+		static long baseBytes(int regions, int owners) {
+			return arrayCapacity(false) + 2048L + 384L * regions + 640L * owners;
 		}
-		int regionAt(int index) { return this.region == null ? -1 : this.region[index]; }
-		int ownerAt(int index) { return this.owner == null ? -1 : this.owner[index]; }
+		long cacheBytes() {
+			return baseBytes(this.regions.size(), this.ownerRefs.size()) + this.runs.storage();
+		}
 		int regionOrdinal(ArtifactKey key) { return this.regionOrdinals.computeIfAbsent(key, added -> { this.regions.add(added); return this.regions.size() - 1; }); }
 		int ownerOrdinal(OwnerRef ref) {
 			Integer known = this.ownerOrdinals.get(ref.fingerprint);
@@ -1258,10 +1274,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			System.arraycopy(this.known, 0, result.known, 0, 4); System.arraycopy(this.land, 0, result.land, 0, 4);
 			result.regions.addAll(this.regions); result.ownerRefs.addAll(this.ownerRefs);
 			result.regionOrdinals.putAll(this.regionOrdinals); result.ownerOrdinals.putAll(this.ownerOrdinals);
-			result.pointCount = this.pointCount;
-			if (this.region != null) {
-				result.region = this.region.clone(); result.owner = this.owner.clone(); result.distance = this.distance.clone(); result.source = this.source.clone();
-			}
+			result.runs = this.runs;
 			return result;
 		}
 	}
@@ -1273,7 +1286,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 	private Page readPage(long pageKey, boolean passive) throws IOException {
 		try (var input = this.readFrame(direct(this.pagesDirectory, pageName(pageKey)), PAGE_MAGIC, MAX_PAGE_BYTES, passive)) {
 			if (input.readInt() != x(pageKey) || input.readInt() != z(pageKey)) throw new CorruptDerived("Geodesic page coordinates differ from its name");
-			input.include(Page.arrayCapacity(false));
+			input.include(Page.baseBytes(0, 0));
 			Page page = new Page(GeodesicOwnershipCodec.fingerprint(input));
 			for (int i = 0; i < 4; i++) page.known[i] = input.readLong();
 			for (int i = 0; i < 4; i++) {
@@ -1281,26 +1294,32 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 				if ((page.land[i] & ~page.known[i]) != 0) throw new CorruptDerived("Coarse LAND is marked outside known observations");
 			}
 			int regions = boundedCount(input, POINTS, ArtifactFingerprint.BYTE_LENGTH);
+			if (regions != 0) input.include(Page.baseBytes(regions, 0));
 			for (int i = 0; i < regions; i++) if (page.regionOrdinal(key(input)) != i) throw new CorruptDerived("Duplicate page region key");
 			int owners = boundedCount(input, POINTS, 108);
+			long base = Page.baseBytes(regions, owners);
+			if (owners != 0) input.include(base);
 			for (int i = 0; i < owners; i++) {
 				OwnerRef ref = this.readOwnerRef(input);
 				if (!page.regionOrdinals.containsKey(ref.geometry) || page.ownerOrdinal(ref) != i) throw new CorruptDerived("Invalid page owner palette");
 			}
 			boolean rows = input.version == POINT_ROWS_VERSION;
 			int remaining = rows ? boundedCount(input, POINTS, 24) : input.available();
-			if (remaining != 0) {
-				input.include(Page.arrayCapacity(true));
-				page.allocate();
+			if (remaining != 0 && rows) {
+				input.include(base + Page.arrayCapacity(true) - Page.arrayCapacity(false) + GeodesicPageRuns.storage(remaining));
+				var open = new GeodesicPageRuns.Open(GeodesicPageRuns.EMPTY);
+				readPointRows(input, open, remaining, regions, owners);
+				page.runs = open.pack(pageKey);
+			} else if (remaining != 0) {
+				input.include(base + GeodesicPageRuns.readWorkspace(remaining));
+				page.runs = GeodesicPageRuns.read(pageKey, input, regions, owners);
 			}
-			if (rows) readPointRows(input, page, remaining, regions, owners);
-			else new GeodesicPageRuns(pageKey, page).read(input, regions, owners);
 			end(input);
 			return page;
 		} catch (EOFException | IllegalArgumentException truncated) { throw invalidPayload("Invalid geodesic page body", truncated); }
 	}
 
-	private static void readPointRows(DataInputStream input, Page page, int count, int regions, int owners) throws IOException {
+	private static void readPointRows(DataInputStream input, GeodesicPageRuns.Open page, int count, int regions, int owners) throws IOException {
 		for (int i = 0, previous = -1; i < count; i++) {
 			int index = input.readInt(), region = input.readInt(), owner = input.readInt();
 			long source = input.readLong();
@@ -1315,7 +1334,6 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			}
 			page.region[index] = region; page.owner[index] = owner; page.source[index] = source; page.distance[index] = distance; previous = index;
 		}
-		page.pointCount = count;
 	}
 
 	private void writePage(long pageKey, Page page) throws IOException {
@@ -1328,7 +1346,7 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 		int[] regionNumbers = new int[regions.size()], ownerNumbers = new int[owners.size()];
 		for (int i = 0; i < regionNumbers.length; i++) regionNumbers[page.regionOrdinals.get(regions.get(i))] = i;
 		for (int i = 0; i < ownerNumbers.length; i++) ownerNumbers[page.ownerOrdinals.get(owners.get(i).fingerprint)] = i;
-		var runs = new GeodesicPageRuns(pageKey, page);
+		var runs = page.runs;
 		long payload = 112L + 32L * regions.size() + 108L * owners.size() + runs.bytes(regionNumbers, ownerNumbers);
 		this.writeFrame(this.pagesDirectory, pageName(pageKey), PAGE_MAGIC, payload, 0L, this.observer, staged, out -> {
 			out.writeInt(x(pageKey)); out.writeInt(z(pageKey)); out.write(page.dependency.bytes());

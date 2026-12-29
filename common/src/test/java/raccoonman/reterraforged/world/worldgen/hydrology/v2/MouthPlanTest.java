@@ -78,6 +78,14 @@ class MouthPlanTest {
     }
 
     private static Shore shoreAt(double sea, int seed, float water, boolean ownSea, Profile... banks) {
+        return shoreAt(COAST, sea, seed, water, ownSea, banks);
+    }
+
+    private static Shore shoreAt(int coast, double sea, int seed, float water, boolean ownSea, Profile... banks) {
+        return shoreAt(coast, sea, seed, water, ownSea, 0, banks);
+    }
+
+    private static Shore shoreAt(int coast, double sea, int seed, float water, boolean ownSea, int poolNodes, Profile... banks) {
         int mouths = banks.length, rows = SIDE * mouths, count = SIDE * rows;
         float[] height = new float[count], driver = new float[count];
         byte[] kind = new byte[count], owned = new byte[count], flags = new byte[count];
@@ -85,7 +93,8 @@ class MouthPlanTest {
         for (int n = 0; n < count; n++) {
             Profile bank = banks[n / (SIDE * SIDE)];
             int x = FIRST + (n % SIDE) * STEP, z = FIRST + (n / SIDE % SIDE) * STEP;
-            double inland = COAST + bank.tilt * z + bank.bend * Math.max(0, Math.abs(z) - 48) - x;
+            double inland = coast + bank.tilt * z + bank.bend * Math.max(0, Math.abs(z) - 48) - x;
+            if (x > 48 - poolNodes * STEP && x <= 48 && Math.abs(z) <= STEP) inland = -STEP;
             height[n] = (float) (sea + Math.clamp(3 * inland / STEP, -bank.depth, 1.5) + bank.slope * Math.max(0, inland - STEP / 2));
             kind[n] = inland >= 0 ? HydrologyInput.LAND : HydrologyInput.OCEAN;
             if (inland >= 0 || ownSea) owned[n] = 1;
@@ -127,6 +136,193 @@ class MouthPlanTest {
             new float[0], new int[0], FIRST, FIRST, cells, cells * mouths, starts, segments);
         var rivers = new RiverDeltas.Rivers(outlet, discharge, new double[mouths], widths, depths);
         return new Shore(input, new StoredForm(header, tiles, vectors), rivers);
+    }
+
+    private static Shore inland() {
+        return shoreAt(72, SEA, 3, SEA, true, new Profile(24, 0, 0, 6, 0));
+    }
+
+    private static DeltaColumns cut(Shore site, int threads, Q4PlacementGate.RillIndex kept, DeltaColumns.Builder cells) {
+        try (var reader = FluvialReader.forVerification(site.form); var workers = new RowParallel(threads)) {
+            var mouths = new DeltaMouths(site.in, site.form);
+            MouthPlan.lay(site.in, site.form, reader, site.rivers, cells, mouths, kept, new BitSet(), workers);
+            MouthFloor.finish(site.in, reader, cells, mouths, kept, null, workers);
+            return cells.build();
+        }
+    }
+
+    @Test void aLowShoreCarriesAContinuousThirdWidthChannelInEitherWorkerOrder() {
+        var site = inland();
+        var kept = new Q4PlacementGate.RillIndex(List.of());
+        var one = cut(site, 1, kept, new DeltaColumns.Builder());
+        var eight = cut(site, 8, kept, new DeltaColumns.Builder());
+        assertNotNull(one);
+        assertArrayEquals(one.columns(), eight.columns());
+        assertArrayEquals(one.cells(), eight.cells());
+        assertArrayEquals(one.widths(), eight.widths());
+        var water = new BitSet();
+        int stride = 128, river = 48 * stride + 24, sea = 48 * stride + 100;
+        try (var reader = FluvialReader.forVerification(site.form.withDeltas(one, site.form.tiles))) {
+            var sample = new BlockSample();
+            for (int z = -48; z <= 48; z++) {
+                for (int x = 0; x <= 100; x++) {
+                    reader.sampleForPlacement(x, z, MouthPlan.base(site.in, x, z), sample);
+                    if (Double.isFinite(sample.water)) water.set((z + 48) * stride + x);
+                    if (x == 100 && z == 0) assertEquals(BlockSample.SEA, sample.landform);
+                }
+            }
+        }
+        assertTrue(water.get(river));
+        var joined = new BitSet();
+        var queue = new java.util.ArrayDeque<Integer>();
+        queue.add(river);
+        joined.set(river);
+        int[] step = {-1, 1, -stride, stride};
+        while (!queue.isEmpty()) {
+            int here = queue.remove();
+            for (int d : step) {
+                int next = here + d;
+                if (next < 0 || !water.get(next) || joined.get(next)) continue;
+                joined.set(next);
+                queue.add(next);
+            }
+        }
+        assertTrue(joined.get(sea));
+        for (int x = 37; x <= 72; x++) {
+            int longest = 0, wet = 0;
+            for (int z = -48; z <= 48; z++) {
+                short code = one.at(x, z);
+                wet = joined.get((z + 48) * stride + x) && DeltaColumns.kind(code) == DeltaColumns.ARM
+                    && DeltaColumns.aboveSea(code) < 0 ? wet + 1 : 0;
+                longest = Math.max(longest, wet);
+            }
+            assertTrue(longest >= 24 * site.in.network.mouthFlare / 3, "section " + x);
+        }
+    }
+
+    @Test void aTidalPoolOnTheDirectPathNeitherDeflectsNorEndsTheCut() {
+        var site = shoreAt(72, SEA, 3, SEA, true, 1, new Profile(24, 0, 0, 6, 0));
+        var cells = new DeltaColumns.Builder();
+        var ocean = DeltaMouths.openSea(site.in.nodeKind, SIDE, SIDE);
+        try (var reader = FluvialReader.forVerification(site.form)) {
+            var cut = new MouthCut(site.in, reader, new DeltaMouths(site.in, site.form),
+                new Q4PlacementGate.RillIndex(List.of()), cells, 0, 43.2, ocean);
+            assertTrue(cut.lay());
+        }
+        var passage = cells.build();
+        assertNotEquals(0, passage.at(38, 0));
+        assertEquals(0, passage.at(48, 0));
+        assertNotEquals(0, passage.at(66, 0));
+    }
+
+    @Test void anEnclosedSeaCrossingTheSurveyRingIsNotAnOutlet() {
+        var site = inland();
+        for (int n = 0; n < site.in.nodeKind.length; n++) {
+            int i = n % SIDE, j = n / SIDE;
+            if (i == SIDE - 1 || j == 0 || j == SIDE - 1) {
+                site.in.nodeKind[n] = HydrologyInput.LAND;
+                site.in.baseElevation[n] = SEA + 12;
+            }
+        }
+        var mouths = new DeltaMouths(site.in, site.form);
+        try (var reader = FluvialReader.forVerification(site.form)) {
+            var cells = new DeltaColumns.Builder();
+            var ocean = DeltaMouths.openSea(site.in.nodeKind, SIDE, SIDE);
+            var cut = new MouthCut(site.in, reader, mouths, new Q4PlacementGate.RillIndex(List.of()), cells, 0, 43.2, ocean);
+            assertFalse(cut.lay());
+            assertTrue(cells.isEmpty());
+        }
+    }
+
+    private static void refused(Shore site, Q4PlacementGate.RillIndex kept) {
+        var cells = new DeltaColumns.Builder();
+        try (var reader = FluvialReader.forVerification(site.form)) {
+            var cut = new MouthCut(site.in, reader, new DeltaMouths(site.in, site.form), kept, cells, 0,
+                site.rivers.width()[0] * site.in.network.mouthFlare, DeltaMouths.openSea(site.in.nodeKind, SIDE, SIDE));
+            assertFalse(cut.lay());
+            assertTrue(cells.isEmpty());
+        }
+    }
+
+    @Test void aCliffAcrossTheLowRouteStopsTheCut() {
+        var site = inland();
+        var input = site.in.withBlockBase(new TerraceDrainage.BlockBase(FIRST, FIRST,
+            (x, z) -> x >= 48 && x <= 56 ? SEA + 18 : (float) MouthPlan.base(site.in, x, z)));
+        refused(new Shore(input, site.form, site.rivers), new Q4PlacementGate.RillIndex(List.of()));
+    }
+
+    @Test void aRillOrARetainedLakeAcrossThePassageIsUntouched() {
+        var barrier = new java.util.HashSet<Q4PlacementGate.Column>();
+        for (int z = -160; z <= 160; z++) barrier.add(new Q4PlacementGate.Column(51, z));
+        var point = barrier.iterator().next();
+        for (boolean lake : new boolean[] { false, true }) {
+            var admission = new Q4PlacementGate.Admission(1, 1, point, point, point, point, STEP, 1, 1, 1, 1, 0, SEA,
+                lake ? java.util.Set.of() : barrier, null, lake ? barrier : java.util.Set.of(),
+                java.util.Map.of(point, new Q4PlacementGate.ProtectedColumn(SEA - 1, SEA, BlockSample.CHANNEL)),
+                java.util.Set.of(), 1);
+            var kept = Q4PlacementGate.RillIndex.withLakes(List.of(admission), ignored -> {});
+            refused(inland(), kept);
+        }
+    }
+
+    @Test void aCutCannotCrossAnotherDeltasCells() {
+        var cells = new DeltaColumns.Builder();
+        for (int z = -160; z <= 160; z++) cells.put(51, z, DeltaColumns.encode(DeltaColumns.LAND, 1), 0);
+        var result = inland().lay(cells.from(51, 0), new BitSet());
+        assertEquals(DeltaColumns.LAND, DeltaColumns.kind(result.at(51, 0)));
+        assertEquals(0, result.at(42, 0));
+        assertEquals(0, result.at(65, 0));
+    }
+
+    @Test void aConnectedShoreKeepsEveryPlannedByteWhenTheSurveyCannotPass() {
+        var shore = shoreAt(32, SEA, 3, SEA, true, new Profile(24, 0, 0, 6, 0));
+        var ocean = DeltaMouths.openSea(shore.in.nodeKind, SIDE, SIDE);
+        // Change only the survey span. The stored river and the shore window stay identical.
+        assertTrue(MouthReach.open(shore.in, ocean, 24, 0, 24 * shore.in.network.mouthFlare));
+        var plan = shore.lay();
+        assertNotNull(plan);
+        shore.in.network.mouthFlare = 1;
+        assertFalse(MouthReach.open(shore.in, ocean, 24, 0, 24));
+        var result = shore.lay();
+        assertArrayEquals(plan.cells(), result.cells());
+        assertArrayEquals(plan.columns(), result.columns());
+        assertArrayEquals(plan.widths(), result.widths());
+        assertArrayEquals(plan.mouths(), result.mouths());
+        assertArrayEquals(plan.cellMouths(), result.cellMouths());
+    }
+
+    @Test void aDisconnectedShoreGetsTheCutAcrossTheDryGap() {
+        var shore = inland();
+        var result = shore.lay();
+        assertNotNull(result);
+        assertEquals(DeltaColumns.ARM, DeltaColumns.kind(result.at(54, 0)));
+    }
+
+    @Test void aShorePlanReachingOnlyAPondStillGetsTheCut() {
+        // The pond at x=32..48 touches the river cap and crosses the window's seaward edge at x=43.
+        var shore = shoreAt(72, SEA, 3, SEA, true, 3, new Profile(24, 0, 0, 6, 0));
+        var ocean = DeltaMouths.openSea(shore.in.nodeKind, SIDE, SIDE);
+        int pond = SIDE / 2 * SIDE + (40 - FIRST) / STEP;
+        assertEquals(HydrologyInput.OCEAN, shore.in.nodeKind[pond]);
+        assertFalse(ocean.get(pond));
+        var result = shore.lay();
+        assertNotNull(result);
+        assertEquals(0, result.at(40, 0));
+        assertEquals(DeltaColumns.ARM, DeltaColumns.kind(result.at(64, 0)));
+    }
+
+    @Test void aRefusedCutStillLaysTheShoreStrip() {
+        var shore = shore(24, 2, SEA, 0, true);
+        // An enclosing ridge beyond the ordinary strip leaves no seaward goal for the cut.
+        for (int n = 0; n < shore.in.nodeKind.length; n++) {
+            if (n % SIDE == SIDE - 1 || n / SIDE == 0 || n / SIDE == SIDE - 1) {
+                shore.in.nodeKind[n] = HydrologyInput.LAND;
+                shore.in.baseElevation[n] = SEA + 12;
+            }
+        }
+        var result = shore.lay();
+        assertNotNull(result);
+        assertEquals(DeltaColumns.ARM, DeltaColumns.kind(result.at(-14, 17)));
     }
 
     @Test void aFunnelBesideADeltaPreservesItsWholeCellAndItsMouth() {
@@ -504,6 +700,34 @@ class MouthPlanTest {
                 assertEquals(SEA - 0.75, sample.bed);
                 assertEquals(0, sample.stream);
             }
+        }
+    }
+
+    @Test void allEightNeighboursUseThePlacementBase() {
+        var site = inland();
+        var seen = new BitSet();
+        var in = site.in.withBlockBase(new TerraceDrainage.BlockBase(FIRST, FIRST, (x, z) -> {
+            if (Math.abs(x - 48) <= 1 && Math.abs(z) <= 1) seen.set(3 * (z + 1) + x - 47);
+            return SEA + 2;
+        }));
+        try (var reader = FluvialReader.forVerification(site.form)) {
+            var cut = new MouthCut(in, reader, new DeltaMouths(in, site.form),
+                new Q4PlacementGate.RillIndex(List.of()), new DeltaColumns.Builder(), 0, 60,
+                DeltaMouths.openSea(in.nodeKind, SIDE, SIDE));
+            assertFalse(cut.besideHigherWater(48, 0, new byte[3][3], 1));
+            assertEquals(8, seen.cardinality());
+            assertFalse(seen.get(4));
+        }
+    }
+
+    @Test void theCutLeavesTheLastDryColumnBelowAHigherChannel() {
+        var site = shore(24, 2, SEA + 1, 0, true);
+        try (var reader = FluvialReader.forVerification(site.form)) {
+            var cut = new MouthCut(site.in, reader, new DeltaMouths(site.in, site.form),
+                new Q4PlacementGate.RillIndex(List.of()), new DeltaColumns.Builder(), 0, 60,
+                DeltaMouths.openSea(site.in.nodeKind, SIDE, SIDE));
+            assertTrue(cut.besideHigherWater(-24, 12, new byte[3][3], 1));
+            assertFalse(cut.besideHigherWater(-24, 13, new byte[3][3], 1));
         }
     }
 

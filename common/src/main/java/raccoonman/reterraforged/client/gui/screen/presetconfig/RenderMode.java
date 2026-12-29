@@ -1,9 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.awt.Color;
-import java.util.Arrays;
-import java.util.List;
-
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.world.level.material.MapColor;
@@ -63,7 +60,7 @@ public enum RenderMode {
                 case COAST:
                     return rgba(0.35F, 0.75F, 0.65F);
                 default:
-                    if (cell.terrain.isRiver() || cell.terrain.isWetland()) {
+                    if (cell.terrain.isRiver() || cell.terrain.isLake() || cell.terrain.isWetland()) {
                         return rgba(0.6F, 0.6F, 0.8F);
                     }
                     return rgba(0.3F, 0.7F, 0.5F);
@@ -117,8 +114,7 @@ public enum RenderMode {
 
         @Override
         public int getColor(Cell cell, Levels levels, float scale, float bias) {
-            float elevation = NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F);
-            return topographicColor(elevation, elevation * 24.0F);
+            return topographicColor(NoiseUtil.clamp(levels.elevation(cell.height), 0.0F, 1.0F));
         }
     },
     TERRAIN_REGION {
@@ -137,8 +133,6 @@ public enum RenderMode {
     // Where the water goes: channels by how much they carry, the depressions that hold lakes, and the river mouths.
     FLUVIAL_FLOW;
 
-    /** The views both previews have on every page. */
-    static final List<RenderMode> ON_EVERY_PAGE = Arrays.stream(values()).filter(mode -> mode != BIOME_MOD).toList();
     /** Into how many steps of height the colours of the land are divided. */
     private static final float HEIGHT_BANDS = 10.0F;
     /** The part of their brightness that these steps give. */
@@ -149,11 +143,9 @@ public enum RenderMode {
     static final int FLOW_LAKE = rgba(168, 98, 222);
     static final int FLOW_WETLAND = rgba(104, 88, 126);
     static final int FLOW_OUTLET = rgba(246, 212, 58);
+    static final int CONTOUR = rgba(55, 48, 38);
     // Channel widths from one block to this many map from the dimmest to the brightest channel colour, on a log scale.
-    static final double FLOW_FULL_WIDTH = 32.0;
-    // Runoff areas in square blocks span several orders of magnitude, so the same colour ramp runs on a log scale between these two.
-    static final double FLOW_DIM_AREA = 1024.0;
-    static final double FLOW_FULL_AREA = 4194304.0;
+    static final double FLOW_FULL_WIDTH = PreviewProjection.WIDEST_CHANNEL;
 
     public int getColor(Cell cell, Levels levels) {
         if (!this.handlesWater() && cell.height < levels.water) {
@@ -212,15 +204,28 @@ public enum RenderMode {
         return flowChannel(width, Float.NaN);
     }
 
-    /** A channel by the area that drains into it; without a usable area it falls back to its width. */
+    /**
+     * A channel by its width, or else by the width a river with this catchment has. The catchment alone would do for its middle only: the cells
+     * beside it, still under the same water, know no more than the bank that drains through them.
+     */
     static int flowChannel(double width, float runoffArea) {
-        double t;
-        if (Float.isFinite(runoffArea) && runoffArea > 0.0F) {
-            t = Math.min(1.0, Math.max(0.0, Math.log(runoffArea / FLOW_DIM_AREA) / Math.log(FLOW_FULL_AREA / FLOW_DIM_AREA)));
-        } else {
-            t = Double.isFinite(width) && width > 1.0 ? Math.min(1.0, Math.log(width) / Math.log(FLOW_FULL_WIDTH)) : 0.0;
-        }
+        double blocks = Double.isFinite(width) ? width
+            : Float.isFinite(runoffArea) && runoffArea > 0.0F ? PreviewProjection.channelWidth(runoffArea) : 1.0;
+        double t = Math.min(1.0, Math.log(Math.max(1.0, blocks)) / Math.log(FLOW_FULL_WIDTH));
         return rgba((int) Math.round(38 + (92 - 38) * t), (int) Math.round(118 + (238 - 118) * t), (int) Math.round(128 + (250 - 128) * t));
+    }
+
+    /**
+     * What the line under the map reads where the colour does not tell it: the blocks worn away or laid down, as the bits of a float, or the
+     * {@link Round6Contracts.Material#code} of the landform, below zero.
+     */
+    int fluvialReading(PreviewProjection.Pixel pixel) {
+        return switch (this) {
+            case FLUVIAL_EROSION -> Float.floatToIntBits((float) pixel.erosionDepth());
+            case FLUVIAL_DEPOSIT -> Float.floatToIntBits((float) pixel.deposited());
+            case FLUVIAL_LANDFORM -> -pixel.legend().code;
+            default -> 0;
+        };
     }
 
     int fluvialColor(PreviewProjection.Pixel pixel) {
@@ -235,7 +240,7 @@ public enum RenderMode {
         return switch (this) {
             case FLUVIAL_EROSION -> intensity(pixel.erosionDepth(), 16, 230, 88, 52);
             case FLUVIAL_DEPOSIT -> intensity(pixel.deposited(), 6, 238, 193, 65);
-            case FLUVIAL_PALEOCHANNEL -> pixel.relict() == Round6Contracts.NO_KEY ? rgba(55, 61, 65)
+            case FLUVIAL_PALEOCHANNEL -> pixel.relict() == Round6Contracts.NO_KEY ? FLOW_LAND
                 : intensity(Double.isFinite(pixel.relictEdge()) ? 1.0 - Math.min(0.0, pixel.relictEdge()) : 1.0, 6, 189, 116, 221);
             case FLUVIAL_LANDFORM -> switch (pixel.legend()) {
                 case BED_GRAVEL -> pixel.surface() == null ? rgba(144, 156, 160) : FLOW_LAND;
@@ -272,11 +277,8 @@ public enum RenderMode {
         return rgba(NoiseUtil.lerp(0.34F, 0.0F, elevation), 0.75F, NoiseUtil.lerp(0.55F, 0.95F, elevation));
     }
 
-    /** Land in the view of the contours. {@code contours} counts the lines from the sea up to this height. */
-    static int topographicColor(float elevation, float contours) {
-        if (Math.abs(contours - (float) Math.floor(contours) - 0.5F) > 0.44F) {
-            return rgba(55, 48, 38);
-        }
+    /** Land between the lines in the view of the contours, from the sea, 0, to the highest, 1. */
+    static int topographicColor(float elevation) {
         return rgba(0.29F, 0.55F, NoiseUtil.lerp(0.45F, 0.9F, elevation));
     }
 

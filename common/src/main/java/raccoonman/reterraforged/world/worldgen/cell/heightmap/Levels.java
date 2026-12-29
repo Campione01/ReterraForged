@@ -21,20 +21,26 @@ public class Levels {
 	/** The local filter needs the whole pre-composition valley mask, including cuts without a landform. */
 	public final boolean protectValleySides;
 	public final boolean riverFaceCover;
+	public final boolean riverIceEdge;
+	public final boolean bankSoilDepth;
+	public final boolean barFront;
 
 	public Levels(Preset preset) {
 		this(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel,
 			preset.rulesVersion() >= WorldRules.COAST_BY_WATER_LINE, preset.filters().erosion.isPhacelle(), BiomeTrials.of(preset),
-			preset.rulesVersion() >= WorldRules.RIVER_FACE_COVER);
+			preset.rulesVersion());
 	}
 
 	public Levels(int height, int seaLevel) {
-		this(height, seaLevel, false, false, BiomeTrials.NONE, false);
+		this(height, seaLevel, false, false, BiomeTrials.NONE, WorldRules.ORIGINAL);
 	}
 
 	private Levels(int height, int seaLevel, boolean coastByWaterLine, boolean protectValleySides, BiomeTrials biomeRules,
-			boolean riverFaceCover) {
-		this.riverFaceCover = riverFaceCover;
+			int rules) {
+		this.riverFaceCover = rules >= WorldRules.RIVER_FACE_COVER;
+		this.riverIceEdge = rules >= WorldRules.RIVER_ICE_EDGE;
+		this.bankSoilDepth = rules >= WorldRules.BANK_SOIL_DEPTH;
+		this.barFront = rules >= WorldRules.BAR_FRONT;
 		this.biomeRules = biomeRules;
 		this.protectValleySides = protectValleySides;
 		this.coastByWaterLine = coastByWaterLine;

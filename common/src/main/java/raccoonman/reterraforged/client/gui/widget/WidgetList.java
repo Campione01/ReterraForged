@@ -18,8 +18,10 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 	private static final int SCROLLBAR_ROOM = 20;
 	/** From the top of the list to its first row, as the game has it. */
 	private static final int PADDING = 4;
-	/** For so long after {@link #reveal} has scrolled, a click takes no other row than the one before. */
-	private static final long SETTLE_MILLIS = 250L;
+	/** For so long after {@link #reveal} has scrolled, a click where the last one was takes no other row than that one did. */
+	private static final long SETTLE_MILLIS = 1000L;
+	/** So far a hand may stray between two clicks at one place. */
+	private static final double SAME_PLACE = 4.0D;
 
 	private int rowWidth;
 	private int scrollbarFromRight;
@@ -29,6 +31,7 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 	/** The row of the last click. */
 	@Nullable
 	private Entry<T> pressed;
+	private double pressedX, pressedY;
 	private boolean revealed;
 	private long revealedAt;
 
@@ -132,8 +135,12 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 		if (!this.isMouseOver(mouseX, mouseY)) return false;
 		this.pointAt(mouseX, mouseY);
 		Entry<T> row = this.rowUnderMouse;
-		if (row != null && this.stillThePressBefore(row)) return false;
-		if (row != null) this.pressed = row;
+		if (row != null && this.meantForTheRowBefore(row, mouseX, mouseY)) return false;
+		if (row != null) {
+			this.pressed = row;
+			this.pressedX = mouseX;
+			this.pressedY = mouseY;
+		}
 		if (row != null && row.mouseClicked(mouseX, mouseY, button)) {
 			this.letGo(row);
 			// After a key the game would bring the row further into view, away from under the mouse.
@@ -200,9 +207,10 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 		return Util.getMillis();
 	}
 
-	// The second press of a double click belongs to the row that has moved away, not to the one that is there now.
-	private boolean stillThePressBefore(@Nullable Entry<T> row) {
-		return this.revealed && row != this.pressed && this.millis() - this.revealedAt < SETTLE_MILLIS;
+	// A second click at the same place belongs to the row that has moved away, not to the one that is there now.
+	private boolean meantForTheRowBefore(Entry<T> row, double mouseX, double mouseY) {
+		return this.revealed && row != this.pressed && this.millis() - this.revealedAt < SETTLE_MILLIS
+			&& Math.abs(mouseX - this.pressedX) <= SAME_PLACE && Math.abs(mouseY - this.pressedY) <= SAME_PLACE;
 	}
 
 	@Override

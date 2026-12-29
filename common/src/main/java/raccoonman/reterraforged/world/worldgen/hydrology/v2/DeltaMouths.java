@@ -142,6 +142,9 @@ final class DeltaMouths {
     /** Whether a node is open sea of this landmass. */
     private boolean mine(int node) { return open.get(node) && owns(node); }
 
+    /** The shore plan borrows this mask read-only until the last strip is laid. */
+    BitSet ocean() { return open; }
+
     /** Whether the sea at a node belongs to this landmass. */
     boolean owns(int node) {
         if (!asked.get(node)) {

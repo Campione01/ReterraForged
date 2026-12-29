@@ -49,7 +49,7 @@ class WorldHeightTest {
 			world.worldHeight = height;
 			int top = WorldHeight.get(world);
 			JsonObject data = encode(preset);
-			assertEquals(WorldRules.PLAIN_HEIGHT, data.get(WorldRules.KEY).getAsInt());
+			assertEquals(WorldRules.CURRENT, data.get(WorldRules.KEY).getAsInt());
 			assertEquals(height, top);
 			assertFalse(properties(data).has(WorldHeight.AIR_SECTIONS));
 			assertFalse(properties(data).has(WorldHeight.REFERENCE));
@@ -177,7 +177,7 @@ class WorldHeightTest {
 		assertEquals(reference == 0 ? 1.0F : (float) ground / reference, WorldHeight.factor(loaded.world().properties));
 		var next = loaded.forNewWorld();
 		var world = next.world().properties;
-		assertEquals(WorldRules.PLAIN_HEIGHT, next.rulesVersion());
+		assertEquals(WorldRules.CURRENT, next.rulesVersion());
 		assertEquals(expected, world.worldHeight);
 		assertEquals(expected, WorldHeight.get(world));
 		assertEquals(1.0F, WorldHeight.factor(world));

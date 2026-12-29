@@ -89,6 +89,11 @@ public final class FastPreparation {
 
 	/** Heap bytes that these regions leave empty behind the columns of a solve, those of the climate and of the stored lake numbers included. */
 	public static long endBytes(int nodes, HeapRegions regions) {
+		// The network borrows the input kinds, then releases its ocean mask before the writer builds its own.
+		return columnEnds(nodes, regions) + regions.array(Long.BYTES * Math.ceilDiv((long) nodes, Long.SIZE));
+	}
+
+	private static long columnEnds(int nodes, HeapRegions regions) {
 		return (WORDS + 1) * regions.end((long) Float.BYTES * nodes) + regions.end((long) Short.BYTES * nodes) + FLAGS * regions.end(nodes)
 			+ startBytes(nodes, regions);
 	}
@@ -121,7 +126,7 @@ public final class FastPreparation {
 		int nodes = input.width * input.height;
 		var regions = ErosionSolver.regions(input.control);
 		long table = stored.vectors.table == null ? 0L : stored.vectors.table.bytes();
-		long kept = (long) KEPT_BYTES_PER_NODE * nodes + endBytes(nodes, regions) + FluvialReader.publicationReaderBytes(stored);
+		long kept = (long) KEPT_BYTES_PER_NODE * nodes + columnEnds(nodes, regions) + FluvialReader.publicationReaderBytes(stored);
 		long room = (long) BYTES_PER_NODE * nodes + endBytes(nodes, regions) - kept - table;
 		var owner = input.control instanceof FastRealistic.StackOwner account ? account : null;
 		return RiverDeltas.grow(input, stored, rivers, List.of(), new RiverDeltas.Account() {

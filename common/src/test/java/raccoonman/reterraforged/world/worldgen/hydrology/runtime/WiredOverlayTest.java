@@ -162,11 +162,12 @@ class WiredOverlayTest {
 	void aStartAheadOfZeroAsksNothingAroundPlayersAndTargetsStillCount() throws Exception {
 		SyntheticLandmasses world = new SyntheticLandmasses();
 		Land near = world.add(land(1, 4, 0, 2.0)), far = world.add(land(2, 200, 200, 3.0));
-		AtomicReference<LandmassWorldSettings> settings = new AtomicReference<>(LandmassWorldSettings.defaults().withStartAheadBlocks(0));
+		var settings = new AtomicReference<>(LandmassWorldSettings.defaults().withIdleGeneration(false, 35, 25, 2).withStartAheadBlocks(0));
 		LazyFluvialOverlay overlay = this.keep(world.overlay(LocalSeaRules.PROVISIONAL, Exploration.inMemory(1).withSettings(settings::get)));
 		StartAhead ahead = new StartAhead(overlay);
 		assertEquals(0, ahead.ringBlocks());
-		ahead.players(List.of(new StartAhead.Player(10.0, -20.0, 5.0, 0.0)));
+		var walking = List.of(new StartAhead.Player(10.0, -20.0, 5.0, 0.0, 128));
+		ahead.players(walking);
 		assertEquals(0, overlay.pendingRequests(), "start-ahead asked although the settings say none");
 		assertEquals(0, world.locates.get(), "start-ahead located land although the settings say none");
 		assertTrue(overlay.landmasses().isEmpty());
@@ -177,8 +178,8 @@ class WiredOverlayTest {
 		// The default distance again.
 		settings.set(settings.get().withStartAheadBlocks(LandmassWorldSettings.DEFAULT_START_AHEAD_BLOCKS));
 		assertEquals(StartAhead.RING_BLOCKS, ahead.ringBlocks());
-		ahead.players(List.of(new StartAhead.Player(10.0, -20.0, 0.0, 0.0)));
-		await(() -> state(overlay, near) == ExplorationStatus.State.READY, "the land in the ring is computed");
+		ahead.players(walking);
+		await(() -> state(overlay, near) == ExplorationStatus.State.READY, "the land on the course is computed");
 		assertTrue(overlay.stats().waits().isEmpty());
 	}
 }

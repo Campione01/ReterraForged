@@ -62,6 +62,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKey;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
@@ -102,10 +103,14 @@ public final class StoredWorldExpressionTest {
 		Map.entry(StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "7133adecb7c1ad7d0338b5accc42ebe91c90688fef09cb9e9ba5e3e1b0b001b3"),
 		Map.entry(StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "b89230219a639f7070eb97a0cb66c6f607c88e94f57a81c3198c5a6972b7962b"),
 		Map.entry(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, "47b822afba1fb225d07eef371ef0140e40e356b9a31701add0381edaa525e3ed"),
-		Map.entry(StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, "061588a97f312b083112c357c0b4af82761803994e8c2e2a74d38e9c2f5c67ed"));
+		Map.entry(StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, "061588a97f312b083112c357c0b4af82761803994e8c2e2a74d38e9c2f5c67ed"),
+		Map.entry(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, "6375dffd15aeede66781fb50b5e5a2e282c3be4cfe6a4d078662aed0e6fc6eb8"));
 	// Keep the historical LEGACY expression immutable. The same verified payload
 	// rekeyed for the current reader uses the SECTION expression.
-	private static final Map<Integer, String> OVERLAY_SHA256 = Map.of(
+	private static final Map<Integer, String> OVERLAY_SHA256 = overlayPins();
+
+	private static Map<Integer, String> overlayPins() {
+		var pins = new java.util.HashMap<>(Map.of(
 		StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, "7dd60a11a2e90d787d2bfb274b245f2bcd9a6447e3a65833983378d3609923ba",
 		StoredFormFiles.LAYERED_BANKS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
@@ -115,7 +120,10 @@ public final class StoredWorldExpressionTest {
 		StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
-		StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d"));
+		pins.put(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		return Map.copyOf(pins);
+	}
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
 	private static final String BUMP = "bump PROD_ALGORITHM_VERSION first, then regenerate: ";
 	private static final int STORE_VERSION_OFFSET = 2 * Integer.BYTES;
@@ -201,6 +209,21 @@ public final class StoredWorldExpressionTest {
 		var binding = WorldFluvialBinding.from(currentManifest);
 		byte[] regeneratedBinding = Files.readAllBytes(bundle.resolve(WorldFluvialBinding.FILE_NAME));
 		assertArrayEquals(binding.serialize(), regeneratedBinding, BUMP + "binding");
+		int previous = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
+		var raster = HydrologyArtifactFingerprints.raster(historicalManifest.worldSeed(), terrain, settingsFingerprint,
+			island.domainId(), previous, StoredFormFiles.STORED_FORM_VERSION, island.originX(), island.originZ(), island.spacing(),
+			island.width(), island.height(), written.storedFormHash());
+		var priorIsland = new WorldFluvialManifest.IslandEntryV3(0, island.domainId(), raster,
+			HydrologyArtifactFingerprints.vectors(raster, written.storedFormHash()), written.storedFormHash(),
+			island.originX(), island.originZ(), island.width(), island.height(), island.spacing(), island.ownedMinX(),
+			island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(), island.enclosed(), island.riverContinents());
+		var prior = WorldFluvialManifest.V3.create(historicalManifest.worldSeed(), terrain,
+			settingsFingerprint, new WorldFluvialManifest.IslandEntryV3[] { priorIsland });
+		byte[] bytes = WorldFluvialBinding.from(prior).serialize();
+		ByteBuffer.wrap(bytes).putInt(ALGORITHM_VERSION_OFFSET, previous);
+		int body = bytes.length - ArtifactFingerprint.BYTE_LENGTH;
+		System.arraycopy(ArtifactFingerprint.hash(Arrays.copyOf(bytes, body)).bytes(), 0, bytes, body, ArtifactFingerprint.BYTE_LENGTH);
+		assertEquals(BINDING_SHA256.get(previous), ArtifactFingerprint.hash(bytes).value());
 		assertEquals(BINDING_SHA256.get(StoredFormFiles.PROD_ALGORITHM_VERSION), ArtifactFingerprint.hash(regeneratedBinding).value(),
 			BUMP + "binding SHA-256");
 		List<String> expected = new java.util.ArrayList<>(List.of(WorldFluvialBinding.FILE_NAME));

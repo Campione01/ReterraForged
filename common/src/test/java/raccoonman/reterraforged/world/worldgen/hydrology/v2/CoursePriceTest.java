@@ -9,6 +9,69 @@ import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseLine.*;
 
 class CoursePriceTest {
+    @Test void quickKeepsTheBankSplineAndTheOrderOfGroundRefusals() throws ReflectiveOperationException {
+        var grid = new Lattice(8, 7, 8);
+        float[] surface = new float[grid.size], one = new float[grid.size];
+        byte[] owned = new byte[grid.size];
+        for (int i = 0; i < grid.size; i++) surface[i] = (i * 37 % 59) / 7.0f + 96;
+        Arrays.fill(owned, (byte) 1);
+        Arrays.fill(one, 1);
+        var state = new ErosionState(grid, surface, owned, one, one, 63);
+        var net = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
+        var lattice = ChannelNetwork.class.getDeclaredField("state");
+        var terrain = ChannelNetwork.class.getDeclaredField("terrain");
+        lattice.setAccessible(true);
+        terrain.setAccessible(true);
+        lattice.set(net, state);
+        terrain.set(net, surface);
+        var ground = net.courseGround(owned);
+        for (double x : new double[]{-2.25, 0, 3.5, 12, 27.125, 52, 56, 57.25}) {
+            for (double z : new double[]{-1, 0, 4, 19.75, 44, 48, 50.25}) {
+                double expected = spline(grid, surface, x / grid.spacing, z / grid.spacing);
+                assertEquals(Double.doubleToRawLongBits(expected), Double.doubleToRawLongBits(ground.height(x, z)));
+            }
+        }
+
+        assertEquals(Refusal.OUTSIDE_LAND, ground.refusal(Math.nextDown(3.5), 8));
+        assertNull(ground.refusal(3.5, 8));
+        assertEquals(Refusal.OUTSIDE_LAND, ground.refusal(52, 8));
+        owned[grid.width + 2] = 0;
+        assertNull(ground.refusal(Math.nextDown(11.5), 8));
+        assertEquals(Refusal.UNOWNED, ground.refusal(11.5, 8));
+        for (float absent : new float[]{Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            surface[grid.width + 1] = absent;
+            assertEquals(Refusal.UNOWNED, ground.refusal(8, 8));
+        }
+        int corner = 3 * grid.width + 3;
+        Arrays.fill(surface, 100);
+        surface[corner] = 96;
+        state.flags[corner] = NodeFlags.LAKE;
+        state.lakeId.set(corner, state.addLake(100, corner + 1));
+        owned[2 * grid.width + 2] = 0;
+        assertEquals(Refusal.UNOWNED, ground.refusal(16, 16));
+        assertEquals(Refusal.LAKE, ground.refusal(19, 19));
+        assertEquals(Refusal.LAKE, ground.refusal(20, 20));
+    }
+
+    private static double spline(Lattice grid, float[] surface, double u, double v) {
+        int x = (int) Math.floor(u), z = (int) Math.floor(v);
+        double[] wx = weights(u - x), wz = weights(v - z);
+        double height = 0;
+        for (int k = 0; k < 4; k++) {
+            int row = Math.clamp(z + k - 1, 0, grid.height - 1) * grid.width;
+            double across = 0;
+            for (int j = 0; j < 4; j++) across += wx[j] * surface[row + Math.clamp(x + j - 1, 0, grid.width - 1)];
+            height += wz[k] * across;
+        }
+        return height;
+    }
+
+    private static double[] weights(double t) {
+        double r = 1 - t, t2 = t * t;
+        return new double[]{r * r * r / 6, (3 * t2 * t - 6 * t2 + 4) / 6,
+            (-3 * t2 * t + 3 * t2 + 3 * t + 1) / 6, t2 * t / 6};
+    }
+
     @Test void curvatureKeepsTheOuterTiesEvenWhenTheWidthChangesDirection() {
         double[] arc = {0, 3, 3, 5, 6, 8, 8, 11};
         double[] width = {2, 4, 16, 6, 6, 4, 20, 6};

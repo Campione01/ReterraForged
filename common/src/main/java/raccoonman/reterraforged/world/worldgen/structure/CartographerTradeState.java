@@ -251,7 +251,7 @@ public final class CartographerTradeState {
 		try (var timing = LocateTickAccounting.open(level, "profession-prefetch")) {
 			if (!LocateTickAccounting.canWork(level)) return;
 			if (!this.tracked || !villager.isAlive() || !isCartographer(villager) || level.getEntity(villager.getUUID()) != villager
-					|| !(StructureLocateService.get(level) instanceof LevelStructureLocateService service)) {
+					|| !(StructureLocateService.get(level) instanceof LevelStructureLocateService service) || !service.looksAhead()) {
 				this.cancelPrefetch();
 				return;
 			}

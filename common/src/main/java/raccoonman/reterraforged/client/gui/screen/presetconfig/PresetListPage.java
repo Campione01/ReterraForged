@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -45,6 +46,8 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 
 /** The presets to choose from, and what can be done with the chosen one. */
 class PresetListPage extends SettingsGroup {
+	private static final long LOOK_EVERY_MILLIS = 1000L;
+
 	private final PresetConfigScreen screen;
 	private final PresetEntry chosen;
 	private final EditBox input;
@@ -59,6 +62,9 @@ class PresetListPage extends SettingsGroup {
 	private final Button openExportFolder;
 	private List<PresetEntry> entries = List.of();
 	private List<PresetRow> presets = List.of();
+	// The files the list was made from, and when the folders were last looked at.
+	private Set<PresetFolders.Listed> listed = Set.of();
+	private long lookedAt;
 
 	PresetListPage(SettingsHost editor, PresetConfigScreen screen) {
 		super(editor);
@@ -105,6 +111,14 @@ class PresetListPage extends SettingsGroup {
 	@Override
 	void show(Rows rows) {
 		rows.heading(RTFTranslationKeys.GUI_TAB_PRESETS).add(this.presets);
+	}
+
+	/** A file the player puts into the open folder comes into the list by itself. */
+	@Override
+	void update() {
+		if (Util.getMillis() - this.lookedAt < LOOK_EVERY_MILLIS) return;
+		this.lookedAt = Util.getMillis();
+		if (!this.screen.library().listed().equals(this.listed)) this.readPresets();
 	}
 
 	/** The group of what can be done with the presets. */
@@ -170,6 +184,9 @@ class PresetListPage extends SettingsGroup {
 
 	// The preset being edited keeps its row and what has been changed in it, whatever its file says.
 	private void readPresets() {
+		// Before the files are read, so that one that changes meanwhile is seen at the next look.
+		this.listed = this.screen.library().listed();
+		this.lookedAt = Util.getMillis();
 		PresetLibrary.Contents read = this.screen.library().read(this.screen::choose);
 		Locale locale = RealisticRefusalScreen.locale(this.screen.minecraft.getLanguageManager().getSelected());
 		String key = PresetLibrary.key(this.chosen);
@@ -186,6 +203,8 @@ class PresetListPage extends SettingsGroup {
 			: Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_PRESET_UNREADABLE, String.join("\n", read.unreadable()))));
 		this.entries = entries;
 		this.presets = entries.stream().map(entry -> new PresetRow(entry, entry == this.chosen)).toList();
+		// The name may be free now, or taken.
+		if (!this.input.getValue().isEmpty()) this.typed(this.input.getValue());
 		this.editor.showRows();
 	}
 

@@ -253,6 +253,11 @@ public final class BiomePatches {
 			return this.source.lookup(x, z);
 		}
 
+		@Override
+		public byte landform(int x, int z) {
+			return this.source.landform(x, z);
+		}
+
 		boolean confirmingBiome() {
 			return this.source instanceof Search search && search.confirmingBiome;
 		}

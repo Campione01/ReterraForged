@@ -737,6 +737,7 @@ public final class HydrologySolver {
             if (st.epochDrivers instanceof DriverState held) st.epochDrivers = held.withoutSupply();
         }
         control.check();
+        st.mouthKinds(in.nodeKind);
         NetworkWorkspace.start(in, st, solved.routing);
         // The transaction bank and loop scratch are gone. Restore the network and rill
         // allowance with the final graph still live, before allocating the first selection.
@@ -916,6 +917,7 @@ public final class HydrologySolver {
         if (restoration != null) out.restoredSurface = restoration.surface;
         if (st.fans != null) RiverFans.release(st, control);
         if (st.levees != null) RiverLevees.release(st, control);
+        st.mouthKinds(null);
         NetworkWorkspace.packed(in, st, output == Output.PUBLICATION);
         StoredForm stored = RiverTable.lay(packed.stored, net, in);
         if (single != null) out.joinReference = single.reference(packed.stored, stored, shared, in);

@@ -325,6 +325,14 @@ class RiverSectionTest {
             reader.sample(141, 200, 45, out);
             assertEquals(BlockSample.DELTA, out.landform);
             assertEquals(0, out.columnClass);
+            var point = new Round6Contracts.PointFacts();
+            var detail = new FluvialReader.PointDetail();
+            reader.samplePoint(140, 200, 45, point, detail, null);
+            assertEquals(Round6Contracts.WetKind.RIVER, PreviewProjection.water(point, detail));
+            assertEquals(Round6Contracts.WetKind.DRY, point.wet, "the solver settles its columns before any arm");
+            assertEquals(4.0, detail.channelWidth);
+            reader.samplePoint(141, 200, 45, point, detail, null);
+            assertEquals(Round6Contracts.WetKind.DRY, PreviewProjection.water(point, detail));
         }
     }
 

@@ -25,6 +25,7 @@ public final class SideSteps {
     private Cell[] cells;
     private BitSet changed, banks;
     private boolean dress;
+    private boolean barFront;
     private RiverBluffs bluffs;
     private LakeBasin.Held[] lakes;
     private int minX, minZ, size, index;
@@ -45,7 +46,10 @@ public final class SideSteps {
     /** Tile composition already supplies all four neighbours. Read them after the last column. */
     public static SideSteps tile(Object scratch, Cell[] cells, int size, int x, int z, Levels levels) {
         SideSteps steps = tile(scratch, cells, size, x, z, levels.worldHeight);
-        if (steps != null) steps.dress = levels.riverFaceCover;
+        if (steps != null) {
+            steps.dress = levels.riverFaceCover;
+            steps.barFront = levels.barFront;
+        }
         return steps;
     }
 
@@ -102,6 +106,12 @@ public final class SideSteps {
         SideSteps steps = out.steps;
         return steps != null && steps.cells != null ? steps.dress
             : out.terrainSource != null && out.terrainSource.levels().riverFaceCover;
+    }
+
+    static boolean barFront(BlockSample out) {
+        SideSteps steps = out.steps;
+        return steps != null && steps.cells != null ? steps.barFront
+            : out.terrainSource != null ? out.terrainSource.levels().barFront : out.barFront;
     }
 
     /** The bank is measured after exact floors and rills, before any shoulder can move. */

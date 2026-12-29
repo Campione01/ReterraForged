@@ -431,6 +431,10 @@ public final class RTFTranslationKeys {
 	public static final String GUI_LABEL_PREVIEW_FLOW_WETLAND = resolve("gui.label.previewFlowWetland");
 	public static final String GUI_LABEL_PREVIEW_COARSE = resolve("gui.label.previewCoarse");
 	public static final String GUI_LABEL_PREVIEW_FLOW_OUTLET = resolve("gui.label.previewFlowOutlet");
+	public static final String GUI_LABEL_PREVIEW_VALLEY_FLOOR = resolve("gui.label.previewValleyFloor");
+	public static final String GUI_LABEL_PREVIEW_TERRACE = resolve("gui.label.previewTerrace");
+	public static final String GUI_LABEL_PREVIEW_ROCK_WALL = resolve("gui.label.previewRockWall");
+	public static final String GUI_LABEL_PREVIEW_SCREE = resolve("gui.label.previewScree");
 	public static final String GUI_LABEL_PREVIEW_REFINING = resolve("gui.label.previewRefining");
 	public static final String GUI_LABEL_CONTINENT = resolve("gui.label.continent");
 	public static final String GUI_LABEL_CONTROL_POINTS = resolve("gui.label.controlPoints");

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static raccoonman.reterraforged.world.worldgen.hydrology.runtime.LandmassSchedulerTest.await;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -31,6 +32,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainI
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainIntegrity;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.LazyFluvialOverlay.Wanted;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.StartAhead.Player;
 
 @ExtendWith(TestDeadlines.class)
 class LocatorArrivalPriorityTest {
@@ -116,15 +119,52 @@ class LocatorArrivalPriorityTest {
 			HydrologyDomainIntegrity.hash(1, preset.value(), kind.identityVersion(), 0, 0, bounds, sampling, kind.spacing(), 16, 2, land, none, none));
 	}
 
+	@Test
+	void onlyMovingCoursesRemainWhenIdleGenerationIsOff() throws Exception {
+		var on = LandmassWorldSettings.defaults();
+		var off = on.withIdleGeneration(false, 35, 25, 2);
+		var standing = new Player(0, 0, 0, 0, 128);
+		var walking = new Player(0, 0, 4, 0, 128);
+		var flying = new Player(0, 0, 78, 0, 128);
+		var ring = new Wanted(-8, -8, 8, 8, 0, 0, 0, 0, 2048, LandmassPriority.IDLE, "RING");
+		var neighbours = new Wanted(-8, -8, 8, 8, 0, 0, 0, 0, 2048, LandmassPriority.IDLE, "NEIGHBOURS");
+		var way = new Wanted(-5, -5, 21, 5, 0, 0, 4096, 0, 1280, LandmassPriority.IDLE, "LOOK_AHEAD");
+		var walk = course(360, 6);
+		var flight = course(7020, 32);
+		assertEquals(List.of(course(0, 5), ring, neighbours), hints(on, standing));
+		assertEquals(List.of(walk, ring, neighbours, way), hints(on, walking));
+		assertEquals(List.of(), hints(off, standing, new Player(0, 0, 0.99, 0, 128), new Player(0, 0, 78, 0)));
+		assertEquals(List.of(course(90, 5)), hints(off, new Player(0, 0, 1, 0, 128)));
+		assertEquals(List.of(walk, flight), hints(off, walking, standing, flying));
+		assertEquals(List.of(flight), hints(off.withStartAheadBlocks(4096), flying));
+		assertEquals(List.of(), hints(off.withStartAheadBlocks(0), flying));
+		assertEquals(List.of(), hints(on.withStartAheadBlocks(0), walking));
+		assertEquals(List.of(), hints(off.withPaused(true), walking));
+	}
+
+	private static Wanted course(int end, int lastSite) {
+		return new Wanted(-5, -5, lastSite, 5, 0, 0, end, 0, 1128, LandmassPriority.START_AHEAD,
+			"PLAYER_COURSE", 0, 0, 0, 0, null, true);
+	}
+
+	private static List<Wanted> hints(LandmassWorldSettings settings, Player... players) throws Exception {
+		var requests = new ArrayList<Wanted>();
+		var exploration = Exploration.inMemory(1).withSettings(() -> settings);
+		try (var overlay = new SyntheticLandmasses().overlay(LocalSeaRules.PROVISIONAL, exploration)) {
+			new StartAhead(overlay).playerHints(List.of(players), settings.idleGenerationEnabled(), requests::add);
+		}
+		return requests;
+	}
+
 	/** With idle generation, as a new world has it, and without. */
 	@ParameterizedTest
 	@ValueSource(booleans = {true, false})
 	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
 	void theGroundOfAPlayerIsLocatedBeforeWhatWaitsAndTheRestInItsOrder(boolean idle) throws Exception {
 		var player = new StartAhead.Player(0.0, 0.0, 20.0, 0.0, 8 * 16);
-		assertOrder(player, idle, idle ? 9 : 8, idle
+		assertOrder(player, idle, idle ? 9 : 6, idle
 			? List.of("100", "own cell", "course", "course ahead", "101", "102", "103", "ring", "neighbours", "way", "104")
-			: List.of("100", "own cell", "course", "course ahead", "ring", "way", "101", "102", "103", "104"));
+			: List.of("100", "own cell", "course", "course ahead", "101", "102", "103", "104"));
 	}
 
 	@ParameterizedTest
@@ -132,9 +172,9 @@ class LocatorArrivalPriorityTest {
 	@Timeout(20 * TestDeadlines.WATCHDOG_MULTIPLIER)
 	void aHintWithoutAViewWaitsItsTurnInIdleMode(boolean idle) throws Exception {
 		var hint = new StartAhead.Player(0.0, 0.0, 20.0, 0.0);
-		assertOrder(hint, idle, idle ? 8 : 7, idle
+		assertOrder(hint, idle, idle ? 8 : 5, idle
 			? List.of("100", "101", "102", "103", "own cell", "ring", "neighbours", "way", "104")
-			: List.of("100", "own cell", "ring", "way", "101", "102", "103", "104"));
+			: List.of("100", "101", "102", "103", "104"));
 	}
 
 	private static void assertOrder(StartAhead.Player player, boolean idle, int pending, List<String> expected) throws Exception {
@@ -164,8 +204,9 @@ class LocatorArrivalPriorityTest {
 			@Override public List<Plan> locate(int gridX, int gridZ) { throw new AssertionError("the fixture requires cell discovery"); }
 			@Override public Outcome compute(Plan plan, Work work) { throw new AssertionError("a refused landmass is not computed"); }
 		};
-		var settings = LandmassWorldSettings.defaults().withStartAheadBlocks(1536);
-		assertTrue(settings.idleGenerationEnabled() && settings.idleNeighbourCount() > 0, "what a new world has");
+		var defaults = LandmassWorldSettings.defaults().withStartAheadBlocks(1536);
+		assertTrue(defaults.idleGenerationEnabled() && defaults.idleNeighbourCount() > 0, "what a new world has");
+		var settings = idle ? defaults : defaults.withIdleGeneration(false, 35, 25, 2);
 		try (var overlay = new LazyFluvialOverlay(new CoarseLandBitmap((x, z) -> false), source, LocalSeaRules.PROVISIONAL, 256,
 			Exploration.inMemory(1).withSettings(() -> settings))) {
 			var ticks = new AtomicInteger();

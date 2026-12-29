@@ -60,7 +60,7 @@ class StoredFormVersionRefusalTest {
 	@Test
 	void publishedAndCurrentProducersRemainReadableAcrossTheGap() throws IOException, StoredLandmassException {
 		int form = StoredFormFiles.STORED_FORM_VERSION;
-		int delivery = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
+		int delivery = StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION;
 		assertEquals(delivery, StoredFormFiles.PROD_ALGORITHM_VERSION);
 		var source = new StoredForm.Header(form, -32, 64, 16, 17, 17, SEA, new ReadParameters());
 		var current = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
@@ -70,7 +70,8 @@ class StoredFormVersionRefusalTest {
 		for (int producer : new int[]{StoredFormFiles.CONFLUENCE_PROD_ALGORITHM_VERSION, StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION,
 				StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION,
 				StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION}) {
+				StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION}) {
 			assertTrue(StoredFormReaders.reads(form, producer));
 			assertTrue(StoredFormReaders.require(DOMAIN, form, producer).reads(producer));
 			var encoded = producer == delivery ? current : new RasterContainer.Header(form, producer, DOMAIN, -32, 64, 16, 17, 17, SEA,

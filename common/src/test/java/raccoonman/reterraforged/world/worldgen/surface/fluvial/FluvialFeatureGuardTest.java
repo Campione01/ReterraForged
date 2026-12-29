@@ -266,6 +266,38 @@ class FluvialFeatureGuardTest {
 		assertFalse(FluvialFeatureGuard.refuses(context, Feature.FOREST_ROCK, null, at(three)), "a boulder three blocks from the water");
 	}
 
+	// Tsuki's hot spring takes a round piece of the 16 x 16 from its origin on: one wetted column in it and it is refused, however dry its origin is.
+	@Test
+	void aHotSpringNeedsDryGroundUnderAllOfIt() {
+		GeneratorContext context = FluvialWaterPlacementTest.context(FluvialWaterPlacementTest.fixture);
+		int size = 241, ox = FluvialWaterPlacementTest.fixture.originX() - 120, oz = FluvialWaterPlacementTest.fixture.originZ() - 120;
+		boolean[] water = new boolean[size * size];
+		Cell cell = new Cell();
+		for (int i = 0; i < water.length; i++) water[i] = FluvialFeatureGuard.wetted(context, cell, ox + i % size, oz + i / size) || cell.fluvialMouthWater();
+		int inTheLake = 0, onTheBank = 0, onABar = 0;
+		for (int z = 0; z + 16 <= size; z++) {
+			for (int x = 0; x + 16 <= size; x++) {
+				int taken = 0, wet = 0, corners = 0;
+				for (int dz = 0; dz < 16; dz++) {
+					for (int dx = 0; dx < 16; dx++) {
+						boolean takes = Math.hypot(dx - 7.5, dz - 7.5) <= 8.5, water1 = water[x + dx + (z + dz) * size];
+						if (takes) taken++;
+						if (takes && water1) wet++;
+						if (!takes && water1) corners++;
+					}
+				}
+				boolean refused = FluvialFeatureGuard.refusesHotSpring(context, ox + x, oz + z);
+				assertEquals(wet > 0, refused, "origin " + (ox + x) + " " + (oz + z));
+				assertEquals(216, taken);
+				if (wet == taken) inTheLake++;
+				if (wet == 0 && corners > 0) onTheBank++;
+				if (wet > 0 && !water[x + z * size]) onABar++;
+			}
+		}
+		assertTrue(inTheLake > 0 && onTheBank > 0 && onABar > 0, inTheLake + " in the water, " + onTheBank + " beside it, " + onABar + " with a dry origin");
+		assertFalse(FluvialFeatureGuard.refusesHotSpring(context, unowned[0] - 1000, unowned[1] - 1000), "off the overlay's land");
+	}
+
 	@Test
 	void whatBelongsInTheWaterAndEverythingOffTheOverlaysLandIsLeftAlone() {
 		GeneratorContext context = FluvialWaterPlacementTest.context(FluvialWaterPlacementTest.fixture);

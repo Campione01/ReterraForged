@@ -10,6 +10,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.filter.Filterable;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BarLinks;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverPlants;
 
 /**
@@ -29,6 +30,7 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 	private Cell[] cache;
 	private Chunk[] chunks;
 	private SnowCaps snowCaps;
+	private BarLinks barLinks;
 	
 	public Tile(int x, int z, int size, int border, Size blockSize, Size chunkSize, Resource<Cell[]> cacheResource, Resource<Chunk[]> chunkResource) {
 		this(x, z, size, border, blockSize, chunkSize, cacheResource, chunkResource, true);
@@ -75,6 +77,22 @@ public class Tile implements SafeCloseable, Filterable, CellLookup {
 	
 	public void setSnowCaps(SnowCaps caps) {
 		this.snowCaps = caps;
+	}
+
+	/** Before scheduling the fill tasks, include the border in their grid. */
+	public void prepareBarLinks() {
+		int margin = this.blockSize.border();
+		this.barLinks = new BarLinks(this.getBlockX() - margin, this.getBlockZ() - margin, this.chunkSize.total());
+	}
+
+	public void bindBarLinks(Object scratch, int x, int z, int endX, int endZ) {
+		if (this.barLinks != null) this.barLinks.bind(scratch, x, z, endX, endZ);
+	}
+
+	/** After all fills finish, only the composition scratch needs the grid. */
+	public void takeBarLinks(Object scratch) {
+		this.bindBarLinks(scratch, 0, 0, this.chunkSize.total(), this.chunkSize.total());
+		this.barLinks = null;
 	}
 
 	public boolean smallSummit(int quartX, int quartZ) {

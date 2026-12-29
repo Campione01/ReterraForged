@@ -37,6 +37,8 @@ final class PreviewPanel {
 	private final IsometricPreview solid;
 	private PreviewCanvas shown;
 	private CycleButton<RenderMode> renderMode;
+	/** What the button goes through now. */
+	private MapViews.Offer offered;
 	private WorldSeedField seed;
 	private Button roll;
 	private Button fitIsland;
@@ -63,10 +65,11 @@ final class PreviewPanel {
 	 */
 	void init(EditorLayout layout, Font font, boolean resize, Consumer<AbstractWidget> add) {
 		this.layout = layout;
-		this.renderMode = MapViews.button(this::offersMods, MapViews.laidOut(this.renderMode, this.view.mode, this.offersMods()), (button, chosen) -> {
+		this.renderMode = MapViews.button(this::offer, MapViews.laidOut(this.renderMode, this.view.mode, this.offersMods()), (button, chosen) -> {
 			this.view.mode = chosen;
 			this.modeChanged();
 		});
+		this.offered = this.offer();
 		CycleButton<Boolean> kind = CycleButton.booleanBuilder(Component.translatable(RTFTranslationKeys.GUI_BUTTON_VIEW_3D), Component.translatable(RTFTranslationKeys.GUI_BUTTON_VIEW_2D))
 			.displayOnlyValue().withInitialValue(this.view.isometric).create(0, 0, 1, EditorLayout.CONTROL_HEIGHT, CommonComponents.EMPTY, (button, isometric) -> this.show(isometric));
 		Component fitLabel = Component.translatable(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND);
@@ -165,28 +168,61 @@ final class PreviewPanel {
 		return !this.view.isometric && this.settings.biomeMods() != null;
 	}
 
+	/** The verified result, which alone has facts. Not before the frame on its way has shown it: another one asked for now would drop that frame. */
+	@Nullable
+	private FluvialPreviewCoordinator.ReadyFacts ready() {
+		var coordinator = this.coordinator();
+		return coordinator.awaitingFrames() ? null : coordinator.readyFacts();
+	}
+
+	private MapViews.Offer offer() {
+		var ready = this.ready();
+		return new MapViews.Offer(this.offersMods(), ready != null, ready != null && !ready.result().identity().fastMode());
+	}
+
+	/** The views of the rivers come and go with the computed ones, which nothing reports: a setting, a finished computation, another preset. */
+	private void updateOffer() {
+		MapViews.Offer offer = this.offer();
+		if (offer.equals(this.offered)) return;
+		RenderMode before = this.mode();
+		// Back to the one the player had, as there may be rivers again.
+		if (this.view.mode != null && this.view.mode.fluvialFacts()) this.renderMode.setValue(this.view.mode);
+		MapViews.offerChanged(this.renderMode, offer);
+		this.offerShown(before);
+	}
+
 	/** Another tab is open, with or without a map of the biome mods. */
 	void tabChanged() {
 		RenderMode before = this.mode();
 		this.openMode();
-		if (this.mode() != before) this.modeChanged();
-		else this.modsShown();
+		this.offerShown(before);
 	}
 
 	/** The colours a tab or a kind of preview opens with, after what the player has chosen. */
 	private void openMode() {
+		this.offered = this.offer();
 		this.renderMode.setValue(MapViews.opening(this.view.mode, this.offersMods()));
-		MapViews.offerChanged(this.renderMode, this.offersMods());
+		MapViews.offerChanged(this.renderMode, this.offered);
 	}
 
 	/** The map of the biome mods is offered now, or no longer. {@code arrived}: the mods had not been read before. */
 	void biomeModsChanged(boolean arrived) {
 		if (this.renderMode == null) return;
 		RenderMode before = this.mode();
-		if (arrived && this.offersMods()) MapViews.modsArrived(this.renderMode);
-		else MapViews.offerChanged(this.renderMode, this.offersMods());
-		if (this.mode() != before) this.modeChanged();
-		else this.modsShown();
+		if (arrived && this.offersMods()) MapViews.modsArrived(this.renderMode, this.offer());
+		else MapViews.offerChanged(this.renderMode, this.offer());
+		this.offerShown(before);
+	}
+
+	// The button has been given its value again, which has put its full label back.
+	private void offerShown(RenderMode before) {
+		this.offered = this.offer();
+		if (this.mode() != before) {
+			this.modeChanged();
+			return;
+		}
+		this.fitRenderModeLabel();
+		this.modsShown();
 	}
 
 	private void modeChanged() {
@@ -266,9 +302,8 @@ final class PreviewPanel {
 
 	/** Before the screen draws its widgets: asks for the frame that is due, paints one that waits, then takes one reading of the state. */
 	void beginRenderPass() {
-		var coordinator = this.coordinator();
-		// Keep the frame on its way alive until it has shown the verified result.
-		var ready = coordinator.awaitingFrames() ? null : coordinator.readyFacts();
+		this.updateOffer();
+		var ready = this.ready();
 		if (!Objects.equals(ready, this.lastReady)) {
 			this.lastReady = ready;
 			// The 3D picture draws the READY ground and water in every view; the map needs READY only for a fact view's colours.
@@ -290,12 +325,17 @@ final class PreviewPanel {
 		PreviewInfo.draw(graphics, font, this.screen, this.layout, this.mode(), span, this.preset().world().properties, outdated, canvas.place(mouseX, mouseY));
 	}
 
-	/** What a canvas shows in this sample of its frame. */
-	PreviewCanvas.Place describe(PreviewFrame frame, int x, int z, int worldX, int worldZ) {
+	/** What a canvas shows in this sample of its frame. {@code facts}: what the frame knows of the computed rivers. */
+	PreviewCanvas.Place describe(PreviewFrame frame, @Nullable ReadyPreviewFacts.Grid facts, int x, int z, int worldX, int worldZ) {
 		RenderMode mode = this.mode();
 		Cell cell = frame.tile().lookup(x, z);
 		BiomeMap biomes = frame.biomes(mode);
 		String terrain = PreviewValueLine.terrainName(cell);
+		if (mode.fluvialFacts()) {
+			// These are read in the middle of a sample, the land at its corner.
+			var view = frame.readyView();
+			return new PreviewCanvas.Place(view.blockX(x), view.blockZ(z), terrain, facts != null && facts.colours(mode) ? PreviewValueLine.value(facts, x, z) : "", "");
+		}
 		if (mode != RenderMode.BIOME_MOD) {
 			return new PreviewCanvas.Place(worldX, worldZ, terrain, PreviewValueLine.value(mode, cell, frame.heights(), biomes, x, z), "");
 		}

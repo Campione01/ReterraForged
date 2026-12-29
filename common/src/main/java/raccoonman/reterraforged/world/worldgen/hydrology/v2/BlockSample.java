@@ -36,6 +36,8 @@ public final class BlockSample {
 
     /** Neighbour heights for a direct question about one bank or bluff. */
     public Heightmap terrainSource;
+    /** Whether the gravel of a bar reaches into its sand, for a point read without a tile or neighbour heights. */
+    boolean barFront;
     /** False: the overlay does not decide this block (the rest of this sample is base height and no water). */
     public boolean owned;
     /** Final height in blocks: the bed under water, the ground elsewhere. */
@@ -115,6 +117,7 @@ public final class BlockSample {
     int candidateCount;
     /** The segments around the squares read last, null before the first block near a channel. */
     ChannelWindow[] windows;
+    BarLinks.Walk bars;
     RiverSill sill;
     SideField sides;
     SideSteps steps;

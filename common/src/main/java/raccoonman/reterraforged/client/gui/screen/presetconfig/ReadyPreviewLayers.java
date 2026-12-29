@@ -22,7 +22,7 @@ final class ReadyPreviewLayers {
 	static final int FINEST = STRIDES.length - 1;
 
 	private final int size;
-	private final int[] colors, solid, fluid;
+	private final int[] colors, solid, fluid, reading;
 	private final float[] runoff;
 	// Owned: whether the coarse read of the pixel found ground the result owns.
 	private final boolean[] sampled, exact, owned;
@@ -34,6 +34,7 @@ final class ReadyPreviewLayers {
 		this.colors = new int[count];
 		this.solid = new int[count];
 		this.fluid = new int[count];
+		this.reading = new int[count];
 		this.runoff = new float[count];
 		Arrays.fill(this.solid, Round6Contracts.NO_Y);
 		Arrays.fill(this.fluid, Round6Contracts.NO_Y);
@@ -48,11 +49,11 @@ final class ReadyPreviewLayers {
 	}
 
 	/**
-	 * Caller-owned values of one point: its colour in the view (0 for none), its READY tops, its runoff area and, for a coarse read,
-	 * whether the result owns its ground.
+	 * Caller-owned values of one point: its colour in the view (0 for none), its {@link ReadyPreviewFacts.Grid#reading}, its READY tops, its
+	 * runoff area and, for a coarse read, whether the result owns its ground.
 	 */
 	static final class Point {
-		int color;
+		int color, reading;
 		int solid, fluid;
 		float runoff;
 		boolean owned;
@@ -62,7 +63,7 @@ final class ReadyPreviewLayers {
 		}
 
 		void clear() {
-			this.color = 0;
+			this.color = this.reading = 0;
 			this.solid = this.fluid = Round6Contracts.NO_Y;
 			this.runoff = Float.NaN;
 			this.owned = false;
@@ -102,6 +103,7 @@ final class ReadyPreviewLayers {
 
 	void write(int at, Point point, boolean exact) {
 		this.colors[at] = point.color;
+		this.reading[at] = point.reading;
 		this.solid[at] = point.solid;
 		this.fluid[at] = point.fluid;
 		this.runoff[at] = point.runoff;
@@ -171,10 +173,11 @@ final class ReadyPreviewLayers {
 	/** A copy for the screen at this level. The flow view marks its river mouths on the copy, from the channels it shows. */
 	ReadyPreviewFacts.Grid snapshot(int level, RenderMode mode, PreviewProjection.Identity identity) {
 		int count = this.size * this.size;
-		int[] colors = new int[count], solid = new int[count], fluid = new int[count];
+		int[] colors = new int[count], solid = new int[count], fluid = new int[count], reading = new int[count];
 		float[] runoff = new float[count];
 		if (level == FINEST) {
 			System.arraycopy(this.colors, 0, colors, 0, count);
+			System.arraycopy(this.reading, 0, reading, 0, count);
 			System.arraycopy(this.solid, 0, solid, 0, count);
 			System.arraycopy(this.fluid, 0, fluid, 0, count);
 			System.arraycopy(this.runoff, 0, runoff, 0, count);
@@ -186,6 +189,7 @@ final class ReadyPreviewLayers {
 				for (int x = 0; x < this.size; x++) {
 					int from = row + across[x], to = z * this.size + x;
 					colors[to] = this.colors[from];
+					reading[to] = this.reading[from];
 					solid[to] = this.solid[from];
 					fluid[to] = this.fluid[from];
 					runoff[to] = this.runoff[from];
@@ -193,6 +197,6 @@ final class ReadyPreviewLayers {
 			}
 		}
 		if (mode == RenderMode.FLUVIAL_FLOW) ReadyPreviewFacts.markOutlets(colors, this.size);
-		return new ReadyPreviewFacts.Grid(mode, this.size, identity, colors, solid, fluid, runoff);
+		return new ReadyPreviewFacts.Grid(mode, this.size, identity, colors, solid, fluid, runoff, reading);
 	}
 }

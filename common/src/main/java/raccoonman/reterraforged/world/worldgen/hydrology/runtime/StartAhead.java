@@ -5,16 +5,17 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * Asks a lazy overlay for landmasses before anyone has to wait for them. The game tells it where the players are and where
  * they are about to be; it names the land near those places on the coarse land bitmap and the overlay starts what is not there
  * yet, in the background. Nothing here waits, and nothing here changes an answer: it only moves computations earlier.
  * <ul>
- * <li>Around every player: the landmasses with coarse land within the ring, {@link #RING_BLOCKS} unless the player's settings
- * name another distance or none.</li>
- * <li>Ahead of a moving player: those within {@link #ARRIVAL_BLOCKS} of the way from the player to twice the ring's distance
- * ({@link #LOOK_AHEAD_BLOCKS}) along the velocity, extended for work that needs an earlier start.</li>
+ * <li>On a moving player's course, even with idle generation off.</li>
+ * <li>Idle generation also asks for a ring around each player (default {@link #RING_BLOCKS}) and nearby islands.</li>
+ * <li>Its corridor reaches twice the ring's distance ({@link #LOOK_AHEAD_BLOCKS} by default) along the velocity,
+ * with radius {@link #ARRIVAL_BLOCKS}, extended for work that needs an earlier start.</li>
  * <li>At a target the player is about to jump to: only the immediate landing area starts at
  * {@link LandmassPriority#ARRIVAL}. The actual portal lease covers the possible vanilla exits.</li>
  * </ul>
@@ -57,35 +58,35 @@ public final class StartAhead {
 		return Math.max(0, this.overlay.exploration().settings().get().startAheadBlocks());
 	}
 
-	/**
-	 * Where the players are now. Call it regularly, once a second is plenty: asking again for what is already asked for costs a
-	 * scan of a few hundred coarse nodes on the overlay's own thread.
-	 */
+	/** With idle generation off, only movement starts new work. */
 	public void players(Collection<Player> players) {
-		this.players(players, LandmassPriority.START_AHEAD);
+		this.playerHints(players, false, this.overlay::enqueue);
 	}
 
 	/** Locate the player's immediate course even when there is no idle time. */
 	public void idlePlayers(Collection<Player> players) {
-		this.players(players, LandmassPriority.IDLE);
+		this.playerHints(players, true, this.overlay::enqueue);
 	}
 
-	private void players(Collection<Player> players, LandmassPriority priority) {
+	void playerHints(Collection<Player> players, boolean idle, Consumer<LazyFluvialOverlay.Wanted> send) {
 		int ring = this.ringBlocks();
+		// A stationary player still affects the order of work already under way.
 		this.overlay.approach(ring == 0 ? List.of() : players);
 		var settings = this.overlay.exploration().settings().get();
 		if (ring == 0) return;
 		for (Player player : players) {
 			if (settings.paused() || player.viewBlocks() < 0) continue;
-			this.overlay.enqueue(course(player));
+			if (!idle && Math.hypot(player.velocityX(), player.velocityZ()) < MOVING) continue;
+			send.accept(course(player));
 		}
-		int limit = priority == LandmassPriority.IDLE ? this.overlay.aheadLimit() : 0;
+		if (!idle) return;
+		int limit = this.overlay.aheadLimit();
 		boolean quick = limit > 0 && this.overlay.effectiveFastMode(settings);
 		for (Player player : players) {
 			int x = round(player.x()), z = round(player.z());
-			this.overlay.enqueue(around(x, z, x, z, ring, priority, "RING", priority != LandmassPriority.IDLE));
-			if (priority == LandmassPriority.IDLE && this.overlay.exploration().settings().get().idleNeighbourCount() > 0) {
-				this.overlay.enqueue(around(x, z, x, z, ring, priority, "NEIGHBOURS", false));
+			send.accept(around(x, z, x, z, ring, LandmassPriority.IDLE, "RING", false));
+			if (this.overlay.exploration().settings().get().idleNeighbourCount() > 0) {
+				send.accept(around(x, z, x, z, ring, LandmassPriority.IDLE, "NEIGHBOURS", false));
 			}
 			double speed = Math.hypot(player.velocityX(), player.velocityZ());
 			if (speed >= MOVING) {
@@ -96,7 +97,7 @@ public final class StartAhead {
 					if (needed > reach) reach = needed + speed + Math.sqrt(2) * STEP;
 				}
 				int toX = round(player.x() + player.velocityX() / speed * reach), toZ = round(player.z() + player.velocityZ() / speed * reach);
-				this.overlay.enqueue(around(x, z, toX, toZ, ARRIVAL_BLOCKS, priority, "LOOK_AHEAD", priority != LandmassPriority.IDLE));
+				send.accept(around(x, z, toX, toZ, ARRIVAL_BLOCKS, LandmassPriority.IDLE, "LOOK_AHEAD", false));
 			}
 		}
 	}

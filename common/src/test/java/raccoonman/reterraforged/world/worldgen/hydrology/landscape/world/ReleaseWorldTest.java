@@ -127,7 +127,7 @@ class ReleaseWorldTest {
 	/** A drawn river in a rules 5 world. Compare its original columns to the ones served by each producer's file reader. */
 	@ParameterizedTest
 	@ValueSource(ints = { StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION,
-		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION })
+		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION })
 	void storedRiversKeepTheirPlacement(int producer) throws Exception {
 		var preset = TestContexts.withRules(preset(), WorldRules.EXTRA_AIR);
 		checkStoredRiver(producer, preset, preset);

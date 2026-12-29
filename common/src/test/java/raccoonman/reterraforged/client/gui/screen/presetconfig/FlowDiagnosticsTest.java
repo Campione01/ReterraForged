@@ -37,7 +37,8 @@ class FlowDiagnosticsTest {
 		int narrow = ReadyPreviewFacts.flowColor(WetKind.RIVER, 1.0);
 		int wide = ReadyPreviewFacts.flowColor(WetKind.RIVER, 24.0);
 		assertTrue(brightness(wide) > brightness(narrow), "a wider channel carries more water");
-		assertEquals(RenderMode.flowChannel(64.0), RenderMode.flowChannel(RenderMode.FLOW_FULL_WIDTH), "the scale stops at its widest");
+		assertTrue(brightness(RenderMode.flowChannel(80.0)) > brightness(RenderMode.flowChannel(40.0)), "large rivers differ too");
+		assertEquals(RenderMode.flowChannel(170.0), RenderMode.flowChannel(RenderMode.FLOW_FULL_WIDTH), "the scale stops at its widest");
 		assertEquals(narrow, ReadyPreviewFacts.flowColor(WetKind.OPEN_BRANCH, Double.NaN), "an unknown width reads as the narrowest");
 		assertEquals(RenderMode.FLOW_LAKE, ReadyPreviewFacts.flowColor(WetKind.LAKE, Double.NaN));
 		assertEquals(RenderMode.FLOW_LAKE, ReadyPreviewFacts.flowColor(WetKind.OXBOW, Double.NaN));
@@ -46,26 +47,26 @@ class FlowDiagnosticsTest {
 	}
 
 	@Test
-	void largerCatchmentsAreBrighter() {
-		float[] areas = { 2048.0F, 32768.0F, 524288.0F, 4194304.0F };
-		int last = -1;
-		for (float area : areas) {
-			int colour = ReadyPreviewFacts.flowColor(WetKind.RIVER, 2.0, area);
-			assertTrue(brightness(colour) > last, "a larger area is brighter: " + area);
-			last = brightness(colour);
-		}
-		assertNotEquals(ReadyPreviewFacts.flowColor(WetKind.RIVER, 2.0, 2048.0F), ReadyPreviewFacts.flowColor(WetKind.RIVER, 2.0, Float.NaN),
-			"a known area replaces the width");
-		assertEquals(ReadyPreviewFacts.flowColor(WetKind.RIVER, 2.0, 2048.0F), ReadyPreviewFacts.flowColor(WetKind.RIVER, 30.0, 2048.0F),
-			"the width no longer matters once the area is known");
-		assertEquals(RenderMode.flowChannel(1.0, (float) RenderMode.FLOW_DIM_AREA), RenderMode.flowChannel(1.0, 1.0F), "the scale stops at its dimmest");
-		assertEquals(ReadyPreviewFacts.flowColor(WetKind.RIVER, 2.0, 4194304.0F), ReadyPreviewFacts.flowColor(WetKind.RIVER, 2.0, 1.0e12F),
-			"the scale stops at its brightest");
-		assertTrue(brightness(ReadyPreviewFacts.flowColor(WetKind.OPEN_BRANCH, 1.0, 1.0e6F)) > brightness(ReadyPreviewFacts.flowColor(WetKind.OPEN_BRANCH, 1.0, 4096.0F)));
+	void aRiverHasOneColourFromBankToBankAndOutshinesItsTributaries() {
+		int middle = ReadyPreviewFacts.flowColor(WetKind.RIVER, 60.0, 4.0e7F);
+		assertEquals(middle, ReadyPreviewFacts.flowColor(WetKind.RIVER, 60.0, 900.0F), "a cell beside the middle knows only what its own bank drains");
+		assertTrue(brightness(middle) > brightness(ReadyPreviewFacts.flowColor(WetKind.RIVER, 8.0, 7.0e5F)), "the tributary carries less");
 	}
 
 	@Test
-	void withoutAnAreaTheChannelWidthColoursTheChannel() {
+	void aChannelWithoutAWidthIsAsBrightAsARiverOfItsCatchment() {
+		int last = -1;
+		for (float area : new float[] { 400_000.0F, 4.0e6F, 4.0e7F }) {
+			int colour = ReadyPreviewFacts.flowColor(WetKind.RIVER, Double.NaN, area);
+			assertEquals(RenderMode.flowChannel(PreviewProjection.channelWidth(area)), colour);
+			assertTrue(brightness(colour) > last, "a larger area is brighter: " + area);
+			last = brightness(colour);
+		}
+		assertEquals(RenderMode.flowChannel(6.0), ReadyPreviewFacts.flowColor(WetKind.RIVER, Double.NaN, 400_000.0F), "the law of the widths");
+	}
+
+	@Test
+	void theWidthColoursTheChannelWhateverItsArea() {
 		assertEquals(RenderMode.flowChannel(24.0), ReadyPreviewFacts.flowColor(WetKind.RIVER, 24.0, Float.NaN));
 		assertEquals(RenderMode.flowChannel(24.0), ReadyPreviewFacts.flowColor(WetKind.RIVER, 24.0, 0.0F), "no area is not a catchment");
 		assertEquals(RenderMode.flowChannel(24.0), ReadyPreviewFacts.flowColor(WetKind.RIVER, 24.0, Float.POSITIVE_INFINITY));
@@ -115,16 +116,15 @@ class FlowDiagnosticsTest {
 	}
 
 	@Test
-	void flowFramesCarryTheRunoffAreaIntoTheGridAndTheColours() {
+	void flowFramesCarryTheRunoffAreaIntoTheGrid() {
 		var grid = ReadyPreviewFacts.render(ready(new FakeFrame(true)), RenderMode.FLUVIAL_FLOW, 0, 0, 1, 4, () -> true);
 		assertNotNull(grid);
 		assertEquals(5000.0F, grid.runoffArea(1, 0));
 		assertEquals(500000.0F, grid.runoffArea(1, 1));
 		assertTrue(Float.isNaN(grid.runoffArea(0, 0)), "dry ground has no area");
 		assertTrue(Float.isNaN(grid.runoffArea(3, 0)), "an unsampled pixel has no area");
-		assertEquals(RenderMode.flowChannel(2.0, 5000.0F), grid.color(1, 0, 0));
-		assertEquals(RenderMode.flowChannel(2.0, 500000.0F), grid.color(1, 1, 0));
-		assertTrue(brightness(grid.color(1, 1, 0)) > brightness(grid.color(1, 0, 0)), "the larger catchment is brighter");
+		assertEquals(RenderMode.flowChannel(2.0), grid.color(1, 0, 0));
+		assertEquals(grid.color(1, 0, 0), grid.color(1, 1, 0), "one river of one width");
 		assertEquals(RenderMode.FLOW_OUTLET, grid.color(1, 2, 0), "the river mouth stays yellow");
 		var plain = ReadyPreviewFacts.render(ready(new FakeFrame()), RenderMode.FLUVIAL_FLOW, 0, 0, 1, 4, () -> true);
 		assertNotNull(plain);

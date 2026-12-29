@@ -17,6 +17,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
@@ -48,6 +49,27 @@ class ReadyPreviewCoverTest {
 		assertFalse(desert.contains(color(Blocks.MUD)));
 		assertEquals(Set.of(0xffa09c90), colors(probe, false, false));
 		assertNull(probe.pixel.surface(), "a reused pixel must forget the other landmass's surface");
+	}
+
+	@Test
+	void aPointIsReadByTheBarRuleOfTheShownWorld() {
+		for (int rules : new int[] {WorldRules.RIVER_FACE_COVER, WorldRules.BAR_FRONT}) {
+			var preset = TestContexts.withRules(TestContexts.preset(), rules);
+			var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+			var identity = new PreviewProjection.Identity("river", 1, "river");
+			try (var reader = new FluvialReader(river(true))) {
+				var overlay = new RealisticFluvialOverlay(List.of(new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 48)), terrain.levels.worldHeight);
+				var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+				try (var facts = new ReadyPreviewFacts(overlay.islands(), identity, () -> true, terrain, base, i -> null)) {
+					var probe = new ReadyPreviewSource.Probe();
+					assertTrue(facts.coarse(RenderMode.FLUVIAL_LANDFORM, true, 8, 16, probe, new ReadyPreviewLayers.Point()));
+					assertEquals(rules >= WorldRules.BAR_FRONT, probe.pixel.barFront);
+					var pixel = new PreviewProjection.Pixel();
+					assertTrue(facts.sample(new PreviewProjection.Request(PreviewProjection.Status.READY, identity), 8, 16, pixel));
+					assertEquals(rules >= WorldRules.BAR_FRONT, pixel.barFront);
+				}
+			}
+		}
 	}
 
 	private static int color(Block block) {

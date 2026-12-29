@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.hydrology;
 
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -67,6 +68,7 @@ public class HydrologyScreen extends Screen {
 	// View and request ids are unique on the connection, across every hydrology screen opened on it.
 	private static final AtomicLong VIEW_IDS = new AtomicLong();
 	private static final AtomicLong REQUEST_IDS = new AtomicLong();
+	private static final Duration HELP_OVER_FIELDS_DELAY = Duration.ofMillis(1500L);
 	static final ResourceLocation SCROLLER = ResourceLocation.withDefaultNamespace("widget/scroller");
 	static final ResourceLocation SCROLLER_BACKGROUND = ResourceLocation.withDefaultNamespace("widget/scroller_background");
 	/** The outcome strip in the header never runs wider than this. */
@@ -1666,6 +1668,9 @@ public class HydrologyScreen extends Screen {
 				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_FULL_TOOLTIP))).build());
 			this.queueQuick = this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_COMPUTE_QUICK), button -> this.submit(HydrologySnapshot.FastMode.FAST))
 				.tooltip(Tooltips.create(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_QUICK_TOOLTIP))).build());
+			// Their help covers the numbers above them, which are read last just before the click.
+			this.queueFull.setTooltipDelay(HELP_OVER_FIELDS_DELAY);
+			this.queueQuick.setTooltipDelay(HELP_OVER_FIELDS_DELAY);
 			this.pickOnMap = HydrologyScreen.this.layout.stacked() ? this.add(Button.builder(Component.translatable(RTFTranslationKeys.GUI_HYDROLOGY_QUEUE_PICK_ON_MAP), button -> {
 				HydrologyScreen.this.pickMode = true;
 				HydrologyScreen.this.openTab(Objects.requireNonNull(HydrologyScreen.this.mapTab));

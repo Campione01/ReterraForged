@@ -34,6 +34,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegist
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.LandmassWorldSettings;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Land;
 import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SyntheticLandmasses.Mode;
 
@@ -141,6 +142,8 @@ class LazyFluvialOverlayTest {
 	@Test
 	void mirrorHintsKeepTheExactPriorityAndWorldRectangle() throws Exception {
 		for (var priority : FluvialOverlay.Priority.values()) {
+			// Nobody waits for that one, so it does not begin at once, see below.
+			if (priority == FluvialOverlay.Priority.IDLE) continue;
 			var world = new SyntheticLandmasses();
 			var land = world.add(d());
 			world.gate = new CountDownLatch(1);
@@ -157,6 +160,31 @@ class LazyFluvialOverlayTest {
 				world.gate.countDown();
 			}
 		}
+	}
+
+	@Test
+	void aGuessWaitsUntilTheServerHasTimeToSpareAndIdleGenerationIsOn() throws Exception {
+		var world = new SyntheticLandmasses();
+		world.add(d());
+		world.begun = new CountDownLatch(1);
+		var settings = new AtomicReference<>(LandmassWorldSettings.defaults());
+		var owner = this.keep(world.overlay(RULES, Exploration.inMemory(1).withSettings(settings::get)));
+		var mirror = mirrorOf(owner);
+		FluvialOverlay.request(mirror, 15352, -8, 15368, 8, FluvialOverlay.Priority.IDLE);
+		assertEquals(0, owner.pendingRequests(), "nothing is known of the server's ticks yet");
+
+		for (int tick = 1; tick <= IdleGenerationGate.REQUIRED_TICKS; tick++) owner.completedIdleTick(tick, System.nanoTime(), 10_000_000L, 50_000_000L, 2);
+		settings.set(settings.get().withIdleGeneration(false, 28, 10, 0));
+		assertFalse(FluvialOverlay.looksAhead(mirror));
+		FluvialOverlay.request(mirror, 15352, -8, 15368, 8, FluvialOverlay.Priority.IDLE);
+		assertEquals(0, owner.pendingRequests(), "switched off");
+
+		settings.set(LandmassWorldSettings.defaults());
+		assertTrue(FluvialOverlay.looksAhead(mirror));
+		for (int tick = IdleGenerationGate.REQUIRED_TICKS + 1; tick <= 2 * IdleGenerationGate.REQUIRED_TICKS; tick++) owner.completedIdleTick(tick, System.nanoTime(), 10_000_000L, 50_000_000L, 2);
+		assertEquals(IdleGenerationGate.Reason.ELIGIBLE, owner.idleDecision().reason());
+		FluvialOverlay.request(mirror, 15352, -8, 15368, 8, FluvialOverlay.Priority.IDLE);
+		assertTrue(TestDeadlines.await(world.begun, 20, TimeUnit.SECONDS), () -> "time to spare, gate " + owner.idleDecision().reason() + ", " + owner.status());
 	}
 
 	private static MirrorFluvialOverlay mirrorOf(LazyFluvialOverlay owner) {

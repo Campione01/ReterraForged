@@ -34,8 +34,17 @@ public class Cache<V extends ExpiringEntry> implements AutoCloseable {
         this.map.remove(key, ExpiringEntry::close);
     }
 
+    /** An entry stored only under its own key. */
+    public interface Keyed {
+        long cacheKey();
+    }
+
     public void removeEntry(V entry) {
-        this.map.removeIf((mapped) -> mapped == entry);
+        if (entry instanceof Keyed keyed) {
+            this.map.removeIfSame(keyed.cacheKey(), entry);
+        } else {
+            this.map.removeIf((mapped) -> mapped == entry);
+        }
     }
 
     public V get(long key) {

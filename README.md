@@ -2,7 +2,15 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.13 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.13.1 is neither built nor tested for Fabric.
+
+## 0.0.13.1
+
+- Some large rivers ended in a round pool instead of reaching the sea. In newly computed landmasses, most of those close to the sea now run into it through low ground.
+- Less work and memory while you explore: with The Twilight Forest installed, a chunk without its structures is no longer checked block by block, and the game no longer computes faraway landmasses for maps a cartographer might sell later.
+- With "Idle generation" off, only landmasses in front of you are computed as you move.
+- The editor's river layers show rivers, not terrain height. Hover over the map to read what is there.
+- Existing chunks and computed landmasses do not change. A world created with 0.0.13.1 cannot be opened with 0.0.13, and neither can an older world once 0.0.13.1 has computed a new landmass in it.
 
 ## 0.0.13
 

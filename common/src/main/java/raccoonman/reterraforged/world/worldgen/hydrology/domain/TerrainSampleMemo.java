@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.domain;
 
+import java.util.Arrays;
+
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 /** Resolver-local snapshots of a pure sampler: once full, the memo starts over (review B M3) rather than ceasing to retain. */
@@ -8,6 +10,7 @@ final class TerrainSampleMemo implements TerrainSurfaceSampler {
 	private static final int PAGE_SHIFT = 6;
 	private static final int PAGE_SIZE = 1 << PAGE_SHIFT;
 	private static final int PAGE_MASK = PAGE_SIZE - 1;
+	private static final int FIRST_PAGES = 8;
 	private final TerrainSurfaceSampler sampler;
 	private final int capacity;
 	private final Long2IntOpenHashMap samples;
@@ -65,8 +68,11 @@ final class TerrainSampleMemo implements TerrainSurfaceSampler {
 	}
 
 	private int[] snapshotPage(int index) {
-		if (this.snapshots == null) this.snapshots = new int[(this.capacity - 1) / PAGE_SIZE + 1][];
 		int pageIndex = index >>> PAGE_SHIFT;
+		int allPages = (this.capacity - 1) / PAGE_SIZE + 1;
+		// Most memos answer one question and end with a handful of pages, which fill one after the other.
+		if (this.snapshots == null) this.snapshots = new int[Math.min(allPages, FIRST_PAGES)][];
+		else if (pageIndex == this.snapshots.length) this.snapshots = Arrays.copyOf(this.snapshots, Math.min(allPages, pageIndex * 2));
 		int[] page = this.snapshots[pageIndex];
 		if (page == null) {
 			int entries = Math.min(PAGE_SIZE, this.capacity - pageIndex * PAGE_SIZE);

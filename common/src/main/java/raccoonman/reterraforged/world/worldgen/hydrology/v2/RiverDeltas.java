@@ -216,6 +216,20 @@ public final class RiverDeltas {
                                   Account account, BlockCompositionAssembly.Lease lease, Map<String, Object> statistics) {
         long started = System.nanoTime();
         in.control.check();
+        long mask = NetworkWorkspace.maskBytes(in.nodeKind.length, ErosionSolver.regions(in.control));
+        account.take(mask);
+        try {
+            return grow(in, form, rivers, lakeHeads, new Account() {
+                @Override public boolean takeIfFree(long bytes) { return account.takeIfFree(mask + bytes); }
+                @Override public void take(long bytes) { account.take(mask + bytes); }
+            }, lease, statistics, started);
+        } finally {
+            account.take(0);
+        }
+    }
+
+    private static StoredForm grow(HydrologyInput in, StoredForm form, Rivers rivers, List<Q4PlacementGate.Admission> lakeHeads,
+                                   Account account, BlockCompositionAssembly.Lease lease, Map<String, Object> statistics, long started) {
         var mouths = new DeltaMouths(in, form);
         if (form.header.read.lakeEnds && Boolean.getBoolean("rtf.fluvial.memoryMetrics")) LakeEnds.report(form);
         rivers = DryRivers.outlets(form.vectors, rivers);
@@ -227,8 +241,6 @@ public final class RiverDeltas {
             try (var reader = FluvialReader.open(form, lease)) {
                 var kept = Q4PlacementGate.RillIndex.withLakes(lakeHeads, account::take);
                 result = new RiverDeltas(in, form, reader, mouths, found, kept).build(account, report, rivers);
-            } finally {
-                account.take(0L);
             }
         }
         report.put("seconds", (System.nanoTime() - started) / 1e9);

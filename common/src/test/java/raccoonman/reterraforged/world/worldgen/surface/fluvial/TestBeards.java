@@ -10,6 +10,8 @@ import com.finndog.moogs_structures.world.structures.terrainadaptation.beardifie
 
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectListIterator;
+import net.minecraft.util.KeyDispatchDataCodec;
+import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunction.FunctionContext;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
@@ -25,6 +27,8 @@ public final class TestBeards {
 	public static final ObjectArrayList<com.yungnickyoung.minecraft.yungsapi.world.structure.terrainadaptation.beardifier.EnhancedBeardifierRigid> yungPieces = new ObjectArrayList<>();
 	public static final ObjectArrayList<com.yungnickyoung.minecraft.yungsapi.world.structure.terrainadaptation.beardifier.EnhancedJigsawJunction> yungJunctions = new ObjectArrayList<>();
 	public static RoadChunkPlan road;
+	/** The list that The Twilight Forest hangs on a beard, null without one. */
+	static ObjectArrayList<DensityFunction> forest;
 	static int questions;
 	private static int lastPiece, lastJunction, lastYung;
 	private static boolean higher;
@@ -38,7 +42,20 @@ public final class TestBeards {
 		yungPieces.clear();
 		yungJunctions.clear();
 		road = null;
+		forest = null;
 		higher = false;
+	}
+
+	static void forest(int... heights) {
+		forest = new ObjectArrayList<>();
+		for (int y : heights) forest.add(new Block(y));
+	}
+
+	private record Block(int y) implements DensityFunction.SimpleFunction {
+		@Override public double compute(FunctionContext at) { return block(at, this.y); }
+		@Override public double minValue() { return 0; }
+		@Override public double maxValue() { return 1.0E6; }
+		@Override public KeyDispatchDataCodec<? extends DensityFunction> codec() { throw new UnsupportedOperationException(); }
 	}
 
 	private static JigsawJunction at(int y) {

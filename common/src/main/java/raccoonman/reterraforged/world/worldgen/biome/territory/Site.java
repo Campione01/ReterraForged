@@ -122,8 +122,7 @@ public enum Site {
 			int localX = x + dx - tile.getBlockX(), localZ = z + dz - tile.getBlockZ();
 			if (localX < 0 || localZ < 0 || localX >= side || localZ >= side) return false;
 		}
-		Cell other = cells.lookup(x + dx, z + dz);
-		return other != null && other.fluvialLandform == FluvialLandform.FLOODPLAIN;
+		return cells.landform(x + dx, z + dz) == FluvialLandform.FLOODPLAIN;
 	}
 
 	static boolean mainland(Cell cell, Heightmap map) {

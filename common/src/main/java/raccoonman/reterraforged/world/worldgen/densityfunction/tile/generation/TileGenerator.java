@@ -271,6 +271,7 @@ public class TileGenerator {
 
 		CompletableFuture<?>[] futures = new CompletableFuture<?>[this.batchCount * this.batchCount];
 		try {
+			if (!zoomed && overlay != null) tile.prepareBarLinks();
 			for (int batchZ = 0; batchZ < this.batchCount; batchZ++) {
 				for (int batchX = 0; batchX < this.batchCount; batchX++) {
 					int chunkX = batchX * this.batchSize;
@@ -381,6 +382,7 @@ public class TileGenerator {
 			boolean zoomed, float zoom, float translateX, float translateZ) {
 		if (chunkX >= maxX || chunkZ >= maxZ) return;
 		Object scratch = overlay == null ? null : tile instanceof PreviewFrame frame ? frame.scratch.get(overlay) : overlay.newScratch();
+		tile.bindBarLinks(scratch, chunkX, chunkZ, maxX, maxZ);
 		var pool = this.idleTerrain;
 		ChunkTerrain lane = pool == null ? null : pool.poll();
 		if (lane == null) lane = new ChunkTerrain(this.heightmap);
@@ -498,6 +500,7 @@ public class TileGenerator {
 		int originZ = tile.getBlockZ() - size.border();
 		boolean changed = false;
 		Object scratch = tile instanceof PreviewFrame frame ? frame.scratch.get(overlay) : overlay.newScratch();
+		tile.takeBarLinks(scratch);
 		SideSteps steps = zoomed ? null : SideSteps.tile(scratch, cells, size.total(), originX, originZ, this.heightmap.levels());
 		DesertBank bank = null;
 		BeachPatch beach = null;

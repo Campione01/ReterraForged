@@ -15,6 +15,7 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 
 /** The view of the preview: the player looks around without moving the spawn, and the view stays from tab to tab. */
 class PreviewViewTest {
+	private static final MapViews.Offer ALL = new MapViews.Offer(true, true, true), NO_MODS = new MapViews.Offer(false, true, true);
 	private static final PreviewPan.Centre SPAWN = new PreviewPan.Centre(100, -200);
 	private static final PreviewPan.Centre PLACE = new PreviewPan.Centre(1024, -768);
 
@@ -130,18 +131,18 @@ class PreviewViewTest {
 		assertEquals(RenderMode.BIOME_MOD, MapViews.opening(null, true));
 		assertEquals(RenderMode.TEMPERATURE, MapViews.opening(RenderMode.TEMPERATURE, true));
 		assertEquals(RenderMode.TEMPERATURE, MapViews.opening(RenderMode.TEMPERATURE, false));
-		assertEquals(RenderMode.BIOME_TYPE, MapViews.button(() -> false, MapViews.opening(RenderMode.BIOME_MOD, false), (button, value) -> { }).getValue());
+		assertEquals(RenderMode.BIOME_TYPE, MapViews.button(() -> NO_MODS, MapViews.opening(RenderMode.BIOME_MOD, false), (button, value) -> { }).getValue());
 	}
 
 	@Test
 	void anotherWindowSizeKeepsTheViewOnDisplay() {
 		assertEquals(RenderMode.BIOME_MOD, MapViews.laidOut(null, null, true), "the editor opens");
 		for (RenderMode view : new RenderMode[] { RenderMode.BIOME_TYPE, RenderMode.BIOME_MOD, RenderMode.TEMPERATURE }) {
-			CycleButton<RenderMode> before = MapViews.button(() -> true, view, (button, value) -> { });
-			assertEquals(view, MapViews.button(() -> true, MapViews.laidOut(before, view, true), (button, value) -> { }).getValue());
+			CycleButton<RenderMode> before = MapViews.button(() -> ALL, view, (button, value) -> { });
+			assertEquals(view, MapViews.button(() -> ALL, MapViews.laidOut(before, view, true), (button, value) -> { }).getValue());
 		}
-		CycleButton<RenderMode> mods = MapViews.button(() -> true, RenderMode.BIOME_MOD, (button, value) -> { });
-		assertEquals(RenderMode.BIOME_TYPE, MapViews.button(() -> false, MapViews.laidOut(mods, null, false), (button, value) -> { }).getValue(), "where there is no such view any more");
+		CycleButton<RenderMode> mods = MapViews.button(() -> ALL, RenderMode.BIOME_MOD, (button, value) -> { });
+		assertEquals(RenderMode.BIOME_TYPE, MapViews.button(() -> NO_MODS, MapViews.laidOut(mods, null, false), (button, value) -> { }).getValue(), "where there is no such view any more");
 	}
 
 	@Test

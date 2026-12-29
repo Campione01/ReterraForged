@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
@@ -94,7 +95,7 @@ public final class FluvialWaterPlacement {
 	/**
 	 * The production path of {@link #place(ChunkAccess, BiomeManager, GeneratorContext, BlockState, RandomState)} with the state's
 	 * parts: its biome source (null: the chunk's own biome manager throughout), router and climate sampler, and where the sampler
-	 * keeps a mod's region function. The tile climate is built only for a chunk the overlay reaches.
+	 * keeps a mod's region function. The freezer and bed material share the tile climate only within this call.
 	 */
 	static boolean place(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context, BlockState stone, @Nullable BiomeSource source, NoiseRouter router,
 		Climate.Sampler stateSampler, SamplerRegion region) {
@@ -104,8 +105,15 @@ public final class FluvialWaterPlacement {
 		}
 		BiomeManager beyond = biomes;
 		if (source != null) {
-			Climate.Sampler sampler = tileClimate(router, stateSampler, region);
-			beyond = biomes.withDifferentSource((x, y, z) -> source.getNoiseBiome(x, y, z, sampler));
+			beyond = biomes.withDifferentSource(new BiomeManager.NoiseBiomeSource() {
+				private Climate.Sampler sampler;
+
+				@Override
+				public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+					if (this.sampler == null) this.sampler = tileClimate(router, stateSampler, region);
+					return source.getNoiseBiome(x, y, z, this.sampler);
+				}
+			});
 		}
 		var facts = new BedFacts(chunk.getPos(), overlay);
 		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(beyond), facts);

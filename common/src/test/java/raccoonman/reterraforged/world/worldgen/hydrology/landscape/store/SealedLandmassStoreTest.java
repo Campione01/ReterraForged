@@ -211,7 +211,7 @@ class SealedLandmassStoreTest {
 			var marks = current.island().reader().header().read;
 			assertTrue(marks.poolLips && marks.bayGrass && marks.shortRims);
 			assertTrue(marks.headHollows && marks.looseBanks && marks.variedBars);
-			assertEquals(StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
+			assertEquals(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
 			assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
 		}
 		assertArrayEquals(record, reopened.world().serialize());

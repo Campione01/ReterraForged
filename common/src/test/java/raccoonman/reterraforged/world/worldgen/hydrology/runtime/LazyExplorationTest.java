@@ -293,16 +293,25 @@ class LazyExplorationTest {
 		StartAhead ahead = new StartAhead(overlay);
 		assertEquals(2048, ahead.ringBlocks());
 
-		ahead.players(List.of(new StartAhead.Player(10.0, -20.0, 0.0, 0.0)));
+		for (int tick = 1; tick <= IdleGenerationGate.REQUIRED_TICKS; tick++) {
+			overlay.completedIdleTick(tick, System.nanoTime(), 8_000_000L, 50_000_000L, 1);
+		}
+		ahead.idlePlayers(List.of(new StartAhead.Player(10.0, -20.0, 0.0, 0.0)));
 		await(() -> state(overlay, near) == ExplorationStatus.State.READY && overlay.pendingRequests() == 0, "the land in the ring is computed");
 		assertEquals(List.of(near.start), world.order, "a standing player asked for land beyond the ring");
-		assertEquals(List.of(3), near.workers, "start-ahead is background work");
+		assertEquals(List.of(1), near.workers, "the ring uses the idle allowance");
 
 		// Moving east at 5 blocks a second: the land 3,072 blocks ahead is asked for, the land as far to the side is not.
-		ahead.players(List.of(new StartAhead.Player(10.0, -20.0, 5.0, 0.0)));
+		ahead.idlePlayers(List.of(new StartAhead.Player(10.0, -20.0, 5.0, 0.0)));
 		await(() -> state(overlay, onTheWay) == ExplorationStatus.State.READY && overlay.pendingRequests() == 0, "the land on the way is computed");
 		assertEquals(List.of(near.start, onTheWay.start), world.order);
 		assertNull(state(overlay, aside), "land off the player's way was located");
+
+		// Finish the wider ring before the arrival closes idle admission.
+		settings.set(settings.get().withStartAheadBlocks(4096));
+		assertEquals(4096, ahead.ringBlocks());
+		ahead.idlePlayers(List.of(new StartAhead.Player(10.0, -20.0, 0.0, 0.0)));
+		await(() -> state(overlay, aside) == ExplorationStatus.State.READY && overlay.pendingRequests() == 0, "the land inside the wider ring is computed");
 
 		// A teleport is decided: its target is computed like work someone waits for, before anyone does.
 		far.gate = new CountDownLatch(1);
@@ -315,11 +324,6 @@ class LazyExplorationTest {
 		far.gate.countDown();
 		await(() -> state(overlay, far) == ExplorationStatus.State.READY, "the target's land is computed");
 
-		// The player's own ring distance.
-		settings.set(settings.get().withStartAheadBlocks(4096));
-		assertEquals(4096, ahead.ringBlocks());
-		ahead.players(List.of(new StartAhead.Player(10.0, -20.0, 0.0, 0.0)));
-		await(() -> state(overlay, aside) == ExplorationStatus.State.READY, "the land inside the wider ring is computed");
 		assertTrue(overlay.stats().waits().isEmpty(), "start-ahead made a thread wait");
 		assertEquals(4, world.computes());
 	}

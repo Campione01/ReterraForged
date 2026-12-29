@@ -6,7 +6,8 @@ import java.util.concurrent.CancellationException;
 public final class FluvialQueryOrigin {
 
 	private static final ThreadLocal<Origin> CURRENT = new ThreadLocal<>();
-	private static final Scope REMOVE = CURRENT::remove;
+	// A removed entry would be allocated anew by the next query of the thread.
+	private static final Scope RESET = () -> CURRENT.set(null);
 	private static final Scope NESTED = () -> { };
 	private enum Origin { FAR_VIEW, ARRIVAL }
 
@@ -31,7 +32,7 @@ public final class FluvialQueryOrigin {
 		Origin previous = CURRENT.get();
 		if (previous == origin) return NESTED;
 		CURRENT.set(origin);
-		return previous == null ? REMOVE : () -> CURRENT.set(previous);
+		return previous == null ? RESET : () -> CURRENT.set(previous);
 	}
 
 	public static boolean isFarView() {

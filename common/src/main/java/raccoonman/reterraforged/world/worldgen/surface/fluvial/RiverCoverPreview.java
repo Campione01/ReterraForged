@@ -4,6 +4,7 @@ import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.MapColor;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -21,10 +22,13 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 public final class RiverCoverPreview {
 	private final Cell cell = new Cell();
 	private final BlockPos.MutableBlockPos floor = new BlockPos.MutableBlockPos();
+	@Nullable
+	private Block top;
 
 	/** Map colour of the cover at the sampled block, or null where the landform legend stands. */
 	@Nullable
 	public MapColor color(GeneratorContext terrain, RealisticFluvialOverlay.Island island, BlockSample sample, int x, int y, int z) {
+		this.top = null;
 		var reader = island.reader();
 		if (!sample.owned || !reader.header().read.riverSurface) return null;
 		var cell = this.cell.reset();
@@ -57,8 +61,14 @@ public final class RiverCoverPreview {
 		cell.height = WaterSurfaceResolver.encodedFloor((float) (sample.height / levels.worldHeight), y, levels.worldHeight);
 		var beds = (RiverDeposit.bedReach(cell.fluvialReach, WetBed.cover(cell)) & RiverDeposit.KARST) == 0 ? null : terrain.rockBeds();
 		this.floor.set(x, y, z);
-		var top = RiverCover.top(cell, levels, (int) terrain.worldSeed(), this.floor, null, beds);
-		return top == null ? null : top.defaultBlockState().getMapColor(EmptyBlockGetter.INSTANCE, this.floor);
+		this.top = RiverCover.top(cell, levels, (int) terrain.worldSeed(), this.floor, null, beds);
+		return this.top == null ? null : this.top.defaultBlockState().getMapColor(EmptyBlockGetter.INSTANCE, this.floor);
+	}
+
+	/** The block whose colour {@link #color} gave last; null where it gave none. */
+	@Nullable
+	public Block top() {
+		return this.top;
 	}
 
 	// Tiles take their climate before filtering. A point read skips the lake interior and delta donor searches.

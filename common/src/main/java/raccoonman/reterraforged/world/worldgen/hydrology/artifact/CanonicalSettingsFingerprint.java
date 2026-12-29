@@ -49,7 +49,9 @@ public final class CanonicalSettingsFingerprint {
      * this identity, were others, so number and identity only fit together.
      */
     public static @Nullable ArtifactFingerprint ofWorld(FluvialErosionSettings settings, int producer) {
-        if (producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return of(settings);
+        // Open mouths changed the drawing only. Both releases name the same settings.
+        if (producer == StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION
+                || producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return of(settings);
         return switch (producer) {
             case StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofRiverPlan(settings);
             case StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofPoolLips(settings);

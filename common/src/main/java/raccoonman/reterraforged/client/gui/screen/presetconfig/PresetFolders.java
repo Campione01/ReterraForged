@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -32,6 +33,24 @@ final class PresetFolders {
 
 	/** @param unreadable the names of files and folders that are left out */
 	record Contents(List<PresetEntry> presets, List<String> unreadable) {
+	}
+
+	/** A preset file as the folder lists it. */
+	record Listed(Path file, FileTime modified, long bytes) {
+	}
+
+	/** What lies in the folders now, without reading it: another answer means that the list on display is an old one. */
+	Set<Listed> listed() {
+		Set<Listed> files = new HashSet<>();
+		for (Path folder : this.folders) {
+			if (!Files.exists(folder)) continue;
+			try (Stream<Path> listed = Files.list(folder)) {
+				for (Path file : listed.filter(PresetFolders::isPreset).toList()) files.add(new Listed(file, Files.getLastModifiedTime(file), Files.size(file)));
+			} catch (IOException | RuntimeException failure) {
+				// A file that is being moved in or out. The next look sees it, and read() names what stays unreadable.
+			}
+		}
+		return files;
 	}
 
 	/** The presets of all folders, the last changed first. */

@@ -138,7 +138,7 @@ class ReadyPreviewExactTest {
 			var island = new RealisticFluvialOverlay.Island(decoded.reader(tiles), 0, 0, (width - 1) * spacing, (height - 1) * spacing,
 				new long[0], tiles);
 			var ready = ready(() -> facts(island, units, flow));
-			for (RenderMode mode : new RenderMode[] { RenderMode.FLUVIAL_LANDFORM, RenderMode.FLUVIAL_FLOW, RenderMode.HYPSOMETRIC }) {
+			for (RenderMode mode : new RenderMode[] { RenderMode.FLUVIAL_LANDFORM, RenderMode.FLUVIAL_EROSION, RenderMode.FLUVIAL_FLOW, RenderMode.HYPSOMETRIC }) {
 				var blocking = ReadyPreviewFacts.render(ready, mode, ORIGIN_X, ORIGIN_Z, STEP, SIZE, () -> true);
 				assertNotNull(blocking, mode.name());
 				try (var source = facts(island, units, flow)) {
@@ -152,6 +152,7 @@ class ReadyPreviewExactTest {
 					assertArrayEquals(blocking.solid(), complete.solid(), mode + ": and its solid tops");
 					assertArrayEquals(blocking.fluid(), complete.fluid(), mode + ": and its water tops");
 					assertArrayEquals(blocking.runoffArea(), complete.runoffArea(), mode + ": and its runoff areas");
+					assertArrayEquals(blocking.reading(), complete.reading(), mode + ": and what the line under the map reads");
 					int owned = 0, refined = 0;
 					for (int at = 0; at < SIZE * SIZE; at++) {
 						if (blocking.solid()[at] != Integer.MIN_VALUE) owned++;

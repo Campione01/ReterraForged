@@ -94,6 +94,91 @@ class RiverLeveesTest {
         RiverLevees.lay(in, state, flow, net, surface, null, null, true);
     }
 
+    @Test void clippedStripsKeepTheOriginalProjectionBitsAndTies() throws ReflectiveOperationException {
+        Arrays.fill(state.z0, 112);
+        Arrays.fill(main.width, 16);
+        Arrays.fill(main.width, 55, 100, 64);
+        main.width[44] = Math.nextDown(8.0);
+        main.x[26] = main.x[25];
+        main.x[65] = main.x[64];
+        main.z[65] += 12;
+        main.x[66] -= 11.75;
+        main.z[66] += 6.125;
+        main.z[75] -= 17.25;
+        main.water[75] = Math.nextUp(99.75);
+        in.owned[node(43, MID + 4)] = 0;
+        state.flags[node(48, MID - 3)] = NodeFlags.LAKE;
+        state.z[node(40, MID + 6)] = 99;
+        state.z[node(41, MID + 6)] = 106;
+        var run = new RiverLevees(in, state, flow, net, true, true);
+        var bank = new LeveeBank(run, 0);
+        bank.draw(null);
+        var arc = ChannelNetwork.arc(new double[][]{main.x, main.z});
+        var tread = (double[]) field(bank, "tread");
+        assertTrue(bank.count > 0);
+        for (int k = 0; k < bank.count; k++) assertNotEquals(25, bank.strips[k].i());
+        int side = LeveeTiles.SIDE;
+        for (int z = 0; z < grid.height; z += side) for (int x = 0; x < WIDTH; x += side) {
+            var actual = new LeveeTiles.Tile(WIDTH, run.lengths.intervals());
+            var expected = new LeveeTiles.Tile(WIDTH, run.lengths.intervals());
+            actual.project(x, z, bank.strips, 0, bank.count);
+            expected.project(x, z, bank.strips, 0, 0);
+            var lengths = (LeveeLength) field(expected, "lengths");
+            for (int k = 0; k < bank.count; k++) projectAll(run, bank.strips[k], expected, lengths, arc, tread);
+            assertArrayEquals((byte[]) field(lengths, "stage"), (byte[]) field(field(actual, "lengths"), "stage"));
+            assertArrayEquals((byte[]) field(expected, "shapes"), (byte[]) field(actual, "shapes"));
+            for (String name : new String[]{"owners", "stations"}) {
+                assertArrayEquals((int[]) field(expected, name), (int[]) field(actual, name));
+            }
+            for (String name : new String[]{"distances", "heights", "levels"}) {
+                float[] a = (float[]) field(expected, name), b = (float[]) field(actual, name);
+                for (int i = 0; i < a.length; i++) assertEquals(Float.floatToRawIntBits(a[i]), Float.floatToRawIntBits(b[i]));
+            }
+            if (x == 0 && z == 0) {
+                float[] distances = (float[]) field(actual, "distances");
+                assertEquals(Float.POSITIVE_INFINITY, distances[(MID + 1) * side + 32]);
+                assertEquals(8f, distances[(MID + 2) * side + 32]);
+            }
+        }
+    }
+
+    private static Object field(Object owner, String name) throws ReflectiveOperationException {
+        var field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(owner);
+    }
+
+    // Evaluate every point in the original strip box, including the tie at either end of a segment.
+    private void projectAll(RiverLevees run, LeveeBank.Strip strip, LeveeTiles.Tile tile, LeveeLength lengths,
+                            double[] arc, double[] tread) {
+        int i = strip.i(), j = i + 1, side = strip.side();
+        double dx = main.x[j] - main.x[i], dz = main.z[j] - main.z[i];
+        for (int z = Math.max(strip.z0(), tile.z); z <= strip.z1() && z < tile.z + LeveeTiles.SIDE; z++) {
+            for (int x = Math.max(strip.x0(), tile.x); x <= strip.x1() && x < tile.x + LeveeTiles.SIDE; x++) {
+                double u = x * STEP - main.x[i], v = z * STEP - main.z[i];
+                if ((v * dx - u * dz) * side <= 0) continue;
+                double t = (u * dx + v * dz) / (dx * dx + dz * dz);
+                if (t < 0) {
+                    if (i == 0 || u * (main.x[i] - main.x[i - 1]) + v * (main.z[i] - main.z[i - 1]) <= 0) continue;
+                    t = 0;
+                }
+                if (t > 1) continue;
+                int key = node(x, z);
+                double d = Math.hypot(u - t * dx, v - t * dz);
+                double w = main.width[i] + t * (main.width[j] - main.width[i]);
+                if (d <= 0.5 * w || w < 8 || !run.land(key)) continue;
+                double at = arc[i] + t * (arc[j] - arc[i]);
+                double water = main.water[i] + t * (main.water[j] - main.water[i]);
+                double bench = side * (tread[i] + t * (tread[j] - tread[i]));
+                int interval = 2 * run.interval(0, at) + (side > 0 ? 1 : 0);
+                double prior = run.patch.ground(key);
+                if (prior - water < -0.5 || !run.room(key)) continue;
+                strip.bank().profile(key, interval, d - w * 0.5, water, w, strip.plain(), strip.head() + (at - arc[i]),
+                    strip.tail() + (arc[j] - at), strip.outlet(), bench, prior, tile, lengths);
+            }
+        }
+    }
+
     @Test void aChangeOfBankDoesNotCutAnOutletAtEachInflection() {
         for (int i = 0; i < main.x.length; i++) main.z[i] += 10 * StrictMath.sin(i * 0.25);
         shape(null);

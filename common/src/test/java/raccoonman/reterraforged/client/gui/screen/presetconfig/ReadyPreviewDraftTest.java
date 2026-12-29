@@ -97,7 +97,7 @@ class ReadyPreviewDraftTest {
 		int[] none = new int[SIZE * SIZE];
 		java.util.Arrays.fill(none, Round6Contracts.NO_Y);
 		var facts = new ReadyPreviewFacts.Grid(RenderMode.FLUVIAL_LANDFORM, SIZE, new PreviewProjection.Identity("hash", 1L, "hash"), colors,
-			none, none, new float[SIZE * SIZE]);
+			none, none, new float[SIZE * SIZE], new int[SIZE * SIZE]);
 		for (int z = 0; z < SIZE; z++) {
 			for (int x = 0; x < SIZE; x++) {
 				int pixel = ReadyPreviewDraft.mapPixel(x, z, SIZE, facts, marks, OUTLINE);

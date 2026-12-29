@@ -4,9 +4,9 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import com.google.common.collect.ImmutableList;
 
@@ -74,9 +74,19 @@ final class PresetWidgets {
 		return createEnumCycle(CycleButton.ValueListSupplier.create(values), initial, text, callback);
 	}
 
-	/** @param alternative whether the button goes through the other values, asked at every click */
-	public static <T extends Enum<T>> CycleButton<T> createEnumCycle(BooleanSupplier alternative, List<T> values, List<T> otherValues, T initial, String text, CycleButton.OnValueChange<T> callback) {
-		return createEnumCycle(CycleButton.ValueListSupplier.create(alternative, values, otherValues), initial, Optional.of(text), callback);
+	/** @param values what the button goes through, asked at every click */
+	public static <T extends Enum<T>> CycleButton<T> createEnumCycle(Supplier<List<T>> values, T initial, String text, CycleButton.OnValueChange<T> callback) {
+		return createEnumCycle(new CycleButton.ValueListSupplier<T>() {
+			@Override
+			public List<T> getSelectedList() {
+				return values.get();
+			}
+
+			@Override
+			public List<T> getDefaultList() {
+				return values.get();
+			}
+		}, initial, Optional.of(text), callback);
 	}
 
 	private static <T extends Enum<T>> CycleButton<T> createEnumCycle(CycleButton.ValueListSupplier<T> values, T initial, Optional<String> text, CycleButton.OnValueChange<T> callback) {

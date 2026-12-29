@@ -106,7 +106,7 @@ final class MapPreview extends PreviewCanvas {
 				pixels.setPixelRGBA(x, z, Color.BLACK.getRGB());
 				return;
 			}
-			int color = biomes != null ? biomes.color(x, z) : heights.color(mode, cell);
+			int color = biomes != null ? biomes.color(x, z) : heights.color(mode, cell, tile.lookup(x + 1, z), tile.lookup(x, z + 1), this.frame.sampleScale());
 			if (facts != null) color = facts.color(x, z, color);
 			if (marks != null && !heights.cutsOff(mode, cell)) {
 				if (!marks.owned(x, z)) color = UncomputedShade.apply(color, x, z);
@@ -187,7 +187,7 @@ final class MapPreview extends PreviewCanvas {
 		// The pixel shown under the mouse, through the shift a drag gives the frame, read against the frame's own centre.
 		PreviewPicking.Pick pick = PreviewPicking.mapUnderMouse(mouseX, mouseY, this.getX(), this.getY(), this.width, this.frameOffset(), this.frame.size(),
 			(int) this.frame.sampleScale(), this.frame.centerX(), this.frame.centerZ());
-		return pick == null ? null : this.panel.describe(this.frame, pick.cellX(), pick.cellZ(), pick.worldX(), pick.worldZ());
+		return pick == null ? null : this.panel.describe(this.frame, this.shownFacts(), pick.cellX(), pick.cellZ(), pick.worldX(), pick.worldZ());
 	}
 
 	@Override

@@ -313,6 +313,81 @@ class FluvialFreezePolicyTest {
 	}
 
 	@Test
+	void oneLongChordOnALevelRiverDoesNotSplitTheIceAtAChunkBoundary() {
+		Levels old = brookLevels(WorldRules.RIVER_FACE_COVER), now = brookLevels(WorldRules.RIVER_ICE_EDGE);
+		var cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler river = (x, z) -> {
+			cell.reset();
+			int along = x + z;
+			if (along < 0 || along >= (z == 0 ? 18 : z < 0 ? 16 : 17)) return cell;
+			cell.height = now.scale(348) + now.unit * .25F;
+			cell.fluvialWaterLevel = now.scale(351) + now.unit * .25F;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialReach = RiverDeposit.MEDIUM | 6;
+			return cell;
+		};
+		FluvialWaterPlanner.Freezer frost = (x, y, z) -> true;
+		int open = 0;
+		for (int start : new int[] { 0, 16 }) {
+			var legacy = FluvialWaterPlanner.plan(old, river, start, 0, frost);
+			var trial = FluvialWaterPlanner.plan(now, river, start, 0, frost);
+			assertSameGeometry(legacy, trial);
+			for (int i = 0; i < WaterPlan.COLUMNS; i++) {
+				byte[] a = legacy.profile(i), b = trial.profile(i);
+				if (i >= 16) assertTrue(java.util.Arrays.equals(a, b), "narrower flat");
+				if (i >= 16 || start + i < 2 || start + i > 15) continue;
+				assertEquals(WaterPlan.SOURCE, a[a.length - 1]);
+				for (int j = 0; j < a.length - 1; j++) assertEquals(a[j], b[j]);
+				assertEquals(b[b.length - 1] != WaterPlan.ICE, trial.keepsLiquid(i));
+				if (trial.keepsLiquid(i)) open++;
+			}
+		}
+		assertTrue(open <= 3, "no straight slot across the ice");
+
+		// A diagonal chord of 23 columns measures 16.3 blocks and has its old rims again; both chunks have to read all of it.
+		FluvialWaterPlanner.ColumnSampler wide = (x, z) -> {
+			cell.reset();
+			if (x + z < 0 || x + z >= 23) return cell;
+			cell.height = now.scale(348) + now.unit * .25F;
+			cell.fluvialWaterLevel = now.scale(351) + now.unit * .25F;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialReach = RiverDeposit.MEDIUM | 6;
+			return cell;
+		};
+		assertTrue(FluvialWaterPlanner.plan(now, wide, 0, 0, frost).keepsLiquid(WaterPlan.column(1, 0)));
+		assertTrue(FluvialWaterPlanner.plan(now, wide, 16, 0, frost).keepsLiquid(WaterPlan.column(21 - 16, 0)));
+
+		// The first full block beyond the brook leaves an opening around the centre.
+		// Once the transition ends the original river rims decide every column again.
+		for (int width : new int[] { 13, 17 }) {
+			FluvialWaterPlanner.ColumnSampler reach = (x, z) -> {
+				cell.reset();
+				if (x < 0 || x >= width) return cell;
+				cell.height = now.scale(348) + now.unit * .25F;
+				cell.fluvialWaterLevel = now.scale(351) + now.unit * .25F;
+				cell.fluvialLandform = FluvialLandform.CHANNEL;
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				cell.fluvialReach = RiverDeposit.MEDIUM | 4;
+				return cell;
+			};
+			var trial = FluvialWaterPlanner.plan(now, reach, 0, 0, frost);
+			var control = FluvialWaterPlanner.plan(old, reach, 0, 0, frost);
+			assertSameGeometry(control, trial);
+			for (int i = 0; i < WaterPlan.COLUMNS; i++) {
+				int x = i % 16;
+				if (width == 17) assertTrue(java.util.Arrays.equals(control.profile(i), trial.profile(i)));
+				else if (x == 6) assertTrue(trial.keepsLiquid(i));
+				else if (x >= 1 && x <= 11 && Math.abs(x - 6) >= 4) {
+					assertTrue(control.keepsLiquid(i));
+					assertFalse(trial.keepsLiquid(i));
+				}
+			}
+		}
+	}
+
+	@Test
 	void shortPoolsKeepOnlyTheRimAndSnowyBanksKeepTheirSoil() {
 		var old = brookLevels(WorldRules.EXTRA_AIR);
 		var now = brookLevels(WorldRules.RIVER_FACE_COVER);

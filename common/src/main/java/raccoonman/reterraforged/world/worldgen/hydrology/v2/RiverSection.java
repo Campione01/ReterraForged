@@ -219,15 +219,15 @@ public final class RiverSection {
 
     /** Dry mid-channel land only, excluding deposits connected to a bank. */
     static boolean islandAt(FluvialReader r, int q, double t, int x, int z) {
-        return landAt(r, q, t, x, z, false);
+        return landAt(r, q, t, x, z, false, null, 0);
     }
 
     /** The nearest segment owns its whole section, including dry bars and islands. No other segment may flood one. */
     static boolean landAt(FluvialReader r, int q, double t, int x, int z) {
-        return landAt(r, q, t, x, z, true);
+        return landAt(r, q, t, x, z, true, null, 0);
     }
 
-    private static boolean landAt(FluvialReader r, int q, double t, int x, int z, boolean banks) {
+    static boolean landAt(FluvialReader r, int q, double t, int x, int z, boolean banks, BarLinks.Walk walk, double nd) {
         if (r.v.table == null || r.kindAt != null && r.kindAt[q] != ChannelVectors.KIND_ACTIVE) return false;
         int stream = r.streamOf(q);
         double at = row(r.v, r.arcAt, stream, q, t), across = offset(r.v, q, t, x, z);
@@ -236,7 +236,7 @@ public final class RiverSection {
         double half = halfWidth(width(r.v, q, t), r.rp.minHalfWidth);
         double inward = half - Math.abs(across);
         if (inward > 0 && inward <= 3 && inward <= -motion(r.v.table, stream, at, half, across > 0)) return true;
-        return bar(r.v.table, stream, at, half, across) && GravelBar.attached(r, stream, x, z, Math.abs(across) / half);
+        return bar(r.v.table, stream, at, half, across) && GravelBar.attached(r, stream, x, z, Math.abs(across) / half, nd, walk);
     }
 
     /** Annotate the winning active channel. A gravel bar reaches the bank at the water level. */
@@ -250,7 +250,7 @@ public final class RiverSection {
         int i = (int) at, j = Math.min(i + 1, table.start[stream + 1] - 1);
         byte[] tops = islandTops(table, i, j, at - i, across);
         double high = tops == null ? Double.NaN : top(tops, i, j, at - i);
-        boolean beach = bar(table, stream, at, half, across) && GravelBar.attached(r, stream, x, z, Math.abs(across) / half);
+        boolean beach = bar(table, stream, at, half, across) && GravelBar.attached(r, stream, x, z, Math.abs(across) / half, nd, out.bars);
         if (beach) high = 0;
         double inward = half - Math.abs(across);
         int projection = 0;
@@ -313,7 +313,7 @@ public final class RiverSection {
         if (beach || projection != 0) water = sealed;
         else if (r.rp.variedBars && (table.types.type()[table.types.pieceAt(nearest)] & 127) != RiverTypes.ANASTOMOSING
                 && MiddleBars.graded(tops, table.start[stream], nearest)) {
-            high = MiddleBars.surface(table, stream, i, j, at - i, across, x, z, tops == table.island2Top, out);
+            high = MiddleBars.surface(table, stream, i, j, at - i, across, x, z, tops == table.island2Top, out, v, r.arcAt);
         }
         out.waterSegment = -1;
         out.absolute = true;

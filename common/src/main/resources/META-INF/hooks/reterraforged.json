@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "addon": "reterraforged",
-  "addonVersion": "0.0.13",
+  "addonVersion": "0.0.13.1",
   "hosts": [
     {
       "modId": "minecraft",
@@ -4769,6 +4769,37 @@
           "desc": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;)V",
           "anchors": [],
           "members": []
+        }
+      ]
+    },
+    {
+      "modId": "twilightforest",
+      "verified": [
+        {
+          "version": "4.8.3345",
+          "jar": "[暮色森林] twilightforest-1.21.1-4.8.3345-universal.jar",
+          "sha256": "493da16d10210f9f53a3c33b3d8fcb4ae9b14016ee420d753c894562bd9aba35",
+          "date": "2026-12-28"
+        }
+      ],
+      "hooks": [
+        {
+          "branch": "beard-reach",
+          "kind": "api",
+          "class": "twilightforest/asmhooks/WorldgenHooks",
+          "anchors": [],
+          "members": [
+            {
+              "kind": "method",
+              "owner": "twilightforest/asmhooks/WorldgenHooks",
+              "name": "getCustomDensity",
+              "desc": "(DLnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;Lit/unimi/dsi/fastutil/objects/ObjectListIterator;)D",
+              "access": [
+                "public",
+                "static"
+              ]
+            }
+          ]
         }
       ]
     }

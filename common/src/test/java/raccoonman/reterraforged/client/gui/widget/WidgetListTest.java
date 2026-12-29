@@ -133,13 +133,17 @@ class WidgetListTest {
 		assertTrue(list.mouseClicked(100, y, 0));
 		var there = list.rowAt(100, y);
 		assertNotSame(list.children().get(3), there, "it has moved away");
-		clock.addAndGet(249L);
+		String now = there.getWidget().getMessage().getString();
+		clock.addAndGet(999L);
 		assertFalse(list.mouseClicked(100, y, 0));
+		assertFalse(list.mouseClicked(103, y, 0), "a hand is not quite still");
 		assertEquals(List.of("3"), clicks);
+		assertTrue(list.mouseClicked(130, y, 0), "whoever goes there means the row that is there");
+		assertEquals(List.of("3", now), clicks);
 		assertTrue(list.mouseClicked(100, list.topOf(list.children().get(3)) + 5, 0), "the row itself can be closed at once");
 		clock.addAndGet(1L);
 		assertTrue(list.mouseClicked(100, y, 0));
-		assertEquals(List.of("3", "3", there.getWidget().getMessage().getString()), clicks);
+		assertEquals(List.of("3", now, "3", now), clicks);
 	}
 
 	@Test

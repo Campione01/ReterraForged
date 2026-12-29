@@ -402,20 +402,21 @@ final class MouthFloor {
         private void read(int i, int x, int z, double base, BlockSample sample) {
             if (!Double.isFinite(base)) return;
             base = reader.sampleForPlacement(x, z, base, sample);
+            short[] contents = cells[cell(x - box.left, z - box.top)];
+            short code = contents == null ? 0 : contents[(z & (CELL - 1)) * CELL + (x & (CELL - 1))];
             if (!sample.owned) {
-                if (base >= in.seaLevel) return;
+                // The cut can cross a dry sand bar on a sea node the mouth is about to claim.
+                if (base >= in.seaLevel && DeltaColumns.kind(code) != ARM) return;
                 sample.owned = true;
                 sample.height = base;
-                sample.water = in.seaLevel;
-                sample.landform = BlockSample.SEA;
+                sample.water = base < in.seaLevel ? in.seaLevel : Double.NaN;
+                sample.landform = base < in.seaLevel ? BlockSample.SEA : BlockSample.NONE;
             }
             if (higherWaterBlock(sample.water, seaTop)) {
                 kind[i] = HIGH;
                 return;
             }
             if (sample.lake >= 0 || sample.relict >= 0 || sample.entrenched >= 0 || sample.cliffBand) return;
-            short[] contents = cells[cell(x - box.left, z - box.top)];
-            short code = contents == null ? 0 : contents[(z & (CELL - 1)) * CELL + (x & (CELL - 1))];
             if (code == 0 && box.tongue != null && Double.isFinite(sample.water)) {
                 code = box.tongue.bed(x, z, in.seaLevel, base, sample);
                 original[i] = code;

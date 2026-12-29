@@ -134,6 +134,8 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 				int draw = RiverPatches.soil(this.seed, x + y, z - y);
 				if (draw < 83) return Blocks.COARSE_DIRT.defaultBlockState();
 				if (draw < 164) return RiverCover.supported(Blocks.GRAVEL, this.chunk, this.above, x, y, z);
+				// Keep one more block of the original soil at the crests of the same patch field.
+				if (this.levels.bankSoilDepth && !this.snowBank && y == this.top - 1 && draw >= 224) return material;
 			}
 			if (y == this.top && this.deposit != null) return RiverCover.supported(this.deposit, this.chunk, this.above, x, y, z);
 			BlockState bed = RockBeds.stoneAt(this.context, this.above.set(x, y, z));

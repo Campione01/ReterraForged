@@ -48,6 +48,16 @@ public final class WovenGame {
 
 	private WovenGame() {}
 
+	/** Where the class file goes that a transformer of another mod has made before any mixin. The file of the game stays what it is. */
+	public static Path transformed(Path folder, String name) {
+		return folder.resolve("transformed").resolve(name.replace('.', '/') + ".class");
+	}
+
+	private static InputStream beforeMixins(ClassLoader files, String name) throws IOException {
+		Path transformed = transformed(Path.of(""), name);
+		return Files.exists(transformed) ? Files.newInputStream(transformed) : files.getResourceAsStream(name.replace('.', '/') + ".class");
+	}
+
 	/** Runs the program without another mod. */
 	public static void run(Path folder, Class<?> program, String... configurations) throws Exception {
 		run(folder, program, List.of(), configurations);
@@ -131,7 +141,7 @@ public final class WovenGame {
 		@Override
 		protected Class<?> findClass(String name) throws ClassNotFoundException {
 			byte[] bytes;
-			try (InputStream original = this.getResourceAsStream(name.replace('.', '/') + ".class")) {
+			try (InputStream original = beforeMixins(this, name)) {
 				// Mixin makes some classes that no file has.
 				bytes = original == null ? this.transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name)
 					: this.transformer.transformClassBytes(name, name, original.readAllBytes());
@@ -185,7 +195,7 @@ public final class WovenGame {
 		public ClassNode getClassNode(String name, boolean runTransformers, int readerFlags) throws ClassNotFoundException, IOException {
 			// Mixin's service for ModLauncher, and so for NeoForge, refuses this.
 			if (!runTransformers) throw new IllegalArgumentException("No untransformed bytecode of " + name);
-			try (InputStream bytes = CLASSES.getResourceAsStream(name.replace('.', '/') + ".class")) {
+			try (InputStream bytes = beforeMixins(CLASSES, name)) {
 				if (bytes == null) throw new ClassNotFoundException(name);
 				var node = new ClassNode();
 				new ClassReader(bytes).accept(node, readerFlags);

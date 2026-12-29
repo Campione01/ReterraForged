@@ -163,6 +163,11 @@ public final class MirrorFluvialOverlay implements FluvialOverlay, FluvialOverla
 	}
 
 	@Override
+	public boolean looksAhead() {
+		return FluvialOverlay.looksAhead(this.owner());
+	}
+
+	@Override
 	public FluvialOverlay searchOwner() {
 		return this.owner().searchOwner();
 	}

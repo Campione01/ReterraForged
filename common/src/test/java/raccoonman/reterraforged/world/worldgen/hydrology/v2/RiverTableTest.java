@@ -146,7 +146,7 @@ class RiverTableTest {
     void placementMarksFollowTheStoredTableAcrossOppositeProperties(@TempDir Path directory) throws Exception {
         var plain = ReleasedReadingTest.landmass();
         var store = store(directory);
-        assertEquals(StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, RiverLine.WRITER);
+        assertEquals(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, RiverLine.WRITER);
         for (var piece : List.of(RiverPieces.TYPES, RiverPieces.SURFACE, RiverPieces.PLANTS, RiverPieces.SIDES, RiverPieces.POOL_LIPS, RiverPieces.STARTS,
                 RiverPieces.LAKES, RiverPieces.BAY_GRASS, RiverPieces.SHORT_RIMS, RiverPieces.MIDDLE_BARS)) {
             System.setProperty("rtf.fluvial." + piece.key(), "true");

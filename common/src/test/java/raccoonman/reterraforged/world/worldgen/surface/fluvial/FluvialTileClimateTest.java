@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,7 @@ import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
@@ -82,6 +84,7 @@ class FluvialTileClimateTest {
 	static final class ColdSource extends BiomeSource {
 		final Holder<Biome> snowy = FluvialWaterPlacementTest.biomes.getHolderOrThrow(Biomes.SNOWY_PLAINS);
 		final List<Climate.Sampler> samplers = new ArrayList<>();
+		final List<BlockPos> questions = new ArrayList<>();
 
 		@Override
 		protected MapCodec<? extends BiomeSource> codec() {
@@ -95,6 +98,7 @@ class FluvialTileClimateTest {
 
 		@Override
 		public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.Sampler sampler) {
+			this.questions.add(new BlockPos(x, y, z));
 			if (this.samplers.isEmpty() || this.samplers.get(this.samplers.size() - 1) != sampler) {
 				this.samplers.add(sampler);
 			}
@@ -161,6 +165,63 @@ class FluvialTileClimateTest {
 		StandInRegion none = new StandInRegion();
 		Climate.Sampler plain = FluvialWaterPlacement.tileClimate(state.router(), state.sampler(), none);
 		assertNull(none.functions.get(plain));
+	}
+
+	@Test
+	void dryLandInsideTheOverlayNeedsNoTileClimate() {
+		var fixture = FluvialWaterPlacementTest.fixture;
+		var context = FluvialWaterPlacementTest.context(fixture);
+		var lookup = new FluvialWaterPlacementTest.CountingLookup(context);
+		context.lookup = lookup;
+		var state = state(context);
+		var region = new StandInRegion();
+		region.set(state.sampler(), state.region());
+		var cold = new ColdSource();
+		var dry = new SlotChunk((fixture.originX() - 64) >> 4, (fixture.originZ() + 64) >> 4);
+		assertFalse(FluvialWaterPlacement.place(dry, FluvialWaterPlacementTest.plains, context, FluvialWaterPlacementTest.STONE,
+			cold, state.router(), state.sampler(), region));
+		assertTrue(lookup.calls > 0, "the overlay reached this chunk and the planner read its halo");
+		assertEquals(0, region.reads);
+		assertTrue(cold.questions.isEmpty());
+		assertNull(dry.plan);
+	}
+
+	@Test
+	void eachFrozenRiverPlanBuildsOneSamplerAndMatchesTheEagerPlan() {
+		var fixture = FluvialWaterPlacementTest.fixture;
+		var context = FluvialWaterPlacementTest.context(fixture);
+		var state = state(context);
+		var region = new StandInRegion();
+		region.set(state.sampler(), state.region());
+		var plains = FluvialWaterPlacementTest.plains;
+		int cx = fixture.originX() >> 4, cz = (fixture.originZ() + 6) >> 4;
+		var reference = new ColdSource();
+		var eager = FluvialWaterPlacement.tileClimate(state.router(), state.sampler(), region);
+		var manager = plains.withDifferentSource((x, y, z) -> reference.getNoiseBiome(x, y, z, eager));
+		var expected = FluvialWaterPlacement.plan(context, cx << 4, cz << 4, FluvialWaterPlacement.freezer(manager));
+		assertTrue(reference.questions.size() > 1);
+		boolean frozenChannel = false;
+		for (int i = 0; i < WaterPlan.COLUMNS; i++) {
+			if (expected.landform(i) != FluvialLandform.CHANNEL || !expected.hasWater(i)) continue;
+			byte[] profile = expected.profile(i);
+			frozenChannel |= profile[profile.length - 1] == WaterPlan.ICE;
+		}
+		assertTrue(frozenChannel, "the fixture must freeze a channel");
+
+		var cold = new ColdSource();
+		for (int n = 1; n <= 2; n++) {
+			cold.questions.clear();
+			var chunk = new SlotChunk(cx, cz);
+			assertTrue(FluvialWaterPlacement.place(chunk, plains, context, FluvialWaterPlacementTest.STONE,
+				cold, state.router(), state.sampler(), region));
+			assertEquals(expected, chunk.plan);
+			assertTrue(count(chunk, Blocks.ICE) > 0);
+			assertEquals(reference.questions, cold.questions);
+			assertEquals(1 + n, region.reads, "one eager build and one per placement");
+			assertEquals(n, cold.samplers.size());
+			assertNotSame(eager, cold.samplers.getLast());
+		}
+		assertNotSame(cold.samplers.getFirst(), cold.samplers.getLast());
 	}
 
 	@Test

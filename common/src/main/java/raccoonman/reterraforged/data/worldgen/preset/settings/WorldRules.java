@@ -60,8 +60,14 @@ public final class WorldRules {
 	public static final int RIVER_FACE_COVER = 6;
 	/** World height specifies only the first unavailable Y. */
 	public static final int PLAIN_HEIGHT = 6;
+	/** Level ice gives way gradually where a brook widens into a river. */
+	public static final int RIVER_ICE_EDGE = 7;
+	/** Pockets of soil extend below the turf on steep river banks. */
+	public static final int BANK_SOIL_DEPTH = 7;
+	/** The gravel at the head of a bar in mid-channel reaches into its sand as a tongue. */
+	public static final int BAR_FRONT = 7;
 	/** What a new world gets. A rule with a higher number applies in no world. */
-	public static final int CURRENT = RIVER_FACE_COVER;
+	public static final int CURRENT = BAR_FRONT;
 	/** Refuses the world of a later version in words the log can show: the game itself only says that a data pack failed to load. */
 	static final Codec<Integer> CODEC = Codec.INT.validate(number -> {
 		if (number > CURRENT) {

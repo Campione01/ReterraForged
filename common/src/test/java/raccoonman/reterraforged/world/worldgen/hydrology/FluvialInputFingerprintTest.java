@@ -37,11 +37,13 @@ class FluvialInputFingerprintTest {
 	@Test
 	void theCoverRuleKeepsTheTerrainAndRainOfTheExistingWorld() {
 		var current = Presets.makeRTFDefault().forNewWorld();
-		var air = TestContexts.withRules(current, WorldRules.EXTRA_AIR);
-		assertEquals(WorldRules.RIVER_FACE_COVER, current.rulesVersion());
-		assertEquals(FluvialInputFingerprint.from(air), FluvialInputFingerprint.from(current));
-		assertEquals(FluvialInputFingerprint.climateRunoff(air), FluvialInputFingerprint.climateRunoff(current));
-		assertEquals(IslandDomainFingerprint.from(air), IslandDomainFingerprint.from(current));
+		assertEquals(WorldRules.BAR_FRONT, current.rulesVersion());
+		for (int rules : new int[] {WorldRules.EXTRA_AIR, WorldRules.RIVER_FACE_COVER}) {
+			var existing = TestContexts.withRules(current, rules);
+			assertEquals(FluvialInputFingerprint.from(existing), FluvialInputFingerprint.from(current));
+			assertEquals(FluvialInputFingerprint.climateRunoff(existing), FluvialInputFingerprint.climateRunoff(current));
+			assertEquals(IslandDomainFingerprint.from(existing), IslandDomainFingerprint.from(current));
+		}
 	}
 
 	@Test
@@ -193,6 +195,7 @@ class FluvialInputFingerprintTest {
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION));
+				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION));
 			}
 			var changed = NativeStrata.Input.defaults(strata.seed(), strata.scale() + 1);
 			assertNotEquals(unnamed, FluvialInputFingerprint.forProducer(preset, changed, compact));

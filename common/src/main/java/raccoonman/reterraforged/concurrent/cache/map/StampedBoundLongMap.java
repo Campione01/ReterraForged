@@ -75,6 +75,19 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 	}
 
 	@Override
+	public void removeIfSame(long key, T entry) {
+		long stamp = this.lock.writeLock();
+		try {
+			if (this.map.get(key) == entry) {
+				this.changes++;
+				this.map.remove(key);
+			}
+		} finally {
+			this.lock.unlockWrite(stamp);
+		}
+	}
+
+	@Override
 	public int removeIf(Predicate<T> predicate) {
 		long stamp = this.lock.writeLock();
 		try {
@@ -138,6 +151,11 @@ public class StampedBoundLongMap<T> implements LongMap<T> {
 		}
 		long writeStamp = this.lock.writeLock();
 		try {
+			// A competing miss may have filled the last slot with the very entry we need.
+			T present = this.map.get(key);
+			if (present != null) {
+				return present;
+			}
 			this.changes++;
 			if (this.map.size() >= this.capacity) {
 				this.map.removeFirst();

@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import org.jetbrains.annotations.Nullable;
@@ -41,6 +42,11 @@ final class PresetLibrary {
 	Contents read(@Nullable Consumer<PresetEntry> chosen) {
 		PresetFolders.Contents own = this.folders.read(chosen);
 		return new Contents(inOrder(own.presets(), PresetEntry.builtins(chosen)), own.unreadable());
+	}
+
+	/** The player's files as they lie in the folders now. */
+	Set<PresetFolders.Listed> listed() {
+		return this.folders.listed();
 	}
 
 	static List<PresetEntry> inOrder(List<PresetEntry> own, List<PresetEntry> shipped) {

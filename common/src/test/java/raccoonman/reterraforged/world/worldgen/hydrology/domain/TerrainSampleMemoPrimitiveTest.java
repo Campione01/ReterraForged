@@ -101,10 +101,12 @@ class TerrainSampleMemoPrimitiveTest {
 				memo.sample(i, -i, output);
 				if ((i & 63) == 0) {
 					int[][] current = payload(memo);
-					if (table == null) table = current;
-					assertSame(table, current, "outer reference table must never be replaced");
-					assertEquals((capacity + 63) / 64, table.length);
 					int pageIndex = i >>> 6;
+					if (table != null && pageIndex < table.length) assertSame(table, current, "the outer table is replaced only when it is full");
+					table = current;
+					int doubled = 8;
+					while (doubled <= pageIndex) doubled *= 2;
+					assertEquals(Math.min((capacity + 63) / 64, doubled), table.length);
 					int[] page = table[pageIndex];
 					assertEquals(Math.min(64, capacity - i) * 6, page.length);
 					retainedPages.add(page);

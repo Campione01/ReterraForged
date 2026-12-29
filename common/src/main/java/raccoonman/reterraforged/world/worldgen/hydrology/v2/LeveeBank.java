@@ -5,6 +5,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork.Strea
 /** A bank is measured normal to the bend, not to a single link of the routing grid. */
 final class LeveeBank {
     static final double FLAT = 64;
+    private static final double MAX_PLAIN_ABOVE_WATER = 5, MIN_TREAD_ABOVE_WATER = 2;
     private final RiverLevees run;
     private final Stream s;
     private final int river;
@@ -137,35 +138,47 @@ final class LeveeBank {
         double dx = s.x[j] - s.x[i], dz = s.z[j] - s.z[i], length2 = dx * dx + dz * dz;
         int x0 = Math.max(strip.x0, tile.x), x1 = Math.min(strip.x1, tile.x + LeveeTiles.SIDE - 1);
         int z0 = Math.max(strip.z0, tile.z), z1 = Math.min(strip.z1, tile.z + LeveeTiles.SIDE - 1);
+        double prevX = i == 0 ? 0 : s.x[i] - s.x[i - 1], prevZ = i == 0 ? 0 : s.z[i] - s.z[i - 1];
+        double lo = x0 * step - ox, hi = x1 * step - ox;
+        double edge = (side * dz < 0 ? hi : lo) * dz;
+        double first = (dx < 0 ? hi : lo) * dx, last = (dx < 0 ? lo : hi) * dx;
+        double previous = (prevX < 0 ? lo : hi) * prevX;
         for (int z = z0; z <= z1; z++) {
             double v = z * step - oz;
+            // Each test is monotone across a row. Use the same rounded expressions at the favourable ends.
+            if ((v * dx - edge) * side <= 0 || (first + v * dz) / length2 > 1) continue;
+            if ((last + v * dz) / length2 < 0 && previous + v * prevZ <= 0) continue;
             for (int x = x0; x <= x1; x++) {
                 double u = x * step - ox;
                 if ((v * dx - u * dz) * side <= 0) continue;
                 double t = (u * dx + v * dz) / length2;
                 if (t < 0) {
-                    if (i == 0 || u * (s.x[i] - s.x[i - 1]) + v * (s.z[i] - s.z[i - 1]) <= 0) continue;
+                    if (i == 0 || u * prevX + v * prevZ <= 0) continue;
                     t = 0;
                 }
                 if (t > 1) continue;
                 int key = z * run.in.width + x;
-                double d = Math.hypot(u - t * dx, v - t * dz);
                 double w = s.width[i] + t * (s.width[j] - s.width[i]);
-                if (d <= 0.5 * w || w < 8 || !run.land(key)) continue;
-                double at = arc[i] + t * (arc[j] - arc[i]);
+                if (w < 8 || !run.land(key)) continue;
                 double level = s.water[i] + t * (s.water[j] - s.water[i]);
-                double from = strip.head + (at - arc[i]), to = strip.tail + (arc[j] - at);
+                double prior = run.patch.ground(key), above = prior - level;
                 double bench = side * (tread[i] + t * (tread[j] - tread[i]));
+                boolean floodplain = strip.plain && above <= MAX_PLAIN_ABOVE_WATER;
+                boolean terrace = bench > 0 && above >= MIN_TREAD_ABOVE_WATER;
+                if (above < -0.5 || !(floodplain || terrace) || !run.room(key)) continue;
+                double d = Math.hypot(u - t * dx, v - t * dz);
+                if (d <= 0.5 * w) continue;
+                double at = arc[i] + t * (arc[j] - arc[i]);
+                double from = strip.head + (at - arc[i]), to = strip.tail + (arc[j] - at);
                 int interval = 2 * run.interval(river, at) + (side > 0 ? 1 : 0);
-                profile(key, interval, d - w * 0.5, level, w, strip.plain, from, to, strip.outlet, bench, tile, lengths);
+                profile(key, interval, d - w * 0.5, level, w, strip.plain, from, to, strip.outlet, bench, prior, tile, lengths);
             }
         }
     }
 
-    private void profile(int key, int interval, double d, double water, double width, boolean plain,
-                         double from, double to, boolean outlet, double bench, LeveeTiles.Tile tile, LeveeLength lengths) {
-        double prior = run.patch.ground(key), above = prior - water;
-        if (above < -0.5 || !run.room(key)) return;
+    void profile(int key, int interval, double d, double water, double width, boolean plain,
+                 double from, double to, boolean outlet, double bench, double prior, LeveeTiles.Tile tile, LeveeLength lengths) {
+        double above = prior - water;
         double x = run.in.originX + key % run.in.width * step;
         double z = run.in.originZ + key / run.in.width * step;
         double large = Planform.smooth((width - 20) / 4);
@@ -174,7 +187,7 @@ final class LeveeBank {
         double slope = Math.max(3 * step, 24 + 21 * ValueNoise.at(seed + 9, x / 162, z / 162));
         double wet = crest + slope;
         double end = wet + 2 * step + 40 * ValueNoise.at(seed + 3, x / 94, z / 94);
-        if (plain && d <= end + fade && above <= 5) {
+        if (plain && d <= end + fade && above <= MAX_PLAIN_ABOVE_WATER) {
             if (d <= crest) lengths.reach(interval, LeveeLength.SUPPORT);
             double height = 2 + large * ValueNoise.at(seed + 7, x / 182, z / 182);
             double ground = 0.19 + 0.26 * ValueNoise.at(seed + 13, x / 78, z / 78);
@@ -188,12 +201,12 @@ final class LeveeBank {
             // The crest reaches full height before its gently sloping foot fills out.
             double share = opening + (1 - back) * (LeveeEdge.crest(opening) - opening);
             share *= LeveeEdge.weight(end + fade - d, fade);
-            if (d > crest) share *= Planform.smooth(5 - above);
+            if (d > crest) share *= Planform.smooth(MAX_PLAIN_ABOVE_WATER - above);
             if (share == 0) return;
             byte mark = d >= wet ? LeveePatch.SWAMP : d <= crest && taper * share >= 0.5 ? LeveePatch.CREST : LeveePatch.EDGE;
             if (mark == LeveePatch.CREST && above + share * (rise - above) >= 1.95) lengths.reach(interval, LeveeLength.ENDS);
             tile.offer(key, river, interval, d, water, prior + share * (water + rise - prior), mark, prior);
-        } else if (bench > 0 && above >= 2) {
+        } else if (bench > 0 && above >= MIN_TREAD_ABOVE_WATER) {
             double inset = (plain ? end + fade : Math.max(32, 2 * width)) + 8 + 20 * ValueNoise.at(seed + 23, x / 88, z / 88);
             double span = 24 + 8 * large + (24 + 54 * large) * ValueNoise.at(seed + 27, x / 155, z / 155);
             double offset = d - inset;

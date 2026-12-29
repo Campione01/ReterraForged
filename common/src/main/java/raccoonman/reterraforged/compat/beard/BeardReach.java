@@ -33,7 +33,9 @@ public final class BeardReach {
 			"yungsapi_getNoiseChunk", "yungsapi_setNoiseChunk"),
 		ROADWEAVER("roadweaver", "net.shiroha233.roadweaver.mixin.neoforge.BeardifierMixin",
 			List.of("roadweaver$injectRoadData", "roadweaver$addRoadDensity"),
-			"roadweaver$resolveServerLevel", "roadweaver$getRoadChunkPlan", "roadweaver$setRoadChunkPlan");
+			"roadweaver$resolveServerLevel", "roadweaver$getRoadChunkPlan", "roadweaver$setRoadChunkPlan"),
+		/** Changes the code itself before any mixin, so no method of Beardifier bears its mark. */
+		TWILIGHT_FOREST("twilightforest", "", List.of());
 
 		// MethodMapper combines a letter-encoded class index (padded with z) and a hexadecimal method index.
 		private static final Pattern FRONT = Pattern.compile("(?:handler|wrapMethod|wrapOperation|modifyReturnValue|sugarWrapper)\\$(?:zz[a-p]|z[a-p]{2}|[a-p]{3,})[0-9a-f]{3,}\\$");
@@ -99,6 +101,7 @@ public final class BeardReach {
 			readers.add(new EnhancedBeard("com.yungnickyoung.minecraft.yungsapi.world.structure.terrainadaptation", "yungsapi", false));
 		}
 		if (sources.contains(Source.ROADWEAVER)) readers.add(new RoadBeard());
+		if (sources.contains(Source.TWILIGHT_FOREST)) readers.add(new ForestBeard());
 		this.readers = readers.toArray(Reader[]::new);
 	}
 
@@ -109,7 +112,11 @@ public final class BeardReach {
 
 	private static BeardReach detect() {
 		var found = EnumSet.noneOf(Source.class);
-		String other = TransformedClass.change(Beardifier.class, Beardifier.class, (mixin, method) -> Source.recognize(mixin, method, found));
+		String other = TransformedClass.change(Beardifier.class, Beardifier.class, (mixin, method) -> Source.recognize(mixin, method, found), method -> {
+			boolean known = ForestBeard.takeOut(method);
+			if (known) found.add(Source.TWILIGHT_FOREST);
+			return known;
+		});
 		if (other == null) {
 			try {
 				return new BeardReach(found);
@@ -122,7 +129,7 @@ public final class BeardReach {
 	}
 
 	private static void report(String reason) {
-		RTFCommon.LOGGER.info("The air above structures is asked block by block, because the game's terrain adaptation has been changed: {}", reason);
+		RTFCommon.LOGGER.warn("The air above structures is asked block by block, because the game's terrain adaptation has been changed: {}", reason);
 	}
 
 	private void disable(String reason) {

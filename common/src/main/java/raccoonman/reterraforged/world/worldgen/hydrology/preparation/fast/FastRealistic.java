@@ -217,8 +217,10 @@ public final class FastRealistic {
 
 		if (shared != null) shared.toNetwork(terrain);
 		control.progress("network", 0.0);
+		terrain.mouthKinds(input.nodeKind);
 		var network = ChannelNetwork.extract(terrain, flow, channels, input.originX, input.originZ,
 			erosion.threads, input.threadFactory);
+		terrain.mouthKinds(null);
 		float[] surface = shared == null ? terrain.finalElevation() : shared.surface(terrain);
 		long networkBuilt;
 		float[] correction;

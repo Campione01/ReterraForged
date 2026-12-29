@@ -46,6 +46,14 @@ class PreviewPickingTest {
 	}
 
 	@Test
+	void theFactsOfTheRiversAreReadInTheMiddleOfASample() {
+		var map = new PreviewFrame(null, 0, 0, 8.0F, 8 * PreviewTerrain.SIZE, 0.0F, null, false, true).readyView();
+		assertEquals(4, map.blockX(PreviewTerrain.SIZE / 2));
+		var solid = new PreviewFrame(null, 0, 0, 3.84F, 983, 0.0F, null, false, true).readyView();
+		assertEquals(17, solid.blockZ(PreviewTerrain.SIZE / 2 + 4), "4.5 samples of 3.84 blocks from the centre");
+	}
+
+	@Test
 	void groundADragUncoveredHasNoPick() {
 		PreviewPan.Offset shift = new PreviewPan.Offset(60.0F, 0.0F);
 		assertNull(PreviewPicking.mapUnderMouse(40 + 30, 30 + 100, 40, 30, 300, shift, TILE, ZOOM, FRAME_X, FRAME_Z), "left of the shifted frame");

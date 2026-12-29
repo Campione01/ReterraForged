@@ -101,9 +101,9 @@ class StackWorkspaceTest {
 		assertEquals(1_784_895, PAGES - 81L * N);
 		assertEquals(2_045_967, owner.limit - (long) FastPreparation.BYTES_PER_NODE * N);
 		assertEquals(List.of(COLUMNS + DIRECTORY, COLUMNS + PAGES, 0L, COLUMNS + PLANING), owner.requests.subList(0, 4));
-		// The rings of the pass have given back what they took.
+		// Planing releases its rings before the writer holds the packed columns and ocean mask.
 		int asked = owner.requests.size();
-		assertEquals(List.of(COLUMNS + PLANING, 0L), owner.requests.subList(asked - 2, asked));
+		assertEquals(List.of(COLUMNS + PLANING, 0L, 354_274L, 0L), owner.requests.subList(asked - 4, asked));
 		assertEquals(0, metered.routing().retainedStackScratchBytes());
 		assertEquals(PAGES, ordinary.routing().retainedStackScratchBytes());
 		assertEquals(ordinary.result().contentHash, metered.result().contentHash);
@@ -170,7 +170,8 @@ class StackWorkspaceTest {
 		assertEquals(expected.contentHash, actual.result().contentHash);
 		assertEquals(0, actual.routing().retainedStackScratchBytes());
 		assertTrue(owner.requests.stream().anyMatch(bytes -> bytes > (long) FastPreparation.BYTES_PER_NODE * dry.owned.length));
-		assertEquals(2, owner.requests.stream().filter(bytes -> bytes == 0).count());
+		// Traversal, planing and the writer's ocean mask each return a separate grant.
+		assertEquals(3, owner.requests.stream().filter(bytes -> bytes == 0).count());
 		assertEquals(0, owner.current);
 	}
 

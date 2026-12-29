@@ -5,6 +5,11 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RiverIslandsTest {
@@ -80,7 +85,7 @@ class RiverIslandsTest {
                 for (int block = 64; block < 88; block++) {
                     int row = block / RiverTable.ROW_BLOCKS;
                     double f = block / (double) RiverTable.ROW_BLOCKS - row;
-                    int height = MiddleBars.surface(table, 0, row, row + 1, f, across, block, AXIS, false, out);
+                    int height = MiddleBars.surface(table, 0, row, row + 1, f, across, block, AXIS, false, out, null, null);
                     int part = ColumnClass.middleBar(out.columnClass);
                     double noise = ShoreCurve.noise(73, block, AXIS, 5);
                     assertEquals(mature && row + f + 0.45 * noise < 18.5 ? 2 : 1, height);
@@ -95,11 +100,145 @@ class RiverIslandsTest {
         }
     }
 
-    @Test void variedBarsAlternateAndKeepBothPassagesThroughTheirWholeLength() {
+    @Test void theTongueChangesOnlyTheMineralCoverInNewWorlds() {
+        TestContexts.bootstrapMinecraft();
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var lines = GateFixtures.drawnVectors(flat, straight(64));
+        var arc = new double[lines.x.length];
+        Arrays.setAll(arc, i -> lines.x[i] - START);
+        var table = RiverTable.neutral(lines, 1);
+        Arrays.fill(table.islandHalf, 1, 29, (byte) 44);
+        var p = Presets.makeRTFDefault();
+        for (int version : new int[]{WorldRules.ORIGINAL, WorldRules.RIVER_FACE_COVER, WorldRules.BAR_FRONT}) {
+            var levels = new Levels(TestContexts.withRules(p, version));
+            var base = new BlockSample();
+            var trial = new BlockSample();
+            SideSteps.tile(trial, new Cell[1], 1, 0, 0, levels);
+            int changed = 0;
+            for (boolean mature : new boolean[]{false, true}) {
+                for (int i = 1; i <= 28; i++) {
+                    byte top = MiddleBars.top(mature, i, 27, i - 18);
+                    if (top == MiddleBars.OLD) top |= RiverTable.ISLAND_WOODED;
+                    table.islandTop[i] = top;
+                }
+                for (int block = 4; block < 112; block++) {
+                    int row = block / 4;
+                    double f = block % 4 * 0.25;
+                    for (int x = -10; x <= 10; x++) {
+                        int high = MiddleBars.surface(table, 0, row, row + 1, f, x, START + block, AXIS + x,
+                            false, base, lines, arc);
+                        assertEquals(high, MiddleBars.surface(table, 0, row, row + 1, f, x, START + block, AXIS + x,
+                            false, trial, lines, arc));
+                        if (base.columnClass == trial.columnClass) continue;
+                        assertTrue(mineral(base.columnClass) && mineral(trial.columnClass));
+                        changed++;
+                    }
+                }
+            }
+            assertEquals(version == WorldRules.BAR_FRONT, changed > 0);
+        }
+    }
+
+    @Test void gravelFollowsTheWiderArmAndNarrowBarsStayAsDrawn() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var lines = GateFixtures.drawnVectors(flat, straight(64));
+        var arc = new double[lines.x.length];
+        Arrays.setAll(arc, i -> lines.x[i] - START);
+        var table = RiverTable.neutral(lines, 1);
+        Arrays.fill(table.islandHalf, 1, 29, (byte) 44);
+        for (int i = 1; i <= 28; i++) table.islandTop[i] = MiddleBars.top(false, i, 27, i - 12);
+        for (int sign : new int[]{-1, 1}) {
+            Arrays.fill(table.islandAt, 1, 29, (byte) (-sign * 14));
+            int strong = 0, lee = 0;
+            for (int d = 17; d < 83; d++) {
+                for (int cross = -10; cross <= 10; cross++) {
+                    int part = BarFront.grain(table, lines, arc, 0, table.islandHalf, table.islandAt, table.islandTop,
+                        d / 4, d % 4 * 0.25, cross * sign, 11, 0, d < 50 ? ColumnClass.BAR_HEAD : ColumnClass.BAR_TAIL);
+                    if (d < 30) assertEquals(ColumnClass.BAR_HEAD, part);
+                    if (d > 69) assertEquals(ColumnClass.BAR_TAIL, part);
+                    if (part == ColumnClass.BAR_HEAD && cross >= 4) strong++;
+                    if (part == ColumnClass.BAR_HEAD && cross <= -4) lee++;
+                }
+            }
+            assertTrue(strong > lee + 35);
+        }
+        Arrays.fill(table.islandHalf, 1, 29, (byte) 15);
+        assertEquals(ColumnClass.BAR_SAND_MIX, BarFront.grain(table, lines, arc, 0, table.islandHalf, table.islandAt,
+            table.islandTop, 12, 0.5, 0, 3.75, 0, ColumnClass.BAR_SAND_MIX));
+    }
+
+    @Test void theTipIsInsideBothMarginsAndTheRimWaveMovesTheFourBlockMix() {
+        assertEquals(5, BarFront.tongue(5, 10, 5, 10));
+        assertEquals(-5, BarFront.tongue(-10, 10, 5, 10));
+        assertEquals(-5, BarFront.tongue(10, 10, 5, 10));
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var lines = GateFixtures.drawnVectors(flat, straight(64));
+        var arc = new double[lines.x.length];
+        Arrays.setAll(arc, i -> lines.x[i] - START);
+        var table = RiverTable.neutral(lines, 1);
+        Arrays.fill(table.islandAt, 1, 29, (byte) -14);
+        Arrays.fill(table.islandHalf, 1, 29, (byte) 40);
+        for (int i = 1; i <= 28; i++) table.islandTop[i] = MiddleBars.top(false, i, 27, i - 12);
+        for (int wave : new int[]{-1, 0, 1}) {
+            int gravel = 0, sand = 0, first = -1;
+            for (int d = 44; d <= 62; d++) {
+                int part = BarFront.grain(table, lines, arc, 0, table.islandHalf, table.islandAt, table.islandTop,
+                    d / 4, d % 4 * 0.25, 5, 10, wave, ColumnClass.BAR_TAIL);
+                if (part == ColumnClass.BAR_GRAVEL_MIX && gravel++ == 0) first = d;
+                if (part == ColumnClass.BAR_SAND_MIX) sand++;
+            }
+            assertEquals(2, gravel);
+            assertEquals(2, sand);
+            assertEquals((int) Math.ceil(53 - wave * 1.75), first);
+        }
+    }
+
+    private static boolean mineral(short marks) {
+        return switch (ColumnClass.middleBar(marks)) {
+            case ColumnClass.BAR_HEAD, ColumnClass.BAR_TAIL, ColumnClass.BAR_GRAVEL_MIX, ColumnClass.BAR_SAND_MIX -> true;
+            default -> false;
+        };
+    }
+
+    @Test void theMapOfTheEditorDrawsABarByTheRuleOfItsWorld() {
+        var form = variedBars();
+        form.header.read.riverSurface = true;
+        var identity = new PreviewProjection.Identity("bars", 0);
+        var request = new PreviewProjection.Request(PreviewProjection.Status.READY, identity);
+        var old = new PreviewProjection.Pixel();
+        var now = new PreviewProjection.Pixel();
+        now.barFront = true;
+        var point = new BlockSample();
+        point.barFront = true;
+        int changed = 0, end = START + (form.vectors.table.rows() - 2) * RiverTable.ROW_BLOCKS;
+        try (var reader = new FluvialReader(form)) {
+            for (int x = START + 4; x < end; x++) {
+                for (int z = AXIS - 19; z <= AXIS + 19; z++) {
+                    assertTrue(PreviewProjection.sample(identity, request, (a, b) -> WATER + 2, reader, TOPS, x, z, old));
+                    assertTrue(PreviewProjection.sample(identity, request, (a, b) -> WATER + 2, reader, TOPS, x, z, now));
+                    assertEquals(old.solidY(), now.solidY());
+                    assertEquals(old.waterY(), now.waterY());
+                    reader.sample(x, z, WATER + 2, point);
+                    short was = old.surface().columnClass, is = now.surface().columnClass;
+                    assertEquals(point.columnClass, is);
+                    if (was == is) continue;
+                    assertTrue(mineral(was) && mineral(is));
+                    changed++;
+                }
+            }
+        }
+        assertTrue(changed > 0);
+    }
+
+    private static final Round6Contracts.Quantizer TOPS = new Round6Contracts.Quantizer() {
+        @Override public int solidTopY(double ground) { return (int) Math.floor(ground); }
+        @Override public int waterTopY(double water) { return (int) Math.floor(water); }
+    };
+
+    private static StoredForm variedBars() {
         var flat = GateFixtures.flatForm(0, null, 0, 0);
         var v = GateFixtures.drawnVectors(flat, straight(40));
         var table = RiverTable.neutral(v, 1);
-        StoredForm form;
         try (var line = RiverLine.open()) {
             System.setProperty("rtf.fluvial.middleBars", "true");
             double[] arc = new double[v.x.length];
@@ -113,8 +252,13 @@ class RiverIslandsTest {
                 }
                 deposits.finish();
             }
-            form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+            return new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
         }
+    }
+
+    @Test void variedBarsAlternateAndKeepBothPassagesThroughTheirWholeLength() {
+        var form = variedBars();
+        var table = form.vectors.table;
         assertTrue(form.header.read.variedBars);
         int count = 0;
         double previous = 0;

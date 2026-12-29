@@ -12,12 +12,14 @@ import java.util.TreeSet;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -26,6 +28,8 @@ import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
 
 /** The text below the preview tells the value the view on display is painted from. */
 class PreviewValueLineTest {
@@ -56,10 +60,50 @@ class PreviewValueLineTest {
 		expected.put(RenderMode.MACRO_NOISE, "previewNoise=0.875");
 		expected.put(RenderMode.HYPSOMETRIC, "previewHeight=-512");
 		expected.put(RenderMode.TOPOGRAPHIC, "previewHeight=-512");
+		expected.put(RenderMode.TERRAIN_REGION, "previewBiome=");
 		for (RenderMode view : RenderMode.values()) {
+			// These have no value of a cell, see below.
+			if (view.fluvialFacts()) continue;
 			String key = PreviewValueLine.key(view);
 			assertEquals(expected.get(view), key.substring(key.lastIndexOf('.') + 1) + "=" + PreviewValueLine.value(view, cell, heights), view.name());
 		}
+	}
+
+	@Test
+	void theViewsOfTheRiversTellWhatTheComputationHasThere() throws Exception {
+		var previous = Language.getInstance();
+		try {
+			GameLanguage.use("zh_cn");
+			assertEquals("平原 · 河流侵蚀 3.3 · (5, 7)", line(RenderMode.FLUVIAL_EROSION, 1, Float.floatToIntBits(3.26F)));
+			assertEquals("平原 · 河流沉积 0.5 · (5, 7)", line(RenderMode.FLUVIAL_DEPOSIT, 1, Float.floatToIntBits(0.5F)));
+			assertEquals("平原 · " + Blocks.GRAVEL.getName().getString() + " · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, BuiltInRegistries.BLOCK.getId(Blocks.GRAVEL)));
+			assertEquals("平原 · (5, 7)", line(RenderMode.FLUVIAL_EROSION, 1, Float.floatToIntBits(0.04F)), "less than the line can show");
+			assertEquals("平原 · 谷底 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.ALLUVIAL_PLAIN.code));
+			assertEquals("平原 · 阶地 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.TERRACE_GRAVEL.code));
+			assertEquals("平原 · 岩壁 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.BEDROCK_GORGE_WALL.code));
+			assertEquals("平原 · 碎石坡 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.COLLUVIAL_SLOPE.code));
+			assertEquals("平原 · 碎石坡 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.TALUS.code));
+			assertEquals("平原 · 湿地 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.WETLAND_MUD.code));
+			assertEquals("平原 · 古河道 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.DRY_PALEOCHANNEL.code));
+			assertEquals("平原 · 古河道 · (5, 7)", line(RenderMode.FLUVIAL_PALEOCHANNEL, 1, 0));
+			assertEquals("平原 · 河流 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.flowChannel(4), 0));
+			assertEquals("平原 · 湖泊 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_LAKE, 0));
+			assertEquals("平原 · 湿地 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_WETLAND, 0));
+			assertEquals("平原 · 河口 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_OUTLET, 0));
+			for (RenderMode view : RenderMode.values()) {
+				if (!view.fluvialFacts()) continue;
+				assertEquals("平原 · (5, 7)", line(view, RenderMode.FLOW_LAND, 0), view + " where there is nothing");
+				assertEquals("平原 · (5, 7)", line(view, 0, 0), view + " outside the computed land");
+			}
+		} finally {
+			Language.inject(previous);
+		}
+	}
+
+	private static String line(RenderMode view, int color, int reading) {
+		var facts = new ReadyPreviewFacts.Grid(view, 1, new PreviewProjection.Identity("hash", 1L, "hash"), new int[] { color }, new int[1], new int[1], new float[1],
+			new int[] { reading });
+		return PreviewInfo.place(view, new PreviewCanvas.Place(5, 7, name(TerrainType.FLATS), PreviewValueLine.value(facts, 0, 0), ""), 400, GameFontWidth.INSTANCE).text();
 	}
 
 	private static String name(Terrain terrain) {

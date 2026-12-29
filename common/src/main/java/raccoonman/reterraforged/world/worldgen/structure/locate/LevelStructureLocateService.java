@@ -121,6 +121,8 @@ public final class LevelStructureLocateService implements StructureLocateService
 		long requestedGameTime;
 		int prefetchOwners;
 		boolean prefetchComplete;
+		// Idle generation has been switched off meanwhile.
+		boolean dropped;
 		@Nullable Target revalidating;
 		Claim answer = PENDING;
 
@@ -336,8 +338,10 @@ public final class LevelStructureLocateService implements StructureLocateService
 		return search;
 	}
 
+	/** Nothing where landmasses are computed as they are needed: whole ones far from every player would be, for maps that nobody may buy. */
 	@Override
 	public void warm(Query query, int desired) {
+		if (this.overlay instanceof FluvialOverlay.Lazy) return;
 		try (var accounting = LocateTickAccounting.open(this.level)) {
 			if (this.closed || desired <= 0) return;
 			Search search = this.searches.computeIfAbsent(query, this::newSearch);
@@ -389,7 +393,7 @@ public final class LevelStructureLocateService implements StructureLocateService
 	/** Warm raw structure evidence in vanilla order without creating a true locate consumer. */
 	public @Nullable Prefetch prefetch(Query query) {
 		try (var accounting = LocateTickAccounting.open(this.level)) {
-			if (this.closed) return null;
+			if (this.closed || !this.looksAhead()) return null;
 			Search search = this.prefetches.get(query);
 			if (search == null) {
 				if (this.prefetches.size() >= MAX_PREFETCHES_PER_LEVEL) return null;
@@ -401,8 +405,22 @@ public final class LevelStructureLocateService implements StructureLocateService
 		}
 	}
 
+	/** Whether a map may be looked for before a player asks for it. */
+	public boolean looksAhead() {
+		return FluvialOverlay.looksAhead(this.overlay);
+	}
+
+	/** A villager that no longer ticks cannot give its own up. Whoever has asked for the same places keeps them. */
+	private void dropPrefetches() {
+		for (Search search : this.prefetches.values()) {
+			search.dropped = true;
+			this.detach(search);
+		}
+		this.prefetches.clear();
+	}
+
 	public boolean prefetchActive(Prefetch prefetch) {
-		return prefetch instanceof PrefetchHandle handle && handle.active && !this.closed
+		return prefetch instanceof PrefetchHandle handle && handle.active && !handle.search.dropped && !this.closed
 			&& handle.service == this && handle.generation == this.generation;
 	}
 
@@ -727,6 +745,7 @@ public final class LevelStructureLocateService implements StructureLocateService
 	}
 
 	private void advanceSearches(LocateBudget budget) {
+		if (!this.prefetches.isEmpty() && !this.looksAhead()) this.dropPrefetches();
 		var ordered = new ArrayList<Search>();
 		var warm = new ArrayList<Search>();
 		var iterator = (this.recoveryOnly ? this.activeRecoveries : this.searches.values()).iterator();
@@ -1232,9 +1251,10 @@ public final class LevelStructureLocateService implements StructureLocateService
 			try {
 				lease = hydrology.retainRange(x0, z0, x1, z1);
 				if (FluvialOverlay.classifyRange(hydrology, x0, z0, x1, z1) == FluvialOverlay.RangeStatus.NEEDS_PREPARATION) {
-					if (!probe.cancelled) {
+					// A villager's prefetch may be older than the switch.
+					if (!probe.cancelled && (!lowPriority || FluvialOverlay.looksAhead(hydrology))) {
 						FluvialOverlay.request(hydrology, x0, z0, x1, z1,
-							lowPriority ? FluvialOverlay.Priority.PREGENERATION : FluvialOverlay.Priority.START_AHEAD);
+							lowPriority ? FluvialOverlay.Priority.IDLE : FluvialOverlay.Priority.START_AHEAD);
 					}
 					lease.close();
 					lease = null;

@@ -138,6 +138,7 @@ class BiomeSiteTest {
 			assertEquals(Site.WET_HOLLOW.ordinal(), generated);
 			var window = marsh.lookup.searchBanks(true).at(0, 32);
 			assertNull(window.lookup(-4, 32));
+			assertEquals(FluvialLandform.NONE, window.landform(-4, 32));
 			var ground = BiomeGround.read(tile.lookup(0, 32), marsh.lookup.getHeightmap(), 0, 32, true, window);
 			assertEquals(BiomeGround.site(generated), ground);
 		} finally {
@@ -161,6 +162,33 @@ class BiomeSiteTest {
 			}
 		};
 		return GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42, 2, TestContexts.BATCH_COUNT, false, hollow);
+	}
+
+	@Test
+	void onlyTheTwoDistantWitnessesCanSkipTheRestOfTheCell() {
+		Cell floor = plain();
+		var source = new CellLookup() {
+			int witnesses;
+			int exact;
+
+			@Override
+			public byte landform(int x, int z) {
+				assertEquals(12, Math.abs(x));
+				assertEquals(0, z);
+				this.witnesses++;
+				return FluvialLandform.FLOODPLAIN;
+			}
+
+			@Override
+			public Cell lookup(int x, int z) {
+				assertTrue(Math.abs(x) + Math.abs(z) <= 4);
+				this.exact++;
+				return floor;
+			}
+		};
+		assertEquals(Site.VALLEY_FLOOR, Site.of(floor, MAP, true, 0, 0, new BiomePatches.Window(source)));
+		assertEquals(2, source.witnesses);
+		assertEquals(5, source.exact);
 	}
 
 	@Test
@@ -188,6 +216,8 @@ class BiomeSiteTest {
 			@Override public Cell lookup(int x, int z) { return Math.abs(x - 9) <= 3 && Math.abs(z - 6) <= 1 ? floor : null; }
 		};
 		assertEquals(Site.VALLEY_FLOOR, Site.of(floor, MAP, true, frame.worldX(9), frame.worldZ(6), frame::worldCell));
+		assertEquals(FluvialLandform.NONE, frame.cells().landform(37, 24));
+		assertEquals(FluvialLandform.FLOODPLAIN, frame.cells().landform(48, 24));
 	}
 
 	@Test
@@ -253,6 +283,9 @@ class BiomeSiteTest {
 			centre.fluvialLandform = FluvialLandform.FLOODPLAIN;
 			tile.lookup(x + 12, z).fluvialLandform = FluvialLandform.FLOODPLAIN;
 			tile.lookup(x + 20, z).fluvialLandform = FluvialLandform.FLOODPLAIN;
+			var window = new BiomePatches.Window(tile);
+			assertEquals(FluvialLandform.NONE, window.landform(x - 12, z));
+			assertEquals(FluvialLandform.FLOODPLAIN, window.landform(x + 12, z));
 			assertEquals(Site.NONE, Site.of(centre, MAP, true, x, z, direct));
 			assertEquals(Site.NONE, Site.of(centre, MAP, true, x, z, tile));
 			for (int i = 0; i <= 8; i += 4) {

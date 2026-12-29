@@ -41,8 +41,8 @@ final class PresetFingerprinting {
 		if (general.regionalMountainVariation == 0.0F || general.extendedRelief) {
 			encoded.getAsJsonObject("world").getAsJsonObject("properties").remove(WorldHeight.AIR_SECTIONS);
 		}
-		// Rules 5 and 6 by themselves change neither the terrain input nor the island's footprint.
-		if (preset.rulesVersion() == WorldRules.EXTRA_AIR || preset.rulesVersion() == WorldRules.RIVER_FACE_COVER) {
+		// Rules 5 to 7 by themselves change neither the terrain input nor the island's footprint.
+		if (preset.rulesVersion() >= WorldRules.EXTRA_AIR && preset.rulesVersion() <= WorldRules.BAR_FRONT) {
 			encoded.addProperty(WorldRules.KEY, WorldRules.LARGE_LANDMASSES);
 		}
 		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.

@@ -18,6 +18,7 @@ import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfigur
 import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
 import net.minecraft.world.level.levelgen.feature.trunkplacers.DarkOakTrunkPlacer;
 import net.minecraft.world.level.levelgen.feature.trunkplacers.GiantTrunkPlacer;
+import raccoonman.reterraforged.compat.tsuki.HotSpring;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
@@ -31,7 +32,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
  * radius of the origin: our ice is in place before features run, so the OCEAN_FLOOR_WG heightmap stands on the ice and the water
  * under it passes the feature's "two blocks below the floor" test, which in the game only underground water does. The game's
  * iceberg is refused when a wetted column lies within {@link #ICEBERG_REACH} blocks of its origin: it builds its ice there from
- * the sea's level down, over a river mouth too, and would fill the channel's bed. Trunks, icebergs and the game's ice spikes
+ * the sea's level down, over a river mouth too, and would fill the channel's bed. The {@link HotSpring} of another mod is refused
+ * when one of the columns it takes is wetted. Trunks, icebergs, hot springs and the game's ice spikes
  * also stay out of the water of wide mouths and lagoons. The game's
  * seagrass, tall seagrass and kelp do not see flowing water in a wetted column as water ({@link #hidesFlowingWater}), so they grow
  * in still (source) water only and never turn a planned flowing block into a source; nor still water with flowing or falling water
@@ -75,6 +77,26 @@ public final class FluvialFeatureGuard {
 		if (feature instanceof UnderwaterMagmaFeature) {
 			int radius = config instanceof UnderwaterMagmaConfiguration magma ? magma.placementRadiusAroundFloor : 1;
 			return refusesNear(context, origin.getX(), origin.getZ(), radius);
+		}
+		if (feature == HotSpring.FEATURE) {
+			return refusesHotSpring(context, origin.getX(), origin.getZ());
+		}
+		return false;
+	}
+
+	/** Whether one of the columns that a hot spring placed at (x, z) takes is wetted. */
+	static boolean refusesHotSpring(GeneratorContext context, int x, int z) {
+		FluvialOverlay overlay = context.fluvialOverlay();
+		if (overlay == null || !overlay.intersects(x, z, x + HotSpring.SIDE - 1, z + HotSpring.SIDE - 1)) {
+			return false;
+		}
+		Cell cell = new Cell();
+		for (int dz = 0; dz < HotSpring.SIDE; dz++) {
+			for (int dx = 0; dx < HotSpring.SIDE; dx++) {
+				if (HotSpring.takes(dx, dz) && wetted(context, cell, x + dx, z + dz, true)) {
+					return true;
+				}
+			}
 		}
 		return false;
 	}

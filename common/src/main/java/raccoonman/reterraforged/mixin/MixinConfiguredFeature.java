@@ -22,6 +22,7 @@ import net.minecraft.world.level.levelgen.feature.IcebergFeature;
 import net.minecraft.world.level.levelgen.feature.TreeFeature;
 import net.minecraft.world.level.levelgen.feature.UnderwaterMagmaFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import raccoonman.reterraforged.compat.tsuki.HotSpring;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
@@ -35,7 +36,7 @@ class MixinConfiguredFeature {
 	@Final
 	private FeatureConfiguration config;
 
-	// REALISTIC: the game's trees, huge mushrooms, forest rocks, underwater magma and icebergs are not placed in river water (FluvialFeatureGuard). Every other
+	// REALISTIC: the game's trees, huge mushrooms, forest rocks, underwater magma and icebergs and the hot spring of Tsuki are not placed in river water (FluvialFeatureGuard). Every other
 	// feature passes the first type test untouched; without a fluvial overlay the covered ones pass a null check. Far-view mods place features in levels of
 	// their own, which may refuse to name a server level, so only the game's own are asked.
 	@Inject(
@@ -46,7 +47,7 @@ class MixinConfiguredFeature {
 	private void reterraforged$keepTrunksAndRocksOutOfRivers(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin, CallbackInfoReturnable<Boolean> callback) {
 		Feature<?> feature = this.feature;
 		if((feature instanceof TreeFeature || feature instanceof AbstractHugeMushroomFeature || feature instanceof BlockBlobFeature || feature instanceof UnderwaterMagmaFeature
-			|| feature instanceof IcebergFeature || feature == Feature.ICE_SPIKE || feature == Feature.DISK) && (level instanceof WorldGenRegion || level instanceof ServerLevel)) {
+			|| feature instanceof IcebergFeature || feature == Feature.ICE_SPIKE || feature == Feature.DISK || feature == HotSpring.FEATURE) && (level instanceof WorldGenRegion || level instanceof ServerLevel)) {
 			RandomState randomState = level.getLevel().getChunkSource().randomState();
 			if((Object) randomState instanceof RTFRandomState rtfRandomState) {
 				GeneratorContext generatorContext = rtfRandomState.generatorContext();

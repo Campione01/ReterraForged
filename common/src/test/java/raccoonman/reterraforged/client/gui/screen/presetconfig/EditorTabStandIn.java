@@ -35,6 +35,7 @@ final class EditorTabStandIn implements SettingsHost, HydrologyGroup.Computation
 			preset.island().generationMode = IslandGenerationMode.ENHANCED;
 			preset.miscellaneous().snowLayers.enabled = true;
 			preset.miscellaneous().erosionDecorator = true;
+			preset.fakeWaterBiomes().enableFakeWaterBiomes = true;
 			preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 			preset.fluvialErosion().fastMode = false;
 			preset.fluvialErosion().worldPolicy = FluvialWorldPolicy.PRECOMPUTED_SET_ONLY;

@@ -69,7 +69,7 @@ final class MouthPlan {
 
     /** The batch, one window being surveyed and the mask of outlets already taken by deltas. */
     static long workBytes(int lanes, int streams, HeapRegions regions) {
-        return 16384L * (lanes + 1) + RiverWork.bytes(lanes) + regions.array(Long.BYTES * Math.ceilDiv((long) streams, Long.SIZE));
+        return 16384L * (lanes + 1) + RiverWork.bytes(lanes) + 2 * regions.array(Long.BYTES * Math.ceilDiv((long) streams, Long.SIZE));
     }
 
     private final HydrologyInput in;
@@ -98,6 +98,9 @@ final class MouthPlan {
     static void lay(HydrologyInput in, StoredForm form, FluvialReader reader, RiverDeltas.Rivers rivers, DeltaColumns.Builder deltas,
                     DeltaMouths mouths, Q4PlacementGate.RillIndex kept, BitSet built, RowParallel workers, LongConsumer reserve) {
         var plan = new MouthPlan(in, form, reader, deltas, mouths, kept);
+        var ocean = mouths.ocean();
+        int blocked = 0, cuts = 0;
+        long cpu = 0, start = deltas.bytes();
         var batch = new Window[workers.threads()];
         var regions = ErosionSolver.regions(in.control);
         long live = 0, granted = 0;
@@ -105,6 +108,38 @@ final class MouthPlan {
         for (int s = 0; s < rivers.outlet().length; s++) {
             if (!eligible(form.vectors, rivers, built, s)) continue;
             in.control.check();
+            int end = form.vectors.start[s + 1] - 1;
+            double span = in.network.mouthFlare * rivers.width()[s];
+            if (span >= ESTUARY && !form.vectors.isDry(s)
+                    && !MouthReach.open(in, ocean, form.vectors.x[end], form.vectors.z[end], span)) {
+                // The shore plan can reach the river through water too narrow for the coarse survey.
+                if (count > 0) {
+                    plan.flush(workers, batch, count);
+                    pixels = count = 0;
+                    live = 0;
+                }
+                blocked++;
+                Window w = plan.window(s, rivers.width()[s]);
+                reserve.accept(deltas.bytes() - start + (w == null ? 0 : w.bytes(regions)) + MouthCut.bytes(span));
+                granted = 0;
+                if (w != null) {
+                    w.prepare();
+                    w.plan();
+                    if (METRICS) plan.counts.samples += w.samples;
+                    if (w.reaches(Math.round(form.vectors.x[end]), Math.round(form.vectors.z[end]), ocean)) {
+                        w.write();
+                        continue;
+                    }
+                }
+                long before = EvolutionMetrics.threadCpu();
+                boolean made = new MouthCut(in, reader, mouths, kept, deltas, s, span, ocean).lay();
+                cpu += EvolutionMetrics.threadCpu() - before;
+                if (METRICS) System.err.println("RTF_MOUTH_END " + s + " " + form.vectors.x[end] + " " + form.vectors.z[end]
+                    + " node=" + rivers.outlet()[s] + " width=" + span + " cut=" + made);
+                if (made) cuts++;
+                else if (w != null && w.hasSea) w.write();
+                continue;
+            }
             Window w = plan.window(s, rivers.width()[s]);
             if (w == null) continue;
             // An earlier outlet reserves whole cells. Do not let another outlet read them before the commit.
@@ -114,7 +149,7 @@ final class MouthPlan {
                 live = 0;
             }
             // Each prepared window keeps its own flags, arm widths, proposed floor and queue until the batch commits.
-            live += 2 * regions.array(w.size) + regions.array((long) Short.BYTES * w.size) + regions.array((long) Integer.BYTES * w.size);
+            live += w.bytes(regions);
             if (live > granted) {
                 reserve.accept(live);
                 granted = live;
@@ -124,6 +159,7 @@ final class MouthPlan {
             pixels += w.size;
         }
         if (count > 0) plan.flush(workers, batch, count);
+        if (METRICS) System.err.println("RTF_MOUTH_CUT blocked=" + blocked + " cuts=" + cuts + " cpuNs=" + cpu);
         if (METRICS) plan.counts.report();
     }
 
@@ -332,6 +368,35 @@ final class MouthPlan {
             return false;
         }
 
+        long bytes(HeapRegions regions) {
+            return 2 * regions.array(size) + regions.array((long) Short.BYTES * size) + regions.array((long) Integer.BYTES * size);
+        }
+
+        boolean reaches(int x, int z, BitSet ocean) {
+            int i = x - x0, j = z - z0;
+            if (i < 0 || i >= stride || j < 0 || j >= size / stride) return false;
+            // A pond can seed AFTER too. Follow only the component touching the last river column.
+            int tail = visitWater(j * stride + i, 0);
+            for (int head = 0; head < tail; head++) {
+                int at = queue[head];
+                if (ocean.get(nearestNode(x0 + at % stride, z0 + at / stride))) return true;
+                tail = visitWater(at - 1, tail);
+                tail = visitWater(at + 1, tail);
+                tail = visitWater(at - stride, tail);
+                tail = visitWater(at + stride, tail);
+            }
+            return false;
+        }
+
+        int visitWater(int at, int tail) {
+            // Only owned columns entered AFTER. Consume OWN as the unvisited bit, leaving AFTER for write().
+            if ((flags[at] & AFTER) != 0 && (flags[at] & OWN) != 0) {
+                flags[at] &= ~OWN;
+                queue[tail++] = at;
+            }
+            return tail;
+        }
+
         void prepare() {
             flags = new byte[size];
             armWidth = new byte[size];
@@ -361,12 +426,16 @@ final class MouthPlan {
             }
         }
 
+        int nearestNode(int x, int z) {
+            int i = (int) Math.floor((x - in.originX) / in.spacing + 0.5);
+            int j = (int) Math.floor((z - in.originZ) / in.spacing + 0.5);
+            return j * in.width + i;
+        }
+
         boolean owned(int x, int z) {
             double raw = base(x, z);
             if (!Double.isFinite(raw)) return false;
-            int i = (int) Math.floor((x - in.originX) / in.spacing + 0.5);
-            int j = (int) Math.floor((z - in.originZ) / in.spacing + 0.5);
-            int node = j * in.width + i;
+            int node = nearestNode(x, z);
             byte kind = in.nodeKind[node];
             return kind == HydrologyInput.LAND ? in.owned[node] != 0
                 : (kind == HydrologyInput.OCEAN || kind == HydrologyInput.UNOWNED_LAND && raw < in.seaLevel) && mouths.owns(node);

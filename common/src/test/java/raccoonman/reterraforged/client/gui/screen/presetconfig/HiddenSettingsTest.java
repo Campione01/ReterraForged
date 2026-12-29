@@ -20,6 +20,7 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.Pr
 import raccoonman.reterraforged.client.gui.screen.presetconfig.SettingsHost.Change;
 import raccoonman.reterraforged.client.gui.widget.Label;
 import raccoonman.reterraforged.client.gui.widget.Slider;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -89,6 +90,41 @@ class HiddenSettingsTest {
 				assertEquals(on, EditorStandIn.row(rows, name).active, name);
 			}
 			turn(erosion);
+		}
+	}
+
+	@Test
+	void theShapeOfTheStrataCanBeUsedOnlyWhereSomethingAsksForIt() {
+		Preset preset = TestContexts.withRules(TestContexts.preset(), WorldRules.BIOME_MANAGEMENT);
+		preset.miscellaneous().strataDecorator = false;
+		for (HydrologyMode mode : HydrologyMode.values()) {
+			preset.rivers().hydrologyMode = mode;
+			var rows = EditorStandIn.rows(new SurfaceGroup(new EditorStandIn(preset)));
+			var strata = (CycleButton<?>) EditorStandIn.row(rows, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR);
+			for (boolean on : new boolean[] { false, true, false }) {
+				assertEquals(on, preset.miscellaneous().strataDecorator);
+				for (String name : List.of(RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE, RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY)) {
+					assertEquals(on || mode == HydrologyMode.REALISTIC, EditorStandIn.row(rows, name).active, mode + " " + name);
+				}
+				turn(strata);
+			}
+			preset.miscellaneous().strataDecorator = false;
+		}
+	}
+
+	@Test
+	void whatCountsAsWaterCanBeUsedOnlyWhileSomethingDoes() {
+		Preset preset = TestContexts.preset();
+		preset.fakeWaterBiomes().enableFakeWaterBiomes = false;
+		var rows = EditorStandIn.rows(new FakeWaterGroup(new EditorStandIn(preset, RTFTranslationKeys.GUI_LABEL_FAKE_WATER_BIOMES)));
+		var enable = (CycleButton<?>) EditorStandIn.row(rows, RTFTranslationKeys.GUI_BUTTON_ENABLE_FAKE_WATER_BIOMES);
+		for (boolean on : new boolean[] { false, true, false }) {
+			assertEquals(on, preset.fakeWaterBiomes().enableFakeWaterBiomes);
+			for (String name : List.of(RTFTranslationKeys.GUI_BUTTON_STEPPE_FAKE_RIVERS, RTFTranslationKeys.GUI_BUTTON_BADLANDS_FAKE_OCEANS,
+				RTFTranslationKeys.GUI_SLIDER_FAKE_WATER_HEIGHT_OFFSET)) {
+				assertEquals(on, EditorStandIn.row(rows, name).active, name);
+			}
+			turn(enable);
 		}
 	}
 

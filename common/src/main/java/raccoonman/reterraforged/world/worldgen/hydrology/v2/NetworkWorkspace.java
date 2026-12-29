@@ -34,7 +34,7 @@ public record NetworkWorkspace(int eligible, long selection, long scratch, long 
         if (publication) state.starts = null;
     }
 
-    private static long maskBytes(int nodes, HeapRegions regions) {
+    static long maskBytes(int nodes, HeapRegions regions) {
         return regions.array(Long.BYTES * Math.ceilDiv((long) nodes, Long.SIZE));
     }
 
@@ -67,7 +67,7 @@ public record NetworkWorkspace(int eligible, long selection, long scratch, long 
         long selection = 5 * mask + starts;
         long selected = 2 * mask + starts;
         // The stream of a node and its place in it.
-        long scratch = ChannelNetwork.actualNetworkWorkspaceBytes(n, drawn, drawn) + 2 * regions.end(4L * n);
+        long scratch = ChannelNetwork.actualNetworkWorkspaceBytes(n, drawn, drawn) + 2 * regions.end(4L * n) + mask;
         // R reaches and S streams are each <= D drawn nodes. Each node occurs
         // once per partition. Each reach adds a water endpoint. Array padding
         // adds at most 44 per int[] and 40 per double[].

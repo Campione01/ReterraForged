@@ -273,6 +273,11 @@ public interface FluvialOverlay {
 		}
 	}
 
+	/** Whether what nobody has asked for yet may be {@link #request}ed. Idle generation switched off says no; an overlay that has everything says yes. */
+	static boolean looksAhead(@Nullable FluvialOverlay overlay) {
+		return !(overlay instanceof Lazy lazy) || lazy.looksAhead();
+	}
+
 	/**
 	 * An overlay that decides its landmasses as they are first needed, as the world's REALISTIC overlay does; read it through
 	 * {@link FluvialOverlay#ready(FluvialOverlay, int, int, int, int)} and {@link FluvialOverlay#request}. A wrapper of such an overlay
@@ -293,6 +298,11 @@ public interface FluvialOverlay {
 		/** {@link FluvialOverlay#request} for this overlay. */
 		void request(int minX, int minZ, int maxX, int maxZ, Priority priority);
 
+		/** {@link FluvialOverlay#looksAhead} for this overlay. */
+		default boolean looksAhead() {
+			return true;
+		}
+
 		/** Reads or defers this point for an active bounded server search. */
 		default void requireSearchReady(int x, int z) { }
 	}
@@ -306,6 +316,8 @@ public interface FluvialOverlay {
 		/** A far-view tile that was put off. */
 		FAR_VIEW,
 		/** Ahead of exploration, from a screen or a command. */
-		PREGENERATION
+		PREGENERATION,
+		/** On a guess: only with idle generation on, and while the server has time to spare. */
+		IDLE
 	}
 }

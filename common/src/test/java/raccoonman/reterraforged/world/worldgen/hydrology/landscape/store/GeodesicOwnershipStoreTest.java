@@ -131,7 +131,8 @@ class GeodesicOwnershipStoreTest {
 			assertEquals(1, store.stats().geometryLoads());
 			assertEquals(0L, grants.getLast());
 			assertTrue(grants.contains(GeodesicOwnershipStore.geometryWorkspaceBytes(value)));
-			assertTrue(grants.contains(1_311_104L), "both page masks and all four fine arrays");
+			assertTrue(grants.contains(128L + 2_048 + 384 + 2 * 640 + 1_310_976 + 960 + 1_072),
+				"copied page with one region and two owners, original masks, open labels, 33 runs and their row index");
 			assertTrue(grants.contains(592L), "one 526-byte page frame, two runs of 9 and 7 bytes and the checksum included");
 			assertTrue(grants.contains(672L), "first owner frame, serializer copies and live mask counts");
 			assertTrue(grants.contains(688L), "second owner frame, serializer copies and live mask counts");
@@ -172,8 +173,8 @@ class GeodesicOwnershipStoreTest {
 		var value = this.field(line(64, 96, 64), 64, 64, false);
 		try (var store = this.store(artifacts)) { store.publish(value); }
 		var before = tree(artifacts.directory());
-		// Each resize of an already live frame covers the page masks, fine arrays or descriptor payload, in order.
-		for (int reject : new int[] {1, 2, 3}) {
+		// Masks, region palette, owner palette, runs and descriptor payload, in order.
+		for (int reject : new int[] {1, 2, 3, 4, 5}) {
 			var live = new AtomicLong();
 			var includes = new AtomicInteger();
 			var exhausted = new OutOfMemoryError("refused projection grant");
@@ -185,7 +186,7 @@ class GeodesicOwnershipStoreTest {
 				assertSame(exhausted, assertThrows(OutOfMemoryError.class, () -> store.findPoint(1024, 1024)));
 				assertEquals(0, live.get());
 				assertEquals(1, store.stats().pageReads());
-				assertEquals(reject == 3 ? 1 : 0, store.stats().ownerReads());
+				assertEquals(reject == 5 ? 1 : 0, store.stats().ownerReads());
 				assertEquals(0, store.stats().pageRebuilds());
 				assertEquals(0, store.stats().geometryLoads());
 				assertEquals(before, tree(artifacts.directory()));
@@ -484,7 +485,9 @@ class GeodesicOwnershipStoreTest {
 				assertTrue(reopened.findPoint(i * 4096, 0).isEmpty());
 				assertEquals(-1, reopened.coarseSample(i * 16, 0));
 			}
-			assertTrue(reopened.stats().cachedPages() <= 8);
+			// Four of the six points share page (-1, -1). Two more coarse queries and twenty empty pages follow.
+			assertEquals(25, reopened.stats().cachedPages());
+			assertEquals(25, reopened.stats().pageReads());
 			assertEquals(0, reopened.stats().geometryLoads(), "unknown ocean queries scanned full field files");
 			assertThrows(IllegalArgumentException.class, () -> reopened.findPoint(1, 0));
 			assertEquals(value.key(), reopened.findContaining(-16, -256).orElseThrow().key());
@@ -939,17 +942,20 @@ class GeodesicOwnershipStoreTest {
 	 */
 	@Test
 	void readersAnswerAtEveryStageOfAPublication() throws Exception {
-		LongOpenHashSet all = line(0, 32, 0);
-		all.addAll(line(0, 32, 64));
+		LongOpenHashSet all = line(0, 288, 0);
+		all.addAll(line(0, 288, 64));
 		GeodesicOwnership earlier = this.field(all, 0, 0, false), published = this.field(all, 0, 64, false);
 		HydrologyArtifactStore artifacts = this.reader("readers-during-publication");
 		var reached = new java.util.concurrent.LinkedBlockingQueue<Object>();
 		var proceed = new java.util.concurrent.LinkedBlockingQueue<Boolean>();
 		Object done = new Object();
-		var readers = java.util.concurrent.Executors.newSingleThreadExecutor();
+		var readers = java.util.concurrent.Executors.newFixedThreadPool(2);
 		List<GeodesicOwnershipStore.Stage> stages = new ArrayList<>();
 		try (var store = this.store(artifacts)) {
 			store.publish(earlier);
+			var heldPage = store.cachedPage(pack(0, 0));
+			var before = heldPage.runs;
+			int added = 64 * GeodesicOwnershipStore.SIDE + 1;
 			store.probe(stage -> {
 				reached.add(stage);
 				try { proceed.take(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
@@ -965,7 +971,21 @@ class GeodesicOwnershipStoreTest {
 					var stage = (GeodesicOwnershipStore.Stage) at;
 					stages.add(stage);
 					boolean committed = stage.compareTo(GeodesicOwnershipStore.Stage.CATALOG_PUBLISHED) >= 0;
-					// The publication is parked inside its stage, with whatever it holds: a reader on another thread must not need it.
+					// At catalog publication both readers can merge the same unwritten pages.
+					var across = readers.submit(() -> {
+						for (int x : new int[] {16, 4080, 4096, 4112}) {
+							assertPoint(earlier, store.findPoint(x, 0).orElseThrow(), x, 0);
+							var point = store.findPoint(x, 64 * 16);
+							if (committed) assertPoint(published, point.orElseThrow(), x, 64 * 16);
+							else assertTrue(point.isEmpty());
+							var runs = store.cachedPage(pack(x / GeodesicOwnershipStore.PAGE_BLOCKS, 0)).runs;
+							int local = (x / 16) % GeodesicOwnershipStore.SIDE;
+							assertTrue(runs.find(local) >= 0);
+							assertEquals(committed, runs.find(added - 1 + local) >= 0);
+						}
+						assertEquals(-1, before.find(added), "the page held before publication was changed");
+						return null;
+					});
 					var read = readers.submit(() -> {
 						// First what needs no owner record: a region shown before its catalog entry would send the reader on to its owner.
 						assertEquals(committed ? 1 : -1, store.coarseSample(0, 4), "the region was readable before its catalog entry (its coarse sample) at " + stage);
@@ -980,6 +1000,7 @@ class GeodesicOwnershipStoreTest {
 					});
 					try {
 						TestDeadlines.get(read, 60, TimeUnit.SECONDS);
+						TestDeadlines.get(across, 60, TimeUnit.SECONDS);
 					} catch (java.util.concurrent.ExecutionException failed) {
 						if (failed.getCause() instanceof AssertionError assertion) throw assertion;
 						throw failed;
@@ -999,6 +1020,7 @@ class GeodesicOwnershipStoreTest {
 				.allMatch(stage -> stage == GeodesicOwnershipStore.Stage.PAGE_PUBLISHED), stages.toString());
 			assertEquals(GeodesicOwnershipStore.Stage.RENAMES_FORCED, stages.getLast());
 			assertPoint(published, store.findPoint(16, 64 * 16).orElseThrow(), 16, 64 * 16);
+			assertSame(before, heldPage.runs, "publication replaced the runs of a page still held by a reader");
 		}
 		this.samples.set(0);
 		try (var reopened = this.store(artifacts)) {
@@ -1130,34 +1152,63 @@ class GeodesicOwnershipStoreTest {
 		}, 60, TimeUnit.SECONDS, thread.getName() + " did not park in " + lockClass);
 	}
 
-	/** Nine pages through a cache of eight: the page read longest ago is dropped, and one hit since keeps a page. */
+	/** At the count limit, even a cheap page takes a slot. A hit must still protect the oldest page. */
 	@Test
 	void thePageCacheDropsThePageHitLongestAgo() throws Exception {
-		int pageBlocks = 4096;
+		int pageBlocks = GeodesicOwnershipStore.PAGE_BLOCKS;
+		int capacity = 25, limit = 1024;
 		LongOpenHashSet nodes = new LongOpenHashSet();
-		for (int page = 0; page < 9; page++) nodes.add(pack(page * pageBlocks / 16, 0));
+		for (int page = 0; page <= capacity; page++) nodes.add(pack(page * GeodesicOwnershipStore.SIDE, 0));
 		HydrologyArtifactStore artifacts = this.reader("page-cache");
 		List<GeodesicOwnership> fields = new ArrayList<>();
 		try (var store = this.store(artifacts)) {
-			for (int page = 0; page < 9; page++) {
-				var field = this.field(nodes, page * pageBlocks / 16, 0, false);
+			for (int page = 0; page <= capacity; page++) {
+				var field = this.field(nodes, page * GeodesicOwnershipStore.SIDE, 0, false);
 				fields.add(field);
 				store.publish(field);
 			}
 		}
 		try (var store = this.store(artifacts)) {
-			for (int page = 0; page < 8; page++) assertPoint(fields.get(page), store.findPoint(page * pageBlocks, 0).orElseThrow(), page * pageBlocks, 0);
-			assertEquals(8, store.stats().pageReads());
-			assertEquals(8, store.stats().cachedPages());
-			// Page 0 is hit again, then a ninth page comes in: page 1 is now the one hit longest ago.
+			for (int page = 0; page < capacity; page++) assertPoint(fields.get(page), store.findPoint(page * pageBlocks, 0).orElseThrow(), page * pageBlocks, 0);
+			assertEquals(capacity, store.stats().pageReads());
+			assertEquals(capacity, store.stats().cachedPages());
+			assertEquals(0, store.coarseSample(-1, 0));
+			assertEquals(capacity + 1, store.stats().cachedPages());
+			for (int i = capacity + 1; i < limit; i++) assertTrue(store.findPoint(i * pageBlocks, 0).isEmpty());
+			assertEquals(limit, store.stats().cachedPages());
+			assertEquals(limit, store.stats().pageReads());
+			// Page 0 is hit again, so the next point page must displace page 1.
 			assertPoint(fields.get(0), store.findPoint(0, 0).orElseThrow(), 0, 0);
-			assertPoint(fields.get(8), store.findPoint(8 * pageBlocks, 0).orElseThrow(), 8 * pageBlocks, 0);
-			assertEquals(9, store.stats().pageReads());
-			assertEquals(8, store.stats().cachedPages());
+			int x = capacity * pageBlocks;
+			assertPoint(fields.get(capacity), store.findPoint(x, 0).orElseThrow(), x, 0);
+			assertEquals(limit + 1, store.stats().pageReads());
+			assertEquals(limit, store.stats().cachedPages());
 			assertPoint(fields.get(0), store.findPoint(0, 0).orElseThrow(), 0, 0);
-			assertEquals(9, store.stats().pageReads(), "the page hit before the ninth came in was dropped");
+			assertEquals(limit + 1, store.stats().pageReads(), "the refreshed page was dropped");
 			assertPoint(fields.get(1), store.findPoint(pageBlocks, 0).orElseThrow(), pageBlocks, 0);
-			assertEquals(10, store.stats().pageReads(), "the page hit longest ago stayed");
+			assertEquals(limit + 2, store.stats().pageReads(), "the page hit longest ago stayed");
+			assertEquals(limit, store.stats().cachedPages());
+		}
+	}
+
+	@Test
+	void fragmentedRunsReachTheByteLimitBeforeThePageLimit() throws Exception {
+		var open = new GeodesicPageRuns.Open(GeodesicPageRuns.EMPTY);
+		for (int i = 0; i < open.region.length; i++) open.region[i] = i & 1;
+		var first = this.field(line(1, 3, 1), 1, 1, false);
+		var second = this.field(line(1, 3, 3), 1, 3, false);
+		long bytes = 128L + 2_048 + 2 * 384 + 32 + 65_536 * 7 * 4 + 1_072;
+		int capacity = 18; // 32 MiB divided by 1,839,056 bytes per page.
+		try (var store = this.store(this.reader("fragmented"))) {
+			for (int i = 0; i <= capacity; i++) {
+				var page = new GeodesicOwnershipStore.Page(WORLD);
+				page.regionOrdinal(first.key());
+				page.regionOrdinal(second.key());
+				page.runs = open.pack(pack(i, 0));
+				assertEquals(bytes, page.cacheBytes());
+				synchronized (store) { store.cachePage(pack(i, 0), page); }
+				assertEquals(Math.min(i + 1, capacity), store.stats().cachedPages());
+			}
 		}
 	}
 

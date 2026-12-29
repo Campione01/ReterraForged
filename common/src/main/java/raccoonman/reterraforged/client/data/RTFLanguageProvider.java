@@ -315,6 +315,10 @@ public final class RTFLanguageProvider {
 			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_LAKE, "Lakes");
 			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND, "Wetlands");
 			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_OUTLET, "River mouths");
+			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_VALLEY_FLOOR, "Valley floor");
+			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_TERRACE, "Terrace");
+			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_ROCK_WALL, "Rock wall");
+			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_SCREE, "Scree");
 			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_REFINING, "Refining");
 			this.add(RTFTranslationKeys.GUI_LABEL_PREVIEW_COARSE, "Coarse view: zoom in for detail");
 
@@ -933,7 +937,7 @@ public final class RTFLanguageProvider {
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_SHORE_PROFILE), "Coastal shapes the underwater transition from shore to deep water. Older presets use Coastal by default. Legacy Depth uses the stored Shore Depth value, and Off skips shore shaping. Newly generated chunks can meet older chunks at a different underwater height.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_LARGE_ORE_VEINS), "Set whether large ore veins spawn");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_LEGACY_CARVER_DISTRIBUTION), "Set whether carvers use 1.16 distribution");
-			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_CAVE_COMPATIBILITY_MODE), "AUTO keeps RTF behavior unless a known cave-biome compatibility target is loaded. RTF forces RTF cave climate and carvers. VANILLA preserves vanilla carvers and external cave-biome climate depth.");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_CAVE_COMPATIBILITY_MODE), "Auto keeps RTF behavior unless a known cave-biome mod is loaded. RTF forces RTF cave climate and carvers. Vanilla keeps vanilla carvers and uses climate depth for external cave biomes.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_CLIMATE_SEED_OFFSET), "A seed offset used to randomise climate distribution");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_BIOME_EDGE_TYPE), "The noise type");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_BUTTON_TERRAIN_SEED_OFFSET), "A seed offset used to randomise terrain distribution");
@@ -1052,8 +1056,8 @@ public final class RTFLanguageProvider {
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_FAKE_WATER_HEIGHT_OFFSET), "Controls how far below sea level terrain must be before fake-water biome mapping applies.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_COUNT), "Controls the number of main rivers per continent.");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_BED_DEPTH), "Controls the depth of the river");
-			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_MIN_BANK_HEIGHT), "Controls the height of river banks");
-			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_MAX_BANK_HEIGHT), "Controls the height of river banks");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_MIN_BANK_HEIGHT), "Controls the minimum height of river banks");
+			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_MAX_BANK_HEIGHT), "Controls the maximum height of river banks");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_BED_WIDTH), "Controls the river-bed width");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_BANK_WIDTH), "Controls the river-banks width");
 			this.add(Tooltips.translationKey(RTFTranslationKeys.GUI_SLIDER_RIVER_FADE), "Controls how much rivers taper");

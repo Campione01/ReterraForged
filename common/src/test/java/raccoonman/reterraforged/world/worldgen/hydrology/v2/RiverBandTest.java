@@ -83,15 +83,8 @@ public class RiverBandTest {
 
     @Test
     void neitherDryBedsNorOldWaterGiveBands() {
-        var flat = GateFixtures.flatForm(0, null, 0, 0);
-        var lines = GateFixtures.drawnVectors(flat, line(200, 90), line(212, 90), line(260, 90));
-        var v = ChannelVectors.of(lines.start, lines.x, lines.z, lines.water, lines.depth, lines.width, lines.order,
-            lines.receiving, new byte[] {ChannelVectors.END_OCEAN, ChannelVectors.END_CLOSED, ChannelVectors.END_CLOSED},
-            new byte[] {ChannelVectors.KIND_ACTIVE, ChannelVectors.KIND_DRY_RIVER, ChannelVectors.KIND_OXBOW},
-            new int[] {-1, -1, 0}, new float[] {0, 0, 0.5f}, lines.lakeLevel, lines.lakeNodes,
-            0, 0, lines.cellsX, lines.cellsZ, lines.cellStart, lines.cellSegment);
         var out = new BlockSample();
-        try (var r = new FluvialReader(new StoredForm(table(flat).header, flat.tiles, v.withTable(RiverTable.neutral(v, 1))))) {
+        try (var r = new FluvialReader(oldWater())) {
             r.sample(140, 212, 92, out);
             assertTrue(Double.isNaN(out.water));
             assertEquals(1, out.relict);
@@ -99,5 +92,40 @@ public class RiverBandTest {
             r.sample(140, 266, 90, out);
             assertEquals(0, out.columnClass);
         }
+    }
+
+    /** Quick Hydrology leaves no history, from which the full mode takes its relics. */
+    @Test
+    void theMapOfTheEditorKnowsOldChannelsWithoutAHistory() {
+        var id = new PreviewProjection.Identity("old water", 0);
+        var request = new PreviewProjection.Request(PreviewProjection.Status.READY, id);
+        var pixel = new PreviewProjection.Pixel();
+        var tops = new Round6Contracts.Quantizer() {
+            @Override public int solidTopY(double ground) { return (int) Math.floor(ground); }
+            @Override public int waterTopY(double water) { return (int) Math.floor(water); }
+        };
+        try (var r = new FluvialReader(oldWater())) {
+            assertTrue(PreviewProjection.sample(id, request, (x, z) -> 92, r, tops, 140, 260, pixel));
+            assertEquals(2, pixel.relict(), "the loop");
+            assertTrue(pixel.relictEdge() < 0);
+            assertTrue(PreviewProjection.sample(id, request, (x, z) -> 92, r, tops, 140, 212, pixel));
+            assertEquals(1, pixel.relict(), "the dry bed");
+            for (int z : new int[] {200, 330}) {
+                assertTrue(PreviewProjection.sample(id, request, (x, y) -> 92, r, tops, 140, z, pixel));
+                assertEquals(Round6Contracts.NO_KEY, pixel.relict(), "the river and the plain, z " + z);
+            }
+        }
+    }
+
+    /** A river, a dry bed beside it and a loop that it has left. */
+    private static StoredForm oldWater() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var lines = GateFixtures.drawnVectors(flat, line(200, 90), line(212, 90), line(260, 90));
+        var v = ChannelVectors.of(lines.start, lines.x, lines.z, lines.water, lines.depth, lines.width, lines.order,
+            lines.receiving, new byte[] {ChannelVectors.END_OCEAN, ChannelVectors.END_CLOSED, ChannelVectors.END_CLOSED},
+            new byte[] {ChannelVectors.KIND_ACTIVE, ChannelVectors.KIND_DRY_RIVER, ChannelVectors.KIND_OXBOW},
+            new int[] {-1, -1, 0}, new float[] {0, 0, 0.5f}, lines.lakeLevel, lines.lakeNodes,
+            0, 0, lines.cellsX, lines.cellsZ, lines.cellStart, lines.cellSegment);
+        return new StoredForm(table(flat).header, flat.tiles, v.withTable(RiverTable.neutral(v, 1)));
     }
 }

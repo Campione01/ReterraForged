@@ -567,7 +567,9 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 				FluvialMarks.mouthWater(cell);
 			}
 		}
-		changed |= SideSteps.bluff(island.reader, bx, bz, this.sideColumns, sample, cell);
+		if (!(cell instanceof Cell.LandformSample)) {
+			changed |= SideSteps.bluff(island.reader, bx, bz, this.sideColumns, sample, cell);
+		}
 		return changed || cell.fluvialMouthWater() || cell.fluvialSurface() && (landform == FluvialLandform.CHANNEL || rill != null);
 	}
 

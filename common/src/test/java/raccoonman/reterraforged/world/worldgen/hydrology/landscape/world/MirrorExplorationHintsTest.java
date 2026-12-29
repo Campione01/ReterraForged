@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import net.minecraft.server.level.ServerLevel;
@@ -40,12 +41,18 @@ class MirrorExplorationHintsTest {
 		int gridX = 64, gridZ = -40;
 		int blockX = gridX * CoarseLandBitmap.SPACING, blockZ = gridZ * CoarseLandBitmap.SPACING;
 		long node = CoarseMask.pack(gridX, gridZ);
+		var paused = new CountDownLatch(1);
 		var plan = new LandmassSource.Plan(StoreLandmasses.domainId(0), node, CoarseMask.of(new long[] {node}), null);
 		LandmassSource source = new LandmassSource() {
 			@Override
 			public List<Plan> locate(int x, int z) {
 				assertEquals(gridX, x);
 				assertEquals(gridZ, z);
+				try {
+					assertTrue(TestDeadlines.await(paused, 5, TimeUnit.SECONDS));
+				} catch (InterruptedException interrupted) {
+					throw new AssertionError(interrupted);
+				}
 				return List.of(plan);
 			}
 
@@ -60,7 +67,7 @@ class MirrorExplorationHintsTest {
 		try (var landscape = new ExploredLandscape(store, source, bitmap, StoreLandmasses.UNITS, FluvialQuality.BALANCED, 8,
 			message -> { }, message -> { });
 			var otherOwner = new LazyFluvialOverlay(bitmap, source, LocalSeaRules.PROVISIONAL, StoreLandmasses.UNITS, 1)) {
-			landscape.saveSettings(store.settings().withPaused(true));
+			landscape.saveSettings(store.settings().withIdleGeneration(false, 35, 25, 2));
 			var owner = landscape.overlay();
 			Preset preset = TestContexts.preset();
 			var registry = new FluvialOverlayRegistry(message -> { });
@@ -81,7 +88,14 @@ class MirrorExplorationHintsTest {
 					assertFalse(session.tick());
 				}
 				assertTrue(session.tick());
-				session.startAhead(List.of(new PlayerMotion.Sample(new Object(), new Object(), blockX + 1.5, blockZ + 4.5)));
+				var player = new Object();
+				session.startAhead(List.of(new PlayerMotion.Sample(player, mixedState, blockX - 3.5, blockZ + 4.5, 128)));
+				assertEquals(0, owner.pendingRequests());
+				for (int i = 0; i < RealisticExploration.START_AHEAD_TICKS; i++) session.tick();
+				session.startAhead(List.of(new PlayerMotion.Sample(player, mixedState, blockX + 1.5, blockZ + 4.5, 128)));
+				// Pause after the moving sample, before its course can start a solve.
+				landscape.saveSettings(store.settings().withPaused(true));
+				paused.countDown();
 				TestDeadlines.await(() -> owner.pendingRequests() == 0, 5, TimeUnit.SECONDS, "player start-ahead requests did not settle");
 				var status = owner.status();
 				assertTrue(status.paused());
@@ -91,7 +105,7 @@ class MirrorExplorationHintsTest {
 				assertEquals(plan.id(), queued.id());
 				assertEquals(ExplorationStatus.State.QUEUED, queued.state());
 				assertEquals(LandmassPriority.START_AHEAD, queued.priority());
-				assertEquals("RING", queued.reason());
+				assertEquals("PLAYER_COURSE", queued.reason());
 
 				registry.unregister(registration);
 				assertFalse(RealisticExploration.hasLiveMirror(mixedState, owner));

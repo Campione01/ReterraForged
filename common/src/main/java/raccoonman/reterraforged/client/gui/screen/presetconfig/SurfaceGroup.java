@@ -8,13 +8,17 @@ import net.minecraft.client.gui.components.CycleButton;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.SettingsHost.Change;
 import raccoonman.reterraforged.client.gui.widget.Slider;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.MiscellaneousSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SurfaceSettings;
+import raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule;
 
 /** What the land is covered with: bare rock, earth and scree, the snow, and the rock below. */
 final class SurfaceGroup extends SettingsGroup {
 	private final MiscellaneousSettings miscellaneous;
+	private final Preset preset;
 	private final CycleButton<Boolean> erosionDecorator;
 	private final CycleButton<Boolean> plainStoneErosion;
 	private final List<Slider> transitions;
@@ -29,6 +33,7 @@ final class SurfaceGroup extends SettingsGroup {
 	SurfaceGroup(SettingsHost editor) {
 		super(editor);
 		MiscellaneousSettings miscellaneous = this.miscellaneous = editor.preset().miscellaneous();
+		this.preset = editor.preset();
 		SurfaceSettings.Erosion erosion = editor.preset().surface().erosion();
 		this.erosionDecorator = this.toggle(miscellaneous.erosionDecorator, RTFTranslationKeys.GUI_BUTTON_EROSION_DECORATOR, Change.WORLD, value -> {
 			miscellaneous.erosionDecorator = value;
@@ -57,7 +62,10 @@ final class SurfaceGroup extends SettingsGroup {
 		this.naturalSnowDecorator = this.toggle(miscellaneous.naturalSnowDecorator, RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR, Change.WORLD,
 			value -> miscellaneous.naturalSnowDecorator = value);
 
-		this.strataDecorator = this.toggle(miscellaneous.strataDecorator, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR, Change.WORLD, value -> miscellaneous.strataDecorator = value);
+		this.strataDecorator = this.toggle(miscellaneous.strataDecorator, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR, Change.WORLD, value -> {
+			miscellaneous.strataDecorator = value;
+			this.useWhatActs();
+		});
 		// A computation cuts its valleys into the rock, so it reads how far one kind reaches and which kinds there are.
 		this.strataRegionSize = this.whole(miscellaneous.strataRegionSize, 50, 1000, RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE, Change.COMPUTATION,
 			value -> miscellaneous.strataRegionSize = value);
@@ -68,6 +76,7 @@ final class SurfaceGroup extends SettingsGroup {
 
 	@Override
 	void show(Rows rows) {
+		this.useWhatActs();
 		rows.heading(RTFTranslationKeys.GUI_LABEL_TRANSITIONS).add(this.erosionDecorator, this.plainStoneErosion).add(this.transitions.toArray(AbstractWidget[]::new));
 		rows.heading(RTFTranslationKeys.GUI_LABEL_SNOW).add(this.snowLayers);
 		if (this.miscellaneous.snowLayers.enabled) rows.add(this.snowSliders.toArray(AbstractWidget[]::new));
@@ -83,6 +92,8 @@ final class SurfaceGroup extends SettingsGroup {
 		this.naturalSnowDecorator.active = erodes;
 		// Snow gets one depth, and that of the snow layers option goes first.
 		this.smoothLayerDecorator.active = !this.miscellaneous.snowLayers.enabled;
+		// The valleys of a computation cut into the same rock, whether the land shows it or not.
+		this.strataRegionSize.active = this.oreCompatibleStoneOnly.active = StrataRule.isOn(this.preset) || this.preset.rivers().hydrologyMode == HydrologyMode.REALISTIC;
 	}
 
 	static List<Slider> snowSliders(SnowLayerSettings snow) {

@@ -7,7 +7,23 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contrac
 
 /** Four read-only preview layers and separate solid/fluid geometry from one ready point reader. */
 public final class PreviewProjection {
+    /** The signed distance to the edge, in blocks, of a column in an old channel that stores none: well inside. */
+    private static final double INSIDE_OLD_CHANNEL = -6.0;
+    /** The width in blocks no river outgrows before its mouth. */
+    public static final double WIDEST_CHANNEL = WidthLaw.MAX_WIDTH_BLOCKS;
+
     private PreviewProjection() {}
+
+    /** The width in blocks of a river with this catchment in square blocks, weighted by runoff. */
+    public static double channelWidth(double runoffArea) {
+        return WidthLaw.hydraulicWidth(runoffArea);
+    }
+
+    /** The water of a sampled point as the world has it. A point itself knows no arm of a mouth, since the solver reads points before it lays any. */
+    public static WetKind water(PointFacts point, FluvialReader.PointDetail detail) {
+        var sample = detail.materialSample();
+        return sample.landform == BlockSample.DELTA_ARM && Double.isFinite(sample.water) ? WetKind.RIVER : point.wet;
+    }
 
     public enum Status { READY, STALE, CANCELLED, NO_RESULT }
 
@@ -59,6 +75,8 @@ public final class PreviewProjection {
         final PointMembershipIndex.Detail detail = new PointMembershipIndex.Detail();
         private FluvialReader.PointDetail production;
         private BlockSample surface;
+        /** The rule of the world that is shown, {@code Levels.barFront}. The caller sets it; {@link #clear} leaves it alone. */
+        public boolean barFront;
         Identity identity;
         int solidY, waterY;
         double erosionDepth, deposited, relictEdge;
@@ -132,6 +150,7 @@ public final class PreviewProjection {
         double raw = base.at(x, z);
         if (!Double.isFinite(raw)) return false;
         if (out.production == null) out.production = new FluvialReader.PointDetail();
+        out.production.materialSample().barFront = out.barFront;
         reader.samplePoint(x, z, raw, out.point, out.production, quantizer, placement, snowy);
         if (!out.point.owned) return false;
         if (Double.doubleToLongBits(raw) != Double.doubleToLongBits(out.point.rawGround)) {
@@ -171,6 +190,11 @@ public final class PreviewProjection {
                 out.relict = out.point.id(i);
                 out.relictEdge = edge;
             }
+        }
+        // Only the full mode has a history with relics. The loops a river has cut off, in both modes, are streams of the vectors.
+        if (production && out.relict == NO_KEY && out.production.materialSample().relict >= 0) {
+            out.relict = out.production.materialSample().relict;
+            out.relictEdge = INSIDE_OLD_CHANNEL;
         }
     }
 }

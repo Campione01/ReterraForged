@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Color;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -31,6 +32,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 
 /** The map of the biome mods: colours, borders, names, the view's button and its legend. The numbers are those of the page's design. */
 class BiomeModMapTest {
+	private static final MapViews.Offer ALL = new MapViews.Offer(true, true, true), NO_MODS = new MapViews.Offer(false, true, true);
 	private static final Levels LEVELS = new Levels(256, 63);
 	private static final SixBiomeMods OVERVIEW = SixBiomeMods.all();
 	/** In the order of the page's list. */
@@ -130,38 +132,67 @@ class BiomeModMapTest {
 
 	@Test
 	void theViewIsThereOnlyWhileThePageOffersIt() {
-		boolean[] offered = { true };
+		MapViews.Offer[] offered = { ALL };
 		CycleButton<RenderMode> button = MapViews.button(() -> offered[0], MapViews.first(true), (cycle, value) -> { });
 		assertEquals(RenderMode.BIOME_MOD, button.getValue());
 		assertEquals(Set.of(RenderMode.values()), everyView(button));
 		assertEquals(RenderMode.BIOME_MOD, button.getValue(), "once around");
 
-		offered[0] = false;
-		MapViews.offerChanged(button, false);
+		offered[0] = NO_MODS;
+		MapViews.offerChanged(button, NO_MODS);
 		assertEquals(RenderMode.BIOME_TYPE, button.getValue());
-		assertEquals(Set.copyOf(RenderMode.ON_EVERY_PAGE), everyView(button));
-		assertFalse(RenderMode.ON_EVERY_PAGE.contains(RenderMode.BIOME_MOD));
+		assertEquals(EnumSet.complementOf(EnumSet.of(RenderMode.BIOME_MOD)), everyView(button));
 
 		button.setValue(RenderMode.TEMPERATURE);
-		offered[0] = true;
-		MapViews.offerChanged(button, true);
+		offered[0] = ALL;
+		MapViews.offerChanged(button, ALL);
 		assertEquals(RenderMode.TEMPERATURE, button.getValue());
 		next(button);
 		assertEquals(RenderMode.MOISTURE, button.getValue(), "goes on from the view it shows");
 		assertEquals(RenderMode.BIOME_TYPE, MapViews.first(false));
 	}
 
+	/** Without computed rivers their views would show the heights, and Quick Hydrology has no sediment. */
+	@Test
+	void aViewWithoutFactsIsNotOffered() {
+		MapViews.Offer quick = new MapViews.Offer(false, true, false), flat = new MapViews.Offer(false, false, true);
+		assertEquals(EnumSet.complementOf(EnumSet.of(RenderMode.BIOME_MOD, RenderMode.FLUVIAL_DEPOSIT)), EnumSet.copyOf(quick.views()));
+		assertTrue(flat.views().stream().noneMatch(RenderMode::fluvialFacts));
+		assertTrue(flat.has(RenderMode.HYPSOMETRIC));
+
+		MapViews.Offer[] offered = { NO_MODS };
+		CycleButton<RenderMode> button = MapViews.button(() -> offered[0], RenderMode.FLUVIAL_DEPOSIT, (cycle, value) -> { });
+		offered[0] = quick;
+		MapViews.offerChanged(button, quick);
+		assertEquals(RenderMode.BIOME_TYPE, button.getValue(), "the full mode was left");
+
+		button.setValue(RenderMode.FLUVIAL_FLOW);
+		MapViews.offerChanged(button, quick);
+		next(button);
+		assertEquals(RenderMode.BIOME_TYPE, button.getValue(), "after the last view the first");
+		button.setValue(RenderMode.FLUVIAL_FLOW);
+		offered[0] = flat;
+		MapViews.offerChanged(button, flat);
+		assertEquals(RenderMode.BIOME_TYPE, button.getValue(), "computed rivers were left");
+		assertEquals(Set.copyOf(flat.views()), everyView(button));
+	}
+
 	@Test
 	void modsThatArriveBringTheirMapUnlessThePlayerHasAnotherView() {
-		boolean[] offered = { false };
+		MapViews.Offer[] offered = { NO_MODS };
 		CycleButton<RenderMode> untouched = MapViews.button(() -> offered[0], MapViews.first(false), (cycle, value) -> { });
 		CycleButton<RenderMode> chosen = MapViews.button(() -> offered[0], RenderMode.TEMPERATURE, (cycle, value) -> { });
-		offered[0] = true;
-		MapViews.modsArrived(untouched);
-		MapViews.modsArrived(chosen);
+		offered[0] = ALL;
+		MapViews.modsArrived(untouched, ALL);
+		MapViews.modsArrived(chosen, ALL);
 		assertEquals(RenderMode.BIOME_MOD, untouched.getValue());
 		assertEquals(RenderMode.TEMPERATURE, chosen.getValue());
 		assertEquals(Set.of(RenderMode.values()), everyView(chosen));
+
+		chosen.setValue(RenderMode.FLUVIAL_FLOW);
+		offered[0] = new MapViews.Offer(true, false, false);
+		MapViews.modsArrived(chosen, offered[0]);
+		assertEquals(RenderMode.BIOME_MOD, chosen.getValue(), "the rivers went while the mods were read");
 	}
 
 	@Test

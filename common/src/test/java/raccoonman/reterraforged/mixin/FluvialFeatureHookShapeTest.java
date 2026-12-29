@@ -94,6 +94,10 @@ class FluvialFeatureHookShapeTest {
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.IcebergFeature.class),
 			Type.getInternalName(net.minecraft.server.level.WorldGenRegion.class), Type.getInternalName(net.minecraft.server.level.ServerLevel.class)), typesBeforeAnyCall);
 		assertTrue(overlay >= 0 && guard > overlay && refuse > guard, "FluvialFeatureGuard is reached only past the overlay null check");
+		// The features that are known by identity, before any call as well.
+		int first = firstCall;
+		assertEquals(List.of("ICE_SPIKE", "DISK", "FEATURE"), java.util.stream.IntStream.range(0, first).mapToObj(i -> code[i])
+			.filter(node -> node.getOpcode() == Opcodes.GETSTATIC).map(node -> ((org.objectweb.asm.tree.FieldInsnNode) node).name).toList());
 		for (String field : List.of("feature", "config")) {
 			assertNotNull(ConfiguredFeature.class.getDeclaredField(field), "the record has the shadowed field " + field);
 			assertTrue(mixin.fields.stream().anyMatch(f -> f.name.equals(field)), "shadow " + field);

@@ -301,6 +301,7 @@ public final class ChannelNetwork {
     private WetBandIndex approachBands;
     /** While the geometry is built: the solve's state, its final elevation as stored (zFinal) and the lattice origin. */
     private ErosionState state;
+    private BitSet mouthOcean;
     private float[] terrain;
     private int[] materialReceivers;
     private double gridX;
@@ -454,7 +455,7 @@ public final class ChannelNetwork {
         private final java.util.function.LongConsumer grant;
         private byte[][] selected;
         private int[][] starts;
-        private long held, startBytes;
+        private long held, startBytes, oceanBytes;
 
         Skeleton(int nodes, java.util.function.LongConsumer grant) {
             this.nodes = nodes;
@@ -568,7 +569,7 @@ public final class ChannelNetwork {
 
         void retireSelection() {
             selected = null;
-            held = streamLookupBytes(nodes);
+            held = streamLookupBytes(nodes) + oceanBytes;
             grant.accept(held);
         }
 
@@ -766,6 +767,13 @@ public final class ChannelNetwork {
             }
         }
         net.state = st;
+        if (st.mouthKinds != null) for (Reach reach : net.reaches) {
+            if (!reach.oceanMouth) continue;
+            channelDonors.oceanBytes = NetworkWorkspace.maskBytes(n, st.regions);
+            channelDonors.grant.accept(channelDonors.bytes() + streamLookupBytes(n) + channelDonors.oceanBytes);
+            net.mouthOcean = MouthReach.ocean(st);
+            break;
+        }
         net.materialReceivers = routing.receiver;
         // A planform run keeps the terrain.
         net.terrain = st.finalElevation(evolvesPlanform(p) ? new float[n] : columns.heights());
@@ -851,6 +859,7 @@ public final class ChannelNetwork {
             net.terraces = TerraceClasses.classify(st, routing, net, streamOfNode, indexOfNode, net.nodeWater, afterBelt);
         }
         net.state = null;
+        net.mouthOcean = null;
         net.materialReceivers = null;
         net.terrain = null;
         columns.dropLookups();
@@ -1387,7 +1396,10 @@ public final class ChannelNetwork {
         if (mouth) v = extendMouth(v, lake);
         int m = v[0].length;
         double[] w0 = baseWidths(v);
-        double[] flare = flare(v, mouth ? mouthVertex : -1, w0, p.mouthFlare);
+        // Compare at the coordinates and discharge that the stored vectors and RiverDeltas.outlets carry.
+        boolean open = !last.oceanMouth || mouthOcean == null || MouthReach.open(st, mouthOcean, (float) v[0][m - 1] - originX,
+            (float) v[1][m - 1] - originZ, p.baseWidth(routing.area[sm.nodes[sm.nodes.length - 1]]) * p.mouthFlare);
+        double[] flare = flare(v, mouth && open ? mouthVertex : -1, w0, p.mouthFlare);
         // The widest the band can become at each vertex: the bank-zone reach the graded mouth tests with.
         double[] widest = new double[m];
         for (int t = 0; t < m; t++) widest[t] = Math.min(p.mouthFlare * p.baseWidthLimit(), w0[t] * (1.0 + p.widthVariation) * flare[t]);
@@ -1594,7 +1606,7 @@ public final class ChannelNetwork {
         java.util.function.LongConsumer scratch = bytes -> skeleton.grant.accept(skeleton.bytes() + bytes);
         if (land != null) giveKinds(land, workers, scratch);
         while (true) {
-            var applied = applyCourses(workers, scratch, valley);
+            var applied = applyCourses(workers, scratch, valley, null);
             if (applied.lost().isEmpty()) {
                 if (streams.size() < before) log.warn("Withdrawn streams in all={} blocks={}", before - streams.size(), Math.round(blocks));
                 return;
@@ -1644,19 +1656,14 @@ public final class ChannelNetwork {
         gridX = originX;
         gridZ = originZ;
         approachControl = control;
-        exactApproachBase = (x, z) -> {
-            int node = nearestNode(x, z);
-            return node >= 0 && owned[node] != 0 ? surface[node] : Double.NaN;
-        };
         try {
             if (land != null) giveKinds(land, workers, scratch);
-            var lost = applyCourses(workers, scratch, valley).lost();
+            var lost = applyCourses(workers, scratch, valley, owned).lost();
             if (!lost.isEmpty()) throw new IllegalStateException("A join without epochs has no place to keep: " + lost);
         } finally {
             state = null;
             terrain = null;
             approachControl = null;
-            exactApproachBase = null;
         }
     }
 
@@ -1666,10 +1673,14 @@ public final class ChannelNetwork {
         for (int k = 0; k < kinds.length; k++) streams.get(k).kinds = kinds[k];
     }
 
-    /** Puts the courses into the network unless a river is lost, and keeps what held them back. */
-    private RiverCourses.Applied applyCourses(RowParallel workers, java.util.function.LongConsumer scratch, CourseTerrain valley) {
+    // Quick owns whole nodes. An epoch can own only part of a node's footprint.
+    private boolean ownsCourseColumn(byte[] owned, int x, int z, int node) {
+        return epochAxes ? exactApproachBase.owns(x, z) : owned[node] != 0 && Float.isFinite(terrain[node]);
+    }
+
+    CourseLine.Ground courseGround(byte[] owned) {
         FloorRecord floor = state.floorRecord;
-        var ground = new CourseLine.Ground() {
+        return new CourseLine.Ground() {
             @Override public double height(double x, double z) { return bankHeight(x, z); }
 
             @Override public double seaLevel() { return state.seaLevel; }
@@ -1682,8 +1693,10 @@ public final class ChannelNetwork {
             // the gap, and beside a mouth every strip of beach is a basin that drains straight into the sea.
             @Override public CourseLine.Refusal refusal(double x, double z) {
                 int column = (int) Math.round(x), row = (int) Math.round(z);
-                var foreign = foreignGround(column, row, nearestNode(column, row));
-                return foreign != null ? foreign : exactApproachBase.owns(column, row) ? null : CourseLine.Refusal.UNOWNED;
+                int node = nearestNode(column, row);
+                var foreign = foreignGround(column, row, node);
+                if (foreign != null) return foreign;
+                return ownsCourseColumn(owned, column, row, node) ? null : CourseLine.Refusal.UNOWNED;
             }
 
             @Override public boolean terrace(double x, double z, double bankTop) {
@@ -1693,8 +1706,14 @@ public final class ChannelNetwork {
                     && floor.height(node) - bankTop >= TerraceClasses.MIN_HEIGHT;
             }
         };
+    }
+
+    /** Puts the courses into the network unless a river is lost, and keeps what held them back. */
+    private RiverCourses.Applied applyCourses(RowParallel workers, java.util.function.LongConsumer scratch, CourseTerrain valley,
+                                              byte[] owned) {
         var rules = new CourseRules(params, state.lattice.spacing, state.epochRead == null ? new ReadParameters() : state.epochRead, valley);
-        var applied = RiverCourses.apply(this, rules, ground, this::carriesApproach, workers, scratch, approachControl);
+        CourseJoins.Certificate check = (stream, rows, start) -> carriesApproach(stream, rows, start, owned);
+        var applied = RiverCourses.apply(this, rules, courseGround(owned), check, workers, scratch, approachControl);
         if (applied.lost().isEmpty() && RiverPieces.TYPES.on()) RiverSteps.grade(this, state, rules, approachControl);
         if (applied.lost().isEmpty()) smoothingRejections = applied.refused();
         return applied;
@@ -1727,12 +1746,12 @@ public final class ChannelNetwork {
 
     /** {@link CourseJoins.Certificate} of a drawn approach, as {@link #finishApproach} gives it. Third rivers and the band of the
      * receiver have moved since and are judged by {@link CourseJoins}. */
-    private boolean carriesApproach(int stream, double[][] rows, int start) {
+    private boolean carriesApproach(int stream, double[][] rows, int start, byte[] owned) {
         Stream s = streams.get(stream);
         int fromLake = reaches.get(s.reaches[0]).fromLake, outlet = fromLake < 0 ? -1 : state.lakeOutlet[fromLake];
         TerminalApproach.LegalStep legal = (fx, fz, x, z) -> {
             int node = nearestNode(x, z);
-            return node >= 0 && exactApproachBase.owns(x, z) && validBank(node, s.endNode, fromLake, outlet)
+            return node >= 0 && ownsCourseColumn(owned, x, z, node) && validBank(node, s.endNode, fromLake, outlet)
                 && foreignLakeNode(x, z, fromLake) < 0;
         };
         return state.q4Placement == null ? legalExistingApproach(rows, start, legal, true)
@@ -3679,15 +3698,15 @@ public final class ChannelNetwork {
         double u1 = (3.0 * a2 * a - 6.0 * a2 + 4.0) / 6.0;
         double u2 = (-3.0 * a2 * a + 3.0 * a2 + 3.0 * a + 1.0) / 6.0;
         double u3 = a2 * a / 6.0;
+        int c0 = Math.max(0, Math.min(lat.width - 1, iu - 1));
+        int c1 = Math.max(0, Math.min(lat.width - 1, iu));
+        int c2 = Math.max(0, Math.min(lat.width - 1, iu + 1));
+        int c3 = Math.max(0, Math.min(lat.width - 1, iu + 2));
         double sum = 0.0;
         for (int k = 0; k < 4; k++) {
             double wk = k == 0 ? rb * rb * rb / 6.0 : k == 1 ? (3.0 * b2 * b - 6.0 * b2 + 4.0) / 6.0
                 : k == 2 ? (-3.0 * b2 * b + 3.0 * b2 + 3.0 * b + 1.0) / 6.0 : b2 * b / 6.0;
             int row = Math.max(0, Math.min(lat.height - 1, iv - 1 + k)) * lat.width;
-            int c0 = Math.max(0, Math.min(lat.width - 1, iu - 1));
-            int c1 = Math.max(0, Math.min(lat.width - 1, iu));
-            int c2 = Math.max(0, Math.min(lat.width - 1, iu + 1));
-            int c3 = Math.max(0, Math.min(lat.width - 1, iu + 2));
             sum += wk * (u0 * terrain[row + c0] + u1 * terrain[row + c1] + u2 * terrain[row + c2] + u3 * terrain[row + c3]);
         }
         return sum;

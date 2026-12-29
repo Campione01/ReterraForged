@@ -34,7 +34,11 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.SurfaceRules;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
@@ -85,6 +89,41 @@ class FluvialSurfaceRuleTest {
 		assertTrue(rule.tryApply(1, 82, 3) != dirt);
 		assertSame(stone, rule.tryApply(1, 81, 3));
 		assertSame(dirt, rule.tryApply(1, 80, 3));
+	}
+
+	@Test
+	void aLevelBankKeepsPocketsOfSoilOnlyJustBelowTheTurf() {
+		var preset = TestContexts.preset();
+		var old = new Levels(TestContexts.withRules(preset, WorldRules.RIVER_FACE_COVER));
+		var now = new Levels(TestContexts.withRules(preset, WorldRules.BANK_SOIL_DEPTH));
+		var turf = Blocks.GRASS_BLOCK.defaultBlockState();
+		var dirt = Blocks.DIRT.defaultBlockState();
+		var stone = Blocks.STONE.defaultBlockState();
+		SurfaceRules.SurfaceRule base = (x, y, z) -> y == 83 ? turf : y == 81 ? stone : dirt;
+		FluvialSurfaceRule.ColumnReader bank = (cell, x, z) -> {
+			cell.height = now.scale(83) + now.unit * .25F;
+			cell.fluvialFlags = Cell.BLUFF | Cell.RIVER_SURFACE;
+			cell.fluvialClass = ColumnClass.earthFace(4);
+			cell.fluvialLandform = FluvialLandform.BANK;
+			cell.biome = z == 0 ? BiomeType.GRASSLAND : BiomeType.TUNDRA;
+		};
+		var legacy = new FluvialSurfaceRule(base, stone, null, old, bank);
+		var trial = new FluvialSurfaceRule(base, stone, null, now, bank);
+		int pockets = 0, rock = 0;
+		for (int x = -64; x < 64; x++) {
+			for (int z = 0; z <= 1; z++) {
+				for (int y = 83; y >= 79; y--) {
+					var was = legacy.tryApply(x, y, z);
+					var exposed = trial.tryApply(x, y, z);
+					if (z == 0 && y == 82 && was == stone && exposed == dirt) pockets++;
+					else {
+						assertSame(was, exposed, "snow, cap, gravel, existing rock and deeper face");
+						if (z == 0 && y == 82 && exposed == stone) rock++;
+					}
+				}
+			}
+		}
+		assertTrue(pockets > 0 && rock > 0);
 	}
 
 	@Test

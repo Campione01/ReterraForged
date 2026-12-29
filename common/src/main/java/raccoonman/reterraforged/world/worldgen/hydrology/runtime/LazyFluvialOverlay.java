@@ -1484,7 +1484,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			case START_AHEAD -> LandmassPriority.START_AHEAD;
 			case FAR_VIEW -> LandmassPriority.FAR_VIEW;
 			case PREGENERATION -> LandmassPriority.PREGENERATION;
+			case IDLE -> LandmassPriority.IDLE;
 		});
+	}
+
+	@Override
+	public boolean looksAhead() {
+		return this.exploration.settings().get().idleGenerationEnabled();
 	}
 
 	/** Told of every wait for a landmass, on the thread that waited, once the wait is over. */

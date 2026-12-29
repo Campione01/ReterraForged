@@ -250,12 +250,14 @@ final class IsometricPreview extends PreviewCanvas {
 				boolean placed = grid != null && grid.solid(x, z) != Integer.MIN_VALUE;
 				// A draft draws its READY columns alone, in the view's READY colours or a neutral ground.
 				if (cell == null && !placed) continue;
-				int baseColor = cell == null ? ReadyPreviewDraft.LAND : biomes != null ? biomes.color(x, z) : this.frame.heights().color(mode, cell);
+				int baseColor = cell == null ? ReadyPreviewDraft.LAND : biomes != null ? biomes.color(x, z) : this.frame.heights().color(mode, cell,
+					tile.lookup(Math.min(x + 1, tileSize - 1), z), tile.lookup(x, Math.min(z + 1, tileSize - 1)), this.frame.sampleScale());
 				boolean cutOff = cell != null && this.frame.heights().cutsOff(mode, cell);
 				if (coloured) baseColor = grid.color(x, z, baseColor);
 				if (marks != null && !cutOff) {
 					if (!marks.owned(x, z)) baseColor = UncomputedShade.apply(baseColor, x, z);
-					if (!coloured && !placed) baseColor = RealisticMarks.blendWater(baseColor, marks.waterShade(x, z));
+					// A sample can miss a river that is narrower than the way to the next one.
+					if (!coloured) baseColor = RealisticMarks.blendWater(baseColor, marks.waterShade(x, z));
 					if (marks.outline(x, z)) baseColor = ISLAND_OUTLINE;
 				}
 				int shadedColor = cutOff ? baseColor : this.jitterColor(baseColor, x, z);
@@ -275,7 +277,9 @@ final class IsometricPreview extends PreviewCanvas {
 				if (fluid != Integer.MIN_VALUE) {
 					int fluidLift = NoiseUtil.round(this.frame.levels().scale(fluid) * heightScale);
 					var surface = PreviewPicking.column(this.projection, x - halfTile, z - halfTile, Math.max(lift, fluidLift));
-					fillRect(pixels, left, surface.top(), left + column.blockWidth(), top + column.blockHeight(), RealisticMarks.blendWater(shadedColor, 0.55F));
+					// The colours of the flow view tell one water from another.
+					int waterColor = coloured && mode == RenderMode.FLUVIAL_FLOW ? shadedColor : RealisticMarks.blendWater(shadedColor, 0.55F);
+					fillRect(pixels, left, surface.top(), left + column.blockWidth(), top + column.blockHeight(), waterColor);
 					picking.paint(surface, z * tileSize + x);
 				}
 				picking.paint(column, z * tileSize + x);
@@ -342,7 +346,7 @@ final class IsometricPreview extends PreviewCanvas {
 		if (picked < 0) return null;
 		int size = this.frame.size();
 		int x = picked % size, z = picked / size;
-		return this.panel.describe(this.frame, x, z, this.frame.centerX() + NoiseUtil.round((x - size / 2) * this.frame.sampleScale()),
+		return this.panel.describe(this.frame, this.shownFacts(), x, z, this.frame.centerX() + NoiseUtil.round((x - size / 2) * this.frame.sampleScale()),
 			this.frame.centerZ() + NoiseUtil.round((z - size / 2) * this.frame.sampleScale()));
 	}
 
